@@ -1,16 +1,18 @@
 <script lang="ts">
   import { getContext, onMount, untrack } from "svelte";
+  import { Link04Icon } from "@hugeicons/core-free-icons";
   import { SvelteSet } from "svelte/reactivity";
   import { focusStop } from "$shared/canvas";
   import Button from "$shared/ui/Button";
   import EngineMark from "$shared/ui/EngineMark";
+  import Icon from "$shared/ui/Icon";
   import { duration, easing, reducedMotion } from "$shared/lib/motion";
   import * as m from "$shared/i18n/messages";
   import { homeTop, type HomeTop } from "../../lib/context";
   import type { HomeNode } from "../../lib/layout";
   import { mapKey } from "../../lib/map/keyboard";
   import { mapKeys } from "../../lib/map/keys";
-  import { needsPerson, type MapPiece } from "../../lib/map/layout";
+  import { needsPerson, restKey, type MapPiece } from "../../lib/map/layout";
   import { MAP } from "../../lib/map/size";
   import {
     branchLabel,
@@ -47,14 +49,24 @@
   );
   const well = $derived(laid.well && needsPerson(search) ? laid.well : null);
   const action = $derived(
-    search.state !== "failed" || well ? null : offline ? "retry" : failureAction(search),
+    search.state !== "failed" || well || search.spread
+      ? null
+      : offline
+        ? "retry"
+        : failureAction(search),
   );
   const status = $derived(
     search.state === "reading"
-      ? m.map_reading({ engine: engineName(search.engine) })
+      ? search.spread
+        ? m.map_spread_reading()
+        : m.map_reading({ engine: engineName(search.engine) })
       : search.more
         ? m.map_reading_more()
-        : null,
+        : search.spread && search.destinations.length
+          ? search.destinations.length === 1
+            ? m.map_spread_links_one()
+            : m.map_spread_links({ count: search.destinations.length })
+          : null,
   );
   const announced = $derived(
     search.state === "failed"
@@ -256,6 +268,12 @@
     const own = piece && piece.kind !== "destination" ? piece.parent : stop;
     return order.get(own) ?? laid.pieces.length;
   };
+  /** Shows the rest of the results, and goes to the first of them. */
+  function showRest() {
+    const first = search.destinations.find((one) => !byStop.has(`d:${search.id}/${one.id}`));
+    host.expand(search.id, restKey(search.id).slice(search.id.length + 1), true);
+    if (first) requestAnimationFrame(() => host.go(`d:${search.id}/${first.id}`));
+  }
   const piecesOf = $derived(
     laid.branches.map((_, branch) => laid.pieces.filter((piece) => piece.branch === branch)),
   );
@@ -285,11 +303,15 @@
       class="plate work-drag-handle"
       role="button"
       tabindex="-1"
-      aria-label={m.home_request({ text: search.text })}
+      aria-label={search.spread
+        ? m.map_spread_name({ title: search.text })
+        : m.home_request({ text: search.text })}
       aria-busy={search.state === "reading" || undefined}
       style:min-block-size={`${MAP.root.minHeight}px`}
       {@attach at(head)}
-      onclick={() => top.intent({ kind: "results", search: search.id })}
+      onclick={() => {
+        if (!search.spread) top.intent({ kind: "results", search: search.id });
+      }}
       onkeydown={(event) =>
         mapKey(event, {
           host,
@@ -300,7 +322,8 @@
         })}
     >
       <span class="query">
-        {#if search.engine}<span class="engine"
+        {#if search.spread}<span class="engine spread"><Icon icon={Link04Icon} size={14} /></span>
+        {:else if search.engine}<span class="engine"
             ><EngineMark engine={search.engine} size={14} /></span
           >{/if}
         <span class="text" dir="auto">{search.text}</span>
@@ -376,6 +399,42 @@
       {/each}
     </div>
   {/each}
+  {#if laid.rest}
+    {@const rest = laid.rest}
+    <div
+      class="map-piece rest"
+      data-piece={rest.stop}
+      data-rank={laid.pieces.length}
+      style:translate={`${rest.box.x}px ${rest.box.y}px`}
+      style:inline-size={`${rest.box.width}px`}
+      style:block-size={`${rest.box.height}px`}
+    >
+      <div
+        class="more"
+        role="button"
+        tabindex="-1"
+        {@attach at(rest.stop)}
+        onclick={showRest}
+        onkeydown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            event.stopPropagation();
+            showRest();
+            return;
+          }
+          mapKey(event, {
+            host,
+            search: search.id,
+            stop: rest.stop,
+            moves: moves.get(rest.stop) ?? {},
+            destination: null,
+          });
+        }}
+      >
+        {rest.count === 1 ? m.map_more_results_one() : m.map_more_results({ count: rest.count })}
+      </div>
+    </div>
+  {/if}
   <p class="sr-only" aria-live="polite">{announced}</p>
 </div>
 
@@ -449,6 +508,10 @@
     margin-block-start: 2px;
   }
 
+  .spread {
+    color: var(--color-muted);
+  }
+
   .text {
     display: -webkit-box;
     overflow: hidden;
@@ -488,6 +551,34 @@
     line-height: 14px;
     white-space: nowrap;
     animation: plate-in var(--motion-base) var(--ease-out) backwards;
+  }
+
+  .more {
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    inline-size: fit-content;
+    max-inline-size: 100%;
+    block-size: 100%;
+    padding-inline: 16px;
+    border-radius: var(--radius-capsule);
+    background: var(--home-object);
+    box-shadow: var(--shadow-home-object);
+    color: var(--color-text);
+    font-size: var(--text-label);
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: default;
+    transition: translate var(--motion-fast) var(--ease-out);
+  }
+
+  .more:hover {
+    translate: 0 -2px;
+  }
+
+  .more:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
   }
 
   .count {

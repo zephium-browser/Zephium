@@ -3255,7 +3255,7 @@ export type HomeReadingV1 = {
 	failure: MapFailure | null,
 };
 
-export type HomeSearchKindV1 = "place" | "compare" | "other" | "address";
+export type HomeSearchKindV1 = "place" | "compare" | "other" | "address" | "spread";
 
 export type HomeSearchV1 = HomeSearchV1_Serialize | HomeSearchV1_Deserialize;
 

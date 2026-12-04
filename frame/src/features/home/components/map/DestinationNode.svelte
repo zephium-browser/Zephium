@@ -1,8 +1,9 @@
 <script lang="ts">
   import { getContext } from "svelte";
-  import { ArrowRight01Icon, ArrowUpRight01Icon, PlayIcon } from "@hugeicons/core-free-icons";
+  import { ArrowRight01Icon, PlayIcon } from "@hugeicons/core-free-icons";
   import { focusStop } from "$shared/canvas";
   import Icon from "$shared/ui/Icon";
+  import Chip from "$shared/ui/Chip";
   import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
   import type { MapSearch } from "$domain/home";
@@ -10,9 +11,9 @@
   import type { MapHost } from "../../lib/map/host.svelte";
   import type { MapMoves } from "../../lib/map/keys";
   import { cardId, subsOf, type MapPiece } from "../../lib/map/layout";
-  import { duration, glanceOf, kindOf, nodeFact, nodeName } from "../../lib/map/words";
+  import { LEAD_SUBS } from "../../lib/map/size";
+  import { cardText, duration, glanceOf, kindOf, nodeFact, nodeName } from "../../lib/map/words";
   import Mark from "../nodes/Mark.svelte";
-  import Wash from "./Wash.svelte";
   import { mapKey } from "../../lib/map/keyboard";
 
   let {
@@ -32,14 +33,13 @@
   const top = getContext<HomeTop>(homeTop);
   const at = focusStop();
   let destination = $derived(piece.destination);
-  let tile = $derived(piece.form === "tile");
+  let form = $derived(piece.form);
+  let pictured = $derived(form !== "row");
   let glance = $derived(glanceOf(destination));
-  let kind = $derived(kindOf(destination));
-  let video = $derived(kind === "video");
-  let fact = $derived(nodeFact(destination));
-  let length = $derived(
-    video && tile ? glance?.facts.find((one) => one.kind === "duration") : undefined,
-  );
+  let video = $derived(kindOf(destination) === "video");
+  let length = $derived(video ? glance?.facts.find((one) => one.kind === "duration") : undefined);
+  let fact = $derived(length && pictured ? null : nodeFact(destination));
+  let said = $derived(cardText(destination));
   let image = $derived(top.icon(destination.icon));
   let broken = $state<string | null>(null);
   // Once visited, the page's own last frame stands for it rather than the cookieless picture.
@@ -54,12 +54,16 @@
       : null,
   );
   let wanted = $derived(visited && visited !== broken ? visited : destination.picture);
-  let picture = $derived(tile && near && wanted !== broken ? wanted : null);
+  // A row with nothing of its own to say shows its picture beside its title instead.
+  let thumb = $derived(form === "row" && !said.text && !!wanted);
+  let picture = $derived((pictured || thumb) && near && wanted !== broken ? wanted : null);
   let loaded = $state<string | null>(null);
   let shownPicture = $derived(!!picture && loaded === picture);
   let opened = $derived(!!destination.opened);
   let open = $derived(!!destination.opened?.tab);
   let selected = $derived(host.selected.has(piece.stop));
+  let chips = $derived(piece.lead ? subsOf(search, destination).slice(0, LEAD_SUBS) : []);
+  let lines = $derived(form === "lead" ? (chips.length ? 3 : 5) : 4);
 
   function click(event: MouseEvent) {
     if (event.shiftKey) {
@@ -85,22 +89,9 @@
     (event.currentTarget as HTMLElement).matches(":focus-visible");
 </script>
 
-{#snippet meta()}
-  <span class="meta">
-    {#if open}<span class="dot" aria-hidden="true"></span>
-    {:else if opened}<span class="glyph" aria-hidden="true"
-        ><Icon icon={ArrowUpRight01Icon} size={12} /></span
-      >{/if}
-    {#if tile}<Mark {image} name={destination.site} host={destination.host} size={14} />{/if}
-    <span class="name" dir="auto">{destination.site}</span>
-    {#if fact && !length}<span class="fact">{fact}</span>{/if}
-  </span>
-{/snippet}
-
 {#if piece.expandable && !piece.expanded}<span class="stack" aria-hidden="true"></span>{/if}
 <div
-  class="destination"
-  class:tile
+  class="destination {form}"
   class:visited={opened}
   class:selected
   role="button"
@@ -122,15 +113,12 @@
   }}
   onblur={() => host.leave(search.id, destination.id)}
 >
-  {#if tile}
+  {#if pictured}
     <span class="picture">
-      <Wash colour={destination.colour} />
       {#if picture}
         <img
           src={picture}
           alt=""
-          width={piece.box.width}
-          height={116}
           decoding="async"
           draggable="false"
           class:shown={shownPicture}
@@ -140,19 +128,58 @@
       {/if}
       {#if video && shownPicture}
         <span class="disc" aria-hidden="true"><Icon icon={PlayIcon} size={14} /></span>
-        {#if length}<span class="chip">{duration(length.seconds)}</span>{/if}
+        {#if length}<span class="length">{duration(length.seconds)}</span>{/if}
       {/if}
     </span>
-  {:else}
-    <span class="mark"
-      ><Mark {image} name={destination.site} host={destination.host} size={20} /></span
-    >
   {/if}
   <span class="words">
-    {#if tile}{@render meta()}<span class="title" dir="auto">{destination.title}</span>{:else}<span
-        class="title"
-        dir="auto">{destination.title}</span
-      >{@render meta()}{/if}
+    <span class="meta">
+      <Mark {image} name={destination.site} host={destination.host} size={16} />
+      <span class="name" dir="auto">{destination.site}</span>
+      {#if open}<span class="state">{m.map_open_now()}</span>
+      {:else if fact}<span class="fact">{fact}</span>{/if}
+    </span>
+    <span class="said">
+      <span class="body" style:-webkit-line-clamp={lines} style:line-clamp={lines}
+        ><span class="title" dir="auto">{destination.title}</span>{#if said.text}<br /><span
+            class="text"
+            class:quiet={said.quiet}
+            dir="auto">{said.text}</span
+          >{/if}</span
+      >
+      {#if thumb}
+        <span class="thumb">
+          {#if picture}
+            <img
+              src={picture}
+              alt=""
+              decoding="async"
+              draggable="false"
+              class:shown={shownPicture}
+              onload={() => (loaded = picture)}
+              onerror={() => (broken = picture)}
+            />
+          {/if}
+          {#if video && shownPicture}
+            <span class="disc small" aria-hidden="true"><Icon icon={PlayIcon} size={10} /></span>
+          {/if}
+        </span>
+      {/if}
+    </span>
+    {#if chips.length}
+      <span class="chips" role="group" aria-label={m.map_sections({ site: destination.site })}>
+        {#each chips as chip (chip.id)}
+          <Chip
+            label={chip.label}
+            size="compact"
+            onclick={(event) => {
+              event.stopPropagation();
+              host.openSub(search.id, chip, event.metaKey || event.ctrlKey);
+            }}
+          />
+        {/each}
+      </span>
+    {/if}
   </span>
 </div>
 {#if piece.expandable && !piece.lead}
@@ -174,15 +201,14 @@
 {/if}
 
 <style>
-  /* A row by default: the site's mark, its name and one fact, the title.
-     Only a branch's lead with a real picture stands as a tile. */
+  /* A page says what is in it: its site and one fact, its title, then the
+     first thing it says. A branch's lead with a real picture stands taller,
+     and the site the query named carries its sections as chips. */
   .destination {
     position: relative;
     display: flex;
-    align-items: flex-start;
-    gap: 10px;
+    flex-direction: column;
     box-sizing: border-box;
-    padding: 8px 10px;
     overflow: hidden;
     border-radius: var(--radius-card);
     background: var(--home-object);
@@ -192,12 +218,6 @@
     transition:
       translate var(--motion-fast) var(--ease-out),
       scale var(--motion-instant) var(--ease-press);
-  }
-
-  .destination.tile {
-    flex-direction: column;
-    gap: 0;
-    padding: 0;
   }
 
   .destination:hover {
@@ -235,19 +255,18 @@
     pointer-events: none;
   }
 
-  .mark {
-    display: flex;
-    flex: none;
-    margin-block-start: 2px;
-  }
-
   .picture {
     position: relative;
     display: block;
     flex: none;
     inline-size: 100%;
-    block-size: 116px;
+    block-size: 128px;
     overflow: hidden;
+    background: var(--color-fill);
+  }
+
+  .lead .picture {
+    block-size: 120px;
   }
 
   img {
@@ -270,22 +289,22 @@
     inset-inline-start: 50%;
     display: grid;
     place-items: center;
-    inline-size: 32px;
-    block-size: 32px;
-    margin: -16px 0 0 -16px;
+    inline-size: 34px;
+    block-size: 34px;
+    margin: -17px 0 0 -17px;
     border-radius: 50%;
     background: color-mix(in oklab, var(--color-float) 92%, transparent);
     color: var(--color-text);
   }
 
-  .chip {
+  .length {
     position: absolute;
-    inset-block-end: 6px;
-    inset-inline-end: 6px;
+    inset-block-end: 8px;
+    inset-inline-end: 8px;
     padding: 1px 6px;
     border-radius: var(--radius-inset);
-    background: var(--color-float);
-    color: var(--color-text);
+    background: color-mix(in oklab, black 72%, transparent);
+    color: white;
     font-size: var(--text-caption);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
@@ -296,24 +315,21 @@
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 3px;
-    min-inline-size: 0;
-  }
-
-  .tile .words {
-    gap: 6px;
-    padding: 9px 10px 8px;
+    gap: 7px;
+    min-block-size: 0;
+    padding: 12px 14px;
   }
 
   .meta {
     display: flex;
+    flex: none;
     align-items: center;
-    gap: 5px;
+    gap: 7px;
     min-inline-size: 0;
     color: var(--color-muted);
     font-size: var(--text-caption);
     font-weight: 500;
-    line-height: 14px;
+    line-height: 16px;
   }
 
   .name {
@@ -324,42 +340,72 @@
     white-space: nowrap;
   }
 
-  .fact {
+  .fact,
+  .state {
     flex: none;
     margin-inline-start: auto;
-    color: var(--color-text);
-    font-weight: 600;
+    color: var(--color-faint);
     font-variant-numeric: tabular-nums;
   }
 
-  .dot {
-    flex: none;
-    inline-size: 6px;
-    block-size: 6px;
-    border-radius: 50%;
-    background: var(--color-text);
+  .state {
+    color: var(--color-text);
+    font-weight: 600;
   }
 
-  .glyph {
+  .said {
     display: flex;
+    gap: 12px;
+    min-block-size: 0;
+  }
+
+  .thumb {
+    position: relative;
     flex: none;
-    color: var(--color-faint);
+    inline-size: 112px;
+    block-size: 63px;
+    overflow: hidden;
+    border-radius: var(--radius-inset);
+    background: var(--color-fill);
+  }
+
+  .disc.small {
+    inline-size: 24px;
+    block-size: 24px;
+    margin: -12px 0 0 -12px;
+  }
+
+  /* The title and the page's own words share one measure: a short title
+     leaves the words more lines. */
+  .body {
+    display: -webkit-box;
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
   }
 
   .title {
-    display: -webkit-box;
-    overflow: hidden;
-    font-size: var(--text-label);
+    font-size: 14px;
     font-weight: 600;
-    line-height: 15px;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    line-height: 19px;
+    letter-spacing: -0.005em;
   }
 
-  .tile .title {
-    font-size: var(--text-body);
-    line-height: 17px;
+  .lead .title {
+    font-size: var(--text-card-title);
+    line-height: 20px;
+  }
+
+  .text {
+    color: var(--color-muted);
+    font-size: 12.5px;
+    line-height: 18px;
+  }
+
+  .text.quiet {
+    color: var(--color-faint);
   }
 
   .visited .title {
@@ -367,9 +413,19 @@
     font-weight: 500;
   }
 
+  .chips {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 6px;
+    block-size: 26px;
+    margin-block-start: auto;
+    overflow: hidden;
+  }
+
   .chevron {
     position: absolute;
-    inset-block-start: calc(50% - 12px);
+    inset-block-start: 52px;
     inset-inline-end: -12px;
     display: flex;
     opacity: 0;

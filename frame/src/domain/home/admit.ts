@@ -338,7 +338,10 @@ function drawsMap(search: HomeSearchV1_Serialize, map: MapState) {
 
 /** How a search's map is admitted, once its code is fetched: v2's destinations, glances and lead. */
 export type MapAdmission = (
-  asked: Omit<MapSearch, "kind" | "destinations" | "lead" | "place" | "state" | "failure" | "more">,
+  asked: Omit<
+    MapSearch,
+    "kind" | "destinations" | "lead" | "place" | "state" | "failure" | "more" | "spread"
+  >,
   search: HomeSearchV1_Serialize,
   map: MapState,
   placeOf: (slot: 0 | 1) => Place,

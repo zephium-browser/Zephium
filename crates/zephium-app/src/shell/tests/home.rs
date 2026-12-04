@@ -6912,3 +6912,82 @@ fn pins_open_a_separate_live_slot_and_unpin_preserves_the_ceiling() {
         DeskResponseV1::Applied
     ));
 }
+
+#[test]
+fn a_spread_maps_the_page_a_tab_shows_and_reads_only_that_page() {
+    let (mut shell, engine, maps, _seen) = home_shell(Ok(MapKind::Destinations));
+    let refused = shell.handle_operation(Command::Run("page.spread".into()));
+    assert_eq!(refused.outcome, OperationOutcome::Rejected, "Home itself");
+    run_from_home(&mut shell, "docs.rs", "url", false);
+    let tab = front(&shell);
+    loaded(&mut shell, tab, "http://plain.example/");
+    assert!(!shell.is_home_tab(tab));
+    let refused = shell.handle_operation(Command::Run("page.spread".into()));
+    assert_eq!(refused.outcome, OperationOutcome::Rejected, "not https");
+    assert!(maps.started.lock().unwrap().is_empty());
+
+    let url = url::Url::parse("https://garden.example/guides").unwrap();
+    commit_url(&mut shell, tab, url.as_str());
+    shell.handle(Command::Engine(EngineEvent::LoadingChanged {
+        id: tab,
+        loading: true,
+    }));
+    let refused = shell.handle_operation(Command::Run("page.spread".into()));
+    assert_eq!(refused.outcome, OperationOutcome::Rejected, "still loading");
+    loaded(&mut shell, tab, url.as_str());
+    shell.handle(Command::Engine(EngineEvent::TitleChanged {
+        id: tab,
+        title: "Garden guides".into(),
+    }));
+    let spread = shell.handle_operation(Command::Run("page.spread".into()));
+    assert_ne!(spread.outcome, OperationOutcome::Rejected);
+    let started = maps.started.lock().unwrap().clone();
+    assert_eq!(started.len(), 1);
+    let page = started[0].page.clone().expect("a spread names its page");
+    assert_eq!((page.tab, &page.url), (tab, &url));
+    let search = shell
+        .home_records()
+        .unwrap()
+        .searches
+        .iter()
+        .find(|search| search.kind == SearchKind::Spread)
+        .cloned()
+        .unwrap();
+    assert_eq!(search.text, "Garden guides");
+    let map = search.map.unwrap();
+
+    let elsewhere = read(&mut shell, |done| HomeCommand::ReadPage {
+        map,
+        page: crate::home::SpreadPage {
+            tab,
+            url: url::Url::parse("https://garden.example/other").unwrap(),
+        },
+        done,
+    });
+    assert_eq!(
+        elsewhere.try_recv().unwrap(),
+        Err(ResultsRefusal::Redirected)
+    );
+    let unknown = read(&mut shell, |done| HomeCommand::ReadPage {
+        map: MapId(map.0 + 99),
+        page: page.clone(),
+        done,
+    });
+    assert_eq!(unknown.try_recv().unwrap(), Err(ResultsRefusal::Unknown));
+    assert!(reads(&engine).is_empty());
+
+    let answer = read(&mut shell, |done| HomeCommand::ReadPage {
+        map,
+        page: page.clone(),
+        done,
+    });
+    assert_eq!(reads(&engine).len(), 1, "the person's own tab is read once");
+    answered(
+        &mut shell,
+        tab,
+        read_id(&engine, 0),
+        url.as_str(),
+        "<main><a href=\"/soil\">Soil</a></main>",
+    );
+    assert_eq!(answer.try_recv().unwrap().unwrap().url, url);
+}

@@ -113,6 +113,8 @@ pub enum SearchKind {
     Other,
     /// An address or app opened from Home's field: one line, no results.
     Address,
+    /// A page the person had open, spread into a map of its links.
+    Spread,
 }
 
 /// The row of a map a page was opened from.

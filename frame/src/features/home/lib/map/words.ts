@@ -73,6 +73,25 @@ export function glanceText(destination: Destination): string | null {
   return destination.snippet?.trim() || null;
 }
 
+const same = (a: string, b: string) =>
+  a.toLowerCase().replace(/\W+/gu, "") === b.toLowerCase().replace(/\W+/gu, "");
+
+/**
+ * What a card says under its title: the page's own first words once read,
+ * else the engine's words for it; while it is read, or when it could not be,
+ * a quiet line that says so.
+ */
+export function cardText(destination: Destination): { text: string | null; quiet: boolean } {
+  const snippet = destination.snippet?.trim() || null;
+  const own = glanceOf(destination)?.text?.trim() || null;
+  const text = own ?? snippet;
+  if (text && !same(text, destination.title)) return { text, quiet: false };
+  if (destination.glance === "reading") return { text: m.map_reading_page(), quiet: true };
+  if (typeof destination.glance === "object" && "failed" in destination.glance)
+    return { text: m.map_unread(), quiet: true };
+  return { text: null, quiet: false };
+}
+
 export const kindOf = (destination: Destination): MapKind =>
   glanceOf(destination)?.kind ?? destination.kind;
 
@@ -205,6 +224,10 @@ export function factRow(fact: Fact): { label: string; value: string } {
 
 /** What the root says when its map could not be drawn, in plain words. */
 export function failureText(search: MapSearch): string {
+  if (search.spread)
+    return search.failure === "no_results" || search.failure === "missing"
+      ? m.map_spread_none()
+      : m.map_spread_unreadable();
   const engine = engineName(search.engine);
   switch (search.failure) {
     case "challenge":

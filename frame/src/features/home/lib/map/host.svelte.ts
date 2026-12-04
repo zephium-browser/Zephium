@@ -3,9 +3,10 @@ import type { Destination, Entry, HomeMaps, MapSearch } from "$domain/home";
 import { automationWatch } from "$session/automation-watch.svelte";
 import * as m from "$shared/i18n/messages";
 import type { HomeIntent } from "../intent";
-import { CARD, due, IDLE, shownNode, step, type CardEvent, type CardState } from "./card";
+import { due, IDLE, shownNode, step, type CardEvent, type CardState } from "./card";
 import { folds, touch, touchedAt } from "./fold";
 import { mapLayout, type SubItem } from "./layout";
+import { READABLE, WIDE } from "./size";
 import { Births } from "./branches";
 import { mapKeys } from "./keys";
 
@@ -39,21 +40,27 @@ export class MapHost {
   marked = $state.raw<{ search: string; entry: string } | null>(null);
   private readonly births = new Births();
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private prefetching: ReturnType<typeof setTimeout> | undefined;
   private focuser: ((stop: string) => void) | null = null;
   private readonly opened = Date.now();
   private readonly settling = new SvelteMap<string, ReturnType<typeof setTimeout>>();
 
   /** What only maps need of Home: readings and the ways a destination opens. */
   readonly domain: HomeMaps;
+  /** The room a window gives a map at rest: wide enough for more of it, and how tall it may stand. */
+  private room = $state(roomOf());
+  private readonly resized = () => {
+    const room = roomOf();
+    if (room.wide !== this.room.wide || room.tall !== this.room.tall) this.room = room;
+  };
 
   constructor(private readonly ports: MapHostPorts) {
     this.domain = ports.domain;
+    if (typeof window !== "undefined") window.addEventListener("resize", this.resized);
   }
 
   /** A map laid out from where its trunk was born, with its keyboard moves. */
   lay = (search: MapSearch) => {
-    const laid = mapLayout(search, this.births.of(search), this.expanded);
+    const laid = mapLayout(search, this.births.of(search), this.expanded, this.room);
     return { laid, keys: mapKeys(laid) };
   };
 
@@ -91,9 +98,6 @@ export class MapHost {
   }
 
   enter(search: string, id: string) {
-    clearTimeout(this.prefetching);
-    if (this.find(search, id)?.destination.glance === "deferred")
-      this.prefetching = setTimeout(() => void this.domain.glance(search, id), CARD.prefetch);
     this.send({ kind: "enter", node: keyOf(search, id) });
   }
 
@@ -103,7 +107,6 @@ export class MapHost {
   }
 
   leave(search: string, id: string, at?: { x: number; y: number }) {
-    clearTimeout(this.prefetching);
     this.send({ kind: "leave", node: keyOf(search, id), ...(at ? { at } : {}) });
   }
 
@@ -116,7 +119,6 @@ export class MapHost {
   }
 
   hide() {
-    clearTimeout(this.prefetching);
     if (this.card.mode !== "idle") this.send({ kind: "hide" });
   }
 
@@ -342,8 +344,8 @@ export class MapHost {
   }
 
   dispose() {
+    if (typeof window !== "undefined") window.removeEventListener("resize", this.resized);
     clearTimeout(this.timer);
-    clearTimeout(this.prefetching);
     for (const timer of this.settling.values()) clearTimeout(timer);
     this.settling.clear();
     this.card = IDLE;
@@ -354,4 +356,15 @@ export class MapHost {
 function split(key: string): [string, string] {
   const at = key.indexOf("/");
   return [key.slice(0, at), key.slice(at + 1)];
+}
+
+/** The desk's frame keeps its field above and its island below: a map stands between. */
+const FRAMED = 144;
+
+function roomOf() {
+  if (typeof window === "undefined") return { wide: false };
+  return {
+    wide: window.innerWidth >= WIDE,
+    tall: Math.round(Math.max(0, window.innerHeight - FRAMED) / READABLE / 40) * 40,
+  };
 }

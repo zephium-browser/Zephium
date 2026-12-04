@@ -43,6 +43,8 @@ pub struct MapRequest {
     /// Opaque; memos are kept apart per profile.
     pub profile: String,
     pub private: bool,
+    /// The page the person spread: its links are the map, read from their screen.
+    pub page: Option<Url>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -157,9 +159,10 @@ impl Driver {
         buffer: usize,
         custom_template: String,
     ) -> Result<(Self, mpsc::Receiver<Change>), StartRefusal> {
-        if map_intent(&request.query)
-            .map_err(|_| StartRefusal::Invalid)?
-            .is_none()
+        if request.page.is_none()
+            && map_intent(&request.query)
+                .map_err(|_| StartRefusal::Invalid)?
+                .is_none()
         {
             return Err(StartRefusal::NotAMap);
         }
@@ -176,8 +179,11 @@ impl Driver {
             sections: Sections::Asked,
             ..Config::default()
         };
-        let (mut session, effects) =
-            Session::start(config, &request.query).map_err(|_| StartRefusal::Invalid)?;
+        let (mut session, effects) = match request.page {
+            Some(page) => Session::spread(config, page),
+            None => Session::start(config, &request.query),
+        }
+        .map_err(|_| StartRefusal::Invalid)?;
         if !request.private {
             session.set_destination_cache(io.memo.destination_cache(&request.profile));
         }

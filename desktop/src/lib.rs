@@ -4664,6 +4664,13 @@ fn execute_tab_menu_action(
     };
     match action {
         "reload" => dispatch_operation(app, &shell, Command::Reload(id)),
+        "spread" => dispatch_operation(
+            app,
+            &shell,
+            Command::Home(Box::new(zephium_app::home::HomeCommand::SpreadPage {
+                tab: id,
+            })),
+        ),
         "close" => dispatch_operation(app, &shell, Command::Close(id)),
         "duplicate" => dispatch_operation(app, &shell, tab_action(TabAction::Duplicate)),
         "bookmark" => dispatch_operation(app, &shell, tab_action(TabAction::Bookmark)),
@@ -6949,6 +6956,7 @@ fn build_menu(
         .item(&item("desk.overview")?)
         .item(&item("desk.previousMoment")?)
         .item(&item("desk.nextMoment")?)
+        .item(&item("page.spread")?)
         .separator()
         .item(&item("sidebar.toggleCompact")?)
         .item(&appearance)
@@ -7139,7 +7147,7 @@ const BOOKMARK_MENU_ACTION_IDS: [&str; 6] = [
     "bookmarkmenu.removeFolder",
 ];
 
-const TAB_MENU_ACTION_IDS: [&str; 14] = [
+const TAB_MENU_ACTION_IDS: [&str; 15] = [
     "tabmenu.reload",
     "tabmenu.duplicate",
     "tabmenu.copyLink",
@@ -7154,8 +7162,10 @@ const TAB_MENU_ACTION_IDS: [&str; 14] = [
     "tabmenu.unmute",
     "tabmenu.stopCapture",
     "tabmenu.clearSiteData",
+    "tabmenu.spread",
 ];
 const TAB_MENU_CLEAR_SITE_DATA: usize = 13;
+const TAB_MENU_SPREAD: usize = 14;
 
 /// What the tab menu can offer for the tab it opens on, as the sidebar sees
 /// it. Only availability: the shell checks every action again.
@@ -7338,6 +7348,7 @@ fn build_tab_menu(
     let reload = item(0, "Refresh", true)?;
     let duplicate = item(1, "Duplicate Tab", context.page)?;
     let copy_link = item(2, "Copy Link", context.page)?;
+    let spread = item(TAB_MENU_SPREAD, "Spread This Page", context.page)?;
     let bookmark = item(3, "Bookmark Tab", context.page)?;
     let clear_site_data = item(
         TAB_MENU_CLEAR_SITE_DATA,
@@ -7379,6 +7390,7 @@ fn build_tab_menu(
         &reload,
         &duplicate,
         &copy_link,
+        &spread,
         &bookmark,
         &clear_site_data,
         &first,
@@ -10359,7 +10371,8 @@ mod tests {
                 "tabmenu.mute",
                 "tabmenu.unmute",
                 "tabmenu.stopCapture",
-                "tabmenu.clearSiteData"
+                "tabmenu.clearSiteData",
+                "tabmenu.spread"
             ]
         );
         assert_eq!(

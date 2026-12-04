@@ -245,6 +245,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         Group::Edit,
     ),
     command(
+        "page.spread",
+        "Spread This Page",
+        split("CmdOrCtrl+Shift+F", "Ctrl+Shift+U"),
+        Group::View,
+    ),
+    command(
         "page.autofillPassword",
         "AutoFill Password…",
         Keys::NONE,

@@ -9,7 +9,7 @@ use crate::home::ResultsState;
 use crate::home::{
     HomeCommand, HomeMaps, HomeMark, HomeMarks, HomePage, HomeRecords, MapKind, MapServices,
     MapStart, MarkRequests, PictureKey, PictureRef, Reply, ResultsDocument, ResultsRefusal,
-    ResultsReply,
+    ResultsReply, SpreadPage,
 };
 use zephium_core::home::{
     clipped, HomeMode, HomeNode, MapId, Origin, Page, PageRow, Search, SearchId, SearchKind,
@@ -375,6 +375,7 @@ impl Shell {
                 };
                 self.home_read_results(id, map, url, ready, done);
             }
+            HomeCommand::ReadPage { map, page, done } => self.home_read_page(map, page, done),
             HomeCommand::ReadAgain { map, done } => {
                 let Some(id) = self.home.searches.by_map(map).map(|s| s.id) else {
                     return done.finish(Err(ResultsRefusal::Unknown));
@@ -418,6 +419,9 @@ impl Shell {
     pub(super) fn home_intent(&mut self, command: HomeCommand) -> OperationDisposition {
         if !self.home_on() && !self.classic_map_field() {
             return operation_result(OperationOutcome::Rejected, OperationReason::HomeUnavailable);
+        }
+        if let HomeCommand::SpreadPage { tab } = command {
+            return self.home_spread(tab);
         }
         let search = match &command {
             HomeCommand::OpenPage { search, .. }
@@ -815,7 +819,12 @@ impl Shell {
         let Some(maps) = self.home.maps.clone() else {
             return false;
         };
-        let Some(record) = self.home.searches.get(search) else {
+        let Some(record) = self
+            .home
+            .searches
+            .get(search)
+            .filter(|record| record.kind != SearchKind::Spread)
+        else {
             return false;
         };
         let Some(old) = record.map.filter(|map| match maps.results_state(*map) {
@@ -860,6 +869,7 @@ impl Shell {
             engine,
             query,
             custom_template: self.search.custom_url.clone(),
+            page: None,
         };
         if maps.start(start).is_err() {
             return false;
@@ -959,7 +969,9 @@ impl Shell {
                 self.home
                     .searches
                     .get(*id)
-                    .filter(|_| context.source_moment.is_none())
+                    .filter(|search| {
+                        context.source_moment.is_none() && search.kind != SearchKind::Spread
+                    })
                     .and_then(|search| search.map)
                     .is_some_and(|map| {
                         maps.holds(map)
@@ -1018,6 +1030,7 @@ impl Shell {
             private: self.incognito_profile(profile),
             engine,
             query: query.to_owned(),
+            page: None,
         };
         let kind = match maps.start(request).ok()? {
             MapKind::Place => SearchKind::Place,
@@ -1217,11 +1230,10 @@ impl Shell {
             .searches
             .same(profile, space, self.search.engine, text)
             .filter(|id| {
-                self.home
-                    .searches
-                    .get(*id)
-                    .is_some_and(|s| s.engine == self.search.engine)
-                    && !self.desk_search_is_durable(*id)
+                self.home.searches.get(*id).is_some_and(|s| {
+                    s.engine == self.search.engine
+                        && (s.kind == SearchKind::Spread) == (kind == SearchKind::Spread)
+                }) && !self.desk_search_is_durable(*id)
                     && !self.desk_search_unsaved(*id)
             })
         {
@@ -1942,6 +1954,133 @@ impl Shell {
         if ready {
             self.home_read_document(map);
         }
+    }
+
+    /// Spreads the page a tab of the focused space shows into a map of its
+    /// links, on that space's desk. The page is read from the tab as it is.
+    pub(super) fn home_spread(&mut self, tab: ItemId) -> OperationDisposition {
+        let unavailable = || {
+            operation_result(
+                OperationOutcome::Rejected,
+                OperationReason::HomeTargetUnavailable,
+            )
+        };
+        let Some(maps) = self.home.maps.clone().filter(|_| self.home_on()) else {
+            return operation_result(OperationOutcome::Rejected, OperationReason::HomeUnavailable);
+        };
+        let Some(window) = self.windows.focused() else {
+            return unavailable();
+        };
+        let (window_id, profile, space) = (window.id, window.profile, window.space);
+        if !self.item_in_scope(tab, profile, space) || self.is_home_tab(tab) {
+            return unavailable();
+        }
+        let Some((url, title)) = self.items.tab(tab).and_then(|state| {
+            let url = state
+                .url
+                .clone()
+                .filter(|url| url.scheme() == "https" && url.host_str().is_some())?;
+            (state.has_view() && !state.loading).then(|| (url, state.title.clone()))
+        }) else {
+            return unavailable();
+        };
+        if self.desk_search_capacity() {
+            return operation_result(
+                OperationOutcome::Rejected,
+                OperationReason::ItemLimitReached,
+            );
+        }
+        self.desk_hydrate();
+        let text = Some(title.trim())
+            .filter(|title| !title.is_empty())
+            .or(url.host_str())
+            .unwrap_or_default()
+            .to_owned();
+        let search = self.home_record(profile, space, &text, SearchKind::Spread);
+        let map = MapId(self.home.next());
+        let request = MapStart {
+            custom_template: self.search.custom_url.clone(),
+            map,
+            search,
+            window: window_id,
+            profile,
+            private: self.incognito_profile(profile),
+            engine: self.search.engine,
+            query: text,
+            page: Some(SpreadPage { tab, url }),
+        };
+        if maps.start(request).is_err() {
+            self.home_forget(search);
+            return unavailable();
+        }
+        let gone = self
+            .home
+            .searches
+            .get_mut(search)
+            .and_then(|record| record.map.replace(map));
+        if let Some(old) = gone {
+            if let Some(read) = self.home.reads.remove(&old) {
+                read.done.finish(Err(ResultsRefusal::Unknown));
+            }
+            maps.forget(old);
+        }
+        let durability = self.desk_save_search_from(search, true, None);
+        if let Err(error) = durability {
+            if !self.desk_search_unsaved(search) {
+                self.home_forget(search);
+                return operation_result(OperationOutcome::Rejected, desk_refusal(error));
+            }
+        }
+        self.home_changed(profile, space);
+        self.home_show(search, None);
+        match durability {
+            Ok(()) if self.incognito_profile(profile) || self.desk_search_is_durable(search) => {
+                operation_result(OperationOutcome::Applied, OperationReason::HomeMapStarted)
+            }
+            Ok(()) => operation_result(OperationOutcome::Deferred, OperationReason::HomeMapStarted),
+            Err(error) => operation_result(OperationOutcome::Deferred, desk_refusal(error)),
+        }
+    }
+
+    /// Reads the page a spread names from the person's own tab, only while
+    /// that tab still shows exactly that page.
+    fn home_read_page(&mut self, map: MapId, page: SpreadPage, done: ResultsReply) {
+        let Some(search) = self
+            .home
+            .searches
+            .by_map(map)
+            .filter(|search| search.kind == SearchKind::Spread)
+            .map(|search| search.id)
+        else {
+            return done.finish(Err(ResultsRefusal::Unknown));
+        };
+        let shown = self
+            .items
+            .tab(page.tab)
+            .filter(|state| state.has_view() && !state.loading)
+            .and_then(|state| state.url.as_ref());
+        if shown != Some(&page.url) {
+            return done.finish(Err(ResultsRefusal::Redirected));
+        }
+        if let Some(old) = self.home.reads.remove(&map) {
+            old.done.finish(Err(ResultsRefusal::Unavailable));
+        }
+        if self.home.reads.len() >= MAX_PENDING_READS {
+            return done.finish(Err(ResultsRefusal::Unavailable));
+        }
+        self.home.reads.insert(
+            map,
+            PendingRead {
+                search,
+                from_map: true,
+                continuation: Some(page.url),
+                tab: page.tab,
+                read: None,
+                ready: None,
+                done,
+            },
+        );
+        self.home_read_document(map);
     }
 
     fn home_read_again(&mut self, id: SearchId, map: MapId, done: ResultsReply) {

@@ -7,6 +7,10 @@ pub const MAX_FETCHES: usize = 64;
 pub const MAX_HOST_FETCHES: usize = 12;
 pub const MAX_CONCURRENT: usize = 6;
 pub const MAX_HOST_CONCURRENT: usize = 2;
+/// A spread page's links mostly share its site: each may be read once, and its robots.
+pub const MAX_SPREAD_HOST_FETCHES: usize = crate::spread::MAX_SPREAD + 2;
+/// Reads a spread runs at once.
+pub const SPREAD_CONCURRENT: u32 = 4;
 pub const MAX_TOTAL_BYTES: u64 = 14 * 1024 * 1024;
 pub const MAX_GLANCE_BYTES: usize = DocLimits::GLANCE.input_bytes as usize;
 pub const MAX_HTML_BYTES: usize = DocLimits::SITE_PAGE.input_bytes as usize;

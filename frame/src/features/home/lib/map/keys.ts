@@ -77,5 +77,15 @@ export function mapKeys(laid: MapLaid): Map<string, MapMoves> {
       });
     }
   }
+  const rest = laid.rest;
+  if (rest) {
+    const last = items.at(-1)?.[0]?.stops.at(-1) ?? laid.head;
+    moves.set(rest.stop, { up: last, left: laid.head, ...ends });
+    for (const column of items.at(-1) ?? [])
+      for (const stop of column.stops) {
+        const own = moves.get(stop);
+        if (own && !own.down) own.down = rest.stop;
+      }
+  }
   return moves;
 }

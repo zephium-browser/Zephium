@@ -92,6 +92,48 @@ pub struct Glance {
     pub readable: bool,
 }
 
+/// What a video page shows without being read: its still, from the video's
+/// own address. Video sites ask cookieless readers to consent first.
+pub fn video_still(url: &Url) -> Option<Glance> {
+    let host = url
+        .host_str()?
+        .trim_start_matches("www.")
+        .trim_start_matches("m.");
+    let path = url.path().trim_matches('/');
+    let id = match host {
+        "youtube.com" | "youtube-nocookie.com" => match path.split_once('/') {
+            None if path == "watch" => url
+                .query_pairs()
+                .find(|(key, _)| key == "v")
+                .map(|(_, value)| value.into_owned())?,
+            Some(("shorts" | "embed" | "live", id)) => id.to_owned(),
+            _ => return None,
+        },
+        "youtu.be" => path.to_owned(),
+        _ => return None,
+    };
+    let valid = id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !valid {
+        return None;
+    }
+    Some(Glance {
+        title: None,
+        site: None,
+        text: None,
+        text_source: TextSource::Description,
+        published: None,
+        author: None,
+        kind: Some(Kind::Video),
+        facts: Vec::new(),
+        picture: Url::parse(&format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")).ok(),
+        icon: None,
+        readable: false,
+    })
+}
+
 impl Glance {
     pub fn has_content(&self) -> bool {
         self.title.is_some()
@@ -490,6 +532,28 @@ pub(crate) fn unix_now() -> u64 {
         .map_or(0, |t| t.as_secs())
 }
 
+/// A lead without the pronunciation an encyclopedia puts after a name.
+fn unspoken(text: &str) -> String {
+    const SOUNDS: &[char] = &[
+        'ˈ', 'ˌ', 'ə', 'ɪ', 'ɛ', 'ʊ', 'ʃ', 'ʒ', 'θ', 'ð', 'ŋ', 'ɑ', 'ɔ', 'æ', 'ː',
+    ];
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('(') {
+        let Some(close) = rest[open..].find(')').map(|at| open + at) else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        if !rest[open..close].contains(SOUNDS) {
+            out.push_str(&rest[open..=close]);
+        }
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    let spoken = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    spoken.replace(" ,", ",").replace(" .", ".")
+}
+
 pub fn glance_at(doc: &Doc, now: u64) -> Glance {
     from_content(doc, now, &Content::new(doc))
 }
@@ -510,6 +574,7 @@ pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
     });
     let mut text_source = TextSource::Lead;
     let text = lead
+        .map(|text| unspoken(&text))
         .or_else(|| {
             let text = head
                 .description

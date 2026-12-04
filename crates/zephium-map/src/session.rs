@@ -218,6 +218,8 @@ pub struct Session {
     landings: BTreeMap<String, Vec<(Job, FetchResult)>>,
     hosts: BTreeMap<String, u32>,
     results_url: Option<Url>,
+    /// The page the person spread: its links are the map, read once from their screen.
+    spread: Option<Url>,
     destinations: Vec<destinations::Destination>,
     stopped_hosts: BTreeSet<String>,
     reserved: BTreeMap<Id, u32>,
@@ -334,6 +336,28 @@ impl Session {
         s.pending.insert(id, Pending::Results);
         s.counts(Phase::Results).started += 1;
         out.push(Effect::LoadResults { id, url });
+        Ok((s, out))
+    }
+
+    /// A map of the links a page shows: the page is read from the person's
+    /// screen once, then only the links a stranger may open are read.
+    pub fn spread(mut cfg: Config, page: Url) -> Result<(Self, Vec<Effect>), QueryError> {
+        if page.scheme() != "https" || page.as_str().len() > crate::key::MAX_URL_BYTES {
+            return Err(QueryError::Search);
+        }
+        cfg.destinations = true;
+        cfg.sections = Sections::Asked;
+        cfg.concurrent = cfg.concurrent.min(SPREAD_CONCURRENT);
+        let mut s = Self::new(cfg, None);
+        // Only a spread reads more of one site than a search may: its links share the page's site.
+        s.cfg.host_fetches = MAX_SPREAD_HOST_FETCHES as u32;
+        let mut out = Vec::new();
+        let id = s.id();
+        s.results_url = Some(page.clone());
+        s.spread = Some(page.clone());
+        s.pending.insert(id, Pending::Results);
+        s.counts(Phase::Results).started += 1;
+        out.push(Effect::LoadResults { id, url: page });
         Ok((s, out))
     }
 
@@ -468,6 +492,7 @@ impl Session {
             successful_glances: 0,
             declared_pictures: 0,
             results_url: None,
+            spread: None,
             destinations: Vec::new(),
             stopped_hosts: BTreeSet::new(),
             reserved: BTreeMap::new(),
@@ -603,6 +628,13 @@ impl Session {
         Seed::official(&self.read(doc, &read).ok()?)
     }
     fn results(&mut self, doc: Doc, out: &mut Vec<Effect>) -> Result<(), Failure> {
+        if let Some(page) = &self.spread {
+            let layer = crate::spread::links(&doc, page);
+            self.destinations = destinations::spread(&layer);
+            self.emit(MapEvent::FirstLayer { layer }, out);
+            self.publish_destinations(0, false, out);
+            return Ok(());
+        }
         let query = self.query.as_ref().ok_or(Failure::Unreadable)?;
         let layer = match results::read_results_with_stats(
             self.cfg.engine,
@@ -751,6 +783,14 @@ impl Session {
         for index in start..self.destinations.len() {
             let url = self.destinations[index].url.clone();
             let host = origin(&url);
+            if let Some(still) = glance::video_still(&url) {
+                self.glanced(index, still, out);
+                continue;
+            }
+            // A spread page's links may carry the person's session: only public ones are read.
+            if self.spread.is_some() && !crate::spread::public(&url) {
+                continue;
+            }
             let id = &self.destinations[index].id;
             let cache = self.destination_cache.as_ref();
             if !self.robots.contains_key(&host) {

@@ -57,6 +57,7 @@ pub(crate) enum HomeSearchKindV1 {
     Compare,
     Other,
     Address,
+    Spread,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 use tokio::time::{self, Instant};
-use zephium_app::home::{HomeCommand, Reply, ResultsDocument, ResultsRefusal};
+use zephium_app::home::{HomeCommand, Reply, ResultsDocument, ResultsRefusal, SpreadPage};
 use zephium_core::home::MapId;
 use zephium_core::ports::engine::DocumentReadRefusal;
 use zephium_core::search::SearchEngine;
@@ -256,6 +256,73 @@ impl ResultsSource for ShellResults {
             let _abandon = Abandon(source.dispatch.clone(), source.map);
             let result = source.read(url, started).await;
             source.stats().results_ms = spent(started);
+            result
+        })
+    }
+}
+
+/// The page a person spread, as their own tab shows it: read once, never
+/// loaded again, and refused once the tab shows anything else.
+#[derive(Clone)]
+pub(super) struct SpreadSource {
+    pub(super) dispatch: Dispatch,
+    pub(super) map: MapId,
+    pub(super) page: SpreadPage,
+    pub(super) stats: Arc<Mutex<ReadStats>>,
+}
+
+impl SpreadSource {
+    fn dropped(&self, class: &'static str, failure: Failure) -> Failure {
+        *self
+            .stats
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .dropped
+            .entry(class)
+            .or_default() += 1;
+        failure
+    }
+
+    async fn read(&self, url: tauri::Url) -> Result<ResultsPage, Failure> {
+        if url != self.page.url {
+            return Err(self.dropped("not_spread", Failure::Unavailable));
+        }
+        let (done, answer) = reply();
+        if !(self.dispatch)(Command::Home(Box::new(HomeCommand::ReadPage {
+            map: self.map,
+            page: self.page.clone(),
+            done,
+        }))) {
+            return Err(self.dropped("load_dispatch", Failure::Unavailable));
+        }
+        match time::timeout(RESULTS_READ_TIMEOUT, answer).await {
+            Err(_) => Err(self.dropped("read_timeout", Failure::Timeout)),
+            Ok(Err(_)) => Err(self.dropped("reply_dropped", Failure::Unavailable)),
+            Ok(Ok(Err(error))) => {
+                let (class, failure) = refusal(error);
+                Err(self.dropped(class, failure))
+            }
+            Ok(Ok(Ok(document))) if document.url == self.page.url => Ok(ResultsPage {
+                url: document.url,
+                html: document.html.0,
+                truncated: document.truncated,
+            }),
+            Ok(Ok(Ok(_))) => Err(self.dropped("redirected", Failure::Unavailable)),
+        }
+    }
+}
+
+impl ResultsSource for SpreadSource {
+    fn load(&self, url: tauri::Url) -> Reading<Result<ResultsPage, Failure>> {
+        let source = self.clone();
+        Box::pin(async move {
+            let started = Instant::now();
+            let result = source.read(url).await;
+            source
+                .stats
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .results_ms = spent(started);
             result
         })
     }

@@ -14,18 +14,10 @@
   .wash {
     position: absolute;
     inset: 0;
-    background: linear-gradient(
-      160deg,
-      color-mix(in oklab, var(--color-text) 6%, var(--home-object)),
-      color-mix(in oklab, var(--color-text) 2%, var(--home-object))
-    );
+    background: var(--color-fill);
   }
 
   .wash.tinted {
-    background: linear-gradient(
-      160deg,
-      color-mix(in oklab, var(--tint) 18%, var(--home-object)),
-      color-mix(in oklab, var(--tint) 6%, var(--home-object))
-    );
+    background: color-mix(in oklab, var(--tint) 10%, var(--home-object));
   }
 </style>

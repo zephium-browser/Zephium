@@ -1252,6 +1252,10 @@ impl Shell {
                     mutation_result(native)
                 },
             ),
+            "page.spread" => active.map_or_else(
+                || operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow),
+                |id| self.home_spread(id),
+            ),
             "page.viewSource" => self.operation_view_source(),
             "page.save" => self.operation_save_page(),
             "page.autofillPassword" => self.operation_autofill_password(),
