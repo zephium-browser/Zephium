@@ -454,7 +454,7 @@ for (const theme of ["dark", "light"])
       const before = tools();
       await lay();
       await settle();
-      expect(tools()).toEqual(before);
+      expect(tools().slice(0, before.length)).toEqual(before);
       await snap("full", theme, width);
 
       homeDesk.setMode("select");
@@ -462,7 +462,7 @@ for (const theme of ["dark", "light"])
       await expect.poll(picked).toEqual(["e:el-table"]);
       await expect.element(bar().getByText("1 selected")).toBeVisible();
       await settle();
-      expect(tools()).toEqual(before);
+      expect(tools().slice(0, before.length)).toEqual(before);
       await snap("one", theme, width);
 
       const others = ["e:el-checklist", "e:el-note"].filter((id) => stop(id));

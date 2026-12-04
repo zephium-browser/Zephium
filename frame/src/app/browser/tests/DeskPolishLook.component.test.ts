@@ -142,7 +142,7 @@ const field = () => document.querySelector<HTMLElement>("[data-desk-field]")!;
 const deskField = () => document.querySelector<HTMLElement>('[data-desk-field] [role="combobox"]')!;
 const current = () => document.querySelector('.work-canvas .open[aria-current="true"]');
 
-/** The thread in front stands whole between the field and the island, its card in view above. */
+/** The thread in front stands whole between the field and the island, the earlier threads' line over it. */
 function expectFramed() {
   const under = boxOf(field()).bottom;
   const island = boxOf(document.querySelector("[data-desk-foot]")!).top;
@@ -154,14 +154,14 @@ function expectFramed() {
     expect(piece.top).toBeGreaterThanOrEqual(under);
     expect(piece.bottom).toBeLessThanOrEqual(island);
   }
-  const card = boxOf(current()!);
-  expect(card.bottom).toBeGreaterThan(under);
-  for (const piece of pieces) expect(meets(card, piece)).toBe(false);
+  expect(current()).toBeNull();
+  const folds = all(".work-canvas .open").map(boxOf);
+  for (const fold of folds) for (const piece of pieces) expect(meets(fold, piece)).toBe(false);
   for (const root of all(".work-canvas .map .root").map(boxOf))
-    expect(card.bottom).toBeLessThanOrEqual(root.top);
+    for (const fold of folds) expect(fold.bottom).toBeLessThanOrEqual(root.top);
   const canvas = boxOf(document.querySelector(".work-canvas")!);
-  const left = Math.min(card.left, ...pieces.map((piece) => piece.left));
-  const right = Math.max(card.right, ...pieces.map((piece) => piece.right));
+  const left = Math.min(...pieces.map((piece) => piece.left));
+  const right = Math.max(...pieces.map((piece) => piece.right));
   const width = canvas.right - canvas.left;
   expect(Math.abs((left + right) / 2 - (canvas.left + canvas.right) / 2)).toBeLessThan(width * 0.1);
 }
@@ -281,7 +281,9 @@ for (const theme of ["light", "dark"])
       hold([arriving, ...searches()]);
       emitNativeEvent("homeChanged", { profile, space });
       await expect
-        .poll(() => current()?.textContent ?? "", { timeout: 10_000 })
+        .poll(() => document.querySelector(".work-canvas .map .root")?.textContent ?? "", {
+          timeout: 10_000,
+        })
         .toContain("tide tables lisbon");
       await settle();
       await page.screenshot({ path: `${shots}/arrival-${theme}-${width}.png` });
@@ -381,9 +383,20 @@ test("a page native is still laying follows the camera that moved meanwhile", as
   const screen = await openDesk([asking, ...searches()], [results]);
   const well = () => document.querySelector<HTMLElement>(".work-canvas .hole");
   await expect.poll(() => native.pane.show, { timeout: 10_000 }).toBe(1);
-  const out = page.getByRole("button", { name: "Zoom out" }).first();
-  await out.click();
-  await out.click();
+  // The person zooms out with a pinch: the island holds no zoom buttons.
+  const pane = document.querySelector<HTMLElement>(".work-canvas .svelte-flow__zoom")!;
+  const box = pane.getBoundingClientRect();
+  for (let step = 0; step < 6; step++)
+    pane.dispatchEvent(
+      new WheelEvent("wheel", {
+        deltaY: 60,
+        ctrlKey: true,
+        clientX: box.left + box.width / 2,
+        clientY: box.top + box.height / 2,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
   await settle(800);
   release();
   // Laid where the hole stands now, or taken down when the hole no longer has room.

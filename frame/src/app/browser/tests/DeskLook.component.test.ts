@@ -750,12 +750,13 @@ test("the day's line says what waits in the Inbox, and a word of it opens Tasks"
   expect(toolHost.activeTool()).not.toBe("inbox");
 });
 
-test("a quiet Inbox and a private window leave the day's line silent", async () => {
+test("a quiet Inbox leaves only what can be done here, and a private window says nothing", async () => {
   await page.viewport(1440, 900);
   let screen = await open();
   await expect.poll(() => document.querySelector(".desk .day-words")).not.toBeNull();
   await expect.poll(() => native.inboxCall.mock.calls.length).toBeGreaterThan(0);
-  expect(document.querySelector(".desk .line")).toBeNull();
+  await expect.poll(() => document.querySelector(".desk .line")?.textContent).toMatch(/^Search, /u);
+  expect(document.querySelector(".desk .line .fact")).toBeNull();
   close(screen);
   native.inboxCall.mockClear().mockResolvedValue(inboxCounts(3, 4));
   screen = await open({ private: true, tabs: [TABS[0]!] });
@@ -782,11 +783,12 @@ const agentSide = () => page.getByRole("radio", { name: "Agent", exact: true });
 const flip = "{Meta>}/{/Meta}";
 const markCount = () => document.querySelectorAll(".desk .field svg.agent-mark").length;
 
-test("⌘/ turns the dock's switch, and only Agent puts a quiet mark in the field", async () => {
+test("⌘/ turns the dock's switch; the + stays first and only Agent names whose words they become", async () => {
   await openOnDesk();
   const field = searchField();
   await expect.element(agentSide()).toHaveAttribute("aria-checked", "false");
   expect(markCount()).toBe(0);
+  await expect.poll(() => document.querySelector(".desk .field .lead[data-plus]")).not.toBeNull();
   await field.click();
   await userEvent.keyboard(flip);
   const ask = page.getByRole("combobox", { name: "Ask the agent" });
@@ -794,7 +796,8 @@ test("⌘/ turns the dock's switch, and only Agent puts a quiet mark in the fiel
   await expect.element(ask).toHaveAttribute("placeholder", "Ask an agent");
   await expect.element(agentSide()).toHaveAttribute("aria-checked", "true");
   await expect.poll(markCount).toBe(1);
-  expect(document.querySelector(".desk .field svg.agent-mark.quiet")).not.toBeNull();
+  expect(document.querySelector(".desk .field .end svg.agent-mark")).not.toBeNull();
+  expect(document.querySelector(".desk .field .lead[data-plus]")).not.toBeNull();
 
   await userEvent.keyboard(flip);
   await expect.element(field).toHaveFocus();

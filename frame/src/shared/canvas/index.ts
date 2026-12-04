@@ -30,7 +30,7 @@ export {
   merge,
   roundedPath,
   routedPoints,
-  tiePath,
+  tieRoute,
   type Point,
   type Route,
   type Side,

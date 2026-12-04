@@ -1,3 +1,4 @@
+import { createRawSnippet } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { preferences } from "$domain/preferences";
 import type { DeskComposer } from "$domain/work-environment";
@@ -503,7 +504,16 @@ test("the engine menu puts a shortcut's keyword in front of the query", async ()
   expect(screen.container.querySelector("[data-mark]")?.getAttribute("data-mark")).toBe("youtube");
 });
 
-async function agentField(refusal: string | null, start: "search" | "agent" = "agent") {
+const plusTool = createRawSnippet(() => ({
+  render: () =>
+    '<button type="button" class="plus-tool" aria-label="Add to the request">+</button>',
+}));
+
+async function agentField(
+  refusal: string | null,
+  start: "search" | "agent" = "agent",
+  { plus = false } = {},
+) {
   const draft = new SvelteMap([["text", ""]]);
   const submit = vi.fn(async () => {
     if (!refusal) draft.set("text", "");
@@ -523,6 +533,7 @@ async function agentField(refusal: string | null, start: "search" | "agent" = "a
     change,
     submit,
     dictate: () => {},
+    ...(plus ? { lead: plusTool } : {}),
   };
   const mode = { agent: start === "agent" };
   const open = vi.fn();
@@ -551,6 +562,19 @@ test("the field submits Agent words to the desk composer and keeps refused text"
   expect(native.run).not.toHaveBeenCalled();
   await expect.element(screen.getByText(refusal)).toBeVisible();
   await expect.element(input).toHaveValue("Compare these sites");
+});
+
+test("words that wrap onto a second line grow the field, though no line was broken", async () => {
+  await agentField(null);
+  const input = agentInput();
+  await input.click();
+  const field = input.element() as HTMLTextAreaElement;
+  const one = field.getBoundingClientRect().height;
+  const width = field.clientWidth;
+  // Wide letters, few of them: too short to wrap if they were narrow, and they still wrap.
+  await input.fill("W".repeat(Math.ceil(width / 10)));
+  await expect.poll(() => field.getBoundingClientRect().height).toBeGreaterThan(one);
+  expect(field.scrollHeight).toBeLessThanOrEqual(field.clientHeight + 1);
 });
 
 test("Shift+Enter breaks the line, and the field grows to six lines before it scrolls", async () => {
@@ -583,9 +607,10 @@ test("⌘Enter hands a search's words to the agent and sends them", async () => 
 });
 
 test("the dock opens into its strip while the field is in use; Escape folds it, then lets go", async () => {
-  const { screen, open } = await agentField(null, "search");
+  const { screen, open } = await agentField(null, "search", { plus: true });
   const field = page.getByRole("combobox");
   const strip = () => screen.container.querySelector<HTMLElement>(".strip")!;
+  expect(screen.container.querySelector(".lead .plus-tool")).not.toBeNull();
   await field.click();
   await expect.poll(() => strip().dataset.open).toBe("true");
   expect(open).toHaveBeenLastCalledWith(true);
@@ -605,6 +630,19 @@ test("the dock opens into its strip while the field is in use; Escape folds it, 
   document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   document.body.focus();
   await expect.poll(() => strip().dataset.open).toBe("false");
+});
+
+test("the desk's + stands first and hands what it adds to the agent; without one the engine does", async () => {
+  const { screen, set } = await agentField(null, "search", { plus: true });
+  const plus = screen.container.querySelector<HTMLElement>(".lead .plus-tool")!;
+  plus.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  expect(set).toHaveBeenCalledWith("agent");
+  screen.unmount();
+
+  const bare = await agentField(null, "search");
+  expect(bare.screen.container.querySelector(".lead .plus-tool")).toBeNull();
+  expect(bare.screen.container.querySelector(".lead .engine")).not.toBeNull();
+  expect(bare.screen.container.querySelector(".strip .engine-chip")).toBeNull();
 });
 
 test("without a desk the field keeps one line and its engine at the start", async () => {

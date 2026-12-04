@@ -100,13 +100,34 @@ const OUT: Record<Side, readonly [number, number]> = {
   left: [-1, 0],
 };
 
-/** A tie between two things nothing laid out: a cubic along their handles. */
-export function tiePath(sx: number, sy: number, from: Side, tx: number, ty: number, to: Side) {
-  const upright = from === "top" || from === "bottom";
-  const along = Math.max(24, (upright ? Math.abs(ty - sy) : Math.abs(tx - sx)) / 2);
-  const [ax, ay] = OUT[from];
-  const [bx, by] = OUT[to];
-  return `M ${sx},${sy} C ${sx + ax * along},${sy + ay * along} ${tx + bx * along},${ty + by * along} ${tx},${ty}`;
+/**
+ * A tie between two things nothing laid out, as a cable: it leaves each side
+ * square to it and turns only at right angles, never cutting across.
+ */
+export function tieRoute(from: Point, fromSide: Side, to: Point, toSide: Side): Point[] {
+  const STUB = 20;
+  const [ax, ay] = OUT[fromSide];
+  const [bx, by] = OUT[toSide];
+  const a = { x: from.x + ax * STUB, y: from.y + ay * STUB };
+  const b = { x: to.x + bx * STUB, y: to.y + by * STUB };
+  const across = (side: Side) => side === "left" || side === "right";
+  let middle: Point[];
+  if (across(fromSide) && across(toSide)) {
+    const x = Math.round((a.x + b.x) / 2);
+    middle = [
+      { x, y: a.y },
+      { x, y: b.y },
+    ];
+  } else if (!across(fromSide) && !across(toSide)) {
+    const y = Math.round((a.y + b.y) / 2);
+    middle = [
+      { x: a.x, y },
+      { x: b.x, y },
+    ];
+  } else middle = across(fromSide) ? [{ x: b.x, y: a.y }] : [{ x: a.x, y: b.y }];
+  if (Math.abs(from.y - to.y) < 1 && across(fromSide) && ax === -bx && (to.x - from.x) * ax > 0)
+    return [from, to];
+  return [from, a, ...middle, b, to];
 }
 
 /** Between two ends that no longer stand where their layout put them: across, down, across. */

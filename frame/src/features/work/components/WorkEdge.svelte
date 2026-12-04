@@ -4,7 +4,7 @@
   import { watchStill } from "$shared/lib/still";
   import { canvasArrival } from "../lib/canvas-context";
   import { duration, easing, reducedMotion, type Duration } from "$shared/lib/motion";
-  import { roundedPath, routedPoints, tiePath, type Route, type Side } from "$shared/canvas";
+  import { roundedPath, routedPoints, tieRoute, type Route, type Side } from "$shared/canvas";
   type Tone = "rest" | "thread" | "flow" | "relation";
   let {
     source,
@@ -33,16 +33,15 @@
    */
   const points = $derived(route ? routedPoints(route, corner(source), corner(target)) : null);
   const path = $derived(
-    points
-      ? roundedPath(points)
-      : tiePath(
-          sourceX,
-          sourceY,
+    roundedPath(
+      points ??
+        tieRoute(
+          { x: sourceX, y: sourceY },
           `${sourcePosition}` as Side,
-          targetX,
-          targetY,
+          { x: targetX, y: targetY },
           `${targetPosition}` as Side,
         ),
+    ),
   );
   let line = $state<SVGPathElement>();
   /** The stretches: the wrapper has no box, so visibility is read from the first. */

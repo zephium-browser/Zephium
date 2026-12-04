@@ -1,42 +1,12 @@
 import "$styles/global.css";
 import { createRawSnippet } from "svelte";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import { IS_MAC } from "$shared/platform";
-import type { DeskCard } from "$domain/desks";
 import Desk from "../components/Desk.svelte";
 import type { DeskStage } from "../lib/desk";
 import type { FieldAsk } from "../lib/field";
-
-const desks = vi.hoisted(() => ({ all: [] as DeskCard[] }));
-vi.mock("$domain/desks", async (original) => ({
-  ...(await original<typeof import("$domain/desks")>()),
-  desks: {
-    ready: true,
-    get all() {
-      return desks.all;
-    },
-    get current() {
-      return desks.all.find((one) => one.front) ?? null;
-    },
-    open: vi.fn(async () => ({ ok: true })),
-  },
-}));
-const card = (id: string, extra: Partial<DeskCard> = {}): DeskCard => ({
-  id,
-  revision: "1",
-  name: `Desk ${id}`,
-  titled: true,
-  requests: [],
-  searches: 1,
-  pages: 4,
-  unreadable: 0,
-  empty: false,
-  used: Date.now() - 86_400_000,
-  front: false,
-  ...extra,
-});
 
 const search = createRawSnippet(() => ({
   render: () => '<div class="dock"><input aria-label="Search" /></div>',
@@ -162,17 +132,13 @@ test("the ground follows the camera the canvas reports, and a still desk draws n
   expect(screen.container.querySelector(".ground canvas")).toBeNull();
 });
 
-test("the day's words and the clearing round the stacks fade as the fresh desk leaves rest", async () => {
-  desks.all = [card("here", { front: true, empty: true }), card("a"), card("b")];
+test("the day's line fades as the fresh desk leaves rest", async () => {
   const { screen, stage } = await mountWithStage({ fresh: true });
   const desk = screen.container.querySelector<HTMLElement>(".desk")!;
   const words = desk.querySelector<HTMLElement>(".day-words")!;
-  await expect.poll(() => words.querySelector(".measure")).not.toBeNull();
+  await expect.poll(() => words.querySelector(".line")).not.toBeNull();
   const rest = Math.round(desk.clientHeight * 0.34 + 156);
   expect(stage.rest).toBe(rest);
-
-  const ground = desk.querySelector<HTMLElement>(".ground")!;
-  const clearedStacks = () => ground.style.maskImage.match(/radial-gradient/g)?.length === 2;
 
   const work = { x: 0, y: 120, width: 448, height: 200 };
   const view = { x: desk.clientWidth / 2 - 192, y: rest - work.y, zoom: 1 };
@@ -180,8 +146,6 @@ test("the day's words and the clearing round the stacks fade as the fresh desk l
   stage.onviewport(view);
   await expect.poll(() => words.style.opacity).toBe("1");
   expect(words.inert).toBe(false);
-  await frame();
-  expect(clearedStacks()).toBe(true);
 
   stage.onwork({ ...work, y: work.y + 35 });
   await expect.poll(() => words.style.opacity).toBe("0.75");
@@ -192,7 +156,6 @@ test("the day's words and the clearing round the stacks fade as the fresh desk l
 
   stage.onviewport({ ...view, y: view.y - 71 });
   await expect.poll(() => words.inert).toBe(true);
-  await expect.poll(clearedStacks).toBe(false);
 
   stage.onviewport({ ...view, y: view.y - 140 });
   await expect.poll(() => words.style.opacity).toBe("0");
@@ -203,7 +166,6 @@ test("the day's words and the clearing round the stacks fade as the fresh desk l
   const empty = desk.querySelector<HTMLElement>(".day-words")!;
   expect(empty.style.opacity).toBe("1");
   expect(empty.inert).toBe(false);
-  desks.all = [];
 });
 
 test("the notch is 560 wide, and narrower by 160 on a narrow desk", async () => {
@@ -217,9 +179,7 @@ test("the notch is 560 wide, and narrower by 160 on a narrow desk", async () => 
     .toBe(`${screen.container.querySelector<HTMLElement>(".desk")!.clientWidth - 160}px`);
 });
 
-test("ArrowDown from the field reaches the first desk to continue, and ArrowUp comes back", async () => {
-  await page.viewport(1100, 700);
-  desks.all = [card("here", { front: true, empty: true }), card("a"), card("b")];
+test("ArrowDown from the field stays in the field: an empty desk holds nothing to walk to", async () => {
   let ask: FieldAsk | undefined;
   const field = createRawSnippet((given: () => FieldAsk) => ({
     render: () => '<div class="dock"><input aria-label="Search" /></div>',
@@ -227,17 +187,7 @@ test("ArrowDown from the field reaches the first desk to continue, and ArrowUp c
       ask = given();
     },
   }));
-  const screen = await render(Desk, { search: field, agentRefusal: null });
-  screen.container.style.blockSize = "600px";
-  const input = screen.getByRole("textbox", { name: "Search" });
-  await expect.poll(() => document.querySelectorAll(".stack").length).toBe(2);
-  await input.click();
-  expect(ask!.leave()).toBe(true);
-  expect(document.activeElement?.textContent).toContain("Desk a");
-  await userEvent.keyboard("{ArrowUp}");
-  await expect.element(input).toHaveFocus();
-  desks.all = [];
-  await screen.rerender({ docked: true });
+  await render(Desk, { search: field, agentRefusal: null });
   expect(ask!.leave()).toBe(false);
 });
 

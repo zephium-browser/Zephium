@@ -7,13 +7,11 @@
   import { IS_MAC } from "$shared/platform";
   import { reducedMotion } from "$shared/lib/motion";
   import SegmentedControl from "$shared/ui/SegmentedControl";
-  import { desks } from "$domain/desks";
   const loadDay = () => import("./DeskDay.svelte");
   import DeskGround from "./DeskGround.svelte";
   import { fieldWidth as fieldWidthFor, type FieldAsk, type FieldMode } from "../lib/field";
   import type { DeskStage } from "../lib/desk";
   import type { DayFact, DayFacts } from "../lib/day";
-  import { deskRow } from "../lib/layout";
   import { groundPath, tabShape, type Notch } from "../lib/ground";
 
   let {
@@ -25,7 +23,6 @@
     incognito = false,
     facts = null,
     onfact,
-    picture,
     away = false,
   }: {
     /** The one field, told whether it asks the agent. */
@@ -45,8 +42,6 @@
     /** What the system can truly say about the day; the day's line is silent without it. */
     facts?: Readonly<DayFacts> | null;
     onfact?: (fact: DayFact) => void;
-    /** Another desk's most recent page picture, where one is kept. */
-    picture?: (desk: string) => string | null;
   } = $props();
 
   /** The notch the field stands in: the window's own material reaching down into the desk. */
@@ -126,7 +121,8 @@
   let view = $state.raw<Viewport | null>(null);
   let work = $state.raw<Rect | null>(null);
   const stage: DeskStage = {
-    top: TOP + 20,
+    // What rests on the desk stands clear of the field and its dock, never under them.
+    top: NOTCH.height + DOCK.height + 8,
     enterAgent: () => ask.enter(),
     foot: 28,
     get rest() {
@@ -169,15 +165,7 @@
     const off = afar(view, work, start) + (restX === null ? 0 : Math.abs(view.x - restX));
     return Math.max(0, 1 - off / 140);
   });
-  // The desks an empty desk offers to continue, as the day's words count them.
-  let continuing = $derived(
-    worded && desks.ready && (!desks.current || desks.current.empty)
-      ? desks.all.filter((one) => !one.front && !one.empty && !one.archived).length
-      : 0,
-  );
-  let row = $derived(deskRow(width, height, continuing));
-  // The dots open round the field and, on an empty desk, round its stacks.
-  const clearStacks = $derived(near > 0.5 && row.count > 0);
+  // The dots open round the field.
   let clear = $derived([
     {
       x: (width - fieldWidth) / 2,
@@ -185,16 +173,9 @@
       width: fieldWidth,
       height: notch.height + dock.current.height,
     },
-    ...(clearStacks
-      ? [{ x: row.box.x - 16, y: row.box.y - 16, width: row.box.w + 32, height: row.box.h + 32 }]
-      : []),
   ]);
 
   let mode = $state<FieldMode>("search");
-  let dayWords = $state<HTMLElement>();
-  /** The first desk to continue, where the keyboard goes down from the field. */
-  const firstStack = () =>
-    near > 0.5 ? dayWords?.querySelector<HTMLElement>('[role="group"] button') : null;
   // The agent being taken away never leaves the switch on it.
   $effect(() => {
     if (agentRefusal !== null) untrack(() => (mode = "search"));
@@ -213,11 +194,7 @@
       if (agentRefusal === null) mode = "agent";
     },
     open: (on) => (open = on),
-    leave: () => {
-      const stack = firstStack();
-      stack?.focus();
-      return !!stack;
-    },
+    leave: () => false,
   };
   let field = $state<HTMLElement>();
   const pick = (next: string) => ask.set(next === "agent" ? "agent" : "search");
@@ -256,21 +233,12 @@
     {#if canvas}<div class="canvas">
         {@render canvas(stage)}
       </div>{/if}
-    {#if worded}<!-- ↑ from the stacks goes back up to the field. -->
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div
-        bind:this={dayWords}
-        class="day-words"
-        style:opacity={near}
-        inert={near < 0.5}
-        onkeydown={(event) => {
-          if (event.key !== "ArrowUp" || !(event.target as Element).closest('[role="group"]'))
-            return;
-          event.preventDefault();
-          typeHere();
-        }}
-      >
-        {#await loadDay() then { default: DeskDay }}<DeskDay {facts} {onfact} {picture} />{/await}
+    {#if worded}<div class="day-words" style:opacity={near} inert={near < 0.5}>
+        {#await loadDay() then { default: DeskDay }}<DeskDay
+            {facts}
+            {onfact}
+            agent={offered}
+          />{/await}
       </div>{/if}
   </div>
 
@@ -363,7 +331,7 @@
   .canvas {
     position: absolute;
     inset: 0;
-    mask-image: linear-gradient(to bottom, transparent 30px, black 78px);
+    mask-image: linear-gradient(to bottom, transparent 40px, black 88px);
   }
 
   .day-words {

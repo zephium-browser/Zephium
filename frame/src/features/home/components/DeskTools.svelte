@@ -49,13 +49,12 @@
     { mode: "move", icon: HandIcon, label: m.desk_tool_move, key: "H" },
     { mode: "select", icon: Cursor01Icon, label: m.desk_tool_select, key: "V" },
   ] as const;
-  const ADDS: { kind: DeskElementKind; icon: IconSvgElement; label: () => string; key: string }[] =
-    [
-      { kind: "note", icon: StickyNote03Icon, label: m.desk_add_note, key: "N" },
-      { kind: "checklist", icon: CheckListIcon, label: m.desk_add_checklist, key: "L" },
-      { kind: "table", icon: GridTableIcon, label: m.desk_add_table, key: "T" },
-      { kind: "calendar", icon: Calendar03Icon, label: m.desk_add_calendar, key: "C" },
-    ];
+  const ADDS: { kind: DeskElementKind; icon: IconSvgElement; label: () => string }[] = [
+    { kind: "note", icon: StickyNote03Icon, label: m.desk_add_note },
+    { kind: "checklist", icon: CheckListIcon, label: m.desk_add_checklist },
+    { kind: "table", icon: GridTableIcon, label: m.desk_add_table },
+    { kind: "calendar", icon: Calendar03Icon, label: m.desk_add_calendar },
+  ];
 
   let bar = $state<HTMLElement>();
   let primary = $state<HTMLElement>();
@@ -87,9 +86,8 @@
     }
     const key = event.key.toUpperCase();
     const to = MODES.find((one) => one.key === key);
-    const add = ADDS.find((one) => one.key === key);
+    // Nothing is put on the desk by a single key: only the pointer tools answer one.
     if (to) onmode(to.mode);
-    else if (add && !busy) onadd(add.kind);
     else return;
     event.preventDefault();
   }
@@ -144,7 +142,7 @@
     {#each ADDS as one (one.kind)}{@render tool(
         one.icon,
         one.label(),
-        one.key,
+        null,
         () => onadd(one.kind),
         undefined,
         busy,

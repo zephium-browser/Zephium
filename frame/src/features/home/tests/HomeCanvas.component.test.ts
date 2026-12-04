@@ -399,22 +399,23 @@ test("opening a folded search replaces the tree in front, whether it was asked t
   expect(intents).toEqual([]);
 });
 
-test("a folded search stands as a folded map's chip: a mark, its words, then opened pages or its site", async () => {
+test("a folded search stands as a folded map's chip: a mark, its words, then its sites' own marks", async () => {
   const newest = { ...fixture.arriving(2), at_ms: fixture.NOW - 60_000 };
   const grinders = fixture.grinders();
   const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
   const raycast = fixture.raycast();
   await mount(fixture.home([newest, grinders, raycast]));
   for (const [id, wire, marks] of [
-    ["s:q-grinders", grinders, ["S", "R", "Y"]],
-    ["s:q-raycast", raycast, ["R"]],
+    ["s:q-grinders", grinders, 3],
+    ["s:q-raycast", raycast, 1],
   ] as const) {
     const chip = stop(id)!;
     expect(chip.firstElementChild?.matches(".engine-mark, .glyph")).toBe(true);
     expect(chip.querySelector(".text")?.textContent).toBe(wire.text);
-    expect(
-      [...chip.querySelectorAll(".marks > *")].map((part) => part.textContent?.trim()),
-    ).toEqual(marks);
+    // Each site by its own picture or a quiet globe, never a letter.
+    const parts = [...chip.querySelectorAll(".marks > *")];
+    expect(parts).toHaveLength(marks);
+    for (const part of parts) expect(part.textContent?.trim()).toBe("");
     expect(chip.textContent).not.toContain(clock.format(new Date(wire.at_ms!)));
     expect(chip.parentElement!.style.blockSize).toBe("40px");
     expect(getComputedStyle(chip).borderRadius).not.toBe("0px");

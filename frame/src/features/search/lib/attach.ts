@@ -1,4 +1,3 @@
-import type { Snippet } from "svelte";
 import type { DeskComposer } from "$domain/work-environment";
 
 /** What the field's + can attach to a request. */
@@ -33,8 +32,6 @@ type FieldAttach = {
  * without them keeps its `lead` and `trail` where they were.
  */
 export type FieldComposer = DeskComposer & {
-  readonly model?: Snippet;
-  readonly voice?: Snippet;
   readonly attach?: FieldAttach;
 };
 

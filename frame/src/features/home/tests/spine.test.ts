@@ -60,37 +60,46 @@ function desk(
 }
 const trails = (nodes: readonly HomeNode[]) =>
   nodes.filter((node): node is Extract<HomeNode, { kind: "trail" }> => node.kind === "trail");
+/** Where the spine's line starts: its first thread or kept page. */
+const lineStart = (nodes: readonly HomeNode[]) =>
+  Math.min(
+    ...nodes
+      .filter((node) => node.kind === "trail" || node.kind === "address")
+      .map((node) => node.box.x),
+  );
 
 describe("the desk's time spine", () => {
-  it("stands every thread on one row, oldest at the left, ending just above the open thread's root", () => {
+  it("folds every earlier thread to one line over the open thread, oldest first from its root's edge", () => {
     const { threads: all, laid } = desk(fixture.today());
     const cards = trails(laid.nodes);
-    expect(cards.map((card) => card.thread.id)).toEqual(all.map((thread) => thread.id));
+    const newest = all.at(-1)!;
+    expect(cards.map((card) => card.thread.id)).toEqual(
+      all.slice(0, -1).map((thread) => thread.id),
+    );
+    expect(cards.some((card) => card.current)).toBe(false);
     expect(new Set(cards.map((card) => card.box.y)).size).toBe(1);
     for (let index = 1; index < cards.length; index++)
       expect(cards[index]!.box.x).toBeGreaterThan(
         cards[index - 1]!.box.x + cards[index - 1]!.box.width,
       );
-    const newest = all.at(-1)!;
-    expect(cards.find((card) => card.current)?.thread.id).toBe(newest.id);
     const root = laid.lanes[newest.moments[0]!.id]!.head;
-    const card = cards.find((one) => one.current)!;
-    expect(card.box.x + card.box.width).toBe(root.x + root.width);
-    expect(card.box.y + card.box.height).toBeLessThan(root.y);
+    expect(lineStart(laid.nodes)).toBe(root.x);
+    expect(cards[0]!.box.y + cards[0]!.box.height).toBeLessThan(root.y);
     expect(laid.nodes.some((node) => node.kind === "chip" || node.kind === "folded")).toBe(false);
   });
 
-  it("slides the row as one when another thread opens, its card then above that root", () => {
+  it("lays the other threads over the thread opened instead, from its root's edge", () => {
     const model = fixture.today();
     const before = desk(model);
-    const after = desk(model, { current: before.threads[0]!.id });
-    const spacing = (nodes: readonly HomeNode[]) =>
-      trails(nodes).map((card, _, all) => card.box.x - all[0]!.box.x);
-    expect(spacing(after.laid.nodes)).toEqual(spacing(before.laid.nodes));
-    const root = after.laid.lanes[before.threads[0]!.moments[0]!.id]!.head;
-    const card = trails(after.laid.nodes).find((one) => one.current)!;
-    expect(card.box.x + card.box.width).toBe(root.x + root.width);
-    expect(after.laid.lanes[before.threads[0]!.moments[0]!.id]).toBeDefined();
+    const opened = before.threads[0]!;
+    const after = desk(model, { current: opened.id });
+    const cards = trails(after.laid.nodes);
+    expect(cards.map((card) => card.thread.id)).toEqual(
+      before.threads.slice(1).map((thread) => thread.id),
+    );
+    const root = after.laid.lanes[opened.moments[0]!.id]!.head;
+    expect(lineStart(after.laid.nodes)).toBe(root.x);
+    expect(after.laid.lanes[opened.moments[0]!.id]).toBeDefined();
     expect(after.laid.lanes[before.threads.at(-1)!.moments[0]!.id]).toBeUndefined();
   });
 
@@ -119,10 +128,10 @@ describe("the desk's time spine", () => {
     });
     expect(laid.nodes.find((node) => node.id === `s:${moment}`)?.box).toMatchObject(put);
     const head = laid.lanes[moment]!.head;
-    const card = trails(laid.nodes).find((one) => one.current)!;
-    expect(card.box.x + card.box.width).toBe(head.x + head.width);
-    expect(trails(laid.nodes).map((one) => one.box.x - card.box.x)).toEqual(
-      trails(free.nodes).map((one) => one.box.x - trails(free.nodes).at(-1)!.box.x),
+    const first = trails(laid.nodes)[0]!;
+    expect(lineStart(laid.nodes)).toBe(head.x);
+    expect(trails(laid.nodes).map((one) => one.box.x - first.box.x)).toEqual(
+      trails(free.nodes).map((one) => one.box.x - trails(free.nodes)[0]!.box.x),
     );
   });
 
@@ -186,11 +195,12 @@ describe("the desk's time spine", () => {
     expect(laid.lanes["q-raycast"]!.box.y).toBe(0);
   });
 
-  it("walks the spine with the arrows and steps down into the thread open under it", () => {
+  it("walks the earlier threads with the arrows and steps down into the thread open under them", () => {
     const { threads: all, laid } = desk(fixture.today());
     const stop = (id: string) => laid.stops.find((one) => one.id === id)!;
-    const newest = trailStop(all.at(-1)!.id);
-    expect(stop(newest).moves.down).toBe(`s:${all.at(-1)!.moments[0]!.id}`);
+    const previous = trailStop(all.at(-2)!.id);
+    expect(laid.stops.some((one) => one.id === trailStop(all.at(-1)!.id))).toBe(false);
+    expect(stop(previous).moves.down).toBe(`s:${all.at(-1)!.moments[0]!.id}`);
     expect(stop(trailStop(all[0]!.id)).moves.left).toBeUndefined();
     expect(stop(trailStop(all[0]!.id)).moves.right).toBeDefined();
   });

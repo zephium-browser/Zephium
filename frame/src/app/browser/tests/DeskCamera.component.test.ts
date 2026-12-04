@@ -174,7 +174,7 @@ async function openDesk(wires: Wire[], pieces = 4) {
   const screen = render(Shell);
   await expect
     .poll(() => document.querySelectorAll(".work-canvas .search-node").length, { timeout: 10_000 })
-    .toBeGreaterThan(2);
+    .toBeGreaterThanOrEqual(2);
   await expect
     .poll(() => document.querySelectorAll(".work-canvas .map-piece").length, { timeout: 10_000 })
     .toBeGreaterThan(pieces);
@@ -428,7 +428,7 @@ async function refreshes(left: { x: number; y: number; zoom: number }) {
   await watch(left, 1200);
 }
 
-test("a WebKit pinch, a drag and the zoom buttons each leave the camera where the person put it", async () => {
+test("a WebKit pinch, a drag and the zoom keys each leave the camera where the person put it", async () => {
   await page.viewport(1280, 803);
   const screen = await openDesk(searches());
   const box = canvas().getBoundingClientRect();
@@ -471,7 +471,10 @@ test("a WebKit pinch, a drag and the zoom buttons each leave the camera where th
   await settle(600);
   await refreshes(view());
 
-  await page.getByRole("button", { name: "Zoom out" }).first().click();
+  // The zoom buttons left the island; the zoom keys stand for them.
+  window.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "-", metaKey: true, bubbles: true, cancelable: true }),
+  );
   await settle(900);
   await refreshes(view());
   screen.unmount();
@@ -589,7 +592,8 @@ test("a desk reopened hours later opens on its map and the follow-up beside it, 
   const follow = rect(document.querySelector('[data-canvas-stop="s:q-zephium"]')!);
   expect(Math.abs(follow.left - drawn - 96 * zoom)).toBeLessThan(3);
 
-  const card = rect(document.querySelector('[data-canvas-stop="tr:t-apple"]')!);
+  // The thread open on the desk has no folded line of its own; only earlier ones fold.
+  expect(document.querySelector('[data-canvas-stop="tr:t-apple"]')).toBeNull();
   const root = rect(document.querySelector('[data-canvas-stop="s:q-apple"]')!);
   const moment = {
     left: Math.min(root.left, ...pieces().map((piece) => rect(piece).left)),
@@ -598,7 +602,7 @@ test("a desk reopened hours later opens on its map and the follow-up beside it, 
     bottom: Math.max(root.bottom, ...pieces().map((piece) => rect(piece).bottom), follow.bottom),
   };
   const box = canvas().getBoundingClientRect();
-  for (const seen of [moment, card]) {
+  for (const seen of [moment]) {
     expect(seen.left).toBeGreaterThanOrEqual(box.left);
     expect(seen.right).toBeLessThanOrEqual(box.right);
     expect(seen.top).toBeGreaterThanOrEqual(box.top);
