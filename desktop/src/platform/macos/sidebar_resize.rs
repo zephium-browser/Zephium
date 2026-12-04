@@ -20,7 +20,9 @@ use objc2_foundation::{
 };
 use objc2_quartz_core::{CABasicAnimation, CAMediaTiming, CATransaction};
 use objc2_web_kit::WKWebView;
-use zephium_core::layout::{HIDDEN_CARD_INSET, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};
+use zephium_core::layout::{
+    HIDDEN_CARD_INSET, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, TOOLBAR_WIDTH,
+};
 
 type Commit = Rc<dyn Fn(f64, u64, Option<bool>)>;
 static REVISION: AtomicU64 = AtomicU64::new(0);
@@ -40,8 +42,9 @@ const GUTTER: f64 = 8.0;
 const HOT_INSET: f64 = 2.0;
 /// The guide's width, a split guide's.
 const GUIDE_WIDTH: f64 = 4.0;
-const SNAP: f64 = 140.0;
-const MIN_EXPANDED: f64 = 180.0;
+/// Widths are the whole left side's: the toolbar and the sidebar beside it.
+const SNAP: f64 = TOOLBAR_WIDTH + 140.0;
+const MIN_EXPANDED: f64 = TOOLBAR_WIDTH + 180.0;
 
 #[derive(Clone, Copy)]
 struct Capture {
@@ -777,9 +780,9 @@ mod tests {
     #[test]
     fn hidden_card_clamps_without_snapping() {
         assert_eq!(card_width(56.0), MIN_EXPANDED);
-        assert_eq!(card_width(139.0), MIN_EXPANDED);
+        assert_eq!(card_width(SNAP - 1.0), MIN_EXPANDED);
         assert_eq!(card_width(310.6), 311.0);
         assert_eq!(card_width(900.0), MAX_SIDEBAR_WIDTH);
-        assert_eq!(resolved_width(139.0), MIN_SIDEBAR_WIDTH);
+        assert_eq!(resolved_width(SNAP - 1.0), MIN_SIDEBAR_WIDTH);
     }
 }

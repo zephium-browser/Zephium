@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
-  import AgentMark from "$shared/ui/AgentMark";
+  import ZephiumTile from "$shared/ui/ZephiumTile";
   import type { DeskAgents } from "$domain/desk-agents";
   import AgentBadge from "./AgentBadge.svelte";
 
@@ -25,7 +25,7 @@
       type="button"
       class="away"
       data-waiting={waiting}
-      onclick={onopen}><AgentMark size={11} /><span>{said}</span></button
+      onclick={onopen}><ZephiumTile size={12} /><span>{said}</span></button
     >{/if}{/if}
 
 <style>

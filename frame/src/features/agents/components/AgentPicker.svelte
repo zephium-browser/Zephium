@@ -5,7 +5,7 @@
   import type { SessionAgent } from "$domain/sessions";
   import type { AgentProviderV1 } from "$shared/ipc/bindings";
   import * as m from "$shared/i18n/messages";
-  import AgentMark from "$shared/ui/AgentMark";
+  import { Character } from "$shared/ui/presence";
   import Icon from "$shared/ui/Icon";
   import type { MenuEntry } from "$shared/ui/Menu";
   import ProviderMark from "$shared/ui/ProviderMark";
@@ -77,7 +77,7 @@
   ]);
 </script>
 
-{#snippet zephiumMark()}<AgentMark size={15} />{/snippet}
+{#snippet zephiumMark()}<Character size={15} />{/snippet}
 {#snippet anthropic()}<ProviderMark provider="anthropic" size={15} />{/snippet}
 {#snippet openAi()}<ProviderMark provider="open_ai" size={15} />{/snippet}
 {#snippet google()}<ProviderMark provider="google" size={15} />{/snippet}
@@ -87,7 +87,7 @@
     >{#if current}<ProviderMark
         provider={providerMark(current.provider)}
         size={15}
-      />{:else}<AgentMark size={15} />{/if}</span
+      />{:else}<Character size={15} />{/if}</span
   ><span class="name">{name}</span><span class="chevron"
     ><Icon icon={ArrowDown01Icon} size={12} strokeWidth={2} /></span
   >

@@ -4,12 +4,15 @@
   import { settle } from "$domain/operations";
   import { Search01Icon } from "@hugeicons/core-free-icons";
   import Icon from "$shared/ui/Icon";
+  import type { Branch } from "../lib/desk-tree";
+  import BranchLines from "./Branch.svelte";
 
   let {
     search,
     text,
     motionKey,
     quiet = false,
+    branch,
     class: className = "",
   }: {
     search: string;
@@ -17,6 +20,8 @@
     motionKey?: string;
     /** Under a desk's name it is the second level, and drawn a step lighter. */
     quiet?: boolean;
+    /** Its place in the desk's tree. */
+    branch?: Branch;
     class?: string;
   } = $props();
 </script>
@@ -24,8 +29,15 @@
 <!-- A branch of the desk's outline: the search, with the pages found by it
      hanging under it. It takes nothing dropped on it; it shows the desk at
      that search, which native settles. -->
-<li class={["search-head", className]} data-motion-key={motionKey} data-quiet={quiet || undefined}>
+<li
+  class={["search-head", className]}
+  data-motion-key={motionKey}
+  data-quiet={quiet || undefined}
+  data-branched={branch ? true : undefined}
+>
+  {#if branch}<BranchLines {branch} />{/if}
   <button
+    style:padding-inline-start={branch ? `${branch.to + 3}px` : undefined}
     type="button"
     aria-label={m.home_search_group({ text })}
     onclick={() => void settle(commands.homeFocusSearch(search))}
@@ -38,8 +50,14 @@
 
 <style>
   .search-head {
+    position: relative;
     display: flex;
     margin-block-start: 4px;
+  }
+
+  /* In a tree the line runs through, so the row keeps the list's own pitch. */
+  .search-head[data-branched] {
+    margin-block-start: 0;
   }
 
   .search-head:first-child {

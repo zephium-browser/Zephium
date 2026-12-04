@@ -174,10 +174,14 @@ fn tint_alpha(amount: u8) -> u8 {
 fn select_material(
     reduce_transparency: bool,
     preference: Preference,
+    glass: impl FnOnce() -> bool,
     vibrancy: impl FnOnce() -> bool,
 ) -> Material {
     if reduce_transparency || preference == Preference::None {
         Material::None
+    } else if preference == Preference::LiquidGlass && glass() {
+        // Only when asked for: the window's own default is untinted vibrancy.
+        Material::LiquidGlass
     } else if vibrancy() {
         Material::Vibrancy
     } else {
@@ -200,7 +204,10 @@ mod macos {
         sync::{LazyLock, Mutex},
     };
     use tauri::{Manager, WebviewWindow};
-    use window_vibrancy::{apply_vibrancy, clear_vibrancy, NSVisualEffectMaterial};
+    use window_vibrancy::{
+        apply_liquid_glass, apply_vibrancy, clear_liquid_glass, clear_vibrancy, LiquidGlassOptions,
+        NSGlassEffectViewStyle, NSVisualEffectMaterial,
+    };
 
     static INSTALLED: LazyLock<Mutex<HashMap<String, Material>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -295,17 +302,33 @@ mod macos {
                 !crate::appearance_is_light(window),
             )
         } else {
+            // Clear before reapplying: the upstream glass API inserts a new view.
+            let _ = clear_liquid_glass(window);
             let _ = clear_vibrancy(window);
             let tint = super::tint(crate::appearance_is_light(window));
-            select_material(reduce_transparency, preference, || {
-                let applied =
-                    apply_vibrancy(window, NSVisualEffectMaterial::Sidebar, None, Some(12.0))
-                        .is_ok();
-                if let (true, Some(tint)) = (applied, tint) {
-                    tint_vibrancy(window, tint);
-                }
-                applied
-            })
+            select_material(
+                reduce_transparency,
+                preference,
+                || {
+                    let options = LiquidGlassOptions::new(NSGlassEffectViewStyle::Regular)
+                        .radius(12.0)
+                        .opaque(false);
+                    let options = match tint {
+                        Some(tint) => options.tint_color(tint),
+                        None => options,
+                    };
+                    apply_liquid_glass(window, options).is_ok()
+                },
+                || {
+                    let applied =
+                        apply_vibrancy(window, NSVisualEffectMaterial::Sidebar, None, Some(12.0))
+                            .is_ok();
+                    if let (true, Some(tint)) = (applied, tint) {
+                        tint_vibrancy(window, tint);
+                    }
+                    applied
+                },
+            )
         };
         if !panel {
             set_ground(window, material);
@@ -494,30 +517,61 @@ mod tests {
     }
 
     #[test]
-    fn macos_window_uses_vibrancy_for_automatic_and_saved_preferences() {
-        for preference in [
-            Preference::Auto,
-            Preference::LiquidGlass,
-            Preference::Vibrancy,
-            Preference::Mica,
-        ] {
+    fn macos_window_uses_vibrancy_unless_glass_is_asked_for() {
+        for preference in [Preference::Auto, Preference::Vibrancy, Preference::Mica] {
             assert_eq!(
-                select_material(false, preference, || true),
+                select_material(false, preference, || panic!("glass is not chosen"), || true),
                 Material::Vibrancy
             );
-            assert_eq!(select_material(false, preference, || false), Material::None);
+            assert_eq!(
+                select_material(
+                    false,
+                    preference,
+                    || panic!("glass is not chosen"),
+                    || false
+                ),
+                Material::None
+            );
         }
     }
 
     #[test]
+    fn macos_glass_is_installed_when_chosen_or_falls_back_to_vibrancy() {
+        assert_eq!(
+            select_material(
+                false,
+                Preference::LiquidGlass,
+                || true,
+                || panic!("fallback must not run")
+            ),
+            Material::LiquidGlass
+        );
+        assert_eq!(
+            select_material(false, Preference::LiquidGlass, || false, || true),
+            Material::Vibrancy
+        );
+        assert_eq!(
+            select_material(false, Preference::LiquidGlass, || false, || false),
+            Material::None
+        );
+    }
+
+    #[test]
     fn macos_window_skips_the_effect_for_accessibility_or_solid() {
-        assert_eq!(
-            select_material(true, Preference::Auto, || panic!("effect must not run")),
-            Material::None
-        );
-        assert_eq!(
-            select_material(false, Preference::None, || panic!("effect must not run")),
-            Material::None
-        );
+        for (reduce, preference) in [
+            (true, Preference::Auto),
+            (true, Preference::LiquidGlass),
+            (false, Preference::None),
+        ] {
+            assert_eq!(
+                select_material(
+                    reduce,
+                    preference,
+                    || panic!("glass must not run"),
+                    || panic!("vibrancy must not run")
+                ),
+                Material::None
+            );
+        }
     }
 }

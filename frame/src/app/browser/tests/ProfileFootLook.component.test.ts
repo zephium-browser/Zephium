@@ -1,5 +1,5 @@
-import { test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { expect, test, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { ProfileEntryView, ProfilesView } from "$shared/ipc/bindings";
 import ProfileFootLook from "./ProfileFootLook.svelte";
@@ -87,7 +87,7 @@ async function shoot(target: HTMLElement, name: string) {
   document.documentElement.dataset.theme = "dark";
 }
 
-test("the sidebar foot wears the profile's photo, and its stack lists the other profiles", async () => {
+test("the toolbar's foot wears the profile's photo, and its menu lists the other profiles", async () => {
   photo.url = paintPhoto();
   await page.viewport(520, 720);
   native.profiles = { current: ID(1), private: false, profiles };
@@ -99,7 +99,12 @@ test("the sidebar foot wears the profile's photo, and its stack lists the other 
     .first()
     .click();
   await settle();
-  await shoot(screen.container, "foot-photo-open");
+  await expect.element(page.getByRole("menuitem", { name: "Work" })).toBeVisible();
+  await expect
+    .element(page.getByRole("menuitem", { name: /^Voice/ }))
+    .toHaveTextContent(/^Voice\s*New$/);
+  await shoot(document.body, "foot-photo-open");
+  await userEvent.keyboard("{Escape}");
   await screen.unmount();
 
   native.profiles = { current: ID(2), private: false, profiles };

@@ -14,6 +14,7 @@
     elsewhere = false,
     pressed = false,
     column,
+    ondone,
     take = new VoiceTake((words) => landed(words)),
   }: {
     /** Another surface (the desk's composer) takes the key while it is in front. */
@@ -22,6 +23,8 @@
     pressed?: boolean;
     /** The content column the island centres under; the window without one. */
     column?: HTMLElement;
+    /** The take and its line are over: the island can go. */
+    ondone?: () => void;
     take?: VoiceTake;
   } = $props();
 
@@ -86,6 +89,12 @@
   let heardSeq = untrack(() => ui.uiCommand().seq);
   onMount(() => {
     if (pressed && !elsewhere) press();
+  });
+  // Up only while it has something to show; nothing listens once it is done.
+  let wasShown = false;
+  $effect(() => {
+    if (shown) wasShown = true;
+    else if (wasShown || !untrack(() => take.active)) untrack(() => ondone?.());
   });
   $effect(() => {
     const command = ui.uiCommand();

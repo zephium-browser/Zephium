@@ -8,7 +8,7 @@
   import * as m from "$shared/i18n/messages";
   import IconButton from "$shared/ui/IconButton";
   import Button from "$shared/ui/Button";
-  import AgentMark from "$shared/ui/AgentMark";
+  import ZephiumTile from "$shared/ui/ZephiumTile";
   import ResultList from "./ResultList.svelte";
   import EngineMenu from "./EngineMenu.svelte";
   import AttachMenu from "./AttachMenu.svelte";
@@ -529,7 +529,7 @@
           onkeydowncapture={(event) => {
             if (!asking && (event.key === "Enter" || event.key === " ")) desk?.ask.set("agent");
           }}>{@render plus()}</span
-        >{:else if asking}<AgentMark size={16} quiet />{:else}<EngineMenu
+        >{:else if asking}<ZephiumTile size={16} />{:else}<EngineMenu
           query={surface.query}
           awake={focused || parked || active}
           {loadMenu}

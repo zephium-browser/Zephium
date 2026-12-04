@@ -1,11 +1,13 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
-  import { Search01Icon } from "@hugeicons/core-free-icons";
   import { commands } from "$shared/ipc/bindings";
   import { keymap } from "$domain/keymap";
   import { acceleratorKeys } from "$shared/lib/accelerator";
   import { IS_MAC } from "$shared/platform";
+  import { DESK_MARK } from "$shared/ui/AreaGlyph";
   import Icon from "$shared/ui/Icon";
+
+  let { name }: { name: string } = $props();
 
   const keys = $derived.by(() => {
     const accelerator =
@@ -15,29 +17,29 @@
   const open = () => void commands.runCommand("launcher.toggle").catch(() => {});
 </script>
 
-<!-- Where the address stands while a page is in front: the one way into the launcher. -->
-<div class="search-row-slot">
+<!-- Where the address stands on a page: on a desk, the desk's name, and the way into the launcher. -->
+<div class="desk-name-slot">
   <button
     type="button"
-    class="search-row"
+    class="desk-name"
     data-left-row
     aria-keyshortcuts={keys}
-    aria-label={m.shell_search_row_label()}
+    aria-label={`${name}. ${m.shell_search_row_label()}`}
     onclick={open}
   >
-    <Icon icon={Search01Icon} size={15} strokeWidth={1.8} />
-    <span class="words">{m.shell_search_row()}</span>
+    <Icon icon={DESK_MARK} size={15} />
+    <span class="words" dir="auto">{name}</span>
     <kbd>{keys}</kbd>
   </button>
 </div>
 
 <style>
-  .search-row-slot {
+  .desk-name-slot {
     flex: none;
     padding-block-end: 8px;
   }
 
-  .search-row {
+  .desk-name {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -58,12 +60,12 @@
       color var(--motion-fast) var(--ease-out);
   }
 
-  .search-row:hover {
+  .desk-name:hover {
     background: var(--color-address-hover);
     color: var(--color-muted);
   }
 
-  .search-row:focus-visible {
+  .desk-name:focus-visible {
     outline: 2px solid var(--color-ring);
     outline-offset: -2px;
   }
@@ -72,7 +74,8 @@
     flex: 1;
     min-inline-size: 0;
     overflow: hidden;
-    color: var(--color-muted);
+    color: var(--color-text);
+    font-weight: 550;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -91,7 +94,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .search-row {
+    .desk-name {
       transition: none;
     }
   }

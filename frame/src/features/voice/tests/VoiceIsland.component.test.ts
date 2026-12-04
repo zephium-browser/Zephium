@@ -115,3 +115,14 @@ test("while the desk's composer takes the key, the island stays down", async () 
   expect(native.start).not.toHaveBeenCalled();
   expect(document.querySelector(".voice-island")).toBeNull();
 });
+
+test("once the take is over the island says it is done, so nothing stays listening", async () => {
+  const ondone = vi.fn();
+  await render(Host, { ondone });
+  ondone.mockClear();
+  await press();
+  await expect.element(island()).toBeVisible();
+  expect(ondone).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => ondone.mock.calls.length).toBe(1);
+});

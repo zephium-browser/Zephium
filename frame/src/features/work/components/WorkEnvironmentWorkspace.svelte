@@ -51,7 +51,7 @@
     HandGrabIcon,
     Mic01Icon,
   } from "../lib/icons";
-  import AgentMark from "$shared/ui/AgentMark";
+  import { Character } from "$shared/ui/presence";
   import ProviderMark from "$shared/ui/ProviderMark";
   import Island from "./bar/Island.svelte";
   import AddPanel, { type AddKind, type BlockKind } from "./bar/AddPanel.svelte";
@@ -3275,8 +3275,7 @@
       keys={agentEnabled ? ["/"] : []}
       disabled={!snapshot || !agentEnabled}
       onclick={focusAgent}
-      >{#snippet glyph()}<span class="agent-face"><AgentMark size={18} quiet /></span
-        >{/snippet}</BarTool
+      >{#snippet glyph()}<span class="agent-face"><Character size={18} /></span>{/snippet}</BarTool
     >
     {#if session.desk && sessions.source}{#each CODERS as coder (coder.agent)}
         {@const ready = !!installed?.some((one) => one.agent === coder.agent)}

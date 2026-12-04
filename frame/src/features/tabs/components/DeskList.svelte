@@ -28,7 +28,6 @@
     onclose,
     pages,
     count,
-    agents,
   }: {
     /** Shows the desk in front: the Space's Home. */
     onSelect: (id: string) => void;
@@ -39,8 +38,6 @@
     pages?: Snippet<[desk: string, open: boolean]>;
     /** How many pages a desk holds. */
     count?: (desk: string) => number;
-    /** What the agents were asked on the desk in front, under its row. */
-    agents?: Snippet;
   } = $props();
 
   const SHOWN = 7;
@@ -324,7 +321,6 @@
           onescape={() => focusRow(desk.id)}
         />{/await}
     </li>{/if}
-  {#if agents && desk.id === current?.id}<li class="under runs">{@render agents()}</li>{/if}
   {#if pages && (count?.(desk.id) ?? 0) > 0}<li class="pages">
       {@render pages(desk.id, isOpen(desk.id))}
     </li>{/if}
@@ -766,14 +762,6 @@
   .under {
     display: flex;
     flex-direction: column;
-  }
-
-  .runs {
-    padding-inline-start: 14px;
-  }
-
-  .runs:not(:has(*)) {
-    display: none;
   }
 
   .static {

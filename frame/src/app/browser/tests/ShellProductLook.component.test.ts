@@ -13,6 +13,7 @@ import { tabs } from "$domain/tabs";
 import { uiCommands } from "$domain/ui-commands";
 import * as launch from "$session/motion.svelte";
 import * as sidebar from "$session/sidebar-mode.svelte";
+import * as tools from "$session/tools.svelte";
 import { updates } from "$domain/updates";
 import { updateNotices } from "$features/updates";
 import Shell from "../Shell.svelte";
@@ -100,6 +101,7 @@ const MARKS: Record<string, string> = {
 const PLAIN: Record<string, [string, string]> = {
   "www.flytap.com": ["#00a05f", "#ffffff"],
   "www.airbnb.com": ["#ff385c", "#ffffff"],
+  "www.ryanair.com": ["#073590", "#f1c933"],
   "www.timeout.com": ["#e4002b", "#ffffff"],
   "www.theverge.com": ["#5200ff", "#ffffff"],
   "news.ycombinator.com": ["#ff6600", "#ffffff"],
@@ -143,6 +145,7 @@ beforeAll(async () => {
   await uiCommands.init();
 });
 afterEach(() => {
+  tools.close();
   sidebar.setMode("default");
   desks.follow(null);
   desks.connect(null);
@@ -168,6 +171,7 @@ async function paint(options: { active: string; kept?: boolean; deskInFront?: bo
   const roster = await scene.call({ kind: "list", after: null, limit: 8 });
   if (roster.kind !== "listed") throw new Error("no desks");
   const [lisbon, standing] = roster.desks.map((desk) => desk.id);
+  const flights = { id: "search-flights", text: "flights to lisbon in march", results: false };
   const kept =
     options.kept === false
       ? []
@@ -184,8 +188,13 @@ async function paint(options: { active: string; kept?: boolean; deskInFront?: bo
     tabFixture({ id: "home", title: "New Tab", url: null, home: true, desk_id: lisbon }),
     site("a1", "Flights to Lisbon | TAP Air Portugal", "https://www.flytap.com/en-us/", {
       desk_id: lisbon,
+      search: flights,
     }),
-    site("a2", "Alfama apartments with a view - Airbnb", "https://www.airbnb.com/lisbon", {
+    site("a2", "Lisbon flights from €39 - Ryanair", "https://www.ryanair.com/lisbon", {
+      desk_id: lisbon,
+      search: flights,
+    }),
+    site("a4", "Alfama apartments with a view - Airbnb", "https://www.airbnb.com/lisbon", {
       desk_id: lisbon,
     }),
     site("a3", "The 30 best things to do in Lisbon", "https://www.timeout.com/lisbon", {
@@ -258,9 +267,34 @@ for (const theme of ["light", "dark"] as const)
     document.documentElement.dataset.theme = theme;
     await page.viewport(1200, 800);
     await paint({ active: "home" });
-    await expect.poll(() => document.querySelector(".search-row")).not.toBeNull();
+    await expect.poll(() => document.querySelector(".desk-name")).not.toBeNull();
     await settle();
     await page.screenshot({ path: `${shots}/window-desk-${theme}-1200.png` });
+  });
+
+for (const theme of ["light", "dark"] as const)
+  for (const active of ["a1", "home"] as const)
+    test(`a tool in the sidebar's place, ${active === "home" ? "desk" : "page"}, ${theme}`, async () => {
+      document.documentElement.dataset.theme = theme;
+      await page.viewport(1200, 800);
+      const screen = await paint({ active });
+      await settle();
+      await screen.getByRole("button", { name: /^Tasks(,|$)/ }).click();
+      await expect.poll(() => document.querySelector(".tool-panel")).not.toBeNull();
+      await settle();
+      await page.screenshot({
+        path: `${shots}/tool-${active === "home" ? "desk" : "page"}-${theme}.png`,
+      });
+    });
+
+for (const theme of ["light", "dark"] as const)
+  test(`icons only, ${theme}`, async () => {
+    document.documentElement.dataset.theme = theme;
+    await page.viewport(1200, 800);
+    sidebar.setMode("compact");
+    await paint({ active: "a1" });
+    await settle();
+    await page.screenshot({ path: `${shots}/icons-only-${theme}.png` });
   });
 
 for (const theme of ["light", "dark"] as const)

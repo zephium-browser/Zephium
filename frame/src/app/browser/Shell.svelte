@@ -11,7 +11,6 @@
     import("$features/automations").then((automations) => automations.loadAutomationsPage());
   const loadAgents = () => import("$features/agents");
   const loadAgentPicker = () => loadAgents().then((agents) => agents.loadAgentPicker());
-  const loadDeskSessionRows = () => loadAgents().then((agents) => agents.loadDeskSessionRows());
   import LazyView from "$shared/ui/LazyView";
   import { commands, type OperationDisposition, type TabView } from "$shared/ipc/bindings";
   import { controlTarget } from "$session/control-reveal.svelte";
@@ -21,7 +20,7 @@
   import { EssentialTile } from "$features/essentials";
   import { AddressField, SiteDetails, SiteHead, findInPage } from "$features/address";
   import { SidebarPagePermission } from "$features/permissions";
-  import { Dock } from "$features/dock";
+  import { Dock, ProfileMenu, ToolStrip } from "$features/dock";
   import { DownloadPulse, DownloadStatus } from "$features/downloads";
   import { loadMediaPlayer } from "$features/media";
   import { mediaPlayer } from "$domain/media-player";
@@ -33,7 +32,7 @@
   import { sidebarTree } from "$features/tabs";
   import { SidebarBody } from "$features/tabs";
   import { TabList } from "$features/tabs";
-  import { SpaceBar, TabRail, loadDeskAgents } from "$features/tabs";
+  import { SpaceBar, TabRail } from "$features/tabs";
   import { loadHome, type HomeSearchStage } from "$features/home";
   import type { DeskComposer } from "$domain/work-environment";
   import { loadNavigationError, loadTabCapacityState } from "$features/tabs";
@@ -67,10 +66,9 @@
   import { loadNewTabSearch } from "$features/search";
   import { loadDesk, loadNewTab, type DeskStage } from "$features/newtab";
   import {
-    NeedsYouRow,
+    DeskNameRow,
     PrivateBar,
     PrivateReturn,
-    SearchRow,
     Sidebar,
     SidebarSearch,
     SidebarNotice,
@@ -285,6 +283,7 @@
     };
   });
   const sidebarDesk = $derived(deskPreview ? (desks.selected ?? activeDesk) : activeDesk);
+  const deskName = $derived(deskLabel(desks.all.find((desk) => desk.id === sidebarDesk) ?? null));
   const deskIdentity = $derived(JSON.stringify([deskProfile, tabs.activeSpaceId(), activeDesk]));
   let startOnDesk = $state<string | null>(null);
   let areaOpen = $state(false);
@@ -624,10 +623,6 @@
     stage.enterAgent();
     agentFocus++;
   }
-  // The desk's agents in the left side, while an agent may work on it.
-  const runsShown = $derived(
-    !!deskSpace && !!deskProfile && !!activeDesk && !deskPreview && agentsOn(),
-  );
   function bringDesk() {
     const home = tabs.tabs().find((tab) => tab.home);
     if (browserPage.currentPage() !== null) void browserPage.open(null);
@@ -635,8 +630,10 @@
   }
   // The first launch of this release says what is new once, over everything.
   const welcome = $derived(!incognito && updateNotices.current().card?.kind === "welcome");
-  // The voice island loads with the first press of the voice key, and takes it.
+  // The voice island comes up with a press of the voice key, takes it, and
+  // goes once the take and its line are done.
   let VoiceIsland = $state<Awaited<ReturnType<typeof loadVoiceIsland>>["default"] | null>(null);
+  let voiceUp = $state(false);
   // With AI on, the desk's composer takes the key for the agent; otherwise the
   // island writes into the field like anywhere else.
   const voiceElsewhere = $derived(
@@ -646,9 +643,12 @@
     const command = ui.uiCommand();
     if (command.id !== "work.dictate" || !command.seq) return;
     untrack(() => {
-      if (VoiceIsland || voiceElsewhere) return;
+      if (voiceUp || voiceElsewhere) return;
       void loadVoiceIsland()
-        .then((module) => (VoiceIsland ??= module.default))
+        .then((module) => {
+          VoiceIsland ??= module.default;
+          voiceUp = true;
+        })
         .catch(() => {});
     });
   });
@@ -745,6 +745,10 @@
   });
   // With the system on the left side draws every desk's pages, each under its desk.
   const everyDesk = $derived(systemOn() && homeOn && !incognito);
+  // Folded for a tool, the rail keeps only the desk in front and its pages.
+  const toolFolded = $derived(
+    toolHost.activeTool() !== null && browserPage.currentPage() !== "settings",
+  );
   let tree = $derived(
     sidebarTree(tabs.sidebarNodes(), everyDesk ? tabs.tabs() : tabs.listedTabs()),
   );
@@ -1033,16 +1037,7 @@
   {/key}
 {/snippet}
 
-{#snippet deskRuns()}{#if deskProfile && deskSpace && activeDesk}{#await loadDeskAgents() then { default: DeskAgents }}<DeskAgents
-        profile={deskProfile}
-        space={deskSpace}
-        desk={activeDesk}
-        onbring={bringDesk}
-      />{/await}{#await loadDeskSessionRows() then { default: DeskSessionRows }}<DeskSessionRows
-        desk={activeDesk}
-      />{/await}{/if}{/snippet}
-
-<!-- The kept apps under Search; with none kept, a place to keep one only while a tab is dragged. -->
+<!-- The kept apps at the foot; with none kept, a place to keep one only while a tab is dragged. -->
 {#snippet keptApps()}
   <div class="kept-apps" hidden={!keptShown}>
     <div
@@ -1085,7 +1080,10 @@
         onopentask={(task) => revealTask(profile, task)}
       />{/await}{/if}{/snippet}
 
-{#snippet areaSwitch()}<SpaceBar inline onOpenChange={(open) => (areaOpen = open)} />{/snippet}
+{#snippet spaceSwitch()}{#if !incognito && tabs.activeSpace()}<SpaceBar
+      foot
+      onOpenChange={(open) => (areaOpen = open)}
+    />{/if}{/snippet}
 
 {#snippet player(
   compact: boolean,
@@ -1112,8 +1110,10 @@
       ><span data-zephium-tab-label>{hiddenActive.title}</span></span
     >
   {/if}
-  <Sidebar area={!incognito && tabs.spaces().length > 1 ? areaSwitch : undefined}
-    >{#snippet browserBody(compact)}
+  <Sidebar
+    >{#snippet tools()}<ToolStrip system={!incognito} />{/snippet}{#snippet profile()}<ProfileMenu
+        prepare={() => void loadSettings().catch(() => {})}
+      />{/snippet}{#snippet browserBody(compact)}
       {#if compact && besideRail}
         {#if !(toolPage && !paneled)}<div
             class="address-slot"
@@ -1129,8 +1129,7 @@
         </div>
       {:else}
         {@render pageAddress()}
-        {#if addressHidden}<SearchRow />{/if}
-        {#if !incognito}{@render keptApps()}{/if}
+        {#if deskShown}<DeskNameRow name={deskName} />{/if}
       {/if}
       <div class="sidebar-mode-body">
         {#if compact}
@@ -1140,7 +1139,8 @@
             onSelect={selectTab}
             switcher={besideRail ? openSwitcher : undefined}
             roomy={besideRail}
-            system={everyDesk}
+            system={everyDesk && !toolFolded}
+            spaces={!toolFolded}
             {deskRequest}
             onDeskClose={closeDeskMenu}
             onDeskSelect={selectHome}
@@ -1170,12 +1170,11 @@
             {splitting}
             onSelect={selectTab}
             system={everyDesk}
-            areaInHead={!incognito && !!tabs.activeSpace()}
+            spaceAtFoot={!incognito && !!tabs.activeSpace()}
             {areaOpen}
             {deskRequest}
             onDeskClose={closeDeskMenu}
             onDeskSelect={selectHome}
-            agents={runsShown ? deskRuns : undefined}
           >
             {#snippet extras()}<PinnedExtensions />{/snippet}
           </SidebarBody>
@@ -1186,7 +1185,6 @@
               profile={tabs.profile()!.id}
               onopen={() => toolHost.open("downloads")}
             />{/if}
-          {#if !incognito}<NeedsYouRow />{/if}
           <UpdateNotice view="cards" />
           <PrivateReturn />
           {@render player(false)}
@@ -1204,12 +1202,11 @@
               onSelect={selectTab}
             />{/snippet}
         </Dock>{:else if incognito}
-        <!-- A private window keeps nothing, so it has no tools or kept sites;
+        <!-- A private window keeps nothing, so it has no kept sites;
              its foot names the scope and closes it. -->
-        <PrivateBar />{:else}<Dock
-          automations={() => void openSystem("automations")}
-          automationsOpen={systemPage === "automations"}
-        />{/if}{/snippet}{#snippet settingsNavigation()}<SettingsNavigation
+        <PrivateBar />{:else}<Dock spaces={spaceSwitch}>
+          {#snippet sites()}{@render keptApps()}{/snippet}
+        </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<SettingsNavigation
       />{/snippet}{#snippet toolPanel(kind)}<LazyView
         loader={loadToolSlot}
         loadingLabel={m.surface_loading()}
@@ -1222,15 +1219,7 @@
           />{/snippet}</LazyView
       >{/snippet}</Sidebar
   >
-  <!-- On the desk an open tool panel takes its own room, so the field and
-       the island stay clear of it; over a page the panel floats. -->
-  <div
-    class="stage-column"
-    bind:this={stageColumn}
-    style:margin-inline-start={deskShown && toolHost.coverWidth()
-      ? `${toolHost.coverWidth()}px`
-      : undefined}
-  >
+  <div class="stage-column" bind:this={stageColumn}>
     {#if browserPage.navigationFailed()}<div class="navigation-error" role="alert">
         {m.browser_nav_failed()}
       </div>{/if}
@@ -1451,7 +1440,12 @@
     onclose={() => (desksOverview = null)}
   />{/if}
 {#if desks.moving && MovePicker}<MovePicker />{/if}
-{#if VoiceIsland}<VoiceIsland elsewhere={voiceElsewhere} pressed column={stageColumn} />{/if}
+{#if VoiceIsland && voiceUp}<VoiceIsland
+    elsewhere={voiceElsewhere}
+    pressed
+    column={stageColumn}
+    ondone={() => (voiceUp = false)}
+  />{/if}
 {#if welcome}{#await loadWhatsNew() then { default: WhatsNew }}<WhatsNew
       onshow={showDesk}
       onsimple={keepSimple}

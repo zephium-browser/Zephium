@@ -1,11 +1,11 @@
 <script lang="ts">
-  import AgentMark from "$shared/ui/AgentMark";
+  import ZephiumTile from "$shared/ui/ZephiumTile";
 
   let { title, at = "foot" }: { title: string; at?: "foot" | "head" } = $props();
 </script>
 
 <!-- The agent's mark on the corner of what it is using. -->
-<span class="badge" data-at={at} {title}><AgentMark size={at === "foot" ? 10 : 9} /></span>
+<span class="badge" data-at={at} {title}><ZephiumTile size={at === "foot" ? 10 : 9} /></span>
 
 <style>
   .badge {

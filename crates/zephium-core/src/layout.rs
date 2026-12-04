@@ -24,7 +24,7 @@ pub struct Metrics {
 impl Default for Metrics {
     fn default() -> Self {
         Self {
-            sidebar_width: 240.0,
+            sidebar_width: TOOLBAR_WIDTH + 240.0,
             padding: 8.0,
             gap: 8.0,
             caption: 0.0,
@@ -33,15 +33,19 @@ impl Default for Metrics {
     }
 }
 
-/// The sidebar's admitted width range, spanning the compact rail through the
-/// widest expanded column.
+/// The toolbar column at the window's left edge. The sidebar's width is the
+/// whole left side: this column and the sidebar or tool beside it.
+pub const TOOLBAR_WIDTH: f64 = 56.0;
+
+/// The sidebar's admitted width range, spanning the toolbar alone through the
+/// toolbar beside the widest sidebar.
 ///
 /// This is the single authority. It used to be restated in the shell actor and
 /// again in the privileged IPC guard, which let the rail pass the boundary
 /// check and then get silently widened back by the actor, so the chrome and
 /// the content region disagreed about where the sidebar ended.
-pub const MIN_SIDEBAR_WIDTH: f64 = 56.0;
-pub const MAX_SIDEBAR_WIDTH: f64 = 460.0;
+pub const MIN_SIDEBAR_WIDTH: f64 = TOOLBAR_WIDTH;
+pub const MAX_SIDEBAR_WIDTH: f64 = TOOLBAR_WIDTH + 460.0;
 
 pub fn clamp_sidebar_width(width: f64) -> f64 {
     if !width.is_finite() {
@@ -245,7 +249,12 @@ mod tests {
             Metrics::default(),
             true,
         );
-        assert_eq!(l.content, Some(Rect::new(256.0, 8.0, 936.0, 784.0)));
+        // The default left side is the toolbar beside a 240 px sidebar.
+        let left = 8.0 + TOOLBAR_WIDTH + 240.0 + 8.0;
+        assert_eq!(
+            l.content,
+            Some(Rect::new(left, 8.0, 1200.0 - left - 8.0, 784.0))
+        );
     }
 
     #[test]

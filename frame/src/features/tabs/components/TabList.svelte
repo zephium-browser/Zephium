@@ -14,6 +14,7 @@
     type SidebarEntry,
   } from "../lib/sidebar-model";
   import SearchGroupHead from "./SearchGroupHead.svelte";
+  import { deskTree } from "../lib/desk-tree";
   import SplitGroupRow from "./SplitGroupRow.svelte";
   import TabRow from "./TabRow.svelte";
   import { untrack } from "svelte";
@@ -74,13 +75,20 @@
   const grouped = $derived(desk !== undefined);
   // While Home is on, today's pages gather under the searches they came from.
   let homed = $derived(section === "today" && variant === "list" && tabs.homeOn());
-  let displayUnits = $derived.by(() => {
+  let laid = $derived.by(() => {
     const visible = grouped
       ? entries
       : entries.filter((entry) => entry.kind === "folder" || tabs.isListed(entry.tab));
     const units = sidebarDisplayUnits(section, visible, tabs.splitGroup());
-    return homed ? homeDisplayUnits(units, tabs.activeId(), !grouped) : units;
+    // A desk's own pages are its tree; Pages and the kept apps stay a list.
+    if (homed && nested) return deskTree(units, tabs.activeId());
+    return {
+      units: homed ? homeDisplayUnits(units, tabs.activeId(), !grouped) : units,
+      branches: null,
+    };
   });
+  let displayUnits = $derived(laid.units);
+  let branches = $derived(laid.branches);
   const folded = new SvelteSet<string>();
   let hiddenUnits = $derived.by(() => {
     const active = tabs.activeId();
@@ -306,6 +314,7 @@
           search={unit.search}
           text={unit.text}
           quiet={grouped}
+          branch={branches?.get(unit.key)}
           class={hiddenUnits.has(unit.key) ? "hidden" : ""}
         />
       {:else if unit.kind === "split"}
@@ -348,11 +357,12 @@
           selected={selectedIds.includes(unit.tab.id)}
           multiSelecting={selectedIds.length >= 2}
           depth={unit.depth}
+          branch={branches?.get(unit.key)}
           closable={unit.node.section === "today" && !tabs.loneNewTab(unit.tab.id)}
           class={[
             variant === "essentials" ? "col-span-full" : "",
             hiddenUnits.has(unit.key) ? "hidden" : "",
-            homed && unit.depth > 0 ? "tree-leaf" : "",
+            homed && !branches && unit.depth > 0 ? "tree-leaf" : "",
           ].join(" ")}
           splitCandidate={splitting && unit.tab.id !== tabs.activeId()}
           onSelect={select}
@@ -386,7 +396,7 @@
 
   .tab-list[data-nested] {
     padding-block: 0;
-    padding-inline-start: calc(var(--sidebar-inset) + 14px);
+    padding-inline-start: calc(var(--sidebar-inset) + 18px);
   }
 
   /* The dock owns the band's inset, so its site row adds none of its own. */

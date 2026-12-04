@@ -10464,15 +10464,15 @@ mod tests {
     #[test]
     fn svelte_sidebar_routes_add_and_split_selection_through_trusted_native_state() {
         let sidebar = crate::frame_sources::SRC_APP_SHELL_SVELTE;
-        let shelf = crate::frame_sources::SRC_FEATURES_DOCK_TOOLSHELF_SVELTE;
+        let profile = crate::frame_sources::SRC_FEATURES_DOCK_PROFILEMENU_SVELTE;
 
-        // The tool shelf opens its own tool menu and keeps the native menu on
+        // The profile button opens its own menu and keeps the native menu on
         // its secondary click. Neither route mutates tabs from the frame.
-        assert!(shelf.contains("<Disclosure"));
-        assert!(shelf.contains("oncontextmenu={nativeMenu}"));
-        assert!(shelf.contains("toolsMenuPopup"));
-        assert!(!shelf.contains("tabs.split("));
-        assert!(!shelf.contains("addMenuPopup"));
+        assert!(profile.contains("<Menu"));
+        assert!(profile.contains("oncontextmenu={nativeMenu}"));
+        assert!(profile.contains("toolsMenuPopup"));
+        assert!(!profile.contains("tabs.split("));
+        assert!(!profile.contains("addMenuPopup"));
         let native_menu = include_str!("lib.rs")
             .split("fn build_profile_menu(")
             .nth(1)

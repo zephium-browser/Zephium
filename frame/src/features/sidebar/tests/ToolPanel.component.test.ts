@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
-import { flushSync } from "svelte";
 import "$styles/global.css";
 import * as tools from "$session/tools.svelte";
 import { OUTSIDE_POINTER_DOWN } from "$session/chrome-raise";
@@ -25,6 +24,8 @@ const panel = () => document.querySelector<HTMLElement>(".tool-panel");
 const width = () => panel()!.getBoundingClientRect().width;
 const settled = () =>
   Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {})));
+const frames = () =>
+  new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
 beforeEach(async () => {
   native.raise.mockClear();
@@ -37,45 +38,44 @@ afterEach(async () => {
   delete document.documentElement.dataset.reduceMotion;
 });
 
-test("each tool opens beside the column at the width it reads well at, and swaps in place", async () => {
+test("a tool takes the sidebar's place beside the toolbar, and swaps in place", async () => {
   await render(ToolPanelHost);
   tools.open("history");
   await expect.poll(() => panel()).not.toBeNull();
   const box = panel()!;
   await settled();
-  expect(box.getBoundingClientRect().left).toBe(248);
-  expect(width()).toBe(360);
+  expect(box.getBoundingClientRect().left).toBe(48);
+  expect(width()).toBe(400);
   expect(box.getAttribute("aria-label")).toBe("Tool");
 
   tools.open("tasks");
   await expect.poll(() => box.dataset.tool).toBe("tasks");
-  await settled();
   expect(panel()).toBe(box);
-  expect(width()).toBe(400);
 });
 
-test("a narrow window keeps part of the main view in sight", async () => {
-  await page.viewport(700, 600);
+test("the page beside an open tool takes its first press, and the tool stays", async () => {
   await render(ToolPanelHost);
+  const behind = document.querySelector<HTMLButtonElement>(".behind")!;
+  const pressed = vi.fn();
+  behind.addEventListener("click", pressed);
   tools.open("history");
   await expect.poll(() => panel()).not.toBeNull();
-  await settled();
-  // 700 − 248 − 8 of room, of which 160 stays the page's.
-  expect(width()).toBe(284);
+  await userEvent.click(behind);
+  expect(pressed).toHaveBeenCalledTimes(1);
+  expect(tools.activeTool()).toBe("history");
 });
 
 test("Time grows into a sheet over the main view, and Escape folds it before it closes", async () => {
   await render(ToolPanelHost);
   tools.open("time");
   await expect.poll(() => panel()).not.toBeNull();
-  await settled();
-  expect(width()).toBe(360);
   panel()!.focus();
   await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
   await expect.poll(() => tools.isExpanded()).toBe(true);
   await settled();
   expect(panel()!.dataset.sheet).toBe("true");
-  expect(width()).toBe(1200 - 248 - 8);
+  expect(panel()!.getBoundingClientRect().left).toBe(48);
+  expect(width()).toBe(1200 - 48 - 8);
 
   panel()!.focus();
   await userEvent.keyboard("{Escape}");
@@ -85,7 +85,7 @@ test("Time grows into a sheet over the main view, and Escape folds it before it 
   expect(tools.activeTool()).toBeNull();
 });
 
-test("only Time and History become a sheet", async () => {
+test("a tool with nothing to spread stays in its place", async () => {
   await render(ToolPanelHost);
   tools.open("bookmarks");
   await expect.poll(() => panel()).not.toBeNull();
@@ -111,7 +111,19 @@ test("focus goes to the tool's first control, and back to what opened it on clos
   await expect.poll(() => document.activeElement).toBe(opener);
 });
 
-test("one Escape closes the panel even where its empty field handles Escape itself", async () => {
+test("an opener drawn again as the sidebar unfolds still gets focus back", async () => {
+  const screen = await render(ToolPanelHost);
+  const opener = document.querySelector<HTMLButtonElement>(".opener")!;
+  opener.focus();
+  tools.open("history", { opener });
+  await expect.element(screen.getByRole("textbox", { name: "history field" })).toHaveFocus();
+  const again = opener.cloneNode(true) as HTMLButtonElement;
+  opener.replaceWith(again);
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => document.activeElement).toBe(again);
+});
+
+test("one Escape closes the tool even where its empty field handles Escape itself", async () => {
   const screen = await render(ToolPanelHost, { fieldTakesEscape: true });
   const opener = document.querySelector<HTMLButtonElement>(".opener")!;
   opener.focus();
@@ -135,7 +147,7 @@ test("Escape in a field with text leaves the text first", async () => {
   expect(tools.activeTool()).toBeNull();
 });
 
-test("an open menu inside the panel takes Escape first", async () => {
+test("an open menu inside the tool takes Escape first", async () => {
   await render(ToolPanelHost, { menuOpen: true });
   tools.open("history");
   await expect.poll(() => panel()).not.toBeNull();
@@ -144,7 +156,7 @@ test("an open menu inside the panel takes Escape first", async () => {
   expect(tools.activeTool()).toBe("history");
 });
 
-test("Escape typed in a field outside the panel is that field's", async () => {
+test("Escape typed in a field outside the tool is that field's", async () => {
   const screen = await render(ToolPanelHost);
   const field = document.createElement("input");
   document.body.append(field);
@@ -159,94 +171,41 @@ test("Escape typed in a field outside the panel is that field's", async () => {
   }
 });
 
-test("the first press beside the panel only closes it", async () => {
-  await render(ToolPanelHost);
-  const behind = document.querySelector<HTMLButtonElement>(".behind")!;
-  const pressed = vi.fn();
-  behind.addEventListener("click", pressed);
-  document.addEventListener("pointerdown", pressed);
-  try {
-    tools.open("history");
-    await expect.poll(() => panel()).not.toBeNull();
-    await page.elementLocator(document.body).click({ position: { x: 1010, y: 48 } });
-    expect(tools.activeTool()).toBeNull();
-    expect(pressed).not.toHaveBeenCalled();
-  } finally {
-    document.removeEventListener("pointerdown", pressed);
-  }
-});
-
-test("a press Windows' input shield took beside the raised panel closes it", async () => {
-  await render(ToolPanelHost);
-  tools.open("history");
-  await expect.poll(() => panel()).not.toBeNull();
-  window.dispatchEvent(new CustomEvent(OUTSIDE_POINTER_DOWN, { detail: "tool_panel" }));
-  expect(tools.activeTool()).toBeNull();
-});
-
-test("over a page, the chrome is raised for the panel's rectangle and lowered once it has left", async () => {
+test("in its place a tool raises nothing; grown over a page the chrome rises for the sheet", async () => {
   await render(ToolPanelHost, { overPage: true });
   tools.open("history");
-  await expect.poll(() => native.raise.mock.calls.length).toBe(1);
-  expect(native.raise).toHaveBeenLastCalledWith(
-    { x: 248, y: 8, width: 360, height: 784 },
-    "tool_panel",
-  );
+  await expect.poll(() => panel()).not.toBeNull();
+  await frames();
+  expect(native.raise).not.toHaveBeenCalled();
   tools.open("time", { expanded: true });
   await expect
     .poll(() => native.raise.mock.calls.at(-1))
-    .toEqual([{ x: 248, y: 8, width: 944, height: 784 }, "sheet"]);
-  tools.close();
+    .toEqual([{ x: 48, y: 8, width: 1144, height: 784 }, "sheet"]);
+  tools.fold();
   await expect.poll(() => native.raise.mock.calls.at(-1)).toEqual([null, "sheet"]);
-  expect(native.raise.mock.calls.filter(([rect]) => rect === null)).toHaveLength(2);
 });
 
-test("over the chrome's own surfaces nothing is raised", async () => {
-  await render(ToolPanelHost);
-  tools.open("history");
-  await expect.poll(() => panel()).not.toBeNull();
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(native.raise).not.toHaveBeenCalled();
+test("a press Windows' input shield took beside the raised sheet folds it back", async () => {
+  await render(ToolPanelHost, { overPage: true });
+  tools.open("time", { expanded: true });
+  await expect.poll(() => panel()?.dataset.sheet).toBe("true");
+  window.dispatchEvent(new CustomEvent(OUTSIDE_POINTER_DOWN, { detail: "sheet" }));
+  expect(tools.isExpanded()).toBe(false);
+  expect(tools.activeTool()).toBe("time");
 });
 
-test("with reduced motion the panel leaves at once", async () => {
-  document.documentElement.dataset.reduceMotion = "true";
-  await render(ToolPanelHost);
-  tools.open("history");
-  await expect.poll(() => panel()).not.toBeNull();
-  flushSync(() => tools.close());
-  expect(panel()).toBeNull();
-});
-
-test("without reduced motion the panel plays out its leaving first", async () => {
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  await render(ToolPanelHost);
-  tools.open("history");
-  await expect.poll(() => panel()).not.toBeNull();
-  flushSync(() => tools.close());
-  expect(panel()?.dataset.leaving).toBe("true");
-  expect(panel()!.inert).toBe(true);
-  await expect.poll(() => panel()).toBeNull();
-});
-
-test("while a chooser holds the full column out, the panel waits hidden and comes back", async () => {
+test("while a chooser holds the full column out, the tool waits hidden and comes back", async () => {
   const { expandBriefly } = await import("$session/sidebar-mode.svelte");
-  const screen = await render(ToolPanelHost, { overPage: true });
+  const screen = await render(ToolPanelHost);
   tools.open("history");
   const field = screen.getByRole("textbox", { name: "history field" });
   await expect.element(field).toHaveFocus();
-  await expect.poll(() => native.raise.mock.calls.length).toBe(1);
   const box = panel()!;
   const restore = expandBriefly({ fullColumn: true });
-  await expect.poll(() => box.hidden).toBe(true);
-  expect(box.inert).toBe(true);
-  await expect.poll(() => native.raise.mock.calls.at(-1)).toEqual([null, "tool_panel"]);
+  await expect.poll(() => box.inert).toBe(true);
+  expect(box.closest(".tool-slot")?.hasAttribute("hidden")).toBe(true);
   restore();
-  await expect.poll(() => box.hidden).toBe(false);
+  await expect.poll(() => box.inert).toBe(false);
   expect(panel()).toBe(box);
   expect(tools.activeTool()).toBe("history");
-  await expect
-    .poll(() => native.raise.mock.calls.at(-1))
-    .toEqual([{ x: 248, y: 8, width: 360, height: 784 }, "tool_panel"]);
 });

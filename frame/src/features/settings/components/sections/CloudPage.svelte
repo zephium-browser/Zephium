@@ -21,14 +21,14 @@
       : m.cloud_meter_minutes({ used: String(meter.used), included: String(meter.included) });
 </script>
 
-<SettingsGroup title={m.cloud_plan_title()}>
+<SettingsGroup title={m.cloud_plan_title()} description={m.cloud_plan_account_note()}>
   <SettingsRow
     title={preview.plan === "pro" ? m.cloud_plan_pro() : m.cloud_plan_free()}
     description={preview.plan === "pro" ? m.cloud_plan_pro_detail() : m.cloud_plan_free_detail()}
     settingId="cloud.plan"
   >
     <Button size="compact" variant="secondary" onclick={() => state.select("account")}
-      >{m.cloud_plan_see()}</Button
+      >{m.cloud_plan_account()}</Button
     >
   </SettingsRow>
 </SettingsGroup>
@@ -44,19 +44,25 @@
   </ul>
 </SettingsGroup>
 
-<SettingsGroup title={m.cloud_usage_title()} description={m.cloud_usage_note()}>
+<SettingsGroup
+  title={m.cloud_usage_title()}
+  description={preview.example ? m.cloud_usage_preview() : m.cloud_usage_note()}
+>
   {#if preview.meters.length}
-    <div class="meters">
+    <div class="meters" data-example={preview.example || undefined}>
       {#each preview.meters as meter (meter.id)}
         <div class="meter">
           <div class="meter-head">
             <span>{meterName(meter)}</span>
-            <span class="figure">{meterFigure(meter)}</span>
+            <span class="figure"
+              >{#if preview.example}<span class="tag">{m.cloud_usage_preview_tag()}</span
+                >{/if}{meterFigure(meter)}</span
+            >
           </div>
           <progress
             value={meter.used}
             max={meter.included}
-            aria-label={`${meterName(meter)}, ${meterFigure(meter)}`}
+            aria-label={`${meterName(meter)}, ${meterFigure(meter)}${preview.example ? `, ${m.cloud_usage_preview_tag()}` : ""}`}
           ></progress>
         </div>
       {/each}
@@ -132,6 +138,16 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .tag {
+    margin-inline-end: 8px;
+    padding: 1px 6px;
+    border-radius: var(--radius-capsule);
+    background: var(--color-tile);
+    color: var(--color-muted);
+    font-size: var(--text-caption);
+    font-weight: 550;
+  }
+
   progress {
     inline-size: 100%;
     block-size: 6px;
@@ -155,6 +171,11 @@
   progress::-moz-progress-bar {
     border-radius: var(--radius-capsule);
     background: var(--color-text);
+  }
+
+  /* Example figures read quieter than real ones would. */
+  [data-example] progress::-webkit-progress-value {
+    background: var(--color-faint);
   }
 
   .empty {

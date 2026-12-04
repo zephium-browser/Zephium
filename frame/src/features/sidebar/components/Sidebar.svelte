@@ -11,8 +11,10 @@
   import {
     COMPACT_WIDTH,
     effectiveWidth,
+    expanded,
     fullColumnShown,
     holdShown,
+    holdTool,
     isCompact,
     isHidden,
     sidebarResizeActive,
@@ -33,15 +35,19 @@
     toolPanel,
     browserBody,
     dock,
-    area,
+    tools: toolButtons,
+    profile,
   }: {
     settingsNavigation: Snippet;
     toolPanel: Snippet<[tools.ToolKind]>;
-    /** The column's body, compact or full. */
+    /** The sidebar's body, or folded, its essentials as icons down the toolbar. */
     browserBody: Snippet<[boolean]>;
+    /** The kept apps and the space switcher, or folded, the kept apps as icons. */
     dock: Snippet<[boolean]>;
-    /** The area switcher, set in the head's row. */
-    area?: Snippet;
+    /** The toolbar's tools, at its head. */
+    tools?: Snippet;
+    /** The profile button, at the toolbar's foot. */
+    profile?: Snippet;
   } = $props();
   let settings = $derived(browserPage.currentPage() === "settings");
   let tool = $derived(tools.activeTool());
@@ -50,8 +56,14 @@
   // A tool in full keeps the column as Work does, as the rail beside it;
   // put away, the column stays put away.
   let railed = $derived(!fullColumnShown() && browserPage.toolPage() && !isHidden());
-  // A tool's panel stands beside the whole column: the left side keeps its rows.
-  let compact = $derived(!fullColumnShown() && (railed || isCompact()));
+  // An open tool takes the sidebar's place, and the sidebar folds into the toolbar.
+  let toolOpen = $derived(tool !== null && !settings);
+  let compact = $derived(!fullColumnShown() && (railed || isCompact() || toolOpen));
+  // The left side widens to the tool's own width when it needs more than the sidebar had.
+  $effect(() => {
+    holdTool(toolOpen && tool !== null ? Math.max(expanded(), tools.panelWidth(tool)) : null);
+  });
+  $effect(() => () => holdTool(null));
   // Work's rail and Settings' sections want the column in view; a tool opened
   // while the column is put away comes out on the card instead.
   $effect(() => {
@@ -367,14 +379,16 @@
   let observedResizeSettlement = sidebarResizeSettlement();
   // The header only fades in when it is the other header, not merely beside
   // a column that changed (a tool opening keeps the same header).
-  let headerCompact = $derived(compact && !paneled);
+  let headerCompact = $derived(compact && !paneled && !toolOpen);
   let headerFresh = $state(false);
   let shownHeader: boolean | null = null;
+  let shownTool: boolean | null = null;
   let reshaped: ReturnType<typeof setTimeout> | undefined;
   $effect(() => () => clearTimeout(reshaped));
   $effect.pre(() => {
     const next = compact;
     const head = headerCompact;
+    const widened = toolOpen;
     const settlement = sidebarResizeSettlement();
     untrack(() => {
       // A drag that only changes the width lands at once; one that snaps the
@@ -407,8 +421,10 @@
       observedResizeSettlement = settlement;
       const headChanged = shownHeader !== null && shownHeader !== head;
       shownHeader = head;
-      if (shown === null || shown === next) return;
-      morph = shapeMorph.capture(columns);
+      const toolChanged = shownTool !== null && shownTool !== widened;
+      shownTool = widened;
+      if (shown === null || (shown === next && !toolChanged)) return;
+      if (shown !== next) morph = shapeMorph.capture(columns);
       if (reducedMotion()) return;
       reshaping = true;
       headerFresh = headChanged;
@@ -537,7 +553,6 @@
       compact={headerCompact}
       ontoggle={toggleShape}
       pageControls={!railed && !deskInFront}
-      {area}
       onexpand={chosenCompact ? () => setMode("default") : undefined}
     />{/if}
   <div
@@ -546,31 +561,103 @@
     data-glide-host
     data-launch={motion.launchState()}
   >
-    {#if settings}<div class="sidebar-browser-column">
+    <!-- Kept, unseen, while Settings has the column: back from Settings, every
+         row is already drawn for native to find. -->
+    {#key compact}<div
+        class="sidebar-browser-column"
+        data-folded={compact || undefined}
+        hidden={settings}
+        inert={settings}
+      >
+        <div class="toolbar" data-tauri-drag-region>
+          {@render toolButtons?.()}
+          {#if compact}<span class="toolbar-rule" aria-hidden="true"></span>
+            <div class="toolbar-rail">
+              {@render browserBody(true)}
+              {@render dock(true)}
+            </div>{:else}<span class="toolbar-gap" data-tauri-drag-region aria-hidden="true"
+            ></span>{/if}
+          {@render profile?.()}
+        </div>
+        {#if !compact}<div class="side">
+            {@render browserBody(false)}
+            {@render dock(false)}
+          </div>{/if}
+      </div>{/key}
+    {#if settings}<div class="sidebar-settings-column">
         <div class="sidebar-tool-host sidebar-sheet" data-sheet="settings">
           {@render settingsNavigation()}
         </div>
-      </div>
-    {:else}{#key compact}<div class="sidebar-browser-column">
-          {@render browserBody(compact)}
-          {@render dock(compact)}
-        </div>{/key}{/if}
+      </div>{:else}<ToolPanel
+        overPage={browserPage.currentPage() === null && !!tabs.activeTab()?.url && !deskInFront}
+        children={toolPanel}
+      />{/if}
   </div>
 </aside>
-<!-- Tools float beside the column, over the main view, which never moves for them. -->
-{#if !settings}<ToolPanel
-    anchor={aside}
-    {away}
-    columnWidth={width}
-    overPage={browserPage.currentPage() === null && !!tabs.activeTab()?.url && !deskInFront}
-    children={toolPanel}
-  />{/if}
 
 <style>
   .browser-sidebar {
     --row-sidebar: 32px;
     --sidebar-row-gap: 2px;
     --dock-tile: 36px;
+  }
+
+  /* The toolbar and the sidebar beside it, one sheet of the window's material. */
+  .sidebar-browser-column {
+    flex-direction: row;
+    gap: 8px;
+  }
+
+  .sidebar-browser-column[hidden] {
+    display: none;
+  }
+
+  .sidebar-browser-column[data-folded] {
+    flex: none;
+  }
+
+  .toolbar {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    inline-size: 48px;
+    min-block-size: 0;
+    padding-block: 2px var(--sidebar-inset);
+  }
+
+  .toolbar-gap {
+    flex: 1;
+    align-self: stretch;
+  }
+
+  .toolbar-rule {
+    flex: none;
+    inline-size: 20px;
+    block-size: 1px;
+    margin-block: 4px 2px;
+    border-radius: var(--radius-capsule);
+    background: var(--color-border);
+  }
+
+  /* Folded, the sidebar's essentials: the desk, the pages, the kept apps. */
+  .toolbar-rail {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    inline-size: 100%;
+    min-block-size: 0;
+  }
+
+  .side,
+  .sidebar-settings-column {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-inline-size: 0;
+    min-block-size: 0;
   }
 
   /* A panel open in the column (the space switcher, the tray on the address,

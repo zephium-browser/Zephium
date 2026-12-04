@@ -9,8 +9,12 @@ export type SidebarMode = "default" | "compact" | "hidden";
 /** What the toggle puts the column into. */
 const PUT_AWAY: SidebarMode = "hidden";
 
-/** The rail width. Native admits it as a real sidebar width, not a mode flag. */
-export const COMPACT_WIDTH = 56;
+/** The toolbar column at the window's left edge. Native's sidebar width is
+ *  the whole left side, this column included. */
+const TOOLBAR_WIDTH = 56;
+/** Folded, the left side is the toolbar alone, holding the sidebar's marks. */
+export const COMPACT_WIDTH = TOOLBAR_WIDTH;
+/** The sidebar's own width beside the toolbar, as the person sets it. */
 export const MIN_EXPANDED_WIDTH = 180;
 export const MAX_EXPANDED_WIDTH = 460;
 
@@ -21,6 +25,9 @@ export const MAX_EXPANDED_WIDTH = 460;
  */
 export const SNAP_THRESHOLD = 140;
 
+/** A whole left side's width for a sidebar `side` wide. */
+const total = (side: number) => TOOLBAR_WIDTH + side;
+
 const MODE_SETTING = "sidebar.mode";
 const WIDTH_SETTING = "sidebar.width";
 
@@ -30,6 +37,8 @@ let desiredMode: SidebarMode = "default";
 let shownMode: Exclude<SidebarMode, "hidden"> = "default";
 let expandedWidth = $state.raw(240);
 let drag = $state.raw<{ mode: SidebarMode; expanded: number } | null>(null);
+/** An open tool takes the sidebar's place at this width. */
+let toolWidth = $state.raw<number | null>(null);
 let resizeSettlement = $state(0);
 // One ordering counter, seeded above every earlier owner: an earlier
 // document, and an earlier copy of this module in the same document, which a
@@ -61,15 +70,32 @@ export const expanded = () => expandedWidth;
 /** The gap between the column and a tool's panel floating beside it. */
 export const PANEL_GAP = 8;
 
+/** The whole left side's width, as native lays the page beside it. */
 export const effectiveWidth = () =>
   fullColumnShown()
-    ? expandedWidth
-    : mode === "compact"
-      ? COMPACT_WIDTH
-      : // Hidden keeps its width: it comes back over the page at that width.
-        expandedWidth;
+    ? total(expandedWidth)
+    : toolWidth !== null
+      ? total(toolWidth)
+      : mode === "compact"
+        ? COMPACT_WIDTH
+        : // Hidden keeps its width: it comes back over the page at that width.
+          total(expandedWidth);
 
-/** Tools float over the main view now, so none ever stands inside the column. */
+/** The width an open tool takes in the sidebar's place, or null. */
+export const toolShown = () => toolWidth;
+
+/**
+ * A tool takes the sidebar's place, or gives it back. The page beside the
+ * left side slides to its new edge and is laid out once, at the end.
+ */
+export function holdTool(width: number | null) {
+  const next = width === null ? null : Math.max(MIN_EXPANDED_WIDTH, Math.round(width));
+  if (next === toolWidth) return;
+  toolWidth = next;
+  publish(true);
+}
+
+/** Tools stand in the sidebar's place, so none ever floats beside it. */
 export const hasPanel = () => false;
 
 function clampExpanded(value: number) {
@@ -105,12 +131,25 @@ async function persistWidth(value: number, revision: number) {
   }
 }
 
-/** Resolves a raw drag width to whichever designed shape it lands in. */
+/** Resolves a raw drag width, the whole left side's, to the designed shape it lands in. */
 export function resolveDragWidth(value: number): { mode: SidebarMode; expanded: number } {
   if (!Number.isFinite(value)) return { mode: PUT_AWAY, expanded: expandedWidth };
-  if (value < SNAP_THRESHOLD) return { mode: "compact", expanded: expandedWidth };
-  return { mode: "default", expanded: clampExpanded(value) };
+  const side = value - TOOLBAR_WIDTH;
+  if (side < SNAP_THRESHOLD) return { mode: "compact", expanded: expandedWidth };
+  return { mode: "default", expanded: clampExpanded(side) };
 }
+
+/** The whole left side's width a drag lands at, snap and bounds included. */
+export function landingWidth(value: number) {
+  const landing = resolveDragWidth(value);
+  return landing.mode === "default" ? total(landing.expanded) : COMPACT_WIDTH;
+}
+
+/** A hidden card's drag never snaps: it keeps a sidebar of at least the minimum. */
+export const cardWidth = (value: number) => total(clampExpanded(value - TOOLBAR_WIDTH));
+/** The bounds of the whole left side while the person drags its edge. */
+export const CARD_MIN = total(MIN_EXPANDED_WIDTH);
+export const DRAG_MAX = total(MAX_EXPANDED_WIDTH);
 
 /**
  * Tells native the column's width. `travel` marks a deliberate change of
@@ -128,11 +167,11 @@ function publish(travel = false) {
 export function applyDragWidth(value: number) {
   if (!Number.isFinite(value)) return;
   if (isHidden()) {
-    const width = clampExpanded(value);
+    const width = clampExpanded(value - TOOLBAR_WIDTH);
     if (drag && width === expandedWidth) return;
     if (drag) expandedWidth = width;
     else rememberWidth(width);
-    void commands.sidebarSetWidth(width, false, resizeRevision);
+    void commands.sidebarSetWidth(total(width), false, resizeRevision);
     return;
   }
   if (drag) return;
@@ -167,22 +206,23 @@ export function cancelSidebarResize() {
   drag = null;
   if (original?.mode === "hidden" && expandedWidth !== original.expanded) {
     expandedWidth = original.expanded;
-    void commands.sidebarSetWidth(expandedWidth, false, resizeRevision);
+    void commands.sidebarSetWidth(total(expandedWidth), false, resizeRevision);
   }
 }
 
-/** Native has admitted one final width; adopt its display shape without another layout command. */
+/** Native has admitted one final width (the whole left side's); adopt its
+ *  display shape without another layout command. */
 export function adoptResizeWidth(value: number, revision = resizeRevision) {
   if (revision !== resizeRevision) return;
   if (!Number.isFinite(value)) return;
   if (isHidden()) {
     drag = null;
-    rememberWidth(clampExpanded(value));
+    rememberWidth(clampExpanded(value - TOOLBAR_WIDTH));
     resizeSettlement++;
     return;
   }
   // A fast drag overshoots the bounds; it lands on the nearest one.
-  const next = resolveDragWidth(Math.max(COMPACT_WIDTH, Math.min(MAX_EXPANDED_WIDTH, value)));
+  const next = resolveDragWidth(Math.max(COMPACT_WIDTH, Math.min(DRAG_MAX, value)));
   const changed = next.mode !== mode;
   mode = next.mode;
   desiredMode = mode;
@@ -203,7 +243,7 @@ function installResizeListener() {
     if (revision !== resizeRevision || !isHidden() || !Number.isFinite(width)) return;
     if (active === true) {
       beginSidebarResize();
-      expandedWidth = clampExpanded(width);
+      expandedWidth = clampExpanded(width - TOOLBAR_WIDTH);
     } else if (active === false) cancelSidebarResize();
   });
   window.addEventListener("zephium:sidebar-width-selected", (event) => {

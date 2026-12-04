@@ -19,6 +19,8 @@
   import { deskAgents } from "$domain/desk-agents";
   import { closeOnMiddleClick } from "../lib/middle-click";
   import type { Snippet } from "svelte";
+  import type { Branch } from "../lib/desk-tree";
+  import BranchLines from "./Branch.svelte";
 
   let {
     cascade = 0,
@@ -28,6 +30,7 @@
     selected = false,
     multiSelecting = false,
     depth = 0,
+    branch,
     closable = true,
     class: className = "",
     home = false,
@@ -52,6 +55,8 @@
     selected?: boolean;
     multiSelecting?: boolean;
     depth?: number;
+    /** Its place in a desk's tree, which steps it in to its own inset. */
+    branch?: Branch;
     closable?: boolean;
     class?: string;
     /** The space's Home: named Home, while its row still carries the tab's own title for native. */
@@ -82,7 +87,7 @@
   // A tab with no page yet is a different thing from a page whose site simply
   // supplies no icon, and the row should say which.
   let fallback = $derived(tabFallbackIcon(tab.content));
-  let indent = $derived(grouped ? 8 : 8 + Math.min(depth, 8) * 13);
+  let indent = $derived(branch ? branch.to + 3 : grouped ? 8 : 8 + Math.min(depth, 8) * 13);
   // A page the agent is using now carries its mark until it lets go.
   let driven = $derived(!home && !!deskAgents.current?.driving.includes(tab.id));
   // The mark is fetched the first time a page is the agent's, so startup never pays for it.
@@ -104,6 +109,7 @@
   data-cascade={cascade < CASCADE_ROWS || undefined}
   style:--cascade={cascade}
 >
+  {#if branch}<BranchLines {branch} />{/if}
   <button
     type="button"
     class="tab-open"

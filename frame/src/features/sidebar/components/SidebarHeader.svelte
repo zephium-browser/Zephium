@@ -20,21 +20,17 @@
   import { fullscreen } from "$shared/lib/fullscreen.svelte";
   import IconButton from "$shared/ui/IconButton";
   import WindowControls from "$shared/ui/WindowControls";
-  import type { Snippet } from "svelte";
 
   let {
     compact,
     ontoggle,
     pageControls = true,
-    area,
     onexpand,
   }: {
     compact: boolean;
     ontoggle: () => void;
     /** Back, forward and reload act on a page; Work shows none. */
     pageControls?: boolean;
-    /** The area switcher, which leads the row after the window's own controls. */
-    area?: Snippet;
     /** Set when icons only is the person's own width: the way back to the full side. */
     onexpand?: () => void;
   } = $props();
@@ -121,7 +117,7 @@
     act on the column. At 56px two 26px buttons are exactly what fits on one
     line, and the rule below them says where the head ends.
   -->
-  <header class="flex shrink-0 flex-col items-center gap-[3px]" aria-label={m.ui_navigation()}>
+  <header class="flex w-12 shrink-0 flex-col items-center gap-[3px]" aria-label={m.ui_navigation()}>
     {#if lights}
       <div style:height="var(--titlebar-height)" aria-hidden="true"></div>
     {:else if IS_MAC}
@@ -147,9 +143,9 @@
   </header>
 {:else}
   <!--
-    One row: the window's own controls on macOS, the area the column holds, and
-    the way to put the column away at its far end. On Windows the caption
-    buttons stand at the window's other corner, so the area leads the row.
+    One row with the window's own controls on macOS: the way to put the column
+    away beside them, and back, forward and reload at the row's far end. On
+    Windows the caption buttons stand at the window's other corner.
   -->
   <header
     class="sidebar-head"
@@ -157,7 +153,14 @@
     data-tauri-drag-region
     aria-label={m.ui_navigation()}
   >
-    {#if area}<div class="head-area">{@render area()}</div>{/if}
+    <IconButton
+      icon={SidebarLeftIcon}
+      label={m.ui_compact_mode()}
+      shape="rounded"
+      buttonSize={28}
+      size={16}
+      onclick={ontoggle}
+    />
     <span class="head-gap" data-tauri-drag-region aria-hidden="true"></span>
     {#if pageControls}<div class="head-page" role="group" aria-label={m.ui_navigation()}>
         <IconButton
@@ -190,14 +193,6 @@
           onclick={tabs.reloadActive}
         />
       </div>{/if}
-    <IconButton
-      icon={SidebarLeftIcon}
-      label={m.ui_compact_mode()}
-      shape="rounded"
-      buttonSize={28}
-      size={16}
-      onclick={ontoggle}
-    />
 
     {#if !IS_MAC && !IS_WINDOWS}
       <WindowControls />
@@ -215,17 +210,11 @@
     gap: 2px;
     block-size: var(--titlebar-height);
     padding-inline: 6px;
-    container: head / inline-size;
   }
 
   /* macOS keeps the leading room for AppKit's lights, which sit on the row. */
   .sidebar-head[data-lights] {
     padding-inline-start: var(--traffic-light-inset);
-  }
-
-  .head-area {
-    display: flex;
-    min-inline-size: 0;
   }
 
   .head-gap {
@@ -239,12 +228,5 @@
     flex: none;
     align-items: center;
     gap: 1px;
-  }
-
-  /* Narrow, a page's controls keep their room and the area keeps its mark. */
-  @container head (inline-size < 250px) {
-    .sidebar-head:has(.head-page) .head-area :global(.space-name) {
-      display: none;
-    }
   }
 </style>

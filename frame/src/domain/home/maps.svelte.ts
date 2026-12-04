@@ -110,14 +110,25 @@ function received(event: HomeReadingV1) {
 export const reading = (search: string, id: string): ReadingState | null =>
   readings.get(readingKey(mapFor(search) ?? "", id)) ?? null;
 
-let listening = false;
+let listening: Promise<() => void> | null = null;
+function stopListening() {
+  const held = listening;
+  listening = null;
+  void held?.then(
+    (stop) => stop(),
+    () => {},
+  );
+}
 /** Reads the destination the person opened in Quick look. */
 export async function read(search: string, id: string): Promise<void> {
   const map = mapFor(search);
   if (!map) return;
   if (!listening) {
-    listening = true;
-    void events.homeMapReading.listen(({ payload }) => received(payload));
+    const held = events.homeMapReading.listen(({ payload }) => received(payload));
+    listening = held;
+    void held.catch(() => {
+      if (listening === held) listening = null;
+    });
   }
   const key = readingKey(map, id);
   pinnedReading = key;
@@ -231,6 +242,7 @@ export function start() {
   started = true;
   admitMapsWith((...args) => mapSearch(...args, glances));
   whenReleased(() => {
+    stopListening();
     glances.clear();
     pendingGlances.clear();
     readings.clear();

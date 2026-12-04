@@ -34,17 +34,14 @@
   const words = $derived(
     count === 1 ? m.shell_needs_you_one() : m.shell_needs_you_many({ count: String(count) }),
   );
-  const open = $derived(tools.activeTool() === "inbox");
 </script>
 
+<!-- What waits on you heads Tasks, the tool that holds it, and opens it in Tasks' place. -->
 {#if count > 0}
   <button
     type="button"
     class="needs-you"
-    data-left-row
-    data-under-panel
-    aria-pressed={open}
-    onclick={(event) => tools.toggle("inbox", { opener: event.currentTarget })}
+    onclick={(event) => tools.open("inbox", { opener: event.currentTarget })}
   >
     <span class="words">{words}</span>
     <Icon icon={ArrowRight01Icon} size={12} strokeWidth={2} />
@@ -57,9 +54,9 @@
     flex: none;
     align-items: center;
     gap: 8px;
-    inline-size: 100%;
+    inline-size: calc(100% - 16px);
     block-size: 32px;
-    margin-block-start: 6px;
+    margin: 0 8px 6px;
     padding-inline: 10px 9px;
     border: 0;
     border-radius: var(--radius-row);
@@ -74,8 +71,7 @@
     transition: background-color var(--motion-fast) var(--ease-out);
   }
 
-  .needs-you:hover,
-  .needs-you[aria-pressed="true"] {
+  .needs-you:hover {
     background: var(--color-tile-hover);
   }
 

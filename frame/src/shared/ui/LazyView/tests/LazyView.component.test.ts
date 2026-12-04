@@ -34,3 +34,14 @@ test("a stale loader result cannot replace the newer view", async () => {
   await Promise.resolve();
   await expect.element(screen.getByText("Ready", { exact: true })).toBeVisible();
 });
+
+test("a view loaded once is drawn at once the next time", async () => {
+  const loader = vi.fn(async () => ({ default: Loaded }));
+  const first = await render(Harness, { loader });
+  await expect.element(first.getByText("Ready", { exact: true })).toBeVisible();
+  first.unmount();
+  const again = await render(Harness, { loader });
+  expect(again.container.querySelector("[role=status]")).toBeNull();
+  expect(again.container.textContent).toContain("Ready");
+  expect(loader).toHaveBeenCalledTimes(1);
+});

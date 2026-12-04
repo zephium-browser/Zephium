@@ -8,10 +8,11 @@
     finishSidebarResize,
     cancelSidebarResize,
     sidebarResizeActive,
-    resolveDragWidth,
+    landingWidth,
+    cardWidth,
+    CARD_MIN,
     COMPACT_WIDTH,
-    MAX_EXPANDED_WIDTH,
-    MIN_EXPANDED_WIDTH,
+    DRAG_MAX,
   } from "$session/sidebar-mode.svelte";
   import { commands } from "$shared/ipc/bindings";
   import { IS_MAC } from "$shared/platform";
@@ -103,7 +104,7 @@
   }
   function updateGuide(value: number) {
     if (isHidden()) {
-      pending = Math.max(MIN_EXPANDED_WIDTH, Math.min(MAX_EXPANDED_WIDTH, value));
+      pending = cardWidth(value);
       if (IS_MAC) {
         applyDragWidth(pending);
         return;
@@ -111,10 +112,8 @@
       // On Windows the card keeps its width while the guide moves; release
       // resizes it once, as the column does, and never snaps it to the rail.
     } else {
-      pending = Math.max(COMPACT_WIDTH, Math.min(MAX_EXPANDED_WIDTH, value));
-      // Preview where release lands, including the snap to the rail.
-      const landing = resolveDragWidth(pending);
-      pending = landing.mode === "default" ? landing.expanded : COMPACT_WIDTH;
+      // Preview where release lands, including the snap to the toolbar alone.
+      pending = landingWidth(Math.max(COMPACT_WIDTH, Math.min(DRAG_MAX, value)));
     }
     guide = pending;
     if (frame !== 0) return;
@@ -169,10 +168,10 @@
       applyDragWidth(width + delta);
     } else if (event.key === "Home") {
       event.preventDefault();
-      applyDragWidth(MIN_EXPANDED_WIDTH);
+      applyDragWidth(CARD_MIN);
     } else if (event.key === "End") {
       event.preventDefault();
-      applyDragWidth(MAX_EXPANDED_WIDTH);
+      applyDragWidth(DRAG_MAX);
     }
   }
   onDestroy(() => {
@@ -193,8 +192,8 @@
   aria-label="Resize sidebar"
   aria-orientation="vertical"
   data-tauri-drag-region="false"
-  aria-valuemin={isHidden() ? MIN_EXPANDED_WIDTH : COMPACT_WIDTH}
-  aria-valuemax={MAX_EXPANDED_WIDTH}
+  aria-valuemin={isHidden() ? CARD_MIN : COMPACT_WIDTH}
+  aria-valuemax={DRAG_MAX}
   aria-valuenow={width}
   aria-disabled={disabled}
   tabindex={disabled ? -1 : 0}

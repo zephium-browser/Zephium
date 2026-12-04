@@ -56,12 +56,10 @@
     : [
         { value: "auto", label: m.settings_material_automatic() },
         { value: "vibrancy", label: m.settings_material_vibrancy() },
+        { value: "liquid_glass", label: m.settings_material_glass() },
         { value: "none", label: m.settings_material_solid() },
       ];
-  const materialChoice = $derived.by(() => {
-    const saved = preferences.value("ui.material");
-    return !IS_WINDOWS && saved === "liquid_glass" ? "vibrancy" : saved;
-  });
+  const materialChoice = $derived(preferences.value("ui.material"));
   const fallback = $derived(
     materialChoice !== "auto" && material !== "" && materialChoice !== material,
   );

@@ -146,6 +146,7 @@ test("keyboard focus between sidebar controls keeps the card visible", async () 
 
 test.skipIf(!IS_WINDOWS)("Windows hidden card resizes once from its guide", async () => {
   const aside = await peek();
+  // The card is the whole left side: the toolbar beside a 240 px sidebar.
   const guide = native.guide;
   const handle = aside.querySelector<HTMLElement>('[aria-label="Resize sidebar"]')!;
   expect(handle.getAttribute("aria-disabled")).toBe("false");
@@ -154,7 +155,7 @@ test.skipIf(!IS_WINDOWS)("Windows hidden card resizes once from its guide", asyn
   // Synthetic pointer events have no browser pointer to capture.
   const capture = vi.spyOn(handle, "setPointerCapture").mockImplementation(() => {});
   handle.dispatchEvent(
-    new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 240, pointerId: 1 }),
+    new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 296, pointerId: 1 }),
   );
   expect(capture).toHaveBeenCalledWith(1);
   expect(sidebar.sidebarResizeActive()).toBe(true);
@@ -163,19 +164,19 @@ test.skipIf(!IS_WINDOWS)("Windows hidden card resizes once from its guide", asyn
   );
   // The card holds its width while native draws the guide where it will land.
   await expect.poll(() => guide.mock.lastCall?.[0]).toBe(340);
-  expect(aside.style.width).toBe("240px");
+  expect(aside.style.width).toBe("296px");
   expect(sidebar.sidebarResizeActive()).toBe(true);
   await leave(aside);
   expect(aside.dataset.peek).toBe("true");
   handle.dispatchEvent(
     new PointerEvent("pointermove", { bubbles: true, clientX: 56, pointerId: 1 }),
   );
-  await expect.poll(() => guide.mock.lastCall?.[0]).toBe(180);
-  expect(aside.style.width).toBe("240px");
+  await expect.poll(() => guide.mock.lastCall?.[0]).toBe(236);
+  expect(aside.style.width).toBe("296px");
   handle.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: 56, pointerId: 1 }));
   await tick();
   expect(guide).toHaveBeenLastCalledWith(null);
-  expect(aside.style.width).toBe("180px");
+  expect(aside.style.width).toBe("236px");
   expect(sidebar.sidebarResizeActive()).toBe(false);
   expect(sidebar.sidebarMode()).toBe("hidden");
   expect(native.set).toHaveBeenCalledWith("sidebar.width", "180");
@@ -187,7 +188,7 @@ test.skipIf(IS_WINDOWS)("macOS hidden card resizes live without a native guide",
   const handle = aside.querySelector<HTMLElement>('[aria-label="Resize sidebar"]')!;
   vi.spyOn(handle, "setPointerCapture").mockImplementation(() => {});
   handle.dispatchEvent(
-    new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 240, pointerId: 1 }),
+    new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 296, pointerId: 1 }),
   );
   handle.dispatchEvent(
     new PointerEvent("pointermove", { bubbles: true, clientX: 340, pointerId: 1 }),
@@ -201,10 +202,10 @@ test.skipIf(IS_WINDOWS)("macOS hidden card resizes live without a native guide",
     new PointerEvent("pointermove", { bubbles: true, clientX: 56, pointerId: 1 }),
   );
   await tick();
-  expect(aside.style.width).toBe("180px");
+  expect(aside.style.width).toBe("236px");
   handle.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: 56, pointerId: 1 }));
   await tick();
-  expect(aside.style.width).toBe("180px");
+  expect(aside.style.width).toBe("236px");
   expect(sidebar.sidebarResizeActive()).toBe(false);
   expect(sidebar.sidebarMode()).toBe("hidden");
   expect(native.guide).not.toHaveBeenCalled();
@@ -218,9 +219,9 @@ test("Escape closes an open tool from an empty field, after first leaving a fiel
   tools.open("notes");
   await expect.element(screen.getByRole("textbox", { name: "Tool field" })).toBeVisible();
   const field = document.querySelector<HTMLInputElement>('input[aria-label="Tool field"]')!;
-  // The panel floats beside the column; the column keeps its own body.
-  expect(aside.contains(field)).toBe(false);
-  await expect.element(screen.getByRole("textbox", { name: "Sidebar field" })).toBeVisible();
+  // The tool takes the sidebar's place; the sidebar folds into the toolbar.
+  expect(aside.contains(field)).toBe(true);
+  expect(aside.querySelector(".sidebar-browser-column")?.hasAttribute("data-folded")).toBe(true);
   field.focus();
   await userEvent.keyboard("draft");
   await userEvent.keyboard("{Escape}");

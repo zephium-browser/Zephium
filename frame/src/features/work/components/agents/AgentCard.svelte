@@ -1,11 +1,10 @@
 <script lang="ts">
   import { focusStop } from "$shared/canvas";
   import type { SessionAgent, SessionTile } from "$domain/sessions";
-  import AgentMark from "$shared/ui/AgentMark";
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
   import ProviderMark from "$shared/ui/ProviderMark";
-  import { Shimmer } from "$shared/ui/presence";
+  import { Character, Shimmer } from "$shared/ui/presence";
   import * as m from "$shared/i18n/messages";
   import {
     Alert02Icon,
@@ -132,7 +131,7 @@
   >
     <span class="head">
       <span class="mark"
-        >{#if provider}<ProviderMark {provider} size={16} />{:else}<AgentMark
+        >{#if provider}<ProviderMark {provider} size={16} />{:else}<Character
             size={16}
           />{/if}</span
       >

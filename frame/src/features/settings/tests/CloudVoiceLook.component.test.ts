@@ -62,6 +62,21 @@ test("one flag stands for every invented Cloud figure; without it the page says 
   await expect.element(screen.getByText("Nothing used yet.")).toBeVisible();
   await expect.element(screen.getByText("Not set up yet")).toBeVisible();
   expect(screen.container.querySelector("progress")).toBeNull();
+  expect(screen.container.textContent).not.toContain("Example figures");
+});
+
+test("invented figures say they are examples, and the plan button names the live Account it opens", async () => {
+  const screen = await render(CloudPage, { preview: cloudPreview(true) });
+  await expect.element(screen.getByText(/^Example figures, not your usage/)).toBeVisible();
+  await expect
+    .element(screen.getByRole("progressbar", { name: "Runner time, 3 of 10 hours, Example" }))
+    .toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Open Account" })).toBeVisible();
+  await expect
+    .element(screen.getByText(/live in your real Zephium account, not in this preview/))
+    .toBeVisible();
+  await screen.getByRole("button", { name: "Open Account" }).click();
+  expect(settings.section()).toBe("account");
 });
 
 test("Zephium Cloud and Voice as Settings pages, both themes", async () => {

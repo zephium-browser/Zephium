@@ -33,6 +33,7 @@ export class VoiceTake {
   private request: string | null = null;
   private generation = 0;
   private listening: Promise<void> | null = null;
+  private subscription = 0;
   private stops: (() => void)[] = [];
   private sinks: LevelSink[] = [];
   private disposed = false;
@@ -61,6 +62,7 @@ export class VoiceTake {
   /** Subscribes before the first start, so no change is missed. */
   private listen(): Promise<void> {
     if (this.listening) return this.listening;
+    const subscription = this.subscription;
     const pending = (async () => {
       const stops = await listenAll([
         events.voiceChanged.listen(({ payload }) => this.changed(payload)),
@@ -74,7 +76,7 @@ export class VoiceTake {
           for (const sink of this.sinks) sink(payload.levels);
         }),
       ]);
-      if (this.disposed) for (const stop of stops) stop();
+      if (this.disposed || subscription !== this.subscription) for (const stop of stops) stop();
       else this.stops = stops;
     })();
     this.listening = pending;
@@ -177,7 +179,16 @@ export class VoiceTake {
     this.to("failed");
   }
 
+  /** Between takes nothing listens: the next start subscribes again. */
+  private release() {
+    this.subscription += 1;
+    this.listening = null;
+    for (const stop of this.stops) stop();
+    this.stops = [];
+  }
+
   private reset() {
+    this.release();
     this.to("idle");
     this.problem = null;
     this.partial = "";
@@ -189,8 +200,7 @@ export class VoiceTake {
   dispose() {
     this.cancel();
     this.disposed = true;
-    for (const stop of this.stops) stop();
-    this.stops = [];
+    this.release();
     this.sinks = [];
   }
 }

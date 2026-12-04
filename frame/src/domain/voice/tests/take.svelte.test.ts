@@ -226,3 +226,39 @@ test("listener refusal releases partial subscriptions and leaves a retryable fai
   expect(voice.phase).toBe("listening");
   voice.dispose();
 });
+
+test("nothing listens between takes", async () => {
+  const stopped = vi.fn();
+  native.listenChanged.mockImplementation(async (listener) => {
+    native.changed = listener;
+    return stopped;
+  });
+  native.listenLevels.mockImplementation(async (listener) => {
+    native.levels = listener;
+    return stopped;
+  });
+  native.start.mockResolvedValue(result(1));
+  native.cancel.mockResolvedValue(true);
+  const commit = vi.fn();
+  const voice = new VoiceTake(commit);
+  await voice.start();
+  expect(stopped).not.toHaveBeenCalled();
+  const request = String(native.start.mock.calls[0]?.[0]);
+  native.changed({
+    payload: {
+      request,
+      take: 1,
+      phase: "done",
+      engine: "groq",
+      partial: null,
+      text: "hi",
+      fault: null,
+    },
+  });
+  expect(commit).toHaveBeenCalledWith("hi");
+  expect(stopped).toHaveBeenCalledTimes(2);
+  await voice.start();
+  expect(native.listenChanged).toHaveBeenCalledTimes(2);
+  voice.dispose();
+  expect(stopped).toHaveBeenCalledTimes(4);
+});

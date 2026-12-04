@@ -2,9 +2,18 @@
   import * as m from "$shared/i18n/messages";
   import { tabs } from "$domain/tabs";
   import { deskLabel, desks } from "$domain/desks";
+  import type { Snippet } from "svelte";
   import TabRow from "./TabRow.svelte";
 
-  let { onSelect }: { onSelect: (id: string) => void } = $props();
+  let {
+    onSelect,
+    pages,
+    count,
+  }: {
+    onSelect: (id: string) => void;
+    pages?: Snippet<[desk: string, open: boolean]>;
+    count?: (desk: string) => number;
+  } = $props();
 
   const none = () => {};
   const home = $derived(tabs.tabs().find((tab) => tab.home) ?? null);
@@ -35,6 +44,10 @@
         onPointerUp={none}
         onPointerCancel={none}
       />{/if}
+    <!-- Its pages too, so the page in front has its row before the list draws. -->
+    {#if current && pages && (count?.(current.id) ?? 0) > 0}<li class="pages">
+        {@render pages(current.id, true)}
+      </li>{/if}
   </ul>
 </section>
 
@@ -69,5 +82,9 @@
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+
+  .pages {
+    margin-inline: calc(var(--sidebar-inset) * -1);
   }
 </style>
