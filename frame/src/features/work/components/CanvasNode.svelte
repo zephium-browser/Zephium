@@ -195,6 +195,7 @@
           {selected}
           ontoggle={() => action(id, "expand-request")}
           onaction={() => action(id)}
+          onfold={() => action(id, "fold-run")}
         />
       {:else if type === "object" && data.object}<ObjectHost {id} item={data} {selected} />
       {:else if type === "input"}<InputMark item={data} />

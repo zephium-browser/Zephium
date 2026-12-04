@@ -2169,6 +2169,8 @@
   "work_turn_waiting": "Waiting for your answer",
   "work_request_more": "Show all",
   "work_request_less": "Show less",
+  "work_run_unfold": "Show the run",
+  "work_run_fold": "Fold the run",
   "work_part": "Part",
   "work_part_search": "Search",
   "work_part_results": "{count} results",

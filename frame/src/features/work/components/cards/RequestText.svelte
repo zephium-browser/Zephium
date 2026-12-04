@@ -20,10 +20,13 @@
     selected,
     ontoggle,
     onaction,
+    onfold,
   }: {
     item: CanvasItem;
     selected: boolean;
     ontoggle: () => void;
+    /** Folds a finished run back to its request, or opens it again. */
+    onfold?: () => void;
     /** The request's one action, when it has one, such as showing its plan. */
     onaction?: () => void;
   } = $props();
@@ -90,7 +93,9 @@
         ><time>{item.when}</time>{/if}
     </p>
     <p class="words" class:open={item.expanded} bind:this={words}>{item.title}</p>
-    {#if clipped || item.expanded || (item.actionLabel && onaction)}<p class="actions">
+    {#if clipped || item.expanded || (item.actionLabel && onaction) || (item.foldable && onfold)}<p
+        class="actions"
+      >
         {#if clipped || item.expanded}<button
             type="button"
             class="more nodrag nopan"
@@ -108,7 +113,44 @@
               onaction();
             }}>{item.actionLabel}</button
           >{/if}
+        {#if item.foldable && onfold}<button
+            type="button"
+            class="more nodrag nopan"
+            aria-expanded="true"
+            onclick={(event) => {
+              event.stopPropagation();
+              onfold();
+            }}>{m.work_run_fold()}</button
+          >{/if}
       </p>{/if}
+    {#if item.light}<!-- A folded run: its answer in a line, one picture, what it read. -->
+      <div class="light">
+        <div class="told">
+          {#if item.light.headline}<p class="headline">{item.light.headline}</p>{/if}
+          <p class="foot">
+            {#if item.light.sources}<span
+                >{m.work_env_sources_count({ count: item.light.sources })}</span
+              >{/if}
+            {#if onfold}<button
+                type="button"
+                class="more nodrag nopan"
+                aria-expanded="false"
+                onclick={(event) => {
+                  event.stopPropagation();
+                  onfold();
+                }}>{m.work_run_unfold()}</button
+              >{/if}
+          </p>
+        </div>
+        {#if item.light.picture}<img
+            class="picture"
+            src={item.light.picture}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            draggable="false"
+          />{/if}
+      </div>{/if}
     {#if local.length}<ul class="local">
         {#each local as line, index (index)}<li>
             <Icon icon={LOCAL[line.kind]} size={13} /><span>{line.text}</span>
@@ -219,6 +261,52 @@
 
   .more:hover {
     color: var(--color-text);
+  }
+
+  .light {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    margin: 10px 0 0;
+  }
+
+  .told {
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  .headline {
+    display: -webkit-box;
+    margin: 0;
+    overflow: hidden;
+    color: var(--color-muted);
+    font-size: var(--text-body);
+    line-height: 18px;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+
+  .foot {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    margin: 6px 0 0;
+    color: var(--color-faint);
+    font-size: var(--text-label);
+    font-weight: 500;
+    line-height: 16px;
+  }
+
+  .picture {
+    flex: none;
+    inline-size: 64px;
+    block-size: 48px;
+    border-radius: var(--radius-inset);
+    background: var(--color-fill);
+    object-fit: cover;
   }
 
   .local {

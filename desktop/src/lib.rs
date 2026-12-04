@@ -2348,6 +2348,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             history_menu::history_menu_popup,
             page_source::page_source,
             home::home_snapshot,
+            home::home_map,
             home::desk_call,
             desk_agent::desk_agent_call,
             home::home_open_target,

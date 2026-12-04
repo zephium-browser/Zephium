@@ -775,12 +775,29 @@ export const commands = {
 	/**  The page was longer than the engine reads. */
 	truncated: boolean,
 } | null>("page_source", { id }),
-	homeSnapshot: () => __TAURI_INVOKE<{
+	homeSnapshot: (open: string[] | null) => __TAURI_INVOKE<{
 	profile: string,
 	space: string,
 	searches: HomeSearchV1_Serialize[],
 	desk?: HomeDeskV1 | null,
-} | null>("home_snapshot"),
+} | null>("home_snapshot", { open }),
+	/**
+	 *  One search's map for the focused profile and space: whole to draw it
+	 *  open, or light once it folds. None when the search is not Home's or has
+	 *  no map any more; `map` must name the map the frame holds.
+	 */
+	homeMap: (search: string, map: string, light: boolean) => __TAURI_INVOKE<{
+	id: string,
+	seq: number | null,
+	/**  The map can still open a page inside itself. */
+	live: boolean,
+	changes: MapChange_Serialize[],
+	/**
+	 *  `changes` hold only what a folded map shows: its first destinations,
+	 *  their glances' headlines and its end. The whole map is asked for again.
+	 */
+	light?: boolean,
+} | null>("home_map", { search, map, light }),
 	deskCall: (intent: DeskIntentV1_Deserialize) => __TAURI_INVOKE<DeskResponseV1_Serialize>("desk_call", { intent }),
 	deskAgentCall: (intent: DeskAgentIntentV1_Deserialize) => __TAURI_INVOKE<DeskAgentResponseV1_Serialize>("desk_agent_call", { intent }),
 	homeOpenTarget: (search: string, slot: number, target: MapTarget) => __TAURI_INVOKE<OperationAdmission>("home_open_target", { search, slot, target }),
@@ -3206,6 +3223,11 @@ export type HomeMapV1_Deserialize = {
 	/**  The map can still open a page inside itself. */
 	live: boolean,
 	changes: MapChange_Deserialize[],
+	/**
+	 *  `changes` hold only what a folded map shows: its first destinations,
+	 *  their glances' headlines and its end. The whole map is asked for again.
+	 */
+	light?: boolean,
 };
 
 /**
@@ -3218,6 +3240,11 @@ export type HomeMapV1_Serialize = {
 	/**  The map can still open a page inside itself. */
 	live: boolean,
 	changes: MapChange_Serialize[],
+	/**
+	 *  `changes` hold only what a folded map shows: its first destinations,
+	 *  their glances' headlines and its end. The whole map is asked for again.
+	 */
+	light?: boolean,
 };
 
 /**

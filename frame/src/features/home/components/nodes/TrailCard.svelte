@@ -184,7 +184,7 @@
     </div>
   {/if}
   {#if contacted > 0 && data.item.current && !far?.far}
-    <span class="contacted">
+    <span class="contacted" class:held={!!ledger}>
       <Button variant="link" tabindex={-1} aria-expanded={!!ledger} onclick={showLedger}
         >{contacted === 1
           ? m.spine_contacted_one()
@@ -353,16 +353,29 @@
     white-space: nowrap;
   }
 
+  /* Said over the card's own foot while the pointer or focus is on it, never below it. */
   .contacted {
     position: absolute;
-    inset-block-start: calc(100% + 10px);
+    inset-block-end: 12px;
     inset-inline-start: 12px;
-    max-inline-size: calc(100% - 24px);
+    z-index: 1;
+    max-inline-size: calc(100% - 120px);
     overflow: hidden;
+    background: var(--home-object);
     color: var(--color-faint);
     font-size: var(--text-caption);
     line-height: 16px;
     white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--motion-fast) var(--ease-out);
+  }
+
+  .trail:hover .contacted,
+  .trail:focus-within .contacted,
+  .contacted.held {
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .ledger {

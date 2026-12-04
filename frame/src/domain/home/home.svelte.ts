@@ -53,7 +53,10 @@ function settleWaits(touched: HomeMapChangedV1_Serialize | null) {
 
 const homeFeed = new HomeFeed(
   {
-    snapshot: () => commands.homeSnapshot() as ReturnType<typeof commands.homeSnapshot>,
+    snapshot: (open) =>
+      commands.homeSnapshot([...open]) as ReturnType<typeof commands.homeSnapshot>,
+    map: (search, map, light) =>
+      commands.homeMap(search, map, light) as ReturnType<typeof commands.homeMap>,
     onMap: (listener) =>
       events.homeMapChanged.listen(({ payload }) =>
         listener(payload as HomeMapChangedV1_Serialize),
@@ -83,6 +86,31 @@ const homeFeed = new HomeFeed(
     feed = state;
   },
 );
+
+let shown: { ids: readonly string[] }[] = [];
+let showing = false;
+/**
+ * The searches a Home host draws open: their maps are held whole while it
+ * does, every other one only as its chip and stack show it.
+ */
+export function showMaps(ids: readonly string[]): () => void {
+  const host = { ids };
+  shown = [...shown, host];
+  queueShow();
+  return () => {
+    shown = shown.filter((one) => one !== host);
+    queueShow();
+  };
+}
+
+function queueShow() {
+  if (showing) return;
+  showing = true;
+  queueMicrotask(() => {
+    showing = false;
+    homeFeed.show([...new Set(shown.flatMap((one) => one.ids))]);
+  });
+}
 
 /** Home is drawn somewhere: native state is followed until the last one lets go. */
 export function retain(): () => void {

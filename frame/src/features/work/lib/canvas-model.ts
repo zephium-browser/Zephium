@@ -11,6 +11,7 @@ import { defaultSize as cardSize } from "./card-size";
 import type { Block, ObjectView } from "./board/types";
 import type { TrailLine } from "./board/trail";
 import type { RunSources } from "./run/sources";
+import type { RunLight } from "./run/light";
 
 export { absolutePosition };
 
@@ -119,6 +120,10 @@ export type CanvasItem = {
   remember?: { profile: string; work: string; execution: string; version: number };
   /** A request opened to show every line of the person's words. */
   expanded?: boolean;
+  /** A finished run folded under its request: its answer's line, picture and sources. */
+  light?: RunLight;
+  /** A finished run the person opened again: its request can fold it back. */
+  foldable?: boolean;
   /** When the person asked, as a short clock time. */
   when?: string;
   /** One of a run's objects, drawn at the canvas's detail. */

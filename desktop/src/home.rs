@@ -42,6 +42,10 @@ pub(crate) const MAX_LIVE_MAPS_PER_WINDOW: usize = 4;
 /// Longest a snapshot waits for the shell's records.
 pub(crate) const RECORDS_TIMEOUT: Duration = Duration::from_secs(4);
 const SLOTS: u8 = 2;
+/// Destinations a folded map keeps: enough for its chip's marks and its stack's line.
+const LIGHT_DESTINATIONS: usize = 4;
+/// Maps a snapshot sends whole beside every running one: those the frame draws open.
+pub(crate) const MAX_OPEN_MAPS: usize = 8;
 
 pub(crate) const EVENT_HOME_MAP_CHANGED: &str = "zephium:home-map-changed";
 pub(crate) const EVENT_HOME_CHANGED: &str = "zephium:home-changed";
@@ -126,6 +130,82 @@ impl Folded {
 
     pub(crate) fn seq(&self) -> Option<u32> {
         self.seq
+    }
+
+    /// What a folded map keeps: its first destinations bare, their glances'
+    /// headlines, the results' count and its end. None for a map that names
+    /// no destinations, which is small and is replayed whole.
+    pub(crate) fn light(&self) -> Option<Vec<MapChange>> {
+        let Some(MapChange::Destinations {
+            seq, destinations, ..
+        }) = &self.destinations
+        else {
+            return None;
+        };
+        let kept: Vec<wire::MapDestination> = destinations
+            .iter()
+            .enumerate()
+            .filter(|(index, d)| *index < LIGHT_DESTINATIONS || d.official)
+            .take(LIGHT_DESTINATIONS + 1)
+            .map(|(_, d)| wire::MapDestination {
+                snippet: None,
+                subpages: Vec::new(),
+                ..d.clone()
+            })
+            .collect();
+        let first = self.first.iter().map(|change| match change {
+            MapChange::FirstLayer {
+                seq,
+                official,
+                organic,
+                ..
+            } => MapChange::FirstLayer {
+                seq: *seq,
+                official: official.clone(),
+                social: Vec::new(),
+                organic: *organic,
+                also: Vec::new(),
+            },
+            other => other.clone(),
+        });
+        let ids: Vec<&str> = kept.iter().map(|d| d.id.as_str()).collect();
+        let glances: Vec<MapChange> = self
+            .glances
+            .values()
+            .filter_map(|change| match change {
+                MapChange::Glance { seq, id, glance } if ids.contains(&id.as_str()) => {
+                    Some(MapChange::Glance {
+                        seq: *seq,
+                        id: id.clone(),
+                        glance: wire::MapGlance {
+                            title: glance.title.clone(),
+                            site: glance.site.clone(),
+                            text: None,
+                            text_source: glance.text_source,
+                            published: None,
+                            author: None,
+                            kind: glance.kind,
+                            facts: Vec::new(),
+                            picture: false,
+                            readable: glance.readable,
+                            social: Vec::new(),
+                        },
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        let mut changes: Vec<MapChange> = first
+            .chain(std::iter::once(MapChange::Destinations {
+                seq: *seq,
+                destinations: kept,
+                more: false,
+            }))
+            .chain(glances)
+            .chain(self.end.iter().cloned())
+            .collect();
+        changes.sort_by_key(MapChange::seq);
+        Some(changes)
     }
 
     fn slot_classes(&self) -> [SlotClass; SLOTS as usize] {
@@ -598,15 +678,19 @@ impl Host {
         driver.open(slot, entry).map_err(HomeInsideRefusalV1::from)
     }
 
-    /// The map view beside a search for a snapshot.
-    pub(crate) fn view(&self, map: MapId) -> Option<HomeMapV1> {
+    /// The map view beside a search for a snapshot: whole, or light when it
+    /// is folded and done. A map still reading is always sent whole.
+    pub(crate) fn view(&self, map: MapId, light: bool) -> Option<HomeMapV1> {
         let maps = self.maps();
         let live = maps.get(&map)?;
+        let running = live.driver.is_some() && !live.folded.ended();
+        let held = (light && !running).then(|| live.folded.light()).flatten();
         Some(HomeMapV1 {
             id: map.to_string(),
             seq: live.folded.seq(),
             live: live.driver.is_some(),
-            changes: live.folded.changes(),
+            light: held.is_some(),
+            changes: held.unwrap_or_else(|| live.folded.changes()),
         })
     }
 
@@ -902,7 +986,11 @@ fn quiet_map_end(seq: u32) -> MapChange {
 }
 
 /// The snapshot of Home for the focused profile and space.
-pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
+pub(crate) fn snapshot(
+    host: &Host,
+    records: HomeRecords,
+    open: &std::collections::BTreeSet<SearchId>,
+) -> HomeSnapshotV1 {
     let none = zephium_app::home::HomeMarks::default();
     let desk_picture = |node: &DeskPictureNode| {
         let desk = records.desk.as_ref()?;
@@ -1028,16 +1116,20 @@ pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
                 .desk
                 .as_ref()
                 .is_some_and(|desk| desk.failed.contains(&search.id));
-            let map = search.map.and_then(|map| host.view(map)).or_else(|| {
-                (failed && matches!(search.kind, SearchKind::Place | SearchKind::Compare)).then(
-                    || HomeMapV1 {
-                        id: search.id.to_string(),
-                        seq: Some(1),
-                        live: false,
-                        changes: vec![quiet_map_end(1)],
-                    },
-                )
-            });
+            let map = search
+                .map
+                .and_then(|map| host.view(map, !open.contains(&search.id)))
+                .or_else(|| {
+                    (failed && matches!(search.kind, SearchKind::Place | SearchKind::Compare)).then(
+                        || HomeMapV1 {
+                            id: search.id.to_string(),
+                            seq: Some(1),
+                            live: false,
+                            changes: vec![quiet_map_end(1)],
+                            light: false,
+                        },
+                    )
+                });
             let destinations = map.as_ref().and_then(|map| {
                 map.changes.iter().find_map(|change| {
                     let MapChange::Destinations { destinations, .. } = change else {
@@ -1448,11 +1540,26 @@ pub(crate) fn emit_home_show(app: &tauri::AppHandle, mut show: HomeShowV1) {
 pub(crate) async fn home_snapshot(
     caller: WebviewWindow,
     app: tauri::AppHandle,
+    open: Option<Vec<String>>,
 ) -> Option<HomeSnapshotV1> {
     if !authorize(&caller, HOME_POLICY, "home_snapshot") || shutdown_started(&app) {
         return None;
     }
     let host = app.try_state::<HomeHost>()?.0.clone();
+    let records = home_records(&app).await?;
+    Some(snapshot(&host, records, &open_maps(open.as_deref())))
+}
+
+/// The searches a frame draws open, the first few it names that are searches at all.
+pub(crate) fn open_maps(open: Option<&[String]>) -> std::collections::BTreeSet<SearchId> {
+    open.unwrap_or_default()
+        .iter()
+        .filter_map(|id| search_id(id))
+        .take(MAX_OPEN_MAPS)
+        .collect()
+}
+
+async fn home_records(app: &tauri::AppHandle) -> Option<HomeRecords> {
     let shell = app.state::<Handle>().inner().clone();
     let (send, receive) = tokio::sync::oneshot::channel();
     if !shell.dispatch(Command::Home(Box::new(HomeCommand::Records {
@@ -1462,11 +1569,42 @@ pub(crate) async fn home_snapshot(
     }))) {
         return None;
     }
-    let records = tokio::time::timeout(RECORDS_TIMEOUT, receive)
+    tokio::time::timeout(RECORDS_TIMEOUT, receive)
         .await
         .ok()?
-        .ok()??;
-    Some(snapshot(&host, records))
+        .ok()?
+}
+
+/// One search's map for the focused profile and space: whole to draw it
+/// open, or light once it folds. None when the search is not Home's or has
+/// no map any more; `map` must name the map the frame holds.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn home_map(
+    caller: WebviewWindow,
+    app: tauri::AppHandle,
+    search: String,
+    map: String,
+    light: bool,
+) -> Option<HomeMapV1> {
+    if !authorize(&caller, HOME_POLICY, "home_map") || shutdown_started(&app) {
+        return None;
+    }
+    let search = search_id(&search)?;
+    let host = app.try_state::<HomeHost>()?.0.clone();
+    let records = home_records(&app).await?;
+    let held = records.searches.iter().find(|one| one.id == search)?.map?;
+    if held.to_string() != map {
+        return None;
+    }
+    {
+        let maps = host.maps();
+        let live = maps.get(&held)?;
+        if live.profile != records.profile || live.search != search {
+            return None;
+        }
+    }
+    host.view(held, light)
 }
 
 pub(crate) struct BoundedDeskIntent {

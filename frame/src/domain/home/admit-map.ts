@@ -220,7 +220,16 @@ function socialOf(map: MapState, place: Place | null, own: MapGlance | undefined
 export function mapSearch(
   asked: Omit<
     MapSearch,
-    "kind" | "destinations" | "lead" | "place" | "state" | "failure" | "more" | "spread" | "social"
+    | "kind"
+    | "destinations"
+    | "lead"
+    | "place"
+    | "state"
+    | "failure"
+    | "more"
+    | "spread"
+    | "social"
+    | "light"
   >,
   search: HomeSearchV1_Serialize,
   map: MapState,
@@ -263,6 +272,7 @@ export function mapSearch(
         : (failure ?? (map.first && map.first.organic > 0 ? "missing" : "no_results")),
     more: !ended && map.more,
     spread: search.kind === "spread",
+    light: map.light,
     social: lead
       ? socialOf(
           map,

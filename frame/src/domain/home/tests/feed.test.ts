@@ -2,9 +2,20 @@ import { describe, expect, it, vi } from "vitest";
 import type {
   HomeChangedV1,
   HomeMapChangedV1_Serialize,
+  HomeMapV1_Serialize,
+  HomeSearchV1_Serialize,
   HomeSnapshotV1_Serialize,
 } from "$shared/ipc/bindings";
-import { entry, first, placed, snapshot, wirePlace, wireSearch } from "$shared/testing/home-wire";
+import {
+  ended,
+  entry,
+  first,
+  placed,
+  snapshot,
+  wirePlace,
+  wireSearch,
+} from "$shared/testing/home-wire";
+import { dest, destinations, glanced } from "$shared/testing/map-wire";
 import { HomeFeed, type FeedState } from "../feed";
 
 const place = (rows: number) =>
@@ -28,12 +39,26 @@ function harness() {
   let onChanged: (changed: HomeChangedV1) => void = () => {};
   const reads: { resolve: (value: HomeSnapshotV1_Serialize | null) => void }[] = [];
   const snapshot = vi.fn(
-    () => new Promise<HomeSnapshotV1_Serialize | null>((resolve) => reads.push({ resolve })),
+    (_open: readonly string[]) =>
+      new Promise<HomeSnapshotV1_Serialize | null>((resolve) => reads.push({ resolve })),
+  );
+  const asks: {
+    search: string;
+    map: string;
+    light: boolean;
+    resolve: (value: HomeMapV1_Serialize | null) => void;
+  }[] = [];
+  const map = vi.fn(
+    (search: string, id: string, light: boolean) =>
+      new Promise<HomeMapV1_Serialize | null>((resolve) =>
+        asks.push({ search, map: id, light, resolve }),
+      ),
   );
   const states: FeedState[] = [];
   const feed = new HomeFeed(
     {
       snapshot,
+      map,
       onMap: async (listener) => {
         onMap = listener;
         return () => {};
@@ -52,6 +77,7 @@ function harness() {
   return {
     feed,
     snapshot,
+    asks,
     reads,
     states,
     rows,
@@ -220,7 +246,10 @@ it("releases a partial registration and retries only on demand", async () => {
   const remove = vi.fn();
   const read = vi.fn(async () => snapshot([vercel()]));
   const onChanged = vi.fn(async () => () => {}).mockRejectedValueOnce(new Error("offline"));
-  const feed = new HomeFeed({ snapshot: read, onMap: async () => remove, onChanged }, () => {});
+  const feed = new HomeFeed(
+    { snapshot: read, map: async () => null, onMap: async () => remove, onChanged },
+    () => {},
+  );
   feed.follow("profile-a", "space-a");
   await feed.start();
   expect(remove).toHaveBeenCalledOnce();
@@ -245,7 +274,10 @@ it("drops listeners that finish registering after a restart", async () => {
         }),
     );
   const read = vi.fn(async () => snapshot([]));
-  const feed = new HomeFeed({ snapshot: read, onMap, onChanged: async () => () => {} }, () => {});
+  const feed = new HomeFeed(
+    { snapshot: read, map: async () => null, onMap, onChanged: async () => () => {} },
+    () => {},
+  );
   const first = feed.start();
   feed.stop();
   feed.follow("profile-a", "space-a");
@@ -257,4 +289,147 @@ it("drops listeners that finish registering after a restart", async () => {
   expect(read).toHaveBeenCalledOnce();
   feed.stop();
   expect(live).toHaveBeenCalledOnce();
+});
+
+describe("folded maps", () => {
+  const list = Array.from({ length: 8 }, (_, rank) => dest(`page${rank}`, rank));
+  const full = (id: string, live = false) =>
+    wireSearch({
+      id,
+      text: id,
+      at: 1,
+      kind: "place",
+      live,
+      changes: [destinations(1, list), ended(2)],
+    });
+  const light = (id: string) => {
+    const search = full(id);
+    return {
+      ...search,
+      map: { ...search.map!, light: true, changes: [destinations(1, list.slice(0, 4)), ended(2)] },
+    };
+  };
+  const whole = (id: string): HomeMapV1_Serialize => ({ ...full(id).map! });
+  const named = (h: ReturnType<typeof harness>, id: string) =>
+    h.feed.state.maps.get(id)?.destinations?.length ?? null;
+  const ready = async (
+    h: ReturnType<typeof harness>,
+    searches: HomeSearchV1_Serialize[] = [light("q-a"), light("q-b")],
+  ) => {
+    h.feed.follow("profile-a", "space-a");
+    await h.feed.start();
+    h.reads[0]!.resolve(snapshot(searches));
+    await flush();
+  };
+
+  it("holds a folded map light, asks for it whole as it opens and lets it go light as it folds", async () => {
+    const h = harness();
+    await ready(h);
+    expect(h.feed.state.maps.get("q-a")?.light).toBe(true);
+    expect(named(h, "q-a")).toBe(4);
+    expect(h.asks).toHaveLength(0);
+    h.feed.show(["q-a"]);
+    expect(h.asks).toMatchObject([{ search: "q-a", map: "map-q-a", light: false }]);
+    h.asks[0]!.resolve(whole("q-a"));
+    await flush();
+    expect(h.feed.state.maps.get("q-a")?.light).toBe(false);
+    expect(named(h, "q-a")).toBe(8);
+    expect(h.feed.state.maps.get("q-b")?.light).toBe(true);
+    h.feed.show([]);
+    expect(h.asks[1]).toMatchObject({ search: "q-a", light: true });
+    h.asks[1]!.resolve(light("q-a").map);
+    await flush();
+    expect(h.feed.state.maps.get("q-a")?.light).toBe(true);
+    expect(named(h, "q-a")).toBe(4);
+  });
+
+  it("names the maps drawn open when it reads Home again", async () => {
+    const h = harness();
+    await ready(h);
+    h.feed.show(["q-b"]);
+    h.asks[0]!.resolve(whole("q-b"));
+    await flush();
+    h.feed.refresh();
+    expect(h.snapshot).toHaveBeenLastCalledWith(["q-b"]);
+  });
+
+  it("refuses a whole map that answers for a scope or read it no longer shows", async () => {
+    const h = harness();
+    await ready(h);
+    h.feed.show(["q-a"]);
+    h.feed.refresh();
+    h.asks[0]!.resolve(whole("q-a"));
+    await flush();
+    expect(h.feed.state.maps.get("q-a")?.light).toBe(true);
+    h.reads[1]!.resolve(snapshot([light("q-a"), light("q-b")]));
+    await flush();
+    // The read asked for it whole and native sent it light: it is asked for again.
+    expect(h.asks.at(-1)).toMatchObject({ search: "q-a", light: false });
+    h.feed.follow("profile-b", "space-a");
+    h.asks.at(-1)!.resolve(whole("q-a"));
+    await flush();
+    expect(h.feed.state.maps.size).toBe(0);
+  });
+
+  it("keeps only the newest request for a map, and what streamed while it was out", async () => {
+    const h = harness();
+    await ready(h, [light("q-a")]);
+    h.feed.show(["q-a"]);
+    h.feed.show([]);
+    h.feed.show(["q-a"]);
+    expect(h.asks).toHaveLength(2);
+    h.map({ map: "map-q-a", search: "q-a", change: glanced(3, list[6]!.id) });
+    h.asks[0]!.resolve(whole("q-a"));
+    await flush();
+    expect(h.feed.state.maps.get("q-a")?.light).toBe(true);
+    h.asks[1]!.resolve(whole("q-a"));
+    await flush();
+    const map = h.feed.state.maps.get("q-a");
+    expect(map?.light).toBe(false);
+    expect(map?.glances.has(list[6]!.id)).toBe(true);
+    expect(map?.seq).toBe(3);
+  });
+
+  it("refuses an answer a newer request replaced, or one for another map", async () => {
+    const h = harness();
+    await ready(h, [light("q-a")]);
+    h.feed.show(["q-a"]);
+    h.asks[0]!.resolve({ ...whole("q-a"), id: "map-other" });
+    await flush();
+    expect(h.feed.state.maps.get("q-a")?.light).toBe(true);
+    h.feed.show([]);
+    h.feed.show(["q-b"]);
+    h.feed.show(["q-a"]);
+    expect(h.asks.at(-1)).toMatchObject({ search: "q-a", light: false });
+    h.asks.at(-1)!.resolve(null);
+    await flush();
+    expect(h.feed.state.maps.get("q-a")?.light).toBe(true);
+  });
+
+  it("lets a light map take only its end from the stream", async () => {
+    const h = harness();
+    await ready(h, [
+      {
+        ...light("q-a"),
+        map: { ...light("q-a").map, live: true, changes: [destinations(1, list.slice(0, 4))] },
+      },
+    ]);
+    const before = h.feed.state.maps.get("q-a");
+    h.map({ map: "map-q-a", search: "q-a", change: destinations(3, list) });
+    expect(h.feed.state.maps.get("q-a")).toBe(before);
+    h.map({ map: "map-q-a", search: "q-a", change: ended(4) });
+    expect(h.feed.state.maps.get("q-a")?.end).not.toBeNull();
+    expect(named(h, "q-a")).toBe(4);
+  });
+
+  it("folds a map still reading only once it ends", async () => {
+    const h = harness();
+    const reading = full("q-a", true);
+    await ready(h, [{ ...reading, map: { ...reading.map!, changes: [destinations(1, list)] } }]);
+    h.feed.show(["q-a"]);
+    h.feed.show([]);
+    expect(h.asks).toHaveLength(0);
+    h.map({ map: "map-q-a", search: "q-a", change: ended(3) });
+    expect(h.asks).toMatchObject([{ search: "q-a", light: true }]);
+  });
 });
