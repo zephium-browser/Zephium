@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { deskIsland } from "$session/desk-island.svelte";
+  import { voiceIslandShown } from "$session/voice-island.svelte";
   import * as m from "$shared/i18n/messages";
 
   let {
@@ -16,7 +17,13 @@
 
 <!-- One floating island at the desk's foot. At rest it is the tools; a run widens it to the left
      with its line, and the voice island or an agent at work takes the tools' place while it speaks. -->
-<div class="island" data-island data-held={tenant?.kind}>
+<div
+  class="island"
+  data-island
+  data-held={tenant?.kind}
+  data-aside={voiceIslandShown() || undefined}
+  inert={voiceIslandShown()}
+>
   {#if tenant}
     <div class="tenant" role="status" aria-label={tenant.label}>{@render tenant.content()}</div>
   {:else}
@@ -46,6 +53,18 @@
     box-shadow: var(--shadow-float);
     color: var(--color-text);
     pointer-events: auto;
+  }
+
+  /* The voice island stands in the same place while you speak. */
+  .island {
+    transition:
+      opacity var(--motion-base) var(--ease-out),
+      transform var(--motion-base) var(--ease-out);
+  }
+
+  .island[data-aside] {
+    opacity: 0;
+    transform: scale(0.96);
   }
 
   .island[data-held] {
