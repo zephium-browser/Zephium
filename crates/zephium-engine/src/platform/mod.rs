@@ -6,7 +6,7 @@ mod agent_cookie_preflight;
     any(target_os = "macos", target_os = "windows", test)
 ))]
 mod agent_navigation;
-#[cfg(any(target_os = "windows", all(test, feature = "agentic-browser")))]
+#[cfg(any(test, all(target_os = "windows", feature = "agentic-browser")))]
 mod agent_screenshot_buffer;
 #[cfg(all(target_os = "macos", feature = "native-agentic-semantic-probe"))]
 pub(crate) mod form_qualification;
