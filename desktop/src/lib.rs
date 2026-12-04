@@ -8067,6 +8067,7 @@ fn finish_browser_setup(
     );
     notes::install(app, &data_dir, store.clone(), &shell);
     external_links::adopt(app);
+    default_browser::restore_registration();
     #[cfg(feature = "work-product")]
     favicon_probe::install(&shell, public_routes);
     let web_extensions = webext::WebExtensions::new(&data_dir);
