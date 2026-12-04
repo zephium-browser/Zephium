@@ -19,12 +19,15 @@
     streaming = false,
     compact = false,
     onopenlink,
+    code,
     children,
   }: {
     text: string;
     streaming?: boolean;
     compact?: boolean;
     onopenlink?: (event: MouseEvent, href: string) => void;
+    /** Draws a fenced block in place of the plain one. */
+    code?: Snippet<[{ text: string; lang: string }]>;
     children?: Snippet;
   } = $props();
   let parse = $state.raw<typeof import("$shared/lib/markdown").parse>();
@@ -75,6 +78,10 @@
       {:else}<ul>
           {#each node.items as item, at (at)}<li>{@render blocks(item)}</li>{/each}
         </ul>{/if}
+    {:else if node.kind === "code" && code}{@render code({
+        text: node.text,
+        lang: node.lang ?? "",
+      })}
     {:else if node.kind === "code"}<pre><code>{node.text}</code></pre>
     {:else if node.kind === "quote"}<blockquote>{@render blocks(node.children)}</blockquote>
     {:else}<hr />{/if}

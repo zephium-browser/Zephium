@@ -1939,6 +1939,15 @@
   let startAsk = $state.raw<SessionStartAsk>({});
   let startMode = $state<"new" | "continue">("new");
   const loadSessionStart = () => sessions.source!.loadStart();
+  /** The other coding agent reviews a session's work, in its folder, joined to it by a line. */
+  function startReview(session: string, agent: SessionAgent) {
+    if (!aiEnabled || !sessions.source) return;
+    startAsk = { agent, review: session };
+    startMode = "new";
+    lifted = null;
+    panel = null;
+    agentSheet = "start";
+  }
   const loadSessionView = () => sessions.source!.loadView();
   $effect(() => {
     if (!aiEnabled) agentSheet = null;
@@ -3153,6 +3162,7 @@
       onopen={() => activateAgent(tile.id)}
       onconnect={(event) => beginConnect(tile.id, event)}
       onleave={() => void leaveDesk(tile.id)}
+      onreview={(agent) => startReview(tile.id, agent)}
     />{/if}
 {/snippet}
 {#snippet barAttach()}<BarTool
@@ -3461,6 +3471,7 @@
           area={null}
           agent={startAsk.agent}
           text={startAsk.text}
+          review={startAsk.review}
           mode={startMode}
           desk={session.desk}
           spot={agentSpot}
@@ -3480,7 +3491,8 @@
       behind={cardHost}
       kind="agent-session"
       source={shownAgents.has(id) ? agentCardId(id) : null}
-      preferred={{ width: 1040, height: cardBounds.height - insetTop - 24 }}
+      preferred={{ width: cardBounds.width, height: cardBounds.height }}
+      size="large"
       hug={false}
       flush
       title={m.agent_working_title()}
@@ -3505,6 +3517,7 @@
             session={id}
             insetTop={0}
             onclose={() => liftRef?.close()}
+            onreview={(agent) => startReview(id, agent)}
           />{/snippet}
       </LazyView>
     </FocusView>

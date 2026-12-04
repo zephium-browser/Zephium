@@ -24,7 +24,8 @@
   }: Omit<HTMLButtonAttributes, "onclick" | "class"> & {
     icon: IconSvgElement;
     shape?: "rounded" | "circle";
-    variant?: "ghost" | "glass";
+    /** Solid is the one filled action at the end of a composer, such as Send. */
+    variant?: "ghost" | "glass" | "solid";
     label: string;
     size?: number;
     buttonSize?: number;
@@ -149,6 +150,23 @@
     background: var(--row-active);
     box-shadow: var(--row-rim);
     color: var(--color-text);
+  }
+
+  .icon-button[data-variant="solid"] {
+    background: var(--color-text);
+    color: var(--color-page);
+  }
+
+  .icon-button[data-variant="solid"]:disabled,
+  .icon-button[data-variant="solid"]:disabled:hover {
+    background: var(--color-text);
+    color: var(--color-page);
+    opacity: 0.22;
+  }
+
+  .icon-button[data-variant="solid"]:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--color-text) 86%, var(--color-page));
+    color: var(--color-page);
   }
 
   @media (forced-colors: active) {

@@ -31,3 +31,4 @@ export function installNativeAgentSessions() {
 
 export { rememberAgent, rememberedAgent } from "./lib/field-agent";
 export const loadAgentPicker = () => import("./components/AgentPicker.svelte");
+export const loadDeskSessionRows = () => import("./components/DeskSessionRows.svelte");

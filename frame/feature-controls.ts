@@ -133,7 +133,6 @@ export function scanControls(file: string, source: string): Finding[] {
  * the file now needs, so the list shrinks as files are rebuilt.
  */
 export const DEBT: Readonly<Record<string, number>> = {
-  "agents/components/StartSheet.svelte": 2,
   "areas/components/AreaEditor.svelte": 13,
   "areas/components/AreaProjects.svelte": 1,
   "areas/components/AreaSwitcher.svelte": 6,

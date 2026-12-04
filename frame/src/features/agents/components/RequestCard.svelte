@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { agentIntent } from "$domain/agent-sessions";
+  import { agentIntent, agentSessions } from "$domain/agent-sessions";
   import * as m from "$shared/i18n/messages";
   import type { AgentAnswerV1, AgentRefusalV1, AgentRequestV1 } from "$shared/ipc/bindings";
   import Button from "$shared/ui/Button";
+  import ProviderMark from "$shared/ui/ProviderMark";
   import { fromNeed, selectChoice, type AgentRequestCardProps } from "../lib/request";
-  import { refusalLabel, secondaryOption } from "../lib/words";
+  import { providerMark, refusalLabel, secondaryOption } from "../lib/words";
   import Diff from "./Diff.svelte";
   import Markdown from "./Markdown.svelte";
 
@@ -14,18 +15,27 @@
   const session = $derived("need" in props ? props.need.session : props.session);
   const request = $derived("need" in props ? fromNeed(props.need) : props.request);
   const body = $derived(request.kind);
+  const owner = $derived(agentSessions.session(session)?.provider);
   const uid = $props.id();
-  const title = $derived(
-    {
-      command: m.agent_command,
-      edit: m.agent_edit,
-      permission: m.agent_permission,
-      tool: m.agent_tool,
-      question: m.agent_question,
-      plan: m.agent_plan,
-      elicitation: m.agent_elicitation,
-    }[body.kind](),
-  );
+  const title = $derived.by(() => {
+    const agent = owner?.label ?? m.desk_agent_other();
+    switch (body.kind) {
+      case "command":
+        return m.agent_asks_command({ agent });
+      case "edit":
+        return m.agent_asks_edit({ agent });
+      case "permission":
+        return m.agent_asks_permission({ agent });
+      case "tool":
+        return m.agent_asks_tool({ agent, tool: body.title || body.name });
+      case "question":
+        return m.agent_asks_question({ agent });
+      case "plan":
+        return m.agent_asks_plan({ agent });
+      default:
+        return m.agent_asks_other({ agent });
+    }
+  });
   let answers = $state.raw<string[][]>([]);
   let pending = $state(false);
   let awaiting = $state(false);
@@ -46,25 +56,24 @@
 
 <section aria-labelledby={uid} class="request" class:compact={props.density === "list"}>
   <header>
-    <span class="indicator" aria-hidden="true"></span>
+    {#if owner}<ProviderMark provider={providerMark(owner)} size={16} />{/if}
     <h2 id={uid}>{title}</h2>
   </header>
   <div class="body">
     {#if body.kind === "command"}
-      <pre>{body.command}</pre>
-      <p class="folder" title={body.cwd}>{body.cwd}</p>
-      {#if body.reason}<p>{body.reason}</p>{/if}
+      <pre class="command">{body.command}</pre>
+      {#if body.reason}<p class="reason">{body.reason}</p>{/if}
+      <p class="where" title={body.cwd}>{m.agent_asks_in({ folder: body.cwd })}</p>
     {:else if body.kind === "edit"}
-      <ul>
+      {#if body.reason}<p class="reason">{body.reason}</p>{/if}
+      <ul class="files">
         {#each body.files as file, index (index)}<li>{file}</li>{/each}
       </ul>
-      {#if body.reason}<p>{body.reason}</p>{/if}
-      {#if body.diff}<Diff diff={body.diff} />{/if}
+      {#if body.diff}<Diff diff={body.diff} path={body.files[0] ?? ""} />{/if}
     {:else if body.kind === "permission"}
-      <p>{body.summary}</p>
+      <p class="reason">{body.summary}</p>
     {:else if body.kind === "tool"}
-      <p>{body.title || body.name}</p>
-      {#if body.input}<pre>{body.input}</pre>{/if}
+      {#if body.input}<pre class="command">{body.input}</pre>{/if}
     {:else if body.kind === "question"}
       {#each body.questions as question, index (question.id)}
         <fieldset disabled={pending || awaiting}>
@@ -90,9 +99,9 @@
         </fieldset>
       {/each}
     {:else if body.kind === "plan"}
-      <Markdown text={body.markdown} />
+      <div class="plan"><Markdown text={body.markdown} /></div>
     {:else}
-      <p>{body.message}</p>
+      <p class="reason">{body.message}</p>
     {/if}
   </div>
   <div class="actions">
@@ -105,7 +114,11 @@
     {/if}
     {#each request.options as option, index (index)}
       <Button
-        variant={secondaryOption(option.kind) ? "ghost" : "primary"}
+        variant={secondaryOption(option.kind)
+          ? "ghost"
+          : option.kind === "allow_once"
+            ? "primary"
+            : "secondary"}
         disabled={pending || awaiting}
         onclick={() => void answer({ kind: "option", native: option.native })}
         >{option.label}</Button
@@ -120,22 +133,23 @@
     {/if}
   </div>
   {#if error}<p class="error" role="alert">{refusalLabel(error)}</p>{/if}
-  {#if awaiting}<p class="folder" role="status">{m.agent_waiting_answer()}</p>{/if}
+  {#if awaiting}<p class="where" role="status">{m.agent_waiting_answer()}</p>{/if}
 </section>
 
 <style>
   .request {
     display: grid;
-    gap: 12px;
-    padding: 12px;
-    border: 1px solid color-mix(in srgb, var(--color-accent) 34%, var(--color-border));
-    border-radius: var(--radius-row);
-    background: color-mix(in srgb, var(--color-accent) 6%, var(--color-surface));
+    gap: 10px;
+    padding: 14px 16px;
+    border-radius: var(--radius-card);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-card);
     overflow-wrap: anywhere;
   }
 
   .compact {
     gap: 8px;
+    padding: 12px;
   }
 
   header,
@@ -148,20 +162,14 @@
 
   .actions {
     flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
   }
 
   h2 {
     margin: 0;
-    font-size: var(--text-page-title);
-    font-weight: 650;
-  }
-
-  .indicator {
-    inline-size: 7px;
-    block-size: 7px;
-    border-radius: var(--radius-capsule);
-    background: var(--color-accent);
-    border: 1px solid currentcolor;
+    font-size: var(--text-reading);
+    font-weight: 600;
   }
 
   .body {
@@ -176,26 +184,48 @@
     margin: 0;
   }
 
-  ul {
-    padding-inline-start: 18px;
-  }
-
-  pre {
-    padding: 8px;
+  .command {
+    max-block-size: 160px;
+    padding: 10px 12px;
+    overflow: auto;
     border-radius: var(--radius-inset);
     background: var(--color-fill);
-    font-family: var(--font-mono);
+    font: var(--text-label) / 1.5 var(--font-mono);
     white-space: pre-wrap;
   }
 
-  .folder,
-  small {
-    color: var(--color-muted);
+  .reason {
+    color: var(--color-label-secondary);
     font-size: var(--text-label);
+    line-height: 1.5;
+  }
+
+  .where,
+  small {
+    color: var(--color-faint);
+    font-size: var(--text-caption);
+  }
+
+  .where {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .files {
+    padding: 0;
+    list-style: none;
+    font: var(--text-caption) var(--font-mono);
+  }
+
+  .plan {
+    max-block-size: 240px;
+    overflow: auto;
   }
 
   .error {
     color: var(--color-danger);
+    font-size: var(--text-label);
   }
 
   fieldset {

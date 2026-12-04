@@ -242,7 +242,7 @@ test("New Agent Session keeps the desk and opens the admitted session in the cen
   const screen = await render(Shell);
   try {
     emitNativeEvent("uiCommand", "desk.agent.start");
-    const sheet = screen.getByRole("dialog", { name: "New agent session" });
+    const sheet = screen.getByRole("dialog", { name: "New coding session" });
     await expect.element(sheet).toBeVisible();
     native.start.mockResolvedValueOnce({ status: "error", error: "unavailable" });
     const start = sheet.getByRole("button", { name: "Start session" });

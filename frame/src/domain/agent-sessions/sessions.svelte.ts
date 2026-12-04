@@ -40,6 +40,8 @@ let deskAreas: AgentDeskAreas | undefined;
 let generation = 0;
 let unsubscribe: (() => void) | undefined;
 let installation: object | undefined;
+/** Reviews waiting to be joined to the work they review once both stand on the desk. */
+const joins = new SvelteMap<string, { desk: string; from: string; tries: number }>();
 
 function connect(next: AgentScope | null) {
   const revision = ++generation;
@@ -56,6 +58,7 @@ function connect(next: AgentScope | null) {
   handoffRequests.clear();
   for (const timer of arriving.values()) clearTimeout(timer);
   arriving.clear();
+  joins.clear();
   if (!next || !transport) return;
   const stop = transport.subscribe(next, {
     sessions(event) {
@@ -77,6 +80,9 @@ function connect(next: AgentScope | null) {
           arriving.delete(id);
         }
       for (const row of rows) if (row.home_desk) askLinks(row.home_desk, revision);
+      for (const [to, join] of joins)
+        if (rows.some((row) => row.session === to && row.home_desk === join.desk))
+          tryJoin(to, revision);
     },
     tiles(event) {
       if (revision !== generation) return;
@@ -129,6 +135,26 @@ function askLinks(desk: string, revision: number) {
   });
 }
 
+const JOIN_TRIES = 3;
+
+/** A review hands its findings back until the work passes: a line that repeats. */
+function tryJoin(to: string, revision: number) {
+  const client = transport;
+  const join = joins.get(to);
+  if (!client || !join || join.tries >= JOIN_TRIES) return;
+  join.tries += 1;
+  void agentOutcome(async () => {
+    const link = await client.link(join.desk, join.from, to);
+    return client.linkBack(link.id, true, null).catch(() => link);
+  }).then((result) => {
+    if (revision !== generation) return;
+    if (result.kind === "settled") {
+      joins.delete(to);
+      agentSessions.linked(result.value);
+    } else if (result.reason !== "not_found" || join.tries >= JOIN_TRIES) joins.delete(to);
+  });
+}
+
 export const agentSessions = {
   install(
     client: AgentTransport | undefined,
@@ -155,6 +181,9 @@ export const agentSessions = {
       deskAreas = undefined;
     };
   },
+  scope() {
+    return scope;
+  },
   setScope(next: AgentScope | null) {
     if (scope?.profile !== next?.profile || scope?.space !== next?.space) connect(next);
   },
@@ -166,6 +195,12 @@ export const agentSessions = {
   },
   links(desk: string) {
     return lines.get(desk) ?? noLinks;
+  },
+  /** Joins a review to the session it reviews once native has both on the desk. */
+  joinReview(desk: string, from: string, to: string) {
+    if (!validId(desk) || !validId(from) || !validId(to) || from === to) return;
+    joins.set(to, { desk, from, tries: 0 });
+    if (rows.some((row) => row.session === to && row.home_desk === desk)) tryJoin(to, generation);
   },
   /** A link native just answered with stands until its next event. */
   linked(link: AgentLinkV1) {

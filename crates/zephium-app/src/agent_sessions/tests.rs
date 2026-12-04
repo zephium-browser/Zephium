@@ -401,6 +401,42 @@ async fn start_intent_provisions_an_area_and_uses_the_bounded_first_line() {
     assert_eq!(row.title, "🦀".repeat(80));
 }
 
+#[tokio::test]
+async fn a_review_starts_in_the_folder_of_the_session_it_follows() {
+    let f = Fixture::new();
+    let folder = f.s.picked(f.owner, f.dir.path()).unwrap();
+    f.s.trust(f.owner, &folder.grant).unwrap();
+    let mut input = new_folder_intent(&f);
+    input.task = None;
+    input.folder = AgentStartFolderV1::Grant {
+        grant: folder.grant,
+    };
+    let builder =
+        f.s.start_intent(f.owner, input.clone(), || panic!("chosen folder"))
+            .await
+            .unwrap()
+            .session;
+    input.folder = AgentStartFolderV1::Session { session: new_id() };
+    assert_eq!(
+        f.s.start_intent(f.owner, input.clone(), || panic!("chosen folder"))
+            .await,
+        Err(R::NotFound)
+    );
+    input.folder = AgentStartFolderV1::Session {
+        session: builder.clone(),
+    };
+    input.provider = AgentProviderKindV1::Claude;
+    let reviewer =
+        f.s.start_intent(f.owner, input, || panic!("chosen folder"))
+            .await
+            .unwrap()
+            .session;
+    assert_eq!(
+        f.s.record(f.owner, &reviewer).unwrap().folder,
+        f.s.record(f.owner, &builder).unwrap().folder
+    );
+}
+
 fn new_folder_intent(f: &Fixture) -> AgentStartV1 {
     AgentStartV1 {
         desk: None,

@@ -11,6 +11,7 @@
     import("$features/automations").then((automations) => automations.loadAutomationsPage());
   const loadAgents = () => import("$features/agents");
   const loadAgentPicker = () => loadAgents().then((agents) => agents.loadAgentPicker());
+  const loadDeskSessionRows = () => loadAgents().then((agents) => agents.loadDeskSessionRows());
   import LazyView from "$shared/ui/LazyView";
   import { commands, type OperationDisposition, type TabView } from "$shared/ipc/bindings";
   import { controlTarget } from "$session/control-reveal.svelte";
@@ -1018,6 +1019,8 @@
         space={deskSpace}
         desk={activeDesk}
         onbring={bringDesk}
+      />{/await}{#await loadDeskSessionRows() then { default: DeskSessionRows }}<DeskSessionRows
+        desk={activeDesk}
       />{/await}{/if}{/snippet}
 
 <!-- The kept apps beside the profile; with none kept, a place to keep one only while a tab is dragged. -->

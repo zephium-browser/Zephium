@@ -10,9 +10,12 @@
     disabled = false,
     size = "regular",
     onclick,
+    children,
     ...rest
   }: Omit<HTMLButtonAttributes, "onclick" | "class" | "children"> & {
-    label: string;
+    label?: string;
+    /** A line richer than a label, such as a file name beside its folder; drawn in its place. */
+    children?: Snippet;
     description?: string;
     leading?: Snippet;
     trailing?: Snippet;
@@ -35,8 +38,8 @@
   {onclick}
 >
   {#if leading}<span class="leading">{@render leading()}</span>{/if}<span class="copy"
-    ><span dir="auto">{label}</span>{#if description}<small dir="auto">{description}</small
-      >{/if}</span
+    >{#if children}{@render children()}{:else}<span dir="auto">{label}</span
+      >{/if}{#if description}<small dir="auto">{description}</small>{/if}</span
   >{#if trailing}<span class="trailing">{@render trailing()}</span>{/if}
 </button>
 

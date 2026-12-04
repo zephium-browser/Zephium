@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { agentIntent, agentSessions, type AgentTransport } from "$domain/agent-sessions";
   import type { SessionStartProps } from "$domain/sessions";
   import { holdChromeModal, surface } from "$domain/surface";
@@ -8,6 +8,7 @@
     AgentContinueHowV1,
     AgentFolderV1,
     AgentFoundV1,
+    AgentHandoffChipV1,
     AgentItemV1,
     AgentProviderLabelV1,
     AgentProviderV1,
@@ -17,14 +18,17 @@
     HandoffRef,
     ProviderSel,
   } from "$shared/ipc/bindings";
-  import { Cancel01Icon } from "@hugeicons/core-free-icons";
+  import { Cancel01Icon, Folder01Icon } from "@hugeicons/core-free-icons";
   import Button from "$shared/ui/Button";
+  import Icon from "$shared/ui/Icon";
+  import ListRow from "$shared/ui/ListRow";
   import IconButton from "$shared/ui/IconButton";
   import ProviderMark from "$shared/ui/ProviderMark";
   import LazyView from "$shared/ui/LazyView";
   import { folderLabel } from "../lib/folder-label";
+  import { fileName } from "../lib/turns";
   import { areaTask } from "../lib/source";
-  import { agentKind, fullAccess, providerMark, refusalLabel } from "../lib/words";
+  import { agentKind, fullAccess, providerMark, refusalLabel, whenSaid } from "../lib/words";
   import Composer from "./Composer.svelte";
   import FolderTrust from "./FolderTrust.svelte";
   import FullAccess from "./FullAccess.svelte";
@@ -37,18 +41,30 @@
     area,
     agent,
     text,
-    mode,
+    mode: asked,
+    review,
     desk = null,
     spot,
     onclose,
     onstarted,
   }: SessionStartProps = $props();
+  let mode = $state(untrack(() => asked));
+  const source = $derived(review ? agentSessions.session(review) : undefined);
+  let reviewChip = $state.raw<AgentHandoffChipV1 | null>(null);
+  const reviewText = $derived(
+    source ? m.agent_review_prompt({ agent: source.provider.label, title: source.title }) : "",
+  );
   const uid = $props.id();
   const noteKey = "zephium:agent-profile-note";
   let dialog: HTMLDialogElement;
   let providers = $state.raw<AgentProviderV1[]>([]);
   let provider = $state.raw<AgentProviderV1 | null>(null);
   let showComposer = $state(false);
+  let taskEditor = $state<HTMLTextAreaElement>();
+  $effect(() => {
+    const editor = taskEditor;
+    if (editor) untrack(() => editor.focus({ preventScroll: true }));
+  });
   let capabilities = $state.raw<Capabilities | null>(null);
   let modeChoice = $state("");
   let model = $state<string | null>(null);
@@ -56,7 +72,6 @@
   let confirmMode = $state<string | null>(null);
   let confirmedMode = $state<string | null>(null);
   let providerLoading = $state(false);
-  let choicesLoading = $state(false);
   let pending = $state(false);
   let error = $state<AgentRefusalV1 | null>(null);
   let providerError = $state<AgentRefusalV1 | null>(null);
@@ -85,7 +100,7 @@
   const launchable = $derived(!!validProvider && provider?.signed_in.kind !== "no");
   const startable = $derived(
     launchable &&
-      (folder ? folder.trusted : defaultReady) &&
+      (review ? !!source : folder ? folder.trusted : defaultReady) &&
       !!modeChoice &&
       !pending &&
       (!fullAccess(modeChoice) || confirmedMode === modeChoice),
@@ -123,7 +138,8 @@
     element.showModal();
     const release = holdChromeModal();
     void loadProviders(false);
-    if (mode === "new") void loadDefaultFolder();
+    if (review) void loadReview(review);
+    else if (mode === "new") void loadDefaultFolder();
     return () => {
       live = false;
       release();
@@ -137,6 +153,11 @@
 
   function intent<T>(call: (client: AgentTransport) => Promise<T>) {
     return agentIntent(call, { profile, space });
+  }
+
+  async function loadReview(from: string) {
+    const result = await intent((client) => client.resolveHandoff(from, { session: from }));
+    if (live && result.kind === "settled") reviewChip = result.value;
   }
 
   async function loadDefaultFolder() {
@@ -186,7 +207,6 @@
     confirmMode = null;
     confirmedMode = null;
     error = null;
-    choicesLoading = false;
     if (row?.provider.kind === "codex" || row?.provider.kind === "claude") {
       try {
         if (localStorage.getItem(noteKey) !== "yes") {
@@ -199,10 +219,8 @@
     }
     if (mode === "continue") void find();
     if (!row?.path || row.below_floor || row.signed_in.kind === "no") return;
-    choicesLoading = true;
     const result = await intent((client) => client.launchOptions(row.provider));
     if (!live || revision !== choicesRevision) return;
-    choicesLoading = false;
     if (result.kind === "refused") {
       if (mode === "new") error = result.reason;
       return;
@@ -330,7 +348,11 @@
         ...(desk ? { desk, at } : {}),
         space,
         task,
-        folder: choice ? { kind: "grant", grant: choice.grant } : { kind: "new_folder" },
+        folder: review
+          ? { kind: "session", session: review }
+          : choice
+            ? { kind: "grant", grant: choice.grant }
+            : { kind: "new_folder" },
         provider: label.kind,
         acp_agent: label.acp_agent,
         model,
@@ -354,6 +376,7 @@
     }
     admitted = true;
     agentSessions.expect(result.value.session);
+    if (review && desk) agentSessions.joinReview(desk, review, result.value.session);
     onstarted(result.value.session, at);
     return true;
   }
@@ -429,7 +452,7 @@
 <dialog
   bind:this={dialog}
   aria-labelledby={uid}
-  class="settings-modal"
+  class="sheet-dialog"
   class:continue={mode === "continue"}
   onkeydown={(event) => event.stopPropagation()}
   oncancel={(event) => {
@@ -438,54 +461,77 @@
   }}
 >
   <header>
-    <h1 id={uid}>{mode === "new" ? m.agent_new() : m.agent_continue_title()}</h1>
+    <h1 id={uid}>
+      {review && provider
+        ? m.agent_review_with({ agent: provider.provider.label })
+        : mode === "new"
+          ? m.agent_new()
+          : m.agent_continue_title()}
+    </h1>
     <IconButton icon={Cancel01Icon} label={m.agent_close()} disabled={pending} onclick={close} />
   </header>
 
   <div class="sheet">
-    <div class="providers">
+    <section class="providers" aria-labelledby={`${uid}-agents`}>
       <div class="label">
-        <h2>{m.agent_providers()}</h2>
-        <Button variant="ghost" disabled={pending} onclick={() => void openSettings()}
-          >{m.agent_settings()}</Button
+        <h2 id={`${uid}-agents`}>{m.agent_providers()}</h2>
+        <Button
+          variant="ghost"
+          size="compact"
+          disabled={pending}
+          onclick={() => void openSettings()}>{m.agent_settings()}</Button
         >
         <Button
           variant="ghost"
+          size="compact"
           disabled={providerLoading || pending}
           onclick={() => void loadProviders(true)}>{m.agent_refresh()}</Button
         >
       </div>
-      {#if providerLoading}<p class="quiet" role="status">{m.agent_loading()}</p>{/if}
       {#if providerError}<p class="error" role="alert">{refusalLabel(providerError)}</p>{/if}
       {#if !providerLoading && !providerError && !providers.length}
         <p class="quiet">{m.agent_no_installed_providers()}</p>
       {/if}
       <div class="provider-list" role="group" aria-label={m.agent_providers()}>
         {#each providers as row (key(row.provider))}
-          <button
-            type="button"
-            class="provider"
-            aria-pressed={row === provider}
+          {#snippet mark()}<ProviderMark
+              provider={providerMark(row.provider)}
+              size={20}
+            />{/snippet}
+          <ListRow
+            label={row.provider.label}
+            description={`${status(row)}${row.version ? ` · ${row.version}` : ""}`}
+            leading={mark}
+            selected={row === provider}
             disabled={pending}
             onclick={() => void chooseProvider(row)}
-          >
-            <ProviderMark provider={providerMark(row.provider)} size={18} />
-            <span
-              ><strong>{row.provider.label}</strong><small
-                >{status(row)}{row.version ? ` · ${row.version}` : ""}</small
-              ></span
-            >
-          </button>
+          />
         {/each}
+        {#if providerLoading && !providers.length}<p class="quiet" role="status">
+            {m.agent_loading()}
+          </p>{/if}
       </div>
       {#if showProfileNote}<p class="quiet">{m.agent_profile_note()}</p>{/if}
-    </div>
+    </section>
     {#if mode === "new"}
       {#if showComposer}
         <section class="start">
-          <h2>{m.agent_folder()}</h2>
-          <div class="folder-choice">
-            {#if folder}
+          <div class="folder-pick">
+            <span class="folder-icon" aria-hidden="true"
+              ><Icon icon={Folder01Icon} size={16} /></span
+            >
+            {#if review}
+              <p class="folder-path" title={source?.folder_display}>
+                <span class="path"
+                  >{source
+                    ? m.agent_review_folder({
+                        agent: source.provider.label,
+                        folder: source.folder_name || source.folder_display,
+                      })
+                    : m.agent_loading()}</span
+                >
+              </p>
+            {:else if folder}
               {@const path = folderLabel(folder.display)}
               <p class="folder-path" dir="ltr" title={folder.display}>
                 <span class="path">{path.head}</span><span class="path-tail" dir="rtl"
@@ -493,21 +539,22 @@
                 >
               </p>
             {:else if defaultReady}
-              <p class="path">{m.agent_new_folder()}</p>
+              <p class="folder-path"><span class="path">{m.agent_new_folder()}</span></p>
             {:else if defaultError}
               <p class="error" role="alert">{refusalLabel(defaultError)}</p>
             {:else}
               <p class="quiet" role="status">{m.agent_loading()}</p>
             {/if}
-            <Button disabled={pending} onclick={() => void pick("folder")}>
-              {m.agent_pick_folder()}
-            </Button>
+            {#if !review}
+              <Button size="compact" disabled={pending} onclick={() => void pick("folder")}>
+                {m.agent_pick_folder()}
+              </Button>
+            {/if}
           </div>
-          {#if folder?.protected}<p class="quiet">{m.agent_protected_folder()}</p>{/if}
-          {#if folderTrust && !folderTrust.trusted}
+          {#if folder?.protected && !review}<p class="quiet">{m.agent_protected_folder()}</p>{/if}
+          {#if folderTrust && !folderTrust.trusted && !review}
             <FolderTrust folder={folderTrust} {pending} ontrust={() => void trust()} />
           {/if}
-          {#if choicesLoading}<p class="quiet" role="status">{m.agent_loading()}</p>{/if}
           {#if capabilities && !modeChoice}<p class="quiet">{m.agent_no_provider_options()}</p>{/if}
           {#if confirmMode}
             {@const candidate = confirmMode}
@@ -524,23 +571,29 @@
             provider={provider?.provider.label}
             images={capabilities?.images ?? false}
             onsend={start}
-            initial={text}
+            initial={text || reviewText}
+            placeholder={m.agent_task_placeholder()}
+            handoff={reviewChip ? { kind: "result", chip: reviewChip } : undefined}
+            onremovehandoff={() => (reviewChip = null)}
             sendLabel={admitting ? m.agent_admitting() : m.agent_start()}
             canSend={startable && !confirmMode}
             allowEmpty
+            wideSend
+            bind:focusEditor={taskEditor}
             settings={launchPickers}
           />
         </section>
       {/if}
     {:else}
       <div class="label">
-        <Button disabled={pending} onclick={() => void pick("filter")}
+        <Button size="compact" disabled={pending} onclick={() => void pick("filter")}
           >{m.agent_folder_filter()}</Button
         >
         {#if folder}
           <span class="path" title={folder.display}>{folder.display}</span>
           <Button
             variant="ghost"
+            size="compact"
             disabled={pending}
             onclick={() => {
               folder = null;
@@ -552,28 +605,28 @@
       <div class="discovery">
         <div class="found">
           {#each discovered as row (row.native)}
-            {@const activity = Date.parse(row.updated_at)}
-            <button
-              class="found-row"
-              type="button"
-              aria-pressed={selected === row}
+            <ListRow
+              label={row.title || m.agent_untitled()}
+              description={[
+                fileName(row.folder_display),
+                row.branch,
+                whenSaid(row.updated_at),
+                row.running_elsewhere ? m.agent_maybe_running() : "",
+                row.folder_exists ? "" : m.agent_missing_folder(),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              selected={selected === row}
               disabled={pending}
               onclick={() => void select(row)}
-            >
-              <strong>{row.title || m.agent_untitled()}</strong>
-              <span>{row.folder_display}{row.branch ? ` · ${row.branch}` : ""}</span>
-              {#if Number.isFinite(activity)}<time datetime={row.updated_at}
-                  >{new Date(activity).toLocaleString()}</time
-                >{/if}
-              {#if row.running_elsewhere}<small>{m.agent_maybe_running()}</small>{/if}
-              {#if !row.folder_exists}<small>{m.agent_missing_folder()}</small>{/if}
-            </button>
+            />
           {/each}
           {#if discovering}<p class="quiet" role="status">{m.agent_loading()}</p>
           {:else if discoveryError}<p class="error" role="alert">{refusalLabel(discoveryError)}</p>
           {:else if !discovered.length}<p class="quiet">{m.agent_discovery_empty()}</p>{/if}
           {#if cursor}<Button
               variant="ghost"
+              size="compact"
               disabled={discovering || pending}
               onclick={() => void find(true)}>{m.agent_read_more()}</Button
             >{/if}
@@ -581,9 +634,6 @@
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard access to a scroll region.) -->
         <div class="preview" aria-label={m.agent_preview()} role="region" tabindex="0">
           {#if selected}
-            <h2>
-              {selected.provider.kind === "claude" ? m.agent_claude_preview() : m.agent_preview()}
-            </h2>
             {#if previewing}<p class="quiet" role="status">{m.agent_loading()}</p>
             {:else if previewError}<p class="error" role="alert">{refusalLabel(previewError)}</p>
             {:else if !preview.length}<p class="quiet">{m.agent_no_messages()}</p>{/if}
@@ -595,11 +645,13 @@
                 retryLabel={m.surface_retry()}
               >
                 {#snippet children(Item)}
-                  {#each preview as item (item.id)}<Item {item} />{/each}
+                  <div class="preview-items">
+                    {#each preview as item (item.id)}<Item {item} />{/each}
+                  </div>
                 {/snippet}
               </LazyView>
             {/if}
-          {:else}<p class="quiet">{m.agent_select_conversation()}</p>{/if}
+          {:else}<p class="quiet centred">{m.agent_select_conversation()}</p>{/if}
         </div>
       </div>
       {#if selected}
@@ -616,7 +668,7 @@
           {/if}
           {#if !selected.folder_exists}
             <p>{m.agent_missing_folder()} {m.agent_folder_differs()}</p>
-            <Button disabled={pending} onclick={() => void pick("override")}
+            <Button size="compact" disabled={pending} onclick={() => void pick("override")}
               >{m.agent_pick_folder()}</Button
             >
             {#if override}<p class="path" title={override.display}>{override.display}</p>{/if}
@@ -648,6 +700,20 @@
     {#if error}<p class="error" role="alert">{refusalLabel(error)}</p>{/if}
     {#if settingsError}<p class="error" role="alert">{m.agent_settings_failed()}</p>{/if}
   </div>
+  {#if !review}
+    <footer>
+      <Button
+        variant="link"
+        disabled={pending}
+        onclick={() => {
+          mode = mode === "new" ? "continue" : "new";
+          error = null;
+          if (mode === "continue") void find();
+          else if (!folder && !defaultReady) void loadDefaultFolder();
+        }}>{mode === "new" ? m.agent_attach_existing() : m.agent_start_new_instead()}</Button
+      >
+    </footer>
+  {/if}
 </dialog>
 
 <style>
@@ -658,11 +724,15 @@
     margin: auto;
     padding: 0;
     overflow: auto;
-    border: 1px solid var(--color-border-strong);
+    border: 0;
     border-radius: var(--radius-panel);
-    background: var(--color-surface);
+    background: var(--color-float);
     color: var(--color-text);
     box-shadow: var(--shadow-overlay);
+  }
+
+  dialog::backdrop {
+    background: var(--scrim);
   }
 
   dialog.continue {
@@ -671,7 +741,8 @@
 
   header,
   .label,
-  .continue-actions {
+  .continue-actions,
+  .folder-pick {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -679,8 +750,7 @@
 
   header {
     justify-content: space-between;
-    padding: 16px 20px;
-    border-block-end: 1px solid var(--color-border);
+    padding: 18px 16px 6px 24px;
   }
 
   h1,
@@ -696,8 +766,9 @@
 
   h2 {
     margin-inline-end: auto;
-    font-size: var(--text-page-title);
-    font-weight: 650;
+    color: var(--color-muted);
+    font-size: var(--text-label);
+    font-weight: 500;
   }
 
   .sheet,
@@ -708,8 +779,12 @@
     gap: 12px;
   }
 
+  .providers {
+    gap: 8px;
+  }
+
   .sheet {
-    padding: 16px 20px 20px;
+    padding: 8px 24px 20px;
   }
 
   .label,
@@ -718,60 +793,50 @@
   }
 
   .provider-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .folder-choice {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
+    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
     gap: 8px;
   }
 
-  .provider,
-  .found-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-row);
-    text-align: start;
-  }
-
-  [aria-pressed="true"] {
-    border-color: var(--color-ring);
-    background: var(--color-accent-soft);
-  }
-
-  strong {
-    font-weight: 650;
-  }
-
-  small,
-  time,
   .quiet {
     color: var(--color-muted);
     font-size: var(--text-label);
   }
 
-  small {
-    display: block;
+  .start {
+    padding-block-start: 4px;
+  }
+
+  .folder-pick {
+    min-block-size: 40px;
+    padding: 4px 4px 4px 12px;
+    border-radius: var(--radius-card);
+    background: var(--color-fill);
+  }
+
+  .folder-icon {
+    display: grid;
+    flex: none;
+    color: var(--color-muted);
+    place-items: center;
   }
 
   .path {
     overflow: hidden;
-    color: var(--color-muted);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .folder-path {
     display: flex;
-    color: var(--color-muted);
+    min-inline-size: 0;
+    color: var(--color-label-secondary);
+    font-size: var(--text-label);
     white-space: nowrap;
+  }
+
+  .folder-pick .folder-path {
+    flex: 1;
   }
 
   .path-tail {
@@ -783,42 +848,42 @@
   .discovery {
     display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-    min-block-size: 140px;
-    max-block-size: min(45vh, 420px);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-row);
+    min-block-size: 220px;
+    max-block-size: min(50vh, 460px);
+    overflow: hidden;
+    border-radius: var(--radius-card);
+    background: var(--color-fill);
   }
 
   .found,
   .preview {
     overflow: auto;
     overscroll-behavior: contain;
-    padding: 8px;
+    padding: 6px;
   }
 
   .preview {
-    border-inline-start: 1px solid var(--color-border);
+    padding: 12px 16px;
+    background: var(--color-surface);
   }
 
-  .found-row {
-    flex-direction: column;
-    align-items: start;
-    gap: 4px;
-    inline-size: 100%;
-    margin-block-end: 4px;
-    overflow-wrap: anywhere;
+  .preview-items {
+    display: grid;
+    gap: 10px;
   }
 
-  .provider:hover,
-  .found-row:hover {
-    background: var(--color-fill-hover);
+  .centred {
+    display: grid;
+    block-size: 100%;
+    place-items: center;
   }
 
   .continue-info {
     display: grid;
-    gap: 12px;
+    gap: 10px;
     justify-items: start;
     color: var(--color-muted);
+    font-size: var(--text-label);
   }
 
   .continue-actions {
@@ -827,17 +892,18 @@
 
   .error {
     color: var(--color-danger);
+    font-size: var(--text-label);
+  }
+
+  footer {
+    display: flex;
+    padding: 0 24px 18px;
   }
 
   @media (width < 560px) {
     .discovery {
       grid-template-columns: minmax(0, 1fr);
       grid-template-rows: 1fr 1fr;
-    }
-
-    .preview {
-      border-inline-start: 0;
-      border-block-start: 1px solid var(--color-border);
     }
   }
 </style>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { focusStop } from "$shared/canvas";
-  import type { SessionTile } from "$domain/sessions";
+  import type { SessionAgent, SessionTile } from "$domain/sessions";
   import AgentMark from "$shared/ui/AgentMark";
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
@@ -27,6 +27,7 @@
     onopen,
     onconnect,
     onleave,
+    onreview,
   }: {
     id: string;
     tile: SessionTile;
@@ -42,6 +43,8 @@
     onconnect: (event: PointerEvent) => void;
     /** Takes it off this desk; the agent keeps working. */
     onleave: () => void;
+    /** Starts the other coding agent on a review of this one's work. */
+    onreview?: (agent: SessionAgent) => void;
   } = $props();
   const loadMenu = () => import("$shared/ui/Menu");
   let menu = $state(false);
@@ -49,7 +52,14 @@
   const provider = $derived(agentProvider(tile.agent));
   const name = $derived(agentName(tile.agent));
   const live = $derived(tile.state === "working" || tile.state === "starting");
-  const lines = $derived(liveLines(tile));
+  const step = $derived(liveLines(tile, 1)[0] ?? null);
+  const reviewer = $derived(
+    tile.agent === "codex"
+      ? ({ agent: "claude_code", provider: "anthropic" } as const)
+      : tile.agent === "claude_code"
+        ? ({ agent: "codex", provider: "open_ai" } as const)
+        : null,
+  );
   const since = $derived(elapsed(tile.startedAt, now));
   const STATE = {
     starting: m.desk_agent_starting,
@@ -73,6 +83,11 @@
     ].filter(Boolean),
   );
 </script>
+
+{#snippet reviewMark()}{#if reviewer}<ProviderMark
+      provider={reviewer.provider}
+      size={15}
+    />{/if}{/snippet}
 
 <div
   class="agent-card"
@@ -124,7 +139,7 @@
       <span class="name">{name}</span>
       {#if since}<span class="since">· {since}</span>{/if}
       <span class="state" data-state={tile.state}>
-        {#if live}<Shimmer text={status} />
+        {#if live}{status}
         {:else if tile.state === "done"}<Icon icon={Tick02Icon} size={12} strokeWidth={2} />{status}
         {:else if tile.state === "failed"}<Icon
             icon={Alert02Icon}
@@ -136,21 +151,29 @@
     </span>
     <span class="title" dir="auto">{tile.title || tile.request || name}</span>
     {#if tile.ask}
-      <span class="ask" dir="auto">{tile.ask.text}</span>
+      <span class="step ask" dir="auto">{tile.ask.text}</span>
     {:else if tile.state === "failed" && tile.reason}
-      <span class="lines"><span class="line failed" dir="auto">{tile.reason}</span></span>
-    {:else if lines.length}
-      <span class="lines">
-        {#each lines as line, index (line.id)}
-          <span class="line" data-kind={line.kind} dir="auto"
-            >{#if live && index === lines.length - 1}<Shimmer
-                text={line.text}
-              />{:else}{line.text}{/if}</span
-          >
-        {/each}
-      </span>
+      <span class="step failed" dir="auto">{tile.reason}</span>
+    {:else if live && tile.reason}
+      <span class="step" dir="auto"><Shimmer text={tile.reason} /></span>
+    {:else if step}
+      {@const verb =
+        step.kind === "command"
+          ? live
+            ? m.agent_step_running()
+            : m.agent_step_ran()
+          : step.kind === "diff"
+            ? m.agent_step_edited()
+            : ""}
+      <span class="step" data-kind={step.kind} dir="auto"
+        >{#if verb}<span class="verb"
+            >{#if live}<Shimmer text={verb} />{:else}{verb}{/if}</span
+          ><span class="subject">{step.text}</span>{:else if live}<Shimmer
+            text={step.text}
+          />{:else}{step.text}{/if}</span
+      >
     {:else}
-      <span class="lines"><span class="line quiet">{m.desk_agent_quiet()}</span></span>
+      <span class="step quiet">{m.desk_agent_quiet()}</span>
     {/if}
     <span class="foot">{facts.join(" · ")}</span>
   </div>
@@ -167,10 +190,26 @@
         onopenchange={(next) => (menu = next)}
         entries={[
           { kind: "item", id: "open", label: m.desk_agent_open(), icon: ArrowUpRight01Icon },
+          ...(onreview && reviewer
+            ? [
+                {
+                  kind: "item" as const,
+                  id: "review",
+                  label: m.agent_review_with({ agent: agentName(reviewer.agent) }),
+                  mark: reviewMark,
+                  disabled: live,
+                },
+              ]
+            : []),
           { kind: "separator" },
           { kind: "item", id: "leave", label: m.desk_agent_leave(), icon: MinusSignIcon },
         ]}
-        onselect={(choice) => (choice === "open" ? onopen() : onleave())}
+        onselect={(choice) =>
+          choice === "open"
+            ? onopen()
+            : choice === "review" && reviewer
+              ? onreview?.(reviewer.agent)
+              : onleave()}
       >
         {#snippet trigger()}<Icon icon={MoreHorizontalIcon} size={16} />{/snippet}
       </Menu>{/await}
@@ -309,55 +348,50 @@
     line-clamp: 2;
   }
 
-  .lines {
-    display: grid;
-    gap: 2px;
-    margin-block-start: 8px;
-    min-inline-size: 0;
-  }
-
-  .line {
+  .step {
+    display: block;
+    margin-block-start: auto;
     overflow: hidden;
-    color: var(--color-muted);
+    color: var(--color-label-secondary);
     font-size: var(--text-label);
-    line-height: 17px;
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .line[data-kind="command"],
-  .line[data-kind="diff"] {
+  .step .verb {
+    margin-inline-end: 0.35em;
+  }
+
+  .step .subject {
     font-family: var(--font-mono);
     font-size: var(--text-caption);
   }
 
-  .line:not(:last-child) {
-    opacity: 0.72;
-  }
-
-  .line.failed {
-    color: var(--color-danger);
-    white-space: normal;
-  }
-
-  .line.quiet {
-    color: var(--color-faint);
-  }
-
-  .ask {
+  .step.ask {
     display: -webkit-box;
-    margin-block-start: 8px;
-    overflow: hidden;
     color: var(--color-text);
-    font-size: var(--text-label);
-    line-height: 17px;
+    white-space: normal;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     line-clamp: 2;
   }
 
+  .step.failed {
+    display: -webkit-box;
+    color: var(--color-danger);
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .step.quiet {
+    color: var(--color-faint);
+  }
+
   .foot {
-    margin-block-start: auto;
+    min-block-size: 16px;
     padding-block-start: 6px;
     overflow: hidden;
     color: var(--color-faint);

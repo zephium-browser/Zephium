@@ -51,6 +51,7 @@
     onselect,
     onopenchange,
     open = $bindable(false),
+    disabled = false,
   }: {
     label: string;
     entries: MenuEntry[];
@@ -66,9 +67,12 @@
     onselect: (id: string) => void;
     onopenchange?: (open: boolean) => void;
     open?: boolean;
+    disabled?: boolean;
   } = $props();
   let triggerElement = $state<HTMLButtonElement | null>(null);
   let contentElement = $state<HTMLElement | null>(null);
+  // A modal dialog holds the top layer; its menus open inside it to be seen and reached.
+  const layer = $derived(triggerElement?.closest("dialog") ?? "body");
   // A menu that holds a choice opens with the keyboard on it, not on its first row.
   function startOnChoice() {
     requestAnimationFrame(() => {
@@ -128,7 +132,7 @@
           >
         </DropdownMenu.SubTrigger>
         <!-- Out of the parent's scroller, which would clip it to a scrollbar. -->
-        <DropdownMenu.Portal>
+        <DropdownMenu.Portal to={layer}>
           <DropdownMenu.SubContent
             data-menu-material={material}
             class={`${contentClasses} ui-menu-sub`}
@@ -170,10 +174,15 @@
     onopenchange?.(open);
   }}
 >
-  <DropdownMenu.Trigger bind:ref={triggerElement} class={triggerClass} aria-label={label}>
+  <DropdownMenu.Trigger
+    bind:ref={triggerElement}
+    class={triggerClass}
+    aria-label={label}
+    {disabled}
+  >
     {@render trigger()}
   </DropdownMenu.Trigger>
-  <DropdownMenu.Portal>
+  <DropdownMenu.Portal to={layer}>
     <DropdownMenu.Content
       bind:ref={contentElement}
       data-menu-material={material}
