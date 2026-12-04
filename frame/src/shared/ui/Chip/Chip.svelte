@@ -14,7 +14,7 @@
     /** Compact is a small tag in a line of text, such as a suggestion under a field. */
     size?: "regular" | "compact";
     leading?: Snippet;
-    onclick?: () => void;
+    onclick?: (event: MouseEvent) => void;
   } = $props();
 </script>
 

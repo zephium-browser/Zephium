@@ -155,7 +155,7 @@ export type Destination = {
   /** The engine's words for it, shown only when its own page could not be read. */
   snippet: string | null;
   subpages: readonly Section[];
-  glance: Glance | "reading" | "deferred" | { failed: Refusal };
+  glance: Glance | "reading" | { failed: Refusal };
   icon: IconRef | null;
   /** The icon's dominant colour, `#rrggbb`, for the composed plate. */
   colour: string | null;
@@ -190,6 +190,8 @@ export type MapSearch = Asked & {
   failure: Refusal | null;
   /** More destinations are being read from a second results page. */
   more: boolean;
+  /** A page the person spread: its links, not an engine's results. */
+  spread: boolean;
 };
 
 export type Search =

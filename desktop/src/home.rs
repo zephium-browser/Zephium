@@ -34,7 +34,7 @@ use zephium_map_driver::wire;
 
 pub(crate) use dto::*;
 use media::{Ledger, Log, MapMedia, SearchLine, SlotClass};
-use results::ShellResults;
+use results::{ShellResults, SpreadSource};
 
 /// Maps a window keeps running at once; a further search loads its results
 /// page as before.
@@ -692,7 +692,10 @@ impl Host {
 
 impl HomeMaps for HostPort {
     fn start(&self, start: MapStart) -> Result<ShellMapKind, MapRefusal> {
-        let kind = map_kind(&start.query)?;
+        let kind = match start.page {
+            Some(_) => MapKind::Destinations,
+            None => map_kind(&start.query)?,
+        };
         let Some(reader) = &self.0.reader else {
             return Err(MapRefusal::Unavailable);
         };
@@ -717,8 +720,14 @@ impl HomeMaps for HostPort {
                 }),
                 None => memory,
             };
-        let io = Io {
-            results: Arc::new(ShellResults {
+        let results: Arc<dyn zephium_map_driver::ResultsSource> = match &start.page {
+            Some(page) => Arc::new(SpreadSource {
+                dispatch: self.0.dispatch.clone(),
+                map: start.map,
+                page: page.clone(),
+                stats: ledger.reads.clone(),
+            }),
+            None => Arc::new(ShellResults {
                 desk: None,
                 dispatch: self.0.dispatch.clone(),
                 map: start.map,
@@ -727,6 +736,9 @@ impl HomeMaps for HostPort {
                 budgets: results::Budgets::default(),
                 stats: ledger.reads.clone(),
             }),
+        };
+        let io = Io {
+            results,
             fetch: public.clone(),
             memo,
             clock: Arc::new(SystemClock::new()),
@@ -862,6 +874,7 @@ pub(crate) fn map_request(start: &MapStart) -> MapRequest {
         session_id: start.map.0,
         profile: start.profile.to_string(),
         private: start.private,
+        page: start.page.as_ref().map(|page| page.url.clone()),
     }
 }
 
@@ -1048,6 +1061,7 @@ pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
                     SearchKind::Compare => HomeSearchKindV1::Compare,
                     SearchKind::Other => HomeSearchKindV1::Other,
                     SearchKind::Address => HomeSearchKindV1::Address,
+                    SearchKind::Spread => HomeSearchKindV1::Spread,
                 },
                 engine: search.engine,
                 results_open: search.results.is_some(),

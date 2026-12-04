@@ -189,11 +189,9 @@ function destination(
       ? glance(read)
       : failed
         ? { failed }
-        : index >= 4
-          ? "deferred"
-          : ended
-            ? { failed: "unreadable" }
-            : "reading",
+        : ended
+          ? { failed: "unreadable" }
+          : "reading",
     icon: fitIcon(mark?.icon),
     colour:
       typeof mark?.colour === "string" && COLOUR.test(mark.colour)
@@ -207,7 +205,10 @@ function destination(
 }
 
 export function mapSearch(
-  asked: Omit<MapSearch, "kind" | "destinations" | "lead" | "place" | "state" | "failure" | "more">,
+  asked: Omit<
+    MapSearch,
+    "kind" | "destinations" | "lead" | "place" | "state" | "failure" | "more" | "spread"
+  >,
   search: HomeSearchV1_Serialize,
   map: MapState,
   placeOf: (slot: 0 | 1) => Place,
@@ -248,5 +249,6 @@ export function mapSearch(
         ? null
         : (failure ?? (map.first && map.first.organic > 0 ? "missing" : "no_results")),
     more: !ended && map.more,
+    spread: search.kind === "spread",
   };
 }

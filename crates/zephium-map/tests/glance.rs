@@ -276,3 +276,21 @@ fn newest_valid_article_date_across_sources_is_shown_once() {
         assert!(g.facts.is_empty());
     }
 }
+
+#[test]
+fn a_lead_keeps_the_words_of_its_links() {
+    let page = doc("<main><article><p>Our favorite espresso machine is the <a href='/bambino'>Breville Bambino Plus</a>. It is easy to use and has excellent temperature control for its size and price.</p></article></main>");
+    assert_eq!(
+        glance_at(&page, NOW).text.as_deref(),
+        Some("Our favorite espresso machine is the Breville Bambino Plus. It is easy to use and has excellent temperature control for its size and price.")
+    );
+}
+
+#[test]
+fn a_lead_drops_a_pronunciation_but_keeps_other_asides() {
+    let page = doc("<main><article><p>Nvidia Corporation (/ ɛ n. ˈ v ɪ d. i. ə /, en- VID -ee-ə) is an American multinational technology company (founded in 1993) headquartered in Santa Clara, California.</p></article></main>");
+    assert_eq!(
+        glance_at(&page, NOW).text.as_deref(),
+        Some("Nvidia Corporation is an American multinational technology company (founded in 1993) headquartered in Santa Clara, California.")
+    );
+}

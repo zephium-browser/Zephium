@@ -62,7 +62,7 @@
   {#if sub && site}<Mark {image} name={site.site} host={site.host} size={12} />{/if}
   <span class="label" dir="auto">{label}</span>
   {#if sub?.host}<span class="host" dir="auto">{sub.host}</span>{/if}
-  {#if sub?.tab}<span class="dot" aria-hidden="true"></span>
+  {#if sub?.tab}<span class="state" aria-hidden="true">{m.map_open_now()}</span>
   {:else if sub?.tab === ""}<span class="glyph" aria-hidden="true"
       ><Icon icon={ArrowUpRight01Icon} size={11} /></span
     >{/if}
@@ -128,12 +128,12 @@
     white-space: nowrap;
   }
 
-  .dot {
+  .state {
     flex: none;
-    inline-size: 6px;
-    block-size: 6px;
-    border-radius: 50%;
-    background: var(--color-text);
+    margin-inline-start: auto;
+    color: var(--color-text);
+    font-size: var(--text-caption);
+    font-weight: 600;
   }
 
   .glyph {

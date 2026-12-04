@@ -204,6 +204,7 @@ fn request(query: &str) -> MapRequest {
         session_id: 7,
         profile: "profile".into(),
         private: false,
+        page: None,
     }
 }
 
@@ -839,6 +840,7 @@ async fn a_private_map_never_reads_or_writes_the_memo() {
         &fake,
         MapRequest {
             private: true,
+            page: None,
             ..request("acme")
         },
     );

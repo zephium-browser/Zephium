@@ -37,6 +37,14 @@ pub struct MapStart {
     pub private: bool,
     pub engine: SearchEngine,
     pub query: String,
+    /// A page the person spread: the tab that shows it, and exactly what it shows.
+    pub page: Option<SpreadPage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpreadPage {
+    pub tab: zephium_core::ids::ItemId,
+    pub url: url::Url,
 }
 
 pub struct MapRestore<'a> {
@@ -417,6 +425,16 @@ pub enum HomeCommand {
         ready: Reply<()>,
         done: ResultsReply,
     },
+    /// A spread's driver asks for the page the person spread, as their tab shows it.
+    ReadPage {
+        map: MapId,
+        page: SpreadPage,
+        done: ResultsReply,
+    },
+    /// The person asks to spread the page a tab shows.
+    SpreadPage {
+        tab: zephium_core::ids::ItemId,
+    },
     /// The page read had no results drawn yet: read it again as it is now.
     ReadAgain {
         map: MapId,
@@ -494,6 +512,8 @@ impl fmt::Debug for HomeCommand {
             Self::Records { .. } => "Home::Records",
             Self::ReadDeskResults { .. } => "Home::ReadDeskResults",
             Self::ReadResults { .. } => "Home::ReadResults",
+            Self::ReadPage { .. } => "Home::ReadPage",
+            Self::SpreadPage { .. } => "Home::SpreadPage",
             Self::ReadAgain { .. } => "Home::ReadAgain",
             Self::ResultsFinished { .. } => "Home::ResultsFinished",
             Self::ReadAbandoned { .. } => "Home::ReadAbandoned",
@@ -516,6 +536,7 @@ impl HomeCommand {
         matches!(
             self,
             Self::OpenPage { .. }
+                | Self::SpreadPage { .. }
                 | Self::OpenResults { .. }
                 | Self::FocusSearch { .. }
                 | Self::ForgetSearch { .. }

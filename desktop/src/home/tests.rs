@@ -293,6 +293,7 @@ fn all_searches_except_instant_answers_are_maps() {
         private: false,
         engine: SearchEngine::default(),
         query: "stripe".into(),
+        page: None,
     };
     assert_eq!(
         HostPort(host).start(start),
@@ -334,6 +335,7 @@ fn a_full_window_refuses_a_map_until_one_has_finished() {
             session_id: id,
             profile: "p".into(),
             private: false,
+            page: None,
         };
         let (driver, _changes) = Driver::start(request, io, runtime.handle()).unwrap();
         maps.insert(
@@ -750,6 +752,7 @@ fn a_private_search_asks_the_driver_for_a_private_map() {
             private,
             engine: SearchEngine::default(),
             query: "coffee near shibuya".into(),
+            page: None,
         });
         assert_eq!(request.private, private);
         assert_eq!(request.session_id, 7);
@@ -822,6 +825,7 @@ fn the_host_holds_a_map_while_it_keeps_its_driver() {
         session_id: 1,
         profile: "p".into(),
         private: false,
+        page: None,
     };
     let (driver, _changes) = Driver::start(request, io, runtime.handle()).unwrap();
     host.maps().insert(MapId(1), live(1, Some(driver)));
@@ -983,6 +987,7 @@ fn an_accepted_inside_streams_its_content_with_no_waiting_mark_first() {
         session_id: 5,
         profile: "p".into(),
         private: false,
+        page: None,
     };
     let (driver, changes) = Driver::start(request, io, runtime.handle()).unwrap();
     host.maps().insert(MapId(5), live(9, Some(driver)));

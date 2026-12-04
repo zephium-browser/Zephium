@@ -68,6 +68,8 @@ const REVIEW =
   /\b(?:best|reviews?|reviewed|tested|vs\.?|versus|compared|comparison|guide|picks|ranked|rated|top\s+\d+|how\s+to|buying|favou?rites?|of\s+choice|worth)\b/iu;
 /** A headline about a price: news of a deal, written by a publication rather than sold by a shop. */
 const DEAL = /\b(?:sales?|deals?|discounts?|prices?|\d+%\s*off)\b/iu;
+/** A market quote names a price without being news of one. */
+const QUOTE = /\b(?:stocks?|shares?|quotes?|nasdaq|nyse|ticker)\b/iu;
 const SHOP = /\b(?:shop|store|buy\s+(?:now|online))\b/iu;
 
 /** More branches than this and the lone destinations gather under More pages. */
@@ -98,7 +100,7 @@ export function branchOf(destination: Destination): BranchKind {
   if (kind === "article") return "reviews";
   if (hosted(host, REFERENCE)) return "reference";
   if (SHOP.test(title)) return "shops";
-  if (DEAL.test(title)) return "reviews";
+  if (DEAL.test(title) && !QUOTE.test(title)) return "reviews";
   return "pages";
 }
 

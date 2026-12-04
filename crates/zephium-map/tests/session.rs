@@ -2718,7 +2718,7 @@ fn cached_glances_are_fresh_for_a_day_and_refreshed_for_a_week() {
 }
 
 #[test]
-fn only_four_destinations_receive_eager_robots_and_glance_reads() {
+fn every_destination_receives_its_robots_and_glance_read() {
     let mut html = String::from(
         "<main><article><h2><a href='https://acme.com/'>Acme workshop</a></h2></article>",
     );
@@ -2740,21 +2740,13 @@ fn only_four_destinations_receive_eager_robots_and_glance_reads() {
             let Effect::Fetch { url, max_bytes, .. } = effect else {
                 return None;
             };
-            let host = url.host_str().unwrap();
-            let index = host
-                .strip_prefix("journal")
-                .and_then(|s| s.strip_suffix(".net"))
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(0);
             if matches!(
                 url.path(),
                 "/llms.txt" | "/sitemap.xml" | "/sitemap_index.xml"
             ) {
                 return None;
             }
-            let phase = if index >= 4 {
-                3
-            } else if url.path() == "/robots.txt" {
+            let phase = if url.path() == "/robots.txt" {
                 0
             } else if *max_bytes as usize == MAX_GLANCE_BYTES {
                 1
@@ -2766,8 +2758,166 @@ fn only_four_destinations_receive_eager_robots_and_glance_reads() {
         },
     );
     assert_eq!(result.stats.destination.destinations, 12);
-    assert_eq!(phases.iter().filter(|&&p| p == 0).count(), 4);
-    assert_eq!(phases.iter().filter(|&&p| p == 1).count(), 4);
-    assert!(phases.contains(&2) && !phases.contains(&3));
+    assert_eq!(phases.iter().filter(|&&p| p == 0).count(), 12);
+    assert_eq!(phases.iter().filter(|&&p| p == 1).count(), 12);
     assert!(phases.is_sorted(), "{phases:?}");
+}
+
+#[test]
+fn a_video_shows_its_still_without_a_read() {
+    let html = "<main>\
+        <article><h2><a href='https://acme.com/'>Acme workshop</a></h2></article>\
+        <article><h2><a href='https://www.youtube.com/watch?v=dQw4w9WgXcQ'>Workshop tour</a></h2></article>\
+        <article><h2><a href='https://www.youtube.com/watch?v=bad'>Broken address</a></h2></article>\
+        </main>";
+    let mut fetched = Vec::new();
+    let mut stills = Vec::new();
+    run(
+        Config {
+            destinations: true,
+            ..Config::default()
+        },
+        "acme workshop",
+        html,
+        |effect| {
+            match effect {
+                Effect::Fetch { url, .. } => fetched.push(url.clone()),
+                Effect::Emit {
+                    event: MapEvent::Glance { glance, .. },
+                    ..
+                } => stills.extend(glance.picture.clone()),
+                _ => {}
+            }
+            None
+        },
+    );
+    assert_eq!(
+        stills.iter().map(|url| url.as_str()).collect::<Vec<_>>(),
+        ["https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"]
+    );
+    assert!(fetched
+        .iter()
+        .all(|url| !url.as_str().contains("dQw4w9WgXcQ")));
+}
+
+const SPREAD_PAGE: &str = "<html><head><title>Garden journal</title></head><body>\
+    <header><nav><a href='/'>Home</a><a href='/archive'>The whole archive of the journal</a></nav></header>\
+    <main>\
+      <article><h2><a href='/2026/roses'>Pruning old roses in winter</a></h2><p>Cut back to an outward bud and the plant opens into a cup that lets the air through.</p></article>\
+      <article><h2><a href='https://shop.example.net/seeds'>Heirloom tomato seeds</a></h2></article>\
+      <article><h2><a href='/2026/roses#comments'>12 comments</a></h2></article>\
+      <article><h2><a href='https://mail.example.com/inbox/42'>Your saved replies</a></h2></article>\
+      <article><h2><a href='https://example.org/reset?token=abc'>A link with a key in it</a></h2></article>\
+      <article><h2><a href='/journal'>Read more</a></h2></article>\
+      <article><h2><a href='/journal?sort=new'>The journal itself, newest first</a></h2></article>\
+      <article><h2><a href='https://www.youtube.com/watch?v=dQw4w9WgXcQ'>A walk through the beds</a></h2></article>\
+      <article><h2><a href='/2026/roses'>Pruning old roses (again)</a></h2></article>\
+      <article><h2><a href='/2026/compost'>Composting in a small yard</a></h2></article>\
+      <form role='search'><a href='/search/help'>How searching the journal works</a></form>\
+    </main>\
+    <footer><a href='/privacy'>Privacy</a></footer>\
+    </body></html>";
+
+#[test]
+fn a_spread_page_maps_its_own_links_and_reads_only_public_ones() {
+    let page = Url::parse("https://garden.example.com/journal").unwrap();
+    let (mut session, effects) = Session::spread(
+        Config {
+            session_id: 7,
+            ..Config::default()
+        },
+        page.clone(),
+    )
+    .unwrap();
+    let mut queue: VecDeque<_> = effects.into();
+    let mut titles = Vec::new();
+    let mut snippets = Vec::new();
+    let mut fetched = Vec::new();
+    let mut ended = false;
+    while let Some(effect) = queue.pop_front() {
+        let id = effect.id();
+        let input = match &effect {
+            Effect::LoadResults { url, .. } => {
+                assert_eq!(
+                    url, &page,
+                    "the spread reads the person's page, never an engine"
+                );
+                Some(Input::Results {
+                    id,
+                    result: Ok(doc(page.as_str(), SPREAD_PAGE)),
+                })
+            }
+            Effect::Fetch { url, .. } => {
+                fetched.push(url.clone());
+                Some(Input::Fetch {
+                    id,
+                    result: Err(Failure::Missing),
+                })
+            }
+            Effect::Emit {
+                event: MapEvent::Destinations { list, .. },
+                ..
+            } => {
+                titles = list.iter().map(|d| d.title.clone()).collect();
+                snippets = list.iter().map(|d| d.snippet.clone()).collect();
+                None
+            }
+            Effect::Emit {
+                event: MapEvent::End { .. },
+                ..
+            } => {
+                ended = true;
+                None
+            }
+            _ => None,
+        };
+        if let Some(input) = input {
+            queue.extend(session.handle(input));
+        }
+    }
+    assert!(ended);
+    assert_eq!(
+        titles,
+        [
+            "Pruning old roses in winter",
+            "Heirloom tomato seeds",
+            "Your saved replies",
+            "A link with a key in it",
+            "A walk through the beds",
+            "Composting in a small yard",
+        ]
+    );
+    assert!(snippets[0]
+        .as_deref()
+        .is_some_and(|s| s.starts_with("Cut back to an outward bud")));
+    assert!(fetched.iter().all(|url| url != &page));
+    assert!(fetched
+        .iter()
+        .all(|url| url.host_str() != Some("mail.example.com")));
+    assert!(fetched
+        .iter()
+        .all(|url| url.query().is_none_or(|q| !q.contains("token"))));
+    assert!(fetched.iter().all(|url| !url.as_str().contains("youtube")));
+    assert!(fetched
+        .iter()
+        .any(|url| url.as_str() == "https://garden.example.com/2026/roses"));
+}
+
+#[test]
+fn a_spread_refuses_a_page_that_is_not_public_https() {
+    for page in ["http://garden.example.com/", "file:///etc/hosts"] {
+        assert!(Session::spread(Config::default(), Url::parse(page).unwrap()).is_err());
+    }
+}
+
+#[test]
+fn a_spread_page_with_little_in_its_body_reads_its_menus_too() {
+    let page = Url::parse("https://garden.example.com/").unwrap();
+    let doc = doc(
+        page.as_str(),
+        "<header><nav><a href='/roses'>Roses through the year</a><a href='/tools'>Tools we use</a></nav></header><main><a href='/about-the-garden'>About the garden and its keepers</a></main>",
+    );
+    let layer = zephium_map::spread::links(&doc, &page);
+    assert_eq!(layer.organic.len(), 3);
+    assert_eq!(layer.organic[0].title, "Roses through the year");
 }

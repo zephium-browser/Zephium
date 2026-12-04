@@ -8,7 +8,7 @@ import { FOLD_AFTER_MS, folds, touch, touchedAt } from "../lib/map/fold";
 import { MapHost } from "../lib/map/host.svelte";
 import { mapKeys } from "../lib/map/keys";
 import { mapKey } from "../lib/map/keyboard";
-import { mapLayout, type MapLaid } from "../lib/map/layout";
+import { mapLayout, restKey, type MapLaid } from "../lib/map/layout";
 import { MAP, PITCH } from "../lib/map/size";
 import { layout } from "../lib/layout";
 import { Births, branchOf, gather } from "../lib/map/branches";
@@ -19,6 +19,8 @@ domain.start();
 const map = (list: MapDestination[], shape: Parameters<typeof mapSearchWire>[0] = {}) =>
   fromSnapshot(snapshot([mapSearchWire({ list, ...shape })])).today.entries[0] as MapSearch;
 const NONE = new Set<string>();
+/** Every destination shown, none waiting behind More. */
+const ALL = (search: MapSearch) => new Set([restKey(search.id)]);
 const boxes = (laid: MapLaid) =>
   new Map(laid.pieces.map((piece) => [piece.stop, { x: piece.box.x, y: piece.box.y }]));
 const many = (count: number) => Array.from({ length: count }, (_, n) => dest(`p${n}`, n));
@@ -112,7 +114,10 @@ describe("map layout", () => {
   it("centres the branches on the trunk, each under its label", () => {
     const laid = mapLayout(map(SHOPPING), BORN, NONE);
     const top = Math.min(...laid.branches.map((one) => one.label.y));
-    const bottom = Math.max(...laid.pieces.map((piece) => piece.box.y + piece.box.height));
+    const bottom = Math.max(
+      ...laid.pieces.map((piece) => piece.box.y + piece.box.height),
+      laid.rest ? laid.rest.box.y + laid.rest.box.height : -Infinity,
+    );
     expect(Math.abs(laid.trunk - (top + bottom) / 2)).toBeLessThan(1);
     expect(laid.root.y + laid.root.height / 2).toBe(laid.trunk);
     for (const branch of laid.branches) {
@@ -120,16 +125,19 @@ describe("map layout", () => {
       expect(branch.label.y + branch.label.height).toBeLessThanOrEqual(first.box.y);
       expect(branch.label.x).toBe(first.box.x);
     }
+    expect(laid.rest?.count).toBe(SHOPPING.length - destinationsOf(laid).length);
     expect(laid.paths.map((one) => one.id)).toEqual([
       "trunk",
       ...laid.branches.map((_, n) => `branch-${n}`),
+      "rest",
     ]);
   });
 
   it("stands a branch's lead as a tile only where it has a real picture", () => {
-    const plain = destinationsOf(mapLayout(map(SHOPPING), BORN, NONE));
+    const plain = destinationsOf(mapLayout(map(SHOPPING), BORN, ALL(map(SHOPPING))));
     expect(plain.every((piece) => piece.kind === "destination" && piece.form === "row")).toBe(true);
-    const laid = mapLayout(pictured(map(SHOPPING), "serious", "chronicler", "amazon"), BORN, NONE);
+    const search = pictured(map(SHOPPING), "serious", "chronicler", "amazon");
+    const laid = mapLayout(search, BORN, ALL(search));
     const forms = Object.fromEntries(
       destinationsOf(laid).map((piece) => [
         piece.kind === "destination" ? piece.destination.id : "",
@@ -138,31 +146,36 @@ describe("map layout", () => {
     );
     // One tile a branch, and a branch of two keeps its rows.
     expect(forms).toMatchObject({ serious: "tile", chronicler: "row", amazon: "row" });
-    const second = mapLayout(pictured(map(SHOPPING), "chronicler"), BORN, NONE);
+    const other = pictured(map(SHOPPING), "chronicler");
+    const second = mapLayout(other, BORN, ALL(other));
     expect(second.branches[0]!.stops[0]).toBe(`d:${second.head.slice(2)}/chronicler`);
     expect(
       destinationsOf(second).find((piece) => piece.stop === second.branches[0]!.stops[0]),
     ).toMatchObject({ form: "tile" });
   });
 
-  it("fills a branch's columns three rows deep, the next column to the right", () => {
-    const laid = mapLayout(map(many(8)), BORN, NONE);
+  it("fills a branch's columns two rows deep, the next column to the right", () => {
+    const search = map(many(7));
+    const laid = mapLayout(search, BORN, ALL(search));
     const columns = laid.columns.filter((one) => one.kind === "items");
-    expect(columns.map((one) => one.stops.length)).toEqual([3, 3, 2]);
+    expect(columns.map((one) => one.stops.length)).toEqual([2, 2, 2, 1]);
     expect(columns[1]!.box.x).toBe(columns[0]!.box.x + PITCH.row);
   });
 
   it("draws a small search as one short list on the trunk, without a fork", () => {
-    const laid = mapLayout(map(many(3)), BORN, NONE);
+    const laid = mapLayout(map(many(2)), BORN, NONE);
     expect(laid.branches).toHaveLength(1);
+    expect(laid.rest).toBeNull();
     expect(laid.branches[0]!.level).toBe(laid.trunk);
-    expect(laid.paths[0]!.d).toBe(`M${MAP.root.width} ${laid.trunk}H${MAP.root.width + MAP.trunk}`);
-    expect(laid.paths[1]!.d).not.toContain("C");
+    // The trunk runs on along the list's one row: no fork, no curve.
+    expect(laid.paths[0]!.d).toMatch(new RegExp(`^M${MAP.root.width} ${laid.trunk}H\\d+$`, "u"));
+    expect(laid.paths.map((one) => one.d).join(" ")).not.toContain("C");
   });
 
   it("keeps every slot when more destinations join the end", () => {
     const before = boxes(mapLayout(map(many(5), { live: true, more: true }), BORN, NONE));
     const after = boxes(mapLayout(map(many(9)), BORN, NONE));
+    expect(before.size).toBeGreaterThan(1);
     for (const [stop, at] of before) expect(after.get(stop)).toEqual(at);
   });
 
@@ -183,7 +196,7 @@ describe("map layout", () => {
     const open = mapLayout(search, BORN, new Set([`${search.id}/serious`]));
     const x = (laid: MapLaid, id: string) =>
       laid.pieces.find((piece) => piece.stop.endsWith(`/${id}`))!.box.x;
-    expect(x(open, "verge") - x(closed, "verge")).toBe(0);
+    expect(x(open, "verge") - x(closed, "verge")).toBe(PITCH.sub);
     expect(open.pieces.filter((piece) => piece.kind === "sub")).toHaveLength(2);
     expect(x(open, "amazon")).toBe(x(closed, "amazon"));
     const subs = open.columns.find((one) => one.kind === "subs")!;
@@ -247,12 +260,9 @@ describe("map keys", () => {
     expect(keys.get(d("noaa"))?.left).toBe(`s:${search.id}`);
   });
 
-  it("goes from the lead into its subpages and back", () => {
-    const sub = keys.get(d("noaa"))!.right!;
-    expect(sub).toMatch(/^u:/u);
-    const moves = keys.get(sub)!;
-    expect(moves.left).toBe(d("noaa"));
-    expect(moves.down).toBeDefined();
+  it("keeps the lead's sections inside its card, never a column of their own", () => {
+    expect(laid.pieces.some((piece) => piece.kind === "sub")).toBe(false);
+    expect(keys.get(d("noaa"))!.right ?? "").not.toMatch(/^u:/u);
   });
 
   it("moves down a column, then on into the branch below", () => {
@@ -281,7 +291,11 @@ describe("map keys", () => {
   });
 
   it("names every stop it moves to", () => {
-    const stops = new Set([laid.head, ...laid.pieces.map((piece) => piece.stop)]);
+    const stops = new Set([
+      laid.head,
+      ...laid.pieces.map((piece) => piece.stop),
+      ...(laid.rest ? [laid.rest.stop] : []),
+    ]);
     for (const moves of keys.values())
       for (const to of Object.values(moves)) expect(stops.has(to)).toBe(true);
   });
@@ -376,7 +390,7 @@ describe("a map on the desk", () => {
   });
 });
 
-it("reads a deferred glance only after dwell and lets Quick look take over immediately", () => {
+it("lets Quick look read a destination at once", () => {
   vi.useFakeTimers();
   const search = map(TIDES);
   const glance = vi.fn();
@@ -388,23 +402,12 @@ it("reads a deferred glance only after dwell and lets Quick look take over immed
     domain: { ...domain, glance, read },
   });
   try {
-    expect(search.destinations[4]?.glance).toBe("deferred");
     host.enter(search.id, "reddit");
-    vi.advanceTimersByTime(119);
-    expect(glance).not.toHaveBeenCalled();
-    host.leave(search.id, "reddit");
-    vi.advanceTimersByTime(200);
-    expect(glance).not.toHaveBeenCalled();
-    host.enter(search.id, "reddit");
-    vi.advanceTimersByTime(120);
-    expect(glance.mock.calls).toEqual([[search.id, "reddit"]]);
-    host.enter(search.id, "noaa");
     vi.advanceTimersByTime(500);
-    expect(glance).toHaveBeenCalledTimes(1);
     host.enter(search.id, "nasa");
     host.toggleLook(search.id, "nasa");
     vi.advanceTimersByTime(500);
-    expect(glance).toHaveBeenCalledTimes(1);
+    expect(glance).not.toHaveBeenCalled();
     expect(read.mock.calls).toEqual([[search.id, "nasa"]]);
   } finally {
     host.dispose();

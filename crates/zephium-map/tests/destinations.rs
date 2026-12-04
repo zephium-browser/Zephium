@@ -38,13 +38,13 @@ fn engine_order_identity_video_and_site_diversity_survive_top_up() {
             engine,
             &format!(
                 "<main>{}</main>",
-                (0..16)
+                (0..20)
                     .map(|i| card(&format!("https://paper{i}.net/"), "Paper"))
                     .collect::<String>()
             ),
         );
         let items = destinations(&first, Some(&next));
-        assert_eq!(items.len(), 12);
+        assert_eq!(items.len(), 20);
         assert_eq!(items[0].id.as_str(), "3bff198032db4d0c");
         assert_eq!(items[1].kind, Kind::Video);
         assert!(items[0].sublinks.iter().any(|s| s.title == "Third story"));
@@ -107,8 +107,8 @@ fn recorded_engines_agree_on_destination_ids_and_ranks() {
 }
 
 #[test]
-fn a_full_first_page_keeps_twelve_sites_and_folds_later_hits_into_their_site() {
-    let mut html = (0..15)
+fn a_full_first_page_keeps_its_sites_and_folds_later_hits_into_their_site() {
+    let mut html = (0..19)
         .map(|i| card(&format!("https://source{i}.org/page"), "Source"))
         .collect::<String>();
     html.push_str(&card("https://shop.source0.org/desks", "Desks"));
@@ -116,9 +116,9 @@ fn a_full_first_page_keeps_twelve_sites_and_folds_later_hits_into_their_site() {
         &layer(SearchEngine::Brave, &format!("<main>{html}</main>")),
         None,
     );
-    assert_eq!(items.len(), 12);
+    assert_eq!(items.len(), 19);
     assert_eq!(items[0].sublinks[0].title, "Desks");
-    assert_eq!(items.last().unwrap().host, "source11.org");
+    assert_eq!(items.last().unwrap().host, "source18.org");
 }
 
 #[test]
@@ -153,5 +153,104 @@ fn ranked_pages_displace_sitelinks_across_results_pages_at_the_public_suffix_bou
             .map(|s| s.title.as_str())
             .collect::<Vec<_>>(),
         ["Ranked B", "Guide", "Desk", "Chair"]
+    );
+}
+
+#[test]
+fn a_site_section_is_named_by_its_own_words_never_by_the_site_or_a_sentence() {
+    let html = format!(
+        "<main>{}{}{}{}{}{}{}{}</main>",
+        card(
+            "https://www.nvidia.com/en-us/",
+            "World Leader in AI Computing | NVIDIA"
+        ),
+        card("https://www.nvidia.com/en-us/home/", "Home"),
+        card(
+            "https://www.nvidia.com/en-us/drivers/",
+            "Download The Official NVIDIA Drivers | NVIDIA"
+        ),
+        card("https://www.nvidia.com/en-us/geforce/", "NVIDIA - GeForce"),
+        card(
+            "https://www.nvidia.com/en-us/about/2024/our-story-so-far.html",
+            "The long story of how it all began"
+        ),
+        card(
+            "https://www.nvidia.com/en-us/gpu/",
+            "Graphics Cards by GeForce for every gamer"
+        ),
+        card(
+            "https://www.nvidia.co.uk/drivers/",
+            "Drivers - Download NVIDIA Drivers"
+        ),
+        card(
+            "https://www.nvidia.in/drivers/",
+            "Drivers - Download NVIDIA Drivers"
+        ),
+    );
+    let items = destinations(&layer(SearchEngine::Brave, &html), None);
+    let labels: Vec<_> = items[0].sublinks.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Drivers",
+            "GeForce",
+            "The long story of how it all began",
+            "GPU"
+        ]
+    );
+    assert_eq!(
+        items.len(),
+        2,
+        "a brand's same page in another country is one destination"
+    );
+    assert_eq!(items[1].site, "nvidia.co.uk");
+}
+
+#[test]
+fn videos_and_threads_on_one_platform_stay_apart() {
+    let html = format!(
+        "<main>{}{}{}{}</main>",
+        card(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "First review"
+        ),
+        card(
+            "https://www.youtube.com/watch?v=QCiB-zVlys4",
+            "Second review"
+        ),
+        card(
+            "https://www.reddit.com/r/hardware/comments/a/one/",
+            "One thread"
+        ),
+        card(
+            "https://www.reddit.com/r/hardware/comments/b/two/",
+            "Another thread"
+        ),
+    );
+    let items = destinations(&layer(SearchEngine::Brave, &html), None);
+    assert_eq!(items.len(), 4);
+    assert!(items.iter().all(|item| item.sublinks.is_empty()));
+}
+
+#[test]
+fn an_engine_cut_title_loses_its_ellipsis_only() {
+    let html = format!(
+        "<main>{}{}{}</main>",
+        card(
+            "https://finance.yahoo.com/quote/NVDA/",
+            "NVIDIA Corporation (NVDA) Stock Price, News, Quote & History - Yahoo ..."
+        ),
+        card("https://acme.com/", "Acme Inc."),
+        card("https://example.com/", "Wait for it…"),
+    );
+    let items = destinations(&layer(SearchEngine::Brave, &html), None);
+    let titles: Vec<_> = items.iter().map(|d| d.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "NVIDIA Corporation (NVDA) Stock Price, News, Quote & History - Yahoo",
+            "Acme Inc.",
+            "Wait for it"
+        ]
     );
 }

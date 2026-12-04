@@ -296,6 +296,7 @@ fn start_search(
         session_id: 11,
         profile: "p".into(),
         private,
+        page: None,
     };
     let (driver, changes) = Driver::start(request, io, &host.runtime).unwrap();
     host.maps().insert(

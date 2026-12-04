@@ -57,6 +57,7 @@ pub mod passage;
 pub mod robots;
 pub mod session;
 pub mod site;
+pub mod spread;
 pub use passage::Passage;
 pub use session::{Config, Effect, Input, MapEvent, Session};
 pub use site::{Entry, Place, PlaceNotes, Source, Tier};

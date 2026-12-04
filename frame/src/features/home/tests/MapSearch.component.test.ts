@@ -117,7 +117,7 @@ test("destinations draw their states and screen reader names", async () => {
   const lead = stop(d("noaa"))!;
   expect(lead.closest('[role="group"]')!.getAttribute("aria-label")).toBe("Official site, 1 page");
   expect(lead.getAttribute("aria-label")).toMatch(/open now$/u);
-  expect(lead.querySelector(".dot")).not.toBeNull();
+  expect(lead.querySelector(".state")?.textContent).toBe("Open");
   expect(lead.textContent).toContain("Tides and water levels");
   const failed = stop(d("khan"))!;
   expect(failed.textContent).not.toContain("No preview");
@@ -129,7 +129,8 @@ test("destinations draw their states and screen reader names", async () => {
     one.getAttribute("aria-label"),
   );
   expect(branches).toContain("Videos, 2 pages");
-  expect(document.querySelectorAll(".destination")).toHaveLength(TIDES.length);
+  const waiting = Number(document.querySelector(".more")?.textContent?.match(/\d+/u)?.[0] ?? 0);
+  expect(document.querySelectorAll(".destination").length + waiting).toBe(TIDES.length);
 });
 
 test("a map still reading says so and a failed one offers its way on", async () => {
@@ -169,12 +170,22 @@ test("the card waits for the pointer to rest, then follows it across", async () 
   await expect.poll(card, { timeout: 1000 }).toBeNull();
 });
 
-test("resting on a deferred result reads its glance without opening Quick look", async () => {
+test("More shows every result and goes to the first it showed", async () => {
   await mount([settled()]);
-  await userEvent.hover(stop(d("reddit"))!);
-  await expect.poll(() => named("glance")).toEqual([["glance", "q-tides", "reddit"]]);
-  expect(named("read")).toHaveLength(0);
-  expect(dialog()).toBeNull();
+  const more = document.querySelector<HTMLElement>(".more")!;
+  expect(more.textContent).toMatch(/^\d+ more results?$/u);
+  const shown = (stop: string | null) => !!stop && stop.startsWith("d:");
+  const before = new Set(
+    [...document.querySelectorAll("[data-canvas-stop]")]
+      .map((one) => one.getAttribute("data-canvas-stop"))
+      .filter(shown),
+  );
+  more.click();
+  await expect.poll(() => document.querySelectorAll(".destination").length).toBe(TIDES.length);
+  expect(document.querySelector(".more")).toBeNull();
+  const focused = () =>
+    document.activeElement?.closest("[data-canvas-stop]")?.getAttribute("data-canvas-stop") ?? null;
+  await expect.poll(() => shown(focused()) && !before.has(focused())).toBe(true);
 });
 
 test("Space opens a quick look of the reading and closes it again; Enter opens the page", async () => {
@@ -216,6 +227,8 @@ test("a quick look's lead picture that cannot be had closes its slot", async () 
 
 test("a quick look that cannot be read says so and still opens the page", async () => {
   await mount([settled()]);
+  document.querySelector<HTMLElement>(".more")?.click();
+  await expect.poll(() => stop(d("nasa"))).not.toBeNull();
   stop(d("nasa"))!.focus();
   await userEvent.keyboard(" ");
   await expect.poll(dialog).not.toBeNull();
