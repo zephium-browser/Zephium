@@ -584,7 +584,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicU32;
 
     #[test]
     fn fixed_arguments_round_trip_through_windows_parser() {
@@ -646,27 +645,58 @@ mod tests {
         .unwrap();
         assert_eq!(result.note, "Stopped after 1 s");
         assert!(result.evidence.elapsed_ms < 5000);
-        let pid = AtomicU32::new(0);
-        let result = run_unconfined(dir.path(), "$p=Start-Process -FilePath ($PSHOME+'\\powershell.exe') -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' -WindowStyle Hidden -PassThru; [Console]::WriteLine($p.Id); Start-Sleep -Seconds 30", 10,
-            || async { pid.load(Ordering::Acquire) != 0 },
-            |view| { if let Some(value) = view.text.lines().find_map(|line| line.trim().parse::<u32>().ok()) { pid.store(value, Ordering::Release); } async {} }
-        ).await.unwrap();
+        let grandchild = OnceLock::new();
+        let result = run_unconfined(
+            dir.path(),
+            // Launch directly from the console-less job member without shell execution.
+            r#"
+                $info = [System.Diagnostics.ProcessStartInfo]::new()
+                $info.FileName = Join-Path $PSHOME 'powershell.exe'
+                $info.Arguments = '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 30'
+                $info.UseShellExecute = $false
+                $info.CreateNoWindow = $true
+                $p = [System.Diagnostics.Process]::Start($info)
+                [Console]::WriteLine($p.Id)
+                Start-Sleep -Seconds 30
+            "#,
+            10,
+            || async { grandchild.get().is_some() },
+            |view| {
+                if let Some(pid) = view
+                    .text
+                    .strip_suffix('\n')
+                    .and_then(|line| line.trim().parse::<u32>().ok())
+                {
+                    grandchild.get_or_init(|| {
+                        // Keep the live fixture process handle across Stop to verify its exit.
+                        let child = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }
+                            .expect("open fixture grandchild");
+                        let child = unsafe { OwnedHandle::from_raw_handle(child.0) };
+                        assert_eq!(
+                            unsafe { WaitForSingleObject(handle(&child), 0) },
+                            WAIT_TIMEOUT
+                        );
+                        child
+                    });
+                }
+                async {}
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(
             result.note, "Stopped",
             "fixture output: {}",
             result.evidence.text
         );
-        assert_ne!(pid.load(Ordering::Acquire), 0);
-        // The PID comes only from our own child; it is inspected, never killed by PID.
-        if let Ok(child) =
-            unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid.load(Ordering::Acquire)) }
-        {
-            let child = unsafe { OwnedHandle::from_raw_handle(child.0) };
-            assert_eq!(
-                unsafe { WaitForSingleObject(handle(&child), 2000) },
-                WAIT_OBJECT_0
-            );
-        }
+        assert_eq!(result.evidence.exit, Some(1));
+        let grandchild = grandchild
+            .into_inner()
+            .expect("fixture grandchild was live");
+        assert_eq!(
+            unsafe { WaitForSingleObject(handle(&grandchild), 2000) },
+            WAIT_OBJECT_0
+        );
     }
 
     #[tokio::test]
