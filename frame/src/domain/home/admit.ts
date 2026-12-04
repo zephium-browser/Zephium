@@ -328,7 +328,16 @@ function drawsMap(search: HomeSearchV1_Serialize, map: MapState) {
 export type MapAdmission = (
   asked: Omit<
     MapSearch,
-    "kind" | "destinations" | "lead" | "place" | "state" | "failure" | "more" | "spread" | "social"
+    | "kind"
+    | "destinations"
+    | "lead"
+    | "place"
+    | "state"
+    | "failure"
+    | "more"
+    | "spread"
+    | "social"
+    | "light"
   >,
   search: HomeSearchV1_Serialize,
   map: MapState,
@@ -495,7 +504,8 @@ export function fromSnapshot(
 ): HomeModel {
   const maps = new Map<string, MapState>();
   for (const search of snapshot.searches)
-    if (search.map) maps.set(search.id, replay(search.map.changes, search.map.live));
+    if (search.map)
+      maps.set(search.id, replay(search.map.changes, search.map.live, !!search.map.light));
   return model(
     snapshot.searches,
     maps,

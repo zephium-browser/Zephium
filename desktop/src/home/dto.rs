@@ -126,6 +126,11 @@ pub(crate) struct HomeMapV1 {
     /// The map can still open a page inside itself.
     pub(crate) live: bool,
     pub(crate) changes: Vec<MapChange>,
+    /// `changes` hold only what a folded map shows: its first destinations,
+    /// their glances' headlines and its end. The whole map is asked for again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub(crate) light: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

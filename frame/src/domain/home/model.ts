@@ -196,6 +196,8 @@ export type MapSearch = Asked & {
   spread: boolean;
   /** The named site's own profiles elsewhere, as the results and its pages name them. */
   social: readonly MapNetwork[];
+  /** Held only as its chip and stack show it: drawn open once native sends it whole. */
+  light: boolean;
 };
 
 export type Search =

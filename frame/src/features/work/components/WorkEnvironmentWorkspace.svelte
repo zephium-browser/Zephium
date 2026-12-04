@@ -18,6 +18,7 @@
   import { ulidTime } from "../lib/ulid-time";
   import { defaultTitle, firstRunName } from "../lib/work-name";
   import { needWords } from "../lib/run/need";
+  import { deskFolds } from "../lib/run/fold";
   import { revealTask } from "$features/tasks";
   import type {
     TabView,
@@ -1418,6 +1419,8 @@
   );
   /** Requests the person opened to read whole. */
   const openRequests = new SvelteSet<string>();
+  /** Finished runs the person opened again on the desk. */
+  const unfoldedRuns = new SvelteSet<string>();
   /**
    * The person's own arrangement as it stands now: the unsaved one while a
    * save is pending, so a save that lands late never puts a card back.
@@ -1493,6 +1496,12 @@
     }
     return ownRectsLast;
   });
+  /** Runs fold only under requests asked while this desk is drawn. */
+  const drawnSince = Date.now();
+  const foldableRuns = $derived(
+    session.desk && snapshot ? deskFolds(snapshot, projections, drawnSince) : new Set<string>(),
+  );
+  const foldedRuns = $derived(new Set([...foldableRuns].filter((card) => !unfoldedRuns.has(card))));
   /** Every request of the canvas as a band: its words, its branches, its result. */
   const stages = $derived(
     snapshot
@@ -1510,6 +1519,7 @@
               ? partAsks(objectiveSession, { session: human, work: objective }, openStep)
               : [],
           requests: openRequests,
+          folded: foldedRuns,
           exchange: exchangeOf,
           held: (objective: string) =>
             (human.pages.get(objective) ?? []).some((page) => page.phase === "waiting_for_human"),
@@ -1788,6 +1798,7 @@
         ? {
             ...item,
             expanded: openRequests.has(item.id),
+            ...(unfoldedRuns.has(item.id) && foldableRuns.has(item.id) ? { foldable: true } : {}),
             ...(askedAt.get(item.id) ? { when: askedAt.get(item.id) } : {}),
             ...(remembering.get(item.id) ? { remember: remembering.get(item.id) } : {}),
             ...dressOf.get(item.id),
@@ -3559,6 +3570,11 @@
                 if (action === "expand-request") {
                   if (openRequests.has(id)) openRequests.delete(id);
                   else openRequests.add(id);
+                  return;
+                }
+                if (action === "fold-run") {
+                  if (unfoldedRuns.has(id)) unfoldedRuns.delete(id);
+                  else unfoldedRuns.add(id);
                   return;
                 }
                 if (action?.startsWith("need:")) {

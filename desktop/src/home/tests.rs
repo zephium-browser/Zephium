@@ -236,7 +236,7 @@ fn a_snapshot_names_no_address_whatever_the_pages_call_themselves() {
         ("www.phish.example", "a b", "q=1 ://"),
     ];
     for (title, host_name, text) in hostile {
-        let shot = snapshot(&host, records(title, host_name, text));
+        let shot = snapshot(&host, records(title, host_name, text), &Default::default());
         let json = serde_json::to_string(&shot).unwrap();
         let page = &shot.searches[0].pages[0];
         assert!(!page.title.contains('\n') && !page.title.contains('\u{0}'));
@@ -247,14 +247,18 @@ fn a_snapshot_names_no_address_whatever_the_pages_call_themselves() {
         assert!(!json.contains("http"), "{json}");
         assert!(!json.contains("://"), "{json}");
     }
-    let shot = snapshot(&host, records("Acme pricing", "WWW.Acme.Example.", "acme"));
+    let shot = snapshot(
+        &host,
+        records("Acme pricing", "WWW.Acme.Example.", "acme"),
+        &Default::default(),
+    );
     assert_eq!(shot.searches[0].engine, SearchEngine::default());
     let json = serde_json::to_value(&shot).unwrap();
     assert_eq!(json["searches"][0]["engine"], "duckduckgo");
     let mut custom = records("Acme pricing", "acme.example", "acme");
     custom.searches[0].engine = SearchEngine::Custom;
     custom.searches[0].results_url = Some("https://search.example/find?q=acme".into());
-    let json = serde_json::to_string(&snapshot(&host, custom)).unwrap();
+    let json = serde_json::to_string(&snapshot(&host, custom, &Default::default())).unwrap();
     assert!(json.contains("\"engine\":\"custom\""), "{json}");
     assert!(
         !json.contains("search.example") && !json.contains("://") && !json.contains("http"),
@@ -628,7 +632,7 @@ fn only_the_main_window_may_ask_for_home() {
         assert!(!caller_allowed(HOME_POLICY, label), "{label:?}");
     }
     let source = include_str!("../home.rs");
-    for (module, expected) in [(source, 10), (include_str!("reading.rs"), 4)] {
+    for (module, expected) in [(source, 11), (include_str!("reading.rs"), 4)] {
         let commands: Vec<&str> = module.split("#[tauri::command]").skip(1).collect();
         assert_eq!(commands.len(), expected);
         for command in commands {
@@ -782,6 +786,151 @@ fn the_show_event_names_the_row_only_when_there_is_one() {
     );
 }
 
+fn destinations(seq: u32, count: u8, official: u8) -> MapChange {
+    MapChange::Destinations {
+        seq,
+        destinations: (0..count)
+            .map(|rank| wire::MapDestination {
+                id: format!("{rank:016x}"),
+                rank,
+                kind: wire::MapKind::Page,
+                title: format!("Page {rank}"),
+                host: format!("site{rank}.example"),
+                site: format!("Site {rank}"),
+                official: rank == official,
+                snippet: Some("a long snippet".into()),
+                subpages: vec![wire::MapSub {
+                    id: "00000000000000aa".into(),
+                    label: "Docs".into(),
+                }],
+            })
+            .collect(),
+        more: true,
+    }
+}
+
+fn glance(seq: u32, rank: u8) -> MapChange {
+    MapChange::Glance {
+        seq,
+        id: format!("{rank:016x}"),
+        glance: wire::MapGlance {
+            title: Some(format!("Headline {rank}")),
+            site: None,
+            text: Some("the page's opening paragraph".into()),
+            text_source: wire::MapTextSource::Lead,
+            published: Some("2026-01-02".into()),
+            author: Some("someone".into()),
+            kind: None,
+            facts: vec![wire::MapFact::InStock { value: true }],
+            picture: true,
+            readable: true,
+            social: vec![MapNetwork::GitHub],
+        },
+    }
+}
+
+#[test]
+fn a_folded_map_keeps_its_first_destinations_bare_their_headlines_and_its_end() {
+    let mut folded = Folded::default();
+    folded.fold(&first_layer(1, 3));
+    folded.fold(&place(2, 0, "Acme"));
+    folded.fold(&destinations(3, 12, 9));
+    for rank in 0..12 {
+        folded.fold(&glance(4 + u32::from(rank), rank));
+    }
+    folded.fold(&end(20));
+    let light = folded
+        .light()
+        .expect("a map naming destinations has a light form");
+    assert!(light.windows(2).all(|pair| pair[0].seq() < pair[1].seq()));
+    assert!(!light
+        .iter()
+        .any(|change| matches!(change, MapChange::Place { .. })));
+    let Some(MapChange::Destinations {
+        destinations, more, ..
+    }) = light
+        .iter()
+        .find(|change| matches!(change, MapChange::Destinations { .. }))
+    else {
+        panic!("its destinations are kept");
+    };
+    let ranks: Vec<u8> = destinations.iter().map(|d| d.rank).collect();
+    assert_eq!(
+        ranks,
+        vec![0, 1, 2, 3, 9],
+        "the official site stays wherever it ranks"
+    );
+    assert!(!more);
+    assert!(destinations
+        .iter()
+        .all(|d| d.snippet.is_none() && d.subpages.is_empty()));
+    let glances: Vec<&wire::MapGlance> = light
+        .iter()
+        .filter_map(|change| match change {
+            MapChange::Glance { glance, .. } => Some(glance),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(glances.len(), 5, "only the kept destinations' glances");
+    assert!(glances.iter().all(|g| g.title.is_some()
+        && g.text.is_none()
+        && g.facts.is_empty()
+        && g.social.is_empty()
+        && g.author.is_none()));
+    assert!(light.iter().any(|change| matches!(
+        change,
+        MapChange::FirstLayer { also, social, organic: 3, .. } if also.is_empty() && social.is_empty()
+    )));
+    assert!(matches!(light.last(), Some(MapChange::End { seq: 20, .. })));
+    assert!(
+        serde_json::to_string(&light).unwrap().len() * 3
+            < serde_json::to_string(&folded.changes()).unwrap().len()
+    );
+
+    let mut place_only = Folded::default();
+    place_only.fold(&place(1, 0, "Acme"));
+    assert!(
+        place_only.light().is_none(),
+        "a map without destinations is sent whole"
+    );
+}
+
+#[test]
+fn a_snapshot_sends_open_and_running_maps_whole_and_folded_finished_ones_light() {
+    let host = idle_host();
+    let mut done = live(1, None);
+    done.folded.fold(&destinations(1, 8, 0));
+    done.folded.fold(&end(2));
+    host.maps().insert(MapId(1), done);
+    let light = host.view(MapId(1), true).unwrap();
+    assert!(light.light);
+    assert_eq!(
+        light.seq,
+        Some(2),
+        "a light map still names the seq it stands at"
+    );
+    let whole = host.view(MapId(1), false).unwrap();
+    assert!(!whole.light);
+    assert_eq!(whole.changes.len(), 2);
+    let json = serde_json::to_value(&whole).unwrap();
+    assert!(
+        json.get("light").is_none(),
+        "a whole map says nothing of it"
+    );
+    assert!(host.view(MapId(9), true).is_none());
+
+    let ids = [
+        "zz".to_owned(),
+        SearchId(3).to_string(),
+        SearchId(4).to_string(),
+    ];
+    let open = open_maps(Some(&ids));
+    assert_eq!(open.len(), 2, "a malformed id names no search");
+    let many: Vec<String> = (0..20).map(|n| SearchId(n).to_string()).collect();
+    assert_eq!(open_maps(Some(&many)).len(), MAX_OPEN_MAPS);
+    assert!(open_maps(None).is_empty());
+}
+
 fn live_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -865,7 +1014,7 @@ fn a_map_cut_off_by_a_quit_restores_ended_unanswered_and_claims_nothing_unread()
     for map in [MapId(1), MapId(2)] {
         assert!(!port.holds(map), "nothing reads on after a restore");
         assert!(matches!(port.results_state(map), ResultsState::Failed));
-        let view = host.view(map).unwrap();
+        let view = host.view(map, false).unwrap();
         assert!(!view.live);
         assert!(matches!(
             view.changes.last(),
@@ -877,9 +1026,9 @@ fn a_map_cut_off_by_a_quit_restores_ended_unanswered_and_claims_nothing_unread()
             })
         ));
     }
-    assert_eq!(host.view(MapId(1)).unwrap().changes.len(), 1);
+    assert_eq!(host.view(MapId(1), false).unwrap().changes.len(), 1);
     assert!(matches!(
-        host.view(MapId(2)).unwrap().changes.as_slice(),
+        host.view(MapId(2), false).unwrap().changes.as_slice(),
         [MapChange::FirstLayer { .. }, MapChange::End { .. }]
     ));
     // A search that was never a map, or a body that cannot be trusted, restores no map.
@@ -894,7 +1043,7 @@ fn a_map_cut_off_by_a_quit_restores_ended_unanswered_and_claims_nothing_unread()
         format!(r#"{{"v":2,"changes":[{ended},{ended}],"targets":[]}}"#),
     ]) {
         assert!(!restore(map, &body), "{body}");
-        assert!(host.view(MapId(map)).is_none());
+        assert!(host.view(MapId(map), false).is_none());
     }
     // A body cut short is not one the store keeps.
     assert!(DeskSearchBody::new(r#"{"v":2,"changes":[{"type":"first_la"#.into()).is_err());
@@ -1035,7 +1184,7 @@ fn an_accepted_inside_streams_its_content_with_no_waiting_mark_first() {
         after.last(),
         Some(MapChange::Opened { id, .. }) if *id == pricing
     ));
-    let folded = host.view(MapId(5)).unwrap();
+    let folded = host.view(MapId(5), false).unwrap();
     assert_eq!(folded.seq, after.last().map(MapChange::seq));
 }
 
@@ -1141,9 +1290,9 @@ fn desk_title_decode_allows_an_unnamed_desk_for_create_and_rename() {
 fn the_snapshot_marks_an_unsaved_search_even_without_desk_contents() {
     let mut records = records("Page", "example.com", "Example");
     let host = idle_host();
-    assert!(!snapshot(&host, records.clone()).searches[0].unsaved);
+    assert!(!snapshot(&host, records.clone(), &Default::default()).searches[0].unsaved);
     records.unsaved.push(records.searches[0].id);
-    let projected = snapshot(&host, records);
+    let projected = snapshot(&host, records, &Default::default());
     assert!(projected.desk.is_none());
     assert!(projected.searches[0].unsaved);
     assert!(!projected.searches[0].failed);

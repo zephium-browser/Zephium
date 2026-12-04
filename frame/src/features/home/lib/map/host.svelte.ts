@@ -342,9 +342,11 @@ export class MapHost {
     this.unfolding.delete(search);
   }
 
-  /** Whether a map is drawn open: unfolded, or still contracting. */
+  /** Whether a map is drawn open: unfolded, or still contracting, and held whole. */
   isOpen(search: string) {
-    return !this.folded.has(search);
+    if (this.folded.has(search)) return false;
+    const entry = this.ports.entries().find((one) => one.id === search);
+    return entry?.kind !== "map" || !entry.light;
   }
 
   forget(search: string) {

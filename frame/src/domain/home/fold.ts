@@ -21,6 +21,8 @@ type PlaceState =
 export type MapState = {
   seq: number;
   live: boolean;
+  /** Only what a folded map shows: native sends it whole again when it opens. */
+  light: boolean;
   first: {
     official: MapOfficial | null;
     social: MapNetwork[];
@@ -42,6 +44,7 @@ export type MapState = {
 export const EMPTY_MAP: MapState = {
   seq: -1,
   live: true,
+  light: false,
   first: null,
   places: [null, null],
   compare: null,
@@ -134,8 +137,12 @@ export function fold(map: MapState, change: MapChange_Serialize): MapState {
 }
 
 /** A snapshot's map: its changes replayed in order, held at the seq it names. */
-export function replay(changes: readonly MapChange_Serialize[], live: boolean): MapState {
-  let map: MapState = { ...EMPTY_MAP, live };
+export function replay(
+  changes: readonly MapChange_Serialize[],
+  live: boolean,
+  light = false,
+): MapState {
+  let map: MapState = { ...EMPTY_MAP, live, light };
   for (const change of changes) map = fold(map, change);
   return map;
 }

@@ -25,7 +25,8 @@ import { ulidTime } from "./ulid-time";
 import { runTrail } from "./board/trail";
 import type { Picture } from "./board/types";
 import { partColumns } from "./run/columns";
-import { RUN, placeRun } from "./run/layout";
+import { RUN, placeRun, type RunInputs } from "./run/layout";
+import { runLight } from "./run/light";
 import { localReads, runParts, type PartAsk, type RunInputView, type RunPart } from "./run/parts";
 import { PART, partSize, rowKey, type PartShape } from "./run/part-size";
 import { runSources } from "./run/sources";
@@ -162,6 +163,8 @@ export type StageOptions = {
   open?: string | null;
   /** Requests whose words the person opened to read whole. */
   requests?: ReadonlySet<string>;
+  /** Requests drawn folded: a finished run keeps only its light form. */
+  folded?: ReadonlySet<string>;
   /** Questions waiting on the person, by the work they belong to. */
   asks?: (objective: string) => readonly PartAsk[];
   /** Whether a page of the request is held for the person (a check, a sign-in). */
@@ -174,6 +177,9 @@ export type StageOptions = {
   around?: Readonly<Record<string, Box>>;
   deskPositions?: Readonly<Record<string, CanvasPosition>>;
 };
+
+/** What a folded request shows under its words: the answer's line, its picture and its sources. */
+const LIGHT_HEIGHT = 96;
 
 /** An input's mark: its name over what kind of thing it is, its tile where its line leaves. */
 const INPUT = { width: 200, height: 36 } as const;
@@ -401,6 +407,72 @@ export function environmentStages(
       });
       const alive = (execution: WorkExecutionFact) => isLive(projection, execution);
       const live = runs.some(alive);
+      // The whole run moves as one, context, ask, sources and result left to right:
+      // clearing what is in its way never leaves the request behind.
+      const lay = (run: RunInputs) => {
+        const fixed = draft.card === element.id ? options.deskPositions?.[element.id] : undefined;
+        const previous = options.deskPositions ? stages.at(-1) : undefined;
+        const column = draft.card !== element.id ? previous?.place.x : undefined;
+        const x = fixed?.x ?? column;
+        const placeAt = (y: number) => placeRun(y, run, x === undefined ? undefined : { x, y });
+        const taken = around.flatMap(([id, box]) => (fixed && id === draft.card ? [] : [box]));
+        if (options.deskPositions)
+          for (const stage of stages) taken.push(...Object.values(stage.lane.rects));
+        let lane = placeAt(fixed?.y ?? top);
+        for (let left = taken.length; left > 0; left -= 1) {
+          const below = clearBelow(lane.rects, run.pins ?? new Map(), taken);
+          if (below === null) break;
+          lane = placeAt(below);
+        }
+        return lane;
+      };
+      const last = runs.at(-1);
+      if (last && !live && options.folded?.has(draft.card)) {
+        const request = clipText(draft.request, REQUEST_TEXT);
+        const opened = !!options.requests?.has(draft.card);
+        const light = runLight(last, recorded);
+        const words = requestTextSize(request, opened);
+        const lane = lay({
+          request: {
+            id: draft.card,
+            width: words.width,
+            height:
+              measured.get(measureKey(draft.card, RUN.request, opened)) ??
+              words.height + LIGHT_HEIGHT,
+          },
+          inputs: [],
+          rows: [],
+          board: boardLayout([]),
+          pins: new Map(),
+        });
+        const place = lane.rects[draft.card]!;
+        stages.push({
+          element: element.id,
+          objective: projection.work.id,
+          card: draft.card,
+          request,
+          executions: draft.executions,
+          live,
+          place,
+          board: boardOf({ id: `board:${draft.card}`, executions: [], elements: [] }),
+          lane,
+          trail: [],
+          pinned: new Set(),
+          column: { parts: [] },
+          objects: [],
+          revised: [],
+          parts: [],
+          inputs: [],
+          found: new Map(),
+          notes: new Map(),
+          turns: { local: [], exchange: [] },
+          folders: [],
+          targets: { [draft.card]: { x: place.x, y: place.y } },
+          light,
+        });
+        top = lane.extent + RUN.between;
+        continue;
+      }
       const trail = runTrail(runs, live);
       const elements = snapshot.elements.filter((candidate) => {
         const reference = candidate.reference;
@@ -640,22 +712,7 @@ export function environmentStages(
         board: layout,
         pins: pinSizes,
       };
-      const fixed = draft.card === element.id ? options.deskPositions?.[element.id] : undefined;
-      const previous = options.deskPositions ? stages.at(-1) : undefined;
-      const column = draft.card !== element.id ? previous?.place.x : undefined;
-      // The whole run moves as one, context, ask, sources and result left to right:
-      // clearing what is in its way never leaves the request behind.
-      const x = fixed?.x ?? column;
-      const placeAt = (y: number) => placeRun(y, run, x === undefined ? undefined : { x, y });
-      const taken = around.flatMap(([id, box]) => (fixed && id === draft.card ? [] : [box]));
-      if (options.deskPositions)
-        for (const stage of stages) taken.push(...Object.values(stage.lane.rects));
-      let lane = placeAt(fixed?.y ?? top);
-      for (let left = taken.length; left > 0; left -= 1) {
-        const below = clearBelow(lane.rects, pinSizes, taken);
-        if (below === null) break;
-        lane = placeAt(below);
-      }
+      const lane = lay(run);
       const place = lane.rects[draft.card]!;
       stages.push({
         element: element.id,

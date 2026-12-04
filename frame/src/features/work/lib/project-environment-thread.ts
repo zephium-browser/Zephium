@@ -6,6 +6,7 @@ import type { TrailLine } from "./board/trail";
 import { RUN, type RunPlace } from "./run/layout";
 import type { LocalRead, RunInputView, RunPart } from "./run/parts";
 import type { RunSources } from "./run/sources";
+import type { RunLight } from "./run/light";
 import type { RunObject } from "./board/objects";
 import * as m from "$shared/i18n/messages";
 
@@ -58,6 +59,8 @@ export type WorkStage = {
   turns: RunTurns;
   /** Folders on the canvas this run drew on: its inputs stand for them. */
   folders: string[];
+  /** Set while the run is folded: all it keeps on the canvas. */
+  light?: RunLight;
 };
 /** One exchange with the person during a run: the agent's question and the answer, or words sent in. */
 export type RunTurn =
@@ -242,13 +245,14 @@ function runLinks(stage: WorkStage): CanvasLink[] {
  */
 export function requestDress(
   stages: readonly WorkStage[],
-): Map<string, Pick<CanvasItem, "size" | "turns">> {
+): Map<string, Pick<CanvasItem, "size" | "turns" | "light">> {
   return new Map(
     stages.map((stage) => [
       stage.card,
       {
         size: { width: stage.place.width, height: stage.place.height },
         ...(stage.turns.local.length || stage.turns.exchange.length ? { turns: stage.turns } : {}),
+        ...(stage.light ? { light: stage.light } : {}),
       },
     ]),
   );

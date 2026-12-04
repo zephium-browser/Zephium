@@ -138,6 +138,24 @@
     );
   });
   onMount(() => () => maps?.dispose());
+  // Only maps drawn open, or contracting from open, are held whole; native sends the rest light.
+  const drawnOpen = $derived(
+    maps
+      ? entries
+          .filter(
+            (entry) =>
+              entry.kind === "map" &&
+              !maps!.folded.has(entry.id) &&
+              !(entry.light && maps!.folding.has(entry.id)),
+          )
+          .map((entry) => entry.id)
+          .join(" ")
+      : "",
+  );
+  $effect(() => {
+    const ids = drawnOpen;
+    return home.showMaps(ids ? ids.split(" ") : []);
+  });
   // A search that arrives while the desk is drawn counts from that moment: its
   // asked minute alone would fall behind a touch on the older map that minute.
   const arrivals = new SvelteMap<string, number>();
