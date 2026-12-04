@@ -1,22 +1,18 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import * as m from "$shared/i18n/messages";
-  import AreaGlyph, { tileLetter } from "$shared/ui/AreaGlyph";
   import { tabs } from "$domain/tabs";
   import { deskLabel, desks, type DeskNotice } from "$domain/desks";
   import { deskAgents } from "$domain/desk-agents";
-  import { deskLook } from "../lib/desk-look.svelte";
+  import DeskMark from "./DeskMark.svelte";
 
   let { onSelect }: { onSelect: (id: string) => void } = $props();
   const home = $derived(tabs.tabs().find((tab) => tab.home) ?? null);
   const kept = $derived(desks.available && tabs.profile()?.kind !== "incognito");
   const name = $derived(
     kept
-      ? deskLabel(
-          desks.frontCard(tabs.profile()?.id, tabs.activeSpaceId(), tabs.selectedDeskId()),
-          tabs.activeSpace()?.name,
-        )
-      : m.desk_name(),
+      ? deskLabel(desks.frontCard(tabs.profile()?.id, tabs.activeSpaceId(), tabs.selectedDeskId()))
+      : deskLabel(null),
   );
 
   const NOTE_READ = 9000;
@@ -41,10 +37,6 @@
   const agents = $derived(kept ? deskAgents.current : null);
   const away = $derived(!!agents?.elsewhere.length);
   const loadAway = () => import("./AgentAway.svelte");
-  const look = $derived.by(() => {
-    const desk = tabs.selectedDeskId();
-    return desk ? deskLook(tabs.profile()?.id, desk) : null;
-  });
 </script>
 
 <!-- The desk in front, as the rail draws it: its glyph shows it. -->
@@ -56,10 +48,9 @@
   aria-label={name}
   aria-current={home?.id === tabs.activeId() ? "page" : undefined}
   onclick={() => (home ? onSelect(home.id) : tabs.open())}
-  ><AreaGlyph
-    icon={look?.icon ?? null}
-    color={look?.color ?? 0}
-    tile={tileLetter(name)}
+  ><DeskMark
+    profile={tabs.profile()?.id}
+    desk={tabs.selectedDeskId() ?? undefined}
   />{#if agents && away}{#await loadAway() then { default: AgentAway }}<AgentAway
         {agents}
         rail

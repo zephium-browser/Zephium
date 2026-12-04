@@ -118,6 +118,51 @@ describe("search request lifecycle", () => {
     controller.dispose();
   });
 
+  it("drops kept rows the new words rule out, keeping the typed row", async () => {
+    const snapshots: SearchSnapshot[] = [];
+    const controller = createSearchController({
+      owner,
+      send: async () => true,
+      update: (state) => snapshots.push(state),
+      id: () => "1",
+    });
+    controller.change("n");
+    await vi.advanceTimersByTimeAsync(0);
+    controller.receive({
+      context: { ...owner, request_id: "1" },
+      query: "n",
+      completion: null,
+      pending: false,
+      results: [
+        row("n"),
+        {
+          kind: "tab",
+          title: "New Tab",
+          detail: "",
+          icon: null,
+          action: { type: "ActivateTab", id: "7" },
+        },
+        {
+          kind: "command",
+          title: "Settings…",
+          detail: "",
+          icon: null,
+          action: { type: "RunCommand", id: "browser.settings" },
+        },
+        {
+          kind: "history",
+          title: "NVIDIA",
+          detail: "",
+          icon: null,
+          action: { type: "OpenUrl", url: "https://www.nvidia.com/" },
+        },
+      ],
+    });
+    controller.change("nvidia");
+    expect(snapshots.at(-1)?.results.map((result) => result.kind)).toEqual(["search", "history"]);
+    controller.dispose();
+  });
+
   it("starts from the rows the host is already showing, unsettled", async () => {
     const snapshots: SearchSnapshot[] = [];
     const controller = createSearchController({

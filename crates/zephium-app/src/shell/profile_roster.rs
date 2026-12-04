@@ -177,7 +177,8 @@ impl Shell {
             self.spaces.insert(Space {
                 id: *id,
                 profile,
-                name: "Area".into(),
+                // A profile's first area carries its name, never a generic one.
+                name: name.clone(),
                 look: Default::default(),
             })
         });

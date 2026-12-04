@@ -47,7 +47,7 @@ impl HomeMaps for FakeMaps {
     }
 }
 
-type Seen = Arc<Mutex<Vec<Projection>>>;
+pub(in crate::shell) type Seen = Arc<Mutex<Vec<Projection>>>;
 
 pub(in crate::shell) fn home_shell(
     answer: Result<MapKind, MapRefusal>,
@@ -6911,6 +6911,42 @@ fn pins_open_a_separate_live_slot_and_unpin_preserves_the_ceiling() {
         shell.desk_intent(unpin()),
         DeskResponseV1::Applied
     ));
+}
+
+#[test]
+fn the_launcher_offers_spread_only_with_a_page_in_front() {
+    let (mut shell, _engine, _maps, seen) = home_shell(Ok(MapKind::Destinations));
+    let offered = |shell: &mut Shell, request: &str| {
+        let window = shell.windows.focused().unwrap();
+        let context = zephium_ipc::SearchContext {
+            window_id: window.id.to_string(),
+            profile_id: window.profile.to_string(),
+            space_id: window.space.to_string(),
+            session_id: "panel-session".into(),
+            request_id: request.into(),
+            source_moment: None,
+            plain: None,
+        };
+        shell.search_scoped("spread", context, false);
+        seen.lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|projection| {
+                match projection {
+                Projection::Search(results) => Some(results.results.iter().any(|row| {
+                    matches!(&row.action, SearchAction::RunCommand { id } if id == "page.spread")
+                })),
+                _ => None,
+            }
+            })
+            .unwrap()
+    };
+    assert!(!offered(&mut shell, "desk"), "the desk is no page");
+    run_from_home(&mut shell, "docs.rs", "url", false);
+    let tab = front(&shell);
+    loaded(&mut shell, tab, "https://docs.rs/");
+    assert!(offered(&mut shell, "page"));
 }
 
 #[test]

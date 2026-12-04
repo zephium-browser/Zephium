@@ -3,11 +3,10 @@
   import * as m from "$shared/i18n/messages";
   import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
   import Icon from "$shared/ui/Icon";
-  import AreaGlyph, { tileLetter } from "$shared/ui/AreaGlyph";
   import { tabs } from "$domain/tabs";
   import { deskAgents } from "$domain/desk-agents";
   import { deskLabel, desks } from "$domain/desks";
-  import { deskLook } from "../lib/desk-look.svelte";
+  import DeskMark from "./DeskMark.svelte";
 
   let {
     request,
@@ -97,20 +96,18 @@
 
 <!-- The Space's other desks, a few by their glyph and the rest in the shelf. -->
 {#each others as desk (desk.id)}
-  {@const look = deskLook(tabs.profile()?.id, desk.id)}
   <li data-desk-drop={desk.id}>
     <button
       type="button"
       class="rail-item"
       data-plate
-      title={deskLabel(desk)}
-      aria-label={deskLabel(desk)}
-      onclick={() => show(desk.id)}
-      ><AreaGlyph
-        icon={look.icon}
-        color={look.color}
-        tile={tileLetter(deskLabel(desk))}
-      />{#if waiting(desk.id)}<span class="waiting" aria-hidden="true"></span>{/if}</button
+      title={waiting(desk.id)
+        ? `${deskLabel(desk)} · ${m.shell_desk_needs_you()}`
+        : deskLabel(desk)}
+      aria-label={waiting(desk.id)
+        ? `${deskLabel(desk)}, ${m.shell_desk_needs_you()}`
+        : deskLabel(desk)}
+      onclick={() => show(desk.id)}><DeskMark profile={tabs.profile()?.id} desk={desk.id} /></button
     >
   </li>
 {/each}
@@ -146,16 +143,6 @@
   </li>{/if}
 
 <style>
-  .waiting {
-    position: absolute;
-    inset-block-start: 7px;
-    inset-inline-end: 7px;
-    inline-size: 6px;
-    block-size: 6px;
-    border-radius: 50%;
-    background: var(--color-accent);
-  }
-
   .rail-shelf {
     position: fixed;
     inset: auto;

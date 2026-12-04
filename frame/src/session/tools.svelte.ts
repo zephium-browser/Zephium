@@ -49,6 +49,8 @@ export const expandable = (kind: ToolKind) =>
 
 let tool = $state<ToolKind | null>(null);
 let expanded = $state(false);
+/** How much of the main view the open panel stands over, from its start edge. */
+let cover = $state(0);
 /** What had focus when the panel opened, so closing can give it back. */
 let opener: HTMLElement | null = null;
 let queued: { kind: ToolKind; opener: HTMLElement | null; expanded: boolean } | null = null;
@@ -59,6 +61,11 @@ let initializing: Promise<void> | null = null;
 
 export const activeTool = () => tool;
 export const isExpanded = () => expanded;
+/** The desk keeps its field and island beside the panel rather than under it. */
+export const coverWidth = () => cover;
+export function setCover(width: number) {
+  cover = Math.max(0, Math.round(width));
+}
 
 function focusedChrome(): HTMLElement | null {
   if (typeof document === "undefined") return null;

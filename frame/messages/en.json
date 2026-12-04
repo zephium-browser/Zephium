@@ -4613,6 +4613,7 @@
   "home_private": "Nothing you search in a private window is remembered.",
   "home_search_group": "Pages from {text}",
   "desk_name": "Desk",
+  "desk_unnamed": "Untitled desk",
   "desk_field_mode": "What to ask",
   "desk_field_search": "Search",
   "desk_field_agent": "Agent",

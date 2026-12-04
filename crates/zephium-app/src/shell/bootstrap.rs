@@ -435,12 +435,17 @@ impl Shell {
             }
             return None;
         }
+        // The first area is called what its profile is, never a generic name.
+        let name = self
+            .profiles
+            .get(profile)
+            .map_or_else(|| "Personal".to_owned(), |profile| profile.name.clone());
         for _ in 0..8 {
             let id = SpaceId::generate();
             if self.spaces.insert(Space {
                 id,
                 profile,
-                name: "Area".into(),
+                name: name.clone(),
                 look: Default::default(),
             }) {
                 return Some(id);

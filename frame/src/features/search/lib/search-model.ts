@@ -25,6 +25,30 @@ export function sameSearch(expected: SearchContext | null, actual: SearchContext
   );
 }
 
+const words = (text: string) => text.toLocaleLowerCase().split(/\s+/u).filter(Boolean);
+
+/** Whether a row answering an earlier query still answers this one, so rows
+ *  kept on screen while the next answer is on its way never show what the
+ *  typing has already ruled out. The typed row always stays: it reads the
+ *  field as it is. Commands mirror native: every word starts a word of the title. */
+export function stillAnswers(result: SearchResult, query: string): boolean {
+  if (result.kind === "search") return true;
+  if (result.kind === "url") return false;
+  const typed = words(query);
+  if (typed.length === 0) return true;
+  if (result.kind === "command") {
+    const title = result.title.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u);
+    return (
+      typed.join("").length >= 2 &&
+      typed.every((word) => title.some((part) => part.startsWith(word)))
+    );
+  }
+  const said = [result.title, result.action.type === "OpenUrl" ? result.action.url : ""]
+    .join(" ")
+    .toLocaleLowerCase();
+  return typed.every((word) => said.includes(word));
+}
+
 export type ResultSection =
   | "search"
   | "tabs"

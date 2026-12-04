@@ -7,12 +7,10 @@
     Add01Icon,
     ArrowDown01Icon,
     ArrowRight01Icon,
-    LayoutDashboardIcon,
     MoreHorizontalIcon,
   } from "@hugeicons/core-free-icons";
   import Icon from "$shared/ui/Icon";
   import type { MenuEntry } from "$shared/ui/Menu";
-  import { AREA_SYMBOLS } from "$shared/ui/AreaGlyph";
   import { ListMotion } from "$shared/lib/list-motion";
   import { tabs } from "$domain/tabs";
   import { deskAgents } from "$domain/desk-agents";
@@ -21,8 +19,8 @@
   import { archiveDesk } from "$session/desk-toast.svelte";
   import { Shelf } from "../lib/desk-shelf.svelte";
   import { deskFolds } from "../lib/desk-folds.svelte";
-  import { deskLook } from "../lib/desk-look.svelte";
   import TabRow from "./TabRow.svelte";
+  import DeskMark from "./DeskMark.svelte";
 
   let {
     onSelect,
@@ -61,7 +59,7 @@
   const current = $derived(
     kept ? desks.frontCard(profile, tabs.activeSpaceId(), tabs.selectedDeskId()) : null,
   );
-  const currentName = $derived(kept ? deskLabel(current, tabs.activeSpace()?.name) : m.desk_name());
+  const currentName = $derived(kept ? deskLabel(current) : m.desk_name());
   // Desks keep their places while the person moves between them; a new one comes in at the top.
   const ordered = $derived(kept ? desks.listed : []);
   let expanded = $state(false);
@@ -258,17 +256,7 @@
   });
 </script>
 
-<!-- A desk is marked by what it is, in the column's own ink: the glyph a
-     person chose for it, else the desk's own mark. Never a coloured letter. -->
-{#snippet glyph(id: string | undefined)}{@const look = id
-    ? deskLook(profile, id)
-    : null}{@const symbol =
-    look?.icon?.kind === "symbol" ? AREA_SYMBOLS[look.icon.index] : undefined}<span
-    class="desk-mark"
-    aria-hidden="true"><Icon icon={symbol ?? LayoutDashboardIcon} size={16} /></span
-  >{/snippet}
-
-{#snippet currentMark()}{@render glyph(current?.id)}{/snippet}
+{#snippet currentMark()}<DeskMark {profile} desk={current?.id} />{/snippet}
 
 {#snippet end(desk: DeskCard, label: string)}
   {@const state = stateOf(desk.id)}
@@ -430,7 +418,8 @@
               menuFor = desk.id;
             }}
             onclick={() => void shelf.open(desk.id)}
-            >{@render glyph(desk.id)}<span class="name" dir="auto">{label}</span></button
+            ><DeskMark {profile} desk={desk.id} /><span class="name" dir="auto">{label}</span
+            ></button
           >
           {@render end(desk, label)}
         </li>
@@ -672,19 +661,6 @@
   .state.waiting {
     color: var(--color-label-secondary);
     font-weight: 600;
-  }
-
-  .desk-mark {
-    display: grid;
-    flex: none;
-    inline-size: 16px;
-    block-size: 16px;
-    color: var(--color-muted);
-    place-items: center;
-  }
-
-  :global(.tab-open[aria-current="page"] .desk-mark) {
-    color: var(--color-text);
   }
 
   .fold {

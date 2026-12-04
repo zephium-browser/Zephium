@@ -1,7 +1,7 @@
 import type { SearchContext, SearchResults, SearchResult } from "$shared/ipc/bindings";
 import { shortcutPrefix } from "$shared/lib/search-shortcuts";
 import type { SearchShortcut } from "$shared/ipc/bindings";
-import { sameSearch } from "./search-model";
+import { sameSearch, stillAnswers } from "./search-model";
 
 export type SearchSnapshot = {
   results: SearchResult[];
@@ -77,7 +77,7 @@ export function createSearchController(options: {
    *  but they are not `settled`: the surface queues intent against them rather
    *  than executing an action the newer query may no longer offer. */
   const retained = (error: SearchSnapshot["error"] = "none") => ({
-    results: visible,
+    results: visible.filter((result) => stillAnswers(result, query)),
     completion: null,
     pending: true,
     settled: false,

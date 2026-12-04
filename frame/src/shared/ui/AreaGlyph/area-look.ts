@@ -20,6 +20,7 @@ import {
   ShoppingBag01Icon,
   StarIcon,
 } from "@hugeicons/core-free-icons";
+import type { IconSvgElement } from "@hugeicons/svelte";
 
 /** The curated symbols, in the order Rust stores their index. */
 export const AREA_SYMBOLS = [
@@ -50,7 +51,14 @@ export const AREA_COLORS = 10;
 /** The mark a person gave an area: one of the symbols, or an emoji. */
 export type AreaIcon = { kind: "symbol"; index: number } | { kind: "emoji"; text: string };
 
-/** The first letter of a name, as a tile carries it. */
-export function tileLetter(name: string | undefined): string {
-  return Array.from(name?.trim() ?? "")[0]?.toLocaleUpperCase() ?? "";
-}
+/** A desk in the column's own ink: a quiet frame with the field across its
+ *  top, the shape every desk has before anything is on it. */
+export const DESK_MARK = [
+  [
+    "path",
+    {
+      d: "M3 12c0-4.24 0-6.36 1.32-7.68S7.76 3 12 3s6.36 0 7.68 1.32S21 7.76 21 12s0 6.36-1.32 7.68S16.24 21 12 21s-6.36 0-7.68-1.32S3 16.24 3 12Z",
+    },
+  ],
+  ["path", { d: "M8.5 8H15.5", strokeLinecap: "round" }],
+] as unknown as IconSvgElement;

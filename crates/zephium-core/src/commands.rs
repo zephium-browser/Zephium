@@ -806,7 +806,8 @@ pub fn runs_as(id: &str) -> &str {
 /// Mirrored by `commandOffered` in the frame's preferences domain.
 pub fn feature_of(id: &str) -> Option<&'static str> {
     match id {
-        "work.dictate" | "tool.ai" => Some("ai"),
+        // Dictation runs on this device and stays free with AI off.
+        "tool.ai" => Some("ai"),
         "tool.notes" | "browser.notes" | "note.new" => Some("notes"),
         "desk.agent.start" => Some("ai"),
         "tool.tasks" | "browser.tasks" | "tool.inbox" | "capture.task" => Some("tasks"),
@@ -1218,7 +1219,7 @@ mod tests {
 
     #[test]
     fn every_feature_command_names_its_switch() {
-        assert_eq!(feature_of("work.dictate"), Some("ai"));
+        assert_eq!(feature_of("work.dictate"), None);
         assert_eq!(feature_of("tool.ai"), Some("ai"));
         assert_eq!(feature_of("work.pane.close"), None);
         assert_eq!(feature_of("browser.work"), None);

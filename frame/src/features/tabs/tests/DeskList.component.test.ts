@@ -49,10 +49,9 @@ async function mount(seeds?: Parameters<typeof deskScene>[0]) {
   column.style.cssText = "inline-size:260px";
   document.body.append(column);
   const screen = render(DeskList, { target: column, props: { onSelect, onclose } });
-  // Until the list is read the desk in front goes by its Space's name.
-  await expect
-    .poll(() => !rows().includes("Personal") && rows().length)
-    .toBe(Math.min(seeds?.length ?? 6, 7));
+  // Until the list is read the desk in front is untitled, never its Space's name.
+  expect(rows()).not.toContain("Personal");
+  await expect.poll(() => desks.ready && rows().length).toBe(Math.min(seeds?.length ?? 6, 7));
   return { screen, onSelect, onclose };
 }
 
@@ -80,7 +79,7 @@ test("the current desk leads, every desk shows while few, and a desk opens in pl
     "Kitchen",
     "typescript satisfies operator",
     "Taxes 2026",
-    "Desk",
+    "Untitled desk",
   ]);
 
   await page.getByRole("button", { name: "Lisbon in March", exact: true }).click();

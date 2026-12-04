@@ -184,13 +184,13 @@ it("names a desk from its title, its first request, or its contents", async () =
   expect(label({})).toBe("Lisbon in March");
   expect(label({ title: " \t\u0000 " })).toBe("First run’s name");
   expect(label({ title: "", name: null })).toBe("First search");
-  expect(label({ title: "", name: null, requests: [" \t\u0000 ", "Second search"] })).toBe("Desk");
-  expect(label({ title: "", name: null, requests: [] })).toBe("Desk");
-  expect(label({ title: "", name: null, requests: [], empty: true })).toBe("Desk");
-  expect(deskLabel(card({ ...desk, title: "", name: null, requests: [] }, desk.id), "Home")).toBe(
-    "Home",
+  expect(label({ title: "", name: null, requests: [" \t\u0000 ", "Second search"] })).toBe(
+    "Untitled desk",
   );
-  expect(deskLabel(null)).toBe("Desk");
+  expect(label({ title: "", name: null, requests: [] })).toBe("Untitled desk");
+  expect(label({ title: "", name: null, requests: [], empty: true })).toBe("Untitled desk");
+  // Before its first request a desk is untitled; the area's name ("Area") is never its name.
+  expect(deskLabel(null)).toBe("Untitled desk");
 });
 
 it.each(["selected", "applied"] as const)(
