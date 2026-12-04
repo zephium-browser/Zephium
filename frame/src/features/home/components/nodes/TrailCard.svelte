@@ -10,9 +10,7 @@
   import { desks } from "$domain/desks";
   import { homeTop, type HomeTop } from "../../lib/context";
   import type { HomeNode } from "../../lib/layout";
-  import { TRAIL } from "../../lib/spine";
   import Mark from "./Mark.svelte";
-  import Sheet from "./Sheet.svelte";
 
   let { id, data }: { id: string; data: { item: Extract<HomeNode, { kind: "trail" }> } } = $props();
   const top = getContext<HomeTop>(homeTop);
@@ -20,42 +18,16 @@
   const far = getContext<{ far: boolean } | undefined>(canvasFar);
   let thread = $derived(data.item.thread);
   let newest = $derived(thread.moments.at(-1)!);
-  let pages = $derived(
+  /** The thread's best picks, one per site, drawn by their own marks. */
+  let picks = $derived(
     thread.moments
       .flatMap((moment) => moment.pages)
-      .toSorted((a, b) => Number(!a.frame) - Number(!b.frame))
-      .slice(0, 4),
+      .filter((page, index, all) => all.findIndex((other) => other.host === page.host) === index)
+      .slice(0, 3),
   );
-  let results = $derived(newest.results);
-  let reading = $derived(newest.state === "reading" && pages.length === 0);
+  let reading = $derived(newest.state === "reading" && picks.length === 0);
   let finding = $derived(thread.moments.findLast((moment) => moment.finding)?.finding ?? null);
   let contacted = $derived(thread.moments.reduce((sum, moment) => sum + moment.contacted, 0));
-  const WELL = TRAIL.width - 24;
-  const GAP = 4;
-  const half = (WELL - GAP) / 2;
-  const short = (TRAIL.frames - GAP) / 2;
-  /** Where each frame stands in the well, by how many there are. */
-  let slots = $derived(
-    [
-      [],
-      [[0, 0, WELL, TRAIL.frames]],
-      [
-        [0, 0, half, TRAIL.frames],
-        [half + GAP, 0, half, TRAIL.frames],
-      ],
-      [
-        [0, 0, half, TRAIL.frames],
-        [half + GAP, 0, half, short],
-        [half + GAP, short + GAP, half, short],
-      ],
-      [
-        [0, 0, half, short],
-        [half + GAP, 0, half, short],
-        [0, short + GAP, half, short],
-        [half + GAP, short + GAP, half, short],
-      ],
-    ][pages.length]!,
-  );
   const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
   const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
   let when = $derived.by(() => {
@@ -148,58 +120,27 @@
       if (event.key === " ") top.activate(id);
     }}
   >
-    <span class="well" style:block-size={`${TRAIL.frames}px`}>
-      {#if reading}
-        <span class="loading" aria-hidden="true"><span></span><span></span><span></span></span>
-      {:else if pages.length === 0}
-        <span class="results">
-          <Sheet picture={results} width={WELL} height={TRAIL.frames}>
-            <span class="face empty">
-              {#if newest.engine}<EngineMark engine={newest.engine} size={20} />{/if}
-              <span>{newest.state === "failed" ? m.home_open_failed() : m.spine_no_pages()}</span>
-            </span>
-          </Sheet>
-          {#if results && newest.engine}<span class="badge"
-              ><EngineMark engine={newest.engine} size={14} /></span
-            >{/if}
-        </span>
-      {:else if !far?.far}
-        {#each pages as page, index (`${page.moment}/${page.id}`)}
-          {@const [x, y, width, height] = slots[index]!}
-          <span
-            class="frame"
-            style:inset-inline-start={`${x}px`}
-            style:inset-block-start={`${y}px`}
-          >
-            <Sheet picture={page.frame} width={width!} height={height!}>
-              <span class="face"
-                ><Mark
-                  image={top.icon(page.icon)}
-                  name={page.host}
-                  host={page.host}
-                  size={height! > 60 ? 28 : 20}
-                /></span
-              >
-            </Sheet>
-          </span>
-        {/each}
-      {/if}
-    </span>
-    <span class="question" dir="auto">{thread.title}</span>
-    {#if reading}
-      <span class="finding">{m.spine_reading()}</span>
-    {:else if finding}
-      <span class="finding" dir="auto">{finding}</span>
-    {/if}
-    <span class="foot">
-      {#if newest.engine}<EngineMark engine={newest.engine} size={12} />{/if}
-      <span class="time">{when}</span>
-      {#if thread.moments.length > 1}<span class="count"
-          >· {m.spine_moments({ count: thread.moments.length })}</span
+    <span class="marks" aria-hidden="true">
+      {#if picks.length && !far?.far}
+        {#each picks as page (`${page.moment}/${page.id}`)}<span class="pick"
+            ><Mark image={top.icon(page.icon)} size={16} /></span
+          >{/each}
+      {:else if newest.engine}<span class="pick"
+          ><EngineMark engine={newest.engine} size={16} /></span
         >{/if}
     </span>
+    <span class="words">
+      <span class="question" dir="auto">{thread.title}</span>
+      <span class="foot">
+        {#if reading}<span>{m.spine_reading()}</span>
+        {:else if finding}<span class="finding" dir="auto">{finding}</span>
+        {:else}<span class="time">{when}</span>{#if thread.moments.length > 1}<span class="count"
+              >· {m.spine_moments({ count: thread.moments.length })}</span
+            >{/if}{/if}
+      </span>
+    </span>
   </div>
-  {#if contacted > 0 && !far?.far}
+  {#if contacted > 0 && data.item.current && !far?.far}
     <span class="contacted">
       <Button variant="link" tabindex={-1} aria-expanded={!!ledger} onclick={showLedger}
         >{contacted === 1
@@ -240,16 +181,17 @@
 </div>
 
 <style>
+  /* An earlier thread folded to one line: its sites' own marks, its question, when. The
+     open thread's line stands a step forward, right above the thread drawn open under it. */
   .trail {
     position: relative;
-    border-radius: var(--radius-card);
-    background: var(--home-object);
-    box-shadow: var(--shadow-home-object);
+    border-radius: var(--radius-row);
+    background: var(--home-object-soft);
+    box-shadow: var(--shadow-raised);
     color: var(--color-text);
     cursor: default;
     transition:
       scale var(--motion-instant) var(--ease-press),
-      translate var(--motion-fast) var(--ease-out),
       background var(--motion-fast) var(--ease-out),
       box-shadow var(--motion-fast) var(--ease-out);
     animation: settle var(--motion-slow) var(--ease-emphasized) both;
@@ -260,8 +202,9 @@
     inset: 0;
     box-sizing: border-box;
     display: flex;
-    flex-direction: column;
-    padding: 12px 12px 34px;
+    align-items: center;
+    gap: 10px;
+    padding-inline: 12px 14px;
     border-radius: inherit;
   }
 
@@ -270,97 +213,41 @@
     outline-offset: 3px;
   }
 
-  .well {
-    position: relative;
-    display: block;
-    flex: none;
-    overflow: hidden;
-    border-radius: var(--home-sheet-radius);
-    background: var(--color-fill);
-  }
-
-  .frame {
-    position: absolute;
-  }
-
-  .face {
-    position: absolute;
-    inset: 0;
+  .marks {
     display: flex;
+    flex: none;
     align-items: center;
-    justify-content: center;
   }
 
-  .results {
-    display: block;
-  }
-
-  .empty {
-    gap: 8px;
-    background: var(--color-fill);
-    color: var(--color-muted);
-    font-size: var(--text-label);
-  }
-
-  .badge {
-    position: absolute;
-    inset-block-start: 6px;
-    inset-inline-start: 6px;
+  /* Each mark on its own small plate, overlapping the one before like cards in a hand. */
+  .pick {
     display: grid;
     place-items: center;
-    inline-size: 22px;
-    block-size: 22px;
-    border-radius: var(--radius-capsule);
+    inline-size: 24px;
+    block-size: 24px;
+    border-radius: var(--radius-inset);
     background: var(--home-object);
-    box-shadow: var(--shadow-raised);
+    box-shadow:
+      0 0 0 1.5px var(--home-object-soft),
+      var(--shadow-raised);
   }
 
-  .loading {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    grid-template-rows: 1fr 1fr;
-    gap: 4px;
+  .pick + .pick {
+    margin-inline-start: -8px;
   }
 
-  .loading span {
-    border-radius: var(--home-sheet-radius);
-    background: var(--color-fill-hover);
-    animation: breathe 1.6s var(--ease-in-out) infinite alternate;
-  }
-
-  .loading span:first-child {
-    grid-row: span 2;
-  }
-
-  .loading span:nth-child(2) {
-    animation-delay: 0.2s;
-  }
-
-  .loading span:nth-child(3) {
-    animation-delay: 0.4s;
+  .words {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-inline-size: 0;
   }
 
   .question {
-    display: -webkit-box;
-    margin-block-start: 10px;
     overflow: hidden;
     font-size: var(--text-body);
     font-weight: 600;
     line-height: 18px;
-    overflow-wrap: anywhere;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-  }
-
-  .finding {
-    margin-block-start: 4px;
-    overflow: hidden;
-    color: var(--color-muted);
-    font-size: var(--text-label);
-    line-height: 16px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -368,18 +255,23 @@
   .foot {
     display: flex;
     align-items: center;
-    gap: 6px;
-    margin-block-start: auto;
-    padding-block-start: 6px;
+    gap: 4px;
+    min-inline-size: 0;
+    overflow: hidden;
     color: var(--color-faint);
     font-size: var(--text-caption);
-    line-height: 16px;
+    line-height: 15px;
     white-space: nowrap;
+  }
+
+  .finding {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .contacted {
     position: absolute;
-    inset-block-end: 12px;
+    inset-block-start: calc(100% + 6px);
     inset-inline-start: 12px;
     max-inline-size: calc(100% - 24px);
     overflow: hidden;
@@ -391,14 +283,19 @@
 
   .ledger {
     position: absolute;
-    inset: 0;
-    z-index: 1;
+    inset-block-start: calc(100% + 8px);
+    inset-inline-start: 0;
+    z-index: 2;
     display: flex;
     flex-direction: column;
     gap: 6px;
+    box-sizing: border-box;
+    inline-size: max(100%, 280px);
+    max-block-size: 240px;
     padding: 10px 8px 10px 12px;
-    border-radius: inherit;
+    border-radius: var(--radius-card);
     background: var(--home-object);
+    box-shadow: var(--shadow-menu);
   }
 
   .ledger-head {
@@ -442,41 +339,39 @@
     color: var(--color-faint);
   }
 
-  .trail:not(.current) {
-    background: var(--home-object-soft);
-  }
-
-  .trail:not(.current) .open,
-  .trail:not(.current) .contacted {
-    opacity: 0.72;
+  .trail:not(.current) .open {
+    opacity: 0.78;
     transition: opacity var(--motion-fast) var(--ease-out);
   }
 
   .trail:not(.current):hover .open,
-  .trail:not(.current):hover .contacted,
   .trail:not(.current):focus-within .open {
     opacity: 1;
   }
 
+  .trail:not(.current):hover {
+    background: var(--home-object);
+  }
+
   .trail.current {
-    translate: 0 -3px;
-    box-shadow: var(--shadow-float);
+    background: var(--home-object);
+    box-shadow: var(--shadow-home-object);
+  }
+
+  .trail.current .pick {
+    box-shadow:
+      0 0 0 1.5px var(--home-object),
+      var(--shadow-raised);
   }
 
   .trail:has(.open:active) {
-    scale: 0.99;
+    scale: 0.985;
   }
 
   @keyframes settle {
     from {
       opacity: 0;
-      translate: 0 6px;
-    }
-  }
-
-  @keyframes breathe {
-    to {
-      opacity: 0.45;
+      translate: 0 4px;
     }
   }
 
@@ -488,10 +383,6 @@
 
     .trail:has(.open:active) {
       scale: none;
-    }
-
-    .loading span {
-      animation: none;
     }
   }
 </style>

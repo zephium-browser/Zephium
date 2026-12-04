@@ -123,8 +123,10 @@ test("the desk field takes requests while one bottom island keeps the canvas too
   await expect
     .element(pointer.getByRole("radio", { name: "Hand", exact: true }))
     .toHaveAttribute("aria-checked", "true");
-  for (const name of ["Add", "Connect", "Zoom out", "Zoom in"])
+  for (const name of ["Add", "Connect"])
     await expect.element(tools.getByRole("button", { name, exact: true })).toBeVisible();
+  // At actual size the island says nothing about zoom.
+  expect(tools.getByRole("button", { name: "Zoom out", exact: true }).query()).toBeNull();
   await expect
     .element(
       screen.getByRole("combobox", { name: "Search the web or enter an address", exact: true }),

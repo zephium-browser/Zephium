@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { deskIsland } from "$session/desk-island.svelte";
   import * as m from "$shared/i18n/messages";
 
   let {
@@ -10,15 +11,20 @@
     /** The run's line and what it opens: cells of the island, never a strip of their own. */
     status?: Snippet;
   } = $props();
+  const tenant = $derived(deskIsland.tenant);
 </script>
 
-<!-- One floating island at the canvas's foot. At rest it is the tools; a run widens it to the left
-     with its line, and a question or the run's rows grow it upward. -->
-<div class="island" data-island>
-  {@render status?.()}
-  <div class="tools" role="toolbar" aria-label={m.work_env_toolbar()}>
-    {@render tools()}
-  </div>
+<!-- One floating island at the desk's foot. At rest it is the tools; a run widens it to the left
+     with its line, and the voice island or an agent at work takes the tools' place while it speaks. -->
+<div class="island" data-island data-held={tenant?.kind}>
+  {#if tenant}
+    <div class="tenant" role="status" aria-label={tenant.label}>{@render tenant.content()}</div>
+  {:else}
+    {@render status?.()}
+    <div class="tools" role="toolbar" aria-label={m.work_env_toolbar()}>
+      {@render tools()}
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -42,6 +48,19 @@
     pointer-events: auto;
   }
 
+  .island[data-held] {
+    grid-template-columns: minmax(0, max-content);
+    grid-template-areas: "tenant";
+  }
+
+  .tenant {
+    grid-area: tenant;
+    display: flex;
+    align-items: center;
+    min-inline-size: 0;
+    animation: island-in var(--motion-base) var(--ease-out);
+  }
+
   /* The line loads after the tools; nothing stands in for it meanwhile. */
   .island > :global(.load-state[role="status"]) {
     display: none;
@@ -57,7 +76,41 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    padding-inline: 2px;
+    animation: island-in var(--motion-base) var(--ease-out);
+  }
+
+  /* Each tool's plate is round, set concentric in the island's own curve. */
+  .tools :global(.bar-tool:not(.small)) {
+    border-radius: var(--radius-capsule);
+  }
+
+  .tools :global(.segmented) {
+    --seg-radius: var(--radius-capsule);
+  }
+
+  @keyframes island-in {
+    from {
+      opacity: 0;
+      transform: scale(0.98);
+    }
+  }
+
+  @keyframes island-fade {
+    from {
+      opacity: 0;
+    }
+  }
+
+  :global(:root[data-reduce-motion="true"]) .tools,
+  :global(:root[data-reduce-motion="true"]) .tenant {
+    animation-name: island-fade;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .tools,
+    .tenant {
+      animation-name: island-fade;
+    }
   }
 
   @media (forced-colors: active) {

@@ -182,76 +182,69 @@ function grid(list: ThreadView[], current = "one"): readonly HomeNode[] {
 
 const settle = () => new Promise((done) => setTimeout(done, 600));
 
-test("a trail card says each of its states and reopens its thread from a click", async () => {
+test("a folded thread is one line: its sites' own marks, its question, what it found, and a click reopens it", async () => {
   await page.viewport(1200, 640);
   const activate = vi.fn();
   const screen = await render(SpineStage, { nodes: grid(states()), top: top(activate) });
   const opens = [...screen.container.querySelectorAll<HTMLElement>(".open")];
+  const picks = (index: number) => opens[index]!.querySelectorAll(".marks .pick");
   expect(opens).toHaveLength(7);
   expect(opens[0]!.getAttribute("aria-busy")).toBe("true");
-  expect(opens[0]!.querySelector(".loading")).not.toBeNull();
-  await expect.poll(() => opens[1]!.querySelector(".well .results canvas")).not.toBeNull();
-  expect(opens[1]!.querySelector(".well .badge")).not.toBeNull();
+  expect(opens[0]!.querySelector(".foot")!.textContent).toContain("Reading");
+  expect(opens[1]!.querySelector(".foot")!.textContent).toContain("NOAA · Tides and water levels");
   expect(opens[2]!.getAttribute("aria-current")).toBe("true");
-  expect(opens[2]!.querySelectorAll(".frame")).toHaveLength(1);
-  expect(opens[4]!.querySelectorAll(".frame")).toHaveLength(3);
-  expect(opens[5]!.querySelectorAll(".frame")).toHaveLength(4);
-  expect(opens[3]!.textContent).toContain("2 searches");
+  expect(picks(2)).toHaveLength(1);
+  expect(picks(3)).toHaveLength(2);
+  expect(picks(4)).toHaveLength(3);
+  // One mark a site: three Vercel pages and a GitHub issue are two marks.
+  expect(picks(5)).toHaveLength(2);
+  // A site's mark is its own picture or a quiet globe, never a letter.
+  for (const open of opens) expect(open.querySelector(".marks")!.textContent?.trim()).toBe("");
   const question = opens[5]!.querySelector<HTMLElement>(".question")!;
-  expect(question.scrollHeight).toBeGreaterThan(question.clientHeight);
+  expect(question.scrollHeight).toBeLessThanOrEqual(Math.ceil(question.clientHeight) + 1);
+  expect(question.scrollWidth).toBeGreaterThan(question.clientWidth);
   expect(opens[6]!.querySelector(".question")!.getAttribute("dir")).toBe("auto");
   for (const open of opens) expect(open.scrollWidth).toBeLessThanOrEqual(TRAIL.width);
-  // A frame that cannot be decoded falls back to the site's own mark.
-  await expect
-    .poll(() => opens[3]!.querySelectorAll(".frame .face").length, { timeout: 4000 })
-    .toBeGreaterThan(0);
+  for (const open of opens) expect(open.querySelector(".well, .frame, .results")).toBeNull();
   opens[1]!.click();
   expect(activate).toHaveBeenCalledWith("tr:bare");
 });
 
-test("a card shows only its newest moment's results, never an earlier engine's frame", async () => {
+test("a fold with no pages yet stands by its newest search's engine, never an earlier one's", async () => {
   await page.viewport(800, 600);
   const [base] = threads.deskThreads(
     fixture.home([fixture.stripe()]),
     joined("t-stripe", ["q-payments"]),
   ).threads;
   const moment = base!.moments[0]!;
-  const google = resultsPicture("tides", "google", "how tides work", [
-    { title: "Tide", host: "en.wikipedia.org" },
-  ]);
-  const thread = (newest: string | null): ThreadView => ({
+  const thread: ThreadView = {
     ...base!,
     id: "mixed",
     moments: [
-      { ...moment, engine: "google", pages: [], results: google },
-      { ...moment, id: `${moment.id}-2`, engine: "bing", pages: [], results: newest },
+      { ...moment, engine: "google", pages: [] },
+      { ...moment, id: `${moment.id}-2`, engine: "bing", pages: [] },
     ],
-  });
-  const screen = await render(SpineStage, { nodes: grid([thread(null)], ""), top: top() });
-  const card = screen.container.querySelector<HTMLElement>(".open")!;
-  await expect.poll(() => card.querySelector(".well .results .face")).not.toBeNull();
-  await new Promise((done) => setTimeout(done, 300));
-  expect(card.querySelector(".well .results canvas")).toBeNull();
-  expect(card.querySelector(".well .badge")).toBeNull();
-  cleanup();
-
-  const own = resultsPicture("tides", "bing", "how tides work", [
-    { title: "Tide", host: "en.wikipedia.org" },
-  ]);
-  const shown = await render(SpineStage, { nodes: grid([thread(own)], ""), top: top() });
-  const kept = shown.container.querySelector<HTMLElement>(".open")!;
-  await expect.poll(() => kept.querySelector(".well .results canvas")).not.toBeNull();
-  expect(kept.querySelector(".well .badge")).not.toBeNull();
+  };
+  const screen = await render(SpineStage, { nodes: grid([thread], ""), top: top() });
+  const marks = [...screen.container.querySelectorAll<HTMLImageElement>(".open .engine-mark")];
+  expect(marks).toHaveLength(1);
+  expect(marks[0]!.src).toContain("bing");
 });
 
-test("the ledger line opens the hosts contacted, and Esc closes it", async () => {
+test("the open thread's line names the sites it contacted; the list opens below and Esc closes it", async () => {
   await page.viewport(800, 600);
   const [thread] = threads.deskThreads(
     fixture.home([fixture.stripe()]),
     joined("t-stripe", ["q-payments"]),
   ).threads;
   const activate = vi.fn();
-  const screen = await render(SpineStage, { nodes: grid([thread!], ""), top: top(activate) });
+  const folded = await render(SpineStage, { nodes: grid([thread!], ""), top: top(activate) });
+  expect(folded.container.querySelector(".contacted")).toBeNull();
+  cleanup();
+  const screen = await render(SpineStage, {
+    nodes: grid([thread!], thread!.id),
+    top: top(activate),
+  });
   const line = screen.container.querySelector<HTMLButtonElement>(".contacted button")!;
   expect(line.textContent).toMatch(/Contacted \d+ sites?, no cookies/u);
   line.click();

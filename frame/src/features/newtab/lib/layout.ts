@@ -83,18 +83,3 @@ export function layout(
     line: line ? top + (clock ? timeH + LINE.gap : 0) : null,
   };
 }
-
-/** One stack on the empty desk: its picture, and the two lines under it. */
-export const STACK = { width: 220, height: 148, step: 6, inset: 8, gap: 24, label: 44 } as const;
-
-/** How many stacks fit across the desk, and the row they stand in, centred at 42 % of its height. */
-export function deskRow(width: number, height: number, count: number) {
-  const fit = Math.floor((width - STACK.gap) / (STACK.width + STACK.gap));
-  const shown = Math.max(0, Math.min(3, count, fit));
-  const w = shown * STACK.width + Math.max(0, shown - 1) * STACK.gap;
-  const h = STACK.height + 2 * STACK.step + STACK.label;
-  return {
-    count: shown,
-    box: { x: Math.round((width - w) / 2), y: Math.round(height * 0.42 - h / 2), w, h },
-  };
-}

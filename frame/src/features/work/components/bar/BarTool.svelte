@@ -18,10 +18,11 @@
     pressed,
     also,
     content,
+    glyph,
     onopenchange,
     onclick,
   }: {
-    icon: IconSvgElement;
+    icon?: IconSvgElement;
     label: string;
     open?: boolean;
     disabled?: boolean;
@@ -38,6 +39,8 @@
     also?: { label: string; keys: string[] };
     /** What the tool opens; without one the tool acts on a click. */
     content?: Snippet;
+    /** A mark of its own drawn in place of the icon, such as an agent's. */
+    glyph?: Snippet;
     onopenchange?: (open: boolean) => void;
     onclick?: () => void;
   } = $props();
@@ -68,9 +71,10 @@
     {disabled}
     onclick={content ? (props.onclick as (event: MouseEvent) => void) : onclick}
   >
-    {#key icon}<span class="glyph" class:turned
-        ><Icon {icon} size={small ? 16 : 17} strokeWidth={1.6} /></span
-      >{/key}
+    {#if glyph}<span class="glyph">{@render glyph()}</span>{:else if icon}{#key icon}<span
+          class="glyph"
+          class:turned><Icon {icon} size={small ? 16 : 17} strokeWidth={1.6} /></span
+        >{/key}{/if}
     <span class="hint" aria-hidden="true"
       >{label}{#if keys.length}<KeyHint {keys} />{/if}{#if also}<span class="also"
           >{also.label}<KeyHint keys={also.keys} /></span

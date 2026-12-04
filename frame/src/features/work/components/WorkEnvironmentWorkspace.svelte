@@ -48,9 +48,10 @@
     Cursor01Icon,
     FlowConnectionIcon,
     HandGrabIcon,
-    MinusSignIcon,
     Mic01Icon,
   } from "../lib/icons";
+  import AgentMark from "$shared/ui/AgentMark";
+  import ProviderMark from "$shared/ui/ProviderMark";
   import Island from "./bar/Island.svelte";
   import AddPanel, { type AddKind, type BlockKind } from "./bar/AddPanel.svelte";
   import { centreSize, picksSheet } from "./objects/centre";
@@ -149,6 +150,7 @@
     agentCardId,
     agentName,
     agentOfCard,
+    agentProvider,
     agentRound,
     arrowAt,
     cableLinks,
@@ -898,6 +900,12 @@
     get trail() {
       return agentTrail;
     },
+    get model() {
+      return agentModel;
+    },
+    get voice() {
+      return agentVoice;
+    },
     change: (text) => {
       if (inScope()) session.composer = text;
     },
@@ -1062,13 +1070,37 @@
     startMode = mode;
     agentSheet = "start";
   }
+  /** The coding agents on this computer, read once the desk can start one; the island shows them by their marks. */
   let installed = $state.raw<readonly SessionInstalled[] | null>(null);
   $effect(() => {
-    if (panel !== "add" || installed || !aiEnabled || !session.desk) return;
+    if (installed || !aiEnabled || !session.desk) return;
     const source = sessions.source;
     if (!source?.installed) return;
-    void source.installed(session.profile, session.space).then((list) => (installed = list));
+    let live = true;
+    void source.installed(session.profile, session.space).then(
+      (list) => {
+        if (live) installed = list;
+      },
+      () => {
+        if (live) installed = [];
+      },
+    );
+    return () => {
+      live = false;
+    };
   });
+  /** The coding agents the island offers, each by its own mark, with how to add one that is missing. */
+  const CODERS = [
+    { agent: "codex", name: "Codex", install: "npm install -g @openai/codex" },
+    {
+      agent: "claude_code",
+      name: "Claude Code",
+      install: "npm install -g @anthropic-ai/claude-code",
+    },
+  ] as const;
+  let howTo = $state<SessionAgent | null>(null);
+  /** The view is off actual size: the island says by how much, and a press puts it back. */
+  let zoomed = $state(false);
 
   /** Connect: a line drawn from one agent to another hands the first one's work to the second. */
   let connecting = $state(false);
@@ -2634,7 +2666,7 @@
     const target = event.target instanceof Element ? event.target : null;
     keysOwned = !!target && !!environment?.contains(target) && !target.closest(TYPED);
   }
-  /** The island's keys: V and H pick the pointer, N adds a note, A opens Add, C Connect, / the ask. */
+  /** The island's keys: V and H pick the pointer, A opens Add, C Connect, / the ask. Nothing is made by a single key. */
   function toolKeys(event: KeyboardEvent) {
     if (!keysOwned) return;
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -2643,7 +2675,6 @@
     if (!snapshot || pane || lifted || takeover || agentSheet) return;
     const key = event.key.toLowerCase();
     if (key === "v" || key === "h") setPointerTool(key === "v" ? "select" : "hand");
-    else if (key === "n") void createBlock("note");
     else if (key === "a") openPanel("add", true);
     else if (key === "c") toggleConnect();
     else if (key === "/" && aiEnabled && agentEnabled) focusAgent();
@@ -2957,8 +2988,8 @@
   }
   /** A kind picked from Add: a card goes down at once; a link or an image opens its attach view. */
   function add(kind: AddKind) {
-    if (kind === "link" || kind === "image") {
-      attachKind = kind;
+    if (kind === "link" || kind === "image" || kind === "file") {
+      attachKind = kind === "file" ? "document" : kind;
       addView = "attach";
       return;
     }
@@ -3093,6 +3124,7 @@
   {#if searchSelection.length}<Button size="compact" onclick={() => void tidySearch()}
       >{m.desk_tool_tidy()}</Button
     >{/if}
+  <span class="tool-rule" aria-hidden="true"></span>
   <BarTool
     icon={PlusSignIcon}
     label={m.work_tool_add()}
@@ -3104,9 +3136,10 @@
     onopenchange={(open) => openPanel("add", open)}
     >{#snippet content()}{#if addView === "attach"}{@render attachPanel()}{:else}<AddPanel
           {busy}
-          agents={session.desk && aiEnabled && sessions.source ? installed : undefined}
           onpick={add}
-          onagent={(agent) => spawn(agent, agent ? "new" : "continue")}
+          onresume={session.desk && aiEnabled && sessions.source && installed?.length
+            ? () => spawn(null, "continue")
+            : undefined}
         />{/if}{/snippet}</BarTool
   >
   <BarTool
@@ -3117,27 +3150,48 @@
     pressed={connecting}
     onclick={() => toggleConnect()}
   />
-  <span class="tool-rule" aria-hidden="true"></span>
-  <BarTool
-    icon={MinusSignIcon}
-    label={m.work_zoom_out()}
-    keys={[MOD, "−"]}
-    disabled={!snapshot}
-    onclick={() => canvasRef?.zoom(-1)}
-  />
-  <span class="zoom-hold">
+  {#if aiEnabled}
+    <span class="tool-rule" aria-hidden="true"></span>
+    <BarTool
+      label={agentEnabled ? m.desk_island_zephium() : m.desk_island_zephium_off()}
+      keys={agentEnabled ? ["/"] : []}
+      disabled={!snapshot || !agentEnabled}
+      onclick={focusAgent}
+      >{#snippet glyph()}<span class="agent-face"><AgentMark size={18} quiet /></span
+        >{/snippet}</BarTool
+    >
+    {#if session.desk && sessions.source}{#each CODERS as coder (coder.agent)}
+        {@const ready = !!installed?.some((one) => one.agent === coder.agent)}
+        {@const provider = agentProvider(coder.agent)}
+        {#if ready}<BarTool
+            label={m.desk_island_start({ name: coder.name })}
+            onclick={() => spawn(coder.agent, "new")}
+            >{#snippet glyph()}<span class="agent-face"
+                >{#if provider}<ProviderMark {provider} size={17} />{/if}</span
+              >{/snippet}</BarTool
+          >{:else}<BarTool
+            label={m.desk_island_missing({ name: coder.name })}
+            open={howTo === coder.agent}
+            onopenchange={(open) => {
+              if (open) panel = null;
+              howTo = open ? coder.agent : howTo === coder.agent ? null : howTo;
+            }}
+            >{#snippet glyph()}<span class="agent-face" data-absent
+                >{#if provider}<ProviderMark {provider} size={17} />{/if}</span
+              >{/snippet}{#snippet content()}<div class="how-to">
+                <p class="how-to-title">{m.desk_island_missing({ name: coder.name })}</p>
+                <p class="how-to-line">{m.desk_island_install()}</p>
+                <code class="how-to-command">{coder.install}</code>
+              </div>{/snippet}</BarTool
+          >{/if}
+      {/each}{/if}
+  {/if}
+  <span class="zoom-hold" data-zoomed={zoomed}>
     <span class="zoom-slot" data-work-zoom-slot></span>
     <span class="zoom-hint" aria-hidden="true"
       >{m.work_zoom_reset()}<KeyHint keys={[MOD, "0"]} /></span
     >
   </span>
-  <BarTool
-    icon={PlusSignIcon}
-    label={m.work_zoom_in()}
-    keys={[MOD, "+"]}
-    disabled={!snapshot}
-    onclick={() => canvasRef?.zoom(1)}
-  />
 {/snippet}
 {#snippet agentCard(id: string)}
   {@const session = agentOfCard(id)}
@@ -3234,7 +3288,17 @@
 {/snippet}
 {#snippet agentTrail()}
   <div class="agent-tools">
+    {@render agentModel()}
+    {@render agentVoice()}
+  </div>
+{/snippet}
+{#snippet agentModel()}
+  <div class="agent-tools">
     {#await loadModels() then picker}<picker.default profile={session.profile} />{/await}
+  </div>
+{/snippet}
+{#snippet agentVoice()}
+  <div class="agent-tools">
     <BarTool icon={Mic01Icon} label={m.voice_start()} onclick={() => composer.dictate()} />
     {#if dictating}
       {#await loadVoice() then { default: Voice }}<Voice
@@ -3289,7 +3353,10 @@
               }}
               {remoteView}
               viewRevision={snapshot.view.revision}
-              {onviewport}
+              onviewport={(view: Viewport, local: boolean) => {
+                zoomed = Math.abs(view.zoom - 1) > 0.005;
+                onviewport?.(view, local);
+              }}
               oncamerasettle={session.desk ? cameraRest : undefined}
               {authoritative}
               deskLayout={!!session.desk}
@@ -3944,6 +4011,59 @@
   .zoom-hold {
     position: relative;
     display: flex;
+  }
+
+  /* At actual size the island has nothing to say about zoom. */
+  .zoom-hold[data-zoomed="false"] {
+    display: none;
+  }
+
+  /* A coding agent's own mark, at the island's size; one not on this computer stands back. */
+  .agent-face {
+    display: grid;
+    place-items: center;
+    inline-size: 20px;
+    block-size: 20px;
+  }
+
+  .agent-face[data-absent] {
+    opacity: 0.38;
+    filter: grayscale(1);
+  }
+
+  .how-to {
+    display: grid;
+    gap: 6px;
+    padding: 6px 8px 8px;
+  }
+
+  .how-to p {
+    margin: 0;
+  }
+
+  .how-to-title {
+    color: var(--color-text);
+    font-size: var(--text-body);
+    font-weight: 600;
+  }
+
+  .how-to-line {
+    color: var(--color-muted);
+    font-size: var(--text-label);
+    line-height: 1.45;
+  }
+
+  .how-to-command {
+    margin-block-start: 4px;
+    padding: 6px 8px;
+    border-radius: var(--radius-inset);
+    background: var(--color-fill);
+    color: var(--color-label-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-caption);
+    white-space: nowrap;
+    overflow-x: auto;
+    user-select: all;
   }
 
   .zoom-slot {

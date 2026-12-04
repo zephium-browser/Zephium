@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deskRow, layout, STACK } from "../lib/layout";
+import { layout } from "../lib/layout";
 
 const FULL = { controls: [32, 28], clock: true, line: true };
 
@@ -58,27 +58,5 @@ describe("layout", () => {
     expect(nothing.time).toBeNull();
     expect(nothing.line).toBeNull();
     expect(nothing.controls).toEqual([]);
-  });
-});
-
-describe("deskRow", () => {
-  const tall = STACK.height + 2 * STACK.step + STACK.label;
-
-  it.each([
-    [720, 2],
-    [1280, 3],
-    [1920, 3],
-  ])("fits as many stacks as a %ipx desk has room for, up to three", (width, count) => {
-    const row = deskRow(width, 800, 5);
-    expect(row.count).toBe(count);
-    expect(row.box.w).toBe(count * STACK.width + (count - 1) * STACK.gap);
-    expect(Math.abs(row.box.x + row.box.w / 2 - width / 2)).toBeLessThanOrEqual(1);
-    expect(Math.abs(row.box.y + tall / 2 - 800 * 0.42)).toBeLessThanOrEqual(1);
-  });
-
-  it("shows nothing without other desks or before the desk has a size", () => {
-    expect(deskRow(1280, 800, 0).count).toBe(0);
-    expect(deskRow(0, 0, 3).count).toBe(0);
-    expect(deskRow(1280, 800, 1).box.w).toBe(STACK.width);
   });
 });

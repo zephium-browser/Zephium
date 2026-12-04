@@ -11,6 +11,10 @@ export type DeskComposer = {
   readonly lead?: Snippet;
   /** The model and the voice, after it. */
   readonly trail?: Snippet;
+  /** The model alone, for a field that sets it apart from the voice. */
+  readonly model?: Snippet;
+  /** The voice alone. */
+  readonly voice?: Snippet;
   change: (text: string) => void;
   submit: () => Promise<string | null>;
   dictate: () => void;

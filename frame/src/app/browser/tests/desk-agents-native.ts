@@ -121,6 +121,8 @@ export const agentNative = {
   placed: new Map<string, { x: number; y: number }>(),
   revision: 1,
   refuse: null as null | AgentRefusalV1,
+  /** Only Codex is on this computer. */
+  codexOnly: false,
   calls: [] as unknown[][],
   call: null as null | ((...args: never[]) => unknown),
   reset() {
@@ -130,6 +132,7 @@ export const agentNative = {
     this.placed.clear();
     this.revision = 1;
     this.refuse = null;
+    this.codexOnly = false;
     this.calls = [];
   },
 };
@@ -178,7 +181,9 @@ export const agentBindings = {
   }),
   agentsProviders: async () => ({
     status: "ok" as const,
-    data: [codexProvider, { ...codexProvider, provider: claude, path: "/tools/claude" }],
+    data: agentNative.codexOnly
+      ? [codexProvider]
+      : [codexProvider, { ...codexProvider, provider: claude, path: "/tools/claude" }],
   }),
   agentsLaunchOptions: async () => ({ status: "ok" as const, data: agentCapabilities }),
   agentsDefaultFolder: async () => ({ status: "ok" as const, data: null }),

@@ -18,10 +18,10 @@ import {
   type View,
 } from "./layout";
 
-/** A settled thread on the spine. */
-export const TRAIL = { width: 248, height: 240, gap: 24, frames: 112 } as const;
-/** From the spine's cards down to the thread drawn open. */
-const DROP = 64;
+/** A settled thread on the spine, folded to one line. */
+export const TRAIL = { width: 264, narrowest: 204, height: 52, gap: 12 } as const;
+/** From the spine's line down to the thread drawn open. */
+const DROP = 44;
 /** From a moment's right edge to the follow-up that grew from it. */
 export const FOLLOW = 96;
 const ROOM = 48;
@@ -220,17 +220,30 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
     }
   }
 
-  // The spine: one card per thread and each kept page, in the order they were asked, its
-  // current card ending just above the open thread's root so time reads into it.
+  // The spine: one line per earlier thread and each kept page, in the order they were asked,
+  // from the open thread's left edge along over it. The open thread is drawn, so it has no line.
   const row: { item: Item; x: number; width: number }[] = [];
+  const lined = items.filter((item) => !(anchor && "thread" in item && item.thread === open));
+  // The line keeps within the open thread's breadth where it can, each fold a little narrower.
+  const folds = lined.filter((item) => "thread" in item).length;
+  const reach = anchor
+    ? Math.max(anchor.x + anchor.width, ...drawnBoxes.map((box) => box.x + box.width)) - anchor.x
+    : 0;
+  const pages = (lined.length - folds) * (SIZE.address.width + TRAIL.gap);
+  const fold =
+    anchor && folds && !view.overview
+      ? Math.max(
+          TRAIL.narrowest,
+          Math.min(TRAIL.width, Math.floor((reach - pages + TRAIL.gap) / folds - TRAIL.gap)),
+        )
+      : TRAIL.width;
   let x = 0;
-  for (const item of items) {
-    const width = "thread" in item ? TRAIL.width : SIZE.address.width;
+  for (const item of lined) {
+    const width = "thread" in item ? fold : SIZE.address.width;
     row.push({ item, x, width });
     x += width + TRAIL.gap;
   }
-  const mine = row.find((one) => "thread" in one.item && one.item.thread === open);
-  const dx = anchor && mine ? anchor.x + anchor.width - (mine.x + mine.width) : 0;
+  const dx = anchor && open ? anchor.x : 0;
   let rowY = anchor ? snap(anchor.y - DROP - TRAIL.height) : SPINE_Y;
   if (anchor && drawn) {
     const span = { x: (row[0]?.x ?? 0) + dx, width: x - TRAIL.gap, height: TRAIL.height };
@@ -243,7 +256,15 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
   // The overview of a long spine wraps into rows, oldest at the top left, so all of it fits.
   const columns =
     view.overview && row.length > SHEET.row
-      ? Math.min(SHEET.columns, Math.ceil(Math.sqrt(row.length * SHEET.aspect)))
+      ? Math.min(
+          SHEET.columns,
+          Math.ceil(
+            Math.sqrt(
+              (row.length * SHEET.aspect * (TRAIL.height + TRAIL.gap * 2)) /
+                (TRAIL.width + TRAIL.gap),
+            ),
+          ),
+        )
       : row.length;
   const cards: string[] = [];
   for (const [index, { item, x: at, width }] of row.entries()) {
@@ -332,7 +353,11 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
     looseY += size.height + TRAIL.gap;
   }
 
-  const card = open && drawn ? stops.find((stop) => stop.id === trailStop(open.id)) : undefined;
+  const card =
+    open && drawn
+      ? (stops.find((stop) => stop.id === trailStop(open.id)) ??
+        stops.find((stop) => stop.id === cards.at(-1)))
+      : undefined;
   const root = roots[0] && stops.find((stop) => stop.id === roots[0]);
   if (card && root) {
     card.moves.down = root.id;

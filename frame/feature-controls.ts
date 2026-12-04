@@ -138,7 +138,6 @@ export const DEBT: Readonly<Record<string, number>> = {
   "areas/components/AreaProjects.svelte": 1,
   "areas/components/AreaSwitcher.svelte": 6,
   "newtab/components/DeskDay.svelte": 2,
-  "newtab/components/DeskStack.svelte": 3,
   "newtab/components/NewTabAccount.svelte": 7,
   "tasks/components/TaskBulkBar.svelte": 2,
   "tasks/components/TaskCheck.svelte": 7,

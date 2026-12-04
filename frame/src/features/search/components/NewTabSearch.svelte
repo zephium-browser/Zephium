@@ -4,9 +4,8 @@
   import { reducedMotion } from "$shared/lib/motion";
   import { isComposing } from "$shared/lib/keyboard";
   import { IS_MAC } from "$shared/platform";
-  import { Cancel01Icon, Search01Icon } from "@hugeicons/core-free-icons";
+  import { Cancel01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
-  import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
   import AgentMark from "$shared/ui/AgentMark";
   import ResultList from "./ResultList.svelte";
@@ -93,6 +92,8 @@
   let asking = $derived(offered && !!desk?.ask.agent);
   let composer = $derived(offered ? (desk?.composer ?? null) : null);
   let attach = $derived(composer && !composer.disabled ? (composer.attach ?? null) : null);
+  /** The composer's own + and what already goes with the request, at the field's start. */
+  let plus = $derived(docked && composer && !composer.disabled ? (composer.lead ?? null) : null);
   let chips = $derived(asking ? (attach?.chips ?? []) : []);
   let said = $derived(composer?.text ?? "");
   let refusal = $state<string | null>(null);
@@ -223,9 +224,9 @@
   const LINE = 22;
   const LINES = 6;
   const PAD = 15;
-  /** The narrowest a character is drawn, so a line too short to wrap is known
+  /** The widest a character is drawn, so a line too short to wrap is known
    *  without asking the layout. */
-  const NARROW_CHAR = 4;
+  const WIDE_CHAR = 18;
   let lineWidth = 0;
   let grown = false;
   function fit() {
@@ -234,7 +235,7 @@
     const text = field.value;
     // Typing on one line never reads the layout: only words that could
     // reach a second line are measured.
-    if (!docked || (!text.includes("\n") && text.length * NARROW_CHAR < lineWidth)) {
+    if (!docked || (!text.includes("\n") && text.length * WIDE_CHAR < lineWidth)) {
       if (grown) {
         field.style.blockSize = "";
         field.style.overflowY = "";
@@ -504,15 +505,23 @@
           ? m.search_shortcut_label({ name: surface.activeShortcut.name })
           : m.search_web()}</label
     >
-    <span class="lead"
+    <!-- On a desk the + for what goes with a request stands first, Search or Agent: adding
+         something hands the words to the agent. Where no agent can take them, the engine does. -->
+    <span class="lead" data-plus={!!plus || undefined}
       >{#if attach}<AttachMenu
           offered={attach.offered}
           {loadMenu}
           onattach={attachKind}
-        />{:else if asking}<AgentMark size={16} quiet />{:else if docked}<Icon
-          icon={Search01Icon}
-          size={16}
-        />{:else}<EngineMenu
+        />{:else if plus}<span
+          class="plus"
+          role="presentation"
+          onpointerdowncapture={() => {
+            if (!asking) desk?.ask.set("agent");
+          }}
+          onkeydowncapture={(event) => {
+            if (!asking && (event.key === "Enter" || event.key === " ")) desk?.ask.set("agent");
+          }}>{@render plus()}</span
+        >{:else if asking}<AgentMark size={16} quiet />{:else}<EngineMenu
           query={surface.query}
           awake={focused || parked || active}
           {loadMenu}
@@ -594,9 +603,7 @@
       <!-- The engine or the model at the start, the switch between, the voice
            at the end. -->
       <div class="side start">
-        {#if asking}{@render desk?.picker?.()}{#if composer && !composer.disabled}{@render (
-              composer.model ?? composer.lead
-            )?.()}{/if}{:else}<EngineMenu
+        {#if asking}{#if composer && !composer.disabled}{@render composer.model?.()}{/if}{:else if plus}<EngineMenu
             query={surface.query}
             awake
             chip
@@ -606,7 +613,7 @@
           />{/if}
       </div>
       <div class="side end">
-        {#if asking}{#if composer && !composer.disabled}{@render (
+        {#if asking}{@render desk?.picker?.()}{#if composer && !composer.disabled}{@render (
               composer.voice ?? composer.trail
             )?.()}{/if}{:else if offered}<span class="hint"
             >{m.desk_field_agent_hint({ keys: IS_MAC ? "⌘↩" : "Ctrl+Enter" })}</span
@@ -706,6 +713,27 @@
     block-size: 52px;
   }
 
+  /* The + is a round plate: it sits closer to the notch's curve than a bare glyph would. */
+  .lead[data-plus] {
+    margin-inline-start: -8px;
+  }
+
+  .plus {
+    display: flex;
+    align-items: center;
+    min-inline-size: 0;
+  }
+
+  .plus :global(.agent-tools) {
+    gap: 4px;
+  }
+
+  /* Quiet at rest, a plate only under the pointer or while its panel is open. */
+  .plus :global(.bar-tool.small:not(:hover, [data-state="open"])) {
+    background: transparent;
+    box-shadow: none;
+  }
+
   textarea {
     flex: 1;
     box-sizing: border-box;
@@ -767,6 +795,14 @@
     align-items: center;
     gap: 2px;
     min-inline-size: 0;
+    container-type: inline-size;
+  }
+
+  /* Too narrow to name the model whole: its mark alone, never a clipped letter. */
+  @container (max-width: 132px) {
+    .side :global(.model-trigger .trigger-name) {
+      display: none;
+    }
   }
 
   .start {
@@ -785,16 +821,31 @@
     min-inline-size: 0;
   }
 
-  /* The model sits in the strip at its height, named alone: its effort is
-     one press away in the picker. */
-  .end :global(.model-trigger) {
+  /* The model sits in the strip at its height, named alone and as quiet as the
+     agent beside the switch: its effort is one press away in the picker. */
+  .side :global(.model-trigger) {
     flex-shrink: 1;
     min-inline-size: 0;
+    max-inline-size: 100%;
     block-size: 28px;
     line-height: 28px;
   }
 
-  .end :global(.trigger-level) {
+  .side :global(.model-trigger:not(:hover, [data-state="open"])) {
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .side :global(.trigger-level) {
+    display: none;
+  }
+
+  .side > :global(*) {
+    min-inline-size: 0;
+  }
+
+  /* Which agent takes the words, by its mark alone; its name is in the menu it opens. */
+  .end :global(.agent-picker .name) {
     display: none;
   }
 

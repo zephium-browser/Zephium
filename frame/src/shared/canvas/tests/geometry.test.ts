@@ -17,6 +17,7 @@ import {
   snap,
   stack,
   toCanvas,
+  tieRoute,
   toScreen,
   type FocusStop,
 } from "..";
@@ -138,6 +139,29 @@ describe("lines", () => {
       elbow({ x: 10, y: 10 }, { x: 200, y: 110 }),
     );
     expect(routedPoints(route)).toBe(route.points);
+  });
+
+  test("a tie between two free things turns only at right angles", () => {
+    const route = tieRoute({ x: 0, y: 0 }, "right", { x: 200, y: 120 }, "left");
+    expect(route).toEqual([
+      { x: 0, y: 0 },
+      { x: 20, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 120 },
+      { x: 180, y: 120 },
+      { x: 200, y: 120 },
+    ]);
+    for (let index = 1; index < route.length; index++) {
+      const [a, b] = [route[index - 1]!, route[index]!];
+      expect(a.x === b.x || a.y === b.y).toBe(true);
+    }
+    expect(tieRoute({ x: 0, y: 40 }, "right", { x: 90, y: 40 }, "left")).toEqual([
+      { x: 0, y: 40 },
+      { x: 90, y: 40 },
+    ]);
+    const down = tieRoute({ x: 0, y: 0 }, "bottom", { x: 60, y: 200 }, "left");
+    expect(down.at(-2)).toEqual({ x: 40, y: 200 });
+    expect(down[2]).toEqual({ x: 0, y: 200 });
   });
 
   test("a branch curve leaves and arrives level, and is straight when both ends are", () => {

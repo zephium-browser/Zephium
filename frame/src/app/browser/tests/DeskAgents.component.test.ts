@@ -272,13 +272,10 @@ test("the card's options button offers the same, and a refusal says so", async (
   expect(cardOf("s-docs")).not.toBeNull();
 });
 
-test("Add starts a coding agent on this desk", async () => {
+test("the island starts a coding agent on this desk by its own mark", async () => {
   agentNative.sessions = [];
   open = await openAgentDesk();
-  await expect.element(page.getByRole("button", { name: "Add", exact: true })).toBeEnabled();
-  await page.getByRole("button", { name: "Add", exact: true }).click();
-  await expect.element(page.getByText("Agents", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Claude Code", exact: true }).click();
+  await page.getByRole("button", { name: "Start Claude Code", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New agent session" });
   await expect.element(sheet).toBeVisible();
   await sheet.getByRole("button", { name: "Start session" }).click();
@@ -307,8 +304,7 @@ test("a start from the desk is one card native placed, opening on a calm wait", 
     if (document.body.textContent?.includes(gone)) sawGone = true;
   });
   watch.observe(document.body, { childList: true, subtree: true, characterData: true });
-  await page.getByRole("button", { name: "Add", exact: true }).click();
-  await page.getByRole("button", { name: "Codex", exact: true }).click();
+  await page.getByRole("button", { name: "Start Codex", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New agent session" });
   await expect.element(sheet).toBeVisible();
   await sheet.getByRole("button", { name: "Start session" }).click();
@@ -344,14 +340,33 @@ test("a start from the desk is one card native placed, opening on a calm wait", 
   expect(document.body.textContent).not.toContain("Discard unsaved arrangement");
 });
 
-test("Add lists the installed agents and one to continue", async () => {
+test("the island shows the installed agents, and Add offers one to continue", async () => {
   agentNative.sessions = [];
   open = await openAgentDesk();
+  const tools = page.getByRole("toolbar", { name: "Desk tools" });
+  for (const name of ["Ask Zephium", "Start Codex", "Start Claude Code"])
+    await expect.element(tools.getByRole("button", { name, exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Add", exact: true }).click();
-  await expect.element(page.getByRole("button", { name: "Codex", exact: true })).toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "Continue one already running", exact: true }))
     .toBeVisible();
+});
+
+test("an agent not on this computer stands back on the island and says how to add it", async () => {
+  agentNative.sessions = [];
+  agentNative.codexOnly = true;
+  open = await openAgentDesk();
+  const tools = page.getByRole("toolbar", { name: "Desk tools" });
+  await expect
+    .element(tools.getByRole("button", { name: "Start Codex", exact: true }))
+    .toBeVisible();
+  const missing = tools.getByRole("button", {
+    name: "Claude Code isn’t on this computer yet",
+    exact: true,
+  });
+  await missing.click();
+  await expect.element(page.getByText("npm install -g @anthropic-ai/claude-code")).toBeVisible();
+  expect(agentNative.calls.find(([kind]) => kind === "start")).toBeUndefined();
 });
 
 test("the field's Agent mode starts the chosen coding agent on this desk", async () => {
@@ -494,6 +509,17 @@ for (const theme of ["light", "dark"]) {
     await three();
     await settle();
     await page.screenshot({ path: `${shots}/three-${theme}.png` });
+  }, 60_000);
+
+  test(`look: an agent to add, ${theme}`, async () => {
+    await look(theme);
+    agentNative.codexOnly = true;
+    await three();
+    await page
+      .getByRole("button", { name: "Claude Code isn’t on this computer yet", exact: true })
+      .click();
+    await settle();
+    await page.screenshot({ path: `${shots}/missing-${theme}.png` });
   }, 60_000);
 
   test(`look: a pair with its back loop mid-round, ${theme}`, async () => {
