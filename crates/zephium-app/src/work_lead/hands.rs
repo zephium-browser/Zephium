@@ -42,6 +42,7 @@ pub(crate) struct SharedBrowser<B> {
     searches: tokio::sync::Semaphore,
     sites: Mutex<Vec<(String, std::sync::Arc<tokio::sync::Semaphore>)>>,
     entries: EntryDesk,
+    reads: Mutex<std::collections::BTreeMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 }
 impl<B> SharedBrowser<B> {
     pub(crate) fn new(browser: B) -> Self {
@@ -51,8 +52,46 @@ impl<B> SharedBrowser<B> {
             searches: tokio::sync::Semaphore::new(LIVE_SEARCHES),
             sites: Mutex::new(Vec::new()),
             entries: EntryDesk::default(),
+            reads: Mutex::default(),
         }
     }
+    // Overlapping batches take page locks in URL order, then look up the durable result.
+    // The map holds no page content and removes idle locks before every lookup.
+    async fn lock_reads(&self, requests: &[Request]) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+        let urls: BTreeSet<_> = requests
+            .iter()
+            .filter_map(|request| match &request.kind {
+                WorkStepKindV1::Read {
+                    url, goal: None, ..
+                } => Some(url),
+                _ => None,
+            })
+            .collect();
+        let locks: Vec<_> = {
+            let mut reads = self
+                .reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            reads.retain(|_, lock| lock.strong_count() > 0);
+            urls.into_iter()
+                .map(|url| {
+                    let weak = reads.entry(url.clone()).or_default();
+                    if let Some(lock) = weak.upgrade() {
+                        return lock;
+                    }
+                    let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+                    *weak = std::sync::Arc::downgrade(&lock);
+                    lock
+                })
+                .collect()
+        };
+        let mut guards = Vec::with_capacity(locks.len());
+        for lock in locks {
+            guards.push(lock.lock_owned().await);
+        }
+        guards
+    }
+
     fn site_lane(&self, site: &str) -> std::sync::Arc<tokio::sync::Semaphore> {
         let mut sites = self
             .sites
@@ -282,6 +321,7 @@ where
             run.profile,
             run.probe.clone(),
             run.grant.clone(),
+            run.page_budget.clone(),
             limits,
             attempt.node().outputs[0].name.clone(),
             objective,
@@ -333,6 +373,7 @@ where
         requests: Vec<Request>,
     ) -> Result<Vec<(String, String, bool)>, WorkAttemptStatus> {
         let _reading = self.run.begin_reads();
+        let _pages = self.browser.lock_reads(&requests).await;
         let projection = self
             .run
             .probe
@@ -358,13 +399,14 @@ where
         if crate::work_agent::has_private_blocks(&projection) {
             self.run.mark_private();
         }
-        let mut refused = Vec::new();
-        let mut admitted = Vec::with_capacity(requests.len());
+        let mut results = Vec::new();
+        let mut admitted: Vec<Request> = Vec::with_capacity(requests.len());
+        let mut duplicates = Vec::new();
         for request in requests {
             if matches!(&request.kind, WorkStepKindV1::Search { query } | WorkStepKindV1::Discover { query, .. }
                 if crate::work_agent::query_discloses(query, &private))
             {
-                refused.push((
+                results.push((
                     request.call,
                     "A search would repeat private page content and was not sent.".into(),
                     true,
@@ -372,8 +414,47 @@ where
                 continue;
             }
             if let WorkStepKindV1::Read { url, .. } = &request.kind {
+                if matches!(request.kind, WorkStepKindV1::Read { goal: None, .. }) {
+                    if self.run.skipped(url) {
+                        results.push((
+                            request.call,
+                            crate::work_agent::walls::SKIPPED.into(),
+                            true,
+                        ));
+                        continue;
+                    }
+                    if let Some(prior) = admitted.iter().find(|prior| prior.kind == request.kind) {
+                        duplicates.push((request.call, prior.call.clone()));
+                        continue;
+                    }
+                    if let Some((execution, step)) = projection
+                        .executions
+                        .iter()
+                        .filter(|e| e.id == self.run.probe.execution())
+                        .find_map(|e| {
+                            e.steps
+                                .iter()
+                                .find(|step| {
+                                    step.kind == request.kind
+                                        && step.status == WorkStepStatus::Succeeded
+                                        && !step.artifacts.is_empty()
+                                        && !crate::work_agent::private_page_step(step)
+                                })
+                                .map(|step| (e, step))
+                        })
+                    {
+                        let driver = self.driver.lock().await;
+                        let (digest, _) = self.digest(execution, step, &[], &driver);
+                        results.push((
+                            request.call,
+                            format!("This page was already read.\n{digest}"),
+                            false,
+                        ));
+                        continue;
+                    }
+                }
                 if self.run.browser_down() {
-                    refused.push((
+                    results.push((
                         request.call,
                         format!("Failed: {NOT_READY}; pages cannot open in this request now"),
                         true,
@@ -381,14 +462,18 @@ where
                     continue;
                 }
                 if let Err(why) = self.run.admit_address(url, self.part).await {
-                    refused.push((request.call, why, true));
+                    results.push((request.call, why, true));
                     continue;
                 }
             }
             admitted.push(request);
         }
-        let mut results = self.run_admitted(admitted).await?;
-        results.extend(refused);
+        results.extend(self.run_admitted(admitted).await?);
+        for (call, original) in duplicates {
+            if let Some((_, content, error)) = results.iter().find(|(id, ..)| id == &original) {
+                results.push((call, content.clone(), *error));
+            }
+        }
         Ok(results)
     }
 
@@ -465,7 +550,7 @@ where
                     && !driver.works_as_person(site)
             })
             .collect();
-        let mut gate = |probe: WorkAttemptProbe, request: WorkAgentBrowseRequest| {
+        let mut gate = |mut probe: WorkAttemptProbe, request: WorkAgentBrowseRequest| {
             let lane = match &request.step {
                 WorkStepKindV1::Read {
                     url, goal: Some(_), ..
@@ -504,6 +589,17 @@ where
                     Some((lane, permits)) => lane.acquire_many(*permits).await.ok(),
                     None => None,
                 };
+                let _page = browser.pages.acquire().await.ok();
+                let public_page = (request.session == crate::work_sites::SiteSession::Private)
+                    .then(crate::work_agent::walls::PublicPageDeadline::default);
+                if let Some(page) = &public_page {
+                    let read_only =
+                        !matches!(request.step, WorkStepKindV1::Read { goal: Some(_), .. });
+                    probe.limit_public_page(page.clone(), read_only);
+                    if let Some(port) = &request.confirm {
+                        port.limit_public_page(page.clone());
+                    }
+                }
                 let future = {
                     let mut browser = browser
                         .browser
@@ -511,8 +607,11 @@ where
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     (browser)(probe, request)
                 };
-                let _page = browser.pages.acquire().await.ok();
-                future.await
+                let mut result = future.await?;
+                if public_page.is_some_and(|page| page.reached().is_some()) {
+                    crate::work_agent::walls::skip(&mut result);
+                }
+                Ok(result)
             }
         };
         let kinds: Vec<WorkStepKindV1> = requests.iter().map(|r| r.kind.clone()).collect();
@@ -651,6 +750,14 @@ where
                             )
                         })
                         .collect::<Vec<_>>();
+                    if step.note.as_deref() == Some(crate::work_agent::walls::SKIPPED) {
+                        if let WorkStepKindV1::Read { url, .. } = &request.kind {
+                            self.run.skip_page(url);
+                        }
+                        if let WorkStepKindV1::Read { url, .. } = &step.kind {
+                            self.run.skip_page(url);
+                        }
+                    }
                     self.digest(execution, step, &asked, &driver)
                 }
                 _ => (
@@ -743,13 +850,10 @@ where
                 // or their own day, inbox or tasks): a store they shop in is
                 // read as anyone sees it, never asked about, even when it
                 // holds their cookies.
-                let mine = request.mine
-                    && (self.run.trusts(&site)
-                        || self.run.asked_to_save(&site)
-                        || super::skills::about_own_apps(&self.run.said())
-                        || super::route::site(site.split('.').next().unwrap_or_default())
-                            .is_some());
-                if !(mine || self.personal || crate::work_sites::personal_page(url)) {
+                let named = crate::work_agent::names_site(&self.run.said(), &site);
+                if !(named
+                    && (request.mine || self.personal || crate::work_sites::personal_page(url)))
+                {
                     if !public.contains(&site) {
                         public.push(site);
                     }
@@ -881,16 +985,31 @@ where
                         out.push_str(&self.results(record));
                         return (out, failed);
                     }
-                    let answer: String = record
+                    let wall = |url: &str, title: &str| {
+                        self.run.skipped(url) || crate::work_agent::walls::heading(title)
+                    };
+                    if record
                         .evidence
-                        .answer
-                        .chars()
-                        .take(SEARCH_ANSWER_CHARS)
-                        .collect();
-                    out.push_str(answer.trim());
+                        .citations
+                        .iter()
+                        .any(|c| wall(&c.url, &c.title))
+                    {
+                        out.push_str("A search source was blocked. Read an accessible result for its findings.");
+                    } else {
+                        let answer: String = record
+                            .evidence
+                            .answer
+                            .chars()
+                            .take(SEARCH_ANSWER_CHARS)
+                            .collect();
+                        out.push_str(answer.trim());
+                    }
                     out.push_str("\nSources:\n");
                     let mut seen = BTreeSet::new();
                     for (index, citation) in record.evidence.citations.iter().enumerate() {
+                        if wall(&citation.url, &citation.title) {
+                            continue;
+                        }
                         if seen.len() >= SEARCH_SOURCES || !seen.insert(citation.url.clone()) {
                             continue;
                         }
@@ -932,8 +1051,7 @@ where
                     })
                     .sum();
                 crate::work_trace::record(format_args!(
-                    "work: phase=page site={} task={} status={:?} wall_ms={} calls={} actions={} tokens={} records={} artifacts={} outcome={:?}",
-                    crate::work_sites::site_of(url).unwrap_or_default(),
+                    "work: phase=page task={} status={:?} wall_ms={} calls={} actions={} tokens={} records={} artifacts={} outcome={:?}",
                     goal.is_some(),
                     step.status,
                     measured.map_or(0, |m| m.wall_millis),
@@ -1044,6 +1162,9 @@ where
             .enumerate()
             .take(SEARCH_SOURCES)
         {
+            if self.run.skipped(&result.url) || crate::work_agent::walls::heading(&result.title) {
+                continue;
+            }
             let key = self.run.cite(
                 WorkEvidenceLink {
                     extraction_id: record.id,
@@ -1134,13 +1255,16 @@ where
             if let Some(homepage) = &subject.homepage {
                 self.run.allow_url(homepage);
                 line.push_str(&format!(" · url {homepage}"));
+                if let Some(host) = crate::work_sites::site_of(homepage) {
+                    line.push_str(&format!(" · site {host}"));
+                }
             }
             for image in &subject.image_candidates {
                 self.run.allow_url(image);
                 line.push_str(&format!(" · photo {image}"));
             }
             if subject.image_candidates.is_empty() {
-                let page = subject.homepage.as_deref().and_then(url_path);
+                let page = subject.homepage.as_deref().and_then(product_url);
                 if let Some((_, image, key)) =
                     facts.iter().find(|(path, ..)| Some(path) == page.as_ref())
                 {
@@ -1328,11 +1452,10 @@ impl WorkPublicSearchProvider for SearchLane<'_> {
     }
 }
 
-fn url_path(url: &str) -> Option<String> {
-    url::Url::parse(url)
-        .ok()
-        .map(|url| url.path().trim_end_matches('/').to_ascii_lowercase())
-        .filter(|path| !path.is_empty())
+fn product_url(address: &str) -> Option<String> {
+    let mut url = url::Url::parse(address).ok()?;
+    url.set_fragment(None);
+    Some(url.to_string())
 }
 
 /// Each item's page and picture in a page's structured-data facts
@@ -1351,7 +1474,7 @@ fn facts_pictures(text: &str) -> Vec<(String, String)> {
                     .map(|(_, v)| v.trim())
                     .filter(|v| v.starts_with("https://"))
             };
-            Some((url_path(find("url")?)?, find("image")?.to_owned()))
+            Some((product_url(find("url")?)?, find("image")?.to_owned()))
         })
         .collect()
 }
@@ -1676,7 +1799,7 @@ mod tests {
         assert_eq!(
             facts_pictures(facts),
             [(
-                "/en-us/product/london-21034".to_owned(),
+                "https://www.lego.com/en-us/product/london-21034".to_owned(),
                 "https://www.lego.com/cdn/a/21034.jpg?width=800".to_owned()
             )]
         );

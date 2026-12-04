@@ -249,6 +249,163 @@ pub(super) fn extends(before: &Data, after: &Data) -> bool {
     }
 }
 
+/// Keep the prefix that the person saw, including the previous evidence indices.
+/// A sheet row can correct a filled value only with a newly grounded citation.
+pub(super) fn keeps_published(
+    before: &zephium_core::work::artifact::WorkArtifactV1,
+    after: &super::objects::Proposed,
+) -> bool {
+    if !after.evidence.starts_with(&before.evidence) {
+        return false;
+    }
+    match (&before.data, &after.data) {
+        (
+            Data::Sheet {
+                columns,
+                rows,
+                note,
+            },
+            Data::Sheet {
+                columns: next,
+                rows: added,
+                note: new_note,
+            },
+        ) => {
+            note.as_ref()
+                .is_none_or(|n| new_note.as_ref().is_some_and(|s| s.starts_with(n)))
+                && next.starts_with(columns)
+                && added.len() >= rows.len()
+                && rows.iter().zip(added).all(|(old, new)| {
+                    let corrected = new.source.is_some_and(|s| {
+                        after.evidence.get(usize::from(s)).is_some_and(|source| {
+                            old.source.and_then(|s| before.evidence.get(usize::from(s)))
+                                != Some(source)
+                        })
+                    });
+                    new.cells.len() >= old.cells.len()
+                        && old.cells.first() == new.cells.first()
+                        && (old.entity.is_none() || old.entity == new.entity)
+                        && (old.source.is_none() || old.source == new.source || corrected)
+                        && old
+                            .cells
+                            .iter()
+                            .zip(&new.cells)
+                            .all(|(a, b)| a.is_empty() || a == b || (corrected && !b.is_empty()))
+                })
+        }
+        (
+            Data::Reply {
+                headline,
+                text,
+                figures,
+                points,
+            },
+            Data::Reply {
+                headline: h,
+                text: t,
+                figures: f,
+                points: p,
+            },
+        ) => {
+            h.starts_with(headline)
+                && t.starts_with(text)
+                && f.starts_with(figures)
+                && p.starts_with(points)
+        }
+        (
+            Data::Picks { items, facet },
+            Data::Picks {
+                items: next,
+                facet: f,
+            },
+        ) => f == facet && next.starts_with(items),
+        (
+            Data::List { items, style },
+            Data::List {
+                items: next,
+                style: s,
+            },
+        ) => s == style && next.starts_with(items),
+        (
+            Data::Plan {
+                steps,
+                calendar,
+                checkable,
+                total,
+            },
+            Data::Plan {
+                steps: next,
+                calendar: c,
+                checkable: k,
+                total: t,
+            },
+        ) => {
+            calendar == c
+                && checkable == k
+                && (total.is_none() || total == t)
+                && next.starts_with(steps)
+        }
+        (
+            Data::Diagram {
+                nodes,
+                edges,
+                layers,
+            },
+            Data::Diagram {
+                nodes: n,
+                edges: e,
+                layers: l,
+            },
+        ) => n.starts_with(nodes) && e.starts_with(edges) && l.starts_with(layers),
+        (
+            Data::Plot {
+                style,
+                x,
+                y,
+                series,
+                headline,
+                basis,
+                knowledge,
+            },
+            Data::Plot {
+                style: s,
+                x: nx,
+                y: ny,
+                series: next,
+                headline: h,
+                basis: b,
+                knowledge: k,
+            },
+        ) => {
+            s == style
+                && x == nx
+                && y == ny
+                && basis == b
+                && k == knowledge
+                && (headline.is_none() || headline == h)
+                && next.len() >= series.len()
+                && series
+                    .iter()
+                    .zip(next)
+                    .all(|(a, b)| b.name == a.name && b.points.starts_with(&a.points))
+        }
+        _ => before.data == after.data,
+    }
+}
+
+pub(super) fn comparison_subjects(data: &Data) -> std::collections::BTreeSet<String> {
+    let names: Vec<_> = match data {
+        Data::Sheet { rows, .. } => rows.iter().filter_map(|row| row.cells.first()).collect(),
+        Data::Picks { items, .. } => items.iter().map(|item| &item.name).collect(),
+        _ => return Default::default(),
+    };
+    names
+        .into_iter()
+        .map(|name| name.trim().to_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
 /// What stood keeps its citations; a new row brings its own, unless a retry
 /// already left out a citation its page does not hold.
 pub(super) fn keeps_sources(
@@ -326,5 +483,16 @@ mod tests {
         assert!(extends(&before.data, &after.data));
         assert!(!keeps_sources(&before, &after, false));
         assert!(keeps_sources(&before, &after, true));
+        let mut correction = after;
+        correction.data = phones(json!([{"cells":["iPhone 17 Pro","999"],"source":0}]));
+        assert!(!keeps_published(&before, &correction));
+        correction.evidence.push(WorkEvidenceLink {
+            extraction_id: WorkArtifactId::generate(),
+            source_id: 1,
+        });
+        correction.data = phones(json!([{"cells":["iPhone 17 Pro","999"],"source":1}]));
+        assert!(keeps_published(&before, &correction));
+        correction.data = phones(json!([{"cells":["iPhone 17 Pro",""],"source":1}]));
+        assert!(!keeps_published(&before, &correction));
     }
 }

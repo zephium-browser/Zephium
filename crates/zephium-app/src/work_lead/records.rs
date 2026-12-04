@@ -618,12 +618,11 @@ impl Records {
                             continue;
                         }
                         if !has_price
+                            && text.chars().count()
+                                <= zephium_core::work::objects::limit::PICK_PRICE
                             && super::found::price_rank(&criterion.name.to_lowercase()).is_some()
                         {
-                            let mut price = json!({"display": super::objects::words_within(
-                                &text,
-                                zephium_core::work::objects::limit::PICK_PRICE,
-                            )});
+                            let mut price = json!({"display": text});
                             if let WorkCellValue::Money {
                                 amount, currency, ..
                             } = &cell.value

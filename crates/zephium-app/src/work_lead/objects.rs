@@ -320,11 +320,7 @@ fn items_mut(data: &mut Value, mut f: impl FnMut(&mut Map<String, Value>)) {
 /// their words, and text past its limit ends at a sentence, the rest moving
 /// to points while they have room.
 fn shape_reply(data: &mut Value) {
-    use zephium_core::work::objects::limit::REPLY_HEADLINE;
-    use zephium_core::work::objects::limit::{REPLY_POINT, REPLY_POINTS, REPLY_TEXT};
-    if let Some(Value::String(headline)) = data.get_mut("headline") {
-        *headline = words_within(headline, REPLY_HEADLINE);
-    }
+    use zephium_core::work::objects::limit::{REPLY_POINTS, REPLY_TEXT};
     let Some(text) = data.get("text").and_then(Value::as_str).map(str::to_owned) else {
         return;
     };
@@ -391,7 +387,7 @@ fn shape_reply(data: &mut Value) {
         .into_iter()
         .filter(|point| !point.trim().is_empty())
         .take(REPLY_POINTS)
-        .map(|point| Value::String(words_within(&point, REPLY_POINT)))
+        .map(Value::String)
         .collect();
     data["text"] = Value::String(text);
     if !points.is_empty() || data.get("points").is_some() {
@@ -453,20 +449,9 @@ fn sentences_within(text: &str, max: usize) -> (String, Vec<String>) {
         taken += 1;
     }
     if kept.is_empty() {
-        return (words_within(text, max), vec![]);
+        return (text.to_owned(), vec![]);
     }
     (kept, sentences.split_off(taken))
-}
-
-/// At most `max` characters, cut between words with an ellipsis.
-pub(crate) fn words_within(text: &str, max: usize) -> String {
-    let text = text.trim();
-    if text.chars().count() <= max {
-        return text.to_owned();
-    }
-    let cut: String = text.chars().take(max.saturating_sub(1)).collect();
-    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
-    format!("{}…", cut.trim_end_matches([',', ';', ':', ' ']))
 }
 
 fn normalize(kind: &str, data: &mut Value) {
@@ -636,7 +621,7 @@ pub(crate) fn propose(
     if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS || title.contains('\n') {
         return Err((
             format!(
-                "title is {} characters; it is one line of 1 to {MAX_TITLE_CHARS}",
+                "title is {} characters; it is one line of 1 to {MAX_TITLE_CHARS}. Rewrite it shorter, complete, without an ellipsis.",
                 title.chars().count()
             ),
             ObjectRefusal::Title,
@@ -803,7 +788,19 @@ pub(crate) fn propose(
         let Some(fault) = parsed.lead_fault(evidence.len()) else {
             break parsed;
         };
-        if clipped < MAX_CLIPS && super::schema::clip_within(&mut data, &fault, words_within) {
+        if matches!(
+            fault.found,
+            Some(zephium_core::work::objects::WorkTextFound::Characters(_))
+        ) {
+            return Err((
+                format!(
+                    "{kind}: {}. Rewrite it shorter, complete, without an ellipsis.",
+                    fault.describe()
+                ),
+                ObjectRefusal::Field(fault.field),
+            ));
+        }
+        if clipped < MAX_CLIPS && super::schema::join_lines(&mut data, &fault) {
             clipped += 1;
             continue;
         }
@@ -818,6 +815,24 @@ pub(crate) fn propose(
             ObjectRefusal::Field(fault.field),
         ));
     };
+    if let WorkArtifactDataV1::Reply {
+        headline,
+        text,
+        points,
+        ..
+    } = &data
+    {
+        if [headline, text]
+            .into_iter()
+            .chain(points)
+            .any(|line| line.trim_end().ends_with(['…']) || line.trim_end().ends_with("..."))
+        {
+            return Err((
+                "reply: Rewrite it shorter, complete, without an ellipsis.".into(),
+                ObjectRefusal::Shape,
+            ));
+        }
+    }
     if evidence.is_empty() && data.claims_observed_links() {
         return Err((
             format!("{kind}: pictures and links must come from sources; list the keys they came from in sources"),
@@ -1620,12 +1635,15 @@ mod tests {
     #[test]
     fn a_reply_written_as_markdown_is_set_not_refused() {
         let mut data = json!({
-            "headline": "Svelte 5.40 adds attachments, async components and a new way to read state across files",
+            "headline": "Svelte 5.40 adds attachments and async components",
             "text": "## What changed\nSvelte 5.40 is out. See [the release notes](https://svelte.dev/blog).\n\n- Attachments replace actions\n- Async components\n1. Faster hydration",
         });
         normalize("reply", &mut data);
         let headline = data["headline"].as_str().unwrap();
-        assert!(headline.chars().count() <= 80 && headline.ends_with('…'));
+        assert_eq!(
+            headline,
+            "Svelte 5.40 adds attachments and async components"
+        );
         assert_eq!(
             data["text"],
             "What changed\nSvelte 5.40 is out. See the release notes."
