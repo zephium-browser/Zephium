@@ -163,7 +163,14 @@ pub(crate) fn depth_fault(run: &WorkExecutionFact) -> Option<&'static str> {
             cited.extend(a.evidence.iter().map(|link| link.extraction_id));
         }
     }
-    (cited.is_empty() || reads.values().any(|ids| !ids.is_empty() && ids.is_disjoint(&cited))).then_some("Two or more sources were read. Place a structured result with the fields and citations those sources support, then finish with the verdict and one line for anything unverified.")
+    // Pages read and passed over stay in Sources: the result must stand on
+    // at least two of them, not on every page the run happened to open.
+    let readable = reads.values().filter(|ids| !ids.is_empty()).count();
+    let covered = reads
+        .values()
+        .filter(|ids| !ids.is_empty() && !ids.is_disjoint(&cited))
+        .count();
+    (cited.is_empty() || covered < readable.min(2)).then_some("Two or more sources were read. Place a structured result with the fields and citations those sources support, then finish with the verdict and one line for anything unverified.")
 }
 
 fn extends_labels<'a>(
@@ -242,9 +249,12 @@ pub(super) fn extends(before: &Data, after: &Data) -> bool {
     }
 }
 
+/// What stood keeps its citations; a new row brings its own, unless a retry
+/// already left out a citation its page does not hold.
 pub(super) fn keeps_sources(
     before: &zephium_core::work::artifact::WorkArtifactV1,
     after: &super::objects::Proposed,
+    lenient: bool,
 ) -> bool {
     if !before
         .evidence
@@ -264,9 +274,57 @@ pub(super) fn keeps_sources(
                 Some(old) => old
                     .source
                     .is_none_or(|i| source == before.evidence.get(usize::from(i))),
-                None => source.is_some(),
+                None => lenient || source.is_some(),
             }
         });
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use zephium_core::work::{
+        artifact::{WorkArtifactV1, WorkEvidenceLink},
+        WorkAttemptId, WorkExecutionId, WorkPlanNodeId,
+    };
+
+    fn phones(rows: serde_json::Value) -> Data {
+        serde_json::from_value(json!({
+            "kind": "sheet",
+            "columns": [{"label": "Phone", "kind": "entity"}, {"label": "Price", "kind": "money"}],
+            "rows": rows,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_follow_up_row_a_retry_left_uncited_still_extends_the_result() {
+        let link = WorkEvidenceLink {
+            extraction_id: WorkArtifactId::generate(),
+            source_id: 1,
+        };
+        let before: WorkArtifactV1 = serde_json::from_value(json!({
+            "version": 1, "id": WorkArtifactId::generate(), "execution": WorkExecutionId::generate(),
+            "node": WorkPlanNodeId::generate(), "attempt": WorkAttemptId::generate(),
+            "output": "result", "title": "Phones", "review": "source_mapped_needs_review",
+            "presentation": "automatic", "general_knowledge": false,
+            "evidence": [link.clone()],
+            "data": phones(json!([{"cells": ["iPhone 17 Pro", "$1,099"], "source": 0}])),
+        }))
+        .unwrap();
+        let after = super::super::objects::Proposed {
+            title: "Phones".into(),
+            data: phones(json!([
+                {"cells": ["iPhone 17 Pro", "$1,099"], "source": 0},
+                {"cells": ["Galaxy S26 Ultra", "$1,299"]},
+            ])),
+            evidence: vec![link],
+            left_out: vec![],
+        };
+        assert!(extends(&before.data, &after.data));
+        assert!(!keeps_sources(&before, &after, false));
+        assert!(keeps_sources(&before, &after, true));
+    }
 }

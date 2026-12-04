@@ -1,11 +1,8 @@
 import { formatValue } from "$shared/ui/data/Chart";
+import { yesNo } from "./sheet-fit";
 import type { SheetColumn, SheetView } from "./types";
 
-type YesNo = "yes" | "no" | "partial" | "unknown";
-export const yesNo = (text: string): YesNo => {
-  const value = text.trim().toLowerCase();
-  return value === "yes" || value === "no" || value === "partial" ? value : "unknown";
-};
+export { filled, fitColumns, sheetWidth, yesNo } from "./sheet-fit";
 
 /** "4/5", "4.5 / 5", "9/10": a score and its scale. */
 export function rating(text: string): { value: number; max: number } | null {
@@ -81,82 +78,6 @@ export function host(url: string): string {
   } catch {
     return url;
   }
-}
-
-/** A column that says something in some row: one empty in every row is left out. */
-export function filled(sheet: Pick<SheetView, "columns" | "rows">, index: number): boolean {
-  const column = sheet.columns[index];
-  return sheet.rows.some((row) => {
-    const cell = (row.cells[index] ?? "").trim();
-    return !!cell && !(column?.kind === "yes_no" && yesNo(cell) === "unknown");
-  });
-}
-
-/** The room a typed column takes at reading size, padding included. */
-const ROOM: Partial<Record<SheetColumn["kind"], number>> = {
-  money: 104,
-  number: 88,
-  percent: 80,
-  duration: 96,
-  date: 120,
-  yes_no: 72,
-  rating: 104,
-  tag: 128,
-  link: 160,
-};
-/** Kinds that say the most in the least room, first; text follows, shortest first. */
-const TELLING: SheetColumn["kind"][] = [
-  "money",
-  "yes_no",
-  "rating",
-  "number",
-  "percent",
-  "duration",
-  "tag",
-  "date",
-  "entity",
-  "link",
-];
-/** A character of body text, a cell's padding, the widest a text column grows before it wraps. */
-const CHAR = 7;
-const PAD = 24;
-const MEASURE = 240;
-
-/**
- * The columns a sheet shows in the width it has, in their own order: its
- * subject always, then the typed columns that say most in least room, then
- * text, shortest first. What does not fit waits behind "more columns".
- */
-export function fitColumns(sheet: Pick<SheetView, "columns" | "rows">, width: number): number[] {
-  // A heading wraps between its words: a column needs its longest word, not its whole name.
-  const word = (index: number) =>
-    Math.max(0, ...(sheet.columns[index]?.label ?? "").split(/\s+/u).map((part) => part.length));
-  const longest = (index: number) =>
-    Math.max(word(index), ...sheet.rows.map((row) => (row.cells[index] ?? "").trim().length));
-  const room = (index: number) => {
-    const fixed = ROOM[sheet.columns[index]!.kind];
-    if (fixed) return Math.max(fixed, word(index) * CHAR + PAD);
-    // Text wraps: it needs its longest word and a fair measure, not its whole length.
-    return Math.min(MEASURE, Math.max(96, Math.ceil(longest(index) * 0.55) * CHAR)) + PAD;
-  };
-  const rank = (index: number) => {
-    const kind = sheet.columns[index]!.kind;
-    return TELLING.includes(kind) ? TELLING.indexOf(kind) : TELLING.length + longest(index) / 100;
-  };
-  const candidates = sheet.columns
-    .map((_, index) => index)
-    .slice(1)
-    .filter((index) => filled(sheet, index))
-    .sort((a, b) => rank(a) - rank(b) || a - b);
-  let left = width - Math.min(220, longest(0) * CHAR + 40);
-  const kept: number[] = [];
-  for (const index of candidates) {
-    const need = room(index);
-    if (need > left) continue;
-    kept.push(index);
-    left -= need;
-  }
-  return kept.sort((a, b) => a - b);
 }
 
 /** The subject that is best on most of the measures the sheet marks best, if one is. */

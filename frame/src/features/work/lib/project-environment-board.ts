@@ -241,8 +241,13 @@ function leadEntries(
       continue;
     }
     const newest = all.get(newestOf(reference.artifact))!;
-    const parent = newest.artifact.revises ? all.get(newest.artifact.revises) : undefined;
-    const at = newest.artifact.id !== reference.artifact ? ulidTime(newest.execution.id) : null;
+    // What changed is shown against the version an earlier request left: the
+    // agent shaping its own object within one request is not an update.
+    let parent = newest.artifact.revises ? all.get(newest.artifact.revises) : undefined;
+    while (parent?.execution.id === newest.execution.id && parent.artifact.revises)
+      parent = all.get(parent.artifact.revises);
+    if (parent?.execution.id === newest.execution.id) parent = undefined;
+    const at = parent ? ulidTime(newest.execution.id) : null;
     entries.push({
       element: element.id,
       artifact: newest.artifact,

@@ -200,6 +200,18 @@ export type BoardScene = {
   media?: Map<string, MediaAssetV1>;
 };
 
+/** A real run as the probe left it, placed as organize places it. */
+export function runScene(name: string, projection: WorkRuntimeProjection): BoardScene {
+  const built = scene(name, projection.executions);
+  const [id, own] = [...built.objectives][0]!;
+  return {
+    ...built,
+    objectives: new Map([
+      [id, { ...own, work: { ...own.work, objective: projection.work.objective } }],
+    ]),
+  };
+}
+
 /** A work whose runs placed what organize places, element by element, pictures where a subject has one. */
 function scene(
   name: string,

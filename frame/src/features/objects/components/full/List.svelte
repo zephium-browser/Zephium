@@ -7,6 +7,7 @@
   import Mark from "./Mark.svelte";
   import Title from "./Title.svelte";
   import Checklist from "./Checklist.svelte";
+  import Inline from "./Inline.svelte";
   import { ArrowUpRight01Icon, Tick02Icon } from "../../lib/icons";
   import { objectFoot, type ObjectFoot } from "../../lib/host";
   /**
@@ -89,7 +90,7 @@
                       >{/if}{#if item.due}<span class="due">{item.due}</span>{/if}
                   </span>{/if}
               </div>
-              {#if item.detail}<p class="detail">{item.detail}</p>{/if}
+              {#if item.detail}<p class="detail"><Inline text={item.detail} plain /></p>{/if}
               {#if item.from}
                 {@const from = item.from}
                 <div class="from">

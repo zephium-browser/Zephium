@@ -14,6 +14,7 @@
   import { askPart, asksOf, openAsks } from "./asks/asks";
   import { fileName } from "../lib/work-files";
   import { effected } from "../lib/run/parts";
+  import { setAgentLive } from "../lib/agent-live.svelte";
   import type { CanvasItem } from "../lib/canvas-model";
   import { Character, Orb, Shimmer, type Mood } from "$shared/ui/presence";
   import HostGlyph, { siteMark } from "./cards/HostGlyph.svelte";
@@ -343,6 +344,7 @@
       case "signed_out":
         return { label: m.work_fault_fix_sign_in(), command: "settings.account" };
       case "missing_key":
+        return { label: m.work_fault_fix_set_up(), command: "settings.ai" };
       case "key_refused":
       case "provider_credit":
       case "plan_limit":
@@ -539,6 +541,19 @@
     await session.execute({ kind: "cancel", execution: execution.id });
   }
 
+  // Docked, the line tells the desk's island whether a run holds its place.
+  $effect(() => {
+    if (!docked) return;
+    setAgentLive({
+      working: mark === "live",
+      waiting: mark === "waiting",
+      line: mark === "live" ? liveWords : headline,
+    });
+  });
+  $effect(() => {
+    if (docked) return () => setAgentLive(null);
+  });
+
   const answered = $derived(mark === "done" && !!onshowanswer);
   /** Nothing waits on the person: the island may fold the line away once it has been read. */
   const calm = $derived(
@@ -566,11 +581,11 @@
       if (calm) resting = true;
     }, 1200);
   }
-  /** Spring-like: it overshoots a hair and settles, the way the island moves. */
-  const spring = (t: number) => (t >= 1 ? 1 : 1 - Math.exp(-6 * t) * Math.cos(5 * t));
+  /** Critically damped: it settles without overshooting, the way the island moves. */
+  const spring = (t: number) => (t >= 1 ? 1 : 1 - (1 + 8 * t) * Math.exp(-8 * t));
   const morph = $derived({
     axis: "x" as const,
-    duration: docked && !reducedMotion() ? 420 : 0,
+    duration: docked && !reducedMotion() ? 260 : 0,
     easing: spring,
   });
 </script>
