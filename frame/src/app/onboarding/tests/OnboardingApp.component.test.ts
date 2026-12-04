@@ -2,9 +2,6 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
-import { emitNativeEvent } from "$shared/testing/native-events";
-import { acceleratorKeys } from "$shared/lib/accelerator";
-import { IS_MAC } from "$shared/platform";
 import type {
   AccountReplyV1,
   Material,
@@ -58,6 +55,7 @@ vi.mock("$shared/ipc/bindings", async () => {
       if (native.modelFailure === "invoke") throw new Error("unavailable");
       return { fault: native.modelFailure === "fault" ? "unavailable" : null } as WorkModelsV1;
     },
+    agentsInstalled: async () => ["codex"],
     onboardingPlayIntro: async () => {
       native.intro++;
       return true;
@@ -237,68 +235,40 @@ test("the first run, from the name in the air to the browser", { timeout: 180_00
   await capture("06-imported");
 
   await next();
-  // Every site kept is thrown into the dock, not only the first.
-  let thrown = 0;
-  const watch = new MutationObserver((changes) => {
-    for (const change of changes)
-      for (const added of change.addedNodes)
-        if (added instanceof HTMLElement && added.classList.contains("flight")) thrown++;
-  });
-  watch.observe(document.body, { childList: true, subtree: true });
-  for (const site of ["Slack", "Notion", "Linear", "Figma", "GitHub"]) {
-    await page.getByRole("button", { name: `Keep ${site}` }).click();
-    await pause(160);
-  }
+  // The same switch as Settings → AI, with the browser with agents chosen.
+  await expect.element(page.getByRole("heading", { name: "How you’ll use it." })).toBeVisible();
+  await expect.element(page.getByRole("radio", { name: /^Browser with agents/u })).toBeChecked();
+  await capture("07-use");
+  await page.getByRole("radio", { name: /^Just the browser/u }).click();
+  await expect.poll(() => native.settings["ai.enabled"]).toBe("false");
+  // Just the browser walks no agents step.
   await expect
-    .poll(() => fakeTabs.sidebarNodes().filter((node) => node.section === "favorites").length)
-    .toBe(5);
-  await expect.poll(() => thrown).toBe(5);
-  watch.disconnect();
-  await capture("07-essentials");
-  // A second press lets the site go: closing an Essential would keep it.
-  await page.getByRole("button", { name: "Remove GitHub" }).click();
-  await expect.poll(() => fakeTabs.sidebarNodes().length).toBe(5);
-  await expect.element(page.getByRole("button", { name: "Keep GitHub" })).toBeVisible();
+    .poll(() => document.querySelector(".bar ol")?.getAttribute("aria-label"))
+    .toBe("Step 2 of 3");
+  await capture("07b-use-browser");
+  await page.getByRole("radio", { name: /^Browser with agents/u }).click();
+  await expect.poll(() => native.settings["ai.enabled"]).toBe("true");
 
   await next();
-  await expect
-    .element(page.getByRole("heading", { name: "Always a keystroke away." }))
-    .toBeVisible();
-  await expect.element(page.getByText("For a page’s address in Zephium.")).toBeVisible();
-  await expect
-    .element(page.getByLabelText(acceleratorKeys("CmdOrCtrl+L", IS_MAC).join(" "), { exact: true }))
-    .toBeVisible();
-  // It opens and types on its own, and steps aside for the real one.
-  await pause(1800);
-  await capture("08-launcher", { wait: false });
-  emitNativeEvent("uiCommand", "launcher.presented");
-  await expect.element(page.getByText("Try it now, from any app.")).toBeVisible();
-  await expect
-    .poll(() => document.querySelector(".launcher[data-away]")?.getAttribute("data-away"))
-    .toBe("true");
-  emitNativeEvent("uiCommand", "launcher.dismissed");
-  await expect
-    .poll(() => document.querySelector(".launcher[data-away]")?.getAttribute("data-away"))
-    .toBe("false");
-
-  await next();
-  await pause(5600);
-  await capture("10-work", { wait: false });
-
-  await next();
-  await expect
-    .element(page.getByRole("heading", { name: "Choose how Work thinks." }))
-    .toBeVisible();
+  await expect.element(page.getByRole("heading", { name: "Your agents." })).toBeVisible();
+  // Coding agents found on this computer, by their own marks.
+  const coding = page.getByRole("list", { name: "Coding agents on this computer" });
+  await expect.element(coding).toHaveTextContent("Codex Ready");
+  await expect.element(coding).toHaveTextContent("Claude Code Not installed");
   // Nothing is chosen for the person; a server already running here is named.
   await expect.element(page.getByRole("button", { name: /^Not now/u })).toBeVisible();
   await expect.element(page.getByText("Ollama is running")).toBeVisible();
+  await expect.element(page.getByRole("radio", { name: /^Zephium Cloud/u })).toBeVisible();
   await page.getByRole("radio", { name: /A local model/u }).click();
   await expect.element(page.getByRole("button", { name: /^Continue/u })).toBeVisible();
-  await capture("10b-ai");
+  await capture("08-agents");
 
   await next();
   await expect.element(page.getByRole("heading", { name: "Ready when you are." })).toBeVisible();
-  await capture("11-ready");
+  await expect
+    .element(page.getByText("Your desk is open. Search, ask, or just browse."))
+    .toBeVisible();
+  await capture("09-ready");
 
   // The scene steps back, then native takes the window for the browser and
   // nothing of onboarding stays mounted.
@@ -308,6 +278,9 @@ test("the first run, from the name in the air to the browser", { timeout: 180_00
   // tab the scene ended on, with no other tab opened for it.
   expect(native.endpoint).toBe("http://localhost:11434/v1");
   expect(fakeTabs.opened()).toBe(0);
+  // The browser is told to put the caret in the desk's field.
+  expect(sessionStorage.getItem("zephium.onboarded")).toBe("1");
+  sessionStorage.removeItem("zephium.onboarded");
   await expect.poll(() => document.querySelector(".onboarding")).toBeNull();
 });
 
@@ -359,9 +332,7 @@ test("Enter moves on", { timeout: 20_000 }, async () => {
     .element(page.getByRole("heading", { name: "Bring your web with you." }))
     .toBeVisible();
   await userEvent.keyboard("{Enter}");
-  await expect
-    .element(page.getByRole("heading", { name: "Keep what you use every day." }))
-    .toBeVisible();
+  await expect.element(page.getByRole("heading", { name: "How you’ll use it." })).toBeVisible();
 });
 
 test("whatever was chosen, the browser opens on a new tab", { timeout: 30_000 }, async () => {
@@ -386,7 +357,7 @@ for (const failure of ["fault", "invoke"] as const) {
       render(OnboardingApp);
       await formed();
       await page.getByRole("button", { name: /Get started/u }).click();
-      for (let step = 0; step < 4; step++) await next();
+      for (let step = 0; step < 2; step++) await next();
       await page.getByRole("radio", { name: /A local model/u }).click();
       await next();
       await page.getByRole("button", { name: /Start browsing/u }).click();
@@ -417,9 +388,10 @@ for (const result of ["found", "empty", "failed"] as const) {
     render(OnboardingApp);
     await formed();
     await page.getByRole("button", { name: /Get started/u }).click();
-    for (let step = 0; step < 4; step++) await next();
-    await expect.element(page.getByRole("status")).toHaveTextContent("Looking for local models…");
-    await expect.element(page.getByRole("status")).toBeVisible();
+    for (let step = 0; step < 2; step++) await next();
+    await expect
+      .element(page.getByRole("status").filter({ hasText: "Looking for local" }))
+      .toBeVisible();
     await page.getByRole("radio", { name: /A local model/u }).click();
     await expect.element(page.getByRole("button", { name: /^Continue/u })).toBeDisabled();
     await expect.element(page.getByRole("button", { name: "Skip setup" })).toBeDisabled();
@@ -429,7 +401,7 @@ for (const result of ["found", "empty", "failed"] as const) {
         .toHaveAccessibleDescription("Looking for local models…");
     }
     await userEvent.keyboard("{Enter}");
-    expect(document.querySelector(".onboarding")?.getAttribute("data-step")).toBe("ai");
+    expect(document.querySelector(".onboarding")?.getAttribute("data-step")).toBe("agents");
     expect(native.finished).toBe(0);
     if (result === "failed") reject(new Error("discovery failed"));
     else

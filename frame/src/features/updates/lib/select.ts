@@ -16,7 +16,12 @@ export type UpdateCard =
   | { kind: "session" }
   | { kind: "cleanup" }
   | { kind: "security"; target: SystemUpdateTarget }
-  | { kind: "updated"; version: string };
+  | { kind: "updated"; version: string }
+  /** The first launch of the release that brought desks, the map and agents: said once, as a sheet. */
+  | { kind: "welcome"; version: string };
+
+/** The release a 1.0 browser first opens as the whole Zephium. */
+export const WELCOME_RELEASE = "1.1.0";
 
 export type NoticeFacts = {
   status: UpdateStatus;
@@ -77,7 +82,12 @@ export function selectNotices(facts: NoticeFacts): Notices {
   const target = systemUpdateTarget(facts.advisories);
   if (target !== null && securityDismissed !== null && securityDue(securityDismissed, version))
     return { pill, card: { kind: "security", target } };
-  if (seen !== null && seen !== "" && seen !== version)
+  if (seen !== null && seen !== "" && seen !== version) {
+    const before = compareVersions(seen, WELCOME_RELEASE);
+    const now = compareVersions(version, WELCOME_RELEASE);
+    if (before !== null && now !== null && before < 0 && now >= 0)
+      return { pill, card: { kind: "welcome", version } };
     return { pill, card: { kind: "updated", version } };
+  }
   return { pill, card: null };
 }

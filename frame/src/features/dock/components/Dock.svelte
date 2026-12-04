@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import ToolShelf from "./ToolShelf.svelte";
+  import ToolStrip from "./ToolStrip.svelte";
 
   let {
     sites,
@@ -9,6 +10,8 @@
     tools = true,
     foot,
     beside,
+    automations,
+    automationsOpen = false,
   }: {
     sites?: Snippet;
     /** Kept sites that did not fit beside the shelf, in rows over it. */
@@ -20,6 +23,9 @@
     foot?: Snippet;
     /** Beside the profile: a place to go, such as Work while Home heads the column. */
     beside?: Snippet;
+    /** Opens Automations, which is a page rather than a panel. */
+    automations?: () => void;
+    automationsOpen?: boolean;
   } = $props();
 </script>
 
@@ -41,12 +47,15 @@
   <!-- In the row the profile leads; down the rail it closes the column. -->
   <div class="dock-base">
     {#if tools && !compact}<ToolShelf />{#if beside}{@render beside()}{/if}
-      {#if sites}<span class="dock-rule" aria-hidden="true"></span>{/if}{/if}
+      <span class="dock-rule" aria-hidden="true"></span><ToolStrip
+        {automations}
+        {automationsOpen}
+      />{/if}
     {#if sites}<div class="dock-sites-slot">
         {@render sites()}
       </div>{/if}
     {#if tools && compact}<span class="dock-rule" aria-hidden="true"
-      ></span>{#if beside}{@render beside()}{/if}<ToolShelf compact />{/if}
+      ></span>{#if beside}{@render beside()}{/if}<ToolShelf compact {automations} />{/if}
     {#if foot}<span class="dock-rule" aria-hidden="true"></span>{@render foot()}{/if}
   </div>
 </footer>

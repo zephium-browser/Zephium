@@ -31,7 +31,7 @@ export type CardView = {
   expires?: number;
 };
 
-export function cardView(card: UpdateCard): CardView {
+export function cardView(card: Exclude<UpdateCard, { kind: "welcome" }>): CardView {
   if (card.kind === "session") {
     return {
       key: "session",

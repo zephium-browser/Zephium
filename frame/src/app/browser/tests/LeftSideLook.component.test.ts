@@ -94,9 +94,7 @@ for (const theme of ["light", "dark"] as const)
     await expect
       .element(page.getByRole("button", { name: "Show the pages of Kitchen" }))
       .toBeVisible();
-    await expect
-      .element(page.getByRole("button", { name: /Tasks, 1 waiting on you/ }))
-      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "One thing needs you" })).toBeVisible();
     await new Promise((resolve) => setTimeout(resolve, 500));
     await page.screenshot({
       path: `../../../../../target/look/left-side/left-${IS_WINDOWS ? "windows" : "mac"}-${theme}.png`,

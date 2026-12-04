@@ -56,6 +56,8 @@ beforeEach(() => {
 
 afterEach(() => tools.close());
 
+const RULES = 3;
+
 test("the stack stays out of reach until you are pressed", async () => {
   const screen = await render(ToolShelf);
   // The stack grows upward out of the case, so it needs room above it.
@@ -115,7 +117,7 @@ test("reduced motion removes the closed stack's visibility delay", async () => {
   }
 });
 
-test("the menu opens on who you are, your other profiles, your account, then the tools", async () => {
+test("the menu opens on who you are, your other profiles, your account, then what the strip does not hold", async () => {
   native.profiles.mockResolvedValueOnce({ status: "ok" as const, data: ROSTER });
   native.account.mockResolvedValue(
     reply(
@@ -136,18 +138,16 @@ test("the menu opens on who you are, your other profiles, your account, then the
   await expect
     .poll(() => screen.container.querySelector(".shelf-me-name")?.textContent)
     .toBe("Personal");
+  // Tasks, Notes, Time and Downloads live on the strip beside the case.
   expect(names(screen.container)).toEqual([
-    "Tasks",
-    "Notes",
+    "Voice",
+    "Zephium Cloud",
     "AI Chat",
-    "Time & Focus",
     "History",
-    "Downloads",
     "Bookmarks",
     "Settings",
   ]);
-  // The things you make, then what you keep, then Settings: two rules apart.
-  expect(screen.container.querySelectorAll(".shelf-rule")).toHaveLength(3);
+  expect(screen.container.querySelectorAll(".shelf-rule")).toHaveLength(RULES);
   await you.click();
   const card = screen.getByRole("menuitem", { name: "Account — Ada, Pro" });
   await expect.element(card).toBeVisible();
@@ -158,7 +158,7 @@ test("the menu opens on who you are, your other profiles, your account, then the
       ".shelf-head, .shelf-chips, .shelf-account, .shelf-item",
     ),
   ].map((item) => Number(item.style.getPropertyValue("--step")));
-  expect(steps).toEqual([10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+  expect(steps).toEqual([8, 7, 6, 5, 4, 3, 2, 1, 0]);
 
   await screen.getByRole("menuitem", { name: "Switch to Work" }).click();
   expect(native.switchTo).toHaveBeenCalledWith("p2");
@@ -171,6 +171,12 @@ test("the menu opens on who you are, your other profiles, your account, then the
   await you.click();
   await card.click();
   expect(tools.activeTool()).toBe("account");
+  await you.click();
+  await screen.getByRole("menuitem", { name: /^Voice/ }).click();
+  expect(native.run).toHaveBeenLastCalledWith("settings.voice");
+  await you.click();
+  await screen.getByRole("menuitem", { name: "Zephium Cloud", exact: true }).click();
+  expect(native.run).toHaveBeenLastCalledWith("settings.cloud");
   await you.click();
   await screen.getByRole("menuitem", { name: "Settings", exact: true }).click();
   expect(native.run).toHaveBeenLastCalledWith("browser.settings");
@@ -258,25 +264,34 @@ test("a letter moves to the next row it starts", async () => {
 
 test("a feature switched off takes its row out, and an emptied group its rule", async () => {
   await preferences.init();
-  const screen = await render(ToolShelf);
+  const screen = await render(ToolShelf, { compact: true });
   emitNativeEvent("uiCommand", "preference.time.enabled=false");
   emitNativeEvent("uiCommand", "preference.ai.enabled=false");
   await expect
     .poll(() => names(screen.container))
-    .toEqual(["Tasks", "Notes", "History", "Downloads", "Bookmarks", "Settings"]);
+    .toEqual([
+      "Voice",
+      "Zephium Cloud",
+      "Tasks",
+      "Notes",
+      "History",
+      "Downloads",
+      "Bookmarks",
+      "Settings",
+    ]);
   for (const feature of ["notes", "tasks"])
     emitNativeEvent("uiCommand", `preference.${feature}.enabled=false`);
   await expect
     .poll(() => names(screen.container))
-    .toEqual(["History", "Downloads", "Bookmarks", "Settings"]);
-  expect(screen.container.querySelectorAll(".shelf-rule")).toHaveLength(2);
+    .toEqual(["Voice", "Zephium Cloud", "History", "Downloads", "Bookmarks", "Settings"]);
+  expect(screen.container.querySelectorAll(".shelf-rule")).toHaveLength(RULES);
   for (const feature of ["notes", "tasks", "time", "ai"])
     emitNativeEvent("uiCommand", `preference.${feature}.enabled=true`);
   preferences.dispose();
 });
 
-test("each of the things you make opens in the panel from its row", async () => {
-  const screen = await render(ToolShelf);
+test("at rail width, each of the things you make opens in the panel from its row", async () => {
+  const screen = await render(ToolShelf, { compact: true });
   screen.container.style.paddingBlockStart = "520px";
   const you = screen.getByRole("button", { name: /^Tools/ });
   for (const [label, kind] of [
@@ -296,11 +311,12 @@ test("a private window offers no AI Chat", async () => {
     status: "ok" as const,
     data: { ...ROSTER, private: true },
   });
-  const screen = await render(ToolShelf);
+  const screen = await render(ToolShelf, { compact: true });
   await expect
     .poll(() => screen.container.querySelector(".shelf-me-name")?.textContent)
     .toBe("Private");
   expect(names(screen.container)).not.toContain("AI Chat");
+  expect(names(screen.container)).not.toContain("Voice");
   expect(names(screen.container)).toContain("Tasks");
 });
 

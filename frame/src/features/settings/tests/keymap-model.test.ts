@@ -58,7 +58,7 @@ describe("keymap model", () => {
     expect(commandTitle(sections[3]!.entries[0]!)).toBe("Next profile");
     expect(commandTitle(sections[3]!.entries[1]!)).toBe("Previous profile");
     expect(sections[4]!.entries.map((e) => e.id)).toEqual(["work.dictate"]);
-    expect(commandTitle(sections[4]!.entries[0]!)).toBe("Dictate in Work");
+    expect(commandTitle(sections[4]!.entries[0]!)).toBe("Voice");
     expect(
       keymapSections(
         [entry("tab.new", "file"), entry("work.dictate", "keys")],

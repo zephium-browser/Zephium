@@ -38,13 +38,10 @@ const CENTRE = [WINDOW.width / 2, WINDOW.height / 2] as const;
 export const SHOTS = {
   // Whole, to the left, so the folder an import brings lands in plain view.
   import: { scale: 0.7, focus: CENTRE, at: [400, 468] },
-  // Crossing to the right and closing in on the dock.
-  essentials: { scale: 0.78, focus: [230, 410], at: [846, 560] },
-  // Lowered out of the frame while the launcher has the stage.
-  launcher: { scale: 0.7, focus: CENTRE, at: [620, 1180] },
-  work: { scale: 0.82, focus: CENTRE, at: [620, 452] },
+  // Close under the two ways to use it, its top showing which one is chosen.
+  use: { scale: 0.86, focus: [440, 0], at: [620, 470], fade: 250 },
   // Sunk back under the choices, only its top showing: what they power.
-  ai: { scale: 0.78, focus: [440, 0], at: [620, 500], fade: 240 },
+  agents: { scale: 0.78, focus: [440, 0], at: [620, 520], fade: 220 },
   ready: { scale: 0.7, focus: CENTRE, at: [620, 462] },
 } as const satisfies Record<string, Shot>;
 

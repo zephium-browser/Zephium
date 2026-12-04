@@ -10,7 +10,9 @@
   let { onabout }: { onabout: () => void } = $props();
 
   let selected = $derived(notices.current());
-  let card = $derived(selected.card ? cardView(selected.card) : null);
+  let card = $derived(
+    selected.card && selected.card.kind !== "welcome" ? cardView(selected.card) : null,
+  );
   let pill = $derived(selected.pill);
   let label = $derived(pill ? pillLabel(pill) : (card?.title ?? ""));
 

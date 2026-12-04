@@ -22,6 +22,8 @@ import {
   Brain01Icon,
   Plug01Icon,
   DashboardSquare02Icon,
+  Mic01Icon,
+  CloudIcon,
 } from "@hugeicons/core-free-icons";
 /** Navigation order: groups in `groups` order, sections within a group as
  *  listed here. Ids are deep-link targets, so a rename changes titles only. */
@@ -67,6 +69,13 @@ const allSections = [
     title: m.section_privacy,
     description: m.section_privacy_description,
     icon: Shield01Icon,
+  },
+  {
+    id: "voice",
+    group: "browser",
+    title: m.section_voice,
+    description: m.section_voice_description,
+    icon: Mic01Icon,
   },
   {
     id: "focus",
@@ -137,6 +146,13 @@ const allSections = [
     title: m.control_title,
     description: m.control_description,
     icon: Plug01Icon,
+  },
+  {
+    id: "cloud",
+    group: "app",
+    title: m.section_cloud,
+    description: IS_WINDOWS ? m.section_cloud_description_windows : m.section_cloud_description,
+    icon: CloudIcon,
   },
   {
     id: "features",

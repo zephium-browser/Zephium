@@ -1,7 +1,14 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
   import { onMount, type Component } from "svelte";
-  import { IncognitoIcon, Settings02Icon, UserIcon } from "@hugeicons/core-free-icons";
+  import {
+    CloudIcon,
+    IncognitoIcon,
+    Mic01Icon,
+    Settings02Icon,
+    UserIcon,
+    ZapIcon,
+  } from "@hugeicons/core-free-icons";
   import { commands } from "$shared/ipc/bindings";
   import * as tools from "$session/tools.svelte";
   import type { ToolKind } from "$session/tools.svelte";
@@ -22,7 +29,14 @@
   import { acceleratorKeys } from "$shared/lib/accelerator";
   import { IS_MAC } from "$shared/platform";
 
-  let { compact = false }: { compact?: boolean } = $props();
+  let {
+    compact = false,
+    automations,
+  }: {
+    compact?: boolean;
+    /** Down the rail there is no tool strip, so the menu holds Automations too. */
+    automations?: () => void;
+  } = $props();
 
   let AccountCard = $state<Component<{ onopen: () => void }> | null>(null);
   onMount(() => {
@@ -57,11 +71,15 @@
       kind === "ai" ? preferences.aiEnabled() && !privately : preferences.enabled(kind),
     ),
   );
-  const rows = $derived([...making, ...RECORD_TOOLS]);
+  // Beside the full column the strip holds the everyday tools; the menu keeps the rest.
+  const STRIP = new Set<ToolKind>(["tasks", "notes", "time", "downloads"]);
+  const rows = $derived([...making, ...RECORD_TOOLS].filter((kind) => compact || !STRIP.has(kind)));
+  const makingShown = $derived(making.filter((kind) => compact || !STRIP.has(kind)).length);
+  const automationsShown = $derived(compact && !!automations && !privately);
   const account = $derived(foot.available && AccountCard !== null);
   // Rows settle nearest the case first, so each counts from the bottom:
   // Settings, the tools, the account, the others, then who you are.
-  const accountStep = $derived(rows.length + 1);
+  const accountStep = $derived(rows.length + (automationsShown ? 1 : 0) + (privately ? 1 : 3));
   const othersStep = $derived(accountStep + (account ? 1 : 0));
   const headStep = $derived(othersStep + (others.length > 0 ? 1 : 0));
 
@@ -259,9 +277,31 @@
           <AccountCard onopen={() => tools.open("account", { opener: disc() })} />
         </div>{/if}
       <div class="shelf-rule" role="separator"></div>
+      {#if !privately}<button
+          type="button"
+          role="menuitem"
+          class="ui-menu-item shelf-item"
+          style:--step={rows.length + (automationsShown ? 1 : 0) + 2}
+          data-label={m.shell_voice()}
+          onclick={() => run("settings.voice")}
+        >
+          <span class="ui-menu-icon"><Icon icon={Mic01Icon} size={16} /></span>
+          <span>{m.shell_voice()}</span><span class="shelf-new">{m.shell_new()}</span>
+        </button>
+        {@render row(
+          CloudIcon,
+          m.shell_cloud(),
+          null,
+          rows.length + (automationsShown ? 1 : 0) + 1,
+          () => run("settings.cloud"),
+        )}
+        <div class="shelf-rule" role="separator"></div>{/if}
+      {#if automationsShown}{@render row(ZapIcon, m.left_automations(), null, rows.length + 1, () =>
+          automations?.(),
+        )}{/if}
       {#each rows as kind, index (kind)}
         {@const view = toolPresentation(kind)}
-        {#if index === making.length && index > 0}<div
+        {#if compact && index === makingShown && index > 0}<div
             class="shelf-rule"
             role="separator"
           ></div>{/if}
@@ -541,6 +581,16 @@
     font-variant-numeric: tabular-nums;
     letter-spacing: 0.02em;
     transition: color var(--motion-instant) var(--ease-smooth);
+  }
+
+  /* Said once, quietly, beside the name: no badge, no colour. */
+  .shelf-new {
+    margin-inline-start: auto;
+    padding-inline-start: 24px;
+    color: var(--color-faint);
+    font-size: var(--text-caption);
+    font-weight: 600;
+    letter-spacing: 0.02em;
   }
 
   .shelf :global(.shelf-item:hover .shelf-keys),

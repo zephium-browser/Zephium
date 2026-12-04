@@ -187,14 +187,6 @@
     font-weight: 500;
   }
 
-  .found::before {
-    content: "";
-    inline-size: 6px;
-    block-size: 6px;
-    border-radius: 50%;
-    background: var(--color-success);
-  }
-
   .title {
     color: var(--color-text);
     font-size: 15px;

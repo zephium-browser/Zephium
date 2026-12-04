@@ -162,7 +162,7 @@ test("internal review notices never reach the sidebar", async () => {
 test("a waiting update is one pill that relaunches, then shows it is under way", async () => {
   await start({ state: "ready", version: "1.0.2" }, { "notice.seen-version": "1.0.1" });
   const screen = await render(UpdateCards);
-  const pill = screen.getByRole("button", { name: "Relaunch to update" });
+  const pill = screen.getByRole("button", { name: "Restart to update" });
   await expect.element(pill).toBeVisible();
   expect(screen.getByRole("button", { name: "Dismiss" }).query()).toBeNull();
 
@@ -197,7 +197,7 @@ test("the rail's one glyph relaunches an update, or hands a notice to About", as
 
   native.status = { state: "ready", version: "1.0.2" };
   await updates.refresh();
-  await screen.getByRole("button", { name: "Relaunch to update" }).click();
+  await screen.getByRole("button", { name: "Restart to update" }).click();
   expect(native.relaunch).toHaveBeenCalledOnce();
   expect(onabout).toHaveBeenCalledOnce();
 });

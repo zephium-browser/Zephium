@@ -24,7 +24,8 @@
   import { DownloadPulse, DownloadStatus } from "$features/downloads";
   import { loadMediaPlayer } from "$features/media";
   import { mediaPlayer } from "$domain/media-player";
-  import { UpdateNotice } from "$features/updates";
+  import { UpdateNotice, loadWhatsNew, updateNotices } from "$features/updates";
+  import { loadVoiceIsland } from "$features/voice";
   import { EssentialsRail } from "$features/essentials";
   import { chooseFromButtonMenu, ExtensionsSection, PinnedExtensions } from "$features/extensions";
   import { loadWebExtensionManager, StoreInstallRail } from "$features/webext";
@@ -65,12 +66,13 @@
   import { loadNewTabSearch } from "$features/search";
   import { loadDesk, loadNewTab, type DeskStage } from "$features/newtab";
   import {
+    NeedsYouRow,
     PrivateBar,
     PrivateReturn,
+    SearchRow,
     Sidebar,
     SidebarSearch,
     SidebarNotice,
-    SystemRows,
     UtilityTray,
   } from "$features/sidebar";
   import { IS_WINDOWS } from "$shared/platform";
@@ -81,8 +83,7 @@
   import { overviewAsked } from "$session/desks-overview.svelte";
   import { automationWatch } from "$session/automation-watch.svelte";
   import { deskAgents } from "$domain/desk-agents";
-  import type { DayFacts, FieldAsk } from "$features/newtab";
-  import type { InboxBadge } from "$domain/inbox";
+  import type { FieldAsk } from "$features/newtab";
   import { isTaskCommand } from "$shared/lib/task-command";
   import { agentsOn, preferences, systemOn } from "$domain/preferences";
   /** The new tab field's menu, kept out of the graph the launcher shares. */
@@ -471,33 +472,6 @@
       current() && desks.observe(disposition) !== null;
   }
   let homeShown = $derived(homeOn && !!tabs.activeTab()?.home);
-  // The day's line says what waits in the Inbox, read only while the desk is in front.
-  let dayBadge = $state.raw<InboxBadge | null>(null);
-  $effect(() => {
-    const profile = homeShown && !incognito ? deskProfile : null;
-    if (!profile) return;
-    return untrack(() => {
-      let live = true;
-      let current: InboxBadge | null = null;
-      void import("$domain/inbox").then(
-        ({ InboxBadge }) => {
-          if (!live) return;
-          current = dayBadge = new InboxBadge(profile);
-          void current.start();
-        },
-        () => {},
-      );
-      return () => {
-        live = false;
-        current?.dispose();
-        if (dayBadge === current) dayBadge = null;
-      };
-    });
-  });
-  const dayFacts = $derived.by<DayFacts | null>(() => {
-    const counts = dayBadge?.value;
-    return counts ? { decisions: counts.needs_you, results: counts.results } : null;
-  });
   // The desk is in front: no page, so nothing in the column acts on one.
   let deskShown = $derived(homeShown && browserPage.currentPage() === null);
   // Only a page in front has an address row: the desk, Tasks, Automations and the
@@ -657,6 +631,53 @@
     if (browserPage.currentPage() !== null) void browserPage.open(null);
     if (home && tabs.activeId() !== home.id) tabs.activate(home.id);
   }
+  // The first launch of this release says what is new once, over everything.
+  const welcome = $derived(!incognito && updateNotices.current().card?.kind === "welcome");
+  // The voice island loads with the first press of the voice key, and takes it.
+  let VoiceIsland = $state<Awaited<ReturnType<typeof loadVoiceIsland>>["default"] | null>(null);
+  const voiceElsewhere = $derived(deskShown && !!currentComposer && !currentComposer.disabled);
+  $effect(() => {
+    const command = ui.uiCommand();
+    if (command.id !== "work.dictate" || !command.seq) return;
+    untrack(() => {
+      if (VoiceIsland || voiceElsewhere) return;
+      void loadVoiceIsland()
+        .then((module) => (VoiceIsland ??= module.default))
+        .catch(() => {});
+    });
+  });
+  // Onboarding hands over on an empty desk, its field ready to type in.
+  let fieldWanted = $state(onboarded());
+  function onboarded() {
+    try {
+      const handed = sessionStorage.getItem("zephium.onboarded") === "1";
+      sessionStorage.removeItem("zephium.onboarded");
+      return handed;
+    } catch {
+      return false;
+    }
+  }
+  $effect(() => {
+    if (!fieldWanted || !deskShown) return;
+    let frame = 0;
+    let tries = 0;
+    const settle = () => {
+      if (homeField) {
+        homeField.focus();
+        fieldWanted = false;
+      } else if (++tries < 60) frame = requestAnimationFrame(settle);
+      else fieldWanted = false;
+    };
+    frame = requestAnimationFrame(settle);
+    return () => cancelAnimationFrame(frame);
+  });
+  function showDesk() {
+    fieldWanted = true;
+    bringDesk();
+  }
+  function keepSimple() {
+    void preferences.set("ai.enabled", "false");
+  }
   $effect(() => {
     const command = ui.uiCommand();
     if (
@@ -675,21 +696,20 @@
       });
   });
 
-  // Kept sites fill the row beside the tool shelf first; the rest stack in
-  // rows of even columns above it. The floor is the narrowest a tile may get
-  // before a row gives one up; the lead is the shelf, its rule and their gaps
-  // (--dock-tile, --dock-shelf-gap), which the row beside it does not have.
-  const TILE_FLOOR = 40;
+  // Kept apps head the column under Search, in even rows: as many to a row as
+  // keeps the rows balanced, never narrower than the floor and never fewer
+  // than three, so one or two kept apps stay tiles rather than bars.
+  const TILE_FLOOR = 44;
   const TILE_GAP = 6;
-  const SHELF_LEAD = 57;
-  let sitesWidth = $state(0);
-  // Until the row has been measured, the column's own width stands in for
-  // it, so the first frame is already split the way the measured one will be.
-  let besideRoom = $derived(sitesWidth || Math.max(0, sidebarWidth() - SHELF_LEAD));
-  let beside = $derived(Math.max(1, Math.floor((besideRoom + TILE_GAP) / (TILE_FLOOR + TILE_GAP))));
-  let dockColumns = $derived(
-    Math.max(1, Math.floor((besideRoom + SHELF_LEAD + TILE_GAP) / (TILE_FLOOR + TILE_GAP))),
-  );
+  let keptWidth = $state(0);
+  // Until the grid has been measured, the column's own width stands in for it.
+  let keptRoom = $derived(keptWidth || Math.max(0, sidebarWidth()));
+  let keptColumns = $derived.by(() => {
+    const most = Math.max(1, Math.floor((keptRoom + TILE_GAP) / (TILE_FLOOR + TILE_GAP)));
+    const count = Math.max(1, favorites.length);
+    const balanced = Math.ceil(count / Math.ceil(count / most));
+    return Math.min(most, Math.max(balanced, 3));
+  });
 
   // The current tab's plate travels to the next current tab. Measured before
   // the change lands and played after it, across every list in the column.
@@ -727,8 +747,6 @@
     sidebarTree(tabs.sidebarNodes(), everyDesk ? tabs.tabs() : tabs.listedTabs()),
   );
   const favorites = $derived(tree.favorites);
-  const keptBeside = $derived(favorites.slice(0, beside));
-  const keptAbove = $derived(favorites.slice(beside));
   const keptShown = $derived(
     favorites.length > 0 || tabDrag.draggedId() !== null || tabDrag.moveFailed(),
   );
@@ -1020,30 +1038,34 @@
         onbring={bringDesk}
       />{/await}{/if}{/snippet}
 
-<!-- The kept apps beside the profile; with none kept, a place to keep one only while a tab is dragged. -->
-{#snippet keptSites()}
-  <div
-    class="dock-sites"
-    bind:clientWidth={sitesWidth}
-    data-essentials-drop
-    data-over={tabDrag.overEssentials()}
-    data-empty={tree.favorites.length === 0}
-  >
-    {#if tree.favorites.length === 0}<span class="dock-sites-hint">{m.essential_drop_hint()}</span
-      >{/if}
-    <TabList
-      entries={keptBeside}
-      section="favorites"
-      variant="essentials"
-      label={m.essentials()}
-      {splitting}
-      onSelect={selectEssential}
-      >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
+<!-- The kept apps under Search; with none kept, a place to keep one only while a tab is dragged. -->
+{#snippet keptApps()}
+  <div class="kept-apps" hidden={!keptShown}>
+    <div
+      class="dock-sites"
+      bind:clientWidth={keptWidth}
+      data-essentials-drop
+      data-over={tabDrag.overEssentials()}
+      data-empty={favorites.length === 0}
     >
+      {#if favorites.length === 0}<span class="dock-sites-hint">{m.essential_drop_hint()}</span
+        >{/if}
+      <TabList
+        entries={favorites}
+        section="favorites"
+        variant="essentials"
+        columns={keptColumns}
+        flow="down"
+        label={m.essentials()}
+        {splitting}
+        onSelect={selectEssential}
+        >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
+      >
+    </div>
+    {#if tabDrag.moveFailed()}<p class="sidebar-move-error" role="alert">
+        {m.essential_move_failed()}
+      </p>{/if}
   </div>
-  {#if tabDrag.moveFailed()}<p class="sidebar-move-error" role="alert">
-      {m.essential_move_failed()}
-    </p>{/if}
 {/snippet}
 
 {#snippet agentPicker()}{#if deskProfile && deskSpace}{#await loadAgentPicker() then { default: AgentPicker }}<AgentPicker
@@ -1052,17 +1074,6 @@
         chosen={fieldAgent}
         onchoose={chooseAgent}
       />{/await}{/if}{/snippet}
-
-<!-- Tasks and Automations under the area: two rows, or two icons when folded. -->
-{#snippet systemRows(rail: boolean)}{#if !incognito}<SystemRows
-      {rail}
-      current={systemPage}
-      tasks={preferences.enabled("tasks")}
-      ontasks={() => void openSystem("tasks")}
-      onautomations={() => void openSystem("automations")}
-    />{/if}{/snippet}
-{#snippet systemList()}{@render systemRows(false)}{/snippet}
-{#snippet systemRail()}{@render systemRows(true)}{/snippet}
 
 {#snippet waitingOnYou()}{#if tabs.profile()?.id && !incognito}{@const profile =
       tabs.profile()!.id}{#await loadWaitingOnYou() then { default: WaitingOnYou }}<WaitingOnYou
@@ -1097,7 +1108,7 @@
       ><span data-zephium-tab-label>{hiddenActive.title}</span></span
     >
   {/if}
-  <Sidebar area={!incognito && tabs.activeSpace() ? areaSwitch : undefined}
+  <Sidebar area={!incognito && tabs.spaces().length > 1 ? areaSwitch : undefined}
     >{#snippet browserBody(compact, folded)}
       {#if compact && besideRail}
         {#if !(toolPage && !paneled)}<div
@@ -1114,6 +1125,8 @@
         </div>
       {:else}
         {@render pageAddress()}
+        {#if addressHidden}<SearchRow />{/if}
+        {#if !incognito}{@render keptApps()}{/if}
       {/if}
       <div class="sidebar-mode-body">
         {#if compact}
@@ -1124,7 +1137,6 @@
             switcher={besideRail || folded ? openSwitcher : undefined}
             roomy={besideRail}
             system={everyDesk}
-            lead={systemRail}
             {deskRequest}
             onDeskClose={closeDeskMenu}
             onDeskSelect={selectHome}
@@ -1154,7 +1166,6 @@
             {splitting}
             onSelect={selectTab}
             system={everyDesk}
-            lead={systemList}
             areaInHead={!incognito && !!tabs.activeSpace()}
             {areaOpen}
             {deskRequest}
@@ -1171,6 +1182,7 @@
               profile={tabs.profile()!.id}
               onopen={() => toolHost.open("downloads")}
             />{/if}
+          {#if !incognito}<NeedsYouRow />{/if}
           <UpdateNotice view="cards" />
           <PrivateReturn />
           {@render player(false)}
@@ -1190,27 +1202,10 @@
         </Dock>{:else if incognito}
         <!-- A private window keeps nothing, so it has no tools or kept sites;
              its foot names the scope and closes it. -->
-        <PrivateBar />{:else}<Dock sites={keptShown ? keptSites : undefined}>
-          {#snippet above()}
-            <div
-              class="dock-sites"
-              data-essentials-drop
-              data-over={tabDrag.overEssentials()}
-              hidden={keptAbove.length === 0}
-            >
-              <TabList
-                entries={keptAbove}
-                section="favorites"
-                variant="essentials"
-                columns={dockColumns}
-                label={m.essentials()}
-                {splitting}
-                onSelect={selectEssential}
-                >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
-              >
-            </div>
-          {/snippet}
-        </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<SettingsNavigation
+        <PrivateBar />{:else}<Dock
+          automations={() => void openSystem("automations")}
+          automationsOpen={systemPage === "automations"}
+        />{/if}{/snippet}{#snippet settingsNavigation()}<SettingsNavigation
       />{/snippet}{#snippet toolPanel(kind)}<LazyView
         loader={loadToolSlot}
         loadingLabel={m.surface_loading()}
@@ -1317,8 +1312,6 @@
                   fresh={homeSearching && homeFresh && !workOnDesk}
                   {incognito}
                   {agentRefusal}
-                  facts={dayFacts}
-                  onfact={() => void openSystem("tasks")}
                 />{/snippet}</LazyView
             >{:else}<LazyView
               loader={loadNewTab}
@@ -1446,6 +1439,11 @@
     onclose={() => (desksOverview = null)}
   />{/if}
 {#if desks.moving && MovePicker}<MovePicker />{/if}
+{#if VoiceIsland}<VoiceIsland elsewhere={voiceElsewhere} pressed column={stageColumn} />{/if}
+{#if welcome}{#await loadWhatsNew() then { default: WhatsNew }}<WhatsNew
+      onshow={showDesk}
+      onsimple={keepSimple}
+    />{/await}{/if}
 
 <style>
   .stage-column {
@@ -1479,6 +1477,15 @@
     display: flex;
     justify-content: center;
     margin-block: 8px 14px;
+  }
+
+  .kept-apps {
+    flex: none;
+    padding-block-end: 10px;
+  }
+
+  .kept-apps[hidden] {
+    display: none;
   }
 
   .sidebar-mode-body {
