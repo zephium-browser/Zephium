@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import "$shared/ui/AreaGlyph/area-hue.css";
   import * as m from "$shared/i18n/messages";
   import { Add01Icon, Layers01Icon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
   import type { SpaceView } from "$shared/ipc/bindings";
@@ -69,8 +68,8 @@
           icon={space.icon}
           color={space.color}
           size={18}
-        />{:else}<span class="rail-space-initial" data-space-hue={space.color} aria-hidden="true"
-          >{[...space.name][0] ?? ""}</span
+        />{:else}<span class="rail-space-initial" aria-hidden="true"
+          ><Icon icon={Layers01Icon} size={16} /></span
         >{/if}
       {#if roomy}<span class="rail-space-name">{space.name}</span>{#if keys}<span
             class="rail-space-keys">{keys}</span
@@ -178,10 +177,7 @@
     place-items: center;
     inline-size: 18px;
     block-size: 18px;
-    color: var(--space-ink);
-    font-size: var(--text-body);
-    font-weight: 600;
-    text-transform: uppercase;
+    color: var(--color-muted);
   }
 
   .rail-space-keys {

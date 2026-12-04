@@ -637,7 +637,11 @@
   const welcome = $derived(!incognito && updateNotices.current().card?.kind === "welcome");
   // The voice island loads with the first press of the voice key, and takes it.
   let VoiceIsland = $state<Awaited<ReturnType<typeof loadVoiceIsland>>["default"] | null>(null);
-  const voiceElsewhere = $derived(deskShown && !!currentComposer && !currentComposer.disabled);
+  // With AI on, the desk's composer takes the key for the agent; otherwise the
+  // island writes into the field like anywhere else.
+  const voiceElsewhere = $derived(
+    deskShown && preferences.aiEnabled() && !!currentComposer && !currentComposer.disabled,
+  );
   $effect(() => {
     const command = ui.uiCommand();
     if (command.id !== "work.dictate" || !command.seq) return;
@@ -682,11 +686,7 @@
   }
   $effect(() => {
     const command = ui.uiCommand();
-    if (
-      command.id === "work.dictate" &&
-      command.seq &&
-      untrack(() => deskShown && !!currentComposer && !currentComposer.disabled)
-    ) {
+    if (command.id === "work.dictate" && command.seq && untrack(() => voiceElsewhere)) {
       untrack(() => {
         enterAgent?.();
         dictation++;
@@ -1113,7 +1113,7 @@
     >
   {/if}
   <Sidebar area={!incognito && tabs.spaces().length > 1 ? areaSwitch : undefined}
-    >{#snippet browserBody(compact, folded)}
+    >{#snippet browserBody(compact)}
       {#if compact && besideRail}
         {#if !(toolPage && !paneled)}<div
             class="address-slot"
@@ -1135,10 +1135,10 @@
       <div class="sidebar-mode-body">
         {#if compact}
           <TabRail
-            entries={besideRail || folded ? railCurrent : railTabs}
+            entries={besideRail ? railCurrent : railTabs}
             closable={railClosable}
             onSelect={selectTab}
-            switcher={besideRail || folded ? openSwitcher : undefined}
+            switcher={besideRail ? openSwitcher : undefined}
             roomy={besideRail}
             system={everyDesk}
             {deskRequest}
@@ -1222,7 +1222,15 @@
           />{/snippet}</LazyView
       >{/snippet}</Sidebar
   >
-  <div class="stage-column" bind:this={stageColumn}>
+  <!-- On the desk an open tool panel takes its own room, so the field and
+       the island stay clear of it; over a page the panel floats. -->
+  <div
+    class="stage-column"
+    bind:this={stageColumn}
+    style:margin-inline-start={deskShown && toolHost.coverWidth()
+      ? `${toolHost.coverWidth()}px`
+      : undefined}
+  >
     {#if browserPage.navigationFailed()}<div class="navigation-error" role="alert">
         {m.browser_nav_failed()}
       </div>{/if}

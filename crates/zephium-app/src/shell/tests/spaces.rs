@@ -59,7 +59,7 @@ fn a_new_space_is_drawn_switched_to_and_opens_a_tab_of_its_own() {
         .iter()
         .map(|view| (view.name.as_str(), view.tabs, view.color))
         .collect();
-    assert_eq!(views, vec![("Area", 1, 0), ("Studio", 1, 5)]);
+    assert_eq!(views, vec![("Personal", 1, 0), ("Studio", 1, 5)]);
     assert_eq!(
         state.spaces[1].icon,
         Some(zephium_ipc::SpaceIconView::Emoji {
@@ -206,7 +206,7 @@ fn spaces_are_edited_reordered_and_kept_across_a_restart() {
     );
     assert_eq!(moved.outcome, OperationOutcome::Applied);
     let names: Vec<_> = last(&screen).spaces.into_iter().map(|s| s.name).collect();
-    assert_eq!(names, ["Atelier", "Area"]);
+    assert_eq!(names, ["Atelier", "Personal"]);
 
     shell.persist();
     let saved = store.saved.lock().unwrap().clone().unwrap();
@@ -758,4 +758,13 @@ fn refused_area_disposal_preserves_space_and_tabs() {
     assert_eq!(current(&shell), studio);
     assert!(shell.items.get(tab).is_some());
     assert_eq!(engine.calls(), before);
+}
+
+#[test]
+fn a_first_run_area_is_named_after_its_profile_never_generically() {
+    let (shell, _engine, _screen, _store) = browsed();
+    let space = shell.spaces.get(current(&shell)).unwrap();
+    let profile = shell.profiles.get(space.profile).unwrap();
+    assert_eq!(space.name, profile.name);
+    assert_ne!(space.name, "Area");
 }

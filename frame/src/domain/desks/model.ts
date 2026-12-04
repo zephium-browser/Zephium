@@ -141,9 +141,8 @@ export function since(
   return { value: Math.floor(days / 365), unit: "year" };
 }
 
-/** A desk's name; one never named is called after its area where that is known, else "Desk". */
-export const deskLabel = (desk: Pick<DeskCard, "name"> | null, area?: string | null) =>
-  desk?.name ?? (area?.trim() || m.desk_name());
+/** A desk's name, from its first request; before one it is simply new, never its area's name. */
+export const deskLabel = (desk: Pick<DeskCard, "name"> | null) => desk?.name ?? m.desk_unnamed();
 
 /** Keeps the order desks were last shown in: gone ones leave, new ones come in at the top. */
 export function stableOrder(previous: readonly string[], ids: readonly string[]): string[] {

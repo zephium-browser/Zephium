@@ -13,13 +13,13 @@
     Clock01Icon,
     Note01Icon,
     StarIcon,
-    DeskIcon,
   } from "@hugeicons/core-free-icons";
   import type { IconSvgElement } from "@hugeicons/svelte";
   import * as m from "$shared/i18n/messages";
   import type { SearchResult } from "$shared/ipc/bindings";
   import Icon from "$shared/ui/Icon";
   import FavIcon from "$shared/ui/FavIcon";
+  import { DESK_MARK } from "$shared/ui/AreaGlyph";
   import { favicons } from "$domain/favicons";
   import { IS_MAC } from "$shared/platform";
   import { acceleratorKeys } from "$shared/lib/accelerator";
@@ -159,7 +159,7 @@
       case "desk_search":
         return Clock01Icon;
       case "desk":
-        return DeskIcon;
+        return DESK_MARK;
       case "bookmark":
         return StarIcon;
       case "note":

@@ -7,7 +7,7 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
   import { Cancel01Icon } from "@hugeicons/core-free-icons";
-  import AreaGlyph, { tileLetter } from "$shared/ui/AreaGlyph";
+  import DeskMark from "./DeskMark.svelte";
   import { tabFallbackIcon } from "../lib/tab-icon";
   import type { TabView } from "$shared/ipc/bindings";
   import FavIcon from "$shared/ui/FavIcon";
@@ -122,11 +122,7 @@
     {...closable ? closeOnMiddleClick(() => onClose(tab.id)) : {}}
   >
     {#if home}<span class="home-mark"
-        >{#if mark}{@render mark()}{:else}<AreaGlyph
-            icon={null}
-            color={0}
-            tile={tileLetter(name ?? m.desk_name())}
-          />{/if}</span
+        >{#if mark}{@render mark()}{:else}<DeskMark />{/if}</span
       ><span class="tab-label" aria-hidden="true">{name ?? m.desk_name()}</span>{:else}<span
         class="icon"
         ><FavIcon

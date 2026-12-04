@@ -108,7 +108,7 @@ export type Feature = "work" | "notes" | "tasks" | "time";
 export const enabled = (feature: Feature) => values[`${feature}.enabled`] !== "false";
 /** The feature a command belongs to. Mirrors `zephium_core::commands::feature_of`. */
 function featureOf(command: string): Feature | "ai" | null {
-  if (["work.dictate", "tool.ai"].includes(command)) return "ai";
+  if (command === "tool.ai") return "ai";
   if (["tool.notes", "browser.notes", "note.new"].includes(command)) return "notes";
   if (command === "tool.tasks" || command === "browser.tasks") return "tasks";
   if (

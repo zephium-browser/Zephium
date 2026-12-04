@@ -1,7 +1,8 @@
 <script lang="ts">
   import { tick, untrack, type Snippet } from "svelte";
   import * as tools from "$session/tools.svelte";
-  import { PANEL_GAP, fullColumnShown } from "$session/sidebar-mode.svelte";
+  import { COMPACT_WIDTH, PANEL_GAP, fullColumnShown } from "$session/sidebar-mode.svelte";
+  import { IS_MAC } from "$shared/platform";
   import { OUTSIDE_POINTER_DOWN, raiseChrome } from "$session/chrome-raise";
   import { duration, easing, reducedMotion } from "$shared/lib/motion";
   import * as m from "$shared/i18n/messages";
@@ -26,6 +27,9 @@
 
   /** The window's own gutter round the panel. */
   const GUTTER = 8;
+  /** Beside the icon column the panel starts under the window's lights row,
+   *  so it never crowds the lights. */
+  const LIGHTS_ROW = 44;
   /** The main view always keeps this much of itself in sight beside a panel. */
   const KEEP_VISIBLE = 160;
   const MIN_WIDTH = 280;
@@ -70,6 +74,7 @@
   });
 
   const room = $derived(Math.max(0, viewport.width - start - GUTTER));
+  const top = $derived(IS_MAC && columnWidth <= COMPACT_WIDTH ? LIGHTS_ROW : GUTTER);
   const width = $derived.by(() => {
     if (shown === null) return 0;
     if (expanded && tools.expandable(shown)) return room;
@@ -125,6 +130,13 @@
       opener.focus({ preventScroll: true });
   }
 
+  // The main view learns how much of it the panel covers; a sheet covers it all.
+  $effect(() => {
+    const open = shown !== null && !leaving && !covered && !sheet;
+    tools.setCover(open ? width + PANEL_GAP : 0);
+  });
+  $effect(() => () => tools.setCover(0));
+
   // Width changes travel: a swap between tools of another width quickly, the
   // sheet growing from the panel and folding back slowly. The contents are
   // laid out once at the final width, so only the edge moves.
@@ -157,7 +169,7 @@
     const open = shown !== null && !leaving && !covered;
     const purpose = sheet ? "sheet" : "tool_panel";
     const x = rtl ? viewport.width - start - width : start;
-    const rect = box && open ? new DOMRect(x, GUTTER, width, viewport.height - GUTTER * 2) : null;
+    const rect = box && open ? new DOMRect(x, top, width, viewport.height - top - GUTTER) : null;
     const wanted = overPage && open && rect !== null;
     return untrack(() => {
       if (!wanted) {
@@ -322,6 +334,7 @@
     data-sheet={sheet || undefined}
     data-leaving={leaving || undefined}
     style:inset-inline-start={`${start}px`}
+    style:inset-block-start={`${top}px`}
     style:width={`${width}px`}
     style:--tool-panel-width={`${width}px`}
     hidden={covered}

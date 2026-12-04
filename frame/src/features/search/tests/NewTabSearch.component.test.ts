@@ -873,6 +873,20 @@ test("⇧Delete forgets the visit the person aimed at", async () => {
   );
 });
 
+test("Tab in an empty field switches between Search and Agent, never with words in it", async () => {
+  const { screen, set } = await agentField(null, "search");
+  const field = screen.getByRole("combobox");
+  await field.click();
+  await userEvent.keyboard("{Tab}");
+  expect(set).toHaveBeenLastCalledWith("agent");
+  await vi.waitFor(() => expect(document.activeElement).toBe(agentInput().element()));
+  await userEvent.keyboard("{Tab}");
+  expect(set).toHaveBeenLastCalledWith("search");
+  await screen.getByRole("combobox").fill("lisbon");
+  await userEvent.keyboard("{Tab}");
+  expect(set).toHaveBeenCalledTimes(2);
+});
+
 test("Tab keeps the completion standing in the field", async () => {
   const screen = await mount({ tabId: "tab" });
   const input = screen.getByRole("combobox");

@@ -22,7 +22,7 @@
     {#if home}<TabRow
         tab={home}
         home
-        name={kept ? deskLabel(current, tabs.activeSpace()?.name) : m.desk_name()}
+        name={deskLabel(kept ? current : null)}
         drop={current?.id}
         active={home.id === tabs.activeId()}
         closable={false}

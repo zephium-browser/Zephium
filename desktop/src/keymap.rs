@@ -612,7 +612,9 @@ mod tests {
         keymap.follow_preference("notes.enabled", "false");
         keymap.follow_preference("ai.enabled", "false");
         assert!(!keymap.offers("tool.notes") && !keymap.offers("note.new"));
-        assert!(!keymap.offers("work.dictate"));
+        assert!(!keymap.offers("tool.ai"));
+        // Dictation on this device stays with AI off.
+        assert!(keymap.offers("work.dictate"));
         assert!(keymap.offers("tool.tasks") && keymap.offers("tool.time"));
         assert!(keymap.offers("tool.inbox") && keymap.offers("capture.task"));
         assert!(keymap

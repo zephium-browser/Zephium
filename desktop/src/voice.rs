@@ -360,7 +360,15 @@ mod product {
         tauri::async_runtime::spawn(zephium_app::work_models::refresh_cloud_catalog());
         let chosen = voice::chosen();
         let language = voice::language();
-        let cloud = voice::cloud_engines().await;
+        // With AI off, words are heard on this device only.
+        let ai = APP_STORE.get().is_none_or(|store| {
+            zephium_core::preferences::feature_enabled(|key| store.app_setting(key), "ai")
+        });
+        let cloud = if ai {
+            voice::cloud_engines().await
+        } else {
+            Vec::new()
+        };
         let wanted = language.clone();
         let (locale, languages, microphone) = tauri::async_runtime::spawn_blocking(move || {
             (

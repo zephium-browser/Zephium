@@ -1185,3 +1185,31 @@ fn shortcuts_drive_typed_navigation_and_search_answers_after_settings_reload() {
     shell.operation_set_app_setting("search.shortcuts".into(), "{bad}".into());
     assert_eq!(shell.search.shortcuts.entries(), before);
 }
+
+#[test]
+fn the_desk_field_offers_no_blank_tab_or_command_for_a_letter() {
+    let (mut shell, _, _, seen) = super::home::home_shell(Ok(crate::home::MapKind::Place));
+    let last = |seen: &super::home::Seen| {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|projection| match projection {
+                Projection::Search(results) => Some(results.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    for (at, query) in ["n", "nv", "nvidia"].into_iter().enumerate() {
+        scoped_search(&mut shell, query, &format!("letter-{at}"), true);
+        let kinds: Vec<_> = last(&seen)
+            .results
+            .iter()
+            .map(|row| row.kind.clone())
+            .collect();
+        assert_eq!(kinds, ["search"], "{query}: {kinds:?}");
+    }
+    scoped_search(&mut shell, "sett", "words", false);
+    assert!(last(&seen).results.iter().any(|row| row.kind == "command"
+        && matches!(&row.action, SearchAction::RunCommand { id } if id == "browser.settings")));
+}

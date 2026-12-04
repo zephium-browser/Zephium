@@ -361,6 +361,25 @@ pub fn match_quality(query: &str, title: &str, address: &str) -> u16 {
     0
 }
 
+/// Whether typed words name a command: each word starts a word of its title,
+/// and a single keystroke names none, so "n" never offers Settings.
+pub fn command_matches(query: &str, title: &str) -> bool {
+    let typed: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if typed.is_empty() || typed.iter().map(|word| word.chars().count()).sum::<usize>() < 2 {
+        return false;
+    }
+    let title = title.to_lowercase();
+    let words: Vec<&str> = title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    typed.iter().all(|word| {
+        words
+            .iter()
+            .any(|candidate| candidate.starts_with(word.as_str()))
+    })
+}
+
 /// Merges bookmarks into visited pages, each scored by `match_quality`. Pages
 /// keep the order they arrived in, which is their own frecency; a bookmark
 /// goes ahead of the first page it matches at least as well, so at equal
@@ -537,6 +556,19 @@ mod tests {
         );
         assert!(match_quality("rust guide", "Guide to Rust", "") > 0);
         assert_eq!(match_quality("rust guide", "Rust", ""), 0);
+    }
+
+    #[test]
+    fn commands_match_only_whole_word_starts() {
+        assert!(command_matches("set", "Settings…"));
+        assert!(command_matches("new tab", "New Tab"));
+        assert!(command_matches("spread", "Spread This Page"));
+        assert!(command_matches("re pa", "Reload Page"));
+        assert!(!command_matches("n", "New Tab"));
+        assert!(!command_matches("nvidia", "Settings…"));
+        assert!(!command_matches("tings", "Settings…"));
+        assert!(!command_matches("", "New Tab"));
+        assert!(!command_matches("new nvidia", "New Tab"));
     }
 
     #[test]

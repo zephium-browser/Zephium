@@ -6,8 +6,8 @@ use super::*;
 use crate::store_reads::{BookmarkHit, Sources};
 use zephium_core::home::{self, SearchId, SearchKind};
 use zephium_core::search::{
-    capacity_group, host_completion, interleave_bookmarks, kind_capacity, match_quality,
-    result_section, scoped_query, SearchScope, MAX_RESULTS,
+    capacity_group, command_matches, host_completion, interleave_bookmarks, kind_capacity,
+    match_quality, result_section, scoped_query, SearchScope, MAX_RESULTS,
 };
 use zephium_core::work::desk::{validate_desk_find, DeskCall, DeskReply, MAX_DESK_FIND_RESULTS};
 use zephium_core::work::port::{WorkReply, WorkRequest};
@@ -644,7 +644,6 @@ impl Shell {
         } else {
             scoped
         };
-        let needle = q.to_lowercase();
         let blank = query.trim().is_empty();
         let newtab = self.search_is_newtab();
         let mut tabs =
@@ -705,6 +704,8 @@ impl Shell {
             let matched: Vec<(ItemId, &TabState)> = tabs
                 .iter()
                 .filter_map(|id| self.items.tab(*id).map(|t| (*id, t)))
+                // A blank tab or the desk itself is no place to go.
+                .filter(|(id, _)| !self.is_untouched_new_tab(*id) && !self.is_home_tab(*id))
                 .filter(|(_, t)| {
                     match_quality(q, &t.title, t.url.as_ref().map_or("", |url| url.as_str())) > 0
                 })
@@ -775,6 +776,7 @@ impl Shell {
                 self.search_desk_names(profile, space, q);
             }
 
+            let spreadable = self.spreadable_front();
             results.extend(
                 commands::REGISTRY
                     .iter()
@@ -790,7 +792,8 @@ impl Shell {
                                 )
                             })
                     })
-                    .filter(|c| c.title.to_lowercase().contains(&needle))
+                    .filter(|c| c.id != "page.spread" || spreadable)
+                    .filter(|c| command_matches(q, c.title))
                     .take(3)
                     .map(|c| SearchResult {
                         kind: "command".into(),

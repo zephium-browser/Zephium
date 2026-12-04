@@ -410,6 +410,11 @@
       return;
     }
     if ((event.key === "ArrowDown" || event.key === "ArrowUp") && inLines(event)) return;
+    if (event.key === "Tab" && !event.shiftKey && offered && !value && !chips.length) {
+      event.preventDefault();
+      desk?.ask.set(asking ? "search" : "agent");
+      return;
+    }
     if (asking) {
       if (event.key === "ArrowDown") leave(event);
       return;

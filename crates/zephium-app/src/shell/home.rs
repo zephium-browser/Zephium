@@ -1957,6 +1957,28 @@ impl Shell {
         }
     }
 
+    /// Whether the page in front could be spread now, so the launcher offers it.
+    pub(super) fn spreadable_front(&self) -> bool {
+        if !self.home_on() || self.home.maps.is_none() || self.active_browser_page().is_some() {
+            return false;
+        }
+        let Some(window) = self.windows.focused() else {
+            return false;
+        };
+        window.active.is_some_and(|tab| {
+            self.item_in_scope(tab, window.profile, window.space)
+                && !self.is_home_tab(tab)
+                && self.items.tab(tab).is_some_and(|state| {
+                    state
+                        .url
+                        .as_ref()
+                        .is_some_and(|url| url.scheme() == "https" && url.host_str().is_some())
+                        && state.has_view()
+                        && !state.loading
+                })
+        })
+    }
+
     /// Spreads the page a tab of the focused space shows into a map of its
     /// links, on that space's desk. The page is read from the tab as it is.
     pub(super) fn home_spread(&mut self, tab: ItemId) -> OperationDisposition {
