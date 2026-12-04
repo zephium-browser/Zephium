@@ -58,6 +58,7 @@ export const architecture = {
                       "account",
                       "inbox",
                       "capture",
+                      "automations",
                     ],
                   },
                 },

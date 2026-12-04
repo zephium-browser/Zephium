@@ -3,7 +3,7 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import type { AutomationCall, InboxCallV1 } from "$shared/ipc/bindings";
-import { AREA, PROFILE, fakeNative, needsInbox } from "./fixtures";
+import { AREA, PROFILE, fakeNative, needsInbox } from "$shared/testing/automations";
 
 const host = vi.hoisted(() => ({
   automation: null as null | ((call: AutomationCall) => Promise<unknown>),
@@ -61,7 +61,9 @@ test("the living result leads, with what changed marked, and the runs follow new
   const runs = page.getByRole("listitem");
   await expect.element(runs.nth(0)).toHaveTextContent(/Done.*Pro plan now \$25 per seat/);
   await expect.element(runs.nth(2)).toHaveTextContent(/First look taken/);
-  await expect.element(runs.nth(0)).toHaveTextContent(/This Mac|This PC/);
+  // Where it runs is said once for the automation, not on every run.
+  await expect.element(runs.nth(0)).not.toHaveTextContent(/This Mac|This PC/);
+  await expect.element(page.getByText(/^(This Mac|This PC)$/u)).toBeVisible();
   await expect
     .element(page.getByRole("switch", { name: "Keep running in the cloud" }))
     .toBeDisabled();
@@ -103,7 +105,7 @@ test("Delete asks first; Keep leaves it, Delete removes it", async () => {
 test("one waiting on the person says so and leads to where it is answered", async () => {
   const onwaiting = vi.fn();
   await mount("a-week", { phase: "waiting", onwaiting });
-  await expect.element(page.getByText("Its last run waits on your answer in Tasks.")).toBeVisible();
+  await expect.element(page.getByText("Its last run waits on your answer.")).toBeVisible();
   await expect
     .element(page.getByText("Its result appears here after the first run."))
     .toBeVisible();

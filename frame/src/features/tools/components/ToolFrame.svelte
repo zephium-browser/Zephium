@@ -29,6 +29,7 @@
     searchOpen = true,
     searchFocus = true,
     onsearchdismiss,
+    onsearchidle,
     heading,
     filters,
     actions,
@@ -52,6 +53,8 @@
      *  focus away from wherever the reader already is. */
     searchFocus?: boolean;
     onsearchdismiss?: () => void;
+    /** The field was left empty: a tool that opened it on request may fold it away. */
+    onsearchidle?: () => void;
     /** Replaces the tool's name, for a tool whose title is also a control. */
     heading?: Snippet;
     filters?: { value: string; label: string }[];
@@ -165,6 +168,9 @@
             value={draft.query}
             maxlength={1024}
             oninput={(event) => edit({ query: event.currentTarget.value })}
+            onblur={(event) => {
+              if (!event.currentTarget.value) onsearchidle?.();
+            }}
             onkeydown={(event) => {
               // An empty field lets Escape through to the host.
               if (event.key !== "Escape" || !onsearchdismiss || !event.currentTarget.value) return;

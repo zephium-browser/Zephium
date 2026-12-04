@@ -3,7 +3,16 @@ import { events } from "$shared/ipc/native-events";
 
 /** Everything about you that opens in the panel beside the left side. */
 export type ToolKind =
-  "notes" | "tasks" | "ai" | "time" | "history" | "downloads" | "bookmarks" | "account" | "inbox";
+  | "notes"
+  | "tasks"
+  | "automations"
+  | "ai"
+  | "time"
+  | "history"
+  | "downloads"
+  | "bookmarks"
+  | "account"
+  | "inbox";
 
 const SHORTCUT_TOOLS: readonly string[] = [
   "notes",
@@ -27,11 +36,16 @@ const WIDTH: Record<ToolKind, number> = {
   ai: 380,
   inbox: 400,
   tasks: 400,
+  automations: 400,
 };
 export const panelWidth = (kind: ToolKind) => WIDTH[kind];
 /** Tools that grow into a sheet over the main view. */
 export const expandable = (kind: ToolKind) =>
-  kind === "time" || kind === "tasks" || kind === "history";
+  kind === "time" ||
+  kind === "tasks" ||
+  kind === "automations" ||
+  kind === "inbox" ||
+  kind === "history";
 
 let tool = $state<ToolKind | null>(null);
 let expanded = $state(false);

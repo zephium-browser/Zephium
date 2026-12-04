@@ -23,9 +23,11 @@
   import ProviderMark from "$shared/ui/ProviderMark";
   import * as m from "$shared/i18n/messages";
   import {
+    asksToRun,
     dangerous,
     dismissOption,
     keyOf,
+    leadOption,
     recommended,
     type InboxOption,
     type Row,
@@ -70,6 +72,7 @@
   let busy = $derived(sending || stopped || triage.held(key));
   let selected = $derived(triage.selected.has(key));
   let rec = $derived(recommended(item));
+  let lead = $derived(leadOption(item));
   let openable = $derived(!!item.task || (item.source.kind === "github" && !!githubPage(item)));
   let at = $derived(Number(item.created_at));
   let when = $derived(Number.isFinite(at) && at > 0 ? ago(at, now) : "");
@@ -107,7 +110,7 @@
   const variant = (option: InboxOption) =>
     dangerous(item, option)
       ? "danger"
-      : option === (ask ? ask.allow : rec)
+      : option === (ask ? ask.allow : lead)
         ? "primary"
         : "secondary";
 
@@ -332,7 +335,7 @@
     {#if ask}
       <p class="can">{ask.can}</p>
     {:else if item.detail}
-      <p class="detail" class:untrusted={item.untrusted} class:code={decision}>
+      <p class="detail" class:untrusted={item.untrusted} class:code={decision && asksToRun(item)}>
         {#if item.untrusted}<span class="visually-hidden"
             >{m.inbox_written_by({ source: sourceName(item) })}</span
           >{/if}<span class="text" class:clamped={!expanded} class:short={!decision}
@@ -451,6 +454,7 @@
 
   .body {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 2px;
     min-inline-size: 0;
     transition: opacity var(--motion-fast) var(--ease-out);
@@ -478,8 +482,11 @@
     font-weight: 550;
     line-height: 20px;
     letter-spacing: -0.006em;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow-wrap: anywhere;
   }
 
   .when {

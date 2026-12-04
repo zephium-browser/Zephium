@@ -45,9 +45,7 @@
   {#snippet leading()}<span class="glyph" data-state={phase}
       ><Icon icon={GLYPHS[trigger.kind]} size={15} /></span
     >{/snippet}
-  {#snippet trailing()}<span class="state" data-state={phase}
-      >{#if phase !== "on"}<span class="dot" aria-hidden="true"></span>{/if}{status}</span
-    >{/snippet}
+  {#snippet trailing()}<span class="state" data-state={phase}>{status}</span>{/snippet}
 </ListRow>
 
 <style>
@@ -82,45 +80,7 @@
     color: var(--color-text);
   }
 
-  .dot {
-    inline-size: 6px;
-    block-size: 6px;
-    border-radius: 50%;
-    background: var(--color-faint);
-  }
-
-  [data-state="waiting"] .dot {
-    background: var(--color-accent);
-  }
-
-  [data-state="running"] .dot {
-    background: var(--color-state-running);
-    animation: breathe 1.6s var(--ease-in-out) infinite;
-  }
-
-  @keyframes breathe {
-    50% {
-      opacity: 0.35;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    [data-state="running"] .dot {
-      animation: none;
-    }
-  }
-
-  :global(:root[data-reduce-motion="true"]) [data-state="running"] .dot {
-    animation: none;
-  }
-
-  @media (forced-colors: active) {
-    .dot {
-      background: CanvasText;
-    }
-
-    [data-state="waiting"] .dot {
-      background: Highlight;
-    }
+  .state[data-state="paused"] {
+    color: var(--color-faint);
   }
 </style>

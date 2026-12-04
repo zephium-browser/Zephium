@@ -23,7 +23,7 @@
   let session = $state<ToolViewState | null>(null);
   let failed = $state(false);
   let attempt = $state(0);
-  /** Account and the Inbox keep no drafts: they always open on what is true now. */
+  /** Account, Needs you and Automations keep no drafts: they open on what is true now. */
   const own = $state<ToolViewState>({
     query: "",
     filter: "all",
@@ -41,7 +41,9 @@
     view = null;
     failed = false;
     session = untrack(() =>
-      kind === "account" || kind === "inbox" ? own : toolSession(owner, kind),
+      kind === "account" || kind === "inbox" || kind === "automations"
+        ? own
+        : toolSession(owner, kind),
     );
     void tools[kind]
       .load()

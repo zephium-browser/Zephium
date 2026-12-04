@@ -7,7 +7,8 @@
   import LazyView from "$shared/ui/LazyView";
   import Icon from "$shared/ui/Icon";
   import Menu, { type MenuEntry } from "$shared/ui/Menu";
-  import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+  import IconButton from "$shared/ui/IconButton";
+  import { ArrowDown01Icon, Search01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import ToolFrame from "../ToolFrame.svelte";
 
@@ -72,10 +73,6 @@
 
   function choose(id: string) {
     if (!host || !model) return;
-    if (id === host.INBOX_ID) {
-      tools.open("inbox");
-      return;
-    }
     if (props.state.query) props.edit({ query: "" });
     model.go(host.placeOf(id));
   }
@@ -88,10 +85,19 @@
       model.layout = id.slice(2) as TasksModel["layout"];
   }
 
+  // The search band is drawn only when asked for in the panel: "/" or ⌘F opens it with
+  // the caret in it, and Escape on an empty field folds it away again.
+  let asked = $state(false);
+  const searching = $derived(asked || !!props.state.query);
   function focusSearch() {
-    document
-      .querySelector<HTMLInputElement>('.shared-tool[data-tool="tasks"] .shared-tool-search input')
-      ?.focus();
+    asked = true;
+    requestAnimationFrame(() =>
+      document
+        .querySelector<HTMLInputElement>(
+          '.shared-tool[data-tool="tasks"] .shared-tool-search input',
+        )
+        ?.focus(),
+    );
   }
 </script>
 
@@ -105,9 +111,19 @@
   moreLabel={m.task_more()}
   onmore={act}
   searchLabel={m.tool_search_tasks()}
-  searchFocus={false}
-  onsearchdismiss={() => props.edit({ query: "" })}
+  searchOpen={searching || expanded}
+  searchFocus={searching}
+  onsearchdismiss={() => {
+    props.edit({ query: "" });
+    asked = false;
+  }}
+  onsearchidle={() => (asked = false)}
 >
+  {#snippet actions()}{#if !searching && !expanded}<IconButton
+        icon={Search01Icon}
+        label={m.tool_search_tasks()}
+        onclick={focusSearch}
+      />{/if}{/snippet}
   {#snippet heading()}
     <!-- The title is the place: one control instead of a name and a band of tabs under it. -->
     <Menu
@@ -135,7 +151,6 @@
           privateWindow={tabs.profile()?.kind === "incognito"}
           oncompose={(open: boolean) => props.edit({ composing: open })}
           onsearch={focusSearch}
-          oninbox={() => tools.open("inbox")}
           onexpand={() => tools.expand()}
         />{/snippet}</LazyView
     >{/if}

@@ -93,3 +93,37 @@ export function neighbours(sections: readonly TaskSection[], id: string, delta: 
   }
   return null;
 }
+
+/**
+ * Rows native has just finished stay where they were for a moment, ticked, before they
+ * leave: a row the new read still has shows its finished state, one it no longer has is
+ * put back after the nearest line that stayed. Only confirmed completions are held.
+ */
+export function holdFinishing(
+  next: readonly Entry[],
+  before: readonly Entry[],
+  finishing: ReadonlyMap<string, TaskRow>,
+): Entry[] {
+  if (!finishing.size) return next as Entry[];
+  const out = next.map((entry) =>
+    entry.kind === "row" && finishing.has(entry.row.id)
+      ? { ...entry, row: finishing.get(entry.row.id)! }
+      : entry,
+  );
+  for (const [id, row] of finishing) {
+    if (out.some((entry) => entry.kind === "row" && entry.row.id === id)) continue;
+    const at = before.findIndex((entry) => entry.kind === "row" && entry.row.id === id);
+    if (at < 0) continue;
+    const held = before[at] as Extract<Entry, { kind: "row" }>;
+    let place = 0;
+    for (let index = at - 1; index >= 0; index--) {
+      const anchor = out.findIndex((entry) => entry.key === before[index]!.key);
+      if (anchor >= 0) {
+        place = anchor + 1;
+        break;
+      }
+    }
+    out.splice(place, 0, { ...held, row });
+  }
+  return out;
+}

@@ -1,4 +1,4 @@
-import { SvelteSet } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { AreasSession } from "$domain/areas";
 import {
   ProjectsSession,
@@ -42,6 +42,8 @@ export type Notice =
 export type Prompt = { title: string; action: string; confirm: () => void };
 
 const UNDO_DEPTH = 20;
+/** How long a finished row stays in sight, ticked, before it leaves the list. */
+const LINGER = 520;
 const PARALLEL = 8;
 
 const landed = (outcome: Outcome) =>
@@ -268,8 +270,15 @@ export class TasksModel {
     void this.#complete(row);
   }
 
+  /** Rows native has just completed, shown finished where they were until they leave. */
+  readonly finishing = new SvelteMap<string, TaskRow>();
+
   async #complete(row: TaskRow): Promise<Outcome> {
     const outcome = await this.writes.complete(row.id, row.revision);
+    if (landed(outcome)) {
+      this.finishing.set(row.id, { ...row, status: "done" });
+      setTimeout(() => this.finishing.delete(row.id), LINGER);
+    }
     const day = row.repeat && row.due_date ? shortDay(row.due_date, today(), DAY_WORDS) : null;
     const back: TaskField[] = [field.state(row.status)];
     if (row.repeat) back.push(field.schedule(row.due_date, row.due_time));

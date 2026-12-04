@@ -16,8 +16,10 @@
     type AutomationProposal,
   } from "$domain/automations";
   import { automationWatch } from "$session/automation-watch.svelte";
+  import { preferences } from "$domain/preferences";
+  import { IS_MAC } from "$shared/platform";
   import * as m from "$shared/i18n/messages";
-  import { CATEGORIES, TEMPLATES } from "../lib/templates";
+  import { CATEGORIES, TEMPLATES, proposalOf } from "../lib/templates";
   import { draftRefusalWords, refusalWords } from "../lib/words";
   import AutomationDetail from "./AutomationDetail.svelte";
   import AutomationRow from "./AutomationRow.svelte";
@@ -36,6 +38,9 @@
     desk = null,
     onback,
     onwaiting,
+    onsettings,
+    framed = false,
+    panel = false,
   }: {
     /** The window's profile; null in a private window, where nothing runs. */
     profile?: string | null;
@@ -46,7 +51,16 @@
     desk?: string | null;
     onback: () => void;
     onwaiting?: () => void;
+    /** Opens Settings → AI, where agents are turned on. */
+    onsettings?: () => void;
+    /** Inside the tool's frame, which names it and closes it. */
+    framed?: boolean;
+    /** At the panel's width: one narrow column. */
+    panel?: boolean;
   } = $props();
+
+  /** Automations are run by agents: with AI off there is nothing that could run one. */
+  const agentsOff = $derived(!preferences.aiEnabled());
 
   let session = $state.raw<AutomationsSession | null>(null);
   $effect(() => {
@@ -188,19 +202,35 @@
 
 <svelte:window onkeydown={pageKeys} />
 
-<section class="library-shell automations">
-  <header class="internal-toolbar">
-    <IconButton
-      icon={ArrowLeft02Icon}
-      label={opened || review ? m.automations_back_to_list() : m.settings_back()}
-      onclick={back}
-    />
-  </header>
+<section
+  class="library-shell automations"
+  data-framed={framed || undefined}
+  data-panel={panel || undefined}
+>
+  {#if !framed}<header class="internal-toolbar">
+      <IconButton
+        icon={ArrowLeft02Icon}
+        label={opened || review ? m.automations_back_to_list() : m.settings_back()}
+        onclick={back}
+      />
+    </header>{:else if opened || review}<header class="back-row">
+      <Button size="compact" variant="ghost" onclick={back}
+        ><Icon icon={ArrowLeft02Icon} size={14} />{m.left_automations()}</Button
+      >
+    </header>{/if}
   <div class="scroll">
     <div class="column">
       {#if !profile || !area}
-        <h1>{m.left_automations()}</h1>
+        {#if !framed}<h1>{m.left_automations()}</h1>{/if}
         <p class="lede">{refusalWords("private")}</p>
+      {:else if agentsOff && !shown}
+        {#if !framed}<h1>{m.left_automations()}</h1>{/if}
+        <div class="off">
+          <p>{m.automations_agents_off()}</p>
+          {#if onsettings}<Button variant="secondary" size="compact" onclick={onsettings}
+              >{m.automations_turn_on_agents()}</Button
+            >{/if}
+        </div>
       {:else if review}
         <ReviewCard
           proposal={review.proposal}
@@ -226,15 +256,15 @@
           refusal={turnOnRefused}
         />
       {:else}
-        <h1>{m.left_automations()}</h1>
-        <p class="lede">{m.automations_lede()}</p>
+        {#if !framed}<h1>{m.left_automations()}</h1>
+          <p class="lede">{m.automations_lede()}</p>{/if}
 
         <form class="ask" onsubmit={submit} bind:this={field}>
           <TextArea
             label={m.automations_ask()}
             labelHidden
-            placeholder={m.automations_ask_example()}
-            rows={2}
+            placeholder={panel ? m.automations_ask_short() : m.automations_ask_example()}
+            rows={panel ? 1 : 2}
             bind:value={words}
             oninput={() => (askNote = null)}
             onkeydown={submitOnEnter}
@@ -279,6 +309,10 @@
           {/if}
         </section>
 
+        {#if session?.items.length}<p class="where">
+            {IS_MAC ? m.automations_where_mac() : m.automations_where_pc()}
+          </p>{/if}
+
         <section class="templates" aria-labelledby="automations-templates">
           <h2 id="automations-templates">{m.automations_templates()}</h2>
           <div class="categories">
@@ -293,8 +327,7 @@
                       <ListRow
                         label={one.title()}
                         description={one.detail()}
-                        disabled={drafting}
-                        onclick={() => void build(one.detail(), one.title())}
+                        onclick={() => propose(proposalOf(one))}
                       />
                     </li>{/each}
                 </ul>
@@ -399,14 +432,74 @@
 
   .categories {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 16px 20px;
   }
 
   .category {
-    padding: 6px;
-    border-radius: var(--radius-card);
-    background: var(--color-fill);
+    display: grid;
+    align-content: start;
+    gap: 2px;
+  }
+
+  .category ul {
+    margin-inline: -8px;
+  }
+
+  .yours :global(.ui-list-row),
+  .category :global(.ui-list-row) {
+    color: var(--color-text);
+  }
+
+  .where {
+    margin: -16px 0 0;
+    padding-inline: 2px;
+    color: var(--color-muted);
+    font-size: var(--text-caption);
+  }
+
+  .off {
+    display: grid;
+    justify-items: start;
+    gap: 10px;
+    color: var(--color-muted);
+    font-size: var(--text-body);
+  }
+
+  .off p {
+    margin: 0;
+    text-wrap: pretty;
+  }
+
+  .back-row {
+    display: flex;
+    flex: none;
+    padding: 0 10px 4px;
+  }
+
+  [data-framed].automations {
+    background: transparent;
+  }
+
+  [data-framed] .column {
+    padding-block-start: 4px;
+  }
+
+  [data-panel] .column {
+    gap: 22px;
+    padding: 2px 16px 32px;
+  }
+
+  [data-panel] .yours ul {
+    margin-inline: -8px;
+    padding: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  [data-panel] .categories {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
   }
 
   h3 {
@@ -414,9 +507,9 @@
     align-items: center;
     gap: 6px;
     margin: 0;
-    padding: 6px 8px 4px;
-    color: var(--color-label-secondary);
-    font-size: var(--text-label);
-    font-weight: 550;
+    padding: 2px 0 4px;
+    color: var(--color-muted);
+    font-size: var(--text-caption);
+    font-weight: 600;
   }
 </style>

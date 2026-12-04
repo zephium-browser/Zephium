@@ -11,6 +11,7 @@ import {
   Download01Icon,
   Bookmark02Icon,
   BubbleChatIcon,
+  ZapIcon,
 } from "@hugeicons/core-free-icons";
 
 /** What a view in the panel is given; Account and Inbox keep no drafts of their own. */
@@ -30,6 +31,13 @@ export const tools = {
     empty: m.tool_tasks_empty,
     icon: CheckListIcon,
     load: () => import("./previews/TasksView.svelte"),
+  },
+  automations: {
+    title: m.left_automations,
+    description: m.automations_lede,
+    empty: m.automations_none,
+    icon: ZapIcon,
+    load: () => import("./previews/AutomationsView.svelte"),
   },
   ai: {
     title: m.tool_zephium,
@@ -74,9 +82,9 @@ export const tools = {
     load: () => import("./previews/AccountView.svelte"),
   },
   inbox: {
-    title: m.tool_inbox,
-    description: m.tool_inbox_empty_help,
-    empty: m.tool_inbox_empty,
+    title: m.needs_you_title,
+    description: m.needs_you_empty,
+    empty: m.needs_you_empty,
     icon: InboxIcon,
     load: () => import("./previews/InboxView.svelte"),
   },

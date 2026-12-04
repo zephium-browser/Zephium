@@ -117,6 +117,7 @@ export function sourceName(item: InboxItem): string {
   if (source.kind === "control") return source.client;
   if (source.kind === "github") return source.repo;
   if (source.kind === "you") return m.inbox_source_you();
+  if (item.reason?.kind === "automation_run") return m.inbox_source_automation();
   return m.inbox_source_system();
 }
 

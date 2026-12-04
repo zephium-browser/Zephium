@@ -2,6 +2,7 @@ import type { TaskScope } from "$domain/tasks";
 
 /** Where the tool is looking. Search is not a place: typing searches from wherever it is. */
 export type Place =
+  | { kind: "inbox" }
   | { kind: "today" }
   | { kind: "upcoming" }
   | { kind: "agents" }
@@ -17,7 +18,13 @@ const ID = /^[A-Za-z0-9_-]{1,29}$/u;
 /** The place a kept tool state names; anything unreadable is Today. Kept short: the
  *  tool's saved filter holds 32 characters. */
 export function readPlace(saved: string): Place {
-  if (saved === "upcoming" || saved === "agents" || saved === "done" || saved === "trash")
+  if (
+    saved === "inbox" ||
+    saved === "upcoming" ||
+    saved === "agents" ||
+    saved === "done" ||
+    saved === "trash"
+  )
     return { kind: saved };
   const [prefix, id] = [saved.slice(0, 2), saved.slice(2)];
   if (prefix === "a:" && ID.test(id)) return { kind: "area", area: id };
@@ -38,6 +45,8 @@ export function scopeOf(place: Place, search: string): TaskScope {
   const text = search.trim();
   if (text) return { view: "search", search: text };
   switch (place.kind) {
+    case "inbox":
+      return { view: "inbox" };
     case "today":
       return { view: "today" };
     case "upcoming":

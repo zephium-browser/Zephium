@@ -103,7 +103,7 @@ export function sectionTitle(key: SectionKey, today: string, names: Names): stri
   if (key === "overdue") return m.task_section_overdue();
   if (key === "today") return m.task_section_today();
   if (key === "finished") return m.tasks_section_finished();
-  if (key === "ready") return m.tasks_section_ready();
+  if (key === "ready") return m.tasks_section_anytime();
   if (key === "loose") return m.tasks_section_loose();
   if (key === "done") return m.tasks_section_done();
   if ("day" in key && key.day) return shortDay(key.day, today, DAY_WORDS);

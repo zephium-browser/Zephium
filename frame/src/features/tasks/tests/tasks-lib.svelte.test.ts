@@ -3,7 +3,7 @@ import type {
   TaskRow_Serialize as TaskRow,
   TaskSection_Serialize as TaskSection,
 } from "$shared/ipc/bindings";
-import { entriesOf, neighbours, rowIds, shiftPriority } from "../lib/entries";
+import { entriesOf, holdFinishing, neighbours, rowIds, shiftPriority } from "../lib/entries";
 import { actionOf } from "../lib/keyboard";
 import { readChoice, stateEntries } from "../lib/menus";
 import { readPlace, scopeOf, writePlace, type Place } from "../lib/place";
@@ -39,6 +39,7 @@ const row = (id: string, shape: Partial<TaskRow> = {}): TaskRow => ({
 
 test("a place survives the tool's saved filter, and anything unreadable is Today", () => {
   const places: Place[] = [
+    { kind: "inbox" },
     { kind: "today" },
     { kind: "upcoming" },
     { kind: "agents" },
@@ -51,7 +52,7 @@ test("a place survives the tool's saved filter, and anything unreadable is Today
     expect(writePlace(place).length).toBeLessThanOrEqual(32);
     expect(readPlace(writePlace(place))).toEqual(place);
   }
-  for (const saved of ["", "inbox", "all", "a:", "p:../x", `a:${"x".repeat(40)}`, "a:<b>"])
+  for (const saved of ["", "all", "a:", "p:../x", `a:${"x".repeat(40)}`, "a:<b>"])
     expect(readPlace(saved)).toEqual({ kind: "today" });
 });
 
@@ -62,6 +63,7 @@ test("typing searches every area from wherever the tool is", () => {
     search: "flight",
   });
   expect(scopeOf({ kind: "upcoming" }, "")).toEqual({ view: { upcoming: { days: 28 } } });
+  expect(scopeOf({ kind: "inbox" }, "")).toEqual({ view: "inbox" });
 });
 
 test("keys map to the tool's actions on both platforms, and stray modifiers do nothing", () => {
@@ -115,6 +117,20 @@ test("sections fold finished work, mark empty days and say what Rust held back",
     fold: false,
   });
   expect(paging.some((entry) => entry.kind === "more")).toBe(false);
+});
+
+test("a just-finished row stays in place, ticked, until it lingers out", () => {
+  const options = { unfolded: new Set<string>(), paging: false, fold: true };
+  const before = entriesOf(
+    [{ key: "today", total: 3, rows: [row("a"), row("b"), row("c")] }],
+    options,
+  );
+  const after = entriesOf([{ key: "today", total: 2, rows: [row("a"), row("c")] }], options);
+  const done = new Map([["b", row("b", { status: "done" })]]);
+  const held = holdFinishing(after, before, done);
+  expect(rowIds(held)).toEqual(["a", "b", "c"]);
+  expect(held.find((entry) => entry.key === "b")).toMatchObject({ row: { status: "done" } });
+  expect(holdFinishing(after, before, new Map())).toBe(after);
 });
 
 test("a row moves only inside its own section, and stops at the ends", () => {

@@ -3,6 +3,7 @@
   import Button from "$shared/ui/Button";
   import Chip from "$shared/ui/Chip";
   import Field from "$shared/ui/Field";
+  import TextArea from "$shared/ui/TextArea";
   import Icon from "$shared/ui/Icon";
   import type { AutomationDraft, TriggerV1 } from "$shared/ipc/bindings";
   import { NAME_LIMIT, watchable, type AutomationProposal } from "$domain/automations";
@@ -44,6 +45,8 @@
   // svelte-ignore state_referenced_locally
   let trigger = $state.raw<TriggerV1>(proposal.trigger.trigger);
   // svelte-ignore state_referenced_locally
+  let instruction = $state(proposal.recipe.instruction);
+  // svelte-ignore state_referenced_locally
   let chosen = $state(
     desks.some((one) => one.id === proposal.recipe.desk)
       ? proposal.recipe.desk
@@ -57,11 +60,13 @@
   const missing = $derived(
     !name.trim()
       ? m.automation_missing_name()
-      : !desks.some((one) => one.id === chosen)
-        ? m.automation_missing_desk()
-        : trigger.kind === "page_change" && !watchable(trigger.url)
-          ? m.automation_page_invalid()
-          : null,
+      : !instruction.trim()
+        ? m.automation_missing_what()
+        : !desks.some((one) => one.id === chosen)
+          ? m.automation_missing_desk()
+          : trigger.kind === "page_change" && !watchable(trigger.url)
+            ? m.automation_page_invalid()
+            : null,
   );
 
   onMount(() => card?.focus({ preventScroll: true }));
@@ -72,7 +77,7 @@
       name: name.trim().slice(0, NAME_LIMIT),
       enabled: mode === "new" ? true : enabled,
       trigger: { version: "v1", trigger },
-      recipe: { version: "v1", instruction: proposal.recipe.instruction, desk: chosen },
+      recipe: { version: "v1", instruction: instruction.trim(), desk: chosen },
       location: "local",
       grants: proposal.grants,
     });
@@ -137,7 +142,16 @@
     </div>
     <div class="row">
       <dt>{m.automation_row_what()}</dt>
-      <dd><p class="recipe" dir="auto">{proposal.recipe.instruction}</p></dd>
+      <dd class="what">
+        <TextArea
+          label={m.automation_row_what()}
+          labelHidden
+          rows={2}
+          dir="auto"
+          maxlength={4096}
+          bind:value={instruction}
+        />
+      </dd>
     </div>
     <div class="row">
       <dt>{m.automation_row_where()}</dt>
@@ -197,6 +211,7 @@
     background: var(--color-raised);
     box-shadow: var(--shadow-card);
     outline: none;
+    container-type: inline-size;
     animation: review-in var(--motion-base) var(--ease-out);
   }
 
@@ -255,6 +270,13 @@
     border-block-start: 1px solid var(--color-border);
   }
 
+  @container (max-width: 400px) {
+    .row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 6px;
+    }
+  }
+
   dt {
     color: var(--color-muted);
     font-size: var(--text-label);
@@ -296,13 +318,8 @@
     background: var(--color-fill);
   }
 
-  .recipe {
-    display: -webkit-box;
-    overflow: hidden;
-    color: var(--color-text);
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 4;
-    line-clamp: 4;
+  .what {
+    margin-block: -6px;
   }
 
   .desk {

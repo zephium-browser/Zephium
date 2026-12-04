@@ -1,5 +1,15 @@
 import { expect, test } from "vitest";
-import { rowsOf, sectionItems, stops, verbsFor, dangerous, keyOf } from "../lib/model";
+import { needsYouLine } from "..";
+import {
+  asksToRun,
+  dangerous,
+  keyOf,
+  leadOption,
+  rowsOf,
+  sectionItems,
+  stops,
+  verbsFor,
+} from "../lib/model";
 import { allow, deny, dismiss, item, option, sections } from "./fixtures";
 
 const none = () => false;
@@ -76,4 +86,48 @@ test("an affirmation of a dangerous approval counts as dangerous", () => {
   expect(dangerous(item({ live: "c" }, { danger: true }), confirm)).toBe(true);
   expect(dangerous(item({ live: "c" }), confirm)).toBe(false);
   expect(dangerous(item({ live: "c" }), option("merge", { tone: "danger" }))).toBe(true);
+});
+
+test("routine results fold to their heading and captures can be left to Tasks", () => {
+  const ask = item({ live: "a" });
+  const result = item({ durable: "r" }, { kind: "result", options: [dismiss] });
+  const capture = item({ task: "t" }, { kind: "capture", source: { kind: "you" } });
+  const rows = rowsOf(sections([ask, result, capture]), {
+    ...base,
+    quiet: ["result"],
+    leave: ["capture"],
+  });
+  expect(rows.map((row) => [row.kind, row.section])).toEqual([
+    ["section", "needs_you"],
+    ["item", "needs_you"],
+    ["section", "result"],
+  ]);
+  expect(rows[2]).toMatchObject({ folded: true, count: 1 });
+});
+
+test("the lead answer is the recommended one, else primary, else a once-only yes", () => {
+  const primary = option("p", { label: "accept", tone: "primary" });
+  expect(leadOption(item({ live: "a" }, { options: [deny, primary] }))?.id).toBe("p");
+  expect(
+    leadOption(
+      item(
+        { live: "b" },
+        { options: [allow, deny], recommendation: { option: "deny", reason: "", by: "rules" } },
+      ),
+    )?.id,
+  ).toBe("deny");
+  expect(leadOption(item({ live: "c" }))?.id).toBe("allow");
+  expect(leadOption(item({ live: "d" }, { options: [deny, dismiss] }))).toBeNull();
+});
+
+test("only an agent asking to run something shows its detail as a command", () => {
+  expect(asksToRun(item({ live: "a" }, { detail: "pnpm test" }))).toBe(true);
+  expect(asksToRun(item({ live: "b" }, { detail: "3 files" }))).toBe(false);
+  expect(asksToRun(item({ live: "c" }, { source: { kind: "system" }, detail: "x" }))).toBe(false);
+});
+
+test("the left side's line names the count in words and is absent at zero", () => {
+  expect(needsYouLine(0)).toBeNull();
+  expect(needsYouLine(1)).toBe("1 thing needs you");
+  expect(needsYouLine(3)).toBe("3 things need you");
 });

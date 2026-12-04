@@ -96,6 +96,7 @@
 <div
   class="task-row"
   id={`task-row-${row.id}`}
+  data-motion-key={row.id}
   role="option"
   tabindex="-1"
   aria-selected={active || marked}
@@ -250,6 +251,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    transition: color var(--motion-base) var(--ease-out);
   }
 
   .task-row[data-closed] .title {

@@ -13,8 +13,16 @@
   import { fullDayName, shortDay } from "../../lib/calendar";
   import WeekStrip from "./WeekStrip.svelte";
 
-  let { model, today, oninbox }: { model: TasksModel; today: string; oninbox: () => void } =
-    $props();
+  let {
+    model,
+    today,
+    compact = false,
+  }: {
+    model: TasksModel;
+    today: string;
+    /** In the panel the frame's title already names the place. */
+    compact?: boolean;
+  } = $props();
 
   let place = $derived(model.place);
   let searching = $derived(!!model.query.trim());
@@ -32,7 +40,6 @@
           )
       : [],
   );
-  let needsYou = $derived(model.view.counts?.needs_you ?? 0);
   let naming = $state(false);
   let name = $state("");
 
@@ -92,25 +99,27 @@
 {/snippet}
 
 {#if searching}
-  <header class="place"><h2 class="title">{m.tasks_results()}</h2></header>
+  {#if !compact}<header class="place"><h2 class="title">{m.tasks_results()}</h2></header>{/if}
+{:else if place.kind === "inbox"}
+  <header class="place" data-compact={compact || undefined}>
+    {#if !compact}<h2 class="title">{m.tasks_place_inbox()}</h2>{/if}
+    <p class="sub">{m.tasks_inbox_sub()}</p>
+  </header>
 {:else if place.kind === "today"}
-  <header class="place">
-    <h2 class="title">{m.tasks_place_today()}</h2>
+  <header class="place" data-compact={compact || undefined}>
+    {#if !compact}<h2 class="title">{m.tasks_place_today()}</h2>{/if}
     <p class="sub">{fullDayName(today)}</p>
-    {#if needsYou > 0}<button type="button" class="link" onclick={oninbox}
-        >{needsYou === 1 ? m.tasks_decision_one() : m.tasks_decisions({ count: needsYou })}</button
-      >{/if}
   </header>
 {:else if place.kind === "upcoming"}
-  <header class="place">
-    <h2 class="title">{m.tasks_place_upcoming()}</h2>
+  <header class="place" data-compact={compact || undefined}>
+    {#if !compact}<h2 class="title">{m.tasks_place_upcoming()}</h2>{/if}
     <WeekStrip {model} {today} />
   </header>
 {:else if place.kind === "agents"}
-  <header class="place"><h2 class="title">{m.tasks_place_agents()}</h2></header>
+  {#if !compact}<header class="place"><h2 class="title">{m.tasks_place_agents()}</h2></header>{/if}
 {:else if place.kind === "area" && area}
-  <header class="place">
-    <h2 class="title">{area.space.name}</h2>
+  <header class="place" data-compact={compact || undefined}>
+    {#if !compact}<h2 class="title">{area.space.name}</h2>{/if}
     {#if rules}<p class="sub">{rules}</p>{/if}
     {#if connections.length}<ul class="connections" aria-label={m.tasks_place_areas()}>
         {#each connections as connection, index (index)}<li>{connection}</li>{/each}
@@ -161,9 +170,6 @@
             {dates(summary)}</span
           >
         </button>{/each}
-      <p class="soon">
-        <span>{m.tasks_section_routines()}</span><span class="badge">{m.tasks_soon()}</span>
-      </p>
     </section>
   </header>
 {:else if place.kind === "project" && project}
@@ -176,7 +182,7 @@
         >{model.names.area(project.project.area) ?? ""}</span
       ></button
     >
-    <h2 class="title">{project.project.title}</h2>
+    {#if !compact}<h2 class="title">{project.project.title}</h2>{/if}
     {#if project.project.goal}<p class="sub">{project.project.goal}</p>{/if}
     <div class="facts">
       <Menu
@@ -202,9 +208,9 @@
       >
     </div>
   </header>
-{:else if place.kind === "done"}
+{:else if place.kind === "done" && !compact}
   <header class="place"><h2 class="title">{m.tasks_place_done()}</h2></header>
-{:else if place.kind === "trash"}
+{:else if place.kind === "trash" && !compact}
   <header class="place"><h2 class="title">{m.tasks_place_trash()}</h2></header>
 {/if}
 
@@ -229,28 +235,14 @@
     line-height: 30px;
   }
 
+  .place[data-compact] {
+    padding-block: 0 4px;
+  }
+
   .sub {
     margin: 0;
     color: var(--color-muted);
     font-size: var(--text-label);
-  }
-
-  .link {
-    justify-self: start;
-    margin: 2px 0 0 -6px;
-    padding: 2px 6px;
-    border: 0;
-    border-radius: var(--radius-inset);
-    background: transparent;
-    color: var(--color-warning);
-    font: inherit;
-    font-size: var(--text-label);
-    font-weight: 550;
-    cursor: default;
-  }
-
-  .link:hover {
-    background: var(--color-fill-hover);
   }
 
   .connections {
@@ -389,24 +381,6 @@
     stroke-linecap: round;
   }
 
-  .soon {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    block-size: 30px;
-    margin: 0;
-    padding: 0 10px 0 36px;
-    color: var(--color-faint);
-    font-size: var(--text-label);
-  }
-
-  .badge {
-    padding: 0 6px;
-    border-radius: var(--radius-capsule);
-    background: var(--color-fill);
-    font-size: var(--text-caption);
-  }
-
   .crumb {
     display: inline-flex;
     align-items: center;
@@ -456,7 +430,6 @@
     color: var(--color-text);
   }
 
-  .link:focus-visible,
   .icon:focus-visible,
   .project:focus-visible,
   .crumb:focus-visible,

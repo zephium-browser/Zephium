@@ -149,7 +149,7 @@ export const DEBT: Readonly<Record<string, number>> = {
   "tasks/components/detail/TaskSubtasks.svelte": 2,
   "tasks/components/pickers/DatePicker.svelte": 10,
   "tasks/components/views/AreaTimeline.svelte": 2,
-  "tasks/components/views/PlaceHeader.svelte": 9,
+  "tasks/components/views/PlaceHeader.svelte": 7,
   "tasks/components/views/ProjectBoard.svelte": 2,
   "tasks/components/views/WeekStrip.svelte": 5,
   "work/components/AgentLine.svelte": 19,
