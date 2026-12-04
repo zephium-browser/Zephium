@@ -4015,7 +4015,7 @@ mod tests {
     let callback = handler
       .find("if let Some(new_window_req_handler)")
       .expect("optional metadata callback");
-    let metadata = handler.find("args.Uri(&mut uri)?").expect("URI read");
+    let metadata = handler.find("args.Uri(&mut uri)").expect("URI read");
     let deferral = handler.find("args.GetDeferral()?").expect("deferral read");
     assert!(deny < callback);
     assert!(callback < metadata);
