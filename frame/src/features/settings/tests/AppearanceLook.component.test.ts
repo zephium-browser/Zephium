@@ -182,3 +182,15 @@ test("the mode pictures fit a narrow window", async () => {
   await settle();
   await page.screenshot({ path: `${shots}/mode-gruvbox-system-narrow.png` });
 });
+
+test("on macOS Liquid Glass is a choice of its own, kept as chosen", async () => {
+  native.settings = { appearance: "dark", "ui.material": "liquid_glass" };
+  await preferences.init();
+  const screen = await render(AppearanceStage);
+  const picker = screen.getByLabelText("Window material", { exact: true });
+  await expect.element(picker).toHaveTextContent("Liquid Glass");
+  await picker.click();
+  await expect.element(page.getByRole("option", { name: "Vibrancy" })).toBeVisible();
+  await page.getByRole("option", { name: "Automatic" }).click();
+  await expect.poll(() => native.settings["ui.material"]).toBe("auto");
+});

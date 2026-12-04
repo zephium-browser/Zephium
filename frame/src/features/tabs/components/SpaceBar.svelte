@@ -14,12 +14,12 @@
   /** What the browser sets beside the plus: pinned extensions. */
   let {
     extras,
-    inline = false,
+    foot = false,
     onOpenChange,
   }: {
     extras?: Snippet;
-    /** In the head's row beside the window's controls: the chip alone, its panel over the column. */
-    inline?: boolean;
+    /** At the column's foot: the chip alone, its panel rising over the column. */
+    foot?: boolean;
     onOpenChange?: (open: boolean) => void;
   } = $props();
 
@@ -86,12 +86,12 @@
 </script>
 
 <!--
-  The first row under the head names the space the left side holds: the whole
-  row opens the switcher, and the plus beside it opens a tab in it.
+  The row names the space the left side holds: the whole row opens the
+  switcher, and the plus beside it opens a tab in it.
 -->
 <div
   class="space-bar"
-  data-inline={inline || undefined}
+  data-foot={foot || undefined}
   data-cascade
   data-under-panel
   style:--cascade={0}
@@ -118,7 +118,7 @@
     <span class="space-name">{flow.active?.name ?? ""}</span>
     <span class="space-chevron"><Icon icon={ArrowDown01Icon} size={12} strokeWidth={2} /></span>
   </button>
-  {#if !inline}<div class="space-end">
+  {#if !foot}<div class="space-end">
       {@render extras?.()}
       <!-- With a desk, a new page starts there: the desk's own row is the way to it. -->
       {#if !tabs.homeOn()}<button
@@ -289,27 +289,34 @@
     }
   }
 
-  /* In the head, the chip hugs its name and the panel hangs from the head
-     across the column's width. */
-  .space-bar[data-inline] {
-    position: static;
-    flex: 0 1 auto;
-    min-width: 0;
-    padding: 0;
+  /* At the foot, the chip hugs its name and the panel rises from it. */
+  .space-bar[data-foot] {
+    padding-block: 2px 0;
   }
 
-  .space-bar[data-inline] .space-chip {
+  .space-bar[data-foot] .space-chip {
     flex: 0 1 auto;
-    gap: 7px;
-    height: 28px;
-    padding-inline: 6px 7px;
-    border-radius: var(--radius-control-compact);
-    color: var(--color-text);
-    font-size: var(--sidebar-row-text);
+    height: 30px;
+    color: var(--color-muted);
+    font-weight: 550;
   }
 
-  .space-bar[data-inline] .space-panel {
-    inset-block-start: calc(100% + 2px);
-    inset-inline: calc(var(--sidebar-inset) + 6px);
+  .space-bar[data-foot] .space-panel {
+    top: auto;
+    bottom: calc(100% + 6px);
+    transform-origin: 44px calc(100% + 10px);
+    translate: 0 4px;
+  }
+
+  .space-bar[data-foot] .space-panel[data-open="true"] {
+    translate: 0 0;
+  }
+
+  .space-bar[data-foot] .space-chevron {
+    rotate: 180deg;
+  }
+
+  .space-bar[data-foot] .space-chip[data-state="open"] .space-chevron {
+    rotate: 0deg;
   }
 </style>

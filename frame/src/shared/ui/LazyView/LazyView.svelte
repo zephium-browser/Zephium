@@ -1,5 +1,12 @@
+<script lang="ts" module>
+  import type { Component } from "svelte";
+
+  // A view loaded once is drawn at once the next time, with no loading pass.
+  const loaded = new WeakMap<() => Promise<unknown>, Component<never>>();
+</script>
+
 <script lang="ts" generics="P extends Record<string, unknown>">
-  import type { Component, Snippet } from "svelte";
+  import type { Snippet } from "svelte";
   import RenderBoundary from "../RenderBoundary";
   let {
     loader,
@@ -14,20 +21,25 @@
     failureLabel: string;
     retryLabel: string;
   } = $props();
-  let component = $state.raw<Component<P> | null>(null);
+  const known = (load: typeof loader) => (loaded.get(load) as Component<P> | undefined) ?? null;
+  const first = () => known(loader);
+  let component = $state.raw<Component<P> | null>(first());
   let failed = $state(false);
   let attempt = $state(0);
   $effect(() => {
     const load = loader;
     void attempt;
-    let current = true;
-    component = null;
     failed = false;
+    component = known(load);
+    if (component) return;
+    let current = true;
     void Promise.resolve()
       .then(() => (current ? load() : null))
       .then(
         (module) => {
-          if (current && module) component = module.default;
+          if (!module) return;
+          loaded.set(load, module.default as Component<never>);
+          if (current) component = module.default;
         },
         () => {
           if (current) failed = true;

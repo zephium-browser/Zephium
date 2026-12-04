@@ -2,7 +2,7 @@
   import { Globe02Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import { preferences } from "$domain/preferences";
-  import AgentMark from "$shared/ui/AgentMark";
+  import { Character } from "$shared/ui/presence";
   import Icon from "$shared/ui/Icon";
 
   let { onsubmit }: { onsubmit: () => void } = $props();
@@ -36,7 +36,7 @@
         onkeydown={keydown}
       />
       <span class="tile" aria-hidden="true"
-        >{#if option.id === "agents"}<AgentMark size={18} />{:else}<Icon
+        >{#if option.id === "agents"}<Character size={18} />{:else}<Icon
             icon={Globe02Icon}
             size={18}
           />{/if}</span

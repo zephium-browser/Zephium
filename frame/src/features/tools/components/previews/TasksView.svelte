@@ -11,6 +11,7 @@
   import { ArrowDown01Icon, Search01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import ToolFrame from "../ToolFrame.svelte";
+  import NeedsYouLead from "../NeedsYouLead.svelte";
 
   let props: PanelHostProps = $props();
 
@@ -139,6 +140,7 @@
         ><Icon icon={ArrowDown01Icon} size={13} />{/snippet}
     </Menu>
   {/snippet}
+  {#if tabs.profile()?.kind !== "incognito"}<NeedsYouLead />{/if}
   {#if model}{@const tool = model}<LazyView
       loader={loadTasksTool}
       loadingLabel={m.panel_loading()}

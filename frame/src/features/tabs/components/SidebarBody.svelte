@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  type DeskListView = typeof import("./DeskList.svelte").default;
+  let loadedDesks: DeskListView | null = null;
+</script>
+
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
   import { rememberScroll } from "$shared/ui/scroll-memory";
@@ -25,12 +30,11 @@
     extras,
     system = false,
     lead,
-    areaInHead = false,
+    spaceAtFoot = false,
     areaOpen = false,
     deskRequest,
     onDeskClose,
     onDeskSelect,
-    agents,
   }: {
     pinned: SidebarEntry[];
     today: SidebarEntry[];
@@ -42,20 +46,34 @@
     system?: boolean;
     /** What stands over the desks and stays while the list scrolls: Tasks and Automations. */
     lead?: Snippet;
-    /** The area switcher stands in the head's row, beside the window's controls. */
-    areaInHead?: boolean;
+    /** The space switcher stands at the column's foot. */
+    spaceAtFoot?: boolean;
     /** That switcher's panel is open, and owns Escape. */
     areaOpen?: boolean;
     deskRequest?: { serial: number; create?: () => boolean } | null;
     onDeskClose?: (opened?: boolean) => void;
     /** Shows the desk in front. */
     onDeskSelect?: (id: string) => void;
-    /** What the agents were asked on the desk in front, under its row. */
-    agents?: Snippet;
   } = $props();
 
-  // The list of desks loads after the first paint; its home row stands in until then.
-  const loadDesks = () => import("./DeskList.svelte");
+  // The list of desks loads after the first paint; its home row stands in until
+  // then. Once loaded it is drawn at once, so a column drawn again has its rows
+  // in the same pass, as native's check on a page's return expects.
+  let Desks = $state.raw(loadedDesks);
+  $effect(() => {
+    if (Desks) return;
+    let live = true;
+    void import("./DeskList.svelte").then(
+      (module) => {
+        loadedDesks = module.default;
+        if (live) Desks = module.default;
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  });
   const selection = new TabSelection();
   const backgroundClick = openOnBackgroundMiddleClick(tabs.open);
   export function clearSelection() {
@@ -70,7 +88,10 @@
     grouped
       ? groupByDesk(
           { pinned, today },
-          desks.all.map((desk) => desk.id),
+          // Until the list of desks draws, its stand-in holds the desk in front alone.
+          desks.all.flatMap((desk) =>
+            Desks || desk.id === tabs.selectedDeskId() ? [desk.id] : [],
+          ),
           tabs.selectedDeskId() ?? null,
           tabs.activeId(),
         )
@@ -180,7 +201,7 @@
 -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="left-rows" onkeydown={walk}>
-  {#if spaced && !areaInHead}<SpaceBar
+  {#if spaced && !spaceAtFoot}<SpaceBar
       {extras}
       onOpenChange={(open) => (barOpen = open)}
     />{:else}<div class="new-tab-slot" data-cascade style:--cascade={0}>
@@ -209,16 +230,17 @@
         data-glide-scroller
         {...backgroundClick}
       >
-        {#if tabs.homeOn()}{#await loadDesks()}<DeskHome
-              onSelect={onDeskSelect ?? onSelect}
-            />{:then { default: DeskList }}<DeskList
+        {#if tabs.homeOn()}{#if Desks}<Desks
               onSelect={onDeskSelect ?? onSelect}
               request={deskRequest}
               onclose={onDeskClose}
               pages={deskGroups ? deskPages : undefined}
               count={deskGroups ? deskCount : undefined}
-              {agents}
-            />{:catch}<DeskHome onSelect={onDeskSelect ?? onSelect} />{/await}{/if}
+            />{:else}<DeskHome
+              onSelect={onDeskSelect ?? onSelect}
+              pages={deskGroups ? deskPages : undefined}
+              count={deskGroups ? deskCount : undefined}
+            />{/if}{/if}
         {#if deskGroups}
           {#if visiblePinned.length > 0 || (loose && loose.count > 0)}<h2 class="pages-head">
               {m.left_pages()}

@@ -4,11 +4,10 @@
   import type { SidebarNodeView } from "$shared/ipc/bindings";
   import { EssentialTile, EssentialsRail } from "$features/essentials";
   import { SidebarBody, TabList, TabRail, sidebarTree } from "$features/tabs";
-  import { Dock } from "$features/dock";
-  import { loadAccountButton } from "$features/account";
+  import { Dock, ProfileMenu, ToolStrip } from "$features/dock";
   import * as m from "$shared/i18n/messages";
 
-  let { compact = false, work = false }: { compact?: boolean; work?: boolean } = $props();
+  let { compact = false }: { compact?: boolean } = $props();
 
   const open = [
     "rust programming language at DuckDuckGo",
@@ -40,31 +39,34 @@
 
 <div class={["browser-sidebar", "column", compact && "column-rail"]}>
   <div class="sidebar-columns">
-    <div class="sidebar-browser-column">
-      {#if compact}
-        <TabRail entries={open} onSelect={noop} />
-        <Dock compact tools={!work} foot={work ? account : undefined}>
-          {#snippet sites()}<EssentialsRail entries={kept.slice(0, 2)} onSelect={noop} />{/snippet}
-        </Dock>
-        {#snippet account()}{#await loadAccountButton() then { default: AccountButton }}<AccountButton
-              name="Personal"
-            />{/await}{/snippet}
-      {:else}
-        <SidebarBody pinned={tree.pinned} today={tree.today} splitting={false} onSelect={noop} />
-        <Dock>
-          {#snippet sites()}
-            <TabList
-              entries={tree.favorites}
-              section="favorites"
-              variant="essentials"
-              label={m.essentials()}
-              splitting={false}
-              onSelect={noop}
-              >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
-            >
-          {/snippet}
-        </Dock>
-      {/if}
+    <div class="sidebar-browser-column look-row">
+      <div class="look-toolbar">
+        <ToolStrip />
+        {#if compact}<TabRail entries={open} onSelect={noop} spaces={false} />
+          <Dock compact>
+            {#snippet sites()}<EssentialsRail
+                entries={kept.slice(0, 2)}
+                onSelect={noop}
+              />{/snippet}
+          </Dock>{:else}<span class="look-gap"></span>{/if}
+        <ProfileMenu />
+      </div>
+      {#if !compact}<div class="look-side">
+          <SidebarBody pinned={tree.pinned} today={tree.today} splitting={false} onSelect={noop} />
+          <Dock>
+            {#snippet sites()}
+              <TabList
+                entries={tree.favorites}
+                section="favorites"
+                variant="essentials"
+                label={m.essentials()}
+                splitting={false}
+                onSelect={noop}
+                >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
+              >
+            {/snippet}
+          </Dock>
+        </div>{/if}
     </div>
   </div>
 </div>
@@ -73,21 +75,41 @@
   .column {
     display: flex;
     flex-direction: column;
-    width: 240px;
+    width: 296px;
     height: 640px;
+    padding-block-start: 12px;
     background: var(--color-chrome);
   }
 
   .column-rail {
-    align-items: center;
     width: 56px;
   }
 
-  .column :global(.sidebar-browser-column) {
-    align-items: stretch;
+  .look-row {
+    display: flex;
+    flex: 1;
+    gap: 8px;
+    min-height: 0;
   }
 
-  .column-rail :global(.sidebar-browser-column) {
+  .look-toolbar {
+    display: flex;
+    flex: none;
+    flex-direction: column;
     align-items: center;
+    gap: 6px;
+    width: 48px;
+    padding-block-end: 8px;
+  }
+
+  .look-gap {
+    flex: 1;
+  }
+
+  .look-side {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
   }
 </style>

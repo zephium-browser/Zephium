@@ -1,8 +1,8 @@
 //! Source anchors for privileged frame markup and bootstrap contract tests.
 //! A frontend move changes its path here; assertions stay with the native contract.
 
-pub const SRC_FEATURES_DOCK_TOOLSHELF_SVELTE: &str =
-    include_str!("../../frame/src/features/dock/components/ToolShelf.svelte");
+pub const SRC_FEATURES_DOCK_PROFILEMENU_SVELTE: &str =
+    include_str!("../../frame/src/features/dock/components/ProfileMenu.svelte");
 pub const SRC_STYLES_TOKENS_CSS: &str = include_str!("../../frame/src/styles/tokens.css");
 pub const SRC_BOOTSTRAP_CSS: &str = include_str!("../../frame/src/styles/axes/bootstrap.css");
 pub const PANEL_HTML: &str = include_str!("../../frame/panel.html");

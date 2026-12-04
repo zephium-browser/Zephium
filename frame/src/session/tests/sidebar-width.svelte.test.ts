@@ -34,17 +34,18 @@ test("completed and keyboard resizes survive a new sidebar session", async () =>
   const sidebar = await import("../sidebar-mode.svelte");
   await sidebar.init();
   sidebar.beginSidebarResize();
-  sidebar.applyDragWidth(330);
+  sidebar.applyDragWidth(386);
   expect(host.set).not.toHaveBeenCalled();
-  sidebar.finishSidebarResize(330);
+  sidebar.finishSidebarResize(386);
   expect(host.set).toHaveBeenCalledWith("sidebar.width", "330");
-  sidebar.applyDragWidth(350);
+  sidebar.applyDragWidth(406);
   expect(host.stored.get("sidebar.width")).toBe("350");
   vi.resetModules();
   const reopened = await import("../sidebar-mode.svelte");
   await reopened.init();
   expect(reopened.expanded()).toBe(350);
-  expect(host.width).toHaveBeenLastCalledWith(350, false, expect.any(Number));
+  // Native lays out the whole left side: the toolbar beside the sidebar.
+  expect(host.width).toHaveBeenLastCalledWith(406, false, expect.any(Number));
 });
 
 test("hidden mode keeps its expanded width through a cancelled resize", async () => {
@@ -65,10 +66,10 @@ test("only a current, finite native resize saves a rounded width", async () => {
   const sidebar = await import("../sidebar-mode.svelte");
   await sidebar.init();
   const revision = sidebar.sidebarResizeRevision();
-  sidebar.adoptResizeWidth(320, revision - 1);
+  sidebar.adoptResizeWidth(376, revision - 1);
   sidebar.adoptResizeWidth(Number.NaN, revision);
   expect(host.set).not.toHaveBeenCalled();
-  sidebar.adoptResizeWidth(389.7, revision);
+  sidebar.adoptResizeWidth(445.7, revision);
   expect(host.set).toHaveBeenCalledExactlyOnceWith("sidebar.width", "390");
 });
 
@@ -79,7 +80,7 @@ test.each([null, "56", "NaN", "461", "240.5", " 300"])(
     const sidebar = await import("../sidebar-mode.svelte");
     await sidebar.init();
     expect(sidebar.expanded()).toBe(240);
-    expect(host.width).toHaveBeenLastCalledWith(240, false, expect.any(Number));
+    expect(host.width).toHaveBeenLastCalledWith(296, false, expect.any(Number));
   },
 );
 
@@ -107,16 +108,16 @@ test.each(["rejected", "failed", "transport", "unconfirmed"])(
             },
       );
     }
-    sidebar.applyDragWidth(350);
+    sidebar.applyDragWidth(406);
     expect(sidebar.expanded()).toBe(350);
     await vi.advanceTimersByTimeAsync(0);
     if (failure === "failed" || failure === "unconfirmed")
       expect(host.disposition).toHaveBeenCalledOnce();
     expect(host.stored.has("sidebar.width")).toBe(false);
-    sidebar.applyDragWidth(350);
+    sidebar.applyDragWidth(406);
     await vi.advanceTimersByTimeAsync(0);
     expect(host.stored.get("sidebar.width")).toBe("350");
-    sidebar.applyDragWidth(350);
+    sidebar.applyDragWidth(406);
     expect(host.set).toHaveBeenCalledTimes(2);
   },
 );
@@ -126,7 +127,7 @@ test("hidden card previews live, cancels without saving, and persists only on re
   const sidebar = await import("../sidebar-mode.svelte");
   await sidebar.init();
   sidebar.beginSidebarResize();
-  sidebar.applyDragWidth(330);
+  sidebar.applyDragWidth(386);
   expect(sidebar.expanded()).toBe(330);
   expect(sidebar.sidebarResizeActive()).toBe(true);
   expect(host.set).not.toHaveBeenCalled();
@@ -139,7 +140,7 @@ test("hidden card previews live, cancels without saving, and persists only on re
   sidebar.finishSidebarResize(56);
   expect(sidebar.sidebarMode()).toBe("hidden");
   expect(host.stored.get("sidebar.width")).toBe("180");
-  expect(host.width).toHaveBeenLastCalledWith(180, false, expect.any(Number));
+  expect(host.width).toHaveBeenLastCalledWith(236, false, expect.any(Number));
 });
 
 test("native hidden capture ignores stale or malformed progress and saves its final selection", async () => {
@@ -149,16 +150,16 @@ test("native hidden capture ignores stale or malformed progress and saves its fi
   const revision = sidebar.sidebarResizeRevision();
   const progress = (detail: unknown) =>
     window.dispatchEvent(new CustomEvent("zephium:sidebar-resize-progress", { detail }));
-  progress({ width: 330, revision: revision - 1, active: true });
+  progress({ width: 386, revision: revision - 1, active: true });
   progress({ width: Number.NaN, revision, active: true });
-  progress({ width: "330", revision, active: true });
+  progress({ width: "386", revision, active: true });
   expect(sidebar.sidebarResizeActive()).toBe(false);
-  progress({ width: 330, revision, active: true });
+  progress({ width: 386, revision, active: true });
   expect(sidebar.expanded()).toBe(330);
   expect(sidebar.sidebarResizeActive()).toBe(true);
   expect(host.set).not.toHaveBeenCalled();
   window.dispatchEvent(
-    new CustomEvent("zephium:sidebar-width-selected", { detail: { width: 330, revision } }),
+    new CustomEvent("zephium:sidebar-width-selected", { detail: { width: 386, revision } }),
   );
   expect(sidebar.sidebarResizeActive()).toBe(false);
   expect(sidebar.sidebarMode()).toBe("hidden");

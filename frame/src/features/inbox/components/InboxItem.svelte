@@ -15,7 +15,7 @@
     UserIcon,
   } from "@hugeicons/core-free-icons";
   import type { AgentProviderKind, SpaceView } from "$shared/ipc/bindings";
-  import AgentMark from "$shared/ui/AgentMark";
+  import ZephiumTile from "$shared/ui/ZephiumTile";
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
@@ -213,9 +213,8 @@
       />{:else if item.source.kind === "control"}<Icon
         icon={ComputerTerminal01Icon}
         size={14}
-      />{:else if item.source.kind === "you"}<Icon icon={CircleIcon} size={14} />{:else}<AgentMark
+      />{:else if item.source.kind === "you"}<Icon icon={CircleIcon} size={14} />{:else}<ZephiumTile
         size={14}
-        quiet
       />{/if}</span
   >{/snippet}
 

@@ -13,26 +13,33 @@
     event.stopPropagation();
     (event.currentTarget as HTMLElement).blur();
   }
-  let column = $state<HTMLElement>();
 </script>
 
-<div class="column" bind:this={column}>
-  <button type="button" class="opener">Open</button>
-</div>
+<aside class="browser-sidebar column">
+  <div class="toolbar">
+    <button type="button" class="opener" data-tool="history">Open</button>
+  </div>
+  <ToolPanel {overPage}>
+    {#snippet children(kind)}<div>
+        <input aria-label={`${kind} field`} data-tool-focus onkeydown={own} />
+        {#if menuOpen}<div data-open="true"></div>{/if}
+      </div>{/snippet}
+  </ToolPanel>
+</aside>
 <button type="button" class="behind">Behind</button>
-<ToolPanel anchor={column} columnWidth={240} {overPage}>
-  {#snippet children(kind)}<div>
-      <input aria-label={`${kind} field`} data-tool-focus onkeydown={own} />
-      {#if menuOpen}<div data-open="true"></div>{/if}
-    </div>{/snippet}
-</ToolPanel>
 
 <style>
   .column {
     position: fixed;
     inset-block: 0;
     inset-inline-start: 0;
-    inline-size: 240px;
+    display: flex;
+    inline-size: 448px;
+  }
+
+  .toolbar {
+    flex: none;
+    inline-size: 48px;
   }
 
   .behind {

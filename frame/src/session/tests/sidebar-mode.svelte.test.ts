@@ -34,10 +34,13 @@ const {
   adoptMode,
   hasPanel,
   holdShown,
+  holdTool,
   setMode,
   sidebarMode,
   toggleMode,
 } = await import("../sidebar-mode.svelte");
+/** Native lays out the whole left side: the toolbar, then the sidebar beside it. */
+const whole = (side: number) => COMPACT_WIDTH + side;
 
 describe("temporary full browser column", () => {
   it("holds a hidden column until every owner releases, without changing the chosen mode", () => {
@@ -48,15 +51,15 @@ describe("temporary full browser column", () => {
       expect(fullColumnShown()).toBe(true);
       expect(sidebarMode()).toBe("hidden");
       expect(isHidden()).toBe(false);
-      expect(effectiveWidth()).toBe(expanded());
+      expect(effectiveWidth()).toBe(whole(expanded()));
       first();
       first();
       expect(fullColumnShown()).toBe(true);
-      expect(effectiveWidth()).toBe(expanded());
+      expect(effectiveWidth()).toBe(whole(expanded()));
       second();
       expect(fullColumnShown()).toBe(false);
       expect(isHidden()).toBe(true);
-      expect(effectiveWidth()).toBe(expanded());
+      expect(effectiveWidth()).toBe(whole(expanded()));
     } finally {
       first();
       second();
@@ -81,13 +84,13 @@ describe("temporary full browser column", () => {
 
 describe("resolveDragWidth", () => {
   it("snaps to icons only below the threshold", () => {
-    for (const value of [0, 1, COMPACT_WIDTH, SNAP_THRESHOLD - 1]) {
+    for (const value of [0, 1, COMPACT_WIDTH, whole(SNAP_THRESHOLD - 1)]) {
       expect(resolveDragWidth(value).mode).toBe("compact");
     }
   });
 
   it("expands at and above the threshold", () => {
-    expect(resolveDragWidth(SNAP_THRESHOLD).mode).toBe("default");
+    expect(resolveDragWidth(whole(SNAP_THRESHOLD)).mode).toBe("default");
     expect(resolveDragWidth(300).mode).toBe("default");
   });
 
@@ -119,7 +122,7 @@ describe("which width changes the page travels with", () => {
     const width = expanded();
     toggleMode();
     // Hidden, the column keeps its width for when it comes over the page.
-    expect(last()).toEqual([width, true]);
+    expect(last()).toEqual([whole(width), true]);
     expect(hidden()).toBe(true);
     toggleMode();
     expect(last()[1]).toBe(true);
@@ -131,12 +134,12 @@ describe("which width changes the page travels with", () => {
     expect(last()).toEqual([310, false]);
 
     // Crossing the snap point is a change of shape, however it was reached.
-    applyDragWidth(SNAP_THRESHOLD - 1);
+    applyDragWidth(whole(SNAP_THRESHOLD - 1));
     expect(last()).toEqual([COMPACT_WIDTH, true]);
     expect(hidden()).toBe(false);
     expect(sidebarMode()).toBe("compact");
-    applyDragWidth(SNAP_THRESHOLD + 40);
-    expect(last()).toEqual([MIN_EXPANDED_WIDTH, true]);
+    applyDragWidth(whole(SNAP_THRESHOLD + 40));
+    expect(last()).toEqual([whole(MIN_EXPANDED_WIDTH), true]);
     expect(sidebarMode()).toBe("default");
     applyDragWidth(310);
   });
@@ -172,10 +175,18 @@ describe("which width changes the page travels with", () => {
     adoptMode("default");
   });
 
-  it("a tool never widens the column: it floats over the main view", () => {
+  it("a tool takes the sidebar's place at its own width, and the page travels both ways", () => {
     setMode("compact");
     expect(effectiveWidth()).toBe(COMPACT_WIDTH);
     expect(hasPanel()).toBe(false);
+    holdTool(400);
+    expect(effectiveWidth()).toBe(whole(400));
+    expect(last()).toEqual([whole(400), true]);
+    holdTool(90);
+    expect(effectiveWidth()).toBe(whole(MIN_EXPANDED_WIDTH));
+    holdTool(null);
+    expect(effectiveWidth()).toBe(COMPACT_WIDTH);
+    expect(last()).toEqual([COMPACT_WIDTH, true]);
     setMode("default");
   });
 
@@ -208,16 +219,16 @@ describe("which width changes the page travels with", () => {
 
   it("lands an overshooting release on the nearest bound instead of dropping it", () => {
     beginSidebarResize();
-    finishSidebarResize(MAX_EXPANDED_WIDTH + 200);
+    finishSidebarResize(whole(MAX_EXPANDED_WIDTH + 200));
     expect(expanded()).toBe(MAX_EXPANDED_WIDTH);
-    expect(last()).toEqual([MAX_EXPANDED_WIDTH, true]);
+    expect(last()).toEqual([whole(MAX_EXPANDED_WIDTH), true]);
     beginSidebarResize();
     finishSidebarResize(315);
   });
 
   it("adopts a native selection without dispatching a second width change", () => {
     const before = native.width.mock.calls.length;
-    adoptResizeWidth(320);
+    adoptResizeWidth(whole(320));
     expect(expanded()).toBe(320);
     expect(native.width.mock.calls.length).toBe(before);
   });

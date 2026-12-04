@@ -16,9 +16,8 @@ vi.mock("$shared/ipc/bindings", async () => {
 });
 
 // A rendered reference for the column's resting shape, in both themes and
-// both widths. Static checks cannot tell whether the base of the sidebar
-// reads as one band.
-test("the sidebar column at rest", async () => {
+// both widths: the toolbar beside the sidebar, and folded, beside nothing.
+test("the toolbar and the sidebar at rest", async () => {
   const screen = await render(SidebarLook);
   await page.viewport(420, 700);
   document.documentElement.dataset.theme = "dark";
@@ -32,69 +31,26 @@ test("the sidebar column at rest", async () => {
   // Kept sites stay one row, however many there are.
   const row = screen.container.querySelector<HTMLElement>(".dock-row")!;
   expect(getComputedStyle(row).gridAutoFlow).toBe("column");
-
-  // And the shelf opened, which is the only state the column grows into.
-  document.documentElement.dataset.theme = "dark";
-  await screen.getByRole("button", { name: "Tools", exact: true }).click();
-  const stack = screen.container.querySelector<HTMLElement>(".shelf-stack")!;
-  await expect.poll(() => stack.inert).toBe(false);
-  // The stack unfolds; capture it settled, not mid-rise.
-  const farthest = stack.querySelector<HTMLElement>(".shelf-item")!;
-  await expect.poll(() => getComputedStyle(farthest).opacity).toBe("1");
-  await expect.poll(() => getComputedStyle(stack).opacity).toBe("1");
-  await page
-    .elementLocator(screen.container)
-    .screenshot({ path: "../../../../../target/sidebar-shelf.png" });
+  const tools = [...screen.container.querySelectorAll(".tool-strip button")];
+  expect(tools.map((button) => button.getAttribute("aria-label"))).toEqual([
+    "Tasks",
+    "Automations",
+    "Notes",
+    "Time & Focus",
+    "Downloads",
+  ]);
 });
 
-test("the rail at rest", async () => {
+test("folded, the toolbar keeps the pages and kept apps as icons, and the profile opens its menu", async () => {
   const screen = await render(SidebarLook, { props: { compact: true } });
   await page.viewport(420, 700);
   document.documentElement.dataset.theme = "dark";
   await page
     .elementLocator(screen.container)
     .screenshot({ path: "../../../../../target/rail-dark.png" });
-
-  // The rail's stack is glyphs only: at 56px a name has nowhere to go, so
-  // each is named for assistive technology and by its tooltip instead.
-  await screen.getByRole("button", { name: "Tools", exact: true }).click();
-  const stack = screen.container.querySelector<HTMLElement>(".shelf-stack")!;
-  await expect.poll(() => stack.inert).toBe(false);
-  const farthest = stack.querySelector<HTMLElement>(".shelf-item")!;
-  await expect.poll(() => getComputedStyle(farthest).opacity).toBe("1");
-  await expect.poll(() => getComputedStyle(stack).opacity).toBe("1");
-  // You and a private window head the stack as glyphs; then the tools in the
-  // native menu's order, and Settings last, nearest the case.
-  await expect
-    .element(page.getByRole("menuitem", { name: "New Incognito Window" }))
-    .toBeInTheDocument();
-  const items = [...stack.querySelectorAll<HTMLElement>(".shelf-item")];
-  expect(items.map((item) => item.getAttribute("aria-label"))).toEqual([
-    "Ask Zephium",
-    "Notes",
-    "Tasks",
-    "Time",
-    "History",
-    "Downloads",
-    "Bookmarks",
-    "Settings",
-  ]);
-  expect(items.every((item) => item.textContent?.trim() === "")).toBe(true);
-  await page
-    .elementLocator(screen.container)
-    .screenshot({ path: "../../../../../target/rail-shelf.png" });
-});
-
-test("in Work the rail ends in the account, where Browse keeps its tools", async () => {
-  const screen = await render(SidebarLook, { props: { compact: true, work: true } });
-  await page.viewport(420, 700);
-  document.documentElement.dataset.theme = "dark";
-  await expect.element(screen.getByRole("button", { name: "Account" })).toBeVisible();
-  expect(screen.container.querySelector(".shelf")).toBeNull();
-  await page
-    .elementLocator(screen.container)
-    .screenshot({ path: "../../../../../target/rail-work-dark.png" });
-  await screen.getByRole("button", { name: "Account" }).click();
-  await expect.element(page.getByRole("menuitem", { name: "Settings", exact: true })).toBeVisible();
-  await page.screenshot({ path: "../../../../../target/rail-work-menu.png" });
+  expect(screen.container.querySelectorAll(".rail-item[aria-label]").length).toBeGreaterThan(4);
+  await screen.getByRole("button", { name: /^Tools/ }).click();
+  for (const name of ["Zephium Cloud", "History", "Bookmarks", "Settings"])
+    await expect.element(page.getByRole("menuitem", { name, exact: true })).toBeVisible();
+  await page.screenshot({ path: "../../../../../target/rail-profile-menu.png" });
 });

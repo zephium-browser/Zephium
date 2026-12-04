@@ -1,7 +1,7 @@
 import { surface as browser } from "$domain/surface";
 import { events } from "$shared/ipc/native-events";
 
-/** Everything about you that opens in the panel beside the left side. */
+/** Everything about you that opens in the sidebar's place. */
 export type ToolKind =
   | "notes"
   | "tasks"
@@ -25,7 +25,7 @@ const SHORTCUT_TOOLS: readonly string[] = [
   "inbox",
 ];
 
-/** What each tool needs to read well; the panel never grows past the main view. */
+/** What each tool needs to read well; a wider sidebar gives it its own width. */
 const WIDTH: Record<ToolKind, number> = {
   history: 360,
   downloads: 360,
@@ -49,8 +49,6 @@ export const expandable = (kind: ToolKind) =>
 
 let tool = $state<ToolKind | null>(null);
 let expanded = $state(false);
-/** How much of the main view the open panel stands over, from its start edge. */
-let cover = $state(0);
 /** What had focus when the panel opened, so closing can give it back. */
 let opener: HTMLElement | null = null;
 let queued: { kind: ToolKind; opener: HTMLElement | null; expanded: boolean } | null = null;
@@ -61,11 +59,6 @@ let initializing: Promise<void> | null = null;
 
 export const activeTool = () => tool;
 export const isExpanded = () => expanded;
-/** The desk keeps its field and island beside the panel rather than under it. */
-export const coverWidth = () => cover;
-export function setCover(width: number) {
-  cover = Math.max(0, Math.round(width));
-}
 
 function focusedChrome(): HTMLElement | null {
   if (typeof document === "undefined") return null;
@@ -76,8 +69,8 @@ function focusedChrome(): HTMLElement | null {
 }
 
 /**
- * Opens a tool in the panel, or swaps the open one in place. The page is never
- * moved or resized for it: the panel floats over the main view.
+ * Opens a tool in the sidebar's place, or swaps the open one in place. The
+ * page beside the left side slides to make room and is laid out once.
  */
 export function open(
   kind: ToolKind,

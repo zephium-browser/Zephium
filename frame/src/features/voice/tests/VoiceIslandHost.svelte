@@ -4,7 +4,12 @@
   let {
     elsewhere = false,
     field = "address",
-  }: { elsewhere?: boolean; field?: "address" | "password" | "none" } = $props();
+    ondone,
+  }: {
+    elsewhere?: boolean;
+    field?: "address" | "password" | "none";
+    ondone?: () => void;
+  } = $props();
   let value = $state("");
 </script>
 
@@ -14,4 +19,4 @@
   <input aria-label="Password" type="password" bind:value />
 {/if}
 <output data-testid="value">{value}</output>
-<VoiceIsland {elsewhere} />
+<VoiceIsland {elsewhere} {ondone} />

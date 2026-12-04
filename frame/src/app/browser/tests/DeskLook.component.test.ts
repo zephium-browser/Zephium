@@ -300,9 +300,13 @@ for (const theme of ["light", "dark"])
       const sheet = document.querySelector(".desk > .sheet")!;
       const contour = () => getComputedStyle(sheet).clipPath.match(/"([^"]+)"/u)?.[1];
       await expect.poll(contour).toBeDefined();
-      const clip = new Path2D(contour());
       const context = document.createElement("canvas").getContext("2d")!;
       const middle = sheet.getBoundingClientRect().width / 2;
+      // A desk drawn at once arrives with its field's notch still settling.
+      await expect
+        .poll(() => context.isPointInPath(new Path2D(contour()), middle, 100, "evenodd"))
+        .toBe(true);
+      const clip = new Path2D(contour());
       // The notch the field stands in, and under its middle the dock hanging from it,
       // folded or opened into its strip as the field takes the keyboard.
       expect(context.isPointInPath(clip, middle, 26, "evenodd")).toBe(false);
@@ -784,7 +788,7 @@ const searchField = () =>
 const agentSide = () => page.getByRole("radio", { name: "Agent", exact: true });
 // The platform is mocked as macOS above.
 const flip = "{Meta>}/{/Meta}";
-const markCount = () => document.querySelectorAll(".desk .field svg.agent-mark").length;
+const markCount = () => document.querySelectorAll(".desk .field .zephium-tile").length;
 
 test("⌘/ turns the dock's switch; Search leads with its glass and Agent with the +", async () => {
   await openOnDesk();

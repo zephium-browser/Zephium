@@ -34,10 +34,6 @@
       "js": 42037,
       "css": 0
     },
-    "lazy:features/account/components/AccountCard.svelte": {
-      "js": 4580,
-      "css": 3072
-    },
     "lazy:features/account/components/AccountPanel.svelte": {
       "js": 30673,
       "css": 11131
@@ -441,10 +437,6 @@
     "lazy:features/tabs/components/AgentBadge.svelte": {
       "js": 1004,
       "css": 780
-    },
-    "lazy:features/tabs/components/DeskAgents.svelte": {
-      "js": 33979,
-      "css": 12776
     },
     "lazy:features/tabs/components/DeskList.svelte": {
       "js": 14944,
