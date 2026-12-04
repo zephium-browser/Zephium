@@ -1,12 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import {
-    Delete02Icon,
-    PauseIcon,
-    PencilEdit02Icon,
-    PlayIcon,
-    ComputerIcon,
-  } from "@hugeicons/core-free-icons";
+  import { Delete02Icon, PauseIcon, PencilEdit02Icon, PlayIcon } from "@hugeicons/core-free-icons";
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
   import {
@@ -20,7 +14,6 @@
   import {
     moment,
     nextWords,
-    placeWords,
     refusalWords,
     statusWords,
     summaryWords,
@@ -47,7 +40,7 @@
     now: Date;
     onedit: () => void;
     ondeleted: () => void;
-    /** Opens where its question waits: Tasks' Waiting on you. */
+    /** Opens where its question waits: Needs you. */
     onwaiting?: () => void;
     /** Why it could not be turned on as it was made, in words. */
     refusal?: string | null;
@@ -143,8 +136,7 @@
   {#if notice}<p class="notice" role="alert">{notice}</p>{/if}
   {#if phase === "waiting"}
     <div class="waiting" role="status">
-      <span class="dot" aria-hidden="true"></span>
-      <p>{m.automation_waiting_detail()}</p>
+      <p>{m.automation_waiting_needs_you()}</p>
       {#if onwaiting}<Button size="compact" variant="quiet" onclick={onwaiting}
           >{m.automation_open_waiting()}</Button
         >{/if}
@@ -177,15 +169,10 @@
       <ol>
         {#each history.runs as run (run.id)}
           <li data-status={run.status}>
-            <span class="mark" aria-hidden="true"></span>
             <span class="time">{moment(new Date(run.started_at), now)}</span>
             <span class="what" dir="auto"
               ><span class="status">{statusWords(run.status)}</span>
               {summaryWords(run.summary)}</span
-            >
-            <span class="place" title={placeWords()}
-              ><Icon icon={ComputerIcon} size={12} /><span class="sr-only">{placeWords()}</span
-              ></span
             >
           </li>
         {/each}
@@ -212,6 +199,7 @@
 <style>
   .detail {
     display: grid;
+    container-type: inline-size;
     gap: 20px;
   }
 
@@ -287,7 +275,7 @@
     gap: 10px;
     padding: 8px 8px 8px 12px;
     border-radius: var(--radius-row);
-    background: var(--color-accent-soft);
+    background: var(--color-fill);
     color: var(--color-text);
     font-size: var(--text-body);
   }
@@ -295,14 +283,6 @@
   .waiting p {
     flex: 1;
     margin: 0;
-  }
-
-  .waiting .dot {
-    flex: none;
-    inline-size: 6px;
-    block-size: 6px;
-    border-radius: 50%;
-    background: var(--color-accent);
   }
 
   h2 {
@@ -411,41 +391,16 @@
 
   li {
     display: grid;
-    grid-template-columns: 6px 136px minmax(0, 1fr) auto;
-    gap: 12px;
+    grid-template-columns: 136px minmax(0, 1fr);
+    gap: 2px 12px;
     align-items: baseline;
-    padding: 7px 8px;
+    padding: 7px 0;
     border-block-start: 1px solid var(--color-border);
     font-size: var(--text-body);
   }
 
   li:first-child {
     border-block-start: 0;
-  }
-
-  .mark {
-    align-self: center;
-    inline-size: 6px;
-    block-size: 6px;
-    border-radius: 50%;
-    background: var(--color-success);
-  }
-
-  [data-status="failed"] .mark {
-    background: var(--color-danger);
-  }
-
-  [data-status="waiting_on_you"] .mark {
-    background: var(--color-accent);
-  }
-
-  [data-status="running"] .mark,
-  [data-status="queued"] .mark {
-    background: var(--color-state-running);
-  }
-
-  [data-status="skipped"] .mark {
-    background: var(--color-faint);
   }
 
   .time {
@@ -468,29 +423,22 @@
     content: " ·";
   }
 
-  .place {
-    align-self: center;
-    color: var(--color-faint);
+  [data-status="failed"] .status {
+    color: var(--color-danger);
   }
 
-  @media (width <= 520px) {
+  [data-status="waiting_on_you"] .status {
+    color: var(--color-text);
+    font-weight: 500;
+  }
+
+  @container (width <= 440px) {
     li {
-      grid-template-columns: 6px minmax(0, 1fr) auto;
+      grid-template-columns: minmax(0, 1fr);
     }
 
     .time {
-      grid-column: 2;
-    }
-
-    .what {
-      grid-column: 2 / -1;
-    }
-  }
-
-  @media (forced-colors: active) {
-    .mark,
-    .waiting .dot {
-      background: CanvasText;
+      font-size: var(--text-caption);
     }
   }
 </style>

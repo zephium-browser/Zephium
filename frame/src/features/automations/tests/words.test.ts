@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import type { TriggerV1 } from "$shared/ipc/bindings";
 import { moment, nextRun, nextWords, reachWords, summaryWords, triggerWords } from "../lib/words";
+import { TEMPLATES, proposalOf } from "../lib/templates";
 
 const at = (hour: number, minute: number, weekdays: number[]): TriggerV1 => ({
   kind: "schedule",
@@ -78,4 +79,13 @@ test("a run's summary is one line, and a refusal is said in words", () => {
   expect(summaryWords({ kind: "refused", reason: "robots_denied" })).toBe(
     "The site asks not to be read automatically.",
   );
+});
+
+test("every template becomes a proposal without a model, asking for nothing", () => {
+  for (const template of TEMPLATES) {
+    const proposal = proposalOf(template);
+    expect(proposal.recipe.instruction.length).toBeGreaterThan(0);
+    expect(proposal.grants).toEqual([]);
+    expect(triggerWords(proposal.trigger.trigger)).not.toBe("");
+  }
 });

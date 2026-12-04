@@ -71,6 +71,8 @@
   let notes = $state("");
   let editingNotes = $state(false);
   let repeatOpen = $state(false);
+  /** Every property chip, not only the ones that say something about this task. */
+  let all = $state(false);
   let nextField = $state<HTMLInputElement>();
   let notesField = $state<HTMLTextAreaElement>();
 
@@ -252,11 +254,9 @@
 </script>
 
 {#snippet mark(name: string)}
-  {#if model.writes.pending(id, name as TaskField["field"])}<span
-      class="pending"
-      role="status"
-      aria-label={m.tasks_field_saving()}
-    ></span>{:else if marks[name]}<span class="mark" role="alert"
+  {#if model.writes.pending(id, name as TaskField["field"])}<span class="pending" role="status"
+      ><span class="visually-hidden">{m.tasks_field_saving()}</span></span
+    >{:else if marks[name]}<span class="mark" role="alert"
       >{marks[name].text}{#if marks[name].retry}<button type="button" onclick={marks[name].retry}
           >{m.tasks_try_again()}</button
         >{/if}</span
@@ -341,34 +341,36 @@
           </div>
           {@render mark("title")}
 
-          {#if !sheet}<div class="chips">{@render fields(current)}</div>{/if}
+          <div class="chips">{@render fields(current)}</div>
 
-          <label class="next">
-            <span class="field-label">{m.tasks_next_action()}</span>
-            <input
-              bind:this={nextField}
-              type="text"
-              maxlength={280}
-              placeholder={m.tasks_next_placeholder()}
-              bind:value={next}
-              onfocus={() => (editingNext = true)}
-              onblur={commitNext}
-              onkeydown={(event) => {
-                if (isComposing(event)) return;
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  event.currentTarget.blur();
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  next = current.next_action ?? "";
-                  editingNext = false;
-                  event.currentTarget.blur();
-                }
-              }}
-            />
-            {@render mark("next")}
-          </label>
+          {#if all || current.next_action || current.owner !== "you" || focus === "next" || editingNext}<label
+              class="next"
+            >
+              <span class="field-label">{m.tasks_next_action()}</span>
+              <input
+                bind:this={nextField}
+                type="text"
+                maxlength={280}
+                placeholder={m.tasks_next_placeholder()}
+                bind:value={next}
+                onfocus={() => (editingNext = true)}
+                onblur={commitNext}
+                onkeydown={(event) => {
+                  if (isComposing(event)) return;
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    event.currentTarget.blur();
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    next = current.next_action ?? "";
+                    editingNext = false;
+                    event.currentTarget.blur();
+                  }
+                }}
+              />
+              {@render mark("next")}
+            </label>{/if}
 
           <div class="notes">
             {#if editingNotes || !notes.trim()}<textarea
@@ -415,12 +417,12 @@
               onstop={(long) => stop(current, long)}
             />{/if}
 
-          {#if !sheet}<TaskLinks
-              {detail}
-              focus={focus === "link"}
-              onlink={(url) => run({ kind: "link", task: id, url, title: null })}
-              onunlink={(link) => run({ kind: "unlink", task: id, link })}
-            />{/if}
+          <TaskLinks
+            {detail}
+            focus={focus === "link"}
+            onlink={(url) => run({ kind: "link", task: id, url, title: null })}
+            onunlink={(link) => run({ kind: "unlink", task: id, link })}
+          />
 
           <TaskActivity
             entries={session.activity}
@@ -430,15 +432,6 @@
             oncomment={(text) => run({ kind: "comment", task: id, text })}
           />
         </div>
-        {#if sheet}<aside class="side">
-            {@render fields(current)}
-            <TaskLinks
-              {detail}
-              focus={focus === "link"}
-              onlink={(url) => run({ kind: "link", task: id, url, title: null })}
-              onunlink={(link) => run({ kind: "unlink", task: id, link })}
-            />
-          </aside>{/if}
       </div>
     </div>
   {/if}
@@ -446,21 +439,21 @@
 
 {#snippet fields(current: TaskRow)}
   {@const due = dueOf(current.due_date, today)}
-  {@render chip(
-    m.tasks_state(),
-    "status",
-    stateEntries(current.status),
-    // The place chip says Inbox; the state of a task still there reads as new.
-    current.status === "inbox" ? m.tasks_state_new() : STATE_LABEL[current.status](),
-    (one) => choose(current, one),
-  )}
-  {@render chip(
-    m.tasks_owner(),
-    "owner",
-    ownerEntries(current.owner, current.agent?.kind ?? null),
-    ownerLabel,
-    (one) => choose(current, one),
-  )}
+  {#if all || (current.status !== "ready" && current.status !== "inbox")}{@render chip(
+      m.tasks_state(),
+      "status",
+      stateEntries(current.status),
+      // The place chip says Inbox; the state of a task still there reads as new.
+      current.status === "inbox" ? m.tasks_state_new() : STATE_LABEL[current.status](),
+      (one) => choose(current, one),
+    )}{/if}
+  {#if all || current.owner !== "you"}{@render chip(
+      m.tasks_owner(),
+      "owner",
+      ownerEntries(current.owner, current.agent?.kind ?? null),
+      ownerLabel,
+      (one) => choose(current, one),
+    )}{/if}
   {@render chip(
     m.tasks_home(),
     "home",
@@ -501,80 +494,83 @@
     </DatePicker>
     {@render mark("schedule")}
   </div>
-  <div class="field">
-    <span class="field-label">{m.task_priority()}</span>
-    <Menu
-      label={m.task_priority()}
-      entries={priorityEntries(current.priority)}
-      triggerClass="chip"
-      onselect={(one) => choose(current, one)}
-    >
-      {#snippet trigger()}<Icon icon={PRIORITY_ICON[current.priority]} size={13} /><span
-          class="chip-value">{PRIORITY_LABEL[current.priority]()}</span
-        >{/snippet}
-    </Menu>
-    {@render mark("priority")}
-  </div>
-  <div class="field">
-    <span class="field-label">{m.tasks_repeat()}</span>
-    <Menu
-      label={m.tasks_repeat()}
-      entries={repeatEntries}
-      triggerClass="chip"
-      bind:open={repeatOpen}
-      onselect={setRepeat}
-    >
-      {#snippet trigger()}<span class="chip-value"
-          >{detail?.repeat
-            ? REPEAT_LABEL[presetOf(detail.repeat) ?? "custom"]()
-            : current.due_date
-              ? m.tasks_repeat_none()
-              : m.tasks_repeat_needs_date()}</span
-        >{/snippet}
-    </Menu>
-    {@render mark("repeat")}
-  </div>
-  <div class="field">
-    <span class="field-label">{m.tasks_reminder()}</span>
-    <Menu
-      label={m.tasks_reminder()}
-      entries={reminderEntries}
-      triggerClass="chip"
-      onselect={setReminder}
-    >
-      {#snippet trigger()}<span class="chip-value"
-          >{detail?.reminders.length
-            ? reminderOf(detail.reminders) !== null
-              ? reminderLabel(reminderOf(detail.reminders)!)
-              : m.tasks_reminder_set()
-            : current.due_time
-              ? m.tasks_reminder_none()
-              : m.tasks_reminder_needs_time()}</span
-        >{/snippet}
-    </Menu>
-    {@render mark("reminders")}
-  </div>
-  <div class="field">
-    <span class="field-label">{m.task_deadline()}</span>
-    <DatePicker
-      due={current.deadline}
-      {today}
-      timeless
-      label={m.task_deadline()}
-      clearLabel={m.task_deadline_clear()}
-      onselect={(date) =>
-        void write("deadline", field.deadline(date), field.deadline(current.deadline))}
-    >
-      {#snippet trigger({ props })}<button {...props} type="button" class="chip"
-          ><span class="chip-value"
-            >{current.deadline
-              ? shortDay(current.deadline, today, DAY_WORDS)
-              : m.task_deadline_none()}</span
-          ></button
-        >{/snippet}
-    </DatePicker>
-    {@render mark("deadline")}
-  </div>
+  {#if all || current.priority !== "none"}<div class="field">
+      <span class="field-label">{m.task_priority()}</span>
+      <Menu
+        label={m.task_priority()}
+        entries={priorityEntries(current.priority)}
+        triggerClass="chip"
+        onselect={(one) => choose(current, one)}
+      >
+        {#snippet trigger()}<Icon icon={PRIORITY_ICON[current.priority]} size={13} /><span
+            class="chip-value">{PRIORITY_LABEL[current.priority]()}</span
+          >{/snippet}
+      </Menu>
+      {@render mark("priority")}
+    </div>{/if}
+  {#if all || detail?.repeat || repeatOpen}<div class="field">
+      <span class="field-label">{m.tasks_repeat()}</span>
+      <Menu
+        label={m.tasks_repeat()}
+        entries={repeatEntries}
+        triggerClass="chip"
+        bind:open={repeatOpen}
+        onselect={setRepeat}
+      >
+        {#snippet trigger()}<span class="chip-value"
+            >{detail?.repeat
+              ? REPEAT_LABEL[presetOf(detail.repeat) ?? "custom"]()
+              : current.due_date
+                ? m.tasks_repeat_none()
+                : m.tasks_repeat_needs_date()}</span
+          >{/snippet}
+      </Menu>
+      {@render mark("repeat")}
+    </div>{/if}
+  {#if all || detail?.reminders.length}<div class="field">
+      <span class="field-label">{m.tasks_reminder()}</span>
+      <Menu
+        label={m.tasks_reminder()}
+        entries={reminderEntries}
+        triggerClass="chip"
+        onselect={setReminder}
+      >
+        {#snippet trigger()}<span class="chip-value"
+            >{detail?.reminders.length
+              ? reminderOf(detail.reminders) !== null
+                ? reminderLabel(reminderOf(detail.reminders)!)
+                : m.tasks_reminder_set()
+              : current.due_time
+                ? m.tasks_reminder_none()
+                : m.tasks_reminder_needs_time()}</span
+          >{/snippet}
+      </Menu>
+      {@render mark("reminders")}
+    </div>{/if}
+  {#if all || current.deadline}<div class="field">
+      <span class="field-label">{m.task_deadline()}</span>
+      <DatePicker
+        due={current.deadline}
+        {today}
+        timeless
+        label={m.task_deadline()}
+        clearLabel={m.task_deadline_clear()}
+        onselect={(date) =>
+          void write("deadline", field.deadline(date), field.deadline(current.deadline))}
+      >
+        {#snippet trigger({ props })}<button {...props} type="button" class="chip"
+            ><span class="chip-value"
+              >{current.deadline
+                ? shortDay(current.deadline, today, DAY_WORDS)
+                : m.task_deadline_none()}</span
+            ></button
+          >{/snippet}
+      </DatePicker>
+      {@render mark("deadline")}
+    </div>{/if}
+  <button type="button" class="chip more-chip" aria-expanded={all} onclick={() => (all = !all)}
+    >{all ? m.task_fewer_fields() : m.task_more_fields()}</button
+  >
 {/snippet}
 
 <style>
@@ -635,24 +631,6 @@
     min-inline-size: 0;
   }
 
-  .side {
-    display: grid;
-    flex: none;
-    align-content: start;
-    gap: 10px;
-    inline-size: 168px;
-  }
-
-  .detail[data-sheet] .columns {
-    flex-direction: column;
-  }
-
-  .detail[data-sheet] .side {
-    inline-size: auto;
-    padding-block-start: 12px;
-    border-block-start: 1px solid var(--color-border);
-  }
-
   .heading {
     display: flex;
     align-items: flex-start;
@@ -711,11 +689,6 @@
     gap: 4px;
   }
 
-  .side .field {
-    display: grid;
-    gap: 2px;
-  }
-
   .detail :global(.chip) {
     display: inline-flex;
     align-items: center;
@@ -732,10 +705,9 @@
     cursor: default;
   }
 
-  .side :global(.chip) {
-    justify-self: start;
-    margin-inline-start: -8px;
+  .detail .more-chip {
     background: transparent;
+    color: var(--color-muted);
   }
 
   .detail :global(.chip:hover),
@@ -782,25 +754,32 @@
   }
 
   .notes textarea {
-    min-block-size: 64px;
-    max-block-size: 320px;
-    padding: 8px 10px;
+    min-block-size: 44px;
+    max-block-size: 420px;
+    margin-inline: -8px;
+    padding: 6px 8px;
     border: 0;
-    border-radius: var(--radius-field);
-    background: var(--color-field);
-    box-shadow: var(--shadow-field);
+    border-radius: var(--radius-control);
+    background: transparent;
     color: var(--color-text);
     font: inherit;
     font-size: var(--text-body);
     line-height: 19px;
-    resize: vertical;
+    resize: none;
     outline: none;
     field-sizing: content;
   }
 
-  .next input:focus,
-  .notes textarea:focus {
+  .next input:focus {
     box-shadow: var(--shadow-field-focus);
+  }
+
+  .notes textarea:hover {
+    background: var(--color-fill-hover);
+  }
+
+  .notes textarea:focus {
+    background: transparent;
   }
 
   .rendered {
@@ -840,11 +819,14 @@
     outline-offset: -2px;
   }
 
-  .pending {
-    inline-size: 6px;
-    block-size: 6px;
-    border-radius: var(--radius-capsule);
-    background: var(--color-faint);
+  .pending,
+  .visually-hidden {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .mark {

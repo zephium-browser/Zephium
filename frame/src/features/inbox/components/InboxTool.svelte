@@ -1,10 +1,9 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
-  import { InboxIcon } from "@hugeicons/core-free-icons";
+  import { ArrowDown01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
+  import Icon from "$shared/ui/Icon";
   import type { InboxSession } from "$domain/inbox";
   import type { MakeTasksSource, SpaceId } from "$shared/ipc/bindings";
-  import { keymap } from "$domain/keymap";
-  import { settle } from "$domain/operations";
   import { preferences } from "$domain/preferences";
   import { surface } from "$domain/surface";
   import { tabs } from "$domain/tabs";
@@ -12,7 +11,6 @@
   import { commands } from "$shared/ipc/bindings";
   import { ListMotion } from "$shared/lib/list-motion";
   import { IS_MAC } from "$shared/platform";
-  import { acceleratorKeys } from "$shared/lib/accelerator";
   import Button from "$shared/ui/Button";
   import EmptyLine from "$shared/ui/EmptyLine";
   import * as m from "$shared/i18n/messages";
@@ -81,6 +79,7 @@
 
   $effect(() => {
     triage.needsOnly = embedded || !preferences.enabled("tasks");
+    triage.leaveCaptures = preferences.enabled("tasks");
   });
 
   // What the Inbox has heard: until the first page or refusal, nothing is said about it.
@@ -89,24 +88,19 @@
   );
   let rows = $derived(triage.rows);
   // One item is answered on its own buttons; the line is for many.
-  let several = $derived(rows.reduce((count, row) => count + itemsOf(row).length, 0) > 1);
+  let several = $derived(rows.reduce((count, row) => count + itemsOf(row).length, 0) > 3);
   $effect(() => {
     if (rows.some((row) => row.kind === "item" && row.item.kind === "capture")) facts.want();
   });
   let empty = $derived(heard && !rows.length && !session.error);
+  // Nothing waits, though quiet results may sit folded under the line that says so.
+  let calm = $derived(
+    heard &&
+      !session.error &&
+      !rows.some((row) => row.kind !== "section" && row.section === "needs_you"),
+  );
   let failed = $derived(session.error !== null && !rows.length);
   let privateWindow = $derived(session.error?.kind === "private");
-  // An empty Inbox offers the one way things come into it by hand: a capture.
-  let capture = $derived.by(() => {
-    if (!preferences.enabled("tasks")) return undefined;
-    const keys = keymap.all().find((entry) => entry.id === "capture.task")?.accelerator;
-    return {
-      label: m.tasks_composer_label(),
-      ...(keys ? { hint: acceleratorKeys(keys, IS_MAC) } : {}),
-      onclick: () => void settle(commands.runCommand("capture.task")),
-    };
-  });
-
   // The skeleton only shows when the first page is slow.
   let slow = $state(false);
   $effect(() => {
@@ -207,7 +201,7 @@
     </div>
   {:else if empty}
     <div class="empty" tabindex="-1" data-tool-focus>
-      <EmptyLine text={m.inbox_empty_help()} icon={InboxIcon} action={capture} />
+      <EmptyLine text={m.needs_you_empty()} />
     </div>
   {:else if !heard}
     {#if slow}<div class="skeleton" role="status" aria-label={m.panel_loading()}>
@@ -221,17 +215,26 @@
         <Button variant="quiet" onclick={() => void session.refresh()}>{m.inbox_retry()}</Button>
       </p>{/if}
     <div class="scroller" bind:this={scroller}>
+      {#if calm}<p class="calm" role="status">{m.needs_you_empty()}</p>{/if}
       <ul class="rows" bind:this={list} aria-label={m.inbox_list()} data-inbox-list>
         {#each rows as row (row.key)}
           <li data-motion-key={row.key} data-row={row.key} class:heading={row.kind === "section"}>
-            {#if row.kind === "section"}
-              <h3 class="section" data-kind={row.section}>
-                <span
-                  >{embedded && row.section === "needs_you"
-                    ? m.tasks_waiting_on_you()
-                    : SECTION[row.section]()}</span
-                >
-                <span class="count">{row.count}</span>
+            {#if row.kind === "section" && row.section === "needs_you" && !embedded}
+              <!-- The panel is called Needs you: its own section needs no second name. -->
+              <h3 class="visually-hidden">{SECTION[row.section]()}</h3>
+            {:else if row.kind === "section"}
+              <h3 class="section" data-kind={row.section} class:folds={row.section !== "needs_you"}>
+                {#if row.section === "needs_you"}<span>{m.tasks_waiting_on_you()}</span>
+                  <span class="count">{row.count}</span>{:else}<Button
+                    size="compact"
+                    variant="ghost"
+                    aria-expanded={!row.folded}
+                    onclick={() => triage.foldSection(row.section)}
+                    >{SECTION[row.section]()}<span class="count">{row.count}</span><Icon
+                      icon={row.folded ? ArrowRight01Icon : ArrowDown01Icon}
+                      size={12}
+                    /></Button
+                  >{/if}
                 {#if row.section === "update" && !online}<span class="offline"
                     >{m.inbox_offline()}</span
                   >{/if}
@@ -292,6 +295,7 @@
 
   .rows {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 2px;
     margin: 0;
     padding: 0;
@@ -314,8 +318,24 @@
     letter-spacing: 0.01em;
   }
 
-  .section[data-kind="needs_you"] {
-    color: var(--color-accent);
+  .section.folds {
+    padding: 2px 0 0;
+  }
+
+  .calm {
+    margin: 0;
+    padding: 14px 10px 18px;
+    color: var(--color-muted);
+    font-size: var(--text-body);
+  }
+
+  .visually-hidden {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .count {

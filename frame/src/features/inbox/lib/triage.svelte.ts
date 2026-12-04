@@ -103,6 +103,10 @@ export function githubPage(item: InboxItem): string | null {
  */
 export class InboxTriage {
   needsOnly = $state(false);
+  /** Captures have a home in Tasks; with Tasks on they are left out here. */
+  leaveCaptures = $state(false);
+  /** Results and updates, folded to their headings until asked for. */
+  readonly unfolded = new SvelteSet<InboxKind>();
   cursor = $state<string | null>(null);
   readonly selected = new SvelteSet<string>();
   readonly opened = new SvelteSet<string>();
@@ -144,8 +148,16 @@ export class InboxTriage {
       open: this.opened,
       hidden: this.#hidden,
       needsOnly: this.needsOnly,
+      quiet: (["result", "update"] as const).filter((kind) => !this.unfolded.has(kind)),
+      leave: this.leaveCaptures ? ["capture"] : [],
     }),
   );
+
+  /** Opens or folds a quiet section. */
+  foldSection(kind: InboxKind) {
+    if (this.unfolded.has(kind)) this.unfolded.delete(kind);
+    else this.unfolded.add(kind);
+  }
   stops: Row[] = $derived(stops(this.rows));
 
   /** The line the cursor is on. When it leaves, the cursor stays at its place in the list. */

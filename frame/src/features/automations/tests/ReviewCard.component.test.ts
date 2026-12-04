@@ -6,7 +6,7 @@ import type { AutomationDraft } from "$shared/ipc/bindings";
 import { IS_MAC } from "$shared/platform";
 import { watchProposal, type AutomationProposal } from "$domain/automations";
 import ReviewCard from "../components/ReviewCard.svelte";
-import { DESKS } from "./fixtures";
+import { DESKS } from "$shared/testing/automations";
 
 afterEach(() => document.body.replaceChildren());
 

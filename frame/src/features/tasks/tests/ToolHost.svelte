@@ -32,7 +32,6 @@
     {privateWindow}
     oncompose={(open) => (composing = open)}
     onsearch={() => {}}
-    oninbox={() => {}}
     onexpand={() => {}}
   />
 </div>

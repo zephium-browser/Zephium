@@ -14,9 +14,10 @@
   import { navItems, type NavItem } from "../lib/nav";
   import { samePlace } from "../lib/place";
 
-  let { model, oninbox }: { model: TasksModel; oninbox: () => void } = $props();
+  let { model }: { model: TasksModel } = $props();
   let items = $derived(navItems(model));
   const ICONS: Partial<Record<string, IconSvgElement>> = {
+    inbox: InboxIcon,
     today: Sun03Icon,
     upcoming: Calendar03Icon,
     agents: Robot01Icon,
@@ -24,8 +25,7 @@
     trash: Delete02Icon,
   };
 
-  const current = (item: NavItem) =>
-    !item.inbox && item.place !== null && !model.query && samePlace(item.place, model.place);
+  const current = (item: NavItem) => !model.query && samePlace(item.place, model.place);
 </script>
 
 {#snippet entry(item: NavItem)}
@@ -35,15 +35,9 @@
       class="item"
       data-depth={item.depth}
       aria-current={current(item) ? "page" : undefined}
-      onclick={() => (item.inbox ? oninbox() : item.place && model.go(item.place))}
+      onclick={() => model.go(item.place)}
     >
-      {#if item.inbox}<Icon
-          icon={InboxIcon}
-          size={15}
-        />{:else if item.place && ICONS[item.place.kind]}<Icon
-          icon={ICONS[item.place.kind]!}
-          size={15}
-        />{:else if item.depth === 0}<span class="dot" aria-hidden="true"></span>{/if}
+      {#if ICONS[item.place.kind]}<Icon icon={ICONS[item.place.kind]!} size={15} />{/if}
       <span class="label">{item.label}</span>
       {#if item.count}<span class="count">{item.count}</span>{/if}
     </button>
@@ -113,7 +107,7 @@
   }
 
   .item[data-depth="1"] {
-    padding-inline-start: 36px;
+    padding-inline-start: 22px;
     color: var(--color-muted);
   }
 
@@ -135,15 +129,6 @@
   .item :global(svg) {
     flex: none;
     color: var(--color-muted);
-  }
-
-  .dot {
-    flex: none;
-    inline-size: 6px;
-    block-size: 6px;
-    margin-inline: 4.5px;
-    border-radius: var(--radius-capsule);
-    background: var(--color-faint);
   }
 
   .label {

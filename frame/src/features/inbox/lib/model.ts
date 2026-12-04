@@ -13,7 +13,7 @@ export type { InboxItem, InboxKind, InboxOption };
 /** One line of the drawn Inbox. Every line is a direct child of one list, so motion,
  *  focus and paging see a single order. */
 export type Row =
-  | { kind: "section"; key: string; section: InboxKind; count: number }
+  | { kind: "section"; key: string; section: InboxKind; count: number; folded: boolean }
   | {
       kind: "group";
       key: string;
@@ -38,7 +38,9 @@ const groupKeyOf = (section: InboxKind, group: NonNullable<InboxGroup["key"]>) =
 /**
  * The sections as lines. A group of two or more open members is one line until it is
  * opened; items the person has just acted on are left out while that settles.
- * With the task layer off only Needs you shows: agents and approvals have no other home.
+ * Only what waits on the person is open: results and updates stay folded to their
+ * heading until asked for, and captures live in Tasks. With the task layer off only
+ * Needs you shows: agents and approvals have no other home.
  */
 export function rowsOf(
   sections: readonly InboxSection[],
@@ -47,11 +49,17 @@ export function rowsOf(
     open: ReadonlySet<string>;
     hidden: (item: InboxItem) => boolean;
     needsOnly: boolean;
+    /** Kinds drawn as a folded heading only. */
+    quiet?: readonly InboxKind[];
+    /** Kinds left out altogether. */
+    leave?: readonly InboxKind[];
   },
 ): Row[] {
   const rows: Row[] = [];
   for (const section of sections) {
     if (options.needsOnly && section.kind !== "needs_you") continue;
+    if (options.leave?.includes(section.kind)) continue;
+    const folded = options.quiet?.includes(section.kind) ?? false;
     const lines: Row[] = [];
     let shown = 0;
     for (const group of section.groups) {
@@ -88,8 +96,9 @@ export function rowsOf(
       key: `section:${section.kind}`,
       section: section.kind,
       count: Math.max(shown, total - held),
+      folded,
     });
-    rows.push(...lines);
+    if (!folded) rows.push(...lines);
   }
   return rows;
 }
@@ -103,6 +112,20 @@ export const itemsOf = (row: Row): InboxItem[] =>
 
 export const recommended = (item: InboxItem): InboxOption | null =>
   item.options.find((option) => option.id === item.recommendation?.option) ?? null;
+
+/** The answer drawn as the lead: the recommended one, else the one native marks primary,
+ *  else a once-only yes. A question with no yes has no lead. */
+export const leadOption = (item: InboxItem): InboxOption | null =>
+  recommended(item) ??
+  item.options.find((option) => option.tone === "primary") ??
+  item.options.find((option) => option.class === "affirm" && option.once) ??
+  null;
+
+/** An agent asking to run a command, whose detail is the command itself. */
+export const asksToRun = (item: InboxItem) =>
+  item.source.kind === "agent" &&
+  item.options.some((option) => option.label === "allow" || option.label === "allow_always") &&
+  !/^\d+ files$/u.test(item.detail);
 
 /** Dangerous answers are only ever chosen on their own button, never by a key. */
 export const dangerous = (item: InboxItem, option: InboxOption) =>

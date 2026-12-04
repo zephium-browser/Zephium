@@ -7,6 +7,7 @@
     Calendar03Icon,
     Delete02Icon,
     Folder01Icon,
+    InboxIcon,
     Robot01Icon,
     Search01Icon,
     Sun03Icon,
@@ -15,7 +16,7 @@
   import * as m from "$shared/i18n/messages";
   import { IS_MAC } from "$shared/platform";
   import type { TasksModel } from "../lib/model.svelte";
-  import { entriesOf, rowIds } from "../lib/entries";
+  import { entriesOf, holdFinishing, rowIds, type Entry } from "../lib/entries";
   import { actionOf, typing } from "../lib/keyboard";
   import { refusalText } from "../lib/labels";
   import { placeTitle } from "../lib/nav";
@@ -39,7 +40,6 @@
     privateWindow = false,
     oncompose,
     onsearch,
-    oninbox,
     onexpand,
     lead,
   }: {
@@ -50,7 +50,6 @@
     privateWindow?: boolean;
     oncompose: (open: boolean) => void;
     onsearch: () => void;
-    oninbox: () => void;
     /** Asks the host to grow into the sheet, where the board and timeline live. */
     onexpand: () => void;
     /** Above the list: what waits on the person, set by the page. */
@@ -79,16 +78,26 @@
   let view = $derived(model.view);
   let place = $derived(model.place);
   let searching = $derived(!!model.query.trim());
+  /** The list as last drawn, so a row native just finished can be held where it was. */
+  let drawn: Entry[] = [];
   let entries = $derived(
-    entriesOf(view.sections, {
-      unfolded: model.unfolded,
-      paging: view.more,
-      fold: !searching && (place.kind === "area" || place.kind === "project"),
-    }),
+    holdFinishing(
+      entriesOf(view.sections, {
+        unfolded: model.unfolded,
+        paging: view.more,
+        fold: !searching && (place.kind === "area" || place.kind === "project"),
+      }),
+      drawn,
+      model.finishing,
+    ),
   );
+  $effect(() => {
+    drawn = entries;
+  });
   let ids = $derived(rowIds(entries));
   let crossArea = $derived(
     searching ||
+      place.kind === "inbox" ||
       place.kind === "today" ||
       place.kind === "upcoming" ||
       place.kind === "agents" ||
@@ -135,6 +144,8 @@
   function emptyText(): string {
     if (searching) return m.tasks_empty_search({ query: model.query.trim() });
     switch (place.kind) {
+      case "inbox":
+        return m.tasks_empty_inbox();
       case "today":
         return m.tasks_empty_today();
       case "upcoming":
@@ -153,6 +164,7 @@
   }
 
   const EMPTY_ICON = {
+    inbox: InboxIcon,
     today: Sun03Icon,
     upcoming: Calendar03Icon,
     agents: Robot01Icon,
@@ -284,7 +296,7 @@
         placeByNumber(Number(action.slice(-1)) as 1 | 2 | 3 | 4);
         break;
       case "inbox":
-        oninbox();
+        model.go({ kind: "inbox" });
         break;
       case "board":
         layout("board");
@@ -309,7 +321,7 @@
 </script>
 
 {#snippet header()}
-  <PlaceHeader {model} {today} {oninbox} />
+  <PlaceHeader {model} {today} compact={!sheet} />
   {#if composing}<TaskComposer
       {model}
       {context}
@@ -352,7 +364,7 @@
 >
   {#if privateWindow}<p class="state lone" role="status">{m.tasks_private()}</p>
   {:else}
-    {#if sheet}<TasksNav {model} {oninbox} />{/if}
+    {#if sheet}<TasksNav {model} />{/if}
     {#if showList}<div class="main">
         {#if lead && !board && !timeline && !searching}<div class="lead" data-tasks-lead>
             {@render lead()}

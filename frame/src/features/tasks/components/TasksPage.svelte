@@ -1,13 +1,11 @@
 <script lang="ts">
   import { untrack, type Snippet } from "svelte";
   import { tabs } from "$domain/tabs";
-  import * as tools from "$session/tools.svelte";
   import { TasksModel } from "../lib/model.svelte";
   import TasksTool from "./TasksTool.svelte";
 
   /** The page that `browser.tasks` still opens: the tool at sheet size, until native opens the sheet. */
   let { lead }: { lead?: Snippet } = $props();
-  let page = $state<HTMLElement>();
   let profile = $derived(tabs.profile()?.id ?? "unbound");
   let model = $state.raw<TasksModel | null>(null);
   let composing = $state(false);
@@ -22,7 +20,7 @@
   });
 </script>
 
-{#if model}<div class="tasks-page" bind:this={page}>
+{#if model}<div class="tasks-page">
     <TasksTool
       {model}
       sheet
@@ -31,12 +29,6 @@
       oncompose={(open) => (composing = open)}
       onsearch={() => {}}
       {lead}
-      oninbox={() => {
-        // What waits on the person heads this page; the Inbox opens only without it.
-        const waiting = page?.querySelector<HTMLElement>("[data-tasks-lead] [data-row] [tabindex]");
-        if (waiting) waiting.focus();
-        else tools.open("inbox");
-      }}
       onexpand={() => {}}
     />
   </div>{/if}

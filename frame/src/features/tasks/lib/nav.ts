@@ -4,12 +4,10 @@ import type { TasksModel } from "./model.svelte";
 import { readPlace, samePlace, writePlace, type Place } from "./place";
 
 export type NavItem = {
-  place: Place | null;
+  place: Place;
   label: string;
   count: number | null;
   depth: 0 | 1;
-  /** Opens the Inbox tool rather than a place here. */
-  inbox?: boolean;
 };
 
 /** Every place the tool can look, with the counts Rust gave, in the order the nav draws. */
@@ -20,6 +18,12 @@ export function navItems(model: TasksModel): {
 } {
   const counts = model.view.counts ?? model.projects.counts;
   const top: NavItem[] = [
+    {
+      place: { kind: "inbox" },
+      label: m.tasks_place_inbox(),
+      count: counts?.inbox || null,
+      depth: 0,
+    },
     {
       place: { kind: "today" },
       label: m.tasks_place_today(),
@@ -32,13 +36,6 @@ export function navItems(model: TasksModel): {
       label: m.tasks_place_agents(),
       count: counts ? counts.running + counts.needs_you : null,
       depth: 0,
-    },
-    {
-      place: null,
-      label: m.tasks_place_inbox(),
-      count: counts?.inbox ?? null,
-      depth: 0,
-      inbox: true,
     },
   ];
   const areas: NavItem[] = [];
@@ -65,17 +62,15 @@ export function navItems(model: TasksModel): {
   return { top, areas, bottom };
 }
 
-export const INBOX_ID = "inbox";
-
 /** The same places as a menu, for the panel's title. */
 export function navMenu(model: TasksModel): MenuEntry[] {
   const { top, areas, bottom } = navItems(model);
   const item = (one: NavItem): MenuEntry => ({
     kind: "item",
-    id: one.inbox ? INBOX_ID : writePlace(one.place!),
+    id: writePlace(one.place),
     label: one.label,
     hint: one.count ? String(one.count) : undefined,
-    checked: !one.inbox && !model.query && samePlace(one.place!, model.place),
+    checked: !model.query && samePlace(one.place, model.place),
   });
   // An area with projects opens onto them; the area itself is the first entry inside.
   const grouped: MenuEntry[] = [];
@@ -114,6 +109,8 @@ export function placeTitle(model: TasksModel): string {
   if (model.query.trim()) return m.tasks_results();
   const place = model.place;
   switch (place.kind) {
+    case "inbox":
+      return m.tasks_place_inbox();
     case "today":
       return m.tasks_place_today();
     case "upcoming":

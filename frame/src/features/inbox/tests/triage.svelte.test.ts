@@ -79,6 +79,8 @@ test("a reversible answer waits for Undo, and Undo sends nothing", async () => {
     { kind: "result", source: { kind: "system" }, options: [dismiss] },
   );
   const { triage, session } = await triageOf([result]);
+  // Routine results start folded; open them to see the row come and go.
+  triage.foldSection("result");
   await triage.answer(result, dismiss);
   expect(keys(triage.rows)).toEqual([]);
   expect(triage.notice).toMatchObject({ text: "Dismissing", undo: "durable:r" });
@@ -240,6 +242,20 @@ test("a timed-out approval says so, then leaves", async () => {
   expect(triage.nextExpiry()).toBeNull();
   await vi.advanceTimersByTimeAsync(2100);
   expect(keys(triage.rows)).toEqual([]);
+  triage.dispose();
+  session.dispose();
+});
+
+test("results start folded to their heading and open on demand", async () => {
+  const result = item(
+    { durable: "r" },
+    { kind: "result", source: { kind: "system" }, options: [dismiss] },
+  );
+  const { triage, session } = await triageOf([result]);
+  expect(keys(triage.rows)).toEqual([]);
+  expect(triage.rows[0]).toMatchObject({ kind: "section", section: "result", folded: true });
+  triage.foldSection("result");
+  expect(keys(triage.rows)).toEqual(["durable:r"]);
   triage.dispose();
   session.dispose();
 });

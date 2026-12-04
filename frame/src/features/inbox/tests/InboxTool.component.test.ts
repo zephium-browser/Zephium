@@ -112,12 +112,13 @@ test("Needs you comes first; a group is one line that opens in place", async () 
     ),
   ]);
   const headings = page.getByRole("heading", { level: 3 });
-  await expect.element(headings.first()).toHaveTextContent("Needs you 2");
-  expect(headings.elements().map((one) => one.textContent?.replace(/\s*\d+\s*$/u, ""))).toEqual([
-    "Needs you",
-    "Results",
-    "Captures",
-  ]);
+  await expect.element(headings.first()).toHaveTextContent("Needs you");
+  // Results stay folded to their heading; captures are sorted in Tasks' Inbox.
+  expect(
+    headings.elements().map((one) => one.textContent?.trim().replace(/\s*\d+\s*$/u, "")),
+  ).toEqual(["Needs you", "Results"]);
+  expect(page.getByRole("heading", { name: "Release notes drafted" }).query()).toBeNull();
+  expect(page.getByText("Call the dentist").query()).toBeNull();
   await expect.element(page.getByRole("heading", { name: "Codex asks 2 things" })).toBeVisible();
   expect(page.getByRole("heading", { name: "Run the tests?" }).query()).toBeNull();
   await page.getByRole("button", { name: "Show all" }).click();
@@ -152,7 +153,7 @@ test("one click answers: Sending… while native works, then the item leaves", a
   release();
   changed();
   await expect.element(page.getByText("Sent to Codex")).toBeVisible();
-  await expect.element(page.getByText("Nothing to decide.")).toBeVisible();
+  await expect.element(page.getByText("Nothing needs you right now.")).toBeVisible();
 });
 
 test("a refused answer stays with its reason", async () => {
@@ -177,6 +178,7 @@ test("E dismisses with Undo; Undo keeps it and nothing is sent", async () => {
       },
     ),
   ]);
+  await page.getByRole("button", { name: /^Results/u }).click();
   await expect.element(page.getByRole("heading", { name: "Weekly review ready" })).toBeVisible();
   await userEvent.keyboard("e");
   await expect.element(page.getByText("Dismissing")).toBeVisible();
@@ -200,27 +202,29 @@ test("j moves the cursor and a number answers the focused item", async () => {
 });
 
 test("the typed line previews what it would do and Enter applies it", async () => {
-  await mount([item({ live: "a" }, { title: "First" }), item({ live: "b" }, { title: "Second" })]);
+  await mount(["a", "b", "c", "d"].map((id) => item({ live: id }, { title: id.toUpperCase() })));
   await userEvent.keyboard("/");
   const line = page.getByRole("textbox", { name: "Answer several at once" });
   await expect.element(line).toHaveFocus();
   await userEvent.keyboard("yes to all");
-  await expect.element(page.getByText("Allow once 2")).toBeVisible();
+  await expect.element(page.getByText("Allow once 4")).toBeVisible();
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() =>
     expect(calls.find((call) => call.kind === "apply_batch")).toMatchObject({
       generations: [
         [{ live: "a" }, "1"],
         [{ live: "b" }, "1"],
+        [{ live: "c" }, "1"],
+        [{ live: "d" }, "1"],
       ],
     }),
   );
-  await expect.element(page.getByText("2 answered")).toBeVisible();
+  await expect.element(page.getByText("4 answered")).toBeVisible();
 });
 
 test("empty says so, and with the task layer off only Needs you shows", async () => {
   const screen = await mount([]);
-  await expect.element(page.getByText("Nothing to decide.")).toBeVisible();
+  await expect.element(page.getByText("Nothing needs you right now.")).toBeVisible();
   screen.unmount();
   session?.dispose();
   host.tasksOn = false;

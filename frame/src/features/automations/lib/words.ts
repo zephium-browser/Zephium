@@ -49,7 +49,9 @@ export function triggerWords(trigger: TriggerV1): string {
       return m.automation_when_days({ days: list(sorted), time });
     }
     case "page_change":
-      return m.automation_when_page({ site: siteOf(trigger.url) });
+      return trigger.url.trim()
+        ? m.automation_when_page({ site: siteOf(trigger.url) })
+        : m.automation_when_any_page();
     case "new_results":
       return m.automation_when_results({ query: trigger.query });
     case "task_due":

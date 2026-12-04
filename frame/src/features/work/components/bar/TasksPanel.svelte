@@ -83,7 +83,6 @@
             {composing}
             oncompose={(open: boolean) => (composing = open)}
             onsearch={() => {}}
-            oninbox={() => tools.open("inbox")}
             onexpand={() => tools.open("tasks", { expanded: true })}
           />{/snippet}</LazyView
       >{/if}

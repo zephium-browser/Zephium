@@ -1,6 +1,7 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import { createVirtualWindow } from "$shared/lib/virtual-window.svelte";
+  import { ListMotion } from "$shared/lib/list-motion";
   import { reducedMotion } from "$shared/lib/motion";
   import Icon from "$shared/ui/Icon";
   import { ArrowDown01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
@@ -10,6 +11,7 @@
   import { dayOf, sectionId, type Entry } from "../lib/entries";
   import { DAY_WORDS, sectionTitle } from "../lib/labels";
   import { readChoice, rowEntries } from "../lib/menus";
+  import { writePlace } from "../lib/place";
   import { dayName, shortDay } from "../lib/calendar";
   import TaskRowView from "./TaskRow.svelte";
   import DatePicker from "./pickers/DatePicker.svelte";
@@ -131,6 +133,26 @@
       : m.tasks_gap({ from: dayName(entry.from, "short"), to: dayName(entry.to, "short") });
   }
 
+  // Rows that are finished, moved or added travel to their new places; a new place or
+  // search is a different list and arrives as itself. A long list scrolls in a window,
+  // where rows come and go by scrolling, so it does not animate.
+  const motion = new ListMotion();
+  let scope = $derived(`${writePlace(model.place)}\n${model.query}`);
+  let drawnScope = "";
+  $effect.pre(() => {
+    void entries;
+    untrack(() => {
+      if (scope === drawnScope && !virtual.active) motion.capture(scroller);
+    });
+  });
+  $effect(() => {
+    void entries;
+    untrack(() => {
+      if (scope === drawnScope && !virtual.active) motion.play(scroller);
+      drawnScope = scope;
+    });
+  });
+
   // The next page is asked for as the reader nears the end, never before.
   function scrolled() {
     const node = scroller;
@@ -185,7 +207,12 @@
     ></div>{/if}
   {#each shown as entry (entry.key)}
     {#if entry.kind === "heading"}
-      <div class="heading" role="presentation" data-first={entry === entries[0] || undefined}>
+      <div
+        class="heading"
+        role="presentation"
+        data-motion-key={entry.key}
+        data-first={entry === entries[0] || undefined}
+      >
         {#if entry.folded !== null}<button
             type="button"
             class="fold"
@@ -198,9 +225,9 @@
           {#if entry.total > 0}<span class="count">{entry.total}</span>{/if}{/if}
       </div>
     {:else if entry.kind === "gap"}
-      <p class="gap" role="presentation">{gapLabel(entry)}</p>
+      <p class="gap" role="presentation" data-motion-key={entry.key}>{gapLabel(entry)}</p>
     {:else if entry.kind === "more"}
-      <div class="more-line" role="presentation">
+      <div class="more-line" role="presentation" data-motion-key={entry.key}>
         <button type="button" class="more" onclick={() => more(entry)}>{moreLabel(entry)}</button>
       </div>
     {:else}
@@ -213,7 +240,7 @@
         marked={marked.has(row.id)}
         pending={model.writes.pending(row.id)}
         area={crossArea && row.area ? names.area(row.area) : null}
-        under={dayOf(entry.section)}
+        under={entry.section === "today" ? today : dayOf(entry.section)}
         armed={hovered === row.id || active === row.id || menuFor === row.id}
         bind:menuOpen={() => menuFor === row.id, (open) => (menuFor = open ? row.id : null)}
         entries={entriesFor(row)}

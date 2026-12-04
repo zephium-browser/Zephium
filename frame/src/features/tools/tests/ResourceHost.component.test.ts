@@ -86,7 +86,7 @@ test("tasks fit the sidebar ToolSlot while capturing and completing in place", a
   await expect.element(field).toBeVisible();
 });
 
-test("the tasks panel keeps search in view without taking focus from the page", async () => {
+test("the tasks panel opens search when asked and puts it away again", async () => {
   await page.viewport(1000, 800);
   document.head.append(style);
   const profile = "00000000000000000000000005";
@@ -104,7 +104,7 @@ test("the tasks panel keeps search in view without taking focus from the page", 
   const header = screen.container.querySelector(".shared-tool-header")!;
   expect(
     [...header.querySelectorAll('button:not([role="menuitem"])')].map((button) => button.ariaLabel),
-  ).toEqual(["View as", "New task", "More actions", "Expand", "Close tool"]);
+  ).toEqual(["View as", "Search tasks", "New task", "More actions", "Expand", "Close tool"]);
   expect(header.querySelector(".shared-tool-icon")).not.toBeNull();
   await screen.getByRole("button", { name: "More actions", exact: true }).click();
   await expect.element(screen.getByRole("menuitem", { name: "Trash" })).toBeVisible();
@@ -112,15 +112,20 @@ test("the tasks panel keeps search in view without taking focus from the page", 
   expect(screen.getByRole("menuitem", { name: "Close tool" }).query()).toBeNull();
   await userEvent.keyboard("{Escape}");
 
+  // The panel opens on its list: no search band until one is asked for.
   const field = screen.getByRole("searchbox", { name: "Search tasks", exact: true });
-  await expect.element(field).toBeVisible();
-  expect(document.activeElement?.getAttribute("aria-label")).not.toBe("Search tasks");
+  expect(field.query()).toBeNull();
+  await screen.getByRole("button", { name: "Search tasks", exact: true }).click();
+  await expect.element(field).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Search tasks", exact: true }).query()).toBeNull();
 
-  // Escape clears a query and leaves the field where it is.
+  // Escape clears the query and puts the field away.
   await field.fill("vendor");
   await userEvent.keyboard("{Escape}");
-  await expect.element(field).toHaveValue("");
-  await expect.element(field).toBeVisible();
+  await expect.element(field).not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: "Search tasks", exact: true }))
+    .toBeVisible();
 });
 
 test("the place menu changes what the panel is showing", async () => {

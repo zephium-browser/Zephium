@@ -3,7 +3,15 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import type { AutomationCall, InboxCallV1 } from "$shared/ipc/bindings";
-import { AREA, DESKS, PROFILE, fakeDraft, fakeNative, needsInbox, scene } from "./fixtures";
+import {
+  AREA,
+  DESKS,
+  PROFILE,
+  fakeDraft,
+  fakeNative,
+  needsInbox,
+  scene,
+} from "$shared/testing/automations";
 
 const host = vi.hoisted(() => ({
   automation: null as null | ((call: AutomationCall) => Promise<unknown>),
@@ -84,7 +92,8 @@ test("a template becomes a review, and only Turn on creates it", async () => {
     },
   });
   expect(writes[1]).toMatchObject({ kind: "set_enabled", enabled: true });
-  expect(drafts.texts).toHaveLength(1);
+  // A template is a ready proposal: no model is asked.
+  expect(drafts.texts).toHaveLength(0);
 });
 
 test("a native draft refusal is said calmly under the field, each kind in its own words", async () => {
@@ -208,7 +217,7 @@ test("rows tell trigger, next run, last result and state; the needs-you source m
   await expect
     .element(page.getByRole("heading", { level: 1, name: "Weekly review" }))
     .toBeVisible();
-  await expect.element(page.getByText("Its last run waits on your answer in Tasks.")).toBeVisible();
+  await expect.element(page.getByText("Its last run waits on your answer.")).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(page.getByRole("heading", { level: 1, name: "Automations" })).toBeVisible();
 });
