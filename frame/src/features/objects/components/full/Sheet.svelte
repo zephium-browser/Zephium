@@ -18,6 +18,7 @@
     pickOf,
     rating,
     revisedCell,
+    scales,
     yesNo,
   } from "../../lib/sheet";
   import { versus } from "../../lib/versus";
@@ -45,6 +46,13 @@
   const facing = $derived(versus(object));
   const pick = $derived(facing ? pickOf(object) : null);
   const best = $derived(bests(object));
+  /** Figures three or more things compare on read as bars too, to their column's largest. */
+  const scale = $derived(scales(object));
+  const share = (at: number, text: string) => {
+    const top = scale[at];
+    const value = top ? cellOrder(object.columns[at]!, text) : null;
+    return top && typeof value === "number" ? value / top : null;
+  };
   let width = $state(0);
   /** Every column once the person asks for them; they scroll inside the sheet. */
   let wide = $state(false);
@@ -205,7 +213,13 @@
         actions.link(text);
       }}><Mark address={text} size={14} /><span>{host(text)}</span></a
     >
-  {:else if numeric(column)}<span class="figure" class:best={marked}>{figure(column, text)}</span>
+  {:else if numeric(column)}
+    {@const part = share(at, text)}
+    <span class="figure" class:best={marked}>{figure(column, text)}</span>{#if part !== null}<span
+        class="bar"
+        class:best={marked}
+        aria-hidden="true"><span style:inline-size="{Math.max(2, part * 100)}%"></span></span
+      >{/if}
   {:else}<span class="text" title={text}>{text}</span>{/if}
 {/snippet}
 
@@ -395,6 +409,31 @@
   /* The best figure is set heavier, in place: every figure keeps one shape. */
   .figure.best {
     font-weight: 650;
+  }
+
+  /* A figure's share of its column's largest, under it: the comparison read at a glance. */
+  .bar {
+    display: block;
+    inline-size: min(100%, 120px);
+    block-size: 3px;
+    margin-block-start: 6px;
+  }
+
+  .bar > span {
+    display: block;
+    block-size: 100%;
+    border-radius: 2px;
+    background: var(--color-fill-strong);
+  }
+
+  .bar.best > span {
+    background: var(--color-term);
+  }
+
+  /* Right-aligned figures: the bar stands and grows from the same edge. */
+  .table .bar,
+  .table .bar > span {
+    margin-inline-start: auto;
   }
 
   /* Nothing comparable to say: a quiet dash, never a blank a reader takes for a gap. */

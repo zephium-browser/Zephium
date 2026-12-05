@@ -129,11 +129,20 @@
     background: var(--color-surface);
     box-shadow: inset 0 0 0 1px var(--color-border);
     color: var(--color-text);
-    transition: box-shadow var(--motion-fast) var(--ease-out);
+    transition:
+      box-shadow var(--motion-fast) var(--ease-out),
+      background-color var(--motion-fast) var(--ease-out);
   }
 
   .block:hover {
     box-shadow: inset 0 0 0 1px var(--color-border-strong);
+  }
+
+  /* While the answer composes it is words on the canvas, in the place its card will take. */
+  .block.pending,
+  .block.pending:hover {
+    background: transparent;
+    box-shadow: none;
   }
 
   .block.selected {

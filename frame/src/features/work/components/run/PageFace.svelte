@@ -1,4 +1,10 @@
+<script lang="ts" module>
+  /** A live page shows a new look at most this often: each look is a fresh picture to decode. */
+  const PACE_MS = 2500;
+</script>
+
 <script lang="ts">
+  import { untrack } from "svelte";
   import HostGlyph from "../cards/HostGlyph.svelte";
   import { thumbnail } from "$shared/canvas";
 
@@ -25,9 +31,23 @@
     still?: boolean;
   } = $props();
 
+  /** The frame on screen: a live page's newest, paced; any other's at once. */
+  let seen = $state(untrack(() => frame));
+  let seenAt = 0;
+  $effect(() => {
+    const next = frame;
+    const wait = untrack(() => (seen && live ? seenAt + PACE_MS - Date.now() : 0));
+    const show = () => {
+      seen = next;
+      seenAt = Date.now();
+    };
+    if (wait <= 0) return show();
+    const timer = setTimeout(show, wait);
+    return () => clearTimeout(timer);
+  });
   /** A frame that failed to load is not shown. */
   let failed = $state<string | null>(null);
-  const shown = $derived(!!frame && failed !== frame);
+  const shown = $derived(!!seen && failed !== seen);
   const site = $derived.by(() => {
     try {
       return new URL(url).hostname.replace(/^www\./u, "");
@@ -48,7 +68,7 @@
     <span class="mark"><HostGlyph {host} {url} size={14} initial={false} /></span>
     <span class="host">{site}</span>
     <span class="heading">{heading}</span>
-    {#if live && !still}{#key frame}<span class="arrived" aria-hidden="true"></span>{/key}{/if}
+    {#if live && !still}{#key seen}<span class="arrived" aria-hidden="true"></span>{/key}{/if}
   </span>
   <span class="view">
     <!-- Every frame, the live one too, is drawn into a canvas at the size it is seen:
@@ -56,7 +76,7 @@
     {#if shown}
       <canvas
         class="thumb"
-        use:thumbnail={{ url: frame!, width: 360, onmissing: () => (failed = frame) }}
+        use:thumbnail={{ url: seen!, width: 360, onmissing: () => (failed = seen) }}
       ></canvas>
     {:else}
       <span class="face">

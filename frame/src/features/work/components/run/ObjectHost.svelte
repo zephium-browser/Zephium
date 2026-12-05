@@ -48,7 +48,7 @@
   /** What has no surface of its own stands on a card; sets, pages and pictures are their own. */
   const plated = $derived(
     !!item.owned ||
-      view.kind === "reply" ||
+      (view.kind === "reply" && view.state !== "pending") ||
       view.kind === "plan" ||
       view.kind === "diagram" ||
       view.kind === "note" ||
@@ -119,7 +119,9 @@
     inline-size: 100%;
     block-size: 100%;
     border-radius: var(--radius-card);
-    transition: box-shadow var(--motion-fast) var(--ease-out);
+    transition:
+      box-shadow var(--motion-fast) var(--ease-out),
+      background-color var(--motion-fast) var(--ease-out);
   }
 
   /* Only the cards of a set take the pointer: its gaps belong to the canvas. */
