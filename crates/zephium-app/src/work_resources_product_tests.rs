@@ -1313,6 +1313,101 @@ fn work_page_group_admits_a_later_read_after_its_reads_close_cleanly() {
 }
 
 #[test]
+fn proven_claim_refusal_releases_the_page_lane() {
+    if child("proven_claim_refusal_releases_the_page_lane") {
+        return;
+    }
+    let _serial = crate::WORK_RUNTIME_TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(zephium_store::SqliteStore::open(directory.path()).unwrap());
+    let engine = Arc::new(crate::shell::tests::FakeEngine::default());
+    let queue = crate::actor::CommandQueue::new();
+    let owner = crate::actor::Handle::new(queue.clone());
+    let callback = owner.callback_handle();
+    let mut shell = crate::Shell::new(
+        engine.clone(),
+        store.clone(),
+        Arc::new(crate::shell::tests::FakeChrome),
+        Box::new(|_| {}),
+    );
+    shell.attach_queue(queue.clone());
+    shell.handle(Command::Bootstrap);
+    let profile = selected(&owner, &queue, &mut shell);
+    let factories = Arc::new(AtomicUsize::new(0));
+    let servers = Servers::default();
+    let work = WorkId::generate();
+    let execution = zephium_core::work::WorkExecutionId::generate();
+    let attempt = zephium_core::work::WorkAttemptId::generate();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let attach = |native: Arc<Native>| {
+        native.allow_global_shutdown.store(true, Ordering::Release);
+        let request = prepared_until_isolated(
+            profile,
+            engine.clone(),
+            store.clone(),
+            native,
+            factories.clone(),
+            servers.clone(),
+            deadline,
+            WorkBrowserDocumentPolicy::Exact,
+            true,
+            None,
+        )
+        .with_work_identity(work)
+        .with_page_admission(crate::RetainedPageAdmission {
+            profile: profile.profile(),
+            work,
+            execution,
+            attempt,
+            step: zephium_core::work::WorkStepId::generate(),
+            workers: 1,
+            deadline,
+        })
+        .unwrap();
+        callback.attach_retained_work(request).unwrap()
+    };
+
+    // The journal's namespace cannot open, so the Claim transaction never begins.
+    let namespace = directory.path().join("work-execution");
+    std::fs::write(&namespace, []).unwrap();
+    let native = Arc::new(Native::default());
+    let refused = attach(native.clone());
+    pump(&queue, &mut shell, || refused.snapshot().failure.is_some());
+    assert_eq!(refused.snapshot().failure, Some(AgentWorkFailure::Contract));
+    assert!(refused.snapshot().record.is_none());
+    assert!(refused.close());
+    pump(&queue, &mut shell, || refused.is_closed());
+    assert_eq!(native.destructions.load(Ordering::Acquire), 1);
+    native.join();
+    std::fs::remove_file(namespace).unwrap();
+
+    let next_native = Arc::new(Native::default());
+    let next = attach(next_native.clone());
+    pump(&queue, &mut shell, || {
+        while next.take_event().is_some() {}
+        let snapshot = next.snapshot();
+        matches!(
+            snapshot.phase,
+            RetainedWorkPhase::Terminal | RetainedWorkPhase::Refused | RetainedWorkPhase::Uncertain
+        )
+    });
+    let snapshot = next.snapshot();
+    assert!(snapshot.refusal.is_none());
+    assert!(snapshot
+        .record
+        .is_some_and(|record| record.disposition() == AgentWorkDisposition::Succeeded));
+    assert_eq!(factories.load(Ordering::Acquire), 2);
+    assert!(next.close());
+    pump(&queue, &mut shell, || next.is_closed());
+    next_native.join();
+    for server in servers.lock().unwrap().drain(..) {
+        assert_eq!(server.join().unwrap(), 2);
+    }
+}
+
+#[test]
 fn pages_behind_an_unsettled_page_are_refused_at_once_not_after_their_wait() {
     if child("pages_behind_an_unsettled_page_are_refused_at_once_not_after_their_wait") {
         return;
