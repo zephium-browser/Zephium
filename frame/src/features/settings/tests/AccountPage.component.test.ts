@@ -300,9 +300,37 @@ test("the name can be set and cleared", async () => {
   const screen = await render(AccountPage);
   await screen.getByRole("button", { name: "Edit name" }).click();
   await screen.getByLabelText("Name").fill("  Ada Lovelace ");
+  const field = screen.getByLabelText("Name");
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    field
+      .element()
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, ...composition }),
+      );
+    await expect.element(field).toHaveValue("  Ada Lovelace ");
+  }
   await screen.getByRole("button", { name: "Save" }).click();
   expect(native.setName).toHaveBeenCalledWith("Ada Lovelace");
   await expect.element(screen.getByRole("heading", { name: "Ada Lovelace" })).toBeVisible();
+});
+
+test("composition Escape preserves an edited account server", async () => {
+  native.get.mockResolvedValue(reply(account()));
+  const screen = await render(AccountPage);
+  await screen.getByText("Advanced", { exact: true }).click();
+  await screen.getByRole("button", { name: "Change…", exact: true }).click();
+  const field = screen.getByLabelText("Server address");
+  await field.fill("https://accounts.example.com");
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    field
+      .element()
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, ...composition }),
+      );
+    await expect.element(field).toHaveValue("https://accounts.example.com");
+  }
+  await userEvent.keyboard("{Escape}");
+  await expect.element(field).not.toBeInTheDocument();
 });
 
 test("signing out returns to the sign-in screen", async () => {
