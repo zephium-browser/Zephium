@@ -20,7 +20,7 @@
   import { uiCommands as ui } from "$domain/ui-commands";
   import { remember } from "../lib/space-memory";
   import * as requests from "../lib/space-requests.svelte";
-  import { arrive, spaceSwipe, stepSpace } from "../lib/space-swipe";
+  import { arrive, landed, spaceSwipe, stepAllowed, stepSpace } from "../lib/space-swipe";
   import { closeOnMiddleClick, openOnBackgroundMiddleClick } from "../lib/middle-click";
 
   let {
@@ -88,18 +88,20 @@
     const spaces = tabs.spaces();
     if (id) untrack(() => remember(id, { nodes, tabs: all, active }, spaces));
   });
-  const canStep = (step: 1 | -1) => {
-    const at = order.indexOf(tabs.activeSpaceId() ?? "");
-    return space !== undefined && at !== -1 && at + step >= 0 && at + step < order.length;
-  };
+  const canStep = (step: 1 | -1) =>
+    space !== undefined &&
+    stepAllowed(order.indexOf(tabs.activeSpaceId() ?? ""), order.length, step);
   let shownSpace: string | null = null;
   $effect(() => {
     const next = tabs.activeSpaceId();
     untrack(() => {
       const from = shownSpace === null ? -1 : order.indexOf(shownSpace);
       const to = next === null ? -1 : order.indexOf(next);
-      if (shownSpace !== null && next !== shownSpace && from !== -1 && to !== -1)
-        arrive(stage, to > from ? 1 : -1);
+      if (shownSpace !== null && next !== shownSpace && to !== -1) {
+        if (from !== -1) arrive(stage, to > from ? 1 : -1);
+        // From another profile's space: only a step this sheet took is carried in.
+        else landed(stage);
+      }
       shownSpace = next;
     });
   });

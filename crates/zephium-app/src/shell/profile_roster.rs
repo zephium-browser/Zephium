@@ -51,7 +51,7 @@ impl Shell {
         self.project_profiles();
     }
 
-    fn rostered(&self, profile: ProfileId) -> bool {
+    pub(super) fn rostered(&self, profile: ProfileId) -> bool {
         self.profiles
             .get(profile)
             .is_some_and(|candidate| candidate.kind != ProfileKind::Incognito)

@@ -303,6 +303,116 @@ fn next_and_previous_profile_cycle_the_roster() {
     assert_eq!(window_profile(&shell), first);
 }
 
+fn window_space(shell: &Shell) -> SpaceId {
+    shell.windows.focused().unwrap().space
+}
+
+fn space_step(shell: &mut Shell, step: i8) -> OperationDisposition {
+    shell.handle_operation(Command::Space(Box::new(crate::SpaceCommand::Step(step))))
+}
+
+fn add_space(shell: &mut Shell, name: &str) -> SpaceId {
+    let created = shell.handle_operation(Command::Space(Box::new(crate::SpaceCommand::Create {
+        name: name.into(),
+        look: zephium_core::spaces::SpaceLook::default(),
+    })));
+    assert_ne!(created.outcome, OperationOutcome::Rejected);
+    window_space(shell)
+}
+
+fn spaces_across_profiles(shell: &mut Shell, on: bool) {
+    shell.handle(Command::SetAppSetting {
+        key: "tabs.spaces-across-profiles".into(),
+        value: on.to_string(),
+    });
+}
+
+#[test]
+fn space_steps_stay_in_the_profile_unless_every_profile_is_one_row() {
+    let (mut shell, _engine, _screen, _store) = browsed();
+    let personal = window_profile(&shell);
+    add_space(&mut shell, "Music");
+    let music = window_space(&shell);
+    create(&mut shell, "Studio");
+
+    let end = space_step(&mut shell, 1);
+    assert_eq!(end.outcome, OperationOutcome::NoOp);
+    assert_eq!(
+        (window_profile(&shell), window_space(&shell)),
+        (personal, music)
+    );
+
+    spaces_across_profiles(&mut shell, true);
+    spaces_across_profiles(&mut shell, false);
+    let still = space_step(&mut shell, 1);
+    assert_eq!(still.outcome, OperationOutcome::NoOp);
+    assert_eq!(window_profile(&shell), personal);
+}
+
+#[test]
+fn space_steps_carry_on_into_the_neighbouring_profile_at_its_nearest_space() {
+    let (mut shell, _engine, _screen, _store) = browsed();
+    let personal = window_profile(&shell);
+    let home = window_space(&shell);
+    let music = add_space(&mut shell, "Music");
+    let studio = create(&mut shell, "Studio");
+    let studio_space = shell.spaces.first_for(studio).expect("a space of its own");
+    spaces_across_profiles(&mut shell, true);
+
+    // Past Personal's last space: Studio, the next profile.
+    let crossed = space_step(&mut shell, 1);
+    assert_ne!(crossed.outcome, OperationOutcome::Rejected);
+    assert_eq!(
+        (window_profile(&shell), window_space(&shell)),
+        (studio, studio_space)
+    );
+
+    // Past the last profile it wraps, as Next Profile does, and lands on
+    // Personal's first space although Music was the one it last showed.
+    space_step(&mut shell, 1);
+    assert_eq!(
+        (window_profile(&shell), window_space(&shell)),
+        (personal, home)
+    );
+
+    // Backwards from the first space: the previous profile, wrapping.
+    space_step(&mut shell, -1);
+    assert_eq!(
+        (window_profile(&shell), window_space(&shell)),
+        (studio, studio_space)
+    );
+
+    // Back into Personal at its last space, not the one it last showed.
+    space_step(&mut shell, -1);
+    assert_eq!(
+        (window_profile(&shell), window_space(&shell)),
+        (personal, music)
+    );
+
+    // Inside a profile a step is still an ordinary one.
+    space_step(&mut shell, -1);
+    assert_eq!(
+        (window_profile(&shell), window_space(&shell)),
+        (personal, home)
+    );
+}
+
+#[test]
+fn space_steps_across_profiles_need_another_profile() {
+    let (mut shell, _engine, _screen, _store) = browsed();
+    let personal = window_profile(&shell);
+    let home = window_space(&shell);
+    spaces_across_profiles(&mut shell, true);
+    for step in [1, -1] {
+        let alone = space_step(&mut shell, step);
+        assert_eq!(alone.outcome, OperationOutcome::NoOp);
+        assert_eq!(
+            (window_profile(&shell), window_space(&shell)),
+            (personal, home)
+        );
+    }
+}
+
 #[test]
 fn profile_steps_accumulate_while_browser_return_is_pending() {
     let (mut shell, _engine, chrome, screen) = setup_with_async_chrome();

@@ -14,6 +14,12 @@
     preference="tabs.automatic-pip"
   /></SettingsGroup
 >
+<SettingsGroup title={m.tabs_group_spaces()}
+  ><PreferenceSwitch
+    id="tabs.spaces-across-profiles"
+    preference="tabs.spaces-across-profiles"
+  /></SettingsGroup
+>
 <SettingsGroup title={m.tabs_group_closing()}
   ><PreferenceSelect id="tabs.close" preference="tabs.after-close" /><PreferenceSelect
     id="tabs.close-button"

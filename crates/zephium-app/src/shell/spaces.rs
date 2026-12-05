@@ -209,6 +209,12 @@ impl Shell {
                     .and_then(|at| order.get(at).copied());
                 match next {
                     Some(next) if step != 0 => self.switch_space(next),
+                    None if at.is_some()
+                        && step != 0
+                        && self.tab_preferences.spaces_across_profiles =>
+                    {
+                        self.step_across_profiles(profile, step)
+                    }
                     _ => unchanged(),
                 }
             }
@@ -220,6 +226,44 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// Past the first or last of a profile's spaces, when every profile's
+    /// spaces are one row: the neighbouring profile in roster order, wrapping
+    /// as Next Profile does, at its space nearest this one. Profiles that
+    /// cannot be switched to are passed over.
+    fn step_across_profiles(&mut self, from: ProfileId, step: i8) -> OperationDisposition {
+        let roster: Vec<ProfileId> = self
+            .profiles
+            .iter()
+            .map(|profile| profile.id)
+            .filter(|profile| self.rostered(*profile))
+            .collect();
+        let Some(at) = roster.iter().position(|profile| *profile == from) else {
+            return unchanged();
+        };
+        let count = roster.len();
+        let landing = (1..count).find_map(|offset| {
+            let profile = roster[if step > 0 {
+                (at + offset) % count
+            } else {
+                (at + count - offset) % count
+            }];
+            let order = self.spaces.of(profile);
+            let space = if step > 0 {
+                order.first()
+            } else {
+                order.last()
+            };
+            space.map(|space| (profile, *space))
+        });
+        let Some((profile, space)) = landing else {
+            return unchanged();
+        };
+        // A profile switch lands where that profile was last shown; a step
+        // lands on the neighbouring space, so that is where it was last.
+        self.space_memory.last.insert(profile, space);
+        self.operation_switch_profile(profile)
     }
 
     /// The ⌃1…⌃9 keys: by position among the profile's spaces.

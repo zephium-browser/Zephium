@@ -5,6 +5,7 @@ import "$styles/global.css";
 import type { ItemsState, SidebarNodeView } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
+import { preferences } from "$domain/preferences";
 import { tabs } from "$domain/tabs";
 import { uiCommands } from "$domain/ui-commands";
 import SidebarBody from "../components/SidebarBody.svelte";
@@ -35,6 +36,8 @@ vi.mock("$shared/ipc/bindings", async () => {
     spacesDelete: native.remove.mockImplementation(ok),
     spacesReorder: native.reorder.mockImplementation(ok),
     keymapEntries: async () => [],
+    settingGet: async () => null,
+    searchShortcutDefaults: async () => [],
   });
 });
 
@@ -87,6 +90,7 @@ async function mount(empty = false) {
 }
 
 afterEach(() => {
+  preferences.dispose();
   tabs.dispose();
   uiCommands.dispose();
   vi.clearAllMocks();
@@ -505,6 +509,69 @@ test("the fingers decide the direction whichever way the wheel is set to run", a
   const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
   swipe(list, -30, 6, 0, false);
   expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+});
+
+async function spacesAcrossProfiles(on: boolean) {
+  await preferences.init();
+  emitNativeEvent("uiCommand", `preference.tabs.spaces-across-profiles=${on}`);
+}
+
+const offset = (sheet: HTMLElement) =>
+  Number.parseFloat(/translate3d\((-?[\d.]+)px/.exec(sheet.style.transform)?.[1] ?? "0");
+
+test("past the last space a swipe goes nowhere unless every profile's spaces are one row", async () => {
+  const screen = await mount();
+  project({ active_space_id: "studio" });
+  await expect.poll(() => sheetOf(screen).style.transform, { timeout: 2000 }).toBe("");
+  const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
+
+  swipe(list, 30);
+  expect(native.step).not.toHaveBeenCalled();
+  await expect.poll(() => sheetOf(screen).style.transform, { timeout: 2000 }).toBe("");
+
+  await spacesAcrossProfiles(true);
+  swipe(list, 30);
+  expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+});
+
+test("a step into another profile's space is carried home as it lands", async () => {
+  const screen = await mount();
+  await spacesAcrossProfiles(true);
+  project({ active_space_id: "studio" });
+  const sheet = sheetOf(screen);
+  await expect.poll(() => sheet.style.transform, { timeout: 2000 }).toBe("");
+  const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
+  const width = list.clientWidth;
+
+  swipe(list, 30);
+  expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+  // The sheet is carried most of the way off toward the profile beyond.
+  await expect.poll(() => offset(sheet), { timeout: 2000 }).toBeLessThan(-width * 0.6);
+
+  const client = spaceFixture("client", "Client", { tabs: 1 });
+  project({
+    profile: { id: "w", name: "Work", kind: "named" },
+    spaces: [client],
+    active_space_id: "client",
+  });
+  await frame();
+  await frame();
+  // Not left waiting off to the side for a space of this profile's to arrive.
+  expect(Math.abs(offset(sheet))).toBeLessThan(width * 0.5);
+  await expect.poll(() => sheet.style.transform, { timeout: 2000 }).toBe("");
+});
+
+test("a profile another way switched to does not slide", async () => {
+  const screen = await mount();
+  await spacesAcrossProfiles(true);
+  const client = spaceFixture("client", "Client", { tabs: 1 });
+  project({
+    profile: { id: "w", name: "Work", kind: "named" },
+    spaces: [client],
+    active_space_id: "client",
+  });
+  await frame();
+  expect(sheetOf(screen).style.transform).toBe("");
 });
 
 test("a private window has one space and no switcher", async () => {

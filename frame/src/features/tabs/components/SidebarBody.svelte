@@ -11,7 +11,7 @@
   import SpaceBar from "./SpaceBar.svelte";
   import SpacePeek from "./SpacePeek.svelte";
   import { remember } from "../lib/space-memory";
-  import { arrive, spaceSwipe, stepSpace } from "../lib/space-swipe";
+  import { arrive, landed, spaceSwipe, stepAllowed, stepSpace } from "../lib/space-swipe";
   import { openOnBackgroundMiddleClick } from "../lib/middle-click";
   import { untrack, type Snippet } from "svelte";
 
@@ -60,10 +60,8 @@
     const spaces = tabs.spaces();
     if (id) untrack(() => remember(id, { nodes, tabs: all, active }, spaces));
   });
-  const canStep = (step: 1 | -1) => {
-    const at = order.indexOf(tabs.activeSpaceId() ?? "");
-    return spaced && at !== -1 && at + step >= 0 && at + step < order.length;
-  };
+  const canStep = (step: 1 | -1) =>
+    spaced && stepAllowed(order.indexOf(tabs.activeSpaceId() ?? ""), order.length, step);
   // Whatever moved the window to another space, the list arrives from the
   // side that space stands on.
   let shownSpace: string | null = null;
@@ -72,8 +70,11 @@
     untrack(() => {
       const from = shownSpace === null ? -1 : order.indexOf(shownSpace);
       const to = next === null ? -1 : order.indexOf(next);
-      if (shownSpace !== null && next !== shownSpace && from !== -1 && to !== -1)
-        arrive(stage, to > from ? 1 : -1);
+      if (shownSpace !== null && next !== shownSpace && to !== -1) {
+        if (from !== -1) arrive(stage, to > from ? 1 : -1);
+        // From another profile's space: only a step this sheet took is carried in.
+        else landed(stage);
+      }
       shownSpace = next;
     });
   });
