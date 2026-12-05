@@ -43,7 +43,9 @@
   const open = (url: string) => commands.browserOpenUrl(url, false);
 </script>
 
-{#if !query.trim()}<ClosedTabs {profile} />{/if}
+{#if !query.trim()}
+  {#key profile}<ClosedTabs {profile} />{/key}
+{/if}
 {#if session.error}
   <EmptyState title={m.history_unavailable()} description={m.surface_retry()}>
     {#snippet icon()}<Icon icon={Clock01Icon} size={22} />{/snippet}

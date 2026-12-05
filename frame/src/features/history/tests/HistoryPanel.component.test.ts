@@ -141,3 +141,16 @@ test("shows a few closed tabs and the rest on request", async () => {
   await page.getByRole("button", { name: "Show fewer" }).click();
   expect(page.getByRole("button", { name: "G", exact: true }).elements()).toHaveLength(0);
 });
+
+test("the recently closed list starts collapsed for each profile", async () => {
+  serve([], ["A", "B", "C", "D", "E", "F"].map(closedTab));
+  const screen = await render(HistoryPanel, { profile: "first", query: "" });
+  await screen.getByRole("button", { name: "Show more" }).click();
+  await expect.element(screen.getByRole("button", { name: "F", exact: true })).toBeVisible();
+
+  await screen.rerender({ profile: "second" });
+  await expect.element(screen.getByRole("button", { name: "Show more" })).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "F", exact: true }))
+    .not.toBeInTheDocument();
+});
