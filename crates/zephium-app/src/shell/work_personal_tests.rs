@@ -582,7 +582,7 @@ async fn a_day_plan_asks_for_its_sources_once_and_remembers_them() {
         })
         .await;
         let run = &state.unwrap().executions[0];
-        assert_eq!(run.status, WorkExecutionStatus::NeedsReview);
+        assert_eq!(run.status, WorkExecutionStatus::Completed);
         asked_each.push(asked.into_inner().unwrap());
     }
     // gh on this Mac may add GitHub; the history found Gmail.

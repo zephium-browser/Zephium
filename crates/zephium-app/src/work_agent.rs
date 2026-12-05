@@ -1341,6 +1341,7 @@ impl Driver {
                 let mut step = self.step(
                     WorkStepKindV1::Finish {
                         budget_ended: false,
+                        answered: false,
                         followups: turn.followups,
                         title: None,
                     },

@@ -59,17 +59,12 @@ struct LeadState {
     parts_started: usize,
     parts_running: usize,
     reply: Option<WorkArtifactId>,
-    reply_input: Option<Value>,
-    reply_sources: Vec<String>,
-    /// Finishes refused for citing too few of the pages read: said once, then the run may end.
-    depth_refusals: u8,
     /// A citation was refused once: later objects drop an unsupported one instead.
     sources_taught: bool,
-    /// A finish carried a reply other than the published one: said once, then the published one stands.
-    reply_conflict_told: bool,
     /// How many times this request revised each object, by its newest version.
     revisions: std::collections::HashMap<WorkArtifactId, u8>,
     final_records: Option<Value>,
+    records_turn: Option<u8>,
     failed_finish: bool,
     extended: bool,
     title_refused: bool,
@@ -133,6 +128,42 @@ fn finish_reply_args(args: &Value) -> Option<Value> {
         "kind":"reply", "title":args.get("title").and_then(Value::as_str).unwrap_or("Answer"),
         "data":reply, "sources":args.get("reply_sources").cloned().unwrap_or_else(|| serde_json::json!([]))
     }))
+}
+
+fn finish_title(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_str)
+        .map(|raw| {
+            super::call::plain(raw.trim())
+                .trim_end_matches(['.', '!', '?'])
+                .trim()
+                .to_owned()
+        })
+        .unwrap_or_default()
+}
+
+fn finish_followups(args: &Value) -> Vec<String> {
+    let mut followups: Vec<String> = Vec::new();
+    for followup in strings(args.get("followups")) {
+        let followup = clip(
+            followup.trim().lines().next().unwrap_or(""),
+            MAX_WORK_FOLLOWUP_BYTES,
+        );
+        if !followup.is_empty()
+            && !followups.contains(&followup)
+            && followups.len() < MAX_WORK_FOLLOWUPS
+        {
+            followups.push(followup);
+        }
+    }
+    followups
+}
+
+struct HeldFinish {
+    title: Option<String>,
+    followups: Vec<String>,
+    missing_records_since: Option<u8>,
+    partial: bool,
 }
 
 type Answer = (usize, String, bool);
@@ -312,6 +343,7 @@ where
         let mut idle = 0u8;
         let mut stuck = 0u8;
         let mut failed_calls = 0u8;
+        let mut held_finish: Option<HeldFinish> = None;
         // A turn that ran out of output is asked again once, briefly.
         let mut ran_long = false;
         let effort = crate::work_models::lead_effort(self.run.profile, &self.models.lead.entry);
@@ -320,13 +352,21 @@ where
                 return Ok(WorkAttemptStatus::Cancelled);
             }
             if self.run.turn() >= super::run::MAX_TURNS || self.run.calls_exhausted() {
+                if let Some(held) = held_finish {
+                    return self.finish_standing(held).await;
+                }
                 return self.close(Stall::Turns).await;
             }
-            if let Some(status) = self.budget().await? {
-                return Ok(status);
+            if self.below_budget_floor() {
+                if let Some(held) = held_finish {
+                    return self.finish_standing(held).await;
+                }
+                if let Some(status) = self.budget().await? {
+                    return Ok(status);
+                }
             }
             self.run.next_turn();
-            if self.run.final_turns() {
+            if held_finish.is_none() && self.run.final_turns() {
                 messages.push(WorkModelMessage::User(vec![WorkModelPart::Text(
                     "Finish from the evidence you have now. Give the supported result and name any missing fact.".into(),
                 )]));
@@ -368,7 +408,12 @@ where
             let (called, early_reply) = self.call_with_early_reply(model, request).await;
             let (outcome, usage) = match called {
                 Ok(done) => done,
-                Err(CallFailure::TurnLimit) => return self.close(Stall::Turns).await,
+                Err(CallFailure::TurnLimit) => {
+                    return match held_finish {
+                        Some(held) => self.finish_standing(held).await,
+                        None => self.close(Stall::Turns).await,
+                    }
+                }
                 Err(CallFailure::Stopped) => return Ok(WorkAttemptStatus::Cancelled),
                 Err(CallFailure::Lost) => {
                     let mut step =
@@ -397,6 +442,9 @@ where
                             | WorkModelError::PlanLimit
                             | WorkModelError::Hosted { .. }
                     );
+                    if let Some(held) = held_finish {
+                        return self.finish_standing(held).await;
+                    }
                     if fatal {
                         return Ok(WorkAttemptStatus::Failed);
                     }
@@ -409,6 +457,9 @@ where
             failed_calls = 0;
             if outcome.stop == WorkModelStop::MaxTokens {
                 self.turn_step(None, usage, None).await;
+                if let Some(held) = held_finish {
+                    return self.finish_standing(held).await;
+                }
                 if ran_long {
                     return self.close(Stall::OutputLimit).await;
                 }
@@ -475,6 +526,9 @@ where
             });
             messages.push(WorkModelMessage::Assistant(outcome.assistant));
             if calls.is_empty() {
+                if let Some(held) = held_finish {
+                    return self.finish_standing(held).await;
+                }
                 if ran_long {
                     return self.close(Stall::OutputLimit).await;
                 }
@@ -492,11 +546,13 @@ where
                 )]));
                 continue;
             }
-            let (results, progress, finished) =
-                match self.execute(&calls, early_reply.as_ref()).await {
-                    Ok(done) => done,
-                    Err(status) => return Ok(status),
-                };
+            let (results, progress, finished) = match self
+                .execute(&calls, early_reply.as_ref(), held_finish.as_ref())
+                .await
+            {
+                Ok(done) => done,
+                Err(status) => return Ok(status),
+            };
             messages.push(WorkModelMessage::ToolResults(results));
             if finished {
                 return Ok(if self.state().failed_finish {
@@ -504,6 +560,29 @@ where
                 } else {
                     WorkAttemptStatus::Succeeded
                 });
+            }
+            if let Some(held) = held_finish {
+                return self.finish_standing(held).await;
+            }
+            held_finish = calls
+                .iter()
+                .rev()
+                .find(|call| call.name == "finish")
+                .map(|call| {
+                    let title = finish_title(call.arguments.get("title"));
+                    HeldFinish {
+                        title: (self.name_work && validate_work_title(&title).is_ok())
+                            .then_some(title),
+                        followups: finish_followups(&call.arguments),
+                        missing_records_since: call
+                            .arguments
+                            .get("records")
+                            .map(|_| self.run.turn()),
+                        partial: call.arguments["partial"].as_bool() == Some(true),
+                    }
+                });
+            if held_finish.is_some() {
+                continue;
             }
             if ran_long
                 && calls.iter().all(|call| {
@@ -538,7 +617,8 @@ where
         let (send, mut receive) = tokio::sync::mpsc::channel(1);
         let offered = std::sync::atomic::AtomicBool::new(false);
         let completed = |tool: WorkModelToolCall| {
-            if early_reply_args(&tool).is_some()
+            if !(tool.name == "finish" && self.state().reply.is_some())
+                && early_reply_args(&tool).is_some()
                 && !offered.swap(true, std::sync::atomic::Ordering::Relaxed)
             {
                 let _ = send.try_send(tool);
@@ -632,10 +712,17 @@ where
                     | "records_title"
                     | "say"
                     | "followups"
+                    | "partial"
                     | "title"
             )
         }) {
-            return Err(("finish accepts only reply, reply_sources, records, layout, records_title, say, followups and title; nothing was published. Select native records by r key, or create other objects separately.".into(), ObjectRefusal::Shape));
+            return Err(("finish accepts only reply, reply_sources, records, layout, records_title, say, followups, partial and title; nothing was published. Select native records by r key, or create other objects separately.".into(), ObjectRefusal::Shape));
+        }
+        if args.get("partial").is_some_and(|value| !value.is_boolean()) {
+            return Err((
+                "Set partial to true only when a requested part remains unanswered.".into(),
+                ObjectRefusal::Shape,
+            ));
         }
         if let Some(keys) = args.get("reply_sources") {
             if args.get("reply").is_none()
@@ -700,20 +787,8 @@ where
             if let Err((message, reason)) = self.check_finish_records(&tool.arguments) {
                 return self.refuse("finish records", reason, message);
             }
-            let mut state = self.state();
-            if state.reply.is_some() {
-                let same = state.reply_input.as_ref() == tool.arguments.get("reply")
-                    && state.reply_sources == strings(tool.arguments.get("reply_sources"));
-                // Said once; after that the published reply stands and the finish goes on.
-                if same || state.reply_conflict_told {
-                    return ("Reply already published".into(), false);
-                }
-                state.reply_conflict_told = true;
-                drop(state);
-                self.run.report(super::WorkLeadDiagnostic::FinishHeld {
-                    hold: FinishHold::DifferentReply,
-                });
-                return ("A different reply is already published; revise it explicitly, then finish without reply.".into(), true);
+            if self.state().reply.is_some() {
+                return ("Reply already published".into(), false);
             }
         }
         let Some(args) = early_reply_args(tool) else {
@@ -727,6 +802,7 @@ where
         &self,
         calls: &[WorkModelToolCall],
         early_reply: Option<&EarlyReply>,
+        held_finish: Option<&HeldFinish>,
     ) -> Result<(Vec<WorkModelToolResult>, bool, bool), WorkAttemptStatus> {
         let mut terminal = None;
         // Set with `terminal` by the read batch: the run is ending, so this
@@ -943,17 +1019,22 @@ where
             });
         let mut finished = false;
         if let Some(index) = finish_at {
-            let others_failed = answers
-                .iter()
-                .enumerate()
-                .any(|(i, a)| i != index && a.as_ref().is_some_and(|(_, e)| *e));
-            let (content, error) = if others_failed {
+            let failed_call = answers.iter().zip(calls).find_map(|(answer, call)| {
+                answer
+                    .as_ref()
+                    .is_some_and(|(_, error)| *error)
+                    .then_some(call)
+            });
+            let (content, error) = if let Some(call) = failed_call {
                 (
-                    "Not finished: a call in this turn failed; correct it first.".into(),
+                    format!(
+                        "Correct the failed {} call using its tool feedback.",
+                        call.name
+                    ),
                     true,
                 )
             } else {
-                self.finish(&calls[index].arguments).await
+                self.finish(&calls[index].arguments, held_finish).await
             };
             finished = !error;
             answers[index] = Some((content, error));
@@ -1084,6 +1165,7 @@ where
         } else {
             Vec::new()
         };
+        let selected_records = matches!(kind, "picks" | "sheet") && data.get("records").is_some();
         let mut proposed = match objects::propose(
             self.run, &canvas, kind, title, data, &sources, &inherited, lenient,
         ) {
@@ -1137,11 +1219,12 @@ where
         let left_out = proposed.left_out.clone();
         match objects::publish(self.run, proposed, part, None).await {
             Ok(id) => {
+                if selected_records {
+                    self.state().records_turn = Some(self.run.turn());
+                }
                 self.placed(&key);
                 if kind == "reply" {
                     self.state().reply = Some(id);
-                    self.state().reply_input = args.get("data").cloned();
-                    self.state().reply_sources = strings(args.get("sources"));
                 }
                 self.run.activity(WorkActivityV1::ProducingArtifact);
                 (
@@ -1325,6 +1408,7 @@ where
             sources = original;
         }
         let inherited = objects::revised_evidence(&canvas, &target);
+        let selected_records = matches!(kind, "picks" | "sheet") && data.get("records").is_some();
         let mut proposed = match objects::propose(
             self.run, &canvas, kind, &title, data, &sources, &inherited, lenient,
         ) {
@@ -1394,6 +1478,9 @@ where
         let part = target.in_this_run.then_some(target.artifact.part).flatten();
         match objects::publish(self.run, proposed, part, Some(target.artifact.id)).await {
             Ok(new) => {
+                if selected_records {
+                    self.state().records_turn = Some(self.run.turn());
+                }
                 self.state().revisions.insert(new, revised + 1);
                 if extending {
                     self.state().extended = true;
@@ -1401,8 +1488,6 @@ where
                 self.placed(&key);
                 if kind == "reply" {
                     self.state().reply = Some(new);
-                    self.state().reply_input = args.get("data").cloned();
-                    self.state().reply_sources = strings(args.get("sources"));
                 }
                 let forwarded = if target.artifact.id == id {
                     String::new()
@@ -1510,45 +1595,56 @@ where
         (skill.body.clone(), false)
     }
 
-    async fn missing_result(&self) -> Option<&'static str> {
+    async fn missing_result(&self) -> Option<String> {
         if self.result_id.is_some() && !self.state().extended {
-            return Some("The previous result still needs its requested addition. Call revise on that result, then finish.");
+            return Some("Call revise on the previous result to add the requested item.".into());
         }
         let Ok(run) = self.run.execution().await else {
-            return Some("The published result could not be checked.");
+            return Some("Retry finish to check the published result.".into());
         };
-        if self.state().depth_refusals >= 1 {
-            return None;
-        }
         super::continuation::depth_fault(&run)
     }
 
-    async fn finish(&self, args: &Value) -> (String, bool) {
+    fn missing_finish_records(&self, held: &HeldFinish) -> bool {
+        let state = self.state();
+        held.missing_records_since.is_some_and(|turn| {
+            state.final_records.is_none() && state.records_turn.is_none_or(|placed| placed <= turn)
+        })
+    }
+
+    async fn finish_standing(&self, held: HeldFinish) -> Result<WorkAttemptStatus, WorkError> {
+        if self.state().reply.is_none() {
+            return self.close(Stall::Finish).await;
+        }
+        let missing_records = self.missing_finish_records(&held);
+        self.record_finish(
+            held.title,
+            held.followups,
+            held.partial || missing_records,
+            true,
+        )
+        .await
+    }
+
+    async fn finish(&self, args: &Value, held: Option<&HeldFinish>) -> (String, bool) {
         let mut hold = None;
-        let result = self.finish_held(args, &mut hold).await;
-        if let Some(hold) = hold.filter(|_| result.1) {
+        let result = self.finish_held(args, &mut hold, held).await;
+        if let Some(hold) = hold.filter(|_| result.1 && held.is_none()) {
             self.run
                 .report(super::WorkLeadDiagnostic::FinishHeld { hold });
         }
         result
     }
 
-    async fn finish_held(&self, args: &Value, hold: &mut Option<FinishHold>) -> (String, bool) {
+    async fn finish_held(
+        &self,
+        args: &Value,
+        hold: &mut Option<FinishHold>,
+        held: Option<&HeldFinish>,
+    ) -> (String, bool) {
         *hold = Some(FinishHold::Records);
         if let Err((message, reason)) = self.check_finish_records(args) {
             return self.refuse("finish records", reason, message);
-        }
-        *hold = Some(FinishHold::DifferentReply);
-        if let Some(reply) = args.get("reply") {
-            let mut state = self.state();
-            if state.reply.is_some()
-                && !state.reply_conflict_told
-                && (state.reply_input.as_ref() != Some(reply)
-                    || state.reply_sources != strings(args.get("reply_sources")))
-            {
-                state.reply_conflict_told = true;
-                return ("A different reply is already published; revise it explicitly, then finish without reply.".into(), true);
-            }
         }
         *hold = Some(FinishHold::Title);
         let checked_title = if args.get("reply").is_some() || args.get("records").is_some() {
@@ -1571,24 +1667,21 @@ where
             let request = serde_json::json!({"kind":layout, "title":args.get("records_title").and_then(Value::as_str).unwrap_or("Results"), "data":{"records":records}});
             let prior = self.state().final_records.clone();
             match prior {
-                Some(prior) if prior == request => {},
-                Some(_) => return ("The final records were already published. Use revise to change them, then finish without records.".into(), true),
+                Some(prior) if prior == request => {}
+                Some(_) => {
+                    return (
+                        "Call revise on the published records with the requested change.".into(),
+                        true,
+                    )
+                }
                 None => {
                     let result = self.create(&request, None, false).await;
-                    if result.1 { return result; }
+                    if result.1 {
+                        return result;
+                    }
                     self.state().final_records = Some(request);
                 }
             }
-        }
-        if let Some(reason) = self.missing_result().await {
-            let extension = self.result_id.is_some() && !self.state().extended;
-            *hold = Some(if extension {
-                FinishHold::Extension
-            } else {
-                self.state().depth_refusals += 1;
-                FinishHold::Depth
-            });
-            return (reason.into(), true);
         }
         *hold = Some(FinishHold::NoReply);
         if self.state().reply.is_none() {
@@ -1599,24 +1692,22 @@ where
                 }
             }
         }
-        if self.state().reply.is_none() {
-            return ("Publish the reply before finishing.".into(), true);
-        }
-        let mut followups: Vec<String> = Vec::new();
-        for followup in strings(args.get("followups")) {
-            let followup = clip(
-                followup.trim().lines().next().unwrap_or(""),
-                MAX_WORK_FOLLOWUP_BYTES,
-            );
-            if !followup.is_empty()
-                && !followups.contains(&followup)
-                && followups.len() < MAX_WORK_FOLLOWUPS
-            {
-                followups.push(followup);
+        if held.is_none() {
+            if let Some(reason) = self.missing_result().await {
+                let extension = self.result_id.is_some() && !self.state().extended;
+                *hold = Some(if extension {
+                    FinishHold::Extension
+                } else {
+                    FinishHold::Depth
+                });
+                return (reason, true);
             }
         }
+        if self.state().reply.is_none() {
+            return ("Call create with kind reply and your verdict.".into(), true);
+        }
         *hold = Some(FinishHold::Title);
-        let title = match checked_title {
+        let mut title = match checked_title {
             Some(title) => title,
             None => match self.title(args.get("title")) {
                 Ok(title) => title,
@@ -1624,20 +1715,38 @@ where
             },
         };
         *hold = None;
+        let mut followups = finish_followups(args);
+        let mut partial = args["partial"]
+            .as_bool()
+            .unwrap_or_else(|| held.is_some_and(|prior| prior.partial));
+        if let Some(prior) = held {
+            title = title.or_else(|| prior.title.clone());
+            if args.get("followups").is_none() {
+                followups.clone_from(&prior.followups);
+            }
+            partial |= self.missing_finish_records(prior);
+        }
+        match self
+            .record_finish(title, followups, partial, held.is_some())
+            .await
+        {
+            Ok(status) => {
+                self.state().failed_finish = status == WorkAttemptStatus::Failed;
+                ("Finished".into(), false)
+            }
+            Err(_) => ("Retry finish to record the published answer.".into(), true),
+        }
+    }
+
+    async fn record_finish(
+        &self,
+        title: Option<String>,
+        followups: Vec<String>,
+        partial: bool,
+        repairing: bool,
+    ) -> Result<WorkAttemptStatus, WorkError> {
         self.run.activity(WorkActivityV1::Finishing);
-        let mut step = self.run.step(
-            WorkStepKindV1::Finish {
-                budget_ended: false,
-                followups,
-                title,
-            },
-            WorkStepStatus::Succeeded,
-            None,
-        );
-        let projection = match self.run.probe.runtime_projection().await {
-            Ok(p) => p,
-            Err(_) => return ("Could not check the published answer.".into(), true),
-        };
+        let projection = self.run.probe.runtime_projection().await?;
         let canvas = objects::canvas(&projection, self.run.probe.execution());
         let published: Vec<_> = canvas
             .iter()
@@ -1646,24 +1755,44 @@ where
         let links = published.iter().flat_map(|o| &o.artifact.evidence);
         let cited = self.run.cited_source_count(links);
         let source_missing = self.run.no_page_read() && cited == 0;
-        let parts = projection
+        let execution = projection
             .executions
             .iter()
             .find(|e| e.id == self.run.probe.execution())
-            .into_iter()
-            .flat_map(|e| &e.parts);
-        let missing_part = parts
-            .clone()
-            .any(|p| matches!(p.state, WorkPartStateV1::Failed | WorkPartStateV1::Waiting));
+            .ok_or(WorkError::NotFound)?;
+        let parts = execution.parts.iter();
+        let missing_part = parts.clone().any(|p| match p.state {
+            WorkPartStateV1::Waiting => true,
+            WorkPartStateV1::Failed => {
+                !super::continuation::recovered_collection(execution, p.id, &published)
+            }
+            _ => false,
+        });
         let useful = cited > 0
             || parts.clone().any(|p| p.state == WorkPartStateV1::Done)
             || published
                 .iter()
                 .any(|o| o.artifact.data.kind_name() != "reply");
+        let missing_result = repairing
+            && ((self.result_id.is_some() && !self.state().extended)
+                || (!published.iter().any(|o| {
+                    o.artifact.data.kind_name() == "reply" && !o.artifact.evidence.is_empty()
+                }) && super::continuation::depth_fault(execution).is_some()));
+        let incomplete = source_missing || missing_part || partial || missing_result;
         let failure = (source_missing || missing_part) && !useful;
+        let mut step = self.run.step(
+            WorkStepKindV1::Finish {
+                answered: !incomplete,
+                budget_ended: false,
+                followups,
+                title,
+            },
+            WorkStepStatus::Succeeded,
+            None,
+        );
         step.note = Some(if failure {
             "The requested information was unavailable.".into()
-        } else if source_missing || missing_part {
+        } else if incomplete {
             "Partial result · Some details are still open.".into()
         } else {
             match cited {
@@ -1672,13 +1801,12 @@ where
                 count => format!("Done · {count} sources"),
             }
         });
-        match self.run.begin(step, vec![]).await {
-            Ok(_) => {
-                self.state().failed_finish = failure;
-                ("Finished".into(), false)
-            }
-            Err(_) => ("The finish could not be recorded".into(), true),
-        }
+        self.run.begin(step, vec![]).await?;
+        Ok(if failure {
+            WorkAttemptStatus::Failed
+        } else {
+            WorkAttemptStatus::Succeeded
+        })
     }
 
     /// The work's name from finish's `title`, on a run that names it. A
@@ -1687,15 +1815,7 @@ where
         if !self.name_work {
             return Ok(None);
         }
-        let title = value
-            .and_then(Value::as_str)
-            .map(|raw| {
-                super::call::plain(raw.trim())
-                    .trim_end_matches(['.', '!', '?'])
-                    .trim()
-                    .to_owned()
-            })
-            .unwrap_or_default();
+        let title = finish_title(value);
         if validate_work_title(&title).is_ok() {
             return Ok(Some(title));
         }
@@ -1739,15 +1859,15 @@ where
         }
     }
 
+    fn below_budget_floor(&self) -> bool {
+        let left = self.run.remaining();
+        left.model_tokens < FLOOR_TOKENS
+            || (!self.run.grant.no_usage_charge && left.cost_micro_usd < FLOOR_COST)
+    }
+
     /// Below the floor, the person decides whether the run keeps going with
     /// the same budget again. `Some` ends the run.
     async fn budget(&self) -> Result<Option<WorkAttemptStatus>, WorkError> {
-        let left = self.run.remaining();
-        if (self.run.grant.no_usage_charge || left.cost_micro_usd >= FLOOR_COST)
-            && left.model_tokens >= FLOOR_TOKENS
-        {
-            return Ok(None);
-        }
         let limits = self.run.limits();
         let grown = WorkExecutionLimits {
             model_tokens: limits
@@ -2000,6 +2120,7 @@ where
         let mut step = self.run.step(
             WorkStepKindV1::Finish {
                 budget_ended: matches!(stall, Stall::Budget | Stall::Turns),
+                answered: false,
                 followups: vec![],
                 title: None,
             },
@@ -2074,7 +2195,6 @@ fn schema_path(words: &str) -> Option<super::SchemaPath> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FinishHold {
     Records,
-    DifferentReply,
     Title,
     Extension,
     Depth,
@@ -2093,6 +2213,8 @@ pub enum ReviseHold {
 /// Why a run closed without its own finish, as a closed fact.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Stall {
+    /// A finish was held and its one repair turn ended.
+    Finish,
     /// Its turns stopped moving the work.
     NoProgress,
     /// It reached its budget, or the person chose to stop there.
@@ -2146,7 +2268,9 @@ fn closing(
             Stall::OutputLimit => {
                 "I could not finish the remaining details within the result's size limit."
             }
-            Stall::NoProgress | Stall::Turns => "I stopped before I could put the rest together.",
+            Stall::NoProgress | Stall::Turns | Stall::Finish => {
+                "I stopped before I could put the rest together."
+            }
         }
         .into(),
     );

@@ -21,15 +21,15 @@ impl WorkModelClient for RecordedTurns {
             let seen = results(&request);
             let turns = self.turns.as_array().unwrap();
             assert!(at < turns.len(), "unexpected turn {at}: {seen}");
-            if at == 2 {
-                let reason = if self.prior.is_some() {
-                    "previous result"
+            if at > 0 && turns[at - 1][0]["name"] == "finish" {
+                let repair = if self.prior.is_some() {
+                    "revise on the previous result"
                 } else {
-                    "Two or more sources"
+                    "Create one structured result"
                 };
-                assert!(seen.contains(reason), "{seen}");
+                assert!(seen.contains(repair), "{seen}");
             }
-            if self.prior.is_some() && at == 3 {
+            if self.prior.is_some() && at == 2 {
                 assert!(seen.contains("Keep the existing fields"), "{seen}");
             }
             if at > 0
@@ -171,7 +171,7 @@ async fn replay(case: usize) {
         .unwrap();
         revision = projection.work.revision;
         let run = projection.executions.last().unwrap();
-        assert_eq!(run.status, WorkExecutionStatus::NeedsReview);
+        assert_eq!(run.status, WorkExecutionStatus::Completed);
         let mut sheets = run
             .artifacts
             .iter()
