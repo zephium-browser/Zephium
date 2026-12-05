@@ -209,6 +209,12 @@ impl Shell {
                     .and_then(|at| order.get(at).copied());
                 match next {
                     Some(next) if step != 0 => self.switch_space(next),
+                    None if at.is_some()
+                        && step != 0
+                        && self.tab_preferences.spaces_across_profiles =>
+                    {
+                        self.step_across_profiles(profile, step)
+                    }
                     _ => unchanged(),
                 }
             }
@@ -220,6 +226,52 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// Past the first or last of a profile's spaces, when every profile's
+    /// spaces are one row: the neighbouring profile in roster order, at its
+    /// space nearest this one. The row has ends; past the first or last
+    /// profile there is nowhere to go. Profiles that cannot be switched to
+    /// are passed over.
+    fn step_across_profiles(&mut self, from: ProfileId, step: i8) -> OperationDisposition {
+        let roster: Vec<ProfileId> = self
+            .profiles
+            .iter()
+            .map(|profile| profile.id)
+            .filter(|profile| self.rostered(*profile))
+            .collect();
+        let Some(at) = roster.iter().position(|profile| *profile == from) else {
+            return unchanged();
+        };
+        let beyond: Vec<ProfileId> = if step > 0 {
+            roster[at + 1..].to_vec()
+        } else {
+            roster[..at].iter().rev().copied().collect()
+        };
+        let landing = beyond.into_iter().find_map(|profile| {
+            let order = self.spaces.of(profile);
+            let space = if step > 0 {
+                order.first()
+            } else {
+                order.last()
+            };
+            space.map(|space| (profile, *space))
+        });
+        let Some((profile, space)) = landing else {
+            return unchanged();
+        };
+        // A browser page in front hands the window back to Browse first. The
+        // whole step waits for that, so a return that is refused or replaced
+        // leaves the other profile's last space as it was.
+        if self.active_browser_page().is_some() && !self.browser_return_ready {
+            self.browser_after_return =
+                Some(Box::new(Command::Space(Box::new(SpaceCommand::Step(step)))));
+            return self.operation_show_browser_page(None);
+        }
+        // A profile switch lands where that profile was last shown; a step
+        // lands on the neighbouring space, so that is where it was last.
+        self.space_memory.last.insert(profile, space);
+        self.operation_switch_profile(profile)
     }
 
     /// The ⌃1…⌃9 keys: by position among the profile's spaces.
