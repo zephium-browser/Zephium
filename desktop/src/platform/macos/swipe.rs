@@ -4,6 +4,10 @@
 //! they lift. Momentum belongs to the gesture that made it and is not sent, so
 //! fingers landing mid-momentum begin a new gesture at once.
 //!
+//! Fingers count as over the column only where the pointer reaches the chrome
+//! itself, so a hidden sidebar's card that has slid away leaves its place to
+//! the page.
+//!
 //! The same monitor reads whole swipes, the back and forward a mouse's side
 //! buttons send. Over the column they step to the neighbouring space instead
 //! of reaching the chrome, which has no history of its own to walk; over a
@@ -13,8 +17,8 @@ use std::ptr::NonNull;
 
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventPhase, NSEventType};
-use objc2_foundation::{MainThreadMarker, NSString};
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventPhase, NSEventType, NSWindow};
+use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
 use objc2_web_kit::WKWebView;
 
 use crate::swipe::{SwipeNudge, SwipePhase, SwipeScroll};
@@ -146,10 +150,11 @@ fn aimed(names_chrome: Option<bool>, key: bool) -> bool {
     }
 }
 
-/// Whether a whole swipe is the column's: the pointer within its region and
-/// the view it reaches part of the chrome. The region can outlast a column
-/// that slid away, as a hidden sidebar's card does, and the page then under
-/// the pointer keeps its back and forward.
+/// Whether a swipe is the column's, a whole one or fingers landing: the
+/// pointer within its region and the view it reaches part of the chrome. The
+/// region can outlast a column that slid away, as a hidden sidebar's card
+/// does, and the page then under the pointer keeps its swipes and its back
+/// and forward.
 fn claims(inside: bool, hits_chrome: Option<bool>) -> bool {
     inside && hits_chrome == Some(true)
 }
@@ -192,12 +197,24 @@ fn observe(event: &NSEvent) {
         } else {
             -1.0
         };
+        let began = phase.intersects(NSEventPhase::Began | NSEventPhase::MayBegin);
+        // Where the fingers land decides the gesture, so only a landing pays
+        // for the hit test.
+        let inside = began && {
+            let within = live.region.contains(at.x, y);
+            claims(
+                within,
+                within
+                    .then(|| reaches_chrome(&window, &chrome, event.locationInWindow()))
+                    .flatten(),
+            )
+        };
         let touch = Touch {
-            began: phase.intersects(NSEventPhase::Began | NSEventPhase::MayBegin),
+            began,
             ended: phase.intersects(NSEventPhase::Ended | NSEventPhase::Cancelled),
             dx: event.scrollingDeltaX() * fingers,
             dy: event.scrollingDeltaY(),
-            inside: live.region.contains(at.x, y),
+            inside,
         };
         let (stance, forward) = step(live.stance, touch);
         live.stance = stance;
@@ -218,6 +235,19 @@ fn observe(event: &NSEvent) {
         // SAFETY: main-thread evaluation in the chrome view that owns the region.
         unsafe { chrome.evaluateJavaScript_completionHandler(&NSString::from_str(&script), None) };
     }
+}
+
+/// Whether the view at `pointer`, in window points, is part of the chrome
+/// rather than a page now over the place the column was; `None` when nothing
+/// is there to ask.
+fn reaches_chrome(window: &NSWindow, chrome: &WKWebView, pointer: NSPoint) -> Option<bool> {
+    let content = window.contentView()?;
+    // SAFETY: main-thread read of the window's own frame view.
+    let point = match unsafe { content.superview() } {
+        Some(frame) => frame.convertPoint_fromView(pointer, None),
+        None => pointer,
+    };
+    Some(content.hitTest(point)?.isDescendantOf(chrome))
 }
 
 /// Steps a space for a whole swipe over the column, and says whether it did,
@@ -246,15 +276,7 @@ fn nudge(event: &NSEvent) -> bool {
         let y = from_top(at.y, chrome.isFlipped(), chrome.bounds().size.height);
         let inside = live.region.contains(at.x, y);
         let hits_chrome = inside
-            .then(|| {
-                let content = window.contentView()?;
-                // SAFETY: main-thread read of the window's own frame view.
-                let point = match unsafe { content.superview() } {
-                    Some(frame) => frame.convertPoint_fromView(pointer, None),
-                    None => pointer,
-                };
-                Some(content.hitTest(point)?.isDescendantOf(&chrome))
-            })
+            .then(|| reaches_chrome(&window, &chrome, pointer))
             .flatten();
         if !claims(inside, hits_chrome) {
             return None;
