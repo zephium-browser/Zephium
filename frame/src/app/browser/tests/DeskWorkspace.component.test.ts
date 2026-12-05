@@ -355,3 +355,107 @@ test("desk single keys stay with the field until the desk itself is pressed", as
   expect(attach()).toBeNull();
   await screen.unmount();
 });
+
+test("a new desk opens straight to rest, and a desk with work never rests while it is read or when it cannot be", async () => {
+  await initDeskShell();
+  await page.viewport(1440, 900);
+  const empty = (id: string): WorkEnvironmentSnapshot => ({
+    ...deskWithLink(id, ""),
+    elements: [],
+    view: { revision: "1", x: 0, y: 0, zoom_milli: 1000, placements: [] },
+  });
+  const desks = new Map([
+    ["first", mockDeskEnvironment(deskWithLink("first", "First desk card"))],
+    ["fresh", mockDeskEnvironment(empty("fresh"))],
+    ["held", mockDeskEnvironment(deskWithLink("held", "Held desk card"))],
+  ]);
+  let release: (() => void) | undefined;
+  native.call.mockImplementation(async (owner, call) => {
+    const id =
+      call.kind === "environment" && "id" in call.request ? call.request.id : (current ?? "first");
+    if (call.kind === "environment" && call.request.kind === "read_selected") {
+      if (id === "broken")
+        return { version: 1, profile: owner, reply: { kind: "error", error: "unavailable" } };
+      if (id === "held") await new Promise<void>((done) => (release = done));
+    }
+    return desks.get(String(id))!(owner, call);
+  });
+  let current: string | null = "first";
+  const fixture = await import("$shared/testing/home-scenes");
+  native.searches = fixture.todayWire();
+  const homeOf = (id: string): HomeDeskV1 => ({
+    id,
+    pages: [],
+    pictures_dropped: false,
+    held: 0,
+    unreadable: 0,
+    assets: [],
+  });
+  native.home = homeOf("first");
+  projectDesk(1501, "first", profile, space);
+  const screen = await render(Shell);
+  await expect.element(screen.getByText("First desk card", { exact: true }).first()).toBeVisible();
+  const rest = () => screen.container.querySelector(".desk .rest");
+  const failed = () => screen.container.querySelector("[role='alert']");
+  expect(rest()).toBeNull();
+
+  // Made from the left side: its button keeps the focus, and the searches are already read
+  // when the new desk mounts.
+  document.querySelector<HTMLElement>(".browser-sidebar button")!.focus();
+  current = "fresh";
+  native.searches = [];
+  native.home = homeOf("fresh");
+  projectDesk(1502, "fresh", profile, space);
+  await expect.poll(rest, { timeout: 5000 }).not.toBeNull();
+  expect(failed()).toBeNull();
+  await expect.poll(() => screen.container.querySelector("[data-island]")).not.toBeNull();
+  await expect
+    .poll(() => screen.container.querySelector('.strip[data-open="true"] .engine-chip'))
+    .not.toBeNull();
+
+  current = "held";
+  native.searches = fixture.todayWire();
+  native.home = homeOf("held");
+  projectDesk(1503, "held", profile, space);
+  await expect.poll(() => release).toBeDefined();
+  await new Promise((done) => setTimeout(done, 600));
+  expect(rest()).toBeNull();
+  release!();
+  await expect.element(screen.getByText("Held desk card", { exact: true }).first()).toBeVisible();
+  expect(rest()).toBeNull();
+  expect(failed()).toBeNull();
+
+  current = "broken";
+  native.home = homeOf("broken");
+  projectDesk(1504, "broken", profile, space);
+  await expect
+    .element(
+      screen.getByText("This didn't go through. Refresh to see the latest.", { exact: true }),
+    )
+    .toBeVisible();
+  expect(rest()).toBeNull();
+  await screen.unmount();
+});
+
+test("the zoom steps go once the pointer leaves or rests, even after one was clicked", async () => {
+  await initDeskShell();
+  await page.viewport(1280, 800);
+  native.call.mockImplementation(mockDeskEnvironment(deskWithLink("zoom", "Zoom desk card")));
+  projectDesk(1601, "zoom", profile, space);
+  const screen = await render(Shell);
+  await expect.element(screen.getByText("Zoom desk card", { exact: true }).first()).toBeVisible();
+  const pad = () => screen.container.querySelector<HTMLElement>(".zoom-pad")!;
+  await expect.poll(() => screen.container.querySelector(".zoom-pad")).not.toBeNull();
+  expect(getComputedStyle(pad()).opacity).toBe("0");
+  await userEvent.hover(screen.container.querySelector<HTMLElement>("[data-work-zoom-slot]")!);
+  await expect.poll(() => getComputedStyle(pad()).opacity).toBe("1");
+  await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+  await userEvent.hover(screen.getByText("Zoom desk card", { exact: true }).first());
+  await expect.poll(() => getComputedStyle(pad()).opacity).toBe("0");
+  expect(getComputedStyle(pad()).pointerEvents).toBe("none");
+  // A pointer left resting on the level: the steps go after a moment, never staying over the desk.
+  await userEvent.hover(screen.container.querySelector<HTMLElement>("[data-work-zoom-slot]")!);
+  await expect.poll(() => getComputedStyle(pad()).opacity).toBe("1");
+  await expect.poll(() => getComputedStyle(pad()).opacity, { timeout: 5000 }).toBe("0");
+  await screen.unmount();
+});

@@ -468,7 +468,7 @@
     fit.target = view;
     untrack(() => steer(view, reducedMotion() ? 0 : duration("slow")));
   });
-  /** Fit frames the selection, else the open map, else everything. */
+  /** Fit frames the selection, else everything. */
   function frameFit(): true {
     authority.take(viewRevision);
     onzooming?.(true);
@@ -476,17 +476,13 @@
     homed = false;
     arriving = null;
     pendingReveal = null;
+    // Fit takes in the selection, else everything on the desk, between the field and the island.
     const chosen = selectionBounds();
-    const open = nodes.filter((node) => isItemNode(node) && node.data.search?.map);
-    deskFit = deskLayout && !chosen && open.length !== 1 ? {} : undefined;
+    deskFit = deskLayout && !chosen ? {} : undefined;
     if (deskFit) return true;
-    const all = chosen ?? (open.length === 1 ? null : bounds(contentBoxes()));
-    const view = all
-      ? fitContent(all, deskRoom(), zoomRange.min)
-      : open[0]
-        ? mapView(open[0])
-        : null;
-    if (view) steer(view, reducedMotion() ? 0 : duration("slow"));
+    const all = chosen ?? bounds(contentBoxes());
+    if (all)
+      steer(fitContent(all, deskRoom(), zoomRange.min), reducedMotion() ? 0 : duration("slow"));
     return true;
   }
   setContext(canvasFocusResult, center);

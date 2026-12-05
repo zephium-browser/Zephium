@@ -20,6 +20,7 @@
     search,
     canvas,
     docked = false,
+    known = true,
     fresh = false,
     agentRefusal = m.desk_agent_not_yet(),
     incognito = false,
@@ -35,6 +36,8 @@
     canvas?: Snippet<[DeskStage]>;
     /** The desk has something on it. */
     docked?: boolean;
+    /** What is on the desk has been read; until then, or when it cannot be, it never rests empty. */
+    known?: boolean;
     /** The desk holds earlier days only: the day's words stand over their trail. */
     fresh?: boolean;
     /** Why the agent cannot take a request on this desk; null once it can. */
@@ -232,14 +235,13 @@
 >
   <div class="sheet" style:clip-path={sheet ? `path(evenodd, "${sheet}")` : undefined}>
     <DeskGround {clear} {camera} />
-    {#if !docked && width > 0}<div
+    {#if !docked && known && width > 0}<div
         class="rest"
         out:fade={{ duration: reducedMotion() ? 0 : duration("slow") }}
       >
         {#await loadRest() then { default: DeskRest }}<DeskRest
             {width}
             {height}
-            field={fieldWidth}
             notch={NOTCH}
             {incognito}
           />{/await}

@@ -14,12 +14,15 @@
     loadingLabel,
     failureLabel,
     retryLabel,
+    fill = false,
   }: {
     loader: () => Promise<{ default: Component<P> }>;
     children: Snippet<[Component<P>]>;
     loadingLabel: string;
     failureLabel: string;
     retryLabel: string;
+    /** The view fills an area: a failure stands in its middle and loading is only announced. */
+    fill?: boolean;
   } = $props();
   const known = (load: typeof loader) => (loaded.get(load) as Component<P> | undefined) ?? null;
   const first = () => known(loader);
@@ -52,16 +55,16 @@
 </script>
 
 {#if failed}
-  <div class="load-state" role="alert">
+  <div class="load-state" class:fill role="alert">
     <p>{failureLabel}</p>
     <button type="button" onclick={() => attempt++}>{retryLabel}</button>
   </div>
 {:else if component}
-  <RenderBoundary title={failureLabel} {retryLabel}>
+  <RenderBoundary title={failureLabel} {retryLabel} {fill}>
     {@render children(component)}
   </RenderBoundary>
 {:else}
-  <div class="load-state" role="status">{loadingLabel}</div>
+  <div class="load-state" class:quiet={fill} role="status">{loadingLabel}</div>
 {/if}
 
 <style>
@@ -71,6 +74,24 @@
     gap: 12px;
     padding: 16px;
     color: var(--color-text);
+  }
+
+  .fill {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    place-content: center;
+    justify-items: center;
+    text-align: center;
+  }
+
+  .quiet {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   p {

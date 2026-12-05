@@ -465,7 +465,17 @@
     };
     document.addEventListener("focusin", engage);
     document.addEventListener("pointerdown", leave, true);
-    if (document.activeElement === document.body) input?.focus();
+    // A desk opens with its field in use, its engine or model in the dock, however it was
+    // reached: from a row or New desk on the left side as much as from a key.
+    const held = document.activeElement;
+    const fromSide =
+      docked &&
+      held instanceof HTMLElement &&
+      !!held.closest(".browser-sidebar") &&
+      !held.isContentEditable &&
+      !held.matches("input, textarea, select") &&
+      !held.closest(FLOATING);
+    if (held === document.body || fromSide) input?.focus();
     onready?.({
       focus: () => input?.focus(),
       ask: (text) => {

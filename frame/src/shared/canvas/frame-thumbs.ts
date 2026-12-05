@@ -213,6 +213,25 @@ function frameThumbnail(url: string, width: number): Promise<Decoded> {
   return entry.bitmap;
 }
 
+/** Draws a decoded copy into the canvas at its display size; false when nothing could be drawn. */
+function paint(canvas: HTMLCanvasElement, bitmap: ImageBitmap, url: string, width: number) {
+  if (!bitmap.width || !bitmap.height) return false;
+  try {
+    // Keep DOM canvas pixels at their display size too: the shared bitmap
+    // budget does not include each card's software backing store.
+    const scale = FRAME.test(url) ? Math.min(1, pixelsOf(width) / bitmap.width) : 1;
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext("2d", SOFT);
+    if (!context) return false;
+    context.imageSmoothingQuality = "high";
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 type Thumb = { url: string; width: number; onmissing?: () => void; onretry?: () => void };
 /**
  * Draws a picture's small copy into a canvas, and the next one when the
@@ -229,7 +248,7 @@ export function thumbnail(canvas: HTMLCanvasElement, frame: Thumb) {
   let gone = false;
   let generation = 0;
   shown += 1;
-  const draw = async () => {
+  const draw = async (again = false): Promise<void> => {
     const requested = generation;
     const url = current;
     const askedWidth = width;
@@ -238,24 +257,22 @@ export function thumbnail(canvas: HTMLCanvasElement, frame: Thumb) {
     if (gone || current !== url || requested !== generation) return;
     if (bitmap === RETRY) return (retry ?? missing)?.();
     if (!bitmap) return missing?.();
-    try {
-      // Keep DOM canvas pixels at their display size too: the shared bitmap
-      // budget does not include each card's software backing store.
-      const scale = FRAME.test(url) ? Math.min(1, pixelsOf(askedWidth) / bitmap.width) : 1;
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      const context = canvas.getContext("2d", SOFT);
-      if (context) {
-        context.imageSmoothingQuality = "high";
-        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      }
-    } catch {
-      // A copy let go before it was drawn: the window keeps its sheet.
+    if (paint(canvas, bitmap, url, askedWidth)) return;
+    // A copy let go before it was drawn, or a sheet the webview would not give: a picture on
+    // show is never left blank. It is made again once, then stands as missing.
+    const key = keyOf(url, askedWidth);
+    const entry = kept.get(key);
+    if (entry && (await entry.bitmap) === bitmap) {
+      kept.delete(key);
+      held -= entry.bytes;
     }
+    if (again) return missing?.();
+    return draw(true);
   };
+  const queued = () => draw();
   const request = () => {
     generation++;
-    pending.add(draw);
+    pending.add(queued);
     pump();
   };
   request();
@@ -276,7 +293,7 @@ export function thumbnail(canvas: HTMLCanvasElement, frame: Thumb) {
     },
     destroy() {
       gone = true;
-      pending.delete(draw);
+      pending.delete(queued);
       leave(key);
       shown -= 1;
       if (!shown) releaseLater(LEFT_MS);

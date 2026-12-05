@@ -38,7 +38,7 @@ vi.mock("$shared/sky", async (original) => ({
   releaseSky: state.released,
 }));
 
-const props = { width: 1200, height: 800, field: 560, notch: { height: 52, flare: 16 } };
+const props = { width: 1200, height: 800, notch: { height: 52 } };
 const row = (id: string, title: string, status = "ready") => ({ id, title, status });
 
 beforeEach(async () => {
@@ -51,10 +51,18 @@ beforeEach(async () => {
 
 afterEach(cleanup);
 
-test("an empty desk shows the name and the time, and no line when today holds nothing", async () => {
+test("an empty desk shows the name centred over the time and the date, as the new tab does", async () => {
   const screen = await render(DeskRest, props);
-  expect(screen.container.querySelector("svg.mark")?.getAttribute("aria-label")).toBe("Zephium");
-  expect(screen.container.querySelector("time")?.textContent).toMatch(/\d/u);
+  const mark = screen.container.querySelector<SVGElement>("svg.mark")!;
+  expect(mark.getAttribute("aria-label")).toBe("Zephium");
+  const name = mark.getBoundingClientRect();
+  const rest = screen.container.querySelector<HTMLElement>(".rest")!.getBoundingClientRect();
+  expect(Math.abs(name.left - rest.left + name.width / 2 - props.width / 2)).toBeLessThan(1);
+  expect(name.width).toBeGreaterThanOrEqual(260);
+  const time = screen.container.querySelector("time")!;
+  expect(time.textContent).toMatch(/\d/u);
+  expect(time.getBoundingClientRect().top).toBeGreaterThan(name.bottom);
+  expect(screen.container.querySelector(".date")?.textContent).toMatch(/\w/u);
   expect(screen.container.querySelector(".tasks")).toBeNull();
   expect(screen.container.querySelector("canvas.sky-print")).not.toBeNull();
 });
