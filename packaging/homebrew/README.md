@@ -10,11 +10,16 @@ The published releases ship an Apple Silicon (arm64) DMG only, so the cask
 refuses Intel machines:
 
 The project tap repository (`zephium-browser/homebrew-tap`) is not public
-yet, so the tap command below is pending publication. Until it exists, install
-the cask directly from a checkout of this repository:
+yet, so the published tap commands below are pending publication. Until it
+exists, create a local tap from a checkout of this repository and install the
+cask through its fully qualified token:
 
 ```sh
-brew install --cask ./packaging/homebrew/Casks/zephium.rb
+brew tap-new zephium-browser/local
+mkdir -p "$(brew --repository zephium-browser/local)/Casks"
+ln -sf "$PWD/packaging/homebrew/Casks/zephium.rb" \
+  "$(brew --repository zephium-browser/local)/Casks/zephium.rb"
+brew install --cask zephium-browser/local/zephium
 ```
 
 Once the tap is public, the published form will be:
@@ -25,11 +30,19 @@ brew install --cask zephium-browser/tap/zephium
 ```
 
 `brew upgrade --cask zephium-browser/tap/zephium` picks up a new version once
-the tap is updated. `brew uninstall --cask zephium-browser/tap/zephium` removes
-the app only. To also remove Zephium's support, container, cache, preference,
-saved-state and WebKit directories through the `zap` stanza, use
-`brew uninstall --zap --cask zephium-browser/tap/zephium` (or the local cask
-path while the tap is pending) instead.
+the tap is updated; while the public tap is pending, use
+`brew upgrade --cask zephium-browser/local/zephium` instead.
+
+`brew uninstall --cask zephium-browser/tap/zephium` removes the app only. To
+also remove Zephium's support, container, cache, preference, saved-state and
+WebKit directories through the `zap` stanza, use
+`brew uninstall --zap --cask zephium-browser/tap/zephium`. While the public
+tap is pending, use the local tap's cask token for either removal:
+
+```sh
+brew uninstall --cask zephium-browser/local/zephium
+brew uninstall --zap --cask zephium-browser/local/zephium
+```
 
 ## Keeping version and sha256 in sync
 

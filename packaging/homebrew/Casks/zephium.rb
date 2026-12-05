@@ -8,6 +8,11 @@ cask "zephium" do
   desc "Privacy-first browser with a built-in AI workspace"
   homepage "https://zephium.app"
 
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
   depends_on arch: :arm64
   depends_on macos: ">= :sonoma"
 
