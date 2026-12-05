@@ -367,33 +367,42 @@ fn space_steps_carry_on_into_the_neighbouring_profile_at_its_nearest_space() {
         (studio, studio_space)
     );
 
-    // Past the last profile it wraps, as Next Profile does, and lands on
-    // Personal's first space although Music was the one it last showed.
-    space_step(&mut shell, 1);
-    assert_eq!(
-        (window_profile(&shell), window_space(&shell)),
-        (personal, home)
-    );
-
-    // Backwards from the first space: the previous profile, wrapping.
-    space_step(&mut shell, -1);
+    // The row ends with the last profile: it does not wrap around.
+    let end = space_step(&mut shell, 1);
+    assert_eq!(end.outcome, OperationOutcome::NoOp);
     assert_eq!(
         (window_profile(&shell), window_space(&shell)),
         (studio, studio_space)
     );
 
-    // Back into Personal at its last space, not the one it last showed.
+    // Back into Personal at its last space, and on through it.
     space_step(&mut shell, -1);
     assert_eq!(
         (window_profile(&shell), window_space(&shell)),
         (personal, music)
     );
-
-    // Inside a profile a step is still an ordinary one.
     space_step(&mut shell, -1);
     assert_eq!(
         (window_profile(&shell), window_space(&shell)),
         (personal, home)
+    );
+
+    // Nor does it wrap before the first profile.
+    let start = space_step(&mut shell, -1);
+    assert_eq!(start.outcome, OperationOutcome::NoOp);
+    assert_eq!(
+        (window_profile(&shell), window_space(&shell)),
+        (personal, home)
+    );
+
+    // A step lands on the nearest space, not the one a profile last showed:
+    // Personal was left on Home, yet back from Studio is Music.
+    shell.handle(Command::Run("profile.next".into()));
+    assert_eq!(window_profile(&shell), studio);
+    space_step(&mut shell, -1);
+    assert_eq!(
+        (window_profile(&shell), window_space(&shell)),
+        (personal, music)
     );
 }
 

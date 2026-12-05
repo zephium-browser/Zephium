@@ -20,7 +20,14 @@
   import { uiCommands as ui } from "$domain/ui-commands";
   import { remember } from "../lib/space-memory";
   import * as requests from "../lib/space-requests.svelte";
-  import { arrive, landed, spaceSwipe, stepAllowed, stepSpace } from "../lib/space-swipe";
+  import {
+    arrive,
+    landed,
+    spaceSwipe,
+    stepAllowed,
+    stepSpace,
+    watchProfiles,
+  } from "../lib/space-swipe";
   import { closeOnMiddleClick, openOnBackgroundMiddleClick } from "../lib/middle-click";
 
   let {
@@ -88,6 +95,8 @@
     const spaces = tabs.spaces();
     if (id) untrack(() => remember(id, { nodes, tabs: all, active }, spaces));
   });
+  // Past either end of these spaces, a step may go on into the next profile.
+  $effect(() => watchProfiles());
   const canStep = (step: 1 | -1) =>
     space !== undefined &&
     stepAllowed(order.indexOf(tabs.activeSpaceId() ?? ""), order.length, step);

@@ -85,7 +85,8 @@ pub(super) struct TabPreferences {
     pub(super) switch_to_open: bool,
     pub(super) automatic_pip: bool,
     /// Next and previous space carry on into the neighbouring profile's
-    /// spaces past either end of this one's, as one row in roster order.
+    /// spaces past either end of this one's, as one row in roster order
+    /// that ends with the first and last profile.
     pub(super) spaces_across_profiles: bool,
     /// Launch puts a new tab in front instead of the one left there.
     pub(super) start_with_new_tab: bool,

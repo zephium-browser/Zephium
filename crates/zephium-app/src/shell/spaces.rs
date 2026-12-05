@@ -229,9 +229,10 @@ impl Shell {
     }
 
     /// Past the first or last of a profile's spaces, when every profile's
-    /// spaces are one row: the neighbouring profile in roster order, wrapping
-    /// as Next Profile does, at its space nearest this one. Profiles that
-    /// cannot be switched to are passed over.
+    /// spaces are one row: the neighbouring profile in roster order, at its
+    /// space nearest this one. The row has ends; past the first or last
+    /// profile there is nowhere to go. Profiles that cannot be switched to
+    /// are passed over.
     fn step_across_profiles(&mut self, from: ProfileId, step: i8) -> OperationDisposition {
         let roster: Vec<ProfileId> = self
             .profiles
@@ -242,13 +243,12 @@ impl Shell {
         let Some(at) = roster.iter().position(|profile| *profile == from) else {
             return unchanged();
         };
-        let count = roster.len();
-        let landing = (1..count).find_map(|offset| {
-            let profile = roster[if step > 0 {
-                (at + offset) % count
-            } else {
-                (at + count - offset) % count
-            }];
+        let beyond: Vec<ProfileId> = if step > 0 {
+            roster[at + 1..].to_vec()
+        } else {
+            roster[..at].iter().rev().copied().collect()
+        };
+        let landing = beyond.into_iter().find_map(|profile| {
             let order = self.spaces.of(profile);
             let space = if step > 0 {
                 order.first()

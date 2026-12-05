@@ -1,4 +1,5 @@
 import { preferences } from "$domain/preferences";
+import { profiles } from "$domain/profiles";
 import { tabs } from "$domain/tabs";
 import { haptic } from "$shared/lib/haptic";
 import { reducedMotion } from "$shared/lib/motion";
@@ -42,13 +43,27 @@ export async function stepSpace(step: SwipeStep): Promise<boolean> {
 
 const controls = new WeakMap<HTMLElement, Control>();
 
+const acrossProfiles = () => preferences.value("tabs.spaces-across-profiles") === "true";
+
 /** Whether a step from the space at `at` of `count` has somewhere to go: a
  *  neighbour in this profile or, when every profile's spaces are one row,
- *  past either end into the neighbouring profile. Native has the last word. */
+ *  past either end into the neighbouring profile. The row ends with the
+ *  first and last profile. Native has the last word. */
 export function stepAllowed(at: number, count: number, step: SwipeStep): boolean {
   if (at === -1) return false;
-  const within = at + step >= 0 && at + step < count;
-  return within || preferences.value("tabs.spaces-across-profiles") === "true";
+  if (at + step >= 0 && at + step < count) return true;
+  if (!acrossProfiles()) return false;
+  const roster = profiles.all();
+  const here = roster.findIndex((profile) => profile.id === profiles.current()?.id);
+  return here !== -1 && here + step >= 0 && here + step < roster.length;
+}
+
+/** Keeps the profile roster in view while steps may cross into it, for use
+ *  inside an effect; returns the way out. */
+export function watchProfiles(): (() => void) | undefined {
+  if (!acrossProfiles()) return undefined;
+  void profiles.retain();
+  return () => profiles.release();
 }
 
 /**

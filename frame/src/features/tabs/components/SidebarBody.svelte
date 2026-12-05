@@ -11,7 +11,14 @@
   import SpaceBar from "./SpaceBar.svelte";
   import SpacePeek from "./SpacePeek.svelte";
   import { remember } from "../lib/space-memory";
-  import { arrive, landed, spaceSwipe, stepAllowed, stepSpace } from "../lib/space-swipe";
+  import {
+    arrive,
+    landed,
+    spaceSwipe,
+    stepAllowed,
+    stepSpace,
+    watchProfiles,
+  } from "../lib/space-swipe";
   import { openOnBackgroundMiddleClick } from "../lib/middle-click";
   import { untrack, type Snippet } from "svelte";
 
@@ -60,6 +67,8 @@
     const spaces = tabs.spaces();
     if (id) untrack(() => remember(id, { nodes, tabs: all, active }, spaces));
   });
+  // Past either end of these spaces, a step may go on into the next profile.
+  $effect(() => watchProfiles());
   const canStep = (step: 1 | -1) =>
     spaced && stepAllowed(order.indexOf(tabs.activeSpaceId() ?? ""), order.length, step);
   // Whatever moved the window to another space, the list arrives from the
