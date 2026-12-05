@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { on } from "svelte/events";
   import { extensions } from "$domain/extensions";
   import { tabs } from "$domain/tabs";
   import { webext } from "$domain/webext";
@@ -6,37 +7,77 @@
   import ExtensionActionIcon from "./ExtensionActionIcon.svelte";
   import { holdWhilePopupOpen } from "../lib/popup-hold";
   import { openButtonMenu } from "../lib/button-menu";
+  import { pinnedButtonAnchor } from "../lib/button-anchor";
 
   let profileId = $derived(tabs.profile()?.id ?? null);
   let tabId = $derived(tabs.activeId());
   let pinned = $derived(
     extensions
       .activeActions(profileId, tabId)
-      .filter((action) => webext.byInstall(action.runtime.install_id)?.pinned)
-      .slice(0, webext.MAX_PINNED),
+      .filter((action) => webext.byInstall(action.runtime.install_id)?.pinned),
   );
+  let scrollable = $derived(pinned.length > 3);
+
+  function scrollWithWheel(row: HTMLDivElement) {
+    return on(
+      row,
+      "wheel",
+      (event) => {
+        const mode = event.deltaMode;
+        if (
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.deltaX !== 0 ||
+          event.deltaY === 0 ||
+          row.scrollWidth <= row.clientWidth
+        )
+          return;
+
+        const unit =
+          mode === WheelEvent.DOM_DELTA_LINE
+            ? 16
+            : mode === WheelEvent.DOM_DELTA_PAGE
+              ? row.clientWidth
+              : 1;
+        const direction = getComputedStyle(row).direction === "rtl" ? -1 : 1;
+        const start = row.scrollLeft;
+        row.scrollBy({ left: event.deltaY * unit * direction, behavior: "instant" });
+        if (row.scrollLeft !== start) event.preventDefault();
+      },
+      { passive: false },
+    );
+  }
 
   function invoke(event: MouseEvent, action: (typeof pinned)[number]) {
     const target = event.currentTarget;
     if (profileId === null || tabId === null || !(target instanceof HTMLElement)) return;
+    const anchor = pinnedButtonAnchor(target);
+    if (anchor === null) return;
     if (action.presents_popup) holdWhilePopupOpen();
-    void extensions.invoke(profileId, tabId, action, target.getBoundingClientRect());
+    void extensions.invoke(profileId, tabId, action, anchor);
   }
 
   function openMenu(event: MouseEvent, action: (typeof pinned)[number]) {
     event.preventDefault();
     const target = event.currentTarget;
     if (profileId === null || !(target instanceof HTMLElement)) return;
-    openButtonMenu(profileId, action, target.getBoundingClientRect());
+    const anchor = pinnedButtonAnchor(target);
+    if (anchor !== null) openButtonMenu(profileId, action, anchor);
   }
 </script>
 
 <!--
   Pinned extensions keep their buttons at the head of the tab list, beside
-  the plus; the tray on the address holds the rest.
+  the plus. The address tray lists every action.
 -->
 {#if pinned.length > 0}
-  <div class="pins" role="group" aria-label={m.webext_page_title()}>
+  <div
+    class="pins"
+    data-pins-overflow={scrollable ? "" : undefined}
+    role="group"
+    aria-label={m.webext_page_title()}
+    {@attach scrollable ? scrollWithWheel : undefined}
+  >
     {#each pinned as action (action.runtime.install_id)}
       {@const name = action.label || webext.byInstall(action.runtime.install_id)?.name || ""}
       <button
@@ -76,6 +117,23 @@
     transition: opacity var(--motion-slow) var(--ease-smooth);
   }
 
+  .pins[data-pins-overflow] {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  :global(.new-tab-slot > .new-tab:has(+ .pins[data-pins-overflow])) {
+    flex: 1 0 auto;
+    width: max-content;
+  }
+
+  .pins::-webkit-scrollbar {
+    display: none;
+  }
+
   .pins:focus-within {
     opacity: 1;
   }
@@ -94,6 +152,7 @@
 
   .pin {
     display: grid;
+    flex: none;
     place-items: center;
     inline-size: 30px;
     block-size: 30px;
