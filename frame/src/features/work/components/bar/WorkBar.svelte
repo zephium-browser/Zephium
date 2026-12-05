@@ -476,6 +476,7 @@
     min-block-size: 34px;
     max-block-size: 132px;
     overflow-y: auto;
+
     /* The gutter is reserved even before the words overflow, so a scrollbar
        arriving cannot narrow the text and reflow it under the caret. */
     scrollbar-gutter: stable;
