@@ -2,7 +2,9 @@
 use super::dispatch::with_fullscreen_observation;
 #[cfg(target_os = "windows")]
 use super::dispatch::with_profile_exit;
-use super::dispatch::{with_renderer_exit, with_source_observation, with_title_observation};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use super::dispatch::with_renderer_exit;
+use super::dispatch::{with_source_observation, with_title_observation};
 use super::permits::{
     queue_navigation_commit, queue_navigation_completion, queue_navigation_failure, EventPermit,
 };
@@ -2630,9 +2632,14 @@ impl EngineHost {
                     eprintln!("engine: web process terminated: {reason:?}");
                     let id = crash_id.get();
                     let queued_permit = permit.clone();
-                    with_renderer_exit(id, move |host| {
-                        host.on_renderer_process_exit(id, &queued_permit)
-                    });
+                    super::dispatch::with_deferred_renderer_exit(
+                        id,
+                        move |host| host.on_renderer_process_exit(id, &queued_permit),
+                        |task| {
+                            gtk::glib::idle_add_local_once(task);
+                            true
+                        },
+                    );
                 });
         }
         #[cfg(target_os = "windows")]
