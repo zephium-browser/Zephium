@@ -249,3 +249,28 @@ test("last consumer closes a shared bitmap and invalid display sizes never decod
   }
   expect(images).toHaveLength(1);
 });
+
+test("a picture on show is never left blank: a copy let go before it is drawn is made again", async () => {
+  const { thumbnail } = await import("../frame-thumbs");
+  const first = canvas();
+  thumbnail(first as unknown as HTMLCanvasElement, { url: frame(1), width: 360 });
+  await settle();
+  // The copy is let go (trimmed or closed) before the next card on show draws it.
+  bitmaps[0]!.width = 0;
+  bitmaps[0]!.height = 0;
+  const next = canvas();
+  const onmissing = vi.fn();
+  thumbnail(next as unknown as HTMLCanvasElement, { url: frame(1), width: 360, onmissing });
+  await settle();
+  await settle();
+  expect(bitmaps).toHaveLength(2);
+  expect(next.drawImage.mock.calls[0]?.[0]).toBe(bitmaps[1]);
+  expect(onmissing).not.toHaveBeenCalled();
+
+  // A sheet the webview will not give stands as missing, never as an empty picture.
+  const refused = { ...canvas(), getContext: vi.fn(() => null) };
+  thumbnail(refused as unknown as HTMLCanvasElement, { url: frame(2), width: 360, onmissing });
+  await settle();
+  await settle();
+  expect(onmissing).toHaveBeenCalledOnce();
+});

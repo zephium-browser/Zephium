@@ -275,6 +275,15 @@
   // A search that arrived while Home was drawn: its results page may stand in for it, once.
   let fresh = $state.raw<{ search: string; acted: boolean } | null>(null);
   const resulted = new SvelteSet<string>();
+  // Native shows a search after a page of it closes or its group title is clicked.
+  let marked = $state.raw<{ search: string; entry: string } | null>(null);
+  let notice = $state<Refused | null>(null);
+  let pageRefusal = $state<DeskRefusal | null>(null);
+  let reopening = $state(false);
+  let reopenSerial = 0;
+  let toolNotice = $state<"made" | "added" | "removed" | null>(null);
+  // Declared before this: a pre-effect runs as it is made, and a desk opened while the
+  // searches are already read resets them at once.
   let previousDesk: string | null = null;
   $effect.pre(() => {
     if (!home.ready()) return;
@@ -331,8 +340,6 @@
     void home.openResults(waiting.search);
   });
 
-  // Native shows a search after a page of it closes or its group title is clicked.
-  let marked = $state.raw<{ search: string; entry: string } | null>(null);
   $effect(() => {
     if (maps) maps.marked = marked;
   });
@@ -360,10 +367,6 @@
     shownTaken(shown.serial);
   });
 
-  let notice = $state<Refused | null>(null);
-  let pageRefusal = $state<DeskRefusal | null>(null);
-  let reopening = $state(false);
-  let reopenSerial = 0;
   const said = (refused: Refused | null) => {
     notice = refused;
   };
@@ -514,7 +517,6 @@
   let landing = $state<string | null>(null);
   let freshTimer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => () => clearTimeout(freshTimer));
-  let toolNotice = $state<"made" | "added" | "removed" | null>(null);
   let making = $state(false);
   const tools = $derived(kept && !!placements?.connected);
 

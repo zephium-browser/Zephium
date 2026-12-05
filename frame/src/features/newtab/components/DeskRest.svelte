@@ -15,15 +15,13 @@
   let {
     width,
     height,
-    field,
     notch,
     incognito = false,
   }: {
     width: number;
     height: number;
-    /** The field's notch: its width, its height and the flare of its feet. */
-    field: number;
-    notch: { height: number; flare: number };
+    /** The field's notch, which the name and the time stand clear of. */
+    notch: { height: number };
     incognito?: boolean;
   } = $props();
 
@@ -38,18 +36,33 @@
   // The desk keeps nothing of the sky once work stands on it.
   onDestroy(releaseSky);
 
-  const MARK = { height: 14, gap: 14, margin: 16 };
-  const markWidth = Math.round((MARK.height * WORDMARK.width) / WORDMARK.height);
-  const mark = $derived.by(() => {
-    if (preferences.value("ui.newtab-wordmark") === "false") return null;
-    const x = Math.round((width - field) / 2 - notch.flare - MARK.gap - markWidth);
-    return x >= MARK.margin ? { x, y: Math.round((notch.height - MARK.height) / 2) } : null;
-  });
-  const letters =
-    `scale(${markWidth / WORDMARK.width}) translate(${-WORDMARK.x} ${-WORDMARK.y}) ` +
-    `scale(${WORDMARK.scaleX} ${WORDMARK.scaleY})`;
-
+  // As the new tab has it: the name, the sky's one large figure, centred over the time and
+  // the date, the group standing a little above the middle of the sky.
+  const WHEN = { gap: 16, height: 20 };
   const showClock = $derived(preferences.value("ui.newtab-clock") !== "false");
+  const showMark = $derived(preferences.value("ui.newtab-wordmark") !== "false");
+  const mark = $derived.by(() => {
+    const w = Math.round(Math.min(480, Math.max(260, width * 0.36)));
+    const h = showMark ? Math.ceil((w * WORDMARK.height) / WORDMARK.width) : 0;
+    const group = h + (showClock ? (showMark ? WHEN.gap : 0) + WHEN.height : 0);
+    const centre = notch.height + (height * 0.6 - notch.height) * 0.74;
+    const y = Math.max(notch.height + 72, Math.round(centre - group / 2));
+    return { x: Math.round((width - w) / 2), y, w, h };
+  });
+  const when = $derived(mark.y + mark.h + (showMark ? WHEN.gap : 0));
+  // The sky is held quieter behind the name and the time, so they read on cloud as on open sky.
+  const quiet = $derived.by(() => {
+    const top = mark.y;
+    const bottom = showClock ? when + WHEN.height : top + mark.h;
+    if (bottom <= top) return null;
+    const ry = (bottom - top) * 1.4 + 24;
+    return { x: width / 2, y: (top + bottom) / 2, rx: Math.max(mark.w, 320) * 0.85, ry };
+  });
+  const letters = $derived(
+    `scale(${mark.w / WORDMARK.width}) translate(${-WORDMARK.x} ${-WORDMARK.y}) ` +
+      `scale(${WORDMARK.scaleX} ${WORDMARK.scaleY})`,
+  );
+
   const clockSetting = $derived(clockFormat(preferences.value("ui.newtab-clock-format")));
   let now = $state(new Date());
   const face = $derived(clockFace(now, clockSetting, undefined, systemHour24()));
@@ -57,6 +70,11 @@
   $effect(() => {
     if (showClock && clockSetting === "system") void readSystemClock();
   });
+  const date = $derived(
+    new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(
+      now,
+    ),
+  );
 
   // Today's open tasks, read while the desk is empty and let go with it.
   const profile = $derived(tabs.profile()?.id ?? null);
@@ -83,8 +101,6 @@
   );
   const named = $derived(open.slice(0, SHOWN));
   const more = $derived(open.length - named.length);
-  const size = $derived(width < 720 ? 40 : 52);
-  const top = $derived(Math.max(notch.height + 64, Math.round(height * 0.36)));
 </script>
 
 <!-- A new desk is the new tab: the sky, the name, the time and what today holds. It recedes
@@ -97,40 +113,43 @@
         {height}
         {sky}
         {horizon}
+        {quiet}
         pictureHorizon={PICTURE.horizon}
         onready={(printed) => (shown = printed)}
       />{/if}
   </div>
-  {#if mark}<svg
+  {#if showMark && mark.h > 0}<svg
       class="mark"
       role="img"
       aria-label="Zephium"
-      width={markWidth}
-      height={MARK.height}
+      width={mark.w}
+      height={mark.h}
       style:inset-inline-start={`${mark.x}px`}
       style:inset-block-start={`${mark.y}px`}
     >
       <path d={WORDMARK.d} transform={letters} />
     </svg>{/if}
-  <div class="day" style:inset-block-start={`${top}px`}>
-    {#if showClock}<time class="time" datetime={now.toISOString()} style:font-size={`${size}px`}
-        >{#if face.period !== null && face.periodLeading}<span class="period"
-            >{`${face.period} `}</span
-          >{/if}{face.time}{#if face.period !== null && !face.periodLeading}<span class="period"
-            >{` ${face.period}`}</span
-          >{/if}</time
-      >{/if}
+  <div class="day" style:inset-block-start={`${showClock ? when : mark.y + mark.h + WHEN.gap}px`}>
+    {#if showClock}<p class="when">
+        <time class="time" datetime={now.toISOString()}
+          >{#if face.period !== null && face.periodLeading}<span class="period"
+              >{`${face.period} `}</span
+            >{/if}{face.time}{#if face.period !== null && !face.periodLeading}<span class="period"
+              >{` ${face.period}`}</span
+            >{/if}</time
+        ><span class="date">{date}</span>
+      </p>{/if}
     {#if named.length}<p class="tasks" aria-label={m.desk_rest_tasks()}>
         <span class="lead">{m.desk_rest_today()}</span>
         {#each named as task (task.id)}<Button
             size="compact"
-            variant="ghost"
+            variant="link"
             onclick={(event) => tools.open("tasks", { opener: event.currentTarget })}
             ><span class="task">{task.title}</span></Button
           >{/each}
         {#if more > 0}<Button
             size="compact"
-            variant="ghost"
+            variant="link"
             onclick={(event) => tools.open("tasks", { opener: event.currentTarget })}
             >{m.desk_rest_more({ count: more })}</Button
           >{/if}
@@ -140,9 +159,21 @@
 
 <style>
   .rest {
+    --sky-ink: var(--sky-day-ink);
+    --sky-name: var(--sky-day-name);
+    --sky-type-edge: var(--sky-day-type-edge);
+    --sky-type-halo: var(--sky-day-type-halo);
+
     position: absolute;
     inset: 0;
     pointer-events: none;
+  }
+
+  .rest[data-sky="night"] {
+    --sky-ink: var(--sky-night-ink);
+    --sky-name: var(--sky-night-name);
+    --sky-type-edge: var(--sky-night-type-edge);
+    --sky-type-halo: var(--sky-night-type-halo);
   }
 
   .sky {
@@ -160,7 +191,8 @@
   .mark {
     position: absolute;
     overflow: visible;
-    fill: var(--color-muted);
+    fill: var(--sky-name);
+    animation: rest-in var(--motion-slow) var(--ease-out) backwards;
   }
 
   .day {
@@ -170,22 +202,52 @@
     justify-items: center;
     gap: 10px;
     padding-inline: 24px;
+    color: var(--sky-ink);
+    text-shadow:
+      0 0 1px var(--sky-type-edge),
+      0 1px 5px var(--sky-type-edge),
+      0 1px 18px var(--sky-type-halo);
     animation: rest-in var(--motion-slow) var(--ease-out) backwards;
   }
 
+  .when {
+    display: flex;
+    align-items: baseline;
+    justify-content: center;
+    gap: 8px;
+    margin: 0;
+    font-size: 16px;
+    line-height: 20px;
+  }
+
   .time {
-    color: var(--color-text);
-    font-weight: 500;
-    line-height: 1.1;
+    font-weight: 600;
     font-variant-numeric: tabular-nums;
-    letter-spacing: -0.02em;
+    letter-spacing: 0.01em;
   }
 
   .period {
-    font-size: 0.4em;
+    font-size: var(--text-caption);
     font-weight: 600;
-    letter-spacing: 0.06em;
-    color: var(--color-muted);
+    letter-spacing: 0.08em;
+    opacity: 0.86;
+  }
+
+  .date {
+    font-weight: 400;
+    opacity: 0.86;
+  }
+
+  .date::before {
+    content: "";
+    display: inline-block;
+    inline-size: 3px;
+    block-size: 3px;
+    margin-inline-end: 8px;
+    border-radius: var(--radius-capsule);
+    background: currentcolor;
+    vertical-align: middle;
+    opacity: 0.6;
   }
 
   .tasks {
@@ -193,26 +255,26 @@
     flex-wrap: wrap;
     justify-content: center;
     align-items: baseline;
-    gap: 2px 4px;
+    gap: 2px 12px;
     max-inline-size: 560px;
     margin: 0;
-    color: var(--color-muted);
     font-size: var(--text-label);
     line-height: 18px;
+    opacity: 0.86;
     pointer-events: auto;
   }
 
   .lead {
-    margin-inline-end: 4px;
-    color: var(--color-faint);
+    opacity: 0.8;
   }
 
   .task {
-    display: block;
+    display: inline-block;
     max-inline-size: 200px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    vertical-align: bottom;
   }
 
   @keyframes rest-in {
@@ -228,12 +290,12 @@
     }
   }
 
-  :global(:root[data-reduce-motion="true"]) .day {
+  :global(:root[data-reduce-motion="true"]) :is(.day, .mark) {
     animation-name: rest-fade;
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .day {
+    :is(.day, .mark) {
       animation-name: rest-fade;
     }
   }
@@ -245,6 +307,11 @@
 
     .mark {
       fill: CanvasText;
+    }
+
+    .day {
+      color: CanvasText;
+      text-shadow: none;
     }
   }
 </style>

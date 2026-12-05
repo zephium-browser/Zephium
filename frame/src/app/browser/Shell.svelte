@@ -466,6 +466,9 @@
   // other browser pages draw none, so the left side keeps its shape between them.
   let addressHidden = $derived(deskShown || browserPage.currentPage() !== null);
   let homeSearching = $state(false);
+  /** The desk whose searches, and whose own work, have been read: only then may it rest empty. */
+  let homeRead = $state<string | null>(null);
+  let deskRead = $state<string | null>(null);
   let homeFresh = $state(false);
   let homeRested = $state(0);
   let homeField: { focus: () => void; ask: (text: string) => void } | null = null;
@@ -577,6 +580,10 @@
   let toolPage = $derived(browserPage.toolPage());
   let besideRail = $derived(paneled || toolPage);
   let incognito = $derived(tabs.profile()?.kind === "incognito");
+  const deskKnown = $derived(
+    homeRead === deskIdentity &&
+      (deskPreview || incognito || !activeDesk || deskRead === deskIdentity),
+  );
   // "Watch this" anywhere opens Automations, where the watch is reviewed before it runs.
   $effect(() => {
     if (automationWatch.asked && !incognito) untrack(() => void openSystem("automations"));
@@ -954,7 +961,8 @@
         <LazyView
           loader={loadDeskWorkspace}
           loadingLabel={m.surface_loading()}
-          failureLabel={m.surface_render_failed()}
+          failureLabel={m.desk_show_failed()}
+          fill
           retryLabel={m.surface_retry()}
         >
           {#snippet children(Workspace)}<Workspace
@@ -990,6 +998,7 @@
                 else homeField?.focus();
               }}
               oncanvasready={(enter) => (homeEnter = enter)}
+              onread={() => (deskRead = scope)}
             />{/snippet}
         </LazyView>
       {/if}
@@ -997,7 +1006,8 @@
     <LazyView
       loader={loadHome}
       loadingLabel={m.surface_loading()}
-      failureLabel={m.surface_render_failed()}
+      failureLabel={m.desk_show_failed()}
+      fill
       retryLabel={m.surface_retry()}
     >
       {#snippet children(Home)}<Home
@@ -1011,6 +1021,8 @@
           rest={stage.rest}
           rested={homeRested}
           onsearching={(searching, fresh) => {
+            if (scope !== deskIdentity) return;
+            homeRead = scope;
             homeSearching = searching;
             homeFresh = fresh;
           }}
@@ -1297,6 +1309,7 @@
                   away={launcherOver}
                   canvas={homeCanvas}
                   docked={homeSearching || workOnDesk}
+                  known={deskKnown}
                   fresh={homeSearching && homeFresh && !workOnDesk}
                   {incognito}
                   {agentRefusal}

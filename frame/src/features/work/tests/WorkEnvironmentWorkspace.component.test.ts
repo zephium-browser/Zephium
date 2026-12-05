@@ -275,9 +275,27 @@ test("desk composer submits a scoped Work run and shows clarification in the bot
   await expect.poll(() => level.querySelector("button")).not.toBeNull();
   const percent = () => level.querySelector("button")!.textContent!.trim();
   const before = percent();
-  await screen.getByRole("button", { name: "Zoom in", exact: true }).click();
+  // The steps rise over the level only while the pointer or the keyboard is there.
+  const zoomIn = screen.getByRole("button", { name: "Zoom in", exact: true });
+  const zoomOut = screen.getByRole("button", { name: "Zoom out", exact: true });
+  const pad = level.nextElementSibling as HTMLElement;
+  expect(getComputedStyle(pad).pointerEvents).toBe("none");
+  await userEvent.hover(level);
+  await zoomIn.click();
   await expect.poll(percent).not.toBe(before);
-  await screen.getByRole("button", { name: "Zoom out", exact: true }).click();
+  await zoomOut.click();
+  await expect.poll(percent).toBe(before);
+  await userEvent.unhover(level);
+  await expect.poll(() => getComputedStyle(pad).pointerEvents).toBe("none");
+  // WebKit does not Tab to buttons by default; a keyboard focus still opens the steps.
+  await userEvent.tab();
+  zoomIn.element().focus();
+  await expect.element(zoomIn).toHaveFocus();
+  await expect.poll(() => getComputedStyle(pad).pointerEvents).toBe("auto");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(percent).not.toBe(before);
+  zoomOut.element().focus();
+  await userEvent.keyboard("{Enter}");
   await expect.poll(percent).toBe(before);
   const longObjective =
     "Find a keyboard with quiet switches and compare available options, delivery dates, prices, and compatibility for my workspace.";

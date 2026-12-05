@@ -25,6 +25,7 @@
     oncomposer,
     onfield,
     oncanvasready,
+    onread,
   }: {
     profile: string;
     space: string;
@@ -39,6 +40,7 @@
     oncomposer: (composer: DeskComposer | null) => void;
     onfield: (agent?: boolean) => void;
     oncanvasready: (enter: () => void) => void;
+    onread?: () => void;
   } = $props();
 
   const session = untrack(() => environmentSession(profile, space, desk));
@@ -74,7 +76,8 @@
 <LazyView
   loader={loadHomeSearchGroups}
   loadingLabel={m.surface_loading()}
-  failureLabel={m.surface_render_failed()}
+  failureLabel={m.desk_show_failed()}
+  fill
   retryLabel={m.surface_retry()}
 >
   {#snippet children(Groups)}<Groups
@@ -92,7 +95,8 @@
           <LazyView
             loader={loadWorkEnvironmentWorkspace}
             loadingLabel={m.surface_loading()}
-            failureLabel={m.surface_render_failed()}
+            failureLabel={m.desk_show_failed()}
+            fill
             retryLabel={m.surface_retry()}
           >
             {#snippet children(Workspace)}<Workspace
@@ -124,6 +128,7 @@
                 onenteragent={() => onfield(true)}
                 {oncomposer}
                 {oncanvasready}
+                {onread}
                 onfocusstop={(next) => (focus = next)}
                 onagents={(next) => (agents = next)}
                 ondeskwork={(next) => (work = next)}

@@ -10,6 +10,7 @@ import type {
   WorkEnvironmentSnapshot,
 } from "$shared/ipc/bindings";
 import { favicons } from "$domain/favicons";
+import { tabs } from "$domain/tabs";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
 import { mapSearchWire, TIDES, dest } from "$shared/testing/map-wire";
@@ -692,3 +693,99 @@ test("a follow-up native joins to a map's thread leaves that map whole, the foll
   expect(Math.abs(follow.left - drawn - 96 * zoom)).toBeLessThan(3);
   screen.unmount();
 }, 60_000);
+
+/** Everything drawn on the desk, in the window's pixels. */
+function drawnBounds() {
+  const boxes = [...document.querySelectorAll<HTMLElement>(".work-canvas .svelte-flow__node")]
+    .map((node) => node.getBoundingClientRect())
+    .filter((box) => box.width > 0 && box.height > 0);
+  return {
+    left: Math.min(...boxes.map((box) => box.left)),
+    top: Math.min(...boxes.map((box) => box.top)),
+    right: Math.max(...boxes.map((box) => box.right)),
+    bottom: Math.max(...boxes.map((box) => box.bottom)),
+  };
+}
+
+for (const [width, height] of [
+  [1280, 803],
+  [1680, 1000],
+] as const)
+  test(`Fit to Content holds the whole desk between the field and the island, ${width}`, async () => {
+    await page.viewport(width, height);
+    const screen = await openDesk(searches());
+    emitNativeEvent("uiCommand", "desk.fit");
+    await settle(1600);
+    const room = canvas().getBoundingClientRect();
+    const dock = document
+      .querySelector<HTMLElement>(".switch[data-field-dock]")!
+      .getBoundingClientRect();
+    const island = document.querySelector<HTMLElement>("[data-island]")!.getBoundingClientRect();
+    const drawn = drawnBounds();
+    await page.screenshot({ path: `../../../../../target/desk-fit/fit-${width}.png` });
+    expect(drawn.top).toBeGreaterThanOrEqual(dock.bottom);
+    expect(drawn.left).toBeGreaterThanOrEqual(room.left);
+    expect(drawn.right).toBeLessThanOrEqual(room.right);
+    expect(drawn.bottom).toBeLessThanOrEqual(island.top);
+    screen.unmount();
+  });
+
+async function throughSettings() {
+  emitNativeEvent("uiCommand", "browser.settings");
+  await expect.poll(() => document.querySelector(".work-canvas")).toBeNull();
+  await settle(600);
+  const tab = tabs.activeTab()!;
+  emitNativeEvent("browserReturn", {
+    projection_revision: tab.projection_revision,
+    profile: { id: profile, name: "Personal", kind: "default" },
+    spaces: [spaceFixture(space, "Personal")],
+    active_space_id: space,
+    selected_desk_id: desk.id,
+    nodes: [],
+    tabs: [tab],
+    active: tab.id,
+    split_group: null,
+    home: true,
+  });
+  await settle(100);
+  emitNativeEvent("uiCommand", "browser.return");
+  await expect
+    .poll(() => document.querySelectorAll(".work-canvas .map-piece").length, { timeout: 10_000 })
+    .toBeGreaterThan(4);
+  await settle(1800);
+}
+
+for (const moved of [true, false])
+  test(`back on the desk from Settings, the camera stands exactly where it was${moved ? ", moved by the person" : ""}`, async () => {
+    await page.viewport(1280, 803);
+    const hour = 60 * minute;
+    native.threads = [
+      thread("t-notion", [{ id: "q-notion", text: "notion", at: Date.now() - 5 * hour }]),
+      thread("t-apple", [{ id: "q-apple", text: "apple", at: Date.now() - 3 * hour }]),
+    ];
+    const screen = await openDesk(
+      [
+        mapSearchWire({ id: "q-apple", text: "apple", list: TIDES, at: Date.now() - 3 * hour }),
+        mapSearchWire({
+          id: "q-notion",
+          text: "notion",
+          at: Date.now() - 5 * hour,
+          list: [dest("n0", 0), dest("n1", 1)],
+        }),
+      ],
+      4,
+    );
+    if (moved) {
+      const box = canvas().getBoundingClientRect();
+      await pinch({ x: box.left + box.width * 0.6, y: box.top + box.height * 0.5 }, 6, 6);
+      await scroll(-120, 140);
+      await settle(900);
+    }
+    const left = view();
+    await throughSettings();
+    const back = view();
+    expect(Math.abs(back.x - left.x)).toBeLessThan(1);
+    expect(Math.abs(back.y - left.y)).toBeLessThan(1);
+    expect(Math.abs(back.zoom - left.zoom)).toBeLessThan(0.001);
+    screen.unmount();
+  }, 60_000);

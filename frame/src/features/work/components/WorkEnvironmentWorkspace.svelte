@@ -185,6 +185,7 @@
     onviewport,
     onviewrest,
     onwork,
+    onread,
     review = null,
     onreviewclose,
     onopen,
@@ -222,6 +223,8 @@
     onviewport?: (view: Viewport, local: boolean) => void;
     onviewrest?: (view: Viewport) => void;
     onwork?: (rect: Rect | null) => void;
+    /** The desk has been read: what is on it, or that nothing is, is now known. */
+    onread?: () => void;
     review?: { desk: string; target: DeskAgentNativeAskV1 } | null;
     onreviewclose?: () => void;
     /** Explicit Browse handoff for one Space tab; the pane is the default way to look at a page. */
@@ -993,6 +996,23 @@
     }
   }
   const snapshot = $derived(session.snapshot);
+  // The zoom steps stand while the pointer is at the level, and go when it leaves or rests.
+  const ZOOM_PAD_IDLE = 2500;
+  let zoomPad = $state(false);
+  let zoomPadTimer: ReturnType<typeof setTimeout> | undefined;
+  function letZoomPadGo(after: number) {
+    clearTimeout(zoomPadTimer);
+    if (after === 0) zoomPad = false;
+    else zoomPadTimer = setTimeout(() => (zoomPad = false), after);
+  }
+  function holdZoomPad() {
+    zoomPad = true;
+    letZoomPadGo(ZOOM_PAD_IDLE);
+  }
+  $effect(() => () => clearTimeout(zoomPadTimer));
+  $effect(() => {
+    if (snapshot) onread?.();
+  });
   provideLeadLook(() => session.snapshot?.id);
 
   /** The coding agents that live on this desk, each a card where native keeps its place. */
@@ -3281,7 +3301,15 @@
     >{/if}
   <span class="tool-rule" aria-hidden="true"></span>
   <!-- The level, always; its steps and Fit rise over it while the pointer or the keyboard is there. -->
-  <span class="zoom-hold" role="group" aria-label={m.work_canvas_controls()}>
+  <span
+    class="zoom-hold"
+    role="group"
+    aria-label={m.work_canvas_controls()}
+    data-open={zoomPad || undefined}
+    onpointerenter={holdZoomPad}
+    onpointermove={holdZoomPad}
+    onpointerleave={() => letZoomPadGo(0)}
+  >
     <span class="zoom-slot" data-work-zoom-slot></span>
     <span class="zoom-pad">
       <IconButton
@@ -4187,8 +4215,10 @@
       translate var(--motion-fast) var(--ease-exit);
   }
 
-  .zoom-hold:hover .zoom-pad,
-  .zoom-hold:focus-within .zoom-pad {
+  /* The pointer holds it open until it leaves or rests; the keyboard while it is there. A
+     hover the webview misses ending never leaves it standing over the desk. */
+  .zoom-hold[data-open] .zoom-pad,
+  .zoom-hold:has(:global(:focus-visible)) .zoom-pad {
     opacity: 1;
     pointer-events: auto;
     translate: 0 0;
