@@ -17,7 +17,7 @@
 use std::cell::{Cell, RefCell};
 use std::ptr::{null_mut, NonNull};
 
-use super::fullscreen_reveal::FullscreenReveal;
+use super::fullscreen_reveal::{FullscreenReveal, PointerRoute};
 
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
@@ -128,7 +128,11 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
-            if self.ivars().suspended.get() && !self.ivars().reveal.visible() {
+            if self
+                .ivars()
+                .reveal
+                .draw_suppressed(self.ivars().suspended.get())
+            {
                 return;
             }
             let (white, alpha) = if self.is_dark() { REST_DARK } else { REST_LIGHT };
@@ -169,20 +173,12 @@ define_class!(
 
         #[unsafe(method(mouseEntered:))]
         fn mouse_entered(&self, _event: &NSEvent) {
-            if self.ivars().suspended.get() {
-                self.corner_reveal(true);
-                return;
-            }
-            self.light(true, true);
+            self.track_pointer(true);
         }
 
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
-            if self.ivars().suspended.get() {
-                self.corner_reveal(false);
-                return;
-            }
-            self.light(false, true);
+            self.track_pointer(false);
         }
 
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
@@ -250,6 +246,13 @@ impl WindowControls {
             .is_some_and(|name| name.isEqualToString(dark))
     }
 
+    fn track_pointer(&self, inside: bool) {
+        match FullscreenReveal::pointer_route(self.ivars().suspended.get(), inside) {
+            PointerRoute::CornerReveal(inside) => self.corner_reveal(inside),
+            PointerRoute::Light(inside) => self.light(inside, true),
+        }
+    }
+
     /// Tracks the pointer in a fullscreen corner and applies the state at
     /// once. There is no one-shot timer: the controls stay as long as the
     /// pointer stays, and leave with it.
@@ -265,11 +268,10 @@ impl WindowControls {
             return;
         }
         let shown = self.ivars().reveal.visible();
-        let duration = if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
-            0.0
-        } else {
-            LIGHT_SECONDS
-        };
+        let duration = FullscreenReveal::fade_duration(
+            NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
+            LIGHT_SECONDS,
+        );
         for button in self.buttons() {
             fade(&button, if shown { 0.0 } else { 1.0 }, duration);
         }
@@ -336,22 +338,20 @@ impl WindowControls {
     fn suspend(&self, suspended: bool) {
         self.ivars().suspended.set(suspended);
         self.tell_chrome(suspended);
-        if suspended {
-            self.ivars().reveal.set_fullscreen(true);
+        self.ivars().reveal.transition(suspended, || {
             // The pointer may already be in the corner when fullscreen starts;
             // read its position instead of waiting for a move it may never get.
-            let inside = self
-                .window()
+            self.window()
                 .map(|window| {
                     let point = self
                         .convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
                     self.hot_rect().is_some_and(|hot| NSPointInRect(point, hot))
                 })
-                .unwrap_or(false);
-            self.ivars().reveal.pointer(inside);
+                .unwrap_or(false)
+        });
+        if suspended {
             self.reveal_fullscreen();
         } else {
-            self.ivars().reveal.set_fullscreen(false);
             // Leaving fullscreen, AppKit lays the titlebar out afresh at its
             // own position. The inset is applied as the content view draws,
             // which a window that comes back at the same size never asks for.
@@ -366,11 +366,12 @@ impl WindowControls {
     /// them out again until the animation ends. They are hidden for the
     /// length of it and come back, already in place, when it is done.
     fn leaving(&self) {
-        self.ivars().reveal.begin_exit();
-        self.tell_chrome(false);
-        for button in self.buttons() {
-            fade(&button, 0.0, 0.0);
-        }
+        self.ivars().reveal.begin_exit(|| {
+            self.tell_chrome(false);
+            for button in self.buttons() {
+                fade(&button, 0.0, 0.0);
+            }
+        });
     }
 
     /// Puts the controls back at their inset now. The inset is applied as the
