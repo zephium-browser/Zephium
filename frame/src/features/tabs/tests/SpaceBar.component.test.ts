@@ -19,6 +19,7 @@ const native = vi.hoisted(() => ({
   update: vi.fn(),
   remove: vi.fn(),
   reorder: vi.fn(),
+  haptic: vi.fn(),
 }));
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -35,6 +36,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     spacesDelete: native.remove.mockImplementation(ok),
     spacesReorder: native.reorder.mockImplementation(ok),
     keymapEntries: async () => [],
+    haptic: native.haptic.mockImplementation(async () => null),
   });
 });
 
@@ -397,6 +399,8 @@ test("a sideways swipe moves the spaces as one sheet and settles on the next one
   // Fingers to the left: the next space is already there, arriving from the edge.
   swipe(list, 30);
   expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+  // The fingers feel the step they made.
+  expect(native.haptic).toHaveBeenCalledWith("level");
   await frame();
   await frame();
   expect(sheet.style.transform).toMatch(/^translate3d\(-/);
@@ -537,6 +541,8 @@ test("a mouse's forward and back over the column step spaces, not the chrome's h
 
   sideButton(row, 3);
   expect(native.step.mock.calls).toEqual([[1], [-1]]);
+  // No fingers on the trackpad, so nothing to feel there.
+  expect(native.haptic).not.toHaveBeenCalled();
 });
 
 test("a mouse's step waits while the fingers are on the trackpad over the column", async () => {
@@ -546,6 +552,10 @@ test("a mouse's step waits while the fingers are on the trackpad over the column
   emitNativeEvent("swipeScroll", { phase: "began", dx: 0, dy: 0, time: 0 });
   const pressed = sideButton(row, 4);
   expect(pressed.up.defaultPrevented).toBe(true);
+  expect(native.step).not.toHaveBeenCalled();
+  // Still resting a while later, with nothing more said: still waiting.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  sideButton(row, 4);
   expect(native.step).not.toHaveBeenCalled();
   emitNativeEvent("swipeScroll", { phase: "lifted", dx: 0, dy: 0, time: 0 });
   sideButton(row, 4);

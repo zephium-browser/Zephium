@@ -13,9 +13,11 @@ const LOST = 1500;
 const ARRIVAL = 700;
 /** The room between one space's sheet and the next. */
 const SHEET_GAP = 12;
-/** A mouse's step waits this long after the fingers last spoke over the
- *  column, so it never lands in the middle of a swipe they have begun. */
-const FINGERS = 300;
+/** A mouse's step waits while fingers native heard land over the column are
+ *  down, so it never lands in the middle of a swipe they have begun, even one
+ *  resting before it moves. Native says when they lift; this long without a
+ *  word from them, the lift is taken to have been lost. */
+const FINGERS = 2000;
 /** How far a space that something else switched to slides in. */
 const SOFT = 56;
 /** What a sheet gives up as it leaves the middle: light, and a little size. */
