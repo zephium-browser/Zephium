@@ -2,6 +2,7 @@
   import { rememberScroll } from "$shared/ui/scroll-memory";
   import type { TabView } from "$shared/ipc/bindings";
   import { tabs } from "$domain/tabs";
+  import { preferences } from "$domain/preferences";
   import FavIcon from "$shared/ui/FavIcon";
   import { favicons } from "$domain/favicons";
   import { Add01Icon, Cancel01Icon, GridViewIcon } from "@hugeicons/core-free-icons";
@@ -22,6 +23,7 @@
   import * as requests from "../lib/space-requests.svelte";
   import { arrive, spaceSwipe, stepSpace } from "../lib/space-swipe";
   import { closeOnMiddleClick, openOnBackgroundMiddleClick } from "../lib/middle-click";
+  import ContainerMenu from "./ContainerMenu.svelte";
 
   let {
     entries,
@@ -137,6 +139,7 @@
 -->
 {#if space && spaces}<div class="rail-spaces-slot" data-cascade style:--cascade={0}>
     <RailSpaces active={space} {roomy} />
+    <ContainerMenu />
   </div>{/if}
 <div
   bind:this={stage}
@@ -164,7 +167,14 @@
       >
         {#each entries as tab, index (tab.id)}
           {@const active = tab.id === tabs.activeId()}
+          {@const container = tabs.containersList().find((entry) => entry.id === tab.container_id)}
           <li
+            class="rail-entry"
+            data-space-hue={container?.color ?? 0}
+            data-container={container ? "" : undefined}
+            data-container-indicator={preferences.value("tabs.container-indicator")}
+            data-container-active={active}
+            data-tab-layout={preferences.value("ui.tab-layout")}
             data-cascade
             style:--cascade={index + 1}
             data-motion-key={`tab:${tab.id}`}
@@ -179,7 +189,9 @@
               data-plate
               title={tab.title || m.untitled_tab()}
               aria-current={active ? "page" : undefined}
-              aria-label={tab.title || m.untitled_tab()}
+              aria-label={container
+                ? `${tab.title || m.untitled_tab()}, ${container.name} container`
+                : tab.title || m.untitled_tab()}
               oncontextmenu={(event) => handleContextMenu(event, tab)}
               onpointerdown={(event) => drag.down(event, tab.id)}
               onpointermove={(event) => drag.move(event)}
@@ -188,15 +200,17 @@
               onclick={() => !drag.swallowClick() && onSelect(tab.id)}
               {...closable.has(tab.id) ? closeOnMiddleClick(() => tabs.close(tab.id)) : {}}
             >
-              <FavIcon
-                image={favicons.image(tab.icon)}
-                tone={favicons.tone(tab.icon)}
-                loading={tab.loading}
-                lit={active}
-                size={16}
-                fallback={tabFallbackIcon(tab.content)}
-                notched={!!tab.audio}
-              />
+              <span class="rail-mark">
+                <FavIcon
+                  image={favicons.image(tab.icon)}
+                  tone={favicons.tone(tab.icon)}
+                  loading={tab.loading}
+                  lit={active}
+                  size={16}
+                  fallback={tabFallbackIcon(tab.content)}
+                  notched={!!tab.audio}
+                />
+              </span>
               <span data-zephium-tab-label class="sr-only">{tab.title}</span>
             </button>
             {#if tab.capture}<span class="rail-capture"
@@ -258,6 +272,8 @@
   />{/if}
 
 <style>
+  @import "./space-hue.css";
+
   /* Close under the head's rule, so the spaces read as the first thing of
      the column rather than a thing apart from it. */
   .rail-spaces-slot {
@@ -267,6 +283,86 @@
     align-items: center;
     gap: var(--sidebar-row-gap);
     padding-block: 0 2px;
+  }
+
+  .rail-entry[data-container]::after {
+    position: absolute;
+    inset-inline-end: 4px;
+    top: 50%;
+    z-index: 1;
+    width: 5px;
+    height: 5px;
+    transform: translateY(-50%);
+    border-radius: 50%;
+    background: var(--space-hue);
+    content: "";
+    pointer-events: none;
+  }
+
+  .rail-mark {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+  }
+
+  .rail-entry[data-container-indicator="dots"]::after {
+    display: none;
+  }
+
+  .rail-entry[data-container-indicator="dots"] .rail-mark::after {
+    position: absolute;
+    inset-inline-end: -3px;
+    inset-block-end: -3px;
+    z-index: 1;
+    width: 8px;
+    height: 8px;
+    border: 1px solid var(--color-canvas);
+    border-radius: 50%;
+    background: var(--space-hue);
+    content: "";
+    pointer-events: none;
+  }
+
+  .rail-entry[data-container-indicator="lines"]::after {
+    width: 2px;
+    height: 14px;
+    border-radius: 3px;
+  }
+
+  .rail-entry[data-container-indicator="tint"]::after {
+    opacity: 0;
+  }
+
+  .rail-entry[data-container-indicator="tint"][data-container][data-container-active="false"] .rail-item {
+    background: color-mix(in srgb, var(--space-hue) 12%, transparent);
+  }
+
+  .rail-entry[data-tab-layout="horizontal"][data-container]::after {
+    inset-block: auto 3px;
+    inset-inline: 50% auto;
+    transform: translateX(-50%);
+  }
+
+  .rail-entry[data-tab-layout="horizontal"][data-container-indicator="lines"]::after {
+    width: 14px;
+    height: 2px;
+  }
+
+  @media (forced-colors: active) {
+    .rail-entry[data-container]::after {
+      background: CanvasText;
+      box-shadow: none;
+    }
+
+    .rail-entry[data-container-indicator="tint"]::after {
+      opacity: 1;
+    }
+  }
+
+  .rail-entry {
+    position: relative;
   }
 
   .rail-stage {
@@ -338,6 +434,15 @@
   :global(.rail-item[aria-current="page"]) {
     background: var(--row-active);
     box-shadow: var(--row-rim);
+  }
+
+  .rail-entry[data-container-indicator="tint"]:not([data-container-active="true"]):hover
+    .rail-item {
+    background: color-mix(in srgb, var(--space-hue) 11%, var(--row-hover));
+  }
+
+  .rail-entry[data-container-indicator="tint"][data-container-active="true"] .rail-item {
+    background: color-mix(in srgb, var(--space-hue) 18%, var(--row-active));
   }
 
   .rail-list > li {

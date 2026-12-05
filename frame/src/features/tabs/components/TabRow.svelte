@@ -15,6 +15,7 @@
   import CaptureControl from "$shared/ui/CaptureControl";
   import AudioControl from "$shared/ui/AudioControl";
   import { tabs } from "$domain/tabs";
+  import { preferences } from "$domain/preferences";
   import { closeOnMiddleClick } from "../lib/middle-click";
 
   let {
@@ -65,11 +66,18 @@
   // supplies no icon, and the row should say which.
   let fallback = $derived(tabFallbackIcon(tab.content));
   let indent = $derived(grouped ? 8 : 8 + Math.min(depth, 8) * 13);
+  let container = $derived(tabs.containersList().find((entry) => entry.id === tab.container_id));
+  let indicator = $derived(preferences.value("tabs.container-indicator"));
 </script>
 
 <li
   data-motion-key={`tab:${tab.id}`}
   data-plate
+  data-space-hue={container?.color ?? 0}
+  data-container={container ? "" : undefined}
+  data-container-indicator={indicator}
+  data-container-active={active}
+  data-tab-layout={preferences.value("ui.tab-layout")}
   data-zephium-tab-id={tab.id}
   data-zephium-tab-url={tab.url ?? ""}
   data-zephium-projection-revision={tab.projection_revision}
@@ -87,7 +95,9 @@
     style:padding-inline-start={`${indent}px`}
     aria-current={active ? "page" : undefined}
     aria-pressed={multiSelecting ? selected : undefined}
-    aria-label={tab.title || m.untitled_tab()}
+    aria-label={container
+      ? `${tab.title || m.untitled_tab()}, ${container.name} container`
+      : tab.title || m.untitled_tab()}
     oncontextmenu={(event) => onContextMenu(event, tab)}
     onpointerdown={(event) => onPointerDown(event, tab)}
     onpointermove={onPointerMove}
@@ -96,15 +106,17 @@
     onclick={(event) => onSelect(tab.id, event)}
     {...closable ? closeOnMiddleClick(() => onClose(tab.id)) : {}}
   >
-    <FavIcon
-      image={favicons.image(tab.icon)}
-      tone={favicons.tone(tab.icon)}
-      loading={tab.loading}
-      size={16}
-      lit={active}
-      {fallback}
-      notched={!!tab.audio}
-    />
+    <span class="tab-mark">
+      <FavIcon
+        image={favicons.image(tab.icon)}
+        tone={favicons.tone(tab.icon)}
+        loading={tab.loading}
+        size={16}
+        lit={active}
+        {fallback}
+        notched={!!tab.audio}
+      />
+    </span>
     <span data-zephium-tab-label class="tab-label">{tab.title}</span>
   </button>
   {#if tab.audio}
@@ -116,7 +128,10 @@
     />
   {/if}
   {#if tab.capture}
-    <span class="tab-status" style:margin-inline-end={closable ? "28px" : "4px"}>
+    <span
+      class="tab-status"
+      style:margin-inline-end={closable ? (tab.container_id ? "40px" : "28px") : "4px"}
+    >
       <CaptureControl
         site={tab.url ?? tab.title}
         capture={tab.capture}
@@ -138,6 +153,8 @@
 </li>
 
 <style>
+  @import "./space-hue.css";
+
   /*
     The close control is absolutely positioned rather than reserved in the
     layout. Reserving it cost 28px of every row permanently to a button that
@@ -158,6 +175,71 @@
       background-color var(--motion-fast) var(--ease-out),
       box-shadow var(--motion-fast) var(--ease-out),
       color var(--motion-base) var(--ease-out);
+  }
+
+  .browse-tab[data-container]::after {
+    position: absolute;
+    inset-inline-end: 8px;
+    top: 50%;
+    width: 6px;
+    height: 6px;
+    transform: translateY(-50%);
+    border-radius: 50%;
+    background: var(--space-hue);
+    content: "";
+    pointer-events: none;
+  }
+
+  .tab-mark {
+    position: relative;
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+  }
+
+  .browse-tab[data-container-indicator="dots"]::after {
+    display: none;
+  }
+
+  .browse-tab[data-container-indicator="dots"] .tab-mark::after {
+    position: absolute;
+    inset-inline-end: -3px;
+    inset-block-end: -3px;
+    z-index: 1;
+    width: 8px;
+    height: 8px;
+    border: 1px solid var(--color-canvas);
+    border-radius: 50%;
+    background: var(--space-hue);
+    content: "";
+    pointer-events: none;
+  }
+
+  .browse-tab[data-container-indicator="lines"]::after {
+    width: 2px;
+    height: 18px;
+    border-radius: 3px;
+  }
+
+  .browse-tab[data-container-indicator="tint"]::after {
+    opacity: 0;
+  }
+
+  .browse-tab[data-container-indicator="tint"][data-container]:not([data-selected="true"]) {
+    background: color-mix(in srgb, var(--space-hue) 12%, transparent);
+  }
+
+  .browse-tab[data-tab-layout="horizontal"][data-container]::after {
+    inset-block: auto 3px;
+    inset-inline: 50% auto;
+    transform: translateX(-50%);
+  }
+
+  .browse-tab[data-tab-layout="horizontal"][data-container-indicator="lines"]::after {
+    width: 18px;
+    height: 2px;
   }
 
   .browse-tab-grouped {
@@ -194,6 +276,14 @@
 
   .browse-tab[data-multi-selected="true"][data-selected="true"] {
     box-shadow: inset 0 0 0 2px var(--color-accent);
+  }
+
+  .browse-tab[data-container-indicator="tint"]:not([data-selected="true"]):hover {
+    background: color-mix(in srgb, var(--space-hue) 11%, var(--row-hover));
+  }
+
+  .browse-tab[data-container-indicator="tint"][data-selected="true"] {
+    background: color-mix(in srgb, var(--space-hue) 18%, var(--row-active));
   }
 
   .tab-open {
@@ -272,6 +362,11 @@
       color var(--motion-fast) var(--ease-out);
   }
 
+  .browse-tab[data-container]:is(:hover, :focus-within) .tab-label,
+  :global([data-close-buttons="always"]) .browse-tab[data-container]:has(.tab-close) .tab-label {
+    margin-inline-end: 40px;
+  }
+
   .tab-close:hover {
     background: var(--row-pressed);
     color: var(--color-text);
@@ -286,7 +381,20 @@
     opacity: 1;
   }
 
+  .browse-tab[data-container]:has(.tab-close) .tab-close {
+    inset-inline-end: 18px;
+  }
+
   @media (forced-colors: active) {
+    .browse-tab[data-container]::after {
+      background: CanvasText;
+      box-shadow: none;
+    }
+
+    .browse-tab[data-container-indicator="tint"]::after {
+      opacity: 1;
+    }
+
     .browse-tab[data-multi-selected="true"] {
       outline: 2px solid Highlight;
       outline-offset: -2px;

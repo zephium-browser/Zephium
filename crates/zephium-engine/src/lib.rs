@@ -3917,6 +3917,7 @@ impl Engine for WebviewEngine {
     fn erase_profile_data(
         &self,
         profile: ProfileId,
+        containers: Vec<zephium_core::ids::ContainerId>,
         done: Box<dyn FnOnce(ProfileDataErasureOutcome) + Send>,
     ) {
         // This is the public retirement linearization point. It deliberately
@@ -3994,7 +3995,7 @@ impl Engine for WebviewEngine {
         if !self.run(move || {
             let for_host = dispatched.clone();
             if !host::try_with_profile_erasure(move |host| {
-                host.erase_profile_data(profile, for_host)
+                host.erase_profile_data(profile, containers, for_host)
             }) {
                 // Host unavailability or exhaustion of the dedicated erasure
                 // band is terminal for content access: native controllers may
@@ -4521,7 +4522,11 @@ mod tests {
         };
         let profile = ProfileId::from(88);
         let (tx, rx) = mpsc::channel();
-        engine.erase_profile_data(profile, Box::new(move |outcome| tx.send(outcome).unwrap()));
+        engine.erase_profile_data(
+            profile,
+            Vec::new(),
+            Box::new(move |outcome| tx.send(outcome).unwrap()),
+        );
         assert_eq!(
             rx.recv_timeout(std::time::Duration::from_millis(100))
                 .unwrap(),
@@ -4559,6 +4564,7 @@ mod tests {
 
         engine.erase_profile_data(
             ProfileId::from(89),
+            Vec::new(),
             Box::new(move |_| {
                 done_entered_tx.send(()).unwrap();
                 let (lock, changed) = &*blocked_release;
@@ -4654,7 +4660,11 @@ mod tests {
 
         reject.store(true, Ordering::Release);
         let (tx, rx) = mpsc::channel();
-        engine.erase_profile_data(profile, Box::new(move |outcome| tx.send(outcome).unwrap()));
+        engine.erase_profile_data(
+            profile,
+            Vec::new(),
+            Box::new(move |outcome| tx.send(outcome).unwrap()),
+        );
         assert_eq!(
             rx.recv_timeout(std::time::Duration::from_millis(100))
                 .unwrap(),
@@ -5030,7 +5040,11 @@ mod tests {
             agent_context_port: agent_context_port::AgentContextPortSlot::disabled_for_test(),
         };
         let (tx, rx) = mpsc::channel();
-        engine.erase_profile_data(profile, Box::new(move |outcome| tx.send(outcome).unwrap()));
+        engine.erase_profile_data(
+            profile,
+            Vec::new(),
+            Box::new(move |outcome| tx.send(outcome).unwrap()),
+        );
         assert_eq!(
             rx.recv_timeout(std::time::Duration::from_millis(100))
                 .unwrap(),

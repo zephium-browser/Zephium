@@ -23,3 +23,6 @@
 <SettingsGroup title={m.tabs_group_archive()}
   ><PreferenceSelect id="tabs.archive" preference="tabs.archive" /></SettingsGroup
 >
+<SettingsGroup title={m.tabs_group_containers()}>
+  <PreferenceSelect id="tabs.container-indicator" preference="tabs.container-indicator" />
+</SettingsGroup>
