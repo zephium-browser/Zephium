@@ -260,6 +260,14 @@ impl Shell {
         let Some((profile, space)) = landing else {
             return unchanged();
         };
+        // A browser page in front hands the window back to Browse first. The
+        // whole step waits for that, so a return that is refused or replaced
+        // leaves the other profile's last space as it was.
+        if self.active_browser_page().is_some() && !self.browser_return_ready {
+            self.browser_after_return =
+                Some(Box::new(Command::Space(Box::new(SpaceCommand::Step(step)))));
+            return self.operation_show_browser_page(None);
+        }
         // A profile switch lands where that profile was last shown; a step
         // lands on the neighbouring space, so that is where it was last.
         self.space_memory.last.insert(profile, space);
