@@ -47,7 +47,7 @@ class WindowsUpdaterWorkflowTests(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/release.yml').read_text()
         arm = workflow.split('\n  windows_arm64:\n', 1)[1].split('\n  publish:\n', 1)[0]
         self.assertIn('--target aarch64-pc-windows-msvc', arm)
-        self.assertIn('Zephium_${VERSION}_aarch64-setup.exe', arm)
+        self.assertIn('Zephium_${VERSION}_arm64-setup.exe', arm)
         self.assertIn('"${VERSION}" windows-aarch64-nsis', arm)
         self.assertIn('name: release-windows-arm64', arm)
         self.assertIn('dist/Zephium-Windows-arm64-setup.exe.sig', arm)
