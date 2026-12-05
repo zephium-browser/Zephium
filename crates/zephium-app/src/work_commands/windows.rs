@@ -655,25 +655,35 @@ mod tests {
         let grandchild = OnceLock::new();
         let result = run_unconfined(
             dir.path(),
-            // Launch directly from the console-less job member without shell execution.
             r#"
-                $info = [System.Diagnostics.ProcessStartInfo]::new()
-                $info.FileName = Join-Path $PSHOME 'powershell.exe'
-                $info.Arguments = '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 30'
-                $info.UseShellExecute = $false
-                $info.CreateNoWindow = $true
-                $p = [System.Diagnostics.Process]::Start($info)
-                [Console]::WriteLine($p.Id)
+                try {
+                    $info = [System.Diagnostics.ProcessStartInfo]::new()
+                    $info.FileName = [IO.Path]::Combine($PSHOME, 'powershell.exe')
+                    $info.Arguments = '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 30'
+                    $info.UseShellExecute = $false
+                    $info.CreateNoWindow = $true
+                    # Give the console-less child explicit standard handles.
+                    $info.RedirectStandardInput = $true
+                    [Console]::WriteLine("Launching fixture grandchild: $($info.FileName)")
+                    $child = [System.Diagnostics.Process]::Start($info)
+                    if ($null -eq $child) { throw 'Process.Start returned no process' }
+                    [Console]::WriteLine("[grandchild:$($child.Id)]")
+                } catch {
+                    [Console]::WriteLine("Fixture grandchild launch failed: $($_.Exception)")
+                    exit 1
+                }
                 Start-Sleep -Seconds 30
             "#,
             10,
             || async { grandchild.get().is_some() },
             |view| {
-                if let Some(pid) = view
-                    .text
-                    .strip_suffix('\n')
-                    .and_then(|line| line.trim().parse::<u32>().ok())
-                {
+                if let Some(pid) = view.text.lines().find_map(|line| {
+                    line.trim()
+                        .strip_prefix("[grandchild:")?
+                        .strip_suffix(']')?
+                        .parse::<u32>()
+                        .ok()
+                }) {
                     grandchild.get_or_init(|| {
                         // Keep the live fixture process handle across Stop to verify its exit.
                         let child = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }
@@ -681,7 +691,9 @@ mod tests {
                         let child = unsafe { OwnedHandle::from_raw_handle(child.0) };
                         assert_eq!(
                             unsafe { WaitForSingleObject(handle(&child), 0) },
-                            WAIT_TIMEOUT
+                            WAIT_TIMEOUT,
+                            "fixture output: {:?}",
+                            view.text
                         );
                         child
                     });
@@ -693,8 +705,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             result.note, "Stopped",
-            "fixture output: {}",
-            result.evidence.text
+            "fixture exit: {:?}, output: {:?}",
+            result.evidence.exit, result.evidence.text
         );
         assert_eq!(result.evidence.exit, Some(1));
         let grandchild = grandchild
