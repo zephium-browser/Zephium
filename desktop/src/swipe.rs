@@ -26,6 +26,16 @@ pub(crate) struct SwipeScroll {
     pub(crate) time: f64,
 }
 
+/// A whole step over the sidebar column that no fingers traced: a back (-1)
+/// or forward (1) swipe as a mouse's side buttons send it. It has no travel
+/// to follow, so it arrives once, already decided.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[tauri_specta(event_name = "zephium:swipe-nudge")]
+#[allow(dead_code)]
+pub(crate) struct SwipeNudge {
+    pub(crate) step: i8,
+}
+
 /// The sidebar column in chrome points from the chrome's top-left corner.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type)]
 pub(crate) struct SwipeRegion {

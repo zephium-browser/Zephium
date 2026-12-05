@@ -755,6 +755,7 @@ export const events = {
 	zephiumKeymapChanged: makeEvent<KeymapChanged>("zephium:keymap-changed"),
 	zephiumPageAssistChanged: makeEvent<PageAssistChanged>("zephium:page-assist-changed"),
 	zephiumSwipe: makeEvent<SwipeScroll>("zephium:swipe"),
+	zephiumSwipeNudge: makeEvent<SwipeNudge>("zephium:swipe-nudge"),
 	zephiumVoiceChanged: makeEvent<VoiceChanged>("zephium:voice-changed"),
 	zephiumVoiceLevels: makeEvent<VoiceLevels>("zephium:voice-levels"),
 	zephiumWorkDecisionPreferenceChanged: makeEvent<WorkDecisionPreferenceChanged>("zephium:work-decision-preference-changed"),
@@ -3282,6 +3283,15 @@ export type SpaceView = {
  */
 export type SplitGroupView = {
 	members: string[],
+};
+
+/**
+ *  A whole step over the sidebar column that no fingers traced: a back (-1)
+ *  or forward (1) swipe as a mouse's side buttons send it. It has no travel
+ *  to follow, so it arrives once, already decided.
+ */
+export type SwipeNudge = {
+	step: number,
 };
 
 export type SwipePhase =

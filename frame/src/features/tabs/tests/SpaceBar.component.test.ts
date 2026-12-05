@@ -507,6 +507,63 @@ test("the fingers decide the direction whichever way the wheel is set to run", a
   expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
 });
 
+const sideButton = (target: HTMLElement, button: 3 | 4) => {
+  const down = new MouseEvent("mousedown", { button, bubbles: true, cancelable: true });
+  const up = new MouseEvent("mouseup", { button, bubbles: true, cancelable: true });
+  target.dispatchEvent(down);
+  target.dispatchEvent(up);
+  return { down, up };
+};
+
+test("a mouse's forward and back over the column step spaces, not the chrome's history", async () => {
+  const screen = await mount();
+  const row = screen.getByRole("button", { name: "Alpha", exact: true }).element() as HTMLElement;
+
+  // Back on the first space: nowhere to go, but still never the chrome's history.
+  const back = sideButton(row, 3);
+  expect(back.down.defaultPrevented).toBe(true);
+  expect(back.up.defaultPrevented).toBe(true);
+  expect(native.step).not.toHaveBeenCalled();
+
+  const forward = sideButton(row, 4);
+  expect(forward.up.defaultPrevented).toBe(true);
+  expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+  await frame();
+  await frame();
+  // It is carried like a swipe that let go: the next space arrives from the edge.
+  expect(sheetOf(screen).style.transform).toMatch(/^translate3d\(-/);
+  project({ active_space_id: "studio" });
+  await expect.poll(() => sheetOf(screen).style.transform, { timeout: 2000 }).toBe("");
+
+  sideButton(row, 3);
+  expect(native.step.mock.calls).toEqual([[1], [-1]]);
+});
+
+test("other buttons over the column are left alone", async () => {
+  const screen = await mount();
+  const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
+  const up = new MouseEvent("mouseup", { button: 0, bubbles: true, cancelable: true });
+  list.dispatchEvent(up);
+  expect(up.defaultPrevented).toBe(false);
+  expect(native.step).not.toHaveBeenCalled();
+});
+
+test("a mouse's whole swipe from native steps once, and only where a step exists", async () => {
+  const screen = await mount();
+  emitNativeEvent("swipeNudge", { step: -1 });
+  expect(native.step).not.toHaveBeenCalled();
+  emitNativeEvent("swipeNudge", { step: 1 });
+  expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+  // A second press before the space arrives is not a second step.
+  emitNativeEvent("swipeNudge", { step: 1 });
+  expect(native.step).toHaveBeenCalledOnce();
+  project({ active_space_id: "studio" });
+  await expect.poll(() => sheetOf(screen).style.transform, { timeout: 2000 }).toBe("");
+  // Anything but a single step is not one.
+  emitNativeEvent("swipeNudge", { step: 2 });
+  expect(native.step).toHaveBeenCalledOnce();
+});
+
 test("a private window has one space and no switcher", async () => {
   const screen = await mount();
   project({ profile: { id: "x", name: "Private", kind: "incognito" }, spaces: [HOME] });

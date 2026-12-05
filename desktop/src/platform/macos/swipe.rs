@@ -3,16 +3,21 @@
 //! only what a swipe needs: when the fingers land, where they travel and when
 //! they lift. Momentum belongs to the gesture that made it and is not sent, so
 //! fingers landing mid-momentum begin a new gesture at once.
+//!
+//! The same monitor reads whole swipes, the back and forward a mouse's side
+//! buttons send. Over the column they step to the neighbouring space instead
+//! of reaching the chrome, which has no history of its own to walk; over a
+//! page they are left alone and go back or forward there.
 use std::cell::RefCell;
 use std::ptr::NonNull;
 
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventPhase};
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventPhase, NSEventType};
 use objc2_foundation::{MainThreadMarker, NSString};
 use objc2_web_kit::WKWebView;
 
-use crate::swipe::{SwipePhase, SwipeScroll};
+use crate::swipe::{SwipeNudge, SwipePhase, SwipeScroll};
 
 /// Travel before the gesture's axis is judged, and how much more sideways
 /// than vertical it must then be; the same judgment the frame makes.
@@ -100,6 +105,15 @@ fn step(stance: Stance, touch: Touch) -> (Stance, Option<SwipePhase>) {
     (stance, forward)
 }
 
+/// The step a whole swipe asks for: back (-1) or forward (1). AppKit gives a
+/// back swipe a positive `deltaX`; one that is mostly vertical asks for none.
+fn nudge_step(dx: f64, dy: f64) -> Option<i8> {
+    if !dx.is_finite() || !dy.is_finite() || dx == 0.0 || dx.abs() <= dy.abs() {
+        return None;
+    }
+    Some(if dx > 0.0 { -1 } else { 1 })
+}
+
 struct Live {
     monitor: Retained<AnyObject>,
     chrome: Weak<WKWebView>,
@@ -170,6 +184,52 @@ fn observe(event: &NSEvent) {
     }
 }
 
+/// Steps a space for a whole swipe over the column, and says whether it did,
+/// so the monitor keeps that swipe from the chrome.
+fn nudge(event: &NSEvent) -> bool {
+    let Some(step) = nudge_step(event.deltaX(), event.deltaY()) else {
+        return false;
+    };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let script = LIVE.with(|live| {
+        let live = live.try_borrow().ok()?;
+        let live = live.as_ref()?;
+        let chrome = live.chrome.load()?;
+        let window = chrome.window()?;
+        // A swipe a mouse posts may name no window; it then goes to the key one.
+        match event.window(mtm) {
+            Some(target) if std::ptr::eq(&*target, &*window) => {}
+            None if window.isKeyWindow() => {}
+            _ => return None,
+        }
+        // Where the pointer stands now, which a posted swipe need not record.
+        let at = chrome.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
+        let y = if chrome.isFlipped() {
+            at.y
+        } else {
+            chrome.bounds().size.height - at.y
+        };
+        if !live.region.contains(at.x, y) {
+            return None;
+        }
+        let detail = serde_json::to_string(&SwipeNudge { step }).ok()?;
+        Some((
+            chrome,
+            format!(
+                "window.dispatchEvent(new CustomEvent('zephium:swipe-nudge',{{detail:{detail}}}))"
+            ),
+        ))
+    });
+    let Some((chrome, script)) = script else {
+        return false;
+    };
+    // SAFETY: main-thread evaluation in the chrome view that owns the region.
+    unsafe { chrome.evaluateJavaScript_completionHandler(&NSString::from_str(&script), None) };
+    true
+}
+
 /// Starts reading swipes over `region` of this chrome, or stops when it is
 /// `None`. Returns whether the native stream is live.
 pub(super) fn configure(
@@ -200,14 +260,29 @@ pub(super) fn configure(
     dispose(None);
     let handler = block2::RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
         // SAFETY: the local monitor lends its event throughout this callback.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            observe(unsafe { event.as_ref() })
-        }));
-        event.as_ptr()
+        let taken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let event = unsafe { event.as_ref() };
+            if event.r#type() == NSEventType::Swipe {
+                nudge(event)
+            } else {
+                observe(event);
+                false
+            }
+        }))
+        .unwrap_or(false);
+        if taken {
+            std::ptr::null_mut()
+        } else {
+            event.as_ptr()
+        }
     });
-    // SAFETY: an app-local main-thread monitor; it never consumes an event.
+    // SAFETY: an app-local main-thread monitor; it consumes only a whole swipe
+    // it has turned into a space step, and never a scroll.
     let Some(monitor) = (unsafe {
-        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &handler)
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+            NSEventMask::ScrollWheel | NSEventMask::Swipe,
+            &handler,
+        )
     }) else {
         return false;
     };
@@ -325,6 +400,24 @@ mod tests {
         let (stance, sent) = step(Stance::Idle, outside);
         assert_eq!((stance, sent), (Stance::Declined, None));
         assert_eq!(step(stance, drag(30.0, 0.0)), (Stance::Declined, None));
+    }
+
+    #[test]
+    fn a_whole_swipe_steps_back_for_a_positive_delta_and_forward_for_a_negative_one() {
+        assert_eq!(nudge_step(1.0, 0.0), Some(-1));
+        assert_eq!(nudge_step(-1.0, 0.0), Some(1));
+        assert_eq!(nudge_step(0.5, -0.25), Some(-1));
+    }
+
+    #[test]
+    fn a_whole_swipe_that_is_not_sideways_steps_nowhere() {
+        assert_eq!(nudge_step(0.0, 0.0), None);
+        assert_eq!(nudge_step(0.0, 1.0), None);
+        assert_eq!(nudge_step(1.0, 1.0), None);
+        assert_eq!(nudge_step(0.2, -1.0), None);
+        assert_eq!(nudge_step(f64::NAN, 0.0), None);
+        assert_eq!(nudge_step(f64::INFINITY, 0.0), None);
+        assert_eq!(nudge_step(1.0, f64::NAN), None);
     }
 
     #[test]
