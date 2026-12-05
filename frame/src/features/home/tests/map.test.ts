@@ -509,7 +509,9 @@ it("removing a map drops its fold, expansion and layout state without changing i
 
 it("folds a reopened desk's old maps, but never one kept open with the thread in front", () => {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 5, 15, 12) });
-  onTestFinished(() => vi.useRealTimers());
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const long = Date.now() - FOLD_AFTER_MS * 4;
   const older = map(TIDES, { id: "q-kept-older", at: long });
   const newer = map(SHOPPING, { id: "q-kept-newer", at: long + 1000 });
