@@ -11217,6 +11217,58 @@ mod tests {
     }
 
     #[test]
+    fn macos_bundle_declares_http_and_https_as_owned_url_schemes() {
+        fn owns_web_schemes(plist: &plist::Value) -> bool {
+            let Some(url_types) = plist
+                .as_dictionary()
+                .and_then(|root| root.get("CFBundleURLTypes"))
+                .and_then(plist::Value::as_array)
+            else {
+                return false;
+            };
+
+            url_types.iter().any(|url_type| {
+                let Some(url_type) = url_type.as_dictionary() else {
+                    return false;
+                };
+                let owned = url_type
+                    .get("LSHandlerRank")
+                    .and_then(plist::Value::as_string)
+                    == Some("Owner");
+                let schemes = url_type
+                    .get("CFBundleURLSchemes")
+                    .and_then(plist::Value::as_array);
+                let contains = |scheme| {
+                    schemes.is_some_and(|schemes| {
+                        schemes
+                            .iter()
+                            .any(|value| value.as_string() == Some(scheme))
+                    })
+                };
+
+                owned && contains("http") && contains("https")
+            })
+        }
+
+        let bundle =
+            plist::Value::from_reader(std::io::Cursor::new(include_bytes!("../Info.plist")))
+                .expect("valid bundle Info.plist");
+        assert!(owns_web_schemes(&bundle));
+
+        let split_schemes = plist::Value::from_reader(
+            std::io::Cursor::new(br#"<?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0"><dict><key>CFBundleURLTypes</key><array>
+                  <dict><key>LSHandlerRank</key><string>Owner</string>
+                    <key>CFBundleURLSchemes</key><array><string>http</string></array></dict>
+                  <dict><key>CFBundleURLSchemes</key><array><string>https</string></array></dict>
+                </array></dict></plist>"#),
+        )
+        .expect("valid split-scheme fixture");
+        assert!(!owns_web_schemes(&split_schemes));
+    }
+
+    #[test]
     fn macos_bundle_declares_page_media_usage_without_enabling_authority() {
         let plist = include_str!("../Info.plist");
         assert!(plist.contains("<key>NSCameraUsageDescription</key>"));
