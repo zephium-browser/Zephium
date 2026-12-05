@@ -2259,6 +2259,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             voice::VoiceLevels,
             page_assist::PageAssistChanged,
             swipe::SwipeScroll,
+            swipe::SwipeNudge,
             account::AccountChanged,
             ItemsChanged,
             FaviconsChanged,

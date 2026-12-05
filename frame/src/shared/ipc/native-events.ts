@@ -34,6 +34,7 @@ import type {
   UiCommand,
   VoiceChanged,
   VoiceLevels,
+  SwipeNudge,
   SwipeScroll,
   WebExtensionAccessRequested,
   WebExtensionStoreClicked,
@@ -102,6 +103,7 @@ export const nativeEventNames = {
   voiceChanged: "zephium:voice-changed",
   voiceLevels: "zephium:voice-levels",
   swipeScroll: "zephium:swipe",
+  swipeNudge: "zephium:swipe-nudge",
   profilesChanged: "zephium:profiles",
 } as const;
 
@@ -167,5 +169,6 @@ export const events = {
   voiceChanged: scopedEvent<VoiceChanged>(nativeEventNames.voiceChanged),
   voiceLevels: scopedEvent<VoiceLevels>(nativeEventNames.voiceLevels),
   swipeScroll: scopedEvent<SwipeScroll>(nativeEventNames.swipeScroll),
+  swipeNudge: scopedEvent<SwipeNudge>(nativeEventNames.swipeNudge),
   profilesChanged: scopedEvent<ProfilesView>(nativeEventNames.profilesChanged),
 };
