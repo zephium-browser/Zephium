@@ -197,6 +197,7 @@
 
   .space-end:has(> :global([data-pins-overflow])) {
     flex: 0 1 auto;
+
     /* Keep one full pin beside the plus when the space name is long. */
     min-inline-size: calc(30px + 2px + 30px);
   }

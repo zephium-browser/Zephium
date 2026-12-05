@@ -124,7 +124,7 @@ test("a tray action falls back to its own anchor when its pin is scrolled out of
   expect(rect(pin).left).toBeGreaterThanOrEqual(rect(strip).right);
 
   const screen = await render(ExtensionsSection);
-  const button = screen.getByRole("button", { name: "Extension c" });
+  const button = screen.getByRole("button", { name: "Extension c" }).last();
   await button.click();
   expect(native.invoke).toHaveBeenCalledExactlyOnceWith(
     "profile",

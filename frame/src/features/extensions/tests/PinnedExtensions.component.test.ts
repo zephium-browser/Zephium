@@ -3,12 +3,19 @@ import { render } from "vitest-browser-svelte";
 import { MIN_EXPANDED_WIDTH } from "$session/sidebar-mode.svelte";
 import "$styles/global.css";
 import PinnedExtensions from "../components/PinnedExtensions.svelte";
+import { pinnedButtonAnchor } from "../lib/button-anchor";
+import { openButtonMenu } from "../lib/button-menu";
 
 const native = vi.hoisted(() => ({
   actions: [] as unknown[],
   pinned: [] as string[],
   invoke: vi.fn(async (..._args: unknown[]) => {}),
 }));
+vi.mock("../lib/button-anchor", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/button-anchor")>();
+  return { pinnedButtonAnchor: vi.fn(actual.pinnedButtonAnchor) };
+});
+vi.mock("../lib/button-menu", () => ({ openButtonMenu: vi.fn() }));
 vi.mock("$domain/webext", () => ({
   webext: {
     byInstall: (install: string) => ({
@@ -91,7 +98,7 @@ test("a vertical wheel reveals a hidden pin and the pin can be invoked", async (
     deltaMode: WheelEvent.DOM_DELTA_LINE,
     deltaY: 8,
   });
-  buttons[0].dispatchEvent(wheel);
+  buttons[0]!.dispatchEvent(wheel);
   expect(wheel.defaultPrevented).toBe(true);
   const revealed = last.element().getBoundingClientRect();
   expect(revealed.left).toBeGreaterThanOrEqual(rowBounds.left);
@@ -110,4 +117,20 @@ test("nothing pinned draws nothing", async () => {
   native.pinned = [];
   const screen = await render(PinnedExtensions);
   expect(screen.container.querySelector(".pins")).toBeNull();
+});
+
+test("a fully clipped pin cannot be invoked or open its menu", async () => {
+  native.actions = [action("a")];
+  native.pinned = ["a"];
+  const screen = await render(PinnedExtensions);
+  const button = screen.getByRole("button", { name: "Extension a" }).element();
+  vi.mocked(pinnedButtonAnchor).mockReturnValueOnce(null).mockReturnValueOnce(null);
+
+  button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(native.invoke).not.toHaveBeenCalled();
+
+  const contextMenu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+  button.dispatchEvent(contextMenu);
+  expect(contextMenu.defaultPrevented).toBe(true);
+  expect(openButtonMenu).not.toHaveBeenCalled();
 });
