@@ -322,12 +322,7 @@ fn items_mut(data: &mut Value, mut f: impl FnMut(&mut Map<String, Value>)) {
 fn shape_reply(data: &mut Value) {
     use zephium_core::work::objects::limit::REPLY_HEADLINE;
     use zephium_core::work::objects::limit::{REPLY_POINT, REPLY_POINTS, REPLY_TEXT};
-    if let Some(Value::String(headline)) = data.get_mut("headline") {
-        let fitted = complete_within(headline, REPLY_HEADLINE);
-        if !fitted.is_empty() {
-            *headline = fitted;
-        }
-    }
+    fit_prose(data.get_mut("headline"), REPLY_HEADLINE);
     let Some(text) = data.get("text").and_then(Value::as_str).map(str::to_owned) else {
         return;
     };
@@ -517,7 +512,18 @@ pub(crate) fn complete_within(text: &str, max: usize) -> String {
     }
 }
 
+fn fit_prose(value: Option<&mut Value>, max: usize) {
+    if let Some(Value::String(text)) = value {
+        let fitted = complete_within(text, max);
+        if !fitted.is_empty() {
+            *text = fitted;
+        }
+    }
+}
+
 fn normalize(kind: &str, data: &mut Value) {
+    use zephium_core::work::objects::limit;
+
     fn stringify(value: &mut Value) {
         match value {
             Value::Number(number) => *value = Value::String(number.to_string()),
@@ -558,7 +564,14 @@ fn normalize(kind: &str, data: &mut Value) {
     });
     match kind {
         "reply" => shape_reply(data),
+        "plan" => items_mut(data, |step| {
+            fit_prose(step.get_mut("detail"), limit::STEP_DETAIL)
+        }),
+        "list" => items_mut(data, |item| {
+            fit_prose(item.get_mut("detail"), limit::ITEM_DETAIL)
+        }),
         "picks" => items_mut(data, |item| {
+            fit_prose(item.get_mut("why"), limit::PICK_WHY);
             if let Some(price) = item.get_mut("price").and_then(Value::as_object_mut) {
                 if let Some(amount) = price.get_mut("amount") {
                     stringify(amount);
@@ -571,6 +584,7 @@ fn normalize(kind: &str, data: &mut Value) {
             }
         }),
         "sheet" => {
+            fit_prose(data.get_mut("note"), limit::SHEET_NOTE);
             items_mut(data, |row| {
                 if let Some(Value::Array(cells)) = row.get_mut("cells") {
                     cells.iter_mut().for_each(stringify);

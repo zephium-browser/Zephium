@@ -111,14 +111,6 @@
         ],
         [
           {
-            "name": "finish",
-            "arguments": {
-              "say": "Done"
-            }
-          }
-        ],
-        [
-          {
             "name": "revise",
             "arguments": {
               "id": "$result",
@@ -148,6 +140,14 @@
                   }
                 ]
               }
+            }
+          }
+        ],
+        [
+          {
+            "name": "finish",
+            "arguments": {
+              "say": "Done"
             }
           }
         ],
@@ -372,14 +372,6 @@
         ],
         [
           {
-            "name": "finish",
-            "arguments": {
-              "say": "Done"
-            }
-          }
-        ],
-        [
-          {
             "name": "revise",
             "arguments": {
               "id": "$result",
@@ -426,6 +418,14 @@
                   ]
                 }
               }
+            }
+          }
+        ],
+        [
+          {
+            "name": "finish",
+            "arguments": {
+              "say": "Done"
             }
           }
         ],

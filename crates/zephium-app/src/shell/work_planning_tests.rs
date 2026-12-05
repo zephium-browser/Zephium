@@ -87,19 +87,18 @@ pub(super) async fn drive<F: Future>(
     queue: &CommandQueue,
     future: F,
 ) -> F::Output {
-    drive_with(shell, queue, future, |_, _| {}).await
+    drive_with(shell, queue, future, Shell::handle).await
 }
-async fn drive_with<F: Future>(
+pub(super) async fn drive_with<F: Future>(
     shell: &mut Shell,
     queue: &CommandQueue,
     future: F,
-    mut before: impl FnMut(&mut Shell, &Command),
+    mut dispatch: impl FnMut(&mut Shell, Command),
 ) -> F::Output {
     tokio::pin!(future);
     loop {
         while let Some(command) = queue.try_recv() {
-            before(shell, &command);
-            shell.handle(command);
+            dispatch(shell, command);
         }
         tokio::select! { result = &mut future => return result, _ = tokio::time::sleep(Duration::from_millis(1)) => {} }
     }
@@ -255,13 +254,14 @@ async fn planning_application_refuses_stale_private_and_cancelled_results() {
         &mut shell,
         &queue,
         service.plan(profile, id, work.revision, None),
-        |shell, _| {
+        |shell, command| {
             dispatched += 1;
             if dispatched == 2 {
                 let mut selected = shell.profiles.remove(profile).unwrap();
                 selected.kind = zephium_core::profiles::ProfileKind::Incognito;
                 assert!(shell.profiles.insert(selected));
             }
+            shell.handle(command);
         },
     )
     .await

@@ -750,6 +750,7 @@ fn a_first_run_names_its_work_from_its_finish() {
         turn: 2,
         kind: WorkStepKindV1::Finish {
             budget_ended: false,
+            answered: false,
             followups: vec![],
             title: title.map(str::to_owned),
         },

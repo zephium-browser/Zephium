@@ -106,7 +106,51 @@ fn sourced(data: &Data) -> bool {
     }
 }
 
-pub(crate) fn depth_fault(run: &WorkExecutionFact) -> Option<&'static str> {
+/// A failed catalog read can be answered by a later product page. Match the
+/// original collection and host, and require its evidence on the published result.
+pub(super) fn recovered_collection(
+    run: &WorkExecutionFact,
+    part: zephium_core::work::WorkPartId,
+    result: &[&CanvasObject],
+) -> bool {
+    let reads = run.steps.iter().filter_map(|step| match &step.kind {
+        WorkStepKindV1::Read {
+            url,
+            collection: Some(collection),
+            ..
+        } => Some((step, crate::work_sites::host_of(url)?, collection)),
+        _ => None,
+    });
+    let requests = reads.clone().filter(|(step, _, _)| step.part == Some(part));
+    for (request, host, schema) in requests {
+        for (read, _, _) in reads.clone().filter(|(read, page_host, collection)| {
+            read.part != Some(part)
+                && read.turn > request.turn
+                && read.status == WorkStepStatus::Succeeded
+                && *page_host == host
+                && *collection == schema
+        }) {
+            let mut evidence = run
+                .artifacts
+                .iter()
+                .filter(|a| {
+                    read.artifacts.contains(&a.id)
+                        && matches!(a.data, Data::ComparisonMatrix { .. })
+                })
+                .flat_map(|a| &a.evidence);
+            if evidence.any(|link| {
+                result
+                    .iter()
+                    .any(|o| structured(&o.artifact.data) && o.artifact.evidence.contains(link))
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn depth_fault(run: &WorkExecutionFact) -> Option<String> {
     use std::collections::{BTreeMap, BTreeSet};
     let mut reads = BTreeMap::<_, BTreeSet<WorkArtifactId>>::new();
     for step in run
@@ -145,22 +189,45 @@ pub(crate) fn depth_fault(run: &WorkExecutionFact) -> Option<&'static str> {
             })
             .map(|edit| edit.artifact),
     );
-    let mut cited = BTreeSet::new();
-    for id in run
+    let published = run
         .steps
         .iter()
-        .filter(|s| matches!(s.kind, WorkStepKindV1::Publish))
+        .filter(|s| {
+            matches!(s.kind, WorkStepKindV1::Publish) && s.status == WorkStepStatus::Succeeded
+        })
         .flat_map(|s| &s.artifacts)
-    {
-        if superseded.contains(id) {
-            continue;
+        .filter(|id| !superseded.contains(id))
+        .filter_map(|id| run.artifacts.iter().find(|a| a.id == *id));
+    let reply = published
+        .clone()
+        .find(|a| matches!(a.data, Data::Reply { .. }) && !a.evidence.is_empty());
+    let mut cited = BTreeSet::new();
+    let mut existing = None;
+    for result in published.filter(|a| structured(&a.data)) {
+        existing.get_or_insert(result.id);
+        if let Some(reply) = reply {
+            // A comparison can stand on one primary page, even after reading alternatives.
+            // One isolated row still needs to support the scope of the verdict.
+            let has_comparison = match &result.data {
+                Data::Sheet { rows, .. } => rows.len() >= 2,
+                Data::Picks { items, .. } => items.len() >= 2,
+                Data::List { items, .. } => items.len() >= 2,
+                Data::Plan { steps, .. } => steps.len() >= 2,
+                Data::Diagram { nodes, .. } => nodes.len() >= 2,
+                Data::Plot { series, .. } => series.iter().any(|series| series.points.len() >= 2),
+                _ => false,
+            };
+            if has_comparison
+                || reply
+                    .evidence
+                    .iter()
+                    .all(|link| result.evidence.contains(link))
+            {
+                return None;
+            }
         }
-        if let Some(a) = run
-            .artifacts
-            .iter()
-            .find(|a| a.id == *id && sourced(&a.data))
-        {
-            cited.extend(a.evidence.iter().map(|link| link.extraction_id));
+        if sourced(&result.data) {
+            cited.extend(result.evidence.iter().map(|link| link.extraction_id));
         }
     }
     // Pages read and passed over stay in Sources: the result must stand on
@@ -170,7 +237,11 @@ pub(crate) fn depth_fault(run: &WorkExecutionFact) -> Option<&'static str> {
         .values()
         .filter(|ids| !ids.is_empty() && !ids.is_disjoint(&cited))
         .count();
-    (cited.is_empty() || covered < readable.min(2)).then_some("Two or more sources were read. Place a structured result with the fields and citations those sources support, then finish with the verdict and one line for anything unverified.")
+    (cited.is_empty() || covered < readable.min(2)).then(|| match existing {
+        Some(id) => format!("Call revise on {id} to add the source keys supporting its entries."),
+        None => "Create one structured result with citations to the pages supporting its entries."
+            .into(),
+    })
 }
 
 fn extends_labels<'a>(

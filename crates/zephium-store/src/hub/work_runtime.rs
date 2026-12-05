@@ -1490,6 +1490,9 @@ pub(super) fn update(
                             .iter_mut()
                             .find(|step| matches!(step.kind, WorkStepKindV1::Finish { .. }))
                         {
+                            if let WorkStepKindV1::Finish { answered, .. } = &mut finish.kind {
+                                *answered = false;
+                            }
                             finish.note = Some(
                                 "Finished; some background step outcomes could not be confirmed"
                                     .into(),
@@ -1547,15 +1550,10 @@ pub(super) fn update(
                 {
                     WorkExecutionStatus::Failed
                 } else if row.fact.attempts.len() == plan.draft.nodes.len() {
-                    if row
-                        .fact
-                        .artifacts
-                        .iter()
-                        .all(|a| a.review == WorkOutputReview::Mechanical)
-                    {
-                        WorkExecutionStatus::Completed
-                    } else {
+                    if row.fact.needs_review() {
                         WorkExecutionStatus::NeedsReview
+                    } else {
+                        WorkExecutionStatus::Completed
                     }
                 } else {
                     WorkExecutionStatus::Running

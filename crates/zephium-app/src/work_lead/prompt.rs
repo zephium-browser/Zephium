@@ -232,6 +232,7 @@ pub(crate) fn lead_tools(computer: bool) -> Vec<WorkModelTool> {
                     "records": super::schema::record_selection()["properties"]["records"].clone(),
                     "layout": {"type":"string","enum":["picks","sheet"]},
                     "records_title": {"type":"string","maxLength":60},
+                    "partial": {"type":"boolean","description":"True only when part of the person’s request remains unanswered. Name that part in the reply."},
                     "say": {"type": "string", "maxLength": 200, "description": "One sentence to the person about what is on the canvas."},
                     "followups": {"type": "array", "maxItems": 3, "items": {"type": "string", "maxLength": 80}, "description": "Next requests acting on the result, a few words each: Book the Mission loft, Find cheaper flights."},
                     "title": {"type": "string", "maxLength": 48, "description": "Only when the context says the work has no name yet: its name, a noun phrase of at most five words such as Compiler learning plan or YC trip from Warsaw."}

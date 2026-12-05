@@ -1470,6 +1470,9 @@ pub enum WorkStepKindV1 {
     Finish {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         budget_ended: bool,
+        /// The lead finished the request with its published answer. Older runs omit this.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        answered: bool,
         /// Up to three short next requests the person may choose.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         followups: Vec<String>,
@@ -2265,6 +2268,11 @@ impl WorkExecutionFact {
     }
 
     pub fn needs_review(&self) -> bool {
+        let answered = self.is_agent()
+            && self.steps.last().is_some_and(|step| {
+                matches!(step.kind, WorkStepKindV1::Finish { answered: true, .. })
+                    && step.status == WorkStepStatus::Succeeded
+            });
         self.artifacts.iter().any(|artifact| {
             let edit = self
                 .user_artifacts
@@ -2274,7 +2282,9 @@ impl WorkExecutionFact {
                 Some(WorkArtifactDecision::Accepted) => false,
                 Some(WorkArtifactDecision::Rejected) => true,
                 None => {
-                    artifact.review != WorkOutputReview::Mechanical
+                    (artifact.review == WorkOutputReview::UserAcceptance
+                        || (!answered
+                            && artifact.review == WorkOutputReview::SourceMappedNeedsReview))
                         || edit.is_some_and(|u| u.edited_data.is_some())
                 }
             }
@@ -2899,6 +2909,14 @@ impl WorkExecutionFact {
                 }
             }
             if matches!(step.kind, WorkStepKindV1::Finish { .. }) {
+                if matches!(step.kind, WorkStepKindV1::Finish { answered: true, .. })
+                    && !self
+                        .artifacts
+                        .iter()
+                        .any(|a| matches!(a.data, WorkArtifactDataV1::Reply { .. }))
+                {
+                    return Err(WorkError::Invalid);
+                }
                 finished = true;
             }
         }

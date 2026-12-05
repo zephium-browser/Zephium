@@ -1771,7 +1771,7 @@ async fn an_overlong_field_is_rewritten_whole_before_the_object_is_published() {
         }
     }
     let run = scripted("Plan my trip", turns).await;
-    assert_eq!(run.status, WorkExecutionStatus::NeedsReview);
+    assert_eq!(run.status, WorkExecutionStatus::Completed);
     let plan = run
         .artifacts
         .iter()
@@ -1811,7 +1811,7 @@ async fn a_finish_held_for_uncited_reads_is_held_once() {
                 finish(),
             ],
             2 => {
-                assert!(seen.contains("Two or more sources"), "{seen}");
+                assert!(seen.contains("Create one structured result"), "{seen}");
                 vec![finish()]
             }
             _ => panic!("the run finished at turn 2: {seen}"),
@@ -1873,13 +1873,21 @@ async fn scripted_on(
     search: &dyn WorkPublicSearchProvider,
     browse: fn(WorkAgentBrowseRequest) -> WorkBrowserOutcome,
 ) -> WorkExecutionFact {
-    scripted_on_page(objective, client, search, |_, request| browse(request)).await
+    scripted_on_page(
+        objective,
+        client,
+        search,
+        crate::Shell::handle,
+        |_, request| browse(request),
+    )
+    .await
 }
 
 async fn scripted_on_page(
     objective: &str,
     client: Arc<dyn WorkModelClient>,
     search: &dyn WorkPublicSearchProvider,
+    dispatch: fn(&mut crate::Shell, crate::Command),
     browse: impl Fn(crate::work_runtime::WorkAttemptProbe, WorkAgentBrowseRequest) -> WorkBrowserOutcome
         + Send
         + Sync,
@@ -1904,7 +1912,7 @@ async fn scripted_on_page(
         page: lead.clone(),
         light: lead,
     };
-    let done = drive(
+    let done = super::work_planning_tests::drive_with(
         &mut shell,
         &queue,
         WorkLeadService::new(handle.clone()).run(
@@ -1916,6 +1924,7 @@ async fn scripted_on_page(
             |probe, request| std::future::ready(Ok(browse(probe, request))),
             |_| {},
         ),
+        dispatch,
     )
     .await
     .unwrap();
@@ -2094,7 +2103,7 @@ async fn a_lead_search_reads_the_engines_results_then_the_page_it_picks() {
         browse,
     )
     .await;
-    assert_eq!(run.status, WorkExecutionStatus::NeedsReview);
+    assert_eq!(run.status, WorkExecutionStatus::Completed);
     let evidence = &run.provider_evidence[0].evidence;
     assert_eq!(evidence.provider, WorkSearchProvider::Browser);
     assert_eq!(evidence.model, "duckduckgo");
@@ -2154,7 +2163,7 @@ async fn a_challenged_results_page_falls_back_to_the_models_own_search() {
         browse,
     )
     .await;
-    assert_eq!(run.status, WorkExecutionStatus::NeedsReview);
+    assert_eq!(run.status, WorkExecutionStatus::Completed);
     // The fallback's evidence belongs to the run under its browser grant.
     let evidence = &run.provider_evidence[0].evidence;
     assert_eq!(evidence.provider, WorkSearchProvider::Native);
@@ -2287,7 +2296,7 @@ async fn a_streamed_reply_claiming_a_check_waits_for_the_turns_reads() {
             1 => {
                 assert!(
                     seen.contains("headline calls the result finished or checked")
-                        || seen.contains("Not finished"),
+                        || seen.contains("Correct the failed web_fetch call"),
                     "{seen}"
                 );
                 vec![
@@ -2736,7 +2745,7 @@ async fn a_same_site_redirect_is_read_again_as_one_fresh_read_of_its_destination
         browse,
     )
     .await;
-    assert_eq!(run.status, WorkExecutionStatus::NeedsReview);
+    assert_eq!(run.status, WorkExecutionStatus::Completed);
     assert_eq!(
         reads(&run),
         [
@@ -2835,7 +2844,7 @@ async fn a_public_cross_site_redirect_is_isolated_and_chains_stop_at_their_bound
     }
     let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let run = scripted_search("Compare plans", turns, &browser_search(&asked), browse).await;
-    assert_eq!(run.status, WorkExecutionStatus::NeedsReview);
+    assert_eq!(run.status, WorkExecutionStatus::Completed);
     let urls: Vec<String> = reads(&run).into_iter().map(|(url, ..)| url).collect();
     // Each address is read once: the bound ends one chain, the loop another.
     assert_eq!(urls.len(), 8, "{urls:?}");
@@ -4286,10 +4295,7 @@ async fn a_failed_browser_catalog_keeps_stock_in_the_leads_fallback_detail_read(
         })).unwrap()}]))
     },|_|{})).await.unwrap();
     let execution = &done.executions[0];
-    assert!(matches!(
-        execution.status,
-        WorkExecutionStatus::Completed | WorkExecutionStatus::NeedsReview
-    ));
+    assert_eq!(execution.status, WorkExecutionStatus::Completed);
     let pick = execution
         .artifacts
         .iter()
@@ -4441,6 +4447,9 @@ async fn vault_refusals_fail_the_lead_turn_before_outbound_work_or_charge() {
 #[path = "work_result_tests.rs"]
 mod result_continuations;
 
+#[path = "work_rtx_replay_tests.rs"]
+mod rtx_replay;
+
 #[tokio::test]
 async fn gpu_comparison_reuses_public_reads_across_turns() {
     fn turns(turn: usize, seen: &str) -> Vec<WorkModelPart> {
@@ -4503,7 +4512,7 @@ async fn gpu_comparison_reuses_public_reads_across_turns() {
         .filter(|s| matches!(s.kind, WorkStepKindV1::Turn))
         .count();
     let pages = reads(&run).len();
-    assert_eq!(run.status, WorkExecutionStatus::NeedsReview);
+    assert_eq!(run.status, WorkExecutionStatus::Completed);
     assert!(run.artifacts.iter().any(|a| matches!(&a.data, WorkArtifactDataV1::Reply { text, .. } if text.contains("32 GB") && text.contains("24 GB"))));
     assert_eq!((pages, turns), (2, 4));
 }
@@ -4576,7 +4585,7 @@ async fn published_gpu_rows_and_reply_survive_destructive_revisions_and_duplicat
         turns,
     )
     .await;
-    assert_eq!(run.status, WorkExecutionStatus::NeedsReview);
+    assert_eq!(run.status, WorkExecutionStatus::Completed);
     let sheets: Vec<_> = run
         .artifacts
         .iter()
@@ -4659,7 +4668,7 @@ async fn public_walls_never_publish_findings_or_ask_and_a_good_source_can_finish
         },
     )
     .await;
-    assert_eq!(run.status, WorkExecutionStatus::NeedsReview);
+    assert_eq!(run.status, WorkExecutionStatus::Completed);
     assert_eq!(
         run.steps
             .iter()
@@ -4807,7 +4816,7 @@ async fn a_page_cannot_add_a_human_question_and_duplicate_calls_open_it_once() {
     })
     .await;
     assert_eq!(reads(&run).len(), 1);
-    assert_eq!(run.status, WorkExecutionStatus::NeedsReview);
+    assert_eq!(run.status, WorkExecutionStatus::Completed);
     assert!(run.steps.iter().all(|s| !matches!(
         s.kind,
         WorkStepKindV1::Ask { .. } | WorkStepKindV1::Confirm { .. }
@@ -4839,6 +4848,7 @@ async fn a_public_handoff_closes_only_its_native_page_scope() {
         "Check example.com for the memory capacity",
         Arc::new(Turns(turns)),
         &Search,
+        crate::Shell::handle,
         |probe, request| {
             assert!(probe.deadline() > std::time::Instant::now());
             assert_eq!(probe.cached_cancellation(), None);
@@ -4852,7 +4862,7 @@ async fn a_public_handoff_closes_only_its_native_page_scope() {
         },
     )
     .await;
-    assert_eq!(run.status, WorkExecutionStatus::NeedsReview);
+    assert_eq!(run.status, WorkExecutionStatus::Completed);
     assert_eq!(reads(&run).len(), 2);
     assert_eq!(
         run.steps
