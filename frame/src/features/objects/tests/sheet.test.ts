@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { fitColumns, pickOf, sheetWidth } from "../lib/sheet";
+import { fitColumns, pickOf, scales, sheetWidth } from "../lib/sheet";
 import type { SheetView } from "../lib/types";
 import { versus } from "../lib/versus";
 
@@ -68,4 +68,33 @@ test("a sheet stands as wide as its filled columns need, so none waits behind mo
   };
   expect(fitColumns(sheet, sheetWidth(sheet) - 44)).toEqual([1, 2, 3]);
   expect(fitColumns(sheet, sheetWidth(sheet) - 45)).not.toEqual([1, 2, 3]);
+});
+
+test("figures three or more things compare on draw bars to their column's largest, and only those", () => {
+  const sheet: SheetView = {
+    id: "gpus",
+    kind: "sheet",
+    columns: [
+      { label: "Card", kind: "entity" },
+      { label: "VRAM", kind: "number", unit: "GB", best: "max" },
+      { label: "Bandwidth", kind: "number", unit: "GB/s" },
+      { label: "Memory", kind: "text" },
+      { label: "Slots", kind: "number" },
+    ],
+    rows: [
+      { cells: ["RTX 5090", "32", "1,792", "GDDR7", "2"] },
+      { cells: ["RTX 4090", "24", "1008", "GDDR6X", "2"] },
+      { cells: ["RTX 3090", "24", "", "GDDR6X", "2"] },
+      { cells: ["RX 7900 XTX", "24", "960", "GDDR6", "2"] },
+    ],
+  };
+  // Bandwidth has three figures (one unknown); slots are all equal; text never draws.
+  expect(scales(sheet)).toEqual([null, 32, 1792, null, null]);
+  expect(scales({ ...sheet, rows: sheet.rows.slice(0, 2) })).toEqual([
+    null,
+    null,
+    null,
+    null,
+    null,
+  ]);
 });

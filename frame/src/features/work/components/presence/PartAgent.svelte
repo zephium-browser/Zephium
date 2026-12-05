@@ -1,33 +1,16 @@
 <script lang="ts">
-  import { Character, type Mood } from "$shared/ui/presence";
+  import { Shimmer } from "$shared/ui/presence";
   import type { PartView } from "../../lib/canvas-model";
   import * as m from "$shared/i18n/messages";
 
   /**
-   * The helper that owns a part, at the part's top-right, away from the
-   * part's own mark: its face and one word for what it does now.
+   * What the part's helper does now, in one word at the part's top-right.
+   * No face of its own: the lead is the one character on the canvas, and a
+   * working part's word carries the light instead.
    */
   let { part }: { part: Pick<PartView, "helper" | "state" | "now" | "summary"> } = $props();
 
-  const DOING: Record<PartView["helper"], Mood> = {
-    browser: "reading",
-    research: "searching",
-    computer: "working",
-    connection: "working",
-    lead: "reading",
-  };
   const working = $derived(part.state === "running");
-  const mood = $derived<Mood>(
-    part.state === "waiting"
-      ? "waiting"
-      : working
-        ? part.now?.startsWith(m.work_line_searching())
-          ? "searching"
-          : DOING[part.helper]
-        : part.state === "done"
-          ? "done"
-          : "rest",
-  );
   const word = (now: string | undefined) => {
     if (!now) return m.work_line_thinking();
     if (now.startsWith(m.work_line_searching())) return m.work_line_searching();
@@ -52,8 +35,9 @@
 <!-- A part that could not finish says so once, in its own row, with its one remedy: no second voice here. -->
 {#if part.state !== "failed" && part.state !== "stopped"}
   <span class="part-agent {part.state}" title={said}>
-    <span class="face"><Character kind={part.helper} {mood} size={16} /></span>
-    <span class="said">{said}</span>
+    <span class="said"
+      >{#if working}<Shimmer text={said} />{:else}{said}{/if}</span
+    >
   </span>
 {/if}
 
@@ -69,12 +53,6 @@
     line-height: 16px;
     pointer-events: none;
     animation: agent-in var(--motion-fast) var(--ease-out);
-  }
-
-  .face {
-    display: grid;
-    flex: none;
-    place-items: center;
   }
 
   .said {

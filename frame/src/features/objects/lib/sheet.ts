@@ -71,6 +71,24 @@ export function bests(sheet: Pick<SheetView, "columns" | "rows">): Set<string>[]
   });
 }
 
+/**
+ * Each column's largest figure when three or more things compare on it and
+ * they differ: their cells draw a bar to that scale. Null where a bar would
+ * say nothing (fewer figures, all equal, a negative among them).
+ */
+export function scales(sheet: Pick<SheetView, "columns" | "rows">): (number | null)[] {
+  return sheet.columns.map((column, index) => {
+    if (!numeric(column) || column.kind === "percent") return null;
+    const numbers = sheet.rows.flatMap((row) => {
+      const value = cellOrder(column, row.cells[index] ?? "");
+      return typeof value === "number" ? [value] : [];
+    });
+    if (numbers.length < 3 || numbers.some((value) => value < 0)) return null;
+    const top = Math.max(...numbers);
+    return top > 0 && numbers.some((value) => value !== top) ? top : null;
+  });
+}
+
 /** The host a link reads as: no scheme, no www. */
 export function host(url: string): string {
   try {

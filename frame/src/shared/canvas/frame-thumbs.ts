@@ -160,6 +160,24 @@ function releaseLater(after: number) {
   }, after);
 }
 
+/**
+ * A live run decodes a new frame for every look at a page, and the webview's
+ * cache keeps each one while the screen keeps changing. Once a budget's worth
+ * has been decoded since the last release, the cache is emptied right away.
+ */
+let fresh = 0;
+const TRIM_MS = 15_000;
+function trimWhileLive(bytes: number) {
+  fresh += bytes;
+  if (fresh < BUDGET || Date.now() - releasedAt < TRIM_MS) return;
+  fresh = 0;
+  releasedAt = Date.now();
+  void commands
+    .workReleaseMemory(true)
+    .then(() => commands.workReleaseMemory(false))
+    .catch(() => false);
+}
+
 function evict() {
   for (const [key, entry] of kept) {
     if (held <= BUDGET) return;
@@ -190,6 +208,7 @@ function frameThumbnail(url: string, width: number): Promise<Decoded> {
     entry.bytes = bitmap.width * bitmap.height * 4;
     held += entry.bytes;
     evict();
+    trimWhileLive(entry.bytes);
   });
   return entry.bitmap;
 }

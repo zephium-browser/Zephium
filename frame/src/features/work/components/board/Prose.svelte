@@ -1,6 +1,6 @@
 <script lang="ts">
   import LazyView from "$shared/ui/LazyView";
-  import { stillWhenUnseen } from "$shared/lib/still";
+  import { Shimmer } from "$shared/ui/presence";
   import { loadCodeBlock } from "$shared/ui/data/Code";
   import type { DocumentNodeView as Node, EvidenceReference } from "$shared/ui/data/Artifact";
   import type { ProseBlock } from "../../lib/board/types";
@@ -59,9 +59,8 @@
   >{/snippet}
 
 {#if block.state === "pending"}
-  <div class="pending" role="status" use:stillWhenUnseen>
-    <p class="label">{block.pending || m.work_board_pending()}</p>
-    <span class="line"></span><span class="line"></span><span class="line short"></span>
+  <div class="pending" role="status">
+    <p class="label"><Shimmer text={block.pending || m.work_board_pending()} /></p>
   </div>
 {:else}
   <div class="prose">
@@ -213,42 +212,9 @@
     font-style: italic;
   }
 
-  .pending {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
   .label {
     margin: 0 0 4px;
     color: var(--color-muted);
     font-size: var(--text-body);
-  }
-
-  /* Skeleton lines exist only while the run is live: they breathe, then give way to the answer. */
-  .line {
-    block-size: 10px;
-    inline-size: 100%;
-    border-radius: var(--radius-capsule);
-    background: var(--color-fill);
-    animation: breathe calc(var(--motion-page) * 3) var(--ease-in-out) infinite alternate;
-  }
-
-  .pending:global([data-still]) .line {
-    animation-play-state: paused;
-  }
-
-  .line.short {
-    inline-size: 60%;
-  }
-
-  @keyframes breathe {
-    from {
-      opacity: 0.55;
-    }
-
-    to {
-      opacity: 1;
-    }
   }
 </style>

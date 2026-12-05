@@ -848,3 +848,41 @@ test("an answered run that read pages closes on Done and how many it drew on, wh
   await screen.unmount();
   session.dispose();
 });
+
+test("docked, a run's ending is told once as it finishes, never again when the desk is re-entered", async () => {
+  const finished = (): WorkExecutionFact => {
+    const done = agentRun("completed");
+    done.steps = [
+      ...done.steps!,
+      {
+        id: "read-0",
+        turn: 2,
+        kind: { kind: "read", url: "https://www.nvidia.com/rtx-5090/" },
+        status: "succeeded",
+      },
+      {
+        id: "finish",
+        turn: 3,
+        kind: { kind: "finish", followups: [] },
+        status: "succeeded",
+        note: "Compared four cards.",
+      },
+    ];
+    return done;
+  };
+  const session = new WorkSession("profile");
+  session.selected = "objective";
+  session.projection = { ...structuredClone(projection), executions: [agentRun("running")] };
+  const watched = await render(AgentLine, { session, docked: true });
+  await expect.poll(() => watched.container.querySelector(".line")).not.toBeNull();
+  session.projection = { ...structuredClone(projection), executions: [finished()] };
+  await expect.element(watched.getByText("Done · 1 source", { exact: true })).toBeVisible();
+  await watched.unmount();
+  // Back on the desk later: the finished run is folded, its ending not told a second time.
+  const again = await render(AgentLine, { session, docked: true });
+  await new Promise((done) => setTimeout(done, 300));
+  expect(again.container.querySelector(".line")).toBeNull();
+  expect(again.container.textContent).not.toContain("Done · 1 source");
+  await again.unmount();
+  session.dispose();
+});

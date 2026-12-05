@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import { slide } from "svelte/transition";
+  import { SvelteSet } from "svelte/reactivity";
   import { reducedMotion } from "$shared/lib/motion";
   import type { WorkSession } from "$domain/work";
   import { commands } from "$shared/ipc/bindings";
@@ -585,9 +586,18 @@
   const restKey = $derived(calm ? `${execution?.id ?? ""}:${execution?.status ?? ""}` : null);
   const REST_MS = 8000;
   let hovering = $state(false);
+  /**
+   * Runs this line saw at work. Only their finish is announced; a run already
+   * finished when the line appears (the desk re-entered) rests at once.
+   */
+  const witnessed = new SvelteSet<string>();
   $effect(() => {
-    void restKey;
-    untrack(() => (resting = false));
+    if (execution && !restKey) witnessed.add(execution.id);
+  });
+  $effect(() => {
+    const key = restKey;
+    const id = execution?.id;
+    untrack(() => (resting = !!key && !!id && !witnessed.has(id)));
   });
   $effect(() => {
     if (!restKey || resting || expanded || hovering) return;
