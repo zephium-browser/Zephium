@@ -369,27 +369,26 @@
       y: (at.y + head.y - box.y + head.height / 2) * view.zoom + view.y,
     };
   }
-  /** What is drawn on the canvas, each thing by the room it takes; a map by all it draws. */
+  /** The room a node takes on the canvas; a map by all it draws. */
+  function nodeBox(node: WorkNode): Rect {
+    const at = absolutePosition(node, nodes);
+    const search = isItemNode(node) ? node.data.search : undefined;
+    if (search) {
+      const drawn = search.map?.content ?? search.box;
+      return {
+        x: at.x + drawn.x - search.box.x,
+        y: at.y + drawn.y - search.box.y,
+        width: drawn.width,
+        height: drawn.height,
+      };
+    }
+    const width = node.width ?? node.measured?.width ?? 280;
+    const height = node.height ?? node.measured?.height ?? 160;
+    return { ...at, width, height };
+  }
+  /** What is drawn on the canvas, each thing by the room it takes. */
   function contentBoxes() {
-    return nodes.flatMap((node) => {
-      if (!isItemNode(node) || node.hidden) return [];
-      const at = absolutePosition(node, nodes);
-      const search = node.data.search;
-      if (search) {
-        const drawn = search.map?.content ?? search.box;
-        return [
-          {
-            x: at.x + drawn.x - search.box.x,
-            y: at.y + drawn.y - search.box.y,
-            width: drawn.width,
-            height: drawn.height,
-          },
-        ];
-      }
-      const width = node.width ?? node.measured?.width ?? 280;
-      const height = node.height ?? node.measured?.height ?? 160;
-      return [{ ...at, width, height }];
-    });
+    return nodes.flatMap((node) => (isItemNode(node) && !node.hidden ? [nodeBox(node)] : []));
   }
   /**
    * Where a desk opens: all it holds when that still reads, else the map
@@ -470,20 +469,31 @@
   });
   /** Fit frames the selection, else everything. */
   function frameFit(): true {
+    took++;
     authority.take(viewRevision);
     onzooming?.(true);
     following = true;
     homed = false;
     arriving = null;
     pendingReveal = null;
-    // Fit takes in the selection, else everything on the desk, between the field and the island.
+    // Fit takes in the selection, else the one open map, else everything, between the field and the island.
     const chosen = selectionBounds();
-    deskFit = deskLayout && !chosen ? {} : undefined;
+    const open = nodes.filter((node) => isItemNode(node) && node.data.search?.map);
+    const map = !chosen && open.length === 1 ? open[0]! : null;
+    deskFit = deskLayout && !chosen && !map ? {} : undefined;
     if (deskFit) return true;
-    const all = chosen ?? bounds(contentBoxes());
-    if (all)
-      steer(fitContent(all, deskRoom(), zoomRange.min), reducedMotion() ? 0 : duration("slow"));
+    const all = chosen ?? (map ? null : bounds(contentBoxes()));
+    const view = all ? fitContent(all, deskRoom(), zoomRange.min) : map && mapFit(map);
+    if (view) steer(view, reducedMotion() ? 0 : duration("slow"));
     return true;
+  }
+  /** A map seen as it arrives when all it draws stands in the room that way; else all of it fitted. */
+  function mapFit(node: WorkNode) {
+    const view = mapView(node);
+    const box = nodeBox(node);
+    return view && !reveal(box, view, deskRoom(), 0)
+      ? view
+      : fitContent(box, deskRoom(), zoomRange.min);
   }
   setContext(canvasFocusResult, center);
   const HOME_SETTLE = 1500;
@@ -929,8 +939,14 @@
     zoom: (direction: -1 | 0 | 1) => void;
     followAgent: () => boolean;
     resumeFollow: () => void;
-    /** Brings a canvas rect into view by the least pan, at the zoom the person reads at; never while they move. */
-    bring: (rect: Rect) => void;
+    /**
+     * Brings a node (once placed and measured) or a canvas rect into view by one least pan
+     * at the person's zoom, between the canvas's top and bottom insets, after any move under
+     * way settles. Refused, resolving false, once the person takes the camera after `since`.
+     */
+    bring: (target: string | Rect, since?: number) => Promise<boolean>;
+    /** How often the person has taken the camera: a `since` for a later `bring`. */
+    moves: () => number;
   };
   function selectionBounds(only?: readonly string[]) {
     const ids = (only ?? selection).filter((id) =>
@@ -964,10 +980,27 @@
       ?.querySelector<HTMLElement>(`.svelte-flow__node[data-id="${CSS.escape(id)}"]`)
       ?.focus({ preventScroll: true });
   }
-  function bring(rect: Rect) {
-    if (authority.disposed || authority.local || moving) return;
-    const next = reveal(rect, cameraView(), deskRoom());
-    if (next) glide({ view: next, ms: glideMs(reducedMotion(), duration("page")) });
+  const BRING_WAIT_MS = 2000;
+  function bring(target: string | Rect, since = took): Promise<boolean> {
+    const until = performance.now() + BRING_WAIT_MS;
+    return new Promise((done) => {
+      const attempt = () => {
+        if (authority.disposed || took !== since) return done(false);
+        const node = typeof target === "string" ? nodeFor(target) : undefined;
+        const placed =
+          typeof target !== "string" ||
+          (node && !node.hidden && (node.width ?? node.measured?.width));
+        if (!placed || !camera || !canvasWidth || !canvasHeight || authority.local || moving) {
+          if (performance.now() < until) requestAnimationFrame(attempt);
+          else done(false);
+          return;
+        }
+        const next = reveal(node ? nodeBox(node) : (target as Rect), cameraView(), deskRoom());
+        if (next) glide({ view: next, ms: glideMs(reducedMotion(), duration("page")) });
+        done(true);
+      };
+      attempt();
+    });
   }
   /** Where a client point lands on the canvas, so a drop keeps its place. */
   function flowPosition(clientX: number, clientY: number): CanvasPosition | null {
@@ -997,6 +1030,7 @@
       followAgent: () => following,
       resumeFollow,
       bring,
+      moves: () => took,
     });
   });
 
@@ -1220,8 +1254,11 @@
     remove: (id: string) => onareaedit?.(id.slice("area:".length), { kind: "remove" }),
   });
   // Zoom: Ctrl (⌘ on macOS) with the wheel or a pinch at the pointer, the zoom keys at the middle.
+  /** How often the person has taken the camera. */
+  let took = 0;
   /** The person took the camera: nothing the canvas was doing by itself goes on. */
   function tookCamera() {
+    took++;
     deskFit = undefined;
     authority.take(viewRevision);
     onzooming?.(false);

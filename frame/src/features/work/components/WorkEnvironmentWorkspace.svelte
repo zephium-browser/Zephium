@@ -159,6 +159,7 @@
     cableLinks,
     landing,
   } from "../lib/desk-agents";
+  import type { DeskCamera } from "../lib/desk-camera";
   let {
     session,
     startAgent = false,
@@ -180,6 +181,7 @@
     onenteragent,
     oncomposer,
     onfocusstop,
+    oncamera,
     onagents,
     ondeskwork,
     oncanvasready,
@@ -216,6 +218,8 @@
     onenteragent?: () => void;
     oncomposer?: (composer: DeskComposer | null) => void;
     onfocusstop?: (focus: (id: string) => void) => void;
+    /** The desk's camera, once the canvas stands, for bringing new things into view. */
+    oncamera?: (camera: DeskCamera) => void;
     /** The agents standing on this desk, as the desk around it counts them. */
     onagents?: (groups: readonly CanvasSearchGroup[]) => void;
     /** Where this desk's agent work stands, so its searches stand clear of it. */
@@ -294,6 +298,8 @@
     centreRequest: (id: string) => void;
     settle: (id: string, span?: number, request?: string) => void;
     followAgent: () => boolean;
+    bring: (target: string, since?: number) => Promise<boolean>;
+    moves: () => number;
   }>();
   let selectedIds = $state.raw<string[]>([]);
   let canvasSelection = $state.raw<string[]>([]);
@@ -3166,6 +3172,18 @@
     const canvas = canvasRef;
     if (!canvas) return;
     onfocusstop?.(canvas.focusStop);
+    oncamera?.({
+      bring: (target, since) =>
+        canvas.bring(
+          "search" in target
+            ? searchGroupId(target.search)
+            : "agent" in target
+              ? agentCardId(target.agent)
+              : target.item,
+          since,
+        ),
+      moves: canvas.moves,
+    });
     oncanvasready?.(() => {
       if (firstSearch) canvas.focusStop(firstSearch);
       else if (items[0]) canvas.focusCard(items[0].id);

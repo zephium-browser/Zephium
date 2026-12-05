@@ -194,3 +194,120 @@ test("Space-drag in the select tool pans the desk and releases the camera", asyn
     await screen.unmount();
   }
 });
+
+const note = (id: string, title: string): CanvasItem => ({
+  id,
+  type: "note",
+  title,
+  kind: "Notes",
+  detail: "",
+  status: "",
+});
+
+type Bring = {
+  bring: (
+    target: string | { x: number; y: number; width: number; height: number },
+    since?: number,
+  ) => Promise<boolean>;
+  moves: () => number;
+};
+
+async function bringCanvas() {
+  await page.viewport(1200, 800);
+  let api: Bring | undefined;
+  const positions = {
+    first: { x: 0, y: 0 },
+    late: { x: 1700, y: 1100 },
+    later: { x: -1400, y: 900 },
+  };
+  const screen = await render(WorkCanvas, {
+    items: [note("first", "Plan")],
+    links: [],
+    authoritative: new Set<string>(),
+    deskLayout: true,
+    initialView: { positions, viewport: { x: 40, y: 80, zoom: 0.75 } },
+    fitTopInset: 120,
+    fitBottomInset: 160,
+    expose: (next: Bring) => (api = next),
+    oninspect: vi.fn(),
+  });
+  screen.container.style.width = "1200px";
+  screen.container.style.height = "800px";
+  await expect.poll(() => api).toBeDefined();
+  await expect.poll(() => screen.container.querySelector(".svelte-flow__pane")).not.toBeNull();
+  await new Promise((done) => setTimeout(done, 300));
+  const host = () => screen.container.getBoundingClientRect();
+  const drawn = (id: string) => {
+    const rect = screen.container
+      .querySelector(`.svelte-flow__node[data-id="${id}"]`)
+      ?.getBoundingClientRect();
+    const origin = host();
+    return rect
+      ? {
+          left: rect.left - origin.left,
+          top: rect.top - origin.top,
+          right: rect.right - origin.left,
+          bottom: rect.bottom - origin.top,
+          width: rect.width,
+        }
+      : null;
+  };
+  const inRoom = (id: string) => {
+    const rect = drawn(id);
+    return (
+      !!rect && rect.left >= 0 && rect.right <= 1200 && rect.top >= 120 && rect.bottom <= 800 - 160
+    );
+  };
+  return { screen, api: () => api!, drawn, inRoom };
+}
+
+test("bring waits for a new card to be placed and measured, then pans it between the field and the island at the person's zoom", async () => {
+  document.documentElement.dataset.reduceMotion = "true";
+  const { screen, api, drawn, inRoom } = await bringCanvas();
+  const width = drawn("first")!.width;
+  const since = api().moves();
+  const brought = api().bring("late", since);
+  await new Promise((done) => setTimeout(done, 200));
+  await screen.rerender({ items: [note("first", "Plan"), note("late", "Flights")] });
+  expect(await brought).toBe(true);
+  await expect.poll(() => inRoom("late")).toBe(true);
+  expect(drawn("late")!.width).toBeCloseTo(width, 0);
+  // Already in view, nothing moves.
+  const still = drawn("late");
+  expect(await api().bring("late")).toBe(true);
+  await new Promise((done) => setTimeout(done, 100));
+  expect(drawn("late")).toEqual(still);
+  // With motion, one glide brings the next.
+  document.documentElement.dataset.reduceMotion = "false";
+  const next = api().bring("later");
+  await screen.rerender({
+    items: [note("first", "Plan"), note("late", "Flights"), note("later", "Hotels")],
+  });
+  expect(await next).toBe(true);
+  await expect.poll(() => inRoom("later"), { timeout: 2000 }).toBe(true);
+  expect(drawn("later")!.width).toBeCloseTo(width, 0);
+  expect(await api().bring("never")).toBe(false);
+  await screen.unmount();
+});
+
+test("bring yields to a camera the person moved after the request", async () => {
+  document.documentElement.dataset.reduceMotion = "true";
+  const { screen, api, drawn, inRoom } = await bringCanvas();
+  const since = api().moves();
+  const brought = api().bring("late", since);
+  screen.container
+    .querySelector(".svelte-flow__pane")!
+    .dispatchEvent(
+      new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 30, deltaY: 60 }),
+    );
+  await expect.poll(() => api().moves()).toBeGreaterThan(since);
+  await screen.rerender({ items: [note("first", "Plan"), note("late", "Flights")] });
+  expect(await brought).toBe(false);
+  await new Promise((done) => setTimeout(done, 300));
+  expect(drawn("late") === null || !inRoom("late")).toBe(true);
+  // A request sent as the person's move settles comes into view once it has.
+  expect(await api().bring("late", api().moves())).toBe(true);
+  await expect.poll(() => inRoom("late")).toBe(true);
+  document.documentElement.dataset.reduceMotion = "false";
+  await screen.unmount();
+});

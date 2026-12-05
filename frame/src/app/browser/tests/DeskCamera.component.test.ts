@@ -695,8 +695,9 @@ test("a follow-up native joins to a map's thread leaves that map whole, the foll
 }, 60_000);
 
 /** Everything drawn on the desk, in the window's pixels. */
-function drawnBounds() {
-  const boxes = [...document.querySelectorAll<HTMLElement>(".work-canvas .svelte-flow__node")]
+function drawnBounds(within: string) {
+  const boxes = [...document.querySelectorAll<HTMLElement>(within)]
+    .flatMap((node) => [node, ...node.querySelectorAll<HTMLElement>("*")])
     .map((node) => node.getBoundingClientRect())
     .filter((box) => box.width > 0 && box.height > 0);
   return {
@@ -711,7 +712,7 @@ for (const [width, height] of [
   [1280, 803],
   [1680, 1000],
 ] as const)
-  test(`Fit to Content holds the whole desk between the field and the island, ${width}`, async () => {
+  test(`Fit to Content holds the open map whole between the field and the island, ${width}`, async () => {
     await page.viewport(width, height);
     const screen = await openDesk(searches());
     emitNativeEvent("uiCommand", "desk.fit");
@@ -721,8 +722,43 @@ for (const [width, height] of [
       .querySelector<HTMLElement>(".switch[data-field-dock]")!
       .getBoundingClientRect();
     const island = document.querySelector<HTMLElement>("[data-island]")!.getBoundingClientRect();
-    const drawn = drawnBounds();
+    await expect
+      .poll(() => document.querySelectorAll(".work-canvas .map-piece").length)
+      .toBeGreaterThan(4);
+    const drawn = drawnBounds(
+      `.work-canvas .svelte-flow__node[data-id="desk-search:q-${QUERIES.length}"]`,
+    );
     await page.screenshot({ path: `../../../../../target/desk-fit/fit-${width}.png` });
+    expect(drawn.top).toBeGreaterThanOrEqual(dock.bottom);
+    expect(drawn.left).toBeGreaterThanOrEqual(room.left);
+    expect(drawn.right).toBeLessThanOrEqual(room.right);
+    expect(drawn.bottom).toBeLessThanOrEqual(island.top);
+    screen.unmount();
+  });
+
+for (const [width, height] of [
+  [900, 600],
+  [1000, 560],
+] as const)
+  test(`Fit holds a map too big to arrive whole inside the field, the island and the window, ${width}`, async () => {
+    await page.viewport(width, height);
+    const screen = await openDesk([
+      mapSearchWire({ id: "q-big", text: "how tides work", at: BASE, list: TIDES }),
+      mapSearchWire({
+        id: "q-small",
+        text: "linear changelog",
+        at: BASE - 10 * minute,
+        list: [dest("s0", 0), dest("s1", 1)],
+      }),
+    ]);
+    emitNativeEvent("uiCommand", "desk.fit");
+    await settle(1600);
+    const room = canvas().getBoundingClientRect();
+    const dock = document
+      .querySelector<HTMLElement>(".switch[data-field-dock]")!
+      .getBoundingClientRect();
+    const island = document.querySelector<HTMLElement>("[data-island]")!.getBoundingClientRect();
+    const drawn = drawnBounds('.work-canvas .svelte-flow__node[data-id="desk-search:q-big"]');
     expect(drawn.top).toBeGreaterThanOrEqual(dock.bottom);
     expect(drawn.left).toBeGreaterThanOrEqual(room.left);
     expect(drawn.right).toBeLessThanOrEqual(room.right);
