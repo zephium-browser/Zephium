@@ -3494,6 +3494,8 @@
   "space_name_placeholder": "Arbeit, Lesen, Nebenprojekt…",
   "space_icon": "Symbol",
   "essential_icon_title": "Symbol ändern",
+  "essential_icon_invalid": "Gib ein Emoji ein oder wähle ein Symbol.",
+  "essential_icon_save_failed": "Das Symbol konnte nicht gespeichert werden. Deine Auswahl ist noch da. Versuche es erneut.",
   "space_symbol": "Symbol {index}",
   "space_emoji_placeholder": "Oder gib ein Emoji ein",
   "space_color": "Farbe",

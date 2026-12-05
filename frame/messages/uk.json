@@ -3494,6 +3494,8 @@
   "space_name_placeholder": "Робота, Читання, Побічний проєкт…",
   "space_icon": "Значок",
   "essential_icon_title": "Змінити значок",
+  "essential_icon_invalid": "Введіть один емодзі або виберіть символ.",
+  "essential_icon_save_failed": "Не вдалося підтвердити зміну значка. Ваш вибір збережено. Спробуйте ще раз.",
   "space_symbol": "Символ {index}",
   "space_emoji_placeholder": "Або введіть емодзі",
   "space_color": "Колір",

@@ -3494,6 +3494,8 @@
   "space_name_placeholder": "Çalışma, Okuma, Yan proje…",
   "space_icon": "Simge",
   "essential_icon_title": "Simgeyi değiştir",
+  "essential_icon_invalid": "Bir emoji girin veya bir simge seçin.",
+  "essential_icon_save_failed": "Simge değişikliği doğrulanamadı. Seçiminiz hâlâ burada. Tekrar deneyin.",
   "space_symbol": "Sembol {index}",
   "space_emoji_placeholder": "Ya da bir emoji yazın",
   "space_color": "Renk",

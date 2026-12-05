@@ -3378,12 +3378,12 @@ export type TabMenuContext = {
 	page: boolean,
 	can_split: boolean,
 	essential: boolean,
-	/**  A mark the person chose for this Essential, so Reset can be offered. */
-	custom_icon: boolean,
 	/**  Other open tabs exist to close. */
 	others: boolean,
 	/**  Open tabs follow this one. */
 	below: boolean,
+	/**  A mark the person chose for this Essential, so Reset can be offered. */
+	custom_icon: boolean,
 	/**  The person muted this tab. */
 	muted: boolean,
 	/**  The document whose camera or microphone is in use. */

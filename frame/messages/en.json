@@ -3537,6 +3537,8 @@
   "space_name_placeholder": "Work, Reading, Side project…",
   "space_icon": "Icon",
   "essential_icon_title": "Change icon",
+  "essential_icon_invalid": "Enter one emoji, or choose a symbol.",
+  "essential_icon_save_failed": "The icon change could not be confirmed. Your selection is still here. Try again.",
   "space_symbol": "Symbol {index}",
   "space_emoji_placeholder": "Or type an emoji",
   "space_color": "Color",

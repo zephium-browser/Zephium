@@ -3494,6 +3494,8 @@
   "space_name_placeholder": "Travail, Lecture, Projet perso…",
   "space_icon": "Icône",
   "essential_icon_title": "Changer l’icône",
+  "essential_icon_invalid": "Saisissez un emoji ou choisissez un symbole.",
+  "essential_icon_save_failed": "Le changement d’icône n’a pas pu être confirmé. Votre sélection est conservée. Réessayez.",
   "space_symbol": "Symbole {index}",
   "space_emoji_placeholder": "Ou saisissez un emoji",
   "space_color": "Couleur",
