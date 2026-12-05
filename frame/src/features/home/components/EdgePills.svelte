@@ -5,7 +5,7 @@
     ArrowRight01Icon,
     ArrowUp01Icon,
   } from "@hugeicons/core-free-icons";
-  import type { CanvasSearchGroup, Viewport } from "$shared/canvas";
+  import type { CanvasSearchGroup, Rect, Viewport } from "$shared/canvas";
   import Chip from "$shared/ui/Chip";
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
@@ -14,16 +14,23 @@
   /**
    * One pill on each edge past which something on the desk stands, counting
    * what is there, in a clear gutter at that edge; never over anything drawn.
+   * `camera` is where the desk rests: while it moves the pills step aside and
+   * stand again once it rests.
    */
   let {
     groups,
+    avoid = [],
     camera,
+    moving = false,
     top,
     bottom,
     onreveal,
   }: {
     groups: readonly CanvasSearchGroup[];
+    /** Whatever else is drawn on the desk, its cards and runs, in canvas space. */
+    avoid?: readonly Rect[];
     camera: Viewport | null;
+    moving?: boolean;
     top: number;
     bottom: number;
     onreveal: (group: string) => void;
@@ -35,7 +42,7 @@
     if (!camera || !width || !height) return [];
     const room = { width, height, top, bottom };
     const seen = groups.map((group) => ({ id: group.id, box: drawn(group) }));
-    const taken = seen.map(({ box }) => onScreen(box, camera));
+    const taken = [...seen.map(({ box }) => box), ...avoid].map((box) => onScreen(box, camera));
     return [...outside(seen, camera, room)].flatMap(([side, { count, nearest }]) => {
       const spot = pillSpot(side, room, taken);
       return spot ? [{ side, count, nearest, spot }] : [];
@@ -55,7 +62,12 @@
   };
 </script>
 
-<div class="pills" bind:clientWidth={width} bind:clientHeight={height}>
+<div
+  class="pills"
+  data-moving={moving || undefined}
+  bind:clientWidth={width}
+  bind:clientHeight={height}
+>
   {#each pills as { side, count, nearest, spot } (side)}
     <span
       class="pill"
@@ -87,6 +99,12 @@
     align-items: center;
     pointer-events: auto;
     animation: show var(--motion-base) var(--ease-out) both;
+    transition: opacity var(--motion-fast) var(--ease-out);
+  }
+
+  .pills[data-moving] .pill {
+    opacity: 0;
+    pointer-events: none;
   }
 
   .pill[data-side="top"],
@@ -103,6 +121,7 @@
   @media (prefers-reduced-motion: reduce) {
     .pill {
       animation: none;
+      transition: none;
     }
   }
 </style>

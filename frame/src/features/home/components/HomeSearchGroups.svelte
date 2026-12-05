@@ -26,8 +26,10 @@
     top,
     bottom,
     camera = null,
+    moving = false,
     extra = [],
     work = null,
+    deskCamera = null,
   }: {
     stage: HomeSearchStage;
     children: Snippet<[readonly CanvasSearchGroup[], CanvasKeyboard, string | null, boolean]>;
@@ -37,8 +39,15 @@
     bottom: number;
     /** Where the canvas the groups are drawn on is seen from, once it has settled. */
     camera?: Viewport | null;
+    /** The person is moving the camera: `camera` is where it last rested. */
+    moving?: boolean;
     /** What else stands on the desk beside its moments, counted at its edges too. */
     extra?: readonly CanvasSearchGroup[];
+    /** The desk's camera: keeps a search just gone to in view while it settles. */
+    deskCamera?: {
+      bring: (target: { search: string }, since?: number) => Promise<boolean>;
+      moves: () => number;
+    } | null;
     /** The desk's agent work: where it stands, how many requests it has, when the newest was asked. */
     work?: DeskWork | null;
   } = $props();
@@ -248,6 +257,55 @@
       };
     }),
   );
+  /**
+   * The search just gone to and where it was drawn: its lane can still move as
+   * its thread and map arrive, and the camera brings it back each time until it
+   * rests a moment, unless the person has moved the camera since.
+   */
+  let arriving: { search: string; since: number; drawn: string; until: number } | null = null;
+  const ARRIVING_MS = 1600;
+  const drawnKey = (search: string) => {
+    const group = groups.find((one) => one.id === idFor(search));
+    const box = group ? (group.map?.content ?? group.box) : null;
+    return box ? `${box.x} ${box.y} ${box.width} ${box.height}` : "";
+  };
+  let arrivedSerial = untrack(() => stage.centre?.serial ?? null);
+  $effect.pre(() => {
+    const centre = stage.centre;
+    if (!centre || centre.serial === arrivedSerial) return;
+    arrivedSerial = centre.serial;
+    untrack(() => {
+      arriving = deskCamera
+        ? {
+            search: centre.search,
+            since: deskCamera.moves(),
+            drawn: drawnKey(centre.search),
+            until: performance.now() + ARRIVING_MS,
+          }
+        : null;
+    });
+  });
+  $effect(() => {
+    void groups;
+    untrack(() => {
+      const held = arriving;
+      if (!held || !deskCamera) return;
+      if (performance.now() > held.until) {
+        arriving = null;
+        return;
+      }
+      const drawn = drawnKey(held.search);
+      if (!drawn || drawn === held.drawn) return;
+      // First drawn now: the canvas frames it as it lands.
+      const landed = !held.drawn;
+      held.drawn = drawn;
+      held.until = performance.now() + ARRIVING_MS;
+      if (landed) return;
+      void deskCamera.bring({ search: held.search }, held.since).then((moved) => {
+        if (!moved && arriving === held) arriving = null;
+      });
+    });
+  });
   const order = $derived(
     stage.threads.flatMap((thread) => thread.moments.map((moment) => moment.id)),
   );
@@ -293,7 +351,9 @@
 <div class="edges" bind:this={host}>
   <EdgePills
     groups={extra.length ? [...groups, ...extra] : groups}
+    avoid={work?.boxes}
     {camera}
+    {moving}
     {top}
     {bottom}
     onreveal={(group) => {

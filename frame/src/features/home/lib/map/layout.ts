@@ -384,9 +384,11 @@ function layOnce(
     const reading = search.state === "reading";
     const trunk = Math.max(birth.trunk, rootHeight / 2);
     const root = { x: 0, y: trunk - rootHeight / 2, width: MAP.root.width, height: rootHeight };
+    const handle = handleOf(search, root, true);
+    const bottom = handle ? handle.box.y + handle.box.height : root.y + root.height;
     return {
       width: MAP.root.width + (reading ? MAP.stub : 0),
-      height: Math.max(trunk * 2, rootHeight),
+      height: Math.max(trunk * 2, bottom),
       trunk,
       root,
       head,
@@ -396,8 +398,13 @@ function layOnce(
       paths: [],
       stub: reading ? { x: MAP.root.width, y: trunk, width: MAP.stub, height: 0 } : null,
       rest: null,
-      content: { ...root, width: MAP.root.width + (reading ? MAP.stub : 0) },
-      handle: handleOf(search, root, true),
+      // The results handle under the search is drawn too: what stands clear of the map clears it.
+      content: {
+        ...root,
+        width: MAP.root.width + (reading ? MAP.stub : 0),
+        height: bottom - root.y,
+      },
+      handle,
       social: [],
     };
   }

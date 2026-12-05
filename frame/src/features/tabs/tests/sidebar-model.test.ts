@@ -7,6 +7,7 @@ import {
   sidebarDisplayUnits,
   sidebarTree,
 } from "../lib/sidebar-model";
+import { deskTree } from "../lib/desk-tree";
 
 function tab(id: string): TabView {
   return {
@@ -155,6 +156,22 @@ describe("the left side while Home is on", () => {
       ["tab:a1", 1],
       ["tab:ar", 1],
     ]);
+  });
+
+  it("hangs the one page opened from a desk's map under its search, the loose page beside it", () => {
+    const pages = [found("a1", "q-a"), found("ar", "q-a", true), tab("plain")];
+    const tree = sidebarTree(
+      pages.map(({ id }) => tabNode(id)),
+      pages,
+    );
+    const rows = sidebarDisplayUnits("today", tree.today, null);
+    const { units, branches } = deskTree(rows, "a1");
+    expect(units.map(({ key, depth }) => [key, depth])).toEqual([
+      ["search:q-a", 0],
+      ["tab:a1", 1],
+      ["tab:plain", 0],
+    ]);
+    expect(branches.get("tab:a1")).toMatchObject({ last: true });
   });
 
   it("keeps a page inside a folder where it is, ungathered", () => {

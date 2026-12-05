@@ -622,6 +622,30 @@ fn a_page_opened_from_a_map_returns_to_home_when_closed() {
 }
 
 #[test]
+fn a_page_opened_from_a_desk_map_is_projected_under_its_search() {
+    let (_directory, mut shell, _engine, _maps, seen) = durable_home_shell(Ok(MapKind::Place));
+    run_from_home(&mut shell, "coffee near shibuya", "search", false);
+    let search = only_search(&shell).id;
+    seen.lock().unwrap().clear();
+    let page = open_page(&mut shell, search, "a1");
+    assert_eq!(shell.home_tab_search(page).unwrap().id, search.to_string());
+    let projected = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|projection| match projection {
+            Projection::Tab(view) if view.id == page.to_string() => Some(view.clone()),
+            _ => None,
+        });
+    let view = projected.expect("the opened page is projected");
+    assert_eq!(
+        view.search.map(|search| search.id),
+        Some(search.to_string())
+    );
+}
+
+#[test]
 fn escape_on_a_map_page_returns_to_its_moment_and_back_steps_moments_on_the_desk() {
     let (_directory, mut shell, _engine, _maps, seen) = durable_home_shell(Ok(MapKind::Place));
     let home = front(&shell);

@@ -226,6 +226,8 @@ export function homeDisplayUnits(
   units: readonly SidebarDisplayUnit[],
   activeId: string | null,
   nested = true,
+  /** Under a desk a search names itself for one page too: the page hangs from it. */
+  single = false,
 ): SidebarDisplayUnit[] {
   const groups = new Map<string, { text: string; members: SidebarTabEntry[] }>();
   const order: (SidebarDisplayUnit | string)[] = [];
@@ -252,7 +254,7 @@ export function homeDisplayUnits(
     if (typeof item !== "string") return [item];
     const group = groups.get(item)!;
     // One page is just a page: a search is named only once it holds several.
-    if (group.members.length < 2) return group.members;
+    if (group.members.length < (single ? 1 : 2)) return group.members;
     const head: SidebarSearchHead = {
       kind: "search",
       key: `search:${item}`,

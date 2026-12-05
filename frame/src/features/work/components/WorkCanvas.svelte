@@ -353,8 +353,28 @@
       : null;
   }
   const inMoment = (node: WorkNode) => isItemNode(node) && node.data.search?.focus === "moment";
-  function frameMap(node: WorkNode, ms: number) {
+  /**
+   * The moment's view for a search of it, when that view shows the search
+   * whole: a thread grown past the room frames from its start, and a
+   * follow-up at its end would arrive out of sight.
+   */
+  function arrivalMoment(node: WorkNode) {
     const moment = inMoment(node) ? momentView() : null;
+    if (!moment || !isItemNode(node) || !node.data.search) return moment;
+    const { box, map } = node.data.search;
+    const at = absolutePosition(node, nodes);
+    const drawn = map?.content ?? box;
+    const left = (at.x + drawn.x - box.x) * moment.zoom + moment.x;
+    const top = (at.y + drawn.y - box.y) * moment.zoom + moment.y;
+    const shows =
+      left >= 0 &&
+      top >= fitTopInset &&
+      left + drawn.width * moment.zoom <= canvasWidth &&
+      top + drawn.height * moment.zoom <= canvasHeight - fitBottomInset;
+    return shows ? moment : null;
+  }
+  function frameMap(node: WorkNode, ms: number) {
+    const moment = arrivalMoment(node);
     const view = moment ?? mapView(node);
     if (!view) return;
     glide({ view, ms: reducedMotion() ? 0 : ms }, moment ? undefined : trunkOf(node, view));
@@ -438,7 +458,7 @@
     }
     // A chip asked open draws as its map a moment later; it is framed then.
     arriving = id;
-    const moment = inMoment(node) ? momentView() : null;
+    const moment = arrivalMoment(node);
     if (moment) {
       glide({ view: moment, ms: glideMs(reducedMotion(), duration("page")) });
       return true;

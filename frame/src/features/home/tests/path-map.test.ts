@@ -84,6 +84,16 @@ describe("the path taken from a search", () => {
     expect(back.handle).toMatchObject({ shown: true });
   });
 
+  it("counts its results handle in what it draws, so what stands clear of the map clears it", () => {
+    for (const mode of ["path", "results"] as const) {
+      const { content, handle } = mapLayout(walked, BORN, NONE, { wide: false }, mode);
+      expect(handle!.box.x).toBeGreaterThanOrEqual(content.x);
+      expect(handle!.box.y).toBeGreaterThanOrEqual(content.y);
+      expect(handle!.box.x + handle!.box.width).toBeLessThanOrEqual(content.x + content.width);
+      expect(handle!.box.y + handle!.box.height).toBeLessThanOrEqual(content.y + content.height);
+    }
+  });
+
   it("has no handle and no path when nothing was opened from the map", () => {
     const plain = mapLayout(tides, BORN, NONE, { wide: false }, "path");
     expect(plain.handle).toBeNull();

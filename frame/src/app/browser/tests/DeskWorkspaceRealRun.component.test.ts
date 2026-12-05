@@ -33,6 +33,8 @@ const earlierRequest = "List the supplies for the sample desk";
 const schedule = "01M00000000000000000000002";
 const scheduleRequest = "Compare the afternoon hours for the two sample rooms";
 const savedAnswer = "Schedule hours";
+const newestAnswer = "Earlier reply";
+const foldedRun = new Set(["schedule-answer", "schedule-plan", "schedule-checklist"]);
 const answer = "Both sample rooms are available.";
 const checklistItem = "Review the sample checklist";
 const noteTitle = "Sample room notes";
@@ -174,9 +176,9 @@ async function setup(initial = desk) {
       ]),
       {
         ...execution(scheduleSecond, "completed", [
-          artifact("old-follow-up-answer-artifact", scheduleSecond, "Earlier reply", {
+          artifact("old-follow-up-answer-artifact", scheduleSecond, newestAnswer, {
             kind: "reply",
-            headline: "Earlier reply",
+            headline: newestAnswer,
             text: "The previous request already ran.",
             points: [],
             figures: [],
@@ -465,9 +467,11 @@ test("selecting a request or answer deliberately targets its objective", async (
     return true;
   });
   const create = vi.spyOn(session, "create").mockResolvedValue(false);
+  // A reopened desk keeps its newest run open and folds the one before it.
   await expect
-    .element(screen.getByRole("heading", { name: savedAnswer, exact: true }))
+    .element(screen.getByRole("heading", { name: newestAnswer, exact: true }))
     .toBeVisible();
+  expect(screen.getByRole("heading", { name: savedAnswer, exact: true }).query()).toBeNull();
   emitNativeEvent("uiCommand", "desk.fit");
   await screen.getByText(earlierRequest, { exact: true }).click();
   const field = await switchToAgent(screen);
@@ -479,7 +483,7 @@ test("selecting a request or answer deliberately targets its objective", async (
   await expect.poll(() => continued.mock.calls).toEqual([[earlier, words]]);
   await expect.element(field).toHaveValue("");
 
-  await screen.getByRole("heading", { name: savedAnswer, exact: true }).click();
+  await screen.getByRole("heading", { name: newestAnswer, exact: true }).click();
   await expect.element(field).toHaveAttribute("placeholder", "Message the agent…");
   const next = "Show the schedule for both rooms.";
   await field.fill(next);
@@ -502,10 +506,14 @@ test("legacy desks open on their moment in front, not the far camera they saved,
   await expect.element(screen.getByText(noteTitle, { exact: true })).toBeVisible();
   await expect.element(screen.getByText("Sample references", { exact: true })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Sample A", exact: true })).toBeVisible();
+  // Reopened, the newest run stays open and the run before it folds to its words.
   await expect
-    .element(screen.getByRole("heading", { name: savedAnswer, exact: true }))
+    .element(screen.getByRole("heading", { name: newestAnswer, exact: true }))
     .toBeVisible();
-  const drawn = desk.elements.map(({ id }) => (id === "saved-search" ? searchNode : id));
+  expect(screen.getByRole("heading", { name: savedAnswer, exact: true }).query()).toBeNull();
+  const drawn = desk.elements
+    .filter(({ id }) => !foldedRun.has(id))
+    .map(({ id }) => (id === "saved-search" ? searchNode : id));
   await expect
     .poll(() => {
       const boxes = drawn.map((id) => card(screen.container, id)?.getBoundingClientRect());
@@ -604,6 +612,8 @@ test("blocks from the island land in free room beside an answer, never on it", a
     },
   };
   const { screen } = await setup(answerDesk);
+  // The run before the newest opens folded; opened, its answer draws again.
+  await screen.getByRole("button", { name: "Show the run" }).click();
   await expect
     .element(screen.getByRole("heading", { name: savedAnswer, exact: true }))
     .toBeVisible();

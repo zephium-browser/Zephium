@@ -1522,10 +1522,8 @@
     }
     return ownRectsLast;
   });
-  /** Runs fold only under requests asked while this desk is drawn. */
-  const drawnSince = Date.now();
   const foldableRuns = $derived(
-    session.desk && snapshot ? deskFolds(snapshot, projections, drawnSince) : new Set<string>(),
+    session.desk && snapshot ? deskFolds(snapshot, projections) : new Set<string>(),
   );
   const foldedRuns = $derived(new Set([...foldableRuns].filter((card) => !unfoldedRuns.has(card))));
   /** Every request of the canvas as a band: its words, its branches, its result. */

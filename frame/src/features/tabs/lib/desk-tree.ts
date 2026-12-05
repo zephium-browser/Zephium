@@ -27,15 +27,16 @@ const parentX = (depth: number) => (depth === 0 ? DESK_X : treeInset(depth - 1) 
 
 /**
  * A desk's pages as its tree: the one place a desk's tabs become rows with
- * branches. Today a page's parent is the search it was found by (the tab's own
- * `search`); the desk's recorded path (`$domain/desk-path`) slots in here.
- * Without that, every page hangs straight from the desk.
+ * branches. A page's parent is the search it was found by (the tab's own
+ * `search`), named even for its one page; the desk's recorded path
+ * (`$domain/desk-path`) slots in here. A page found by no search hangs
+ * straight from the desk.
  */
 export function deskTree(
   units: readonly SidebarDisplayUnit[],
   activeId: string | null,
 ): { units: SidebarDisplayUnit[]; branches: Map<string, Branch> } {
-  const rows = homeDisplayUnits(units, activeId, true);
+  const rows = homeDisplayUnits(units, activeId, true, true);
   const branches = new Map<string, Branch>();
   const lastAt = rows.map((unit, index) => {
     for (let next = index + 1; next < rows.length; next++) {

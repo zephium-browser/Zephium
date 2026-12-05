@@ -13,10 +13,10 @@ import { favicons } from "$domain/favicons";
 import { tabs } from "$domain/tabs";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
-import { mapSearchWire, TIDES, dest } from "$shared/testing/map-wire";
+import { mapSearchWire, TIDES, dest, destinations } from "$shared/testing/map-wire";
 import type { TabView } from "$shared/ipc/bindings";
 import { picturedWire } from "$shared/testing/home-pictures";
-import { wireSearch, type Wire } from "$shared/testing/home-wire";
+import { ended, wireSearch, type Wire } from "$shared/testing/home-wire";
 import Shell from "../Shell.svelte";
 import { disposeDeskShell, initDeskShell, projectDesk } from "./desk-workspace-fixtures";
 import { mockDeskEnvironment } from "./desk-workspace-mocks";
@@ -321,6 +321,69 @@ test("an older search's map arriving does not move a camera the person moved", a
   hold(searches());
   emitNativeEvent("homeChanged", { profile, space });
   await watch(left, 2000);
+  screen.unmount();
+}, 60_000);
+
+test("a new search arrives in view, its map growing where the camera went, after the person panned away", async () => {
+  await page.viewport(1280, 803);
+  const screen = await openDesk(searches());
+  const box = canvas().getBoundingClientRect();
+  const mouse = (type: string, x: number, y: number) =>
+    new MouseEvent(type, {
+      view: window,
+      bubbles: true,
+      cancelable: true,
+      clientX: x,
+      clientY: y,
+      buttons: type === "mouseup" ? 0 : 1,
+    });
+  const from = { x: box.left + 60, y: box.bottom - 140 };
+  pane().dispatchEvent(mouse("mousedown", from.x, from.y));
+  for (let step = 1; step <= 8; step++) {
+    window.dispatchEvent(mouse("mousemove", from.x + step * 60, from.y - step * 50));
+    await frame();
+  }
+  window.dispatchEvent(mouse("mouseup", from.x + 480, from.y - 400));
+  await scroll(600, 900);
+  await settle(900);
+  const asked = mapSearchWire({
+    id: "q-new",
+    text: "rust async runtimes",
+    at: Date.now(),
+    reading: true,
+    live: true,
+  });
+  hold([asked, ...searches()]);
+  emitNativeEvent("homeChanged", { profile, space });
+  await expect
+    .poll(() => document.querySelector('[data-canvas-stop="s:q-new"]'), { timeout: 10_000 })
+    .not.toBeNull();
+  await settle(400);
+  const list = Array.from({ length: 6 }, (_, k) =>
+    dest(`n${k}`, k, { title: `rust async runtimes — result ${k + 1}` }),
+  );
+  for (const change of [destinations(2, list), ended(3)]) {
+    emitNativeEvent("homeMapChanged", { map: "map-q-new", search: "q-new", change });
+    await settle(300);
+  }
+  await settle(2200);
+  const room = canvas().getBoundingClientRect();
+  const inView = (element: Element | null) => {
+    const box = element?.getBoundingClientRect();
+    return (
+      !!box &&
+      box.width > 0 &&
+      box.left >= room.left - 1 &&
+      box.right <= room.right + 1 &&
+      box.top >= room.top - 1 &&
+      box.bottom <= room.bottom + 1
+    );
+  };
+  expect(inView(document.querySelector('[data-canvas-stop="s:q-new"]')), "its head").toBe(true);
+  const map = document.querySelector('.work-canvas [aria-label="Map for rust async runtimes"]');
+  const pieces = [...(map?.querySelectorAll(".map-piece") ?? [])];
+  expect(pieces.length).toBeGreaterThan(3);
+  expect(pieces.filter((piece) => !inView(piece)).length, "map pieces out of view").toBe(0);
   screen.unmount();
 }, 60_000);
 
@@ -691,6 +754,62 @@ test("a follow-up native joins to a map's thread leaves that map whole, the foll
     .querySelector('[data-canvas-stop="s:q-zephium"]')!
     .getBoundingClientRect();
   expect(Math.abs(follow.left - drawn - 96 * zoom)).toBeLessThan(3);
+  screen.unmount();
+}, 60_000);
+
+test("a follow-up asked at the end of a long thread arrives in view, not off past its right", async () => {
+  await page.viewport(1280, 803);
+  const asked = Date.now() - 30 * minute;
+  const words = ["apple", "apple silicon", "apple m5 benchmarks"];
+  const wires = words.map((text, n) =>
+    mapSearchWire({
+      id: `q-${n}`,
+      text,
+      at: asked + n * 5 * minute,
+      list: n
+        ? Array.from({ length: 6 }, (_, k) => dest(`f${n}${k}`, k, { title: `${text} — ${k + 1}` }))
+        : TIDES,
+    }),
+  );
+  const moments = words.map((text, n) => ({ id: `q-${n}`, text, at: asked + n * 5 * minute }));
+  native.threads = [thread("t-apple", moments)];
+  const screen = await openDesk(wires.toReversed(), 4);
+  await settle(800);
+
+  const at = Date.now();
+  const text = "apple m5 vs m4 battery";
+  native.threads = [thread("t-apple", [...moments, { id: "q-new", text, at }])];
+  hold([
+    mapSearchWire({ id: "q-new", text, at, reading: true, live: true }),
+    ...wires.toReversed(),
+  ]);
+  emitNativeEvent("homeChanged", { profile, space });
+  await expect
+    .poll(() => document.querySelector('[data-canvas-stop="s:q-new"]'), { timeout: 10_000 })
+    .not.toBeNull();
+  const list = Array.from({ length: 6 }, (_, k) =>
+    dest(`n${k}`, k, { title: `${text} — ${k + 1}` }),
+  );
+  for (const change of [destinations(2, list), ended(3)]) {
+    emitNativeEvent("homeMapChanged", { map: "map-q-new", search: "q-new", change });
+    await settle(300);
+  }
+  await settle(2500);
+  const room = canvas().getBoundingClientRect();
+  const outside = (element: Element) => {
+    const box = element.getBoundingClientRect();
+    return (
+      box.left < room.left - 1 ||
+      box.right > room.right + 1 ||
+      box.top < room.top - 1 ||
+      box.bottom > room.bottom + 1
+    );
+  };
+  expect(outside(document.querySelector('[data-canvas-stop="s:q-new"]')!), "its head").toBe(false);
+  const map = document.querySelector(`.work-canvas [aria-label="Map for ${text}"]`);
+  const pieces = [...(map?.querySelectorAll(".map-piece") ?? [])];
+  expect(pieces.length).toBeGreaterThan(3);
+  expect(pieces.filter(outside).length, "its map's pieces out of view").toBe(0);
   screen.unmount();
 }, 60_000);
 

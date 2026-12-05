@@ -5,7 +5,7 @@
   import { preferences } from "$domain/preferences";
   import type { SessionStartAsk } from "$domain/sessions";
   import { environmentSession, type DeskComposer } from "$domain/work-environment";
-  import { loadWorkEnvironmentWorkspace } from "$features/work";
+  import { loadWorkEnvironmentWorkspace, type DeskCamera } from "$features/work";
   import { loadHomeSearchGroups, type HomeSearchStage } from "$features/home";
   import type { DeskStage } from "$features/newtab";
   import type { CanvasSearchGroup, DeskWork, Viewport } from "$shared/canvas";
@@ -64,11 +64,14 @@
     };
   });
   let focus = $state<(id: string) => void>();
+  let deskCamera = $state.raw<DeskCamera | null>(null);
   let camera = $state.raw<Viewport | null>(null);
+  let moving = $state(false);
   let agents = $state.raw<readonly CanvasSearchGroup[]>([]);
   let work = $state.raw<DeskWork | null>(null);
   let leaving: Viewport | null = null;
   function rested(view: Viewport) {
+    moving = false;
     if (camera?.x !== view.x || camera.y !== view.y || camera.zoom !== view.zoom) camera = view;
   }
 </script>
@@ -87,6 +90,8 @@
       top={stage.top}
       bottom={stage.foot}
       {camera}
+      {moving}
+      {deskCamera}
       extra={agents}
       {work}
     >
@@ -120,6 +125,7 @@
                 onviewrest={rested}
                 onviewport={(view, local) => {
                   leaving = local ? view : null;
+                  if (local) moving = true;
                   // The desk's own moves (opening, gliding to a moment) rest nowhere else.
                   if (!local) rested(view);
                   stage.onviewport(view);
@@ -130,6 +136,7 @@
                 {oncanvasready}
                 {onread}
                 onfocusstop={(next) => (focus = next)}
+                oncamera={(next) => (deskCamera = next)}
                 onagents={(next) => (agents = next)}
                 ondeskwork={(next) => (work = next)}
                 onnewtab={tabs.open}

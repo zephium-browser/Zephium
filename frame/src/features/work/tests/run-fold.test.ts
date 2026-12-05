@@ -54,17 +54,30 @@ function thread(status: WorkRuntimeProjection["executions"][number]["status"] = 
 const SECOND = `request:objective-card:${B}`;
 const LAST = `request:objective-card:${C}`;
 
-test("finished runs fold under a request asked while the desk is drawn, unless opened again", () => {
+test("a desk folds every finished run but the newest, unless opened again", () => {
   const { scene, objectives } = thread();
-  expect([...deskFolds(scene, objectives, DRAWN)]).toEqual(["objective-card", SECOND]);
-  expect([...deskFolds(scene, objectives, DRAWN, new Set(["objective-card"]))]).toEqual([SECOND]);
-  // A desk opened after every request was asked shows its runs as they were left.
-  expect(deskFolds(scene, objectives, DRAWN + 10 * 60_000).size).toBe(0);
+  expect([...deskFolds(scene, objectives)]).toEqual(["objective-card", SECOND]);
+  expect([...deskFolds(scene, objectives, new Set(["objective-card"]))]).toEqual([SECOND]);
   // The newest request still running folds the ones under it and stays open itself.
   const running = thread("running");
-  expect([...deskFolds(running.scene, running.objectives, DRAWN)]).toEqual([
+  expect([...deskFolds(running.scene, running.objectives)]).toEqual(["objective-card", SECOND]);
+});
+
+test("runs whose ids tell no time fold in the order they were asked", () => {
+  const { scene, objectives } = thread();
+  const state = objectives.get("objective")!;
+  for (const [index, run] of state.executions.entries()) run.id = `run-${index}`;
+  const plain: WorkEnvironmentSnapshot = {
+    ...scene,
+    elements: scene.elements.map((element) =>
+      "execution" in element.reference && element.reference.execution === A
+        ? { ...element, reference: { ...element.reference, execution: "run-0" } }
+        : element,
+    ),
+  };
+  expect([...deskFolds(plain, objectives)]).toEqual([
     "objective-card",
-    SECOND,
+    "request:objective-card:run-1",
   ]);
 });
 
