@@ -135,19 +135,24 @@
 
   async function save() {
     message = null;
+    // Keep the submitted pair stable while either native request is pending.
+    const submittedAddress = address;
+    const submittedSecret = secret;
     if (custom) {
-      if (!(await session.setEndpoint(address.trim() || null))) {
+      if (!(await session.setEndpoint(submittedAddress.trim() || null))) {
         message = { text: explain(session.fault?.fault), tone: "error" };
         return;
       }
-      if (secret.trim() && !(await session.setKey(provider, secret))) {
+      if (submittedSecret.trim() && !(await session.setKey(provider, submittedSecret))) {
         message = { text: explain(session.fault?.fault), tone: "error" };
         return;
       }
-    } else if (!(await session.setKey(provider, secret))) {
+    } else if (!(await session.setKey(provider, submittedSecret))) {
       message = { text: explain(session.fault?.fault), tone: "error" };
       return;
     }
+    // Edits made during the save are a new draft, not part of this submission.
+    if (address !== submittedAddress || secret !== submittedSecret) return;
     secret = "";
     editing = false;
   }
