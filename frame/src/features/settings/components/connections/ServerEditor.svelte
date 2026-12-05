@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { isComposing } from "$shared/lib/keyboard";
   import type { WorkServerCheckV1, WorkServerDraftV1, WorkServerRowV1 } from "$shared/ipc/bindings";
   import Button from "$shared/ui/Button";
   import Field from "$shared/ui/Field";
@@ -110,7 +111,7 @@
   }
 
   function escape(event: KeyboardEvent) {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || isComposing(event)) return;
     event.preventDefault();
     oncancel();
   }
