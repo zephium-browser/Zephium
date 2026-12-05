@@ -65,6 +65,12 @@ function sideButtonStep(button: number): SwipeStep | null {
  * A mouse's back and forward over the column take one whole step the same way,
  * and are kept from the chrome's own history; over a page they stay the page's.
  */
+/** A column put away with its card gone is under no pointer, whatever place
+ *  native last measured for it: the page or new tab drawn there keeps its
+ *  swipes and its back and forward. */
+const putAway = (node: Element) =>
+  node.closest(".browser-sidebar[data-hidden]:not([data-peek])") !== null;
+
 export function spaceSwipe(node: HTMLElement, options: Options) {
   let current = options;
   // Over the whole column, not only the list: the pointer is on the sidebar.
@@ -87,6 +93,8 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
   let peeking = false;
   /** When native last heard the fingers over the column; 0 once they lift. */
   let touched = 0;
+  /** Fingers that landed while the column was put away, left to what is there. */
+  let elsewhere = false;
   let idle: ReturnType<typeof setTimeout> | undefined;
   let lost: ReturnType<typeof setTimeout> | undefined;
   let waiting: ReturnType<typeof setTimeout> | undefined;
@@ -245,6 +253,8 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
 
   const sink: SwipeSink = {
     began(dx, dy, time) {
+      elsewhere = putAway(host);
+      if (elsewhere) return;
       touched = performance.now();
       if (held) return;
       clearTimeout(idle);
@@ -256,6 +266,7 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
       if (dx !== 0 || dy !== 0) sink.moved(dx, dy, time);
     },
     moved(dx, dy, time) {
+      if (elsewhere) return;
       touched = performance.now();
       if (held) return;
       apply(tracker.move(dx, dy, time));
@@ -263,6 +274,10 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
       if (tracker.tracking) lost = setTimeout(() => sink.lifted(), LOST);
     },
     lifted() {
+      if (elsewhere) {
+        elsewhere = false;
+        return;
+      }
       touched = 0;
       clearTimeout(lost);
       if (!held) apply(tracker.lift());
@@ -273,7 +288,7 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
   /** One whole step with no fingers to follow, carried like a swipe that let go. */
   function nudge(step: SwipeStep) {
     const fingers = touched !== 0 && performance.now() - touched < FINGERS;
-    if (held || fingers || mode === "track" || !current.canStep(step)) return;
+    if (putAway(host) || held || fingers || mode === "track" || !current.canStep(step)) return;
     clearTimeout(lost);
     tracker.reset();
     base = mode === "spring" ? motion.x : 0;

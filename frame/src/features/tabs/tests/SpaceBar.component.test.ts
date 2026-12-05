@@ -562,6 +562,34 @@ test("a mouse's step waits while the fingers are on the trackpad over the column
   expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
 });
 
+const nativeSwipe = (dx: number) => {
+  emitNativeEvent("swipeScroll", { phase: "began", dx: 0, dy: 0, time: 0 });
+  for (let index = 1; index <= 6; index += 1) {
+    emitNativeEvent("swipeScroll", { phase: "changed", dx, dy: 0, time: index * 16 });
+  }
+  emitNativeEvent("swipeScroll", { phase: "lifted", dx: 0, dy: 0, time: 0 });
+};
+
+test("a column put away keeps no swipes or steps until its card is out", async () => {
+  const screen = await mount();
+  const row = screen.getByRole("button", { name: "Alpha", exact: true }).element() as HTMLElement;
+  // The sidebar put away, its card gone: what native last measured is stale.
+  const column = screen.container;
+  column.classList.add("browser-sidebar");
+  column.setAttribute("data-hidden", "");
+
+  nativeSwipe(-30);
+  emitNativeEvent("swipeNudge", { step: 1 });
+  sideButton(row, 4);
+  expect(native.step).not.toHaveBeenCalled();
+  expect(sheetOf(screen).style.transform).toBe("");
+
+  // The card out over the page: the column is under the pointer again.
+  column.setAttribute("data-peek", "");
+  nativeSwipe(-30);
+  expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+});
+
 test("other buttons over the column are left alone", async () => {
   const screen = await mount();
   const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
