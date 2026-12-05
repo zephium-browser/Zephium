@@ -2225,8 +2225,8 @@ pub fn install_accelerators(
         let ctrl = down(VK_CONTROL.0 as i32);
         let shift = down(VK_SHIFT.0 as i32);
         let alt = down(VK_MENU.0 as i32);
-        // Escape always leaves fullscreen, whatever the page does with the
-        // key; the page still receives it.
+        // exit_core only acts when WebView2 contains a fullscreen element.
+        // Leave Escape unhandled so the page still receives the key.
         if key == u32::from(VK_ESCAPE.0)
             && !ctrl
             && !shift
