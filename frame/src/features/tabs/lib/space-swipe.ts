@@ -13,6 +13,9 @@ const LOST = 1500;
 const ARRIVAL = 700;
 /** The room between one space's sheet and the next. */
 const SHEET_GAP = 12;
+/** A mouse's step waits this long after the fingers last spoke over the
+ *  column, so it never lands in the middle of a swipe they have begun. */
+const FINGERS = 300;
 /** How far a space that something else switched to slides in. */
 const SOFT = 56;
 /** What a sheet gives up as it leaves the middle: light, and a little size. */
@@ -80,6 +83,8 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
   let held: { step: SwipeStep; animated: boolean } | null = null;
   let soft = false;
   let peeking = false;
+  /** When native last heard the fingers over the column; 0 once they lift. */
+  let touched = 0;
   let idle: ReturnType<typeof setTimeout> | undefined;
   let lost: ReturnType<typeof setTimeout> | undefined;
   let waiting: ReturnType<typeof setTimeout> | undefined;
@@ -238,6 +243,7 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
 
   const sink: SwipeSink = {
     began(dx, dy, time) {
+      touched = performance.now();
       if (held) return;
       clearTimeout(idle);
       idle = undefined;
@@ -248,12 +254,14 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
       if (dx !== 0 || dy !== 0) sink.moved(dx, dy, time);
     },
     moved(dx, dy, time) {
+      touched = performance.now();
       if (held) return;
       apply(tracker.move(dx, dy, time));
       clearTimeout(lost);
       if (tracker.tracking) lost = setTimeout(() => sink.lifted(), LOST);
     },
     lifted() {
+      touched = 0;
       clearTimeout(lost);
       if (!held) apply(tracker.lift());
     },
@@ -262,7 +270,8 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
 
   /** One whole step with no fingers to follow, carried like a swipe that let go. */
   function nudge(step: SwipeStep) {
-    if (held || mode === "track" || !current.canStep(step)) return;
+    const fingers = touched !== 0 && performance.now() - touched < FINGERS;
+    if (held || fingers || mode === "track" || !current.canStep(step)) return;
     clearTimeout(lost);
     tracker.reset();
     base = mode === "spring" ? motion.x : 0;

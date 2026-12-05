@@ -205,13 +205,25 @@ fn nudge(event: &NSEvent) -> bool {
             _ => return None,
         }
         // Where the pointer stands now, which a posted swipe need not record.
-        let at = chrome.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
+        let pointer = window.mouseLocationOutsideOfEventStream();
+        let at = chrome.convertPoint_fromView(pointer, None);
         let y = if chrome.isFlipped() {
             at.y
         } else {
             chrome.bounds().size.height - at.y
         };
         if !live.region.contains(at.x, y) {
+            return None;
+        }
+        // The region can outlast a column that slid away, as a hidden
+        // sidebar's card does; only chrome the pointer reaches takes the step.
+        let content = window.contentView()?;
+        // SAFETY: main-thread read of the window's own frame view.
+        let point = match unsafe { content.superview() } {
+            Some(frame) => frame.convertPoint_fromView(pointer, None),
+            None => pointer,
+        };
+        if !content.hitTest(point)?.isDescendantOf(&chrome) {
             return None;
         }
         let detail = serde_json::to_string(&SwipeNudge { step }).ok()?;

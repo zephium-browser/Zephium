@@ -539,6 +539,19 @@ test("a mouse's forward and back over the column step spaces, not the chrome's h
   expect(native.step.mock.calls).toEqual([[1], [-1]]);
 });
 
+test("a mouse's step waits while the fingers are on the trackpad over the column", async () => {
+  const screen = await mount();
+  const row = screen.getByRole("button", { name: "Alpha", exact: true }).element() as HTMLElement;
+  // Fingers land and have not yet moved: a swipe may be about to begin.
+  emitNativeEvent("swipeScroll", { phase: "began", dx: 0, dy: 0, time: 0 });
+  const pressed = sideButton(row, 4);
+  expect(pressed.up.defaultPrevented).toBe(true);
+  expect(native.step).not.toHaveBeenCalled();
+  emitNativeEvent("swipeScroll", { phase: "lifted", dx: 0, dy: 0, time: 0 });
+  sideButton(row, 4);
+  expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+});
+
 test("other buttons over the column are left alone", async () => {
   const screen = await mount();
   const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
