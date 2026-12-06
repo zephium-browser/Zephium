@@ -22,7 +22,8 @@
     const target = event.target;
     const editing =
       target instanceof Element &&
-      target.closest('input, textarea, [contenteditable]:not([contenteditable="false"])') !== null;
+      (target.closest("input, textarea") !== null ||
+        (target instanceof HTMLElement && target.isContentEditable));
     if (event.key === "Escape") {
       event.preventDefault();
       hiding.finish();

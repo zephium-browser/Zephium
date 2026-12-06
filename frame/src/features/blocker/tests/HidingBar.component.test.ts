@@ -31,31 +31,35 @@ test("Undo leaves native text-field editing shortcuts alone", async () => {
   const undo = vi.mocked(hiding.undo);
   undo.mockClear();
   const screen = await render(HidingBar);
-  const editable = document.createElement("div");
-  editable.contentEditable = "true";
-  const fields = [document.createElement("input"), document.createElement("textarea"), editable];
-
-  for (const field of fields) {
-    screen.container.append(field);
+  const press = (target: Element) => {
     const event = new KeyboardEvent("keydown", {
       key: "z",
       ctrlKey: true,
       bubbles: true,
       cancelable: true,
     });
-    field.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(false);
+    target.dispatchEvent(event);
+    return event;
+  };
+  const editable = document.createElement("div");
+  editable.contentEditable = "true";
+  const nonEditable = document.createElement("span");
+  nonEditable.contentEditable = "false";
+  editable.append(nonEditable);
+  const fields = [document.createElement("input"), document.createElement("textarea"), editable];
+
+  for (const field of fields) {
+    screen.container.append(field);
+    expect(press(field).defaultPrevented).toBe(false);
     field.remove();
   }
   expect(undo).not.toHaveBeenCalled();
 
-  const event = new KeyboardEvent("keydown", {
-    key: "z",
-    ctrlKey: true,
-    bubbles: true,
-    cancelable: true,
-  });
-  screen.container.dispatchEvent(event);
-  expect(event.defaultPrevented).toBe(true);
+  screen.container.append(editable);
+  expect(press(nonEditable).defaultPrevented).toBe(true);
   expect(undo).toHaveBeenCalledOnce();
+  editable.remove();
+
+  expect(press(screen.container).defaultPrevented).toBe(true);
+  expect(undo).toHaveBeenCalledTimes(2);
 });
