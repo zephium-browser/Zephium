@@ -56,6 +56,42 @@ fn allocated_profile_is_not_counted_again_as_pending_creation() {
     assert_eq!(shell.profile_slots_used(), limit - 1);
 }
 
+#[test]
+fn ordinary_snapshot_keeps_a_profile_after_checked_publication_commits() {
+    let (mut shell, _engine, _screen, _store) = browsed();
+    let profile = ProfileId::from(10_000);
+    let space = SpaceId::from(10_000);
+    assert!(shell.profiles.insert(zephium_core::profiles::Profile {
+        id: profile,
+        name: "Pending".into(),
+        kind: zephium_core::profiles::ProfileKind::Named,
+    }));
+    assert!(shell.spaces.insert(zephium_core::session::Space {
+        id: space,
+        profile,
+        name: "Space".into(),
+        look: Default::default(),
+    }));
+    let generation = 12;
+    shell.pending_profile_creations.insert(generation, None);
+    shell.pending_profile_rollbacks.insert(
+        generation,
+        PendingProfileRollback {
+            profile,
+            space,
+            avatar: ProfileAvatar::initial(profile),
+            photo: None,
+            publication_state: Arc::new(std::sync::atomic::AtomicU8::new(1)),
+            publication_result: Arc::new((Mutex::new(Some(true)), std::sync::Condvar::new())),
+        },
+    );
+
+    let snapshot = shell.current_ordinary_session_snapshot().unwrap();
+
+    assert!(snapshot.profiles.iter().any(|entry| entry.id == profile));
+    assert!(snapshot.spaces.iter().any(|entry| entry.profile == profile));
+}
+
 fn create(shell: &mut Shell, name: &str) -> ProfileId {
     let before: Vec<_> = shell.profiles.iter().map(|profile| profile.id).collect();
     let created = shell.handle_operation(Command::CreateProfile {

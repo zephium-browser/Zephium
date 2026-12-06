@@ -122,7 +122,14 @@ impl Shell {
         let pending: std::collections::HashSet<_> = self
             .pending_profile_rollbacks
             .values()
-            .map(|pending| pending.profile)
+            .filter_map(|pending| {
+                let (settled, _) = &*pending.publication_result;
+                let committed = *settled
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    == Some(true);
+                (!committed).then_some(pending.profile)
+            })
             .collect();
         if pending.is_empty() {
             return Some(state);
