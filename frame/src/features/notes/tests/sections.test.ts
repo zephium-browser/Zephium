@@ -7,6 +7,7 @@ import * as m from "$shared/i18n/messages";
 const now = new Date(2026, 8, 24, 15, 0).getTime();
 
 test("notes use local calendar boundaries across daylight saving changes", () => {
+  const system = Intl.DateTimeFormat().resolvedOptions().timeZone;
   vi.stubEnv("TZ", "Europe/Paris");
   try {
     const today = new Date(2026, 9, 26, 12).getTime();
@@ -18,8 +19,12 @@ test("notes use local calendar boundaries across daylight saving changes", () =>
     expect(sections([note("late", beforeYesterday)], spring, false)[0]?.id).toBe("week");
     expect(rowDate(beforeYesterday, spring)).not.toBe(m.note_yesterday());
   } finally {
+    // Removing TZ does not put the system zone back on Windows: Node keeps the
+    // stubbed one, and every later test in the file would read dates in Paris.
+    vi.stubEnv("TZ", system);
     vi.unstubAllEnvs();
   }
+  expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(system);
 });
 const at = (days: number, hours = 12) => new Date(2026, 8, 24 - days, hours).getTime();
 function note(id: string, modified: number, pinned = false): NoteSummary {
