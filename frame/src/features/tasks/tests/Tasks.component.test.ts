@@ -61,6 +61,27 @@ function seed(
 const tasks = (records: Map<string, ResourceRecord_Serialize>) =>
   [...records.values()].map((record) => record.draft.title);
 
+test("accepting an IME candidate does not submit a new task", async () => {
+  const profile = "00000000000000000000000011";
+  const { records } = server(profile);
+  const screen = await render(TaskHost, { profile, scope: "all" });
+  const field = screen.getByRole("textbox", { name: "New task", exact: true });
+  await field.fill("買い物");
+
+  const enter = new KeyboardEvent("keydown", {
+    key: "Enter",
+    keyCode: 229,
+    bubbles: true,
+    cancelable: true,
+  });
+  expect(field.element().dispatchEvent(enter)).toBe(true);
+  await expect.element(field).toHaveValue("買い物");
+  expect(records.size).toBe(0);
+
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => tasks(records)).toEqual(["買い物"]);
+});
+
 test("captures one task after another without leaving an empty record behind", async () => {
   await page.viewport(900, 800);
   const profile = "00000000000000000000000011";
@@ -518,6 +539,23 @@ test("the list behind an open task catches up once it is shown again", async () 
   const screen = await render(TaskHost, { profile });
   await screen.getByText("Draft memo").click();
   const title = screen.getByRole("textbox", { name: "Rename", exact: true });
+  await expect.element(title).toBeVisible();
+  const enter = new KeyboardEvent("keydown", {
+    key: "Enter",
+    isComposing: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  expect(title.element().dispatchEvent(enter)).toBe(true);
+  expect(
+    title.element().dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  ).toBe(false);
   await title.fill("Draft the memo");
   // Hidden, the list is not regrouped for every key.
   expect(screen.container.querySelector(".task-label")?.textContent).toBe("Draft memo");
@@ -536,6 +574,16 @@ test("a title renamed from its row is saved as soon as it is entered", async () 
   await screen.getByRole("menuitem", { name: "Rename" }).click();
   const field = screen.container.querySelector<HTMLTextAreaElement>(".task-rename")!;
   await expect.poll(() => document.activeElement === field).toBe(true);
-  await userEvent.keyboard("New name{Enter}");
+  await userEvent.keyboard("New name");
+  const escape = new KeyboardEvent("keydown", {
+    key: "Escape",
+    keyCode: 229,
+    bubbles: true,
+    cancelable: true,
+  });
+  expect(field.dispatchEvent(escape)).toBe(true);
+  expect(document.activeElement).toBe(field);
+  expect(made.records.get(id)!.draft.title).toBe("Old name");
+  await userEvent.keyboard("{Enter}");
   await expect.poll(() => made.records.get(id)!.draft.title, { timeout: 500 }).toBe("New name");
 });

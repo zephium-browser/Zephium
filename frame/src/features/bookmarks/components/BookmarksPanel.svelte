@@ -112,7 +112,7 @@
   }
 
   function leaveAdd(event: KeyboardEvent) {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || isComposing(event)) return;
     event.stopPropagation();
     adding = null;
   }

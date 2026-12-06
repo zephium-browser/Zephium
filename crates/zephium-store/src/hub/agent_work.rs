@@ -379,24 +379,35 @@ impl Hub {
             for record in &mut records {
                 let next = record.interrupted(owner)?;
                 if next != *record {
-                    let changed = transaction.execute(
+                    let Ok(changed) = transaction.execute(
                         "UPDATE agent_work_runs SET record = ?1 WHERE run_key = ?2 AND record = ?3 AND terminal = 0",
                         params![next.as_bytes().as_slice(), record.key().as_slice(), record.as_bytes().as_slice()],
-                    ).map_err(|_| Error::Uncertain)?;
+                    ) else {
+                        return Err(pre_admission_rollback(transaction));
+                    };
                     if changed != 1 { return Err(Error::Conflict); }
                     *record = next;
                     #[cfg(all(test, any(target_os = "macos", target_os = "linux", target_os = "windows")))]
                     if tests::fault(tests::Fault::RestartPartial) { return Err(Error::Uncertain); }
                 }
             }
-            transaction.execute(
+            if transaction.execute(
                 "INSERT INTO agent_work_owner(id, incarnation) VALUES (1, ?1)
                  ON CONFLICT(id) DO UPDATE SET incarnation = excluded.incarnation",
                 [owner.bytes().as_slice()],
-            ).map_err(|_| Error::Uncertain)?;
+            ).is_err() {
+                return Err(pre_admission_rollback(transaction));
+            }
             transaction.commit().map_err(|_| Error::Uncertain)?;
             Ok(Reply::Claimed { owner, records })
         }))
+    }
+}
+
+fn pre_admission_rollback(transaction: rusqlite::Transaction<'_>) -> Error {
+    match transaction.rollback() {
+        Ok(()) => Error::PreAdmissionRefused,
+        Err(_) => Error::Uncertain,
     }
 }
 
@@ -686,7 +697,12 @@ fn compare_and_set_records(
             "INSERT INTO agent_work_runs(run_key, record, terminal, result_profile) VALUES (?1, ?2, 0, ?3)",
             params![next.key().as_slice(), next.as_bytes().as_slice(), result_destination.map(|profile| profile.to_string())],
         )
-    }.map_err(|_| Error::Uncertain)?;
+    };
+    let changed = match changed {
+        Ok(changed) => changed,
+        Err(_) if expected.is_none() => return Err(pre_admission_rollback(transaction)),
+        Err(_) => return Err(Error::Uncertain),
+    };
     if changed != 1 {
         return Err(Error::Conflict);
     }
