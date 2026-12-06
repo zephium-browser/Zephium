@@ -2,7 +2,7 @@
  *  edited, before the saved file's own description comes back. It runs on
  *  every keystroke, so it reads only as many lines as a preview needs. */
 const PREVIEW_CHARS = 180;
-const FRONT_MATTER = /^---\n[\s\S]*?\n(?:---|\.\.\.)[ \t]*(?:\n|$)/u;
+const FRONT_MATTER = /^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u;
 
 function plain(line: string): string {
   return line
@@ -29,7 +29,10 @@ function* lines(text: string, from: number): Generator<string> {
 }
 
 export function outline(markdown: string): { heading: string | null; preview: string } {
-  const front = markdown.startsWith("---\n") ? FRONT_MATTER.exec(markdown) : null;
+  const front =
+    markdown.startsWith("---\n") || markdown.startsWith("---\r\n")
+      ? FRONT_MATTER.exec(markdown)
+      : null;
   let heading: string | null = null;
   let seen = false;
   let preview = "";

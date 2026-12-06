@@ -141,6 +141,17 @@ describe("an untouched note", () => {
     expect(document.serialize(doc)).toBe(markdown);
   });
 
+  test("keeps CRLF front matter as metadata without changing its bytes", () => {
+    const markdown = "---\r\ntags: [a, b]\r\n---\r\n# With front matter\n\nBody text.";
+    const { document, doc } = load(markdown);
+    expect(document.json.content?.[0]).toMatchObject({
+      type: "rawBlock",
+      attrs: { source: "---\r\ntags: [a, b]\r\n---" },
+    });
+    expect(document.json.content?.[1]).toMatchObject({ type: "heading" });
+    expect(document.serialize(doc)).toBe(markdown);
+  });
+
   test("an empty note stays empty", () => {
     const { document, doc } = load("");
     expect(document.serialize(doc)).toBe("");

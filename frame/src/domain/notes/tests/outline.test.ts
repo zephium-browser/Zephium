@@ -11,6 +11,10 @@ test("the leading heading is the title and the text after it the preview", () =>
     preview: "No heading here Later",
   });
   expect(outline("---\ntags: a\n---\n# Front\nbody").heading).toBe("Front");
+  expect(outline("---\r\ntags: a\r\n---\r\n# Front\r\nbody")).toEqual({
+    heading: "Front",
+    preview: "body",
+  });
 });
 
 test("previews stop reading once they are long enough", () => {

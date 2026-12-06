@@ -17,7 +17,7 @@ export type Parsed = {
 
 type MarkJSON = { type: string; attrs?: Record<string, unknown> };
 
-const FRONT_MATTER = /^---\n[\s\S]*?\n(?:---|\.\.\.)[ \t]*(?:\n|$)/u;
+const FRONT_MATTER = /^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u;
 
 function raw(source: string): JSONContent {
   return { type: "rawBlock", attrs: { source } };
@@ -266,9 +266,9 @@ export function parse(markdown: string): Parsed {
   let lead = "";
   const front = FRONT_MATTER.exec(rest);
   if (front) {
-    const body = front[0].replace(/\n$/u, "");
+    const body = front[0].replace(/\r?\n$/u, "");
     content.push(raw(body));
-    blocks.push({ body, gap: front[0].endsWith("\n") ? "\n" : "" });
+    blocks.push({ body, gap: front[0].slice(body.length) });
     rest = rest.slice(front[0].length);
   }
   for (const token of lex(rest)) {
