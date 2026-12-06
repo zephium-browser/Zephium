@@ -117,7 +117,9 @@ impl Shell {
         ))
     }
 
-    fn current_ordinary_session_snapshot(&self) -> Option<zephium_core::session::SessionState> {
+    pub(super) fn current_ordinary_session_snapshot(
+        &self,
+    ) -> Option<zephium_core::session::SessionState> {
         let mut state = self.current_session_snapshot()?;
         let pending: std::collections::HashSet<_> = self
             .pending_profile_rollbacks

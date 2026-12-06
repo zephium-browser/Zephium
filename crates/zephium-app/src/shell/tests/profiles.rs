@@ -66,7 +66,7 @@ fn ordinary_snapshot_keeps_a_profile_after_checked_publication_commits() {
         name: "Pending".into(),
         kind: zephium_core::profiles::ProfileKind::Named,
     }));
-    assert!(shell.spaces.insert(zephium_core::session::Space {
+    assert!(shell.spaces.insert(zephium_core::spaces::Space {
         id: space,
         profile,
         name: "Space".into(),
