@@ -516,6 +516,8 @@ impl fmt::Debug for AgentWorkRecord {
 pub enum AgentWorkJournalError {
     /// Store or exclusive process lock is unavailable.
     Unavailable,
+    /// This claim or initial admission attempt made no durable journal change.
+    PreAdmissionRefused,
     /// The process incarnation is not the current exclusive owner.
     Fenced,
     /// Expected durable identity/revision no longer matches.
