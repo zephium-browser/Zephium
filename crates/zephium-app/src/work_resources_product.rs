@@ -903,7 +903,12 @@ impl ProductWork {
     /// A settled page that can no longer close with its group: stuck, or its
     /// native audit already ended without a clean close.
     pub(crate) fn leaves_group(&self) -> bool {
+        // Keep the group manifest entry owned until tentative admission settles.
         !self.is_closed()
+            && !self
+                .coordinator
+                .as_ref()
+                .is_some_and(RetainedWork::awaiting_admission)
             && (self.is_stuck()
                 || self
                     .coordinator
