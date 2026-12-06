@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
+import { hiding } from "$domain/blocker";
 import HidingBar from "../components/HidingBar.svelte";
 
 vi.mock("$domain/blocker", () => ({
@@ -24,4 +25,37 @@ test("the bar sits flush with the column's edges, which the window already inset
   const column = screen.container.getBoundingClientRect();
   expect(edges.left).toBe(column.left);
   expect(edges.right).toBe(column.right);
+});
+
+test("Undo leaves native text-field editing shortcuts alone", async () => {
+  const undo = vi.mocked(hiding.undo);
+  undo.mockClear();
+  const screen = await render(HidingBar);
+  const editable = document.createElement("div");
+  editable.contentEditable = "true";
+  const fields = [document.createElement("input"), document.createElement("textarea"), editable];
+
+  for (const field of fields) {
+    screen.container.append(field);
+    const event = new KeyboardEvent("keydown", {
+      key: "z",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    field.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    field.remove();
+  }
+  expect(undo).not.toHaveBeenCalled();
+
+  const event = new KeyboardEvent("keydown", {
+    key: "z",
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  screen.container.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(undo).toHaveBeenCalledOnce();
 });

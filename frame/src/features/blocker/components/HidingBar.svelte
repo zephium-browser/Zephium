@@ -19,10 +19,19 @@
 
   function onkeydown(event: KeyboardEvent) {
     if (!hiding.isActive()) return;
+    const target = event.target;
+    const editing =
+      target instanceof Element &&
+      target.closest('input, textarea, [contenteditable]:not([contenteditable="false"])') !== null;
     if (event.key === "Escape") {
       event.preventDefault();
       hiding.finish();
-    } else if (event.key === "z" && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
+    } else if (
+      !editing &&
+      event.key === "z" &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.shiftKey
+    ) {
       event.preventDefault();
       void hiding.undo();
     }
