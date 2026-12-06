@@ -70,13 +70,19 @@ test("records a shortcut, keeps listening after a refusal, and applies the next"
 
 test("refreshes the recorder when this instance takes shortcut ownership", async () => {
   native.state
-    .mockResolvedValueOnce({ ...trigger("CmdOrCtrl+Shift+Space"), editable: false, ownership_available: false })
+    .mockResolvedValueOnce({
+      ...trigger("CmdOrCtrl+Shift+Space"),
+      editable: false,
+      ownership_available: false,
+    })
     .mockResolvedValue({ ...trigger("CmdOrCtrl+Shift+Space") });
   const screen = await render(LauncherShortcut);
   const recorder = screen.getByRole("button", { name: "Record a shortcut" });
   await expect.element(recorder).toBeDisabled();
   await expect
-    .element(screen.getByText("Only one Zephium instance can change the launcher shortcut at a time."))
+    .element(
+      screen.getByText("Only one Zephium instance can change the launcher shortcut at a time."),
+    )
     .toBeVisible();
   await vi.waitFor(() => expect(recorder).toBeEnabled(), { timeout: 2500 });
   expect(native.state).toHaveBeenCalledTimes(2);
