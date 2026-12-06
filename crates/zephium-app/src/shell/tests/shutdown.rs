@@ -585,6 +585,7 @@ fn every_panicking_terminal_barrier_runs_and_acknowledges_unclean_once() {
         order.lock().unwrap().as_slice(),
         &[
             "persist",
+            "persist",
             "store-preflight",
             "store-final",
             "engine",

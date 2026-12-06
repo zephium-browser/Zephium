@@ -2119,12 +2119,21 @@ impl Shell {
                 }
             }
         }
-        self.publish_current_session_including_pending();
+        // Shutdown must still reach native teardown when the final session
+        // publication panics, just as it does for the later store barriers.
+        let mut terminal_clean = now < deadline && rejection_emission_clean;
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.publish_current_session_including_pending();
+        }))
+        .is_err()
+        {
+            crate::diagnostic!("shutdown: final session publication panicked");
+            terminal_clean = false;
+        }
         for window in self.windows.iter_mut() {
             window.sidebar_peek = false;
         }
         // Reserve the last quarter of the remaining budget for native teardown.
-        let mut terminal_clean = now < deadline && rejection_emission_clean;
         self.flush_visit_titles();
         #[cfg(feature = "work-runtime")]
         crate::work_commands::shutdown();
