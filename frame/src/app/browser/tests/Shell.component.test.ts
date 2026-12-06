@@ -8,7 +8,7 @@ import { emitNativeEvent } from "$shared/testing/native-events";
 import { tabFixture, revision, spaceFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
-import * as uiCommands from "$domain/ui-commands/ui-commands.svelte";
+import { uiCommands } from "$domain/ui-commands";
 import * as notices from "$session/notice.svelte";
 import Shell from "../Shell.svelte";
 
