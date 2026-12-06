@@ -13,6 +13,8 @@ use zephium_core::ports::engine::EngineEvent;
 #[cfg(target_os = "windows")]
 mod windows_save;
 #[cfg(target_os = "windows")]
+use super::windows_menu::{windows_menu_item_allowed, windows_menu_item_replacement_label};
+#[cfg(target_os = "windows")]
 pub(super) use windows_save::ResourceSave;
 
 impl EngineHost {
@@ -305,7 +307,16 @@ pub(super) fn filter_windows_context_menu(
     controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
     args:&webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ContextMenuRequestedEventArgs,
 ) -> bool {
-    use windows::{core::PWSTR, Win32::System::Com::CoTaskMemFree};
+    use webview2_com::{
+        CustomItemSelectedEventHandler,
+        Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Environment9, ICoreWebView2_2, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+        },
+    };
+    use windows::{
+        core::{Interface, HSTRING, PWSTR},
+        Win32::System::Com::CoTaskMemFree,
+    };
     let Some(activity) = navigation.activity_snapshot() else {
         return false;
     };
@@ -338,72 +349,84 @@ pub(super) fn filter_windows_context_menu(
                 })
         };
         unsafe { CoTaskMemFree(Some(name.0.cast())) };
-        if !text.as_deref().is_some_and(windows_menu_item_allowed)
-            && unsafe { items.RemoveValueAtIndex(index) }.is_err()
-        {
-            return false;
+        if !text.as_deref().is_some_and(windows_menu_item_allowed) {
+            if unsafe { items.RemoveValueAtIndex(index) }.is_err() {
+                return false;
+            }
+            continue;
+        }
+        let replacement_label = if text.as_deref() == Some("openLinkInNewWindow") {
+            let mut displayed = PWSTR::null();
+            if unsafe { item.Label(&mut displayed) }.is_err() {
+                unsafe { CoTaskMemFree(Some(displayed.0.cast())) };
+                return false;
+            }
+            let displayed_text = if displayed.is_null() {
+                None
+            } else {
+                (0..=128)
+                    .find(|offset| unsafe { *displayed.0.add(*offset) } == 0)
+                    .and_then(|len| {
+                        String::from_utf16(unsafe { std::slice::from_raw_parts(displayed.0, len) })
+                            .ok()
+                    })
+            };
+            unsafe { CoTaskMemFree(Some(displayed.0.cast())) };
+            displayed_text.as_deref().and_then(|displayed| {
+                windows_menu_item_replacement_label(text.as_deref().unwrap_or_default(), displayed)
+            })
+        } else {
+            None
+        };
+        if let Some(label) = replacement_label {
+            let replaced = (|| -> windows::core::Result<()> {
+                let mut command = 0;
+                unsafe { item.CommandId(&mut command) }?;
+                let mut enabled = windows::core::BOOL::default();
+                unsafe { item.IsEnabled(&mut enabled) }?;
+                let icon = unsafe { item.Icon() }?;
+                let core = unsafe { controller.CoreWebView2() }?.cast::<ICoreWebView2_2>()?;
+                let environment =
+                    unsafe { core.Environment() }?.cast::<ICoreWebView2Environment9>()?;
+                let custom = unsafe {
+                    environment.CreateContextMenuItem(
+                        &HSTRING::from(label),
+                        &icon,
+                        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                    )
+                }?;
+                unsafe { custom.SetIsEnabled(enabled.as_bool()) }?;
+
+                let selected_args = args.clone();
+                let selected_permit = permit.clone();
+                let selected_navigation = navigation.clone();
+                let selected_presented = presented.clone();
+                let selected_controller = controller.clone();
+                let handler = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                    if !selected_navigation.matches_activity(activity)
+                        || !windows_context_foreground(
+                            &selected_permit,
+                            &selected_presented,
+                            &selected_controller,
+                        )
+                    {
+                        return Ok(());
+                    }
+                    // Forward to the original built-in command: only its label
+                    // changes, not WebView2's native link-opening behavior.
+                    unsafe { selected_args.SetSelectedCommandId(command) }
+                }));
+                let mut token = 0;
+                unsafe { custom.add_CustomItemSelected(&handler, &mut token) }?;
+                unsafe { items.RemoveValueAtIndex(index) }?;
+                unsafe { items.InsertValueAtIndex(index, &custom) }?;
+                Ok(())
+            })();
+            if replaced.is_err() {
+                return false;
+            }
         }
     }
     navigation.matches_activity(activity)
         && windows_context_foreground(permit, presented, controller)
-}
-#[cfg(any(target_os = "windows", test))]
-pub(super) fn windows_menu_item_allowed(name: &str) -> bool {
-    matches!(
-        name,
-        "back"
-            | "forward"
-            | "reload"
-            | "undo"
-            | "redo"
-            | "cut"
-            | "copy"
-            | "paste"
-            | "pasteAndMatchStyle"
-            | "selectAll"
-            | "copyLinkLocation"
-            | "copyImage"
-            | "copyImageLocation"
-            | "saveImageAs"
-            | "saveLinkAs"
-            | "saveVideoAs"
-            | "saveAudioAs"
-            | "saveMediaAs"
-            | "copyLink"
-            | "loop"
-            | "showAllControls"
-            // This is the runtime's unlocalized command name, including its typo.
-            | "pictureInPciture"
-            | "pictureInPicture"
-            | "openLinkInNewWindow"
-            | "openLinkInNewTab"
-            | "openImageInNewWindow"
-            | "openImageInNewTab"
-            | "inspectElement"
-            // WebView2 owns the installed extension's submenu and dispatch.
-            // Keep it intact after the same foreground/document checks above.
-            | "extension"
-    )
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn native_windows_context_menu_keeps_file_actions_but_denies_unbrokered_surfaces() {
-        assert!(windows_menu_item_allowed("saveImageAs"));
-        assert!(windows_menu_item_allowed("copyLinkLocation"));
-        assert!(windows_menu_item_allowed("extension"));
-        assert!(windows_menu_item_allowed("inspectElement"));
-        assert!(windows_menu_item_allowed("pictureInPciture"));
-        assert!(windows_menu_item_allowed("saveMediaAs"));
-        for name in [
-            "print",
-            "savePageAs",
-            "share",
-            "unknownFutureCommand",
-            "custom",
-        ] {
-            assert!(!windows_menu_item_allowed(name));
-        }
-    }
 }
