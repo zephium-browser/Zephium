@@ -358,7 +358,6 @@ export const fields = {
       { value: "dots", label: m.tabs_container_indicator_dots },
       { value: "tint", label: m.tabs_container_indicator_tint },
       { value: "lines", label: m.tabs_container_indicator_lines },
-      { value: "halo", label: m.tabs_container_indicator_halo },
     ],
   },
   "search.provider": {

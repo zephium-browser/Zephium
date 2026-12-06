@@ -335,7 +335,12 @@
     opacity: 0;
   }
 
-  .rail-entry[data-container-indicator="tint"][data-container][data-container-active="false"] .rail-item {
+  .rail-entry[data-container-indicator="tint"][data-container-active="true"] .rail-item {
+    background: color-mix(in srgb, var(--space-hue) 18%, var(--row-active));
+  }
+
+  .rail-entry[data-container-indicator="tint"][data-container][data-container-active="false"]
+    .rail-item {
     background: color-mix(in srgb, var(--space-hue) 12%, transparent);
   }
 
@@ -439,10 +444,6 @@
   .rail-entry[data-container-indicator="tint"]:not([data-container-active="true"]):hover
     .rail-item {
     background: color-mix(in srgb, var(--space-hue) 11%, var(--row-hover));
-  }
-
-  .rail-entry[data-container-indicator="tint"][data-container-active="true"] .rail-item {
-    background: color-mix(in srgb, var(--space-hue) 18%, var(--row-active));
   }
 
   .rail-list > li {
