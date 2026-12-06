@@ -8,6 +8,7 @@ import { emitNativeEvent } from "$shared/testing/native-events";
 import { tabFixture, revision, spaceFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
+import * as uiCommands from "$domain/ui-commands/ui-commands.svelte";
 import * as notices from "$session/notice.svelte";
 import Shell from "../Shell.svelte";
 
@@ -37,6 +38,7 @@ afterEach(() => {
   if (notice) notices.dismiss(notice.id);
   surface.dispose();
   tabs.dispose();
+  uiCommands.dispose();
   vi.clearAllMocks();
 });
 
@@ -128,6 +130,7 @@ test("Settings takes the whole column and returns to the same web tab", async ()
 test("shows a notice when a profile launch fails", async () => {
   await surface.init();
   await tabs.init();
+  await uiCommands.init();
   const tab = tabFixture();
   emitNativeEvent("itemsChanged", {
     projection_revision: revision(46),
