@@ -262,6 +262,28 @@ test("the keyboard reaches rows the window has not drawn", async () => {
   await expect.element(page.getByText("Page 0")).toBeVisible();
 });
 
+test("history navigation leaves composing keys to the input method", async () => {
+  const only = visit("Rust Book", 60);
+  serve([only]);
+  render(HistoryPage);
+  await expect.element(page.getByText("Rust Book")).toBeVisible();
+  const list = page.getByRole("listbox").element() as HTMLElement;
+  list.focus();
+  await userEvent.keyboard("{Home}");
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    const event = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+      ...composition,
+    });
+    expect(list.dispatchEvent(event)).toBe(true);
+  }
+  expect(native.open).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Enter}");
+  expect(native.open).toHaveBeenCalledWith(only.url, false);
+});
+
 test("renders in both themes", async () => {
   // The library fills the browser stage, which is far wider than the default
   // test viewport.
