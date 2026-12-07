@@ -10,6 +10,8 @@ import SidebarHeader from "../components/SidebarHeader.svelte";
 const native = vi.hoisted(() => ({
   switcher: vi.fn(async () => true),
   menu: vi.fn(async (..._args: unknown[]) => true),
+  run: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
+  home: "",
   kind: "default" as "default" | "incognito",
 }));
 
@@ -23,8 +25,8 @@ vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
     tabsBootstrap: async () => {},
-    runCommand: async () => ({ accepted: true, operation_id: null }),
-    settingGet: async () => null,
+    runCommand: native.run,
+    settingGet: async (key: string) => (key === "tabs.home" ? native.home : null),
     sidebarMenuPopup: native.menu,
     tabSwitcherOpen: native.switcher,
   });
@@ -39,6 +41,8 @@ afterEach(() => {
   preferences.dispose();
   native.menu.mockClear();
   native.switcher.mockClear();
+  native.run.mockClear();
+  native.home = "";
   native.kind = "default";
 });
 
@@ -89,4 +93,15 @@ test("the header leaves switching tabs to its keys", async () => {
     await screen.unmount();
   }
   expect(native.switcher).not.toHaveBeenCalled();
+});
+
+test("a configured home page offers its native navigation command", async () => {
+  native.home = "https://example.com/";
+  await preferences.init();
+  const screen = await render(SidebarHeader, { compact: false, ontoggle: () => {} });
+  const home = screen.getByRole("button", { name: "Home page", exact: true });
+  await home.click();
+  expect(native.run).toHaveBeenCalledWith("nav.home");
+  await screen.rerender({ pageControls: false });
+  await expect.element(home).not.toBeInTheDocument();
 });

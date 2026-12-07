@@ -4,10 +4,12 @@
     ArrowLeft02Icon,
     ArrowRight02Icon,
     EllipsisIcon,
+    Home01Icon,
     Refresh01Icon,
     SidebarLeftIcon,
   } from "@hugeicons/core-free-icons";
   import { tabs } from "$domain/tabs";
+  import { preferences } from "$domain/preferences";
   import { blocker, siteMenuState } from "$domain/blocker";
   import { pageSite } from "$domain/site-data";
   import { extensions } from "$domain/extensions";
@@ -40,6 +42,8 @@
   } = $props();
 
   let active = $derived(tabs.activeTab());
+  let headerWidth = $state(0);
+  let showHome = $derived(preferences.value("tabs.home") !== "" && headerWidth >= 220);
   // In fullscreen the lights are gone, and so is the room kept for them.
   let lights = $derived(IS_MAC && !fullscreen());
 
@@ -139,6 +143,7 @@
 {:else}
   <header
     class="flex shrink-0 items-center gap-px pe-1.5"
+    bind:clientWidth={headerWidth}
     style:height="var(--titlebar-height)"
     style:padding-inline-start={lights
       ? "var(--traffic-light-inset)"
@@ -192,6 +197,13 @@
           disabled={active === undefined}
           onclick={tabs.reloadActive}
         />
+        {#if showHome}<IconButton
+            icon={Home01Icon}
+            label={m.command_nav_home()}
+            buttonSize={28}
+            size={16}
+            onclick={() => void commands.runCommand("nav.home")}
+          />{/if}
       </div>{/if}
 
     {#if !IS_MAC && !IS_WINDOWS}
