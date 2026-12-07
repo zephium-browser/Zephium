@@ -6712,10 +6712,11 @@ const SIDEBAR_COMPACT_COMMAND: &str = "sidebar.toggleCompact";
 
 /// The rail cannot show a navigation cluster, so the collapsed menu carries
 /// the whole one rather than a subset of it.
-const SIDEBAR_MENU_COMMAND_IDS: [&str; 4] = [
+const SIDEBAR_MENU_COMMAND_IDS: [&str; 5] = [
     "nav.back",
     "nav.forward",
     "nav.reload",
+    "nav.home",
     SIDEBAR_COMPACT_COMMAND,
 ];
 
@@ -6798,7 +6799,8 @@ fn build_sidebar_menu(
     let back = build_command_menu_item(handle, &resolved, SIDEBAR_MENU_COMMAND_IDS[0])?;
     let forward = build_command_menu_item(handle, &resolved, SIDEBAR_MENU_COMMAND_IDS[1])?;
     let reload = build_command_menu_item(handle, &resolved, SIDEBAR_MENU_COMMAND_IDS[2])?;
-    let compact = build_command_menu_item(handle, &resolved, SIDEBAR_MENU_COMMAND_IDS[3])?;
+    let home = build_command_menu_item(handle, &resolved, SIDEBAR_MENU_COMMAND_IDS[3])?;
+    let compact = build_command_menu_item(handle, &resolved, SIDEBAR_MENU_COMMAND_IDS[4])?;
     let separator = PredefinedMenuItem::separator(handle)?;
 
     let protection = match site_protected {
@@ -6843,7 +6845,7 @@ fn build_sidebar_menu(
     let manage =
         MenuItemBuilder::with_id("extensions.manage", menu_text::label("Manage Extensions…"))
             .build(handle)?;
-    let mut items: Vec<&dyn IsMenuItem<tauri::Wry>> = vec![&back, &forward, &reload];
+    let mut items: Vec<&dyn IsMenuItem<tauri::Wry>> = vec![&back, &forward, &reload, &home];
     if let Some((rule, site, hide)) = &protection {
         items.extend([rule as &dyn IsMenuItem<tauri::Wry>, site, hide]);
     }
@@ -9940,6 +9942,7 @@ mod tests {
                 "nav.back",
                 "nav.forward",
                 "nav.reload",
+                "nav.home",
                 super::SIDEBAR_COMPACT_COMMAND
             ]
         );
