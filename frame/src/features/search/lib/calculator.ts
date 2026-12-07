@@ -61,6 +61,31 @@ function tokenize(input: string): Token[] | null {
   return tokens;
 }
 
+function relativePercent(tokens: Token[], start: number, end: number): boolean {
+  for (;;) {
+    while (tokens[start]?.kind === "+" || tokens[start]?.kind === "-") start++;
+    if (tokens[start]?.kind !== "(" || tokens[end - 1]?.kind !== ")") break;
+
+    // Remove only parentheses that wrap this whole operand. Grouping a
+    // percentage does not change "80 + 15%", but "80 + (15%) * 2" keeps
+    // its existing ordinary multiplication behavior.
+    let depth = 0;
+    let wraps = true;
+    for (let at = start; at < end; at++) {
+      if (tokens[at]?.kind === "(") depth++;
+      else if (tokens[at]?.kind === ")") depth--;
+      if (depth === 0 && at + 1 < end) {
+        wraps = false;
+        break;
+      }
+    }
+    if (!wraps) break;
+    start++;
+    end--;
+  }
+  return tokens[end - 1]?.kind === "%";
+}
+
 function parse(tokens: Token[]): number | null {
   let at = 0;
   const peek = () => tokens[at];
@@ -73,8 +98,11 @@ function parse(tokens: Token[]): number | null {
     for (;;) {
       const sign = take("+") ? 1 : take("-") ? -1 : 0;
       if (!sign) return value;
+      const start = at;
       const operand = term();
-      value = tokens[at - 1]?.kind === "%" ? value * (1 + sign * operand) : value + sign * operand;
+      value = relativePercent(tokens, start, at)
+        ? value * (1 + sign * operand)
+        : value + sign * operand;
     }
   }
   function term(): number {

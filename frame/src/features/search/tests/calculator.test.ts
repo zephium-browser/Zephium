@@ -24,6 +24,14 @@ describe("launcher calculator", () => {
     expect(value("12*3=")).toBe(36);
   });
 
+  it("keeps relative percentages through redundant grouping", () => {
+    expect(value("80 + (15%)")).toBe(92);
+    expect(value("200 - ((10%))")).toBe(180);
+    expect(value("80 + -(15%)")).toBe(68);
+    expect(value("80 + (0.15)")).toBe(80.15);
+    expect(value("80 + (15%) * 2")).toBe(80.3);
+  });
+
   it("hides binary noise and groups the answer for reading", () => {
     expect(value("0.1+0.2")).toBe(0.3);
     expect(calculate("1200*1000", "en-US")?.text).toBe("1,200,000");
