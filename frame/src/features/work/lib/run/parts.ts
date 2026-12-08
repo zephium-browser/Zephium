@@ -77,6 +77,8 @@ export type RunPart = {
   lines?: { kind: "read" | "write" | "command" | "search"; text: string }[];
   /** While it works, what it is doing now, in words: "Reading Lux 2br near YC". */
   now?: string;
+  /** Why its current step runs, in the run's words: "Check the WD's price and ratings". */
+  intent?: string;
   /** A web search's words, its latest when it searched more than once. */
   query?: string;
   /** How many searches the row stands for, when more than one. */
@@ -116,9 +118,21 @@ function stepTimes(steps: readonly Step[]): { began?: number; ended?: number } {
   return began === undefined ? {} : { began, ended: began };
 }
 
+/**
+ * Why a step runs, in the run's words: its intent ("Checking which ports Mac
+ * mini M4 has") once the run records one, else a page task's goal.
+ */
+function intentOf(step: Step): string | undefined {
+  const intent = (step as Step & { intent?: string | null }).intent?.trim();
+  if (intent) return intent;
+  return step.kind.kind === "read" ? step.kind.goal?.trim() || undefined : undefined;
+}
+
 /** What a step is doing while it runs, as a live part's row says it. */
 function nowWords(step: Step): string | undefined {
   const kind = step.kind;
+  const intent = intentOf(step);
+  if (intent) return intent;
   switch (kind.kind) {
     case "read":
       return m.work_line_reading({ host: (hostOf(kind.url) || kind.url).replace(/^www\./u, "") });
@@ -147,6 +161,12 @@ const nowOf = (steps: readonly Step[]) =>
   steps
     .filter((step) => step.status === "running")
     .map(nowWords)
+    .findLast((words) => !!words);
+/** The running step's own intent, when the run gave one: the row says it over the part's goal. */
+const intentNow = (steps: readonly Step[]) =>
+  steps
+    .filter((step) => step.status === "running")
+    .map(intentOf)
     .findLast((words) => !!words);
 
 const COMPUTER = new Set([
@@ -260,6 +280,7 @@ function factParts(
         ...(fact.summary ? { summary: fact.summary } : {}),
         ...(fact.goal?.trim() ? { goal: fact.goal.trim() } : {}),
         ...(going && state === "running" && nowOf(steps) ? { now: nowOf(steps)! } : {}),
+        ...(going && state === "running" && intentNow(steps) ? { intent: intentNow(steps)! } : {}),
         // A part that ended short offers its remedy at once, even while the run goes on;
         // never a retry once an approved send or purchase may have happened.
         ...(fact.need &&
@@ -558,6 +579,8 @@ export function runParts(
         : steps.filter((step) => mine.has(step.id)),
     );
     if (now) part.now = now;
+    const intent = intentNow(steps.filter((step) => mine.has(step.id)));
+    if (intent) part.intent = intent;
   }
   const list = [...parts.values()].sort((a, b) => before(a.at, b.at));
   for (const part of list)

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 800" width="1280" height="800"><rect width="1280" height="800" fill="#ffffff"/><rect width="1280" height="64" fill="#fff"/><rect y="64" width="1280" height="1" fill="#e5e5e5"/>
+<text x="48" y="42" font-family="Georgia,serif" font-weight="700" font-size="24" fill="#111">llmconfigurator</text>
+<text x="220" y="150" font-family="Georgia,serif" font-weight="700" font-size="40" fill="#111">RTX 5090 vs RTX 4090 for Local AI</text>
+<text x="220" y="192" font-family="Helvetica,Arial,sans-serif" font-size="16" fill="#777">Full benchmark comparison · Updated July 12, 2026</text>
+<g fill="#d9d9d9"><rect x="220" y="236" width="840" height="12" rx="6"/><rect x="220" y="262" width="800" height="12" rx="6"/><rect x="220" y="288" width="820" height="12" rx="6"/><rect x="220" y="314" width="620" height="12" rx="6"/></g>
+<g font-family="Helvetica,Arial,sans-serif" font-size="16" fill="#222"><rect x="220" y="360" width="840" height="200" fill="#f7f7f7" stroke="#e2e2e2"/>
+<text x="244" y="398">GPU</text><text x="480" y="398">VRAM</text><text x="680" y="398">Bandwidth</text><text x="880" y="398">TDP</text>
+<text x="244" y="446">RTX 5090</text><text x="480" y="446">32 GB</text><text x="680" y="446">1,792 GB/s</text><text x="880" y="446">575 W</text>
+<text x="244" y="494">RTX 4090</text><text x="480" y="494">24 GB</text><text x="680" y="494">1,008 GB/s</text><text x="880" y="494">450 W</text></g></svg>

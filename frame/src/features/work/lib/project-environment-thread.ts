@@ -7,6 +7,7 @@ import { RUN, type RunPlace } from "./run/layout";
 import type { LocalRead, RunInputView, RunPart } from "./run/parts";
 import type { RunSources } from "./run/sources";
 import type { RunLight } from "./run/light";
+import type { RequestLink } from "./run/request-links";
 import type { RunObject } from "./board/objects";
 import * as m from "$shared/i18n/messages";
 
@@ -61,6 +62,8 @@ export type WorkStage = {
   folders: string[];
   /** Set while the run is folded: all it keeps on the canvas. */
   light?: RunLight;
+  /** The request's pasted links, as the listings they are, and its words without them. */
+  pasted?: { words: string; links: RequestLink[] };
 };
 /** One exchange with the person during a run: the agent's question and the answer, or words sent in. */
 export type RunTurn =
@@ -245,7 +248,7 @@ function runLinks(stage: WorkStage): CanvasLink[] {
  */
 export function requestDress(
   stages: readonly WorkStage[],
-): Map<string, Pick<CanvasItem, "size" | "turns" | "light">> {
+): Map<string, Pick<CanvasItem, "size" | "turns" | "light" | "pasted">> {
   return new Map(
     stages.map((stage) => [
       stage.card,
@@ -253,6 +256,7 @@ export function requestDress(
         size: { width: stage.place.width, height: stage.place.height },
         ...(stage.turns.local.length || stage.turns.exchange.length ? { turns: stage.turns } : {}),
         ...(stage.light ? { light: stage.light } : {}),
+        ...(stage.pasted ? { pasted: stage.pasted } : {}),
       },
     ]),
   );

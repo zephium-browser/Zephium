@@ -15,19 +15,20 @@
     fitColumns,
     host,
     numeric,
-    pickOf,
-    rating,
     revisedCell,
     scales,
     yesNo,
   } from "../../lib/sheet";
   import { versus } from "../../lib/versus";
-  import { vendorHost } from "../../lib/vendors";
+  import { knownMaker, vendorHost } from "../../lib/vendors";
+  import { parseRating } from "../../lib/rating";
+  import { sheetBars } from "../../lib/answer";
   import Title from "./Title.svelte";
   import Mark, { hasMark } from "./Mark.svelte";
   import ZephiumMark, { isZephium } from "./ZephiumMark.svelte";
   import YesNo from "./YesNo.svelte";
-  import Dots from "./Dots.svelte";
+  import Rating from "./Rating.svelte";
+  import CompareBars from "./CompareBars.svelte";
   let {
     object,
     actions = {},
@@ -44,10 +45,13 @@
   const first = $derived(object.columns[0]);
   /** A few named things compared: they stand as columns, the measures read down. */
   const facing = $derived(versus(object));
-  const pick = $derived(facing ? pickOf(object) : null);
+  /** The answer's one recommended row, as the run names it; the sheet never guesses one. */
+  const pick = $derived(object.pick ?? null);
+  /** The column three or more rows compare on, as bars: the pick lit. */
+  const bars = $derived(sheetBars(object));
   const best = $derived(bests(object));
-  /** Figures three or more things compare on read as bars too, to their column's largest. */
-  const scale = $derived(scales(object));
+  /** Figures three or more things compare on read as bars too, to their column's largest; a chart says it once instead. */
+  const scale = $derived(bars ? [] : scales(object));
   const share = (at: number, text: string) => {
     const top = scale[at];
     const value = top ? cellOrder(object.columns[at]!, text) : null;
@@ -102,20 +106,15 @@
       m.work_table_range({ first: from, last: to, total }),
   });
   /**
-   * The row's own logo, else a known product its name is, else the site of
-   * the page it was read from: the first whose mark is at hand, or the first
-   * at all, so its mark is asked for.
+   * The maker's own logo: the row's when it names a known maker, else a known
+   * product its name is. Never the icon of the site it was read from: a shop's
+   * or a CMS's mark is not the product's.
    */
   function logo(index: number): string | null {
     const row = object.rows[index];
-    const cited = (row?.sources ?? []).flatMap((key) => {
-      const url = object.sources?.[key]?.url;
-      return url ? [url] : [];
-    });
     const candidates = [
-      row?.entity?.logo,
+      knownMaker(row?.entity?.logo) ? row?.entity?.logo : null,
       ...(first?.kind === "entity" ? [vendorHost(undefined, row?.cells[0] ?? "")] : []),
-      ...(first?.kind === "entity" ? cited : []),
     ].filter((entry): entry is string => !!entry);
     return candidates.find((entry) => hasMark(entry)) ?? candidates[0] ?? null;
   }
@@ -188,12 +187,8 @@
     >
   {:else if column.kind === "yes_no"}<YesNo value={yesNo(text)} size={16} />
   {:else if column.kind === "rating"}
-    {@const score = rating(text)}
-    {#if score}<Dots
-        value={score.value}
-        max={score.max}
-        label={m.work_object_rating({ value: score.value, max: score.max })}
-      />{:else}<span class="text" title={text}>{text}</span>{/if}
+    {@const score = parseRating(text)}
+    {#if score}<Rating rating={score} />{:else}<span class="text" title={text}>{text}</span>{/if}
   {:else if column.kind === "entity"}
     {@const known = vendorHost(undefined, text)}
     <span class="subject"
@@ -238,7 +233,7 @@
             <span class="face">{@render subject(index, 28)}</span>
             <span class="who">{row.cells[0] ?? ""}</span>
             {@render citation(index)}
-            {#if pick === index}<span class="pick-tag">{m.work_sheet_pick()}</span>{/if}
+            {#if pick === index}<span class="pick-tag">{m.work_pick_top()}</span>{/if}
           </div>{/each}
       </div>
       {#each said as at (at)}{@const column = object.columns[at]!}
@@ -262,6 +257,7 @@
             >{/each}
         </div>{/each}
     </div>
+    {#if bars}<div class="chart"><CompareBars label={bars.label} bars={bars.entries} /></div>{/if}
     {#if object.note || gaps}<footer>
         <p class="note">{object.note || m.work_sheet_unknown_note()}</p>
       </footer>{/if}
@@ -290,7 +286,9 @@
       >
         {#snippet head(row)}
           <span class="subject" class:added={object.addedRows?.includes(row.label)}
-            >{@render subject(Number(row.key), 18)}<span class="name">{row.label}</span></span
+            >{@render subject(Number(row.key), 18)}<span class="name">{row.label}</span
+            >{#if pick === Number(row.key)}<span class="pick-tag">{m.work_pick_top()}</span
+              >{/if}</span
           >
           {@render citation(Number(row.key))}
         {/snippet}
@@ -301,6 +299,7 @@
         {/snippet}
       </DataTable>
     </div>
+    {#if bars}<div class="chart"><CompareBars label={bars.label} bars={bars.entries} /></div>{/if}
     {#if object.rows.length > limit || object.note || gaps || (hidden > 0 && !centre)}
       <footer>
         {#if object.note || gaps}<p class="note">
@@ -566,8 +565,14 @@
     padding: 12px;
     color: var(--color-label-secondary);
     line-height: 18px;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
     text-wrap: pretty;
+  }
+
+  /* The comparison's number as bars, under the table it is read from. */
+  .chart {
+    padding-block-start: 16px;
+    border-block-start: 1px solid var(--color-border);
   }
 
   .line + .line .measure,

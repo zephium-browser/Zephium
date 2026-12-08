@@ -36,8 +36,17 @@ export type ObjectBase = {
 };
 
 type FigureView = { label: string; value: string; note?: string };
+/** What a partial answer could not do, and the one next step it offers. */
+export type EndingView = {
+  /** One plain sentence: what is missing and why. */
+  said: string;
+  /** The next step: open the site, or carry on there with the person's session. */
+  offer?: { label: string; kind: "open" | "continue"; url?: string; host?: string };
+};
 export type ReplyView = ObjectBase & {
   kind: "reply";
+  /** A run that stopped short: its plain ending replaces the closing lines. */
+  ending?: EndingView;
   headline: string;
   /** ≤ 480 chars; inline **bold** and `code` only. */
   text: string;
@@ -83,6 +92,8 @@ type RouteView = {
 export type PickView = Likeness & {
   /** Its canvas element, when it stands as one: choose and ask act on it. */
   element?: string;
+  /** The run's stable id for this thing, the same in every object that names it. */
+  candidate?: string;
   name: string;
   subtitle?: string;
   url?: string;
@@ -107,6 +118,8 @@ export type PicksView = ObjectBase & {
   kind: "picks";
   facet: PicksFacet;
   items: readonly PickView[];
+  /** Three or more things priced in one currency: their prices drawn as a bar chart. */
+  chart?: boolean;
 };
 
 type StepKind = "travel" | "stay" | "event" | "task" | "milestone" | "note";
@@ -182,6 +195,8 @@ export type SheetRow = {
   /** The row's subject, drawn in its entity cell. */
   entity?: Likeness;
   sources?: readonly string[];
+  /** The run's stable id for this row's thing, as its picks name it. */
+  candidate?: string;
 };
 export type SheetView = ObjectBase & {
   addedRows?: readonly string[];
@@ -192,6 +207,10 @@ export type SheetView = ObjectBase & {
   columns: readonly SheetColumn[];
   rows: readonly SheetRow[];
   note?: string;
+  /** The row the answer recommends: the run's one winner, drawn first and marked. */
+  pick?: number;
+  /** A numeric column three or more rows compare on, drawn as a bar chart under the table. */
+  chart?: number;
 };
 
 export type PlotView = ObjectBase & {

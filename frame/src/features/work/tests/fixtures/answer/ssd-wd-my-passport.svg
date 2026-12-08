@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480" width="480" height="480"><rect width="480" height="480" fill="#ffffff"/><defs><linearGradient id="wdg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a4d52"/><stop offset="1" stop-color="#2b2d31"/></linearGradient></defs>
+<ellipse cx="240" cy="402" rx="150" ry="14" fill="#000" opacity=".12"/>
+<rect x="110" y="70" width="260" height="330" rx="34" fill="url(#wdg)"/>
+<g stroke="#5c6066" stroke-width="5"><path d="M130 100H350M130 118H350M130 136H350M130 154H350M130 172H350M130 190H350M130 208H350"/></g>
+<path d="M110 226H370V366a34 34 0 0 1-34 34H144a34 34 0 0 1-34-34Z" fill="#2f3135"/>
+<text x="240" y="318" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-weight="700" font-size="34" fill="#d6d8db">WD</text>
+<rect x="222" y="392" width="36" height="8" rx="4" fill="#111"/></svg>

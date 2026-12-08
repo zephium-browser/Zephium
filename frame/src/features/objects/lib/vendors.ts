@@ -81,6 +81,16 @@ const VENDORS: Record<string, readonly string[]> = {
     "Vision Pro",
   ],
   "samsung.com": ["Samsung", "Galaxy"],
+  "westerndigital.com": ["Western Digital", "WD", "WD_BLACK", "SanDisk"],
+  "crucial.com": ["Crucial"],
+  "kingston.com": ["Kingston"],
+  "seagate.com": ["Seagate", "LaCie"],
+  "lexar.com": ["Lexar"],
+  "adata.com": ["ADATA", "XPG"],
+  "logitech.com": ["Logitech"],
+  "asus.com": ["ASUS", "ROG"],
+  "msi.com": ["MSI"],
+  "gigabyte.com": ["Gigabyte", "AORUS"],
   "store.google.com": ["Pixel", "Google Pixel"],
   "sony.com": ["Sony", "PlayStation"],
   "bose.com": ["Bose", "QuietComfort"],
@@ -331,4 +341,20 @@ export function vendorHost(vendor: string | undefined, name: string, note = ""):
   const stated = vendor?.trim().toLowerCase();
   if (stated && brand(stated).some((word) => mentions(`${name} ${note}`, word))) return stated;
   return named(name, true) ?? named(note, false);
+}
+
+const MAKERS = new Set(Object.keys(VENDORS));
+/**
+ * Whether a host is a maker whose site icon is its real logo: a closed list.
+ * Any other site's icon may be a shop's or a CMS's, never the product's own mark.
+ */
+export function knownMaker(address: string | undefined): boolean {
+  if (!address) return false;
+  const host = address
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//u, "")
+    .replace(/[/?#].*$/u, "")
+    .replace(/^www\./u, "");
+  return MAKERS.has(host) || [...MAKERS].some((maker) => host.endsWith(`.${maker}`));
 }

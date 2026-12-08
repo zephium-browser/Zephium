@@ -12,6 +12,7 @@ import type { Block, ObjectView } from "./board/types";
 import type { TrailLine } from "./board/trail";
 import type { RunSources } from "./run/sources";
 import type { RunLight } from "./run/light";
+import type { RequestLink } from "./run/request-links";
 
 export { absolutePosition };
 
@@ -122,6 +123,8 @@ export type CanvasItem = {
   expanded?: boolean;
   /** A finished run folded under its request: its answer's line, picture and sources. */
   light?: RunLight;
+  /** The request's pasted links as listings, and its words without them. */
+  pasted?: { words: string; links: readonly RequestLink[] };
   /** A finished run the person opened again: its request can fold it back. */
   foldable?: boolean;
   /** When the person asked, as a short clock time. */

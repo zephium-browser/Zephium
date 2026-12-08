@@ -10,6 +10,8 @@ import { plain } from "./text";
 import { siteKey, siteName } from "../run/site";
 import { leadRun } from "../agent-steps";
 import { pickCandidates } from "../link-media";
+import { partialEnding } from "../run/ending";
+import { composeAnswer, ownPicture, sharedPictures } from "$features/objects";
 import type {
   Block,
   Board,
@@ -475,21 +477,31 @@ function namedPictures(
   fetched: ReadonlyMap<string, Picture>,
 ): Map<string, Picture> {
   const named = new Map<string, Picture>();
-  const add = (name: string, candidates: readonly string[] | null | undefined) => {
-    const picture = (candidates ?? [])
-      .map((candidate) => fetched.get(pictureKey(candidate)))
-      .find((found) => !!found);
-    if (picture && !named.has(nameKey(name))) named.set(nameKey(name), picture);
-  };
+  const claims: { name: string; pictures: string[]; page: string | null | undefined }[] = [];
   for (const artifact of execution.artifacts) {
     const data = artifact.data;
     if (data.kind === "comparison_matrix") {
       for (const subject of data.subjects)
-        if (!subject.media_attempted) add(subject.name, subject.image_candidates);
+        if (!subject.media_attempted)
+          claims.push({
+            name: subject.name,
+            pictures: subject.image_candidates ?? [],
+            page: subject.homepage,
+          });
     } else if (data.kind === "picks") {
       for (const item of data.items)
-        if (!item.media_attempted) add(item.name, item.image_candidates);
+        if (!item.media_attempted)
+          claims.push({ name: item.name, pictures: item.image_candidates ?? [], page: item.url });
     }
+  }
+  // A picture stands for a thing only from that thing's own page, and never one two things claim.
+  const shared = sharedPictures(claims);
+  for (const claim of claims) {
+    const picture = claim.pictures
+      .filter((candidate) => !shared.has(candidate) && ownPicture(candidate, [claim.page]))
+      .map((candidate) => fetched.get(pictureKey(candidate)))
+      .find((found) => !!found);
+    if (picture && !named.has(nameKey(claim.name))) named.set(nameKey(claim.name), picture);
   }
   return named;
 }
@@ -646,7 +658,10 @@ function leadView(
         })),
         points: data.points ?? [],
       };
-    case "picks":
+    case "picks": {
+      const shared = sharedPictures(
+        data.items.map((item) => ({ name: item.name, pictures: pickCandidates(item) })),
+      );
       return {
         ...base,
         kind: "picks",
@@ -654,8 +669,11 @@ function leadView(
         items: data.items.map((item): PickView => {
           const amount = numberOf(item.price?.amount);
           const rating = numberOf(item.rating?.value);
-          // The first candidate the canvas admitted is the item's own picture; its logo else.
+          // The first candidate the canvas admitted from the item's own page is its picture;
+          // a picture from elsewhere, or one another item claims too, may show something else.
+          const pages = [item.url, sources[keyOf(item.source) ?? ""]?.url];
           const admitted = pickCandidates(item)
+            .filter((candidate) => !shared.has(candidate) && ownPicture(candidate, pages))
             .map((candidate) => fetched.get(pictureKey(candidate)))
             .find((picture) => !!picture);
           const src = item.record_media
@@ -721,6 +739,7 @@ function leadView(
           };
         }),
       };
+    }
     case "plan":
       return {
         ...base,
@@ -1026,7 +1045,12 @@ export function runObjects(input: ObjectsInput): { reply?: RunObject; objects: R
       : view;
     // The reply stands as its own element, so opening it opens what the agent wrote.
     if (shown.kind === "reply" && !reply) {
-      reply = { id: entry.element, view: shown, emphasis: "hero" };
+      const ending = partialEnding(entry.execution);
+      reply = {
+        id: entry.element,
+        view: ending ? { ...shown, ending } : shown,
+        emphasis: "hero",
+      };
       continue;
     }
     objects.push({
@@ -1057,5 +1081,6 @@ export function runObjects(input: ObjectsInput): { reply?: RunObject; objects: R
     const { title, ...view } = object.view;
     return { ...object, view: view as ObjectView, name: title };
   });
-  return { ...(reply ? { reply } : {}), objects: named };
+  const composed = composeAnswer(reply?.view.kind === "reply" ? reply.view : undefined, named);
+  return { ...(reply ? { reply } : {}), objects: composed };
 }

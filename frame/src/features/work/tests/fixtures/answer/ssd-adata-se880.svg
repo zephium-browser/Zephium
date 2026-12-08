@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480" width="480" height="480"><rect width="480" height="480" fill="#ffffff"/><ellipse cx="240" cy="356" rx="120" ry="12" fill="#000" opacity=".12"/>
+<path d="M330 260C400 260 420 330 380 380" fill="none" stroke="#3a3c40" stroke-width="10" stroke-linecap="round"/>
+<rect x="140" y="170" width="200" height="180" rx="30" fill="#7c8088"/>
+<rect x="158" y="188" width="164" height="144" rx="20" fill="#8d9199"/>
+<text x="240" y="268" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-weight="700" font-size="26" letter-spacing="3" fill="#eceef1">ADATA</text></svg>
