@@ -14,7 +14,8 @@ const note = (id: string, title: string): CanvasItem => ({
   status: "",
 });
 
-test("the thread rests as a curve with a dot; a relation shows only while an end is hovered", async () => {
+// Every line is one square-cornered primitive since 141d062c2: straight runs, right angles, small radius.
+test("the thread rests as straight runs with rounded right angles; a relation shows only while an end is hovered", async () => {
   await page.viewport(1200, 800);
   const items = [note("a", "Alpha"), note("b", "Beta"), note("c", "Gamma")];
   const links: CanvasLink[] = [
@@ -36,9 +37,22 @@ test("the thread rests as a curve with a dot; a relation shows only while an end
   const edge = (id: string) =>
     screen.container.querySelector(`.svelte-flow__edge[data-id="${id}"]`);
   await expect.poll(() => edge("stage:c")).not.toBeNull();
-  // A cubic, not a routed step: one C segment, a round cap.
   const line = edge("stage:c")!.querySelector<SVGPathElement>(".work-edge-line")!;
-  expect(line.getAttribute("d")).toMatch(/^M [\d.-]+,[\d.-]+ C /u);
+  const d = line.getAttribute("d")!;
+  expect(d).toMatch(/^M [\d.-]+,[\d.-]+ L /u);
+  expect(d).not.toMatch(/[CSA]/u);
+  expect(d).toMatch(/ Q /u);
+  // Each straight run is level or upright.
+  const ends = [...d.matchAll(/([MLQ]) ((?:[\d.-]+,[\d.-]+ ?)+)/gu)].map((step) =>
+    step[2]!.trim().split(" ").at(-1)!.split(",").map(Number),
+  );
+  const steps = [...d.matchAll(/([MLQ]) /gu)].map((step) => step[1]);
+  for (let index = 1; index < ends.length; index++) {
+    if (steps[index] !== "L") continue;
+    const [x0, y0] = ends[index - 1]!;
+    const [x1, y1] = ends[index]!;
+    expect(x0 === x1 || y0 === y1).toBe(true);
+  }
   expect(getComputedStyle(line).strokeLinecap).toBe("round");
   expect(edge("relation:1")).toBeNull();
   await screen.getByText("Alpha", { exact: true }).hover();

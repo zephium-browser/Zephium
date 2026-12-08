@@ -8,6 +8,7 @@ import { AGENT_GRANT, AGENT_LIMITS } from "$domain/work";
 import type { WorkCallV1, WorkEnvironmentSnapshot } from "$shared/ipc/bindings";
 import { tabFixture } from "$shared/testing/fixtures";
 import WorkEnvironmentWorkspace from "../components/WorkEnvironmentWorkspace.svelte";
+import ComposerLeadStage from "./ComposerLeadStage.svelte";
 const native = vi.hoisted(() => ({
   call: vi.fn(),
   paneShow: vi.fn(),
@@ -25,7 +26,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 
-test("the production manual environment attaches a real tab, opens it in the pane, and hands off to Browse only explicitly", async () => {
+test("the field's + attaches a real tab, opens it in the pane, and hands off to Browse only explicitly", async () => {
   const { emitNativeEvent } = await import("$shared/testing/native-events");
   await page.viewport(1200, 800);
   native.paneShow.mockResolvedValue({ accepted: true, operation_id: null });
@@ -108,19 +109,20 @@ test("the production manual environment attaches a real tab, opens it in the pan
   session.snapshot = snapshot;
   session.selected = id;
   const onopen = vi.fn();
-  const screen = await render(WorkEnvironmentWorkspace, {
+  const screen = await render(ComposerLeadStage, {
     session,
     tabs: [tabFixture({ id: "retained-tab", title: "Research tab" })],
     spaceName: "Personal",
-    aiEnabled: false,
+    aiEnabled: true,
     onopen,
     onnewtab: vi.fn(),
   });
   const root = screen.container.querySelector(".environment") as HTMLElement;
   root.style.height = "720px";
   root.style.width = "1100px";
-  await screen.getByRole("button", { name: "Add", exact: true }).click();
-  await screen.getByRole("button", { name: "Link", exact: true }).click();
+  // Since f217b4470 Add is the shared menu of cards and single imports; open tabs come
+  // through the field's +, the composer's lead.
+  await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
   await screen.getByRole("button", { name: "Tabs", exact: true }).click();
   await screen.getByRole("checkbox", { name: /Research tab/ }).click();
   await screen.getByRole("button", { name: "Add to desk (1)" }).click();
@@ -128,7 +130,6 @@ test("the production manual environment attaches a real tab, opens it in the pan
     .poll(() => session.snapshot?.elements[0]?.reference)
     .toEqual({ kind: "browser", tab: "retained-tab" });
   expect(onopen).not.toHaveBeenCalled();
-  await screen.getByRole("button", { name: "Add", exact: true }).click();
   await expect.poll(() => screen.container.querySelectorAll(".work-drag-handle").length).toBe(1);
   await screen.container.querySelector<HTMLElement>(".work-drag-handle")!.click();
   await screen.getByRole("button", { name: "Open", exact: true }).click();
