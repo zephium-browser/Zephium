@@ -9,6 +9,7 @@ import { tabFixture, revision, spaceFixture } from "$shared/testing/fixtures";
 import { preferences } from "$domain/preferences";
 import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
+import * as tools from "$session/tools.svelte";
 import Shell from "../Shell.svelte";
 
 const deskScope = { profile: "profile-a", space: "space-a" };
@@ -58,16 +59,19 @@ vi.mock("$shared/ipc/bindings", async () => {
     tabsBootstrap: async () => {},
     tabsActivate: native.activate,
     sidebarSetHidden: async () => {},
+    sidebarSetWidth: async () => {},
   });
 });
 afterEach(() => {
+  tools.close();
   preferences.dispose();
   surface.dispose();
   tabs.dispose();
   vi.clearAllMocks();
 });
 
-test("activating either Essentials list clears the sidebar selection before native activation", async () => {
+// Kept apps are one grid under the column since ef5769980; the row beside the profile is gone.
+test("activating a kept app clears the sidebar selection before native activation", async () => {
   await page.viewport(900, 640);
   await surface.init();
   await tabs.init();
@@ -92,7 +96,7 @@ test("activating either Essentials list clears the sidebar selection before nati
   });
   const screen = await render(Shell);
   const selected = () => screen.container.querySelectorAll('[data-multi-selected="true"]');
-  for (const layout of ["dock-row", "dock-stack"]) {
+  for (const index of [0, 5]) {
     screen.container
       .querySelector<HTMLButtonElement>('[data-zephium-tab-id="b"] .tab-open')!
       .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
@@ -106,9 +110,9 @@ test("activating either Essentials list clears the sidebar selection before nati
       barAtActivation = screen.container.querySelector(".selection-bar") !== null;
       return { accepted: true, operation_id: null };
     });
-    const tile = screen.container.querySelector<HTMLButtonElement>(
-      `.${layout} .essential > button[data-plate]`,
-    )!;
+    const tile = screen.container.querySelectorAll<HTMLButtonElement>(
+      ".dock-stack .essential > button[data-plate]",
+    )[index]!;
     expect(tile).not.toBeNull();
     tile.click();
     await expect
@@ -138,8 +142,10 @@ test("Settings takes the whole column and returns to the same web tab", async ()
   emitNativeEvent("uiCommand", "browser.settings");
   expect(screen.container.querySelector('[data-zephium-surface="settings"]')).not.toBeNull();
   expect(screen.container.querySelector(".settings-sidebar-navigation")).not.toBeNull();
-  // Settings is the column's only content: no tab rail beside it.
-  expect(screen.container.querySelector(`[data-zephium-tab-id="${tab.id}"]`)).toBeNull();
+  // Settings is the column's only content: the tab rows wait unseen for the return (918dd5f3d).
+  const row = screen.container.querySelector<HTMLElement>(`[data-zephium-tab-id="${tab.id}"]`);
+  expect(row?.checkVisibility()).toBe(false);
+  expect(row?.closest("[inert]")).not.toBeNull();
   expect(screen.container.querySelector("aside")!.style.width).not.toBe("56px");
   emitNativeEvent("browserReturn", { ...items, projection_revision: revision(42) });
   expect(screen.container.querySelector('[data-zephium-surface="browse"]')).not.toBeNull();
@@ -192,7 +198,9 @@ test("leaving Settings gives back the column the window had", async () => {
   expect(screen.container.querySelector(".settings-sidebar-navigation")).toBeNull();
 });
 
-test("only a page in front has an address row: Tasks and Automations draw none", async () => {
+// Tasks and Automations open as tools in the sidebar's place (rules.md §2, 918dd5f3d); the
+// Tasks page native opens with `browser.tasks` still has no address row.
+test("only a page in front has an address row: the Tasks page draws none, a tool keeps the page", async () => {
   await page.viewport(1200, 800);
   await surface.init();
   await tabs.init();
@@ -216,15 +224,27 @@ test("only a page in front has an address row: Tasks and Automations draw none",
   const row = () => address()?.checkVisibility() ?? false;
   await expect.poll(row).toBe(true);
 
-  let serial = 47;
-  for (const view of ["Tasks", "Automations"]) {
+  emitNativeEvent("uiCommand", "browser.tasks");
+  await expect.poll(() => surface.currentPage()).toBe("tasks");
+  await expect.poll(row).toBe(false);
+  // Still mounted: native reads the field behind the page.
+  expect(address()).not.toBeNull();
+  emitNativeEvent("browserReturn", { ...items, projection_revision: revision(47) });
+  await expect.poll(() => surface.currentPage()).toBeNull();
+  await expect.poll(row).toBe(true);
+
+  for (const [view, tool] of [
+    ["Tasks", "tasks"],
+    ["Automations", "automations"],
+  ] as const) {
     await screen.getByRole("button", { name: view, exact: true }).click();
-    await expect.poll(() => surface.currentPage()).toBe("tasks");
-    await expect.poll(row).toBe(false);
-    // Still mounted: native reads the field behind the page.
-    expect(address()).not.toBeNull();
-    emitNativeEvent("browserReturn", { ...items, projection_revision: revision(serial++) });
-    await expect.poll(() => surface.currentPage()).toBeNull();
+    await expect.poll(() => tools.activeTool()).toBe(tool);
+    expect(surface.currentPage()).toBeNull();
+    const back = () => screen.container.querySelector<HTMLButtonElement>(".toolbar-back button");
+    await expect.poll(() => back()?.checkVisibility()).toBe(true);
+    expect(screen.container.querySelector("aside .side")).toBeNull();
+    back()!.click();
+    await expect.poll(() => tools.activeTool()).toBeNull();
     await expect.poll(row).toBe(true);
   }
 });
@@ -259,21 +279,8 @@ async function mountDesk(projection: number) {
   return { screen, items };
 }
 
-test("the Desk's Tools menu opens Settings and lets you switch from the last section to General", async () => {
-  const { screen } = await mountDesk(50);
-  emitNativeEvent("uiCommand", "settings.section.newtab");
-  await screen.getByRole("button", { name: "Tools — Personal", exact: true }).click();
-  await screen.getByRole("menuitem", { name: "Settings", exact: true }).click();
-  await expect.poll(() => surface.currentPage()).toBe("settings");
-  await expect.element(screen.getByRole("heading", { name: "New Tab", exact: true })).toBeVisible();
-  await screen
-    .getByRole("navigation", { name: "Settings", exact: true })
-    .getByRole("button", { name: "General", exact: true })
-    .click();
-  await expect.element(screen.getByRole("heading", { name: "General", exact: true })).toBeVisible();
-});
-
-test("the Desk's open Tools menu updates in place while the search field loads", async () => {
+// LazyView keeps a view loaded once, so this has to be the first test that mounts the desk's field.
+test("the open Tools menu updates in place while the search field loads", async () => {
   let releaseField = () => {};
   const fieldLoad = new Promise<void>((resolve) => {
     releaseField = resolve;
@@ -314,9 +321,24 @@ test("the Desk's open Tools menu updates in place while the search field loads",
   }
 });
 
+test("the Tools menu opens Settings and lets you switch from the last section to General", async () => {
+  const { screen } = await mountDesk(50);
+  emitNativeEvent("uiCommand", "settings.section.newtab");
+  await screen.getByRole("button", { name: /^Tools — /u }).click();
+  await screen.getByRole("menuitem", { name: "Settings", exact: true }).click();
+  await expect.poll(() => surface.currentPage()).toBe("settings");
+  // The section is called Desk since f1a6acf5e.
+  await expect.element(screen.getByRole("heading", { name: "Desk", exact: true })).toBeVisible();
+  await screen
+    .getByRole("navigation", { name: "Settings", exact: true })
+    .getByRole("button", { name: "General", exact: true })
+    .click();
+  await expect.element(screen.getByRole("heading", { name: "General", exact: true })).toBeVisible();
+});
+
 test("the desk row brings the desk back from Tasks", async () => {
   const { screen, items } = await mountDesk(90);
-  await screen.getByRole("button", { name: "Tasks", exact: true }).click();
+  emitNativeEvent("uiCommand", "browser.tasks");
   await expect.poll(() => surface.currentPage()).toBe("tasks");
   native.commands.length = 0;
   screen.container
