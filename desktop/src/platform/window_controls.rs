@@ -367,6 +367,7 @@ impl WindowControls {
     /// length of it and come back, already in place, when it is done.
     fn leaving(&self) {
         self.ivars().reveal.begin_exit(|| {
+            fade(self, 0.0, 0.0);
             self.tell_chrome(false);
             for button in self.buttons() {
                 fade(&button, 0.0, 0.0);

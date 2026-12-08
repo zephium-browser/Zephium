@@ -215,6 +215,19 @@ mod tests {
     }
 
     #[test]
+    fn will_exit_suppresses_overlay_drawing_during_reentrant_corner_entry() {
+        let reveal = FullscreenReveal::default();
+        reveal.transition(true, || true);
+        assert!(!reveal.draw_suppressed(true));
+
+        reveal.begin_exit(|| {
+            assert!(reveal.draw_suppressed(true));
+            reveal.pointer(true);
+            assert!(reveal.draw_suppressed(true));
+        });
+    }
+
+    #[test]
     fn non_suspended_cleanup_clears_exit_without_a_pointer_read() {
         let reveal = FullscreenReveal::default();
         reveal.transition(true, || true);
