@@ -1,17 +1,9 @@
 import { formatValue } from "$shared/ui/data/Chart";
+import { parseRating } from "./rating";
 import { yesNo } from "./sheet-fit";
 import type { SheetColumn, SheetView } from "./types";
 
 export { filled, fitColumns, sheetWidth, yesNo } from "./sheet-fit";
-
-/** "4/5", "4.5 / 5", "9/10": a score and its scale. */
-export function rating(text: string): { value: number; max: number } | null {
-  const match = /^\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+)\s*$/u.exec(text);
-  if (!match) return null;
-  const value = Number(match[1]);
-  const max = Number(match[2]);
-  return max > 0 && value >= 0 && value <= max ? { value, max } : null;
-}
 
 const decimal = (text: string) => {
   const value = Number(text.replace(/[,\s]/gu, ""));
@@ -30,7 +22,7 @@ export function cellOrder(column: SheetColumn, text: string): number | string | 
     case "duration":
       return decimal(text);
     case "rating": {
-      const score = rating(text);
+      const score = parseRating(text);
       return score ? score.value / score.max : null;
     }
     case "yes_no":
@@ -96,15 +88,6 @@ export function host(url: string): string {
   } catch {
     return url;
   }
-}
-
-/** The subject that is best on most of the measures the sheet marks best, if one is. */
-export function pickOf(sheet: Pick<SheetView, "columns" | "rows">): number | null {
-  const counts = sheet.rows.map(() => 0);
-  for (const best of bests(sheet)) for (const row of best) counts[Number(row)]! += 1;
-  const top = Math.max(0, ...counts);
-  if (!top || counts.filter((count) => count === top).length > 1) return null;
-  return counts.indexOf(top);
 }
 
 /** The key a revised cell is known by: its row's name and its column's label. */

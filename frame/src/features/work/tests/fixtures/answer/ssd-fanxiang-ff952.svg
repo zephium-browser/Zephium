@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480" width="480" height="480"><rect width="480" height="480" fill="#ffffff"/><defs><linearGradient id="ffa" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e6e8eb"/><stop offset=".5" stop-color="#b9bdc3"/><stop offset="1" stop-color="#d9dce0"/></linearGradient></defs>
+<ellipse cx="240" cy="392" rx="160" ry="14" fill="#000" opacity=".12"/>
+<rect x="96" y="96" width="288" height="290" rx="26" fill="url(#ffa)" stroke="#a3a7ad" stroke-width="3"/>
+<rect x="128" y="124" width="224" height="40" rx="10" fill="#1f5fbf"/>
+<text x="240" y="152" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-weight="700" font-size="22" fill="#fff">fanxiang</text>
+<text x="240" y="300" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="18" fill="#5b6068">FF952 · 512GB</text></svg>

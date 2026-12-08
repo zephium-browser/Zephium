@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
 import { inline } from "../lib/inline";
 import { blocks, noteBlocks } from "../lib/markdown";
-import { bests, cellOrder, fitColumns, figure, rating, yesNo } from "../lib/sheet";
+import { bests, cellOrder, fitColumns, figure, yesNo } from "../lib/sheet";
+import { parseRating } from "../lib/rating";
 import { size } from "../lib/size-text";
 import type { SheetColumn } from "../lib/types";
 
@@ -51,7 +52,8 @@ test("sheet cells compare by their type, and the best value is marked only where
   expect(cellOrder(money, "1,142")).toBe(1142);
   expect(cellOrder(score, "4/5")).toBe(0.8);
   expect(cellOrder({ label: "Bag", kind: "yes_no" }, "partial")).toBe(1);
-  expect(rating("11/10")).toBeNull();
+  expect(parseRating("11/10")).toBeNull();
+  expect(cellOrder(score, "4.9")).toBeNull();
   expect(yesNo("Maybe")).toBe("unknown");
   expect(figure(money, "20")).toBe("$20");
   const marked = bests({

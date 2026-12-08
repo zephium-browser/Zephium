@@ -1,9 +1,9 @@
 import { expect, test } from "vitest";
-import { fitColumns, pickOf, scales, sheetWidth } from "../lib/sheet";
+import { fitColumns, scales, sheetWidth } from "../lib/sheet";
 import type { SheetView } from "../lib/types";
 import { versus } from "../lib/versus";
 
-test("a few named things compared stand as columns, and the pick is the one best most often", () => {
+test("a few named things compared stand as columns", () => {
   const sheet: SheetView = {
     id: "s",
     kind: "sheet",
@@ -20,15 +20,6 @@ test("a few named things compared stand as columns, and the pick is the one best
     ],
   };
   expect(versus(sheet)).toBe(true);
-  expect(pickOf(sheet)).toBeNull();
-  const lighter = {
-    ...sheet,
-    columns: sheet.columns.map((column, at) =>
-      at === 2 ? { ...column, best: "min" as const } : column,
-    ),
-    rows: [...sheet.rows.slice(0, 2), { cells: ["New York", "59.99", "900", "City"] }],
-  };
-  expect(pickOf(lighter)).toBe(2);
   expect(versus({ ...sheet, rows: [...sheet.rows, ...sheet.rows] })).toBe(false);
 });
 

@@ -747,7 +747,9 @@ function partSummary(part: RunPart, stage: WorkStage): string | undefined {
   if (part.state === "failed") return m.work_part_failed();
   if (part.state === "running")
     return (
+      part.intent ??
       part.goal ??
+      part.now ??
       (part.helper === "research"
         ? m.work_line_searching()
         : part.helper === "browser"

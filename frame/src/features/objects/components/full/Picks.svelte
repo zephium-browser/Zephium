@@ -5,6 +5,8 @@
   import FlightCard from "./FlightCard.svelte";
   import Title from "./Title.svelte";
   import Sheet from "./Sheet.svelte";
+  import CompareBars from "./CompareBars.svelte";
+  import { priceText } from "../../lib/price";
   import { comparable, picksSheet } from "../../lib/picks-sheet";
   import { getContext } from "svelte";
   import { objectPage, type ObjectPage } from "../../lib/host";
@@ -51,6 +53,23 @@
     return pages.every((page) => page) && new Set(pages).size === pages.length;
   });
   const weighable = $derived(!!actions.compare && !flights && comparable(object));
+  /** Three or more things priced in one currency: their prices as bars, the pick lit. */
+  const bars = $derived(
+    object.chart && !centre
+      ? object.items.flatMap((item) =>
+          item.price?.amount !== undefined
+            ? [
+                {
+                  name: item.name,
+                  value: item.price.amount,
+                  display: priceText(item.price),
+                  pick: item.recommended,
+                },
+              ]
+            : [],
+        )
+      : [],
+  );
   /** The column looked at: its page and its thing light up together. */
   let lit = $state<number | null>(null);
 </script>
@@ -119,6 +138,9 @@
         />{/if}
     {/each}
   </div>
+  {#if bars.length >= 3}<div class="chart">
+      <CompareBars label={m.work_pick_price()} {bars} />
+    </div>{/if}
   {#if centre && object.items.length > 1 && !flights}<div class="compare-sheet">
       <Sheet object={picksSheet(object)} {actions} rows={object.items.length} />
     </div>{/if}
@@ -127,8 +149,20 @@
 <style>
   header,
   .set > :global(*),
+  .chart,
   .compare-sheet {
     pointer-events: auto;
+  }
+
+  /* The prices as bars on a card of their own, as wide as the cards above. */
+  .chart {
+    box-sizing: border-box;
+    inline-size: calc(var(--across) * var(--card-widest) + (var(--across) - 1) * 16px);
+    max-inline-size: 100%;
+    padding: 18px 20px;
+    border-radius: var(--radius-card);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-raised);
   }
 
   .picks {

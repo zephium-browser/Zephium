@@ -12,6 +12,7 @@
     Search01Icon,
   } from "../../lib/icons";
   import Remembered from "../asks/Remembered.svelte";
+  import HostGlyph from "./HostGlyph.svelte";
   import { Character } from "$shared/ui/presence";
   import * as m from "$shared/i18n/messages";
 
@@ -55,6 +56,9 @@
     change: FileEditIcon,
   } as const;
   const local = $derived(item.turns?.local ?? []);
+  /** Pasted links stand under the words as the listings they are, never as raw addresses. */
+  const links = $derived(item.pasted?.links ?? []);
+  const said = $derived(item.pasted ? item.pasted.words : item.title);
   const exchange = $derived(item.turns?.exchange ?? []);
   // The run lays its request out at the height its words and turns really take.
   const board = getContext<BoardActions | undefined>(canvasBoard);
@@ -92,7 +96,37 @@
       <span>{m.work_request_you()}</span>{#if item.when}<span class="dot" aria-hidden="true">·</span
         ><time>{item.when}</time>{/if}
     </p>
-    <p class="words" class:open={item.expanded} bind:this={words}>{item.title}</p>
+    {#if said}<p class="words" class:open={item.expanded} bind:this={words}>{said}</p>{/if}
+    {#if links.length}<ul class="links">
+        {#each links as link (link.url)}<li>
+            <button
+              type="button"
+              class="listing nodrag nopan"
+              title={link.title}
+              onclick={(event) => {
+                event.stopPropagation();
+                board?.page(link.url);
+              }}
+            >
+              {#if link.picture}<img
+                  class="thumb"
+                  src={link.picture}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  draggable="false"
+                />{/if}
+              <span class="about">
+                <span class="title">{link.title}</span>
+                <span class="where"
+                  >{#if link.price}<span class="price">{link.price}</span>{/if}<span class="site"
+                    ><HostGlyph host={link.host} size={12} />{link.host}</span
+                  ></span
+                >
+              </span>
+            </button>
+          </li>{/each}
+      </ul>{/if}
     {#if clipped || item.expanded || (item.actionLabel && onaction) || (item.foldable && onfold)}<p
         class="actions"
       >
@@ -233,6 +267,90 @@
     -webkit-line-clamp: 2;
     line-clamp: 2;
     overflow-wrap: anywhere;
+  }
+
+  .links {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  /* A pasted link as its listing: the page's picture, its title, its price and site. */
+  .listing {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    inline-size: 100%;
+    padding: 6px 10px 6px 6px;
+    border: 0;
+    border-radius: var(--radius-row);
+    background: var(--color-fill);
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: default;
+    transition: background-color var(--motion-fast) var(--ease-out);
+  }
+
+  .listing:hover {
+    background: var(--color-fill-strong);
+  }
+
+  .listing:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+  }
+
+  .thumb {
+    flex: none;
+    inline-size: 44px;
+    block-size: 44px;
+    border-radius: var(--radius-inset);
+    background: var(--color-surface);
+    object-fit: cover;
+    object-position: top;
+  }
+
+  .about {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-inline-size: 0;
+  }
+
+  .title {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    color: var(--color-text);
+    font-size: var(--text-label);
+    font-weight: 550;
+    line-height: 16px;
+  }
+
+  .where {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--color-muted);
+    font-size: var(--text-caption);
+  }
+
+  .price {
+    color: var(--color-text);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .site {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
   }
 
   .words.open {

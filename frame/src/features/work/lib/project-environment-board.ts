@@ -33,6 +33,7 @@ import { runSources } from "./run/sources";
 import { siteName } from "./run/site";
 import { computerRows, computerView } from "./parts/computer";
 import { foundByPart } from "./run/found";
+import { requestLinks } from "./run/request-links";
 import { provenance } from "./run/provenance";
 import { freeSpot, touches } from "$shared/canvas";
 import * as m from "$shared/i18n/messages";
@@ -493,6 +494,7 @@ export function environmentStages(
       const request = clipText(draft.request, REQUEST_TEXT);
       const opened = !!options.requests?.has(draft.card);
       const turns: RunTurns = { local: localReads(runs), exchange: options.exchange?.(runs) ?? [] };
+      const pasted = requestLinks(draft.request, runs, recorded);
       const words = requestTextSize(request, opened);
       // Where the words' first line ends, so the run's lines leave from them, not from past them.
       const said = request.trim();
@@ -739,6 +741,7 @@ export function environmentStages(
         ...(sources ? { sources: { id: sourcesId, view: drawn } } : {}),
         notes,
         turns,
+        ...(pasted ? { pasted } : {}),
         folders,
         targets: Object.fromEntries(
           Object.entries(lane.rects).map(([id, rect]) => [id, { x: rect.x, y: rect.y }]),
