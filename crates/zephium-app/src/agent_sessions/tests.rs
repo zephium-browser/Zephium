@@ -264,6 +264,37 @@ async fn admitted_start_projects_the_archived_sign_in_recovery() {
 }
 
 #[tokio::test]
+async fn an_untouched_session_restarts_fresh_in_a_new_folder_and_a_used_one_resumes() {
+    let mut f = Fixture::new();
+    f.trust();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let grant = f.s.picked(f.owner, elsewhere.path()).unwrap();
+    f.s.trust(f.owner, &grant.grant).unwrap();
+    let folder = f.s.folder(f.owner, &grant.grant).unwrap();
+    for asked in [None, Some("build")] {
+        let id = f.s.start(f.start(asked)).await.unwrap();
+        f.until(|e| matches!(e, SessionEvent::State(State::Ready { .. })))
+            .await;
+        assert!(f.s.record(f.owner, &id).unwrap().native.is_some());
+        f.s.stop(f.owner, &id).await.unwrap();
+        f.until(|e| matches!(e, SessionEvent::State(State::Stopped(_))))
+            .await;
+        let restarted =
+            f.s.restart_at(f.owner, &id, false, Some(folder.clone()))
+                .await;
+        if asked.is_none() {
+            restarted.unwrap();
+            assert_eq!(Path::new(&f.s.record(f.owner, &id).unwrap().folder), folder);
+            f.s.stop(f.owner, &id).await.unwrap();
+            f.until(|e| matches!(e, SessionEvent::State(State::Stopped(_))))
+                .await;
+        } else {
+            // The fake host only starts new conversations: a resume is refused.
+            assert!(restarted.is_err());
+        }
+    }
+}
+#[tokio::test]
 async fn retry_before_a_native_id_replays_the_full_request_in_the_same_session() {
     let mut f = Fixture::new();
     f.trust();
@@ -649,6 +680,47 @@ async fn browser_scopes_change_live_and_only_the_person_settles_permission() {
         State::Stopped(StopReason::ProfileDeleted)
     );
     assert!(matches!(f.rx.recv().await, Some(HostEvent::Session { .. })));
+}
+struct Refusing(GrantRefusal);
+impl GrantIssuer for Refusing {
+    fn issue(
+        &self,
+        _: SessionGrantRequest,
+    ) -> std::result::Result<ScopedMcpEndpoint, GrantRefusal> {
+        Err(self.0)
+    }
+    fn update(&self, _: &GrantId, _: ScopeSet) -> std::result::Result<(), GrantRefusal> {
+        Err(self.0)
+    }
+    fn revoke(&self, _: &GrantId) {}
+}
+#[tokio::test]
+async fn a_refused_grant_says_in_words_why_the_tools_are_missing() {
+    for refusal in [
+        GrantRefusal::CliMissing,
+        GrantRefusal::Capacity,
+        GrantRefusal::Store,
+    ] {
+        let f = Fixture::with_issuer(Arc::new(Refusing(refusal)));
+        f.trust();
+        let id = f.s.start(f.start(None)).await.unwrap();
+        let items = f.s.items(f.owner, &id, None, 10).unwrap();
+        let ItemBody::Notice { level, text } = &items[0].body else {
+            panic!("no notice for {refusal:?}");
+        };
+        assert_eq!(*level, Level::Warning);
+        assert_eq!(text, without_tools(refusal));
+        assert!(!text.contains("unavailable") && text.ends_with('.'));
+    }
+    let f = Fixture::with_issuer(Arc::new(Issuer::default()));
+    f.trust();
+    let id = f.s.start(f.start(None)).await.unwrap();
+    assert!(!f
+        .s
+        .items(f.owner, &id, None, 10)
+        .unwrap()
+        .iter()
+        .any(|i| matches!(i.body, ItemBody::Notice { .. })));
 }
 #[tokio::test]
 async fn disabled_tasks_still_count_this_profiles_agent_and_control_requests() {

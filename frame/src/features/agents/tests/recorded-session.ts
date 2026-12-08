@@ -51,6 +51,7 @@ export const recordedCodex: AgentSessionV1 = {
   ],
   updated_at: at(10),
   mode: "ask",
+  effort: "medium",
   capabilities: {
     ...agentCapabilities,
     modes: [
