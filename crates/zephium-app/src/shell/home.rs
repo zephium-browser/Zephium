@@ -955,7 +955,8 @@ impl Shell {
             .maps
             .clone()
             .filter(|_| self.home_on() || self.classic_map_field())?;
-        if context.plain() || self.store.app_setting("search.map").as_deref() == Some("off") {
+        // A search opens its results page like any browser; the map is drawn only where it is turned on.
+        if context.plain() || self.store.app_setting("search.map").as_deref() != Some("on") {
             return None;
         }
         if self.home_on() {

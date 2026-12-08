@@ -65,6 +65,14 @@ fn home_shell_with_store(
     answer: Result<MapKind, MapRefusal>,
     store: crate::SharedStore,
 ) -> (Shell, Arc<FakeEngine>, Arc<FakeMaps>, Seen) {
+    home_shell_with_map(answer, store, true)
+}
+
+fn home_shell_with_map(
+    answer: Result<MapKind, MapRefusal>,
+    store: crate::SharedStore,
+    map: bool,
+) -> (Shell, Arc<FakeEngine>, Arc<FakeMaps>, Seen) {
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
     let sink = seen.clone();
     let engine = Arc::new(FakeEngine::default());
@@ -81,12 +89,29 @@ fn home_shell_with_store(
         "fixture profile and Space must be durable before Home opens"
     );
     shell.tab_preferences.home_mode = HomeMode::Home;
+    // Most of these tests drive the search map, which a search draws only where it is turned on.
+    if map {
+        assert!(shell
+            .store
+            .set_app_setting("search.map".into(), "on".into()));
+    }
     let maps = Arc::new(FakeMaps::default());
     *maps.answer.lock().unwrap() = Some(answer);
     shell.handle(Command::Home(Box::new(HomeCommand::Attach(
         HomeMapsAttachment::new(maps.clone()),
     ))));
     (shell, engine, maps, seen)
+}
+
+/// A store that keeps nothing of the desk, standing in mid-test, with the map still on.
+fn map_store() -> Arc<FakeStore> {
+    let store = FakeStore::default();
+    store
+        .settings
+        .lock()
+        .unwrap()
+        .insert("search.map".into(), "on".into());
+    Arc::new(store)
 }
 
 fn durable_home_shell(
@@ -336,6 +361,28 @@ fn a_place_stays_on_home_as_a_map() {
     run_from_home(&mut shell, "Coffee  near Shibuya", "search", false);
     assert_eq!(maps.started.lock().unwrap().len(), 1);
     assert_eq!(only_search(&shell).id, search.id);
+}
+
+#[test]
+fn a_search_opens_its_results_page_unless_the_map_is_turned_on() {
+    let (mut shell, _engine, maps, _seen) = home_shell_with_map(
+        Ok(MapKind::Place),
+        Arc::new(FakeStore {
+            desk_selection_absent: true,
+            ..Default::default()
+        }),
+        false,
+    );
+    let home = front(&shell);
+    let ran = run_from_home(&mut shell, "coffee near shibuya", "search", false);
+    assert_ne!(ran.outcome, OperationOutcome::Rejected);
+    assert_ne!(ran.reason, OperationReason::HomeMapStarted);
+    assert!(maps.started.lock().unwrap().is_empty(), "no map was drawn");
+    assert!(
+        !shell.is_home_tab(home),
+        "the tab left Home for its results page"
+    );
+    assert_eq!(only_search(&shell).results, Some(home));
 }
 
 #[test]
@@ -3499,7 +3546,7 @@ fn opening_search_results_with_an_unavailable_store_keeps_an_ordinary_tab() {
     let record = shell.home.searches.get(search).unwrap();
     let results_url = record.engine.search(&record.text).unwrap();
 
-    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    let real = std::mem::replace(&mut shell.store, map_store());
     let result = shell.home_intent(HomeCommand::OpenResults { search });
     shell.store = real;
 
@@ -3528,7 +3575,7 @@ fn assert_ordinary_tab(shell: &Shell, tab: ItemId, address: &str) {
 #[test]
 fn a_regular_desk_reports_when_its_new_search_cannot_be_saved() {
     let (_directory, mut shell, _, _) = review_desk_with_search();
-    shell.store = Arc::new(FakeStore::default());
+    shell.store = map_store();
     let result = run_from_home(&mut shell, "another example place", "search", false);
     assert_ne!(
         result.outcome,
@@ -3541,7 +3588,7 @@ fn a_regular_desk_reports_when_its_new_search_cannot_be_saved() {
 fn a_failed_page_detach_stops_writing_navigation_to_the_previous_space() {
     let (_directory, mut shell, _, search) = review_desk_with_search();
     let (tab, space) = review_page_and_destination(&mut shell, search);
-    let store = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    let store = std::mem::replace(&mut shell.store, map_store());
     shell.handle(Command::Space(Box::new(crate::SpaceCommand::MoveTab {
         tab,
         space,
@@ -3736,7 +3783,7 @@ fn a_refused_search_stays_unsaved_on_a_write_or_tick_and_is_discarded_on_leaving
 
     for plain in [false, true] {
         let (_directory, mut shell, desk, _) = review_desk_with_search();
-        let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+        let real = std::mem::replace(&mut shell.store, map_store());
         let result = run_from_home(&mut shell, "unsaved desk search", "search", plain);
         assert_eq!(result.outcome, OperationOutcome::Deferred);
         let unsaved = shell.home_records().unwrap().unsaved;
@@ -3800,7 +3847,7 @@ fn a_refused_search_stays_unsaved_on_a_write_or_tick_and_is_discarded_on_leaving
     shell.handle(Command::Space(Box::new(crate::SpaceCommand::Switch(
         source,
     ))));
-    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    let real = std::mem::replace(&mut shell.store, map_store());
     assert_eq!(
         run_from_home(&mut shell, "discarded search", "search", false).outcome,
         OperationOutcome::Deferred
@@ -4324,7 +4371,7 @@ fn returning_an_ordinary_tab_to_its_old_space_does_not_rebind_it_after_restart()
     let (directory, mut shell, _, search) = review_desk_with_search();
     let source = shell.windows.focused().unwrap().space;
     let (tab, destination) = review_page_and_destination(&mut shell, search);
-    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    let real = std::mem::replace(&mut shell.store, map_store());
     shell.handle(Command::Space(Box::new(SpaceCommand::MoveTab {
         tab,
         space: destination,
@@ -4384,7 +4431,7 @@ fn an_unreadable_selection_in_a_regular_space_cannot_acknowledge_a_new_search() 
         }),
         DeskResponseV1::Selected { .. }
     ));
-    shell.store = Arc::new(FakeStore::default());
+    shell.store = map_store();
     shell.handle(Command::Space(Box::new(SpaceCommand::Switch(first))));
     assert_eq!(shell.windows.focused().unwrap().space, first);
     assert!(shell.is_home_tab(front(&shell)));
@@ -4405,7 +4452,7 @@ fn an_unreadable_selection_in_a_regular_space_cannot_acknowledge_a_new_search() 
 #[test]
 fn an_unsaved_search_never_saves_its_results() {
     let (_directory, mut shell, _, _) = review_desk_with_search();
-    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    let real = std::mem::replace(&mut shell.store, map_store());
     let result = run_from_home(&mut shell, "queued plain search", "search", true);
     assert_eq!(result.outcome, OperationOutcome::Deferred);
     let search = shell.home_records().unwrap().unsaved[0];
@@ -4434,7 +4481,7 @@ fn an_unsaved_search_never_saves_its_results() {
 #[test]
 fn an_unsaved_map_never_saves_an_explicitly_opened_result() {
     let (_directory, mut shell, _, _) = review_desk_with_search();
-    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    let real = std::mem::replace(&mut shell.store, map_store());
     let query = "unsaved map results";
     assert_eq!(
         run_from_home(&mut shell, query, "search", false).outcome,
@@ -4684,7 +4731,7 @@ fn a_pending_search_is_discarded_when_work_has_already_selected_another_desk() {
     }) else {
         panic!("missing second desk")
     };
-    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    let real = std::mem::replace(&mut shell.store, map_store());
     assert_eq!(
         run_from_home(&mut shell, "local to second desk", "search", false).outcome,
         OperationOutcome::Deferred
@@ -4877,7 +4924,7 @@ fn an_unsaved_search_is_discarded_on_desk_exit_and_never_reappears() {
             }) else {
                 panic!("expected a second desk");
             };
-            let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+            let real = std::mem::replace(&mut shell.store, map_store());
             assert_eq!(
                 run_from_home(&mut shell, "pending search", "search", true).outcome,
                 OperationOutcome::Deferred
@@ -5013,7 +5060,7 @@ fn a_pending_child_loses_desk_admission_when_it_closes_or_moves_before_commit() 
 #[test]
 fn results_navigation_after_recovery_keeps_the_tab_ordinary_and_search_unsaved() {
     let (_directory, mut shell, _, _) = review_desk_with_search();
-    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    let real = std::mem::replace(&mut shell.store, map_store());
     let query = "late results navigation";
     assert_eq!(
         run_from_home(&mut shell, query, "search", true).outcome,
@@ -5051,7 +5098,7 @@ fn a_failed_opener_lookup_cannot_assign_its_child_to_the_foreground_desk() {
         panic!("expected second desk");
     };
     assert!(shell.is_home_tab(front(&shell)));
-    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    let real = std::mem::replace(&mut shell.store, map_store());
     let address = "https://example.com/child";
     shell.handle(Command::Engine(EngineEvent::NewWindowRequested {
         id: parent,
@@ -5111,7 +5158,7 @@ fn work_leaving_and_reselecting_before_maintenance_discards_the_pending_search()
     }) else {
         panic!("expected second desk");
     };
-    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    let real = std::mem::replace(&mut shell.store, map_store());
     assert_eq!(
         run_from_home(&mut shell, "before leaving", "search", false).outcome,
         OperationOutcome::Deferred
@@ -5452,7 +5499,7 @@ fn only_a_verified_opener_on_the_selected_desk_admits_its_child() {
                 };
                 desk_fixture_call(shell.store.as_ref(), profile, request).unwrap();
             }
-            "unavailable" => shell.store = Arc::new(FakeStore::default()),
+            "unavailable" => shell.store = map_store(),
             "ordinary" => assert!(shell.items.set_tab_desk(parent, None)),
             _ => {}
         }
@@ -5660,7 +5707,7 @@ fn a_page_from_an_unsaved_map_cannot_report_kept_on_a_new_desk() {
     use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
 
     let (_directory, mut shell, _, _) = review_desk_with_search();
-    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    let real = std::mem::replace(&mut shell.store, map_store());
     let initial = run_from_home(&mut shell, "places near here", "search", false);
     assert_ne!(initial.outcome, OperationOutcome::Applied);
     let unsaved = shell.home_records().unwrap().unsaved;
@@ -5699,7 +5746,7 @@ fn returning_to_home_with_an_unreadable_selection_leaves_the_search_unkept() {
     shell.handle(Command::Open);
     for mode in ["classic", "home"] {
         if mode == "home" {
-            shell.store = Arc::new(FakeStore::default());
+            shell.store = map_store();
         }
         shell.handle(Command::SetAppSetting {
             key: "home.mode".into(),
@@ -5790,7 +5837,7 @@ fn an_unsaved_parent_leaves_every_opened_child_ordinary() {
     use zephium_ipc::DeskSaveRefusal;
 
     let (_directory, mut shell, _, _) = review_desk_with_search();
-    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    let real = std::mem::replace(&mut shell.store, map_store());
     let text = "unsaved parent";
     assert_eq!(
         run_from_home(&mut shell, text, "search", false).outcome,
