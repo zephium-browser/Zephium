@@ -94,6 +94,7 @@
   let driven = $derived(!home && !!deskAgents.current?.driving.includes(tab.id));
   const client = $derived(home ? null : controlledTabs.client(tab.id));
   const controlled = $derived(client ? m.control_browser_controlled_by({ client }) : null);
+  const unlabelled = $derived(home && !controlled);
   let openButton: HTMLButtonElement;
   // The mark is fetched the first time a page is the agent's, so startup never pays for it.
   const loadBadge = () => import("./AgentBadge.svelte");
@@ -152,14 +153,10 @@
               title={m.agent_driving()}
             />{/await}{/if}</span
       >{/if}
-    {#if controlled}
-      <span class="tab-copy">
-        <span data-zephium-tab-label class="tab-label">{tab.title}</span>
-        <span class="tab-control-label" title={controlled}>{controlled}</span>
-      </span>
-    {:else}
-      <span data-zephium-tab-label class="tab-label" class:sr-only={home}>{tab.title}</span>
-    {/if}
+    <span class="tab-copy" class:stacked={!!controlled}>
+      <span data-zephium-tab-label class="tab-label" class:sr-only={unlabelled}>{tab.title}</span>
+      {#if controlled}<span class="tab-control-label" title={controlled}>{controlled}</span>{/if}
+    </span>
   </button>
   {#if controlled}
     <div class="tab-takeover">
@@ -308,6 +305,10 @@
   }
 
   .tab-copy {
+    display: contents;
+  }
+
+  .tab-copy.stacked {
     display: flex;
     flex: 1;
     flex-direction: column;
