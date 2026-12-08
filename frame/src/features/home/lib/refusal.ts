@@ -6,6 +6,12 @@ export function refusal(reason: Refusal): string {
   switch (reason) {
     case "blocked":
       return m.home_refused_blocked();
+    case "login_required":
+      return m.home_refused_login_required();
+    case "rate_limited":
+      return m.home_refused_rate_limited();
+    case "denied":
+      return m.home_refused_denied();
     case "challenge":
     case "consent":
       return m.home_refused_challenge();

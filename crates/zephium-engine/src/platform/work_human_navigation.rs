@@ -20,6 +20,7 @@ pub(super) struct HumanNavigation {
     wall_seen: bool,
     #[cfg(target_os = "windows")]
     write_navigation: Option<(wry::NavigationId, u64, ContextNavigationTarget)>,
+    pub(super) policy: zephium_agentic::WorkBrowserDocumentPolicy,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -118,7 +119,11 @@ impl HumanNavigation {
             // on its page; the fragment is the app's, not a request.
             && zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
                 .admits_request(&without_fragment(&self.current))
-            && zephium_agentic::same_work_human_site(&self.source, &self.current)
+            && if self.policy == zephium_agentic::WorkBrowserDocumentPolicy::OriginSession {
+                self.policy.contains(&self.source, &self.current)
+            } else {
+                zephium_agentic::same_work_human_site(&self.source, &self.current)
+            }
             && !self.current.as_url().host_str().is_some_and(|host| {
                 [
                     "accounts.",
@@ -401,15 +406,17 @@ impl WorkDocumentNavigation {
             return Err(());
         }
         let mut state = self.0.lock().map_err(|_| ())?;
-        let site = state.policy == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession;
+        let policy = state.policy;
         let current = state.effective.clone().ok_or(())?;
         if state.phase != Phase::Ready
             || state.human.is_some()
-            || (current != *source && !(site && zephium_agentic::same_work_site(source, &current)))
+            || (current != *source
+                && !(policy.is_site_session() && policy.contains(source, &current)))
         {
             return Err(());
         }
         state.human = Some(HumanNavigation {
+            policy,
             source: source.clone(),
             open,
             current,

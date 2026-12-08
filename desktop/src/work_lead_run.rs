@@ -224,11 +224,15 @@ impl WorkProviders {
         shell: zephium_app::Handle,
         profile: ProfileId,
         command: zephium_ipc::work::WorkCommandV1,
-        context: Option<zephium_core::work::context::WorkContextSelectionV1>,
-        desk_context: Option<zephium_core::work::desk::DeskAgentSelection>,
+        selections: (
+            Option<zephium_core::work::context::WorkContextSelectionV1>,
+            Option<zephium_core::work::desk::DeskAgentSelection>,
+        ),
         models: WorkLeadModels,
+        signed_in: zephium_ipc::work::WorkSignedInV1,
     ) -> Result<WorkOperationStateV1, WorkError> {
         use zephium_agentic::AgentProviderTransportConfig;
+        let (context, desk_context) = selections;
         if !matches!(
             command.intent,
             zephium_core::work::runtime::WorkRuntimeIntent::BeginAgent { .. }
@@ -271,6 +275,7 @@ impl WorkProviders {
         let service = WorkLeadService::new(shell)
             .without_computer()
             .with_desk_context(desk_context)
+            .with_signed_in_intent(signed_in)
             .with_diagnostic(|event| {
                 record_diagnostic(format_args!("work: phase=lead event={event:?}"));
             });

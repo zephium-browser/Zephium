@@ -6854,8 +6854,6 @@ fn tool_description(kind: AgentBrowserToolKind) -> &'static str {
         AgentBrowserToolKind::Back => {
             "Return to the exact previous page visited by this run. Use when the objective requires going back or returning to an earlier page; the host selects the target."
         }
-        AgentBrowserToolKind::Forward => "Propose one native history step forward.",
-        AgentBrowserToolKind::Reload => "Propose reloading the exact current document.",
         AgentBrowserToolKind::Snapshot => {
             "Capture fresh bounded semantic state. initial is viewport-oriented; subtree expands an already observed container beyond that initial selection. Use its current reference to inspect more of a long page or list."
         }
@@ -6882,8 +6880,6 @@ fn tool_parameters(kind: AgentBrowserToolKind, snapshot_only: bool) -> Value {
             json!({"type":"string","minLength":1,"maxLength":MAX_AGENT_BROWSER_NAVIGATION_URL_BYTES}),
         )]),
         AgentBrowserToolKind::Back
-        | AgentBrowserToolKind::Forward
-        | AgentBrowserToolKind::Reload
         | AgentBrowserToolKind::Screenshot
         | AgentBrowserToolKind::ResumeAfterHuman => strict_object(Vec::new()),
         AgentBrowserToolKind::Snapshot | AgentBrowserToolKind::Read => {
@@ -9889,8 +9885,6 @@ mod tests {
             vec![
                 (AgentBrowserToolKind::Navigate, 695),
                 (AgentBrowserToolKind::Back, 313),
-                (AgentBrowserToolKind::Forward, 197),
-                (AgentBrowserToolKind::Reload, 201),
                 (AgentBrowserToolKind::Snapshot, 1_682),
                 (AgentBrowserToolKind::Locate, 2_373),
                 (AgentBrowserToolKind::Act, 14_301),
@@ -9903,7 +9897,7 @@ mod tests {
                 (AgentBrowserToolKind::ResumeAfterHuman, 204),
             ]
         );
-        assert_eq!(sizes.iter().map(|(_, bytes)| bytes).sum::<usize>(), 26876);
+        assert_eq!(sizes.iter().map(|(_, bytes)| bytes).sum::<usize>(), 26478);
     }
 
     #[test]
@@ -10180,8 +10174,6 @@ mod tests {
         match kind {
             AgentBrowserToolKind::Navigate => r#"{"url":"https://example.test/path"}"#,
             AgentBrowserToolKind::Back
-            | AgentBrowserToolKind::Forward
-            | AgentBrowserToolKind::Reload
             | AgentBrowserToolKind::Screenshot
             | AgentBrowserToolKind::ResumeAfterHuman => "{}",
             AgentBrowserToolKind::Snapshot | AgentBrowserToolKind::Read => {

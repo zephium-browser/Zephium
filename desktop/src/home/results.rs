@@ -8,8 +8,10 @@ use zephium_app::home::{HomeCommand, Reply, ResultsDocument, ResultsRefusal, Spr
 use zephium_core::home::MapId;
 use zephium_core::ports::engine::DocumentReadRefusal;
 use zephium_core::search::SearchEngine;
-use zephium_map::session::Failure;
-use zephium_map_driver::{inspect_results, Reading, ResultsPage, ResultsSource};
+use zephium_map::session::{Expect, Failure};
+use zephium_map_driver::{
+    inspect_results, FetchRequest, Fetcher, Reading, ResultsPage, ResultsSource,
+};
 
 use super::{Command, Dispatch};
 
@@ -182,7 +184,6 @@ impl ShellResults {
     }
 
     async fn read(&self, url: tauri::Url, started: Instant) -> Result<ResultsPage, Failure> {
-        let continuation = self.engine.is_next_results(&self.query, &url);
         let first = self.first_reply(url.clone(), false).await;
         self.stats().load_ms = spent(started);
         let mut answer = first?;
@@ -202,9 +203,6 @@ impl ShellResults {
             let page = self.decode_answer(
                 response.map_err(|_| self.dropped("read_timeout", Failure::Timeout))?,
             )?;
-            if continuation && page.url != url {
-                return Err(self.dropped("redirected", Failure::Consent));
-            }
             let engine = self.engine;
             let query = self.query.clone();
             let (page, inspection) = time::timeout_at(
@@ -256,6 +254,111 @@ impl ResultsSource for ShellResults {
             let _abandon = Abandon(source.dispatch.clone(), source.map);
             let result = source.read(url, started).await;
             source.stats().results_ms = spent(started);
+            result
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct MapResults {
+    pub(super) public: Arc<dyn Fetcher>,
+    pub(super) opened: ShellResults,
+}
+
+impl MapResults {
+    async fn opened_page(&self) -> Result<ResultsPage, Failure> {
+        let (done, receive) = reply();
+        if !(self.opened.dispatch)(Command::Home(Box::new(HomeCommand::ReadOpenedResults {
+            map: self.opened.map,
+            done,
+        }))) {
+            return Err(Failure::Unavailable);
+        }
+        self.opened.decode_answer(
+            time::timeout(self.opened.budgets.read, receive)
+                .await
+                .map_err(|_| Failure::Timeout)?,
+        )
+    }
+
+    async fn public_page(&self, url: tauri::Url) -> Result<ResultsPage, Failure> {
+        let robots = zephium_map_driver::media::read_robots(self.public.as_ref(), &url).await?;
+        if !robots.allows_url(&url) {
+            return Err(Failure::Robots);
+        }
+        self.public.learn_robots(&url, &robots);
+        let doc = self
+            .public
+            .fetch(FetchRequest {
+                url: url.clone(),
+                expect: Expect::Html,
+                max_bytes: zephium_map::DocLimits::RESULTS.input_bytes,
+                timeout: self.opened.budgets.load,
+            })
+            .await?;
+        if !doc.media(Expect::Html) || !robots.allows_url(&doc.final_url) {
+            return Err(Failure::Unreadable);
+        }
+        let canonical = self
+            .opened
+            .engine
+            .shows_results_for(&doc.final_url, &self.opened.query)
+            || doc.final_url == url;
+        if !canonical {
+            return Err(search_redirect(&doc.final_url));
+        }
+        Ok(ResultsPage {
+            html: String::from_utf8_lossy(&doc.bytes).into_owned(),
+            url: doc.final_url,
+            truncated: doc.truncated,
+        })
+    }
+
+    async fn read(&self, url: tauri::Url) -> Result<ResultsPage, Failure> {
+        if let Ok(page) = self.opened_page().await {
+            return Ok(page);
+        }
+        let page = self.public_page(url.clone()).await?;
+        if self.opened.engine != SearchEngine::DuckDuckGo {
+            return Ok(page);
+        }
+        let query = self.opened.query.clone();
+        let (page, pending) = tokio::task::spawn_blocking(move || {
+            let pending = inspect_results(&page, SearchEngine::DuckDuckGo, &query).pending;
+            (page, pending)
+        })
+        .await
+        .map_err(|_| Failure::Unavailable)?;
+        if !pending {
+            return Ok(page);
+        }
+        let mut html = tauri::Url::parse("https://html.duckduckgo.com/html/")
+            .map_err(|_| Failure::Unavailable)?;
+        html.set_query(url.query());
+        self.public_page(html).await
+    }
+}
+
+fn search_redirect(url: &tauri::Url) -> Failure {
+    match (url.host_str(), url.path()) {
+        (Some("search.brave.com"), "/captcha" | "/challenge") => Failure::Challenge,
+        (Some("www.google.com"), path) if path.starts_with("/sorry/") => Failure::Challenge,
+        (Some("consent.google.com" | "consent.youtube.com"), _) => Failure::Consent,
+        (Some("accounts.google.com" | "login.live.com"), _) => Failure::LoginRequired,
+        _ => Failure::External,
+    }
+}
+
+impl ResultsSource for MapResults {
+    fn load(&self, url: tauri::Url) -> Reading<Result<ResultsPage, Failure>> {
+        let source = self.clone();
+        Box::pin(async move {
+            let started = Instant::now();
+            let _abandon = Abandon(source.opened.dispatch.clone(), source.opened.map);
+            let result = time::timeout(source.opened.budgets.load, source.read(url))
+                .await
+                .map_err(|_| Failure::Timeout)?;
+            source.opened.stats().results_ms = spent(started);
             result
         })
     }

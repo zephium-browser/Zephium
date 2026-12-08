@@ -2432,160 +2432,31 @@ fn asked_probes_one_affine_section_and_focuses_only_observed_content() {
 }
 
 #[test]
-fn top_up_uses_only_the_configured_engine_and_settles_even_on_failure() {
+fn sparse_maps_keep_the_first_results_for_every_engine() {
     use zephium_core::search::SearchEngine::*;
-    for (engine, offset) in [
-        (Google, Some(("start", "10"))),
-        (Bing, Some(("first", "11"))),
-        (Brave, Some(("offset", "1"))),
-        (DuckDuckGo, Some(("s", "30"))),
-        (Custom, None),
-    ] {
+    for engine in [Google, Bing, Brave, DuckDuckGo, Custom] {
         let cfg = Config {
             engine,
             custom_template: "https://search.example.org/?q={searchTerms}".into(),
             ..Default::default()
         };
-        let (mut s, start) = Session::start(cfg, "best walking routes").unwrap();
+        let (mut session, start) = Session::start(cfg, "best walking routes").unwrap();
         let Effect::LoadResults { id, url } = &start[1] else {
             panic!()
         };
-        let html=format!("{RESULT}<form action='https://foreign.com/steal'><input type='hidden' name='s' value='30'></form>");
-        let effects = s.handle(Input::Results {
+        assert_ne!(url.host_str(), Some("html.duckduckgo.com"));
+        let html = format!("{RESULT}<form><input type='hidden' name='s' value='30'></form>");
+        let effects = session.handle(Input::Results {
             id: *id,
             result: Ok(doc(url.as_str(), &html)),
         });
-        let next = effects.iter().find_map(|e| match e {
-            Effect::LoadResults { id, url } => Some((*id, url)),
-            _ => None,
-        });
-        assert!(effects.iter().any(|e|matches!(e,Effect::Emit{event:MapEvent::Destinations{list,more},..} if !list.is_empty() && *more==offset.is_some())));
-        if let Some((k, v)) = offset {
-            let (id, next) = next.unwrap();
-            if engine == DuckDuckGo {
-                assert_eq!(next.host_str(), Some("html.duckduckgo.com"));
-                assert_eq!(next.path(), "/html/");
-            } else {
-                assert_eq!(next.origin(), url.origin());
-            }
-            assert!(next
-                .query_pairs()
-                .any(|(key, value)| key == k && value == v));
-            for ok in [false, true] {
-                let effects = s.handle(Input::Results {
-                    id,
-                    result: if ok {
-                        Ok(doc(url.as_str(), RESULT))
-                    } else {
-                        Err(Failure::Timeout)
-                    },
-                });
-                if ok {
-                    assert!(effects.is_empty());
-                } else {
-                    assert!(effects.iter().any(|e| matches!(
-                        e,
-                        Effect::Emit {
-                            event: MapEvent::Destinations { more: false, .. },
-                            ..
-                        }
-                    )));
-                }
-                assert!(!effects
-                    .iter()
-                    .any(|e| matches!(e, Effect::LoadResults { .. })));
-            }
-        } else {
-            assert!(next.is_none());
-        }
+        assert!(effects.iter().any(|effect| matches!(effect, Effect::Emit {
+            event: MapEvent::Destinations { list, more: false }, ..
+        } if !list.is_empty())));
+        assert!(!effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::LoadResults { .. })));
     }
-}
-
-#[test]
-fn a_duckduckgo_page_without_its_next_form_still_reads_on_past_the_results_it_showed() {
-    let cfg = Config {
-        engine: zephium_core::search::SearchEngine::DuckDuckGo,
-        ..Config::default()
-    };
-    let (mut s, start) = Session::start(cfg, "nvidia").unwrap();
-    let Effect::LoadResults { id, url } = &start[1] else {
-        panic!()
-    };
-    let results = (0..6)
-        .map(|n| format!("<article><h2><a href='https://site{n}.org/'>Site {n}</a></h2></article>"))
-        .collect::<String>();
-    let effects = s.handle(Input::Results {
-        id: *id,
-        result: Ok(doc(url.as_str(), &format!("<main>{results}</main>"))),
-    });
-    let next = effects
-        .iter()
-        .find_map(|e| match e {
-            Effect::LoadResults { url, .. } => Some(url),
-            _ => None,
-        })
-        .expect("a second page");
-    assert_eq!(next.host_str(), Some("html.duckduckgo.com"));
-    assert!(next.query_pairs().any(|(k, v)| k == "s" && v == "6"));
-    assert!(next.query_pairs().any(|(k, v)| k == "q" && v == "nvidia"));
-    assert!(effects.iter().any(|e| matches!(
-        e,
-        Effect::Emit {
-            event: MapEvent::Destinations { more: true, .. },
-            ..
-        }
-    )));
-}
-
-#[test]
-fn top_up_appends_new_ids_without_restarting_glances() {
-    let cfg = Config {
-        engine: zephium_core::search::SearchEngine::Google,
-        ..Config::default()
-    };
-    let (mut s, start) = Session::start(cfg, "best walking routes").unwrap();
-    let Effect::LoadResults { id, url } = &start[1] else {
-        panic!()
-    };
-    let effects = s.handle(Input::Results {
-        id: *id,
-        result: Ok(doc(url.as_str(), RESULT)),
-    });
-    let (id, next) = effects
-        .iter()
-        .find_map(|e| match e {
-            Effect::LoadResults { id, url } => Some((*id, url)),
-            _ => None,
-        })
-        .unwrap();
-    let first = effects
-        .iter()
-        .find_map(|e| match e {
-            Effect::Emit {
-                event: MapEvent::Destinations { list, .. },
-                ..
-            } => Some(list),
-            _ => None,
-        })
-        .unwrap();
-    let page = RESULT.replace("acme.com", "newplace.net");
-    let effects = s.handle(Input::Results {
-        id,
-        result: Ok(doc(next.as_str(), &page)),
-    });
-    let list = effects
-        .iter()
-        .find_map(|e| match e {
-            Effect::Emit {
-                event: MapEvent::Destinations { list, more: false },
-                ..
-            } => Some(list),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(list.len(), first.len() + 1);
-    assert_eq!(list[0].id, first[0].id);
-    assert_eq!(list.last().unwrap().rank, first.len() as u8);
 }
 
 #[test]
@@ -2746,18 +2617,6 @@ fn cached_glances_are_fresh_for_a_day_and_refreshed_for_a_week() {
             }
         }
         if !disclosure && age < MEMO_TTL {
-            // The engine's next page is read for more destinations; the map ends once it settles.
-            let top_up = effects.iter().find_map(|e| match e {
-                Effect::LoadResults { id, .. } => Some(*id),
-                _ => None,
-            });
-            let effects = match top_up {
-                Some(id) => session.handle(Input::Results {
-                    id,
-                    result: Err(Failure::Timeout),
-                }),
-                None => effects,
-            };
             assert!(
                 matches!(effects.last(),Some(Effect::Emit{event:MapEvent::End{stats,..},..}) if stats.destination.glance_success==1)
             );

@@ -161,6 +161,7 @@ pub struct WorkLeadService {
     desk_selection: Option<zephium_core::work::desk::DeskAgentSelection>,
     handle: crate::Handle,
     diagnostic: Option<fn(WorkLeadDiagnostic)>,
+    signed_in: zephium_ipc::work::WorkSignedInV1,
 }
 
 impl WorkLeadService {
@@ -170,6 +171,7 @@ impl WorkLeadService {
             computer: true,
             diagnostic: None,
             desk_selection: None,
+            signed_in: Default::default(),
         }
     }
     pub fn with_diagnostic(mut self, diagnostic: fn(WorkLeadDiagnostic)) -> Self {
@@ -187,6 +189,11 @@ impl WorkLeadService {
         context: Option<zephium_core::work::desk::DeskAgentSelection>,
     ) -> Self {
         self.desk_selection = context;
+        self
+    }
+
+    pub fn with_signed_in_intent(mut self, intent: zephium_ipc::work::WorkSignedInV1) -> Self {
+        self.signed_in = intent;
         self
     }
 
@@ -214,6 +221,30 @@ impl WorkLeadService {
         if command.version != 1 || !grant.accounts.is_empty() || grant.no_usage_charge {
             return Err(WorkError::Invalid);
         }
+        let continuation = if matches!(
+            self.signed_in,
+            zephium_ipc::work::WorkSignedInV1::ContinueSite { .. }
+        ) {
+            if grant.private {
+                return Err(WorkError::Invalid);
+            }
+            let state = crate::work_runtime::read(&self.handle, profile, command.work).await?;
+            if state.work.revision != command.expected_revision {
+                return Err(WorkError::Conflict);
+            }
+            let offer = crate::work_sites::continuation_offer(&state, &self.signed_in)?;
+            let site = crate::work_sites::site_of(&offer.url).ok_or(WorkError::Invalid)?;
+            let standing = crate::work_sites::standing(&self.handle, profile).await?;
+            if standing.iter().any(|entry| {
+                entry.site == site
+                    && entry.access == zephium_core::work::sites::WorkSiteAccessV1::Never
+            }) {
+                return Err(WorkError::Invalid);
+            }
+            Some(offer)
+        } else {
+            None
+        };
         grant.lead = Some(models.lead.entry.model.clone());
         let search_grant = search.grant();
         let search_fallback = search.fallback();
@@ -343,6 +374,13 @@ impl WorkLeadService {
             attempt.node().outputs[0].clone(),
             self.diagnostic,
         );
+        let continuation_url = continuation.as_ref().map(|offer| offer.url.clone());
+        if let Some(offer) = continuation {
+            run.allow_links_in(&offer.url);
+            run.site_continuation = Some(crate::work_sites::SiteContinuation::from_person(
+                offer, &run.probe,
+            ));
+        }
         run.computer = self.computer;
         let objective = attempt.disclosure_objective()?;
         run.blocks.bind(block_selection, &objective);
@@ -400,6 +438,11 @@ impl WorkLeadService {
             attempt.decisions(),
             &grant,
         );
+        if let Some(address) = continuation_url {
+            context.push_str("\nThe person granted their session for the blocked site in this request. Resume the missing evidence at this page first: ");
+            context.push_str(&address);
+            context.push('\n');
+        }
         if let Some(target) = target {
             let id = target.artifact.id.to_string();
             let boundary = zephium_agentic::PageDataBoundary::for_run(receipt.execution.bytes());
@@ -760,7 +803,7 @@ fn entered_sites(earlier: &[&WorkExecutionFact]) -> Vec<String> {
     let mut sites: Vec<String> = earlier
         .iter()
         .flat_map(|execution| &execution.steps)
-        .filter_map(|step| step.account.as_ref())
+        .filter_map(|step| step.account.as_ref().filter(|account| !account.task_only))
         .filter_map(|account| crate::work_sites::site_of(&format!("https://{}/", account.host)))
         .collect();
     sites.sort();

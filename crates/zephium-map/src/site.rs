@@ -258,6 +258,50 @@ pub fn challenge(doc: &Doc) -> bool {
     challenge
 }
 
+pub fn access_wall(doc: &Doc) -> Option<crate::Wall> {
+    use crate::Wall;
+    if challenge(doc) {
+        return Some(Wall::Challenge);
+    }
+    let title = doc.head().title.trim().to_ascii_lowercase();
+    let nodes = doc.nodes();
+    let mut text_bytes = 0usize;
+    let mut password = false;
+    let mut sign_in = false;
+    let mut consent = false;
+    let mut denial = false;
+    for (_, node) in nodes.iter().enumerate().filter(|(i, _)| visible(nodes, *i)) {
+        text_bytes = text_bytes.saturating_add(node.text.len());
+        if text_bytes > MAX_WALL_TEXT_BYTES {
+            return None;
+        }
+        password |= node.role == Role::Password;
+        if matches!(node.role, Role::Heading { .. }) {
+            let text = node.text.trim().to_ascii_lowercase();
+            sign_in |= matches!(text.as_str(), "sign in" | "log in" | "login");
+            consent |= matches!(text.as_str(), "before you continue" | "consent required");
+            denial |= matches!(
+                text.as_str(),
+                "access denied" | "request blocked" | "forbidden"
+            );
+        }
+    }
+    if denial
+        || matches!(
+            title.as_str(),
+            "access denied" | "403 forbidden" | "request blocked"
+        )
+    {
+        Some(Wall::Denied)
+    } else if consent || matches!(title.as_str(), "before you continue" | "consent required") {
+        Some(Wall::Consent)
+    } else if password && (sign_in || matches!(title.as_str(), "sign in" | "log in" | "login")) {
+        Some(Wall::LoginRequired)
+    } else {
+        None
+    }
+}
+
 fn normal(s: &str) -> String {
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())

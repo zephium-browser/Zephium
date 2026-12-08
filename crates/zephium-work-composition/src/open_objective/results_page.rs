@@ -4,7 +4,7 @@
 use super::*;
 use std::sync::Mutex;
 use zephium_core::search::SearchEngine;
-use zephium_core::work::search::WorkSearchPage;
+use zephium_core::work::search::{WorkSearchPage, WorkSearchWall};
 
 /// What the page showed, kept for the step that opened it.
 pub(crate) struct ResultsReader {
@@ -23,6 +23,18 @@ impl ResultsReader {
         }
     }
 
+    fn wall(observation: &SemanticObservation) -> Option<WorkSearchWall> {
+        super::site_work::read_block(observation)
+            .map(WorkSearchWall::Blocked)
+            .or_else(|| match super::site_work::reading_wall(observation) {
+                Some(AgentBrowserHumanReason::SignIn) => {
+                    Some(WorkSearchWall::Blocked(WorkReadFailure::LoginRequired))
+                }
+                Some(AgentBrowserHumanReason::HumanChallenge) => Some(WorkSearchWall::Challenge),
+                _ => None,
+            })
+    }
+
     /// The page as read; `None` when the page never reached a look.
     pub(crate) fn take(&self) -> Option<WorkSearchPage> {
         self.read
@@ -37,10 +49,6 @@ pub(super) struct ResultsPagePolicy {
 }
 
 impl AgentWorkLocalActionPolicy for ResultsPagePolicy {
-    fn human_wall(&self, observation: &SemanticObservation) -> Option<AgentBrowserHumanReason> {
-        super::site_work::reading_wall(observation)
-    }
-
     fn model_action_operations(
         &self,
         _: &SemanticNode,
@@ -66,19 +74,26 @@ impl AgentWorkLocalActionPolicy for ResultsPagePolicy {
     }
 
     fn results_drawn(&self, observation: &SemanticObservation) -> bool {
-        !matches!(
-            read_search_page(self.reader.engine, self.reader.own.as_deref(), observation).page,
-            WorkSearchPage::Wall(zephium_core::work::search::WorkSearchWall::Unreadable)
-        )
+        ResultsReader::wall(observation).is_some()
+            || !matches!(
+                read_search_page(self.reader.engine, self.reader.own.as_deref(), observation).page,
+                WorkSearchPage::Wall(zephium_core::work::search::WorkSearchWall::Unreadable)
+            )
     }
 
     fn results_page(&self, observation: &SemanticObservation) -> Vec<Vec<SemanticReferenceId>> {
-        let read = read_search_page(self.reader.engine, self.reader.own.as_deref(), observation);
+        let (page, cited) = if let Some(wall) = ResultsReader::wall(observation) {
+            (WorkSearchPage::Wall(wall), Vec::new())
+        } else {
+            let read =
+                read_search_page(self.reader.engine, self.reader.own.as_deref(), observation);
+            (read.page, read.cited)
+        };
         *self
             .reader
             .read
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(read.page);
-        read.cited
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(page);
+        cited
     }
 }

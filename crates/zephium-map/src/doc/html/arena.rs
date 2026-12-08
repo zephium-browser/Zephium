@@ -161,10 +161,6 @@ impl<'a> NodeRef<'a> {
     pub(super) fn lifted_marks(self) -> Marks {
         self.record().lifted_marks
     }
-    pub(super) fn parent(self) -> Option<Self> {
-        let parent = self.record().parent;
-        (parent != 0).then(|| self.arena.node(parent))
-    }
     pub(super) fn sibling(self) -> Option<Self> {
         let next = self.record().next;
         (next != 0).then_some(self.arena.node(next))

@@ -40,6 +40,8 @@ pub enum WorkBrowserDocumentPolicy {
     /// site (registrable domain, same scheme and port). Page-initiated loads
     /// are cancelled, never followed; cross-site locations are refused.
     SiteSession,
+    /// A signed-in continuation whose automated navigation stays on one origin.
+    OriginSession,
 }
 
 impl WorkBrowserDocumentPolicy {
@@ -53,8 +55,26 @@ impl WorkBrowserDocumentPolicy {
     /// The native gate follows same-site loads while the first document
     /// settles, instead of refusing them.
     pub const fn follows_site_loads(self) -> bool {
-        matches!(self, Self::SiteSession | Self::PublicResultsPage)
+        self.is_site_session() || matches!(self, Self::PublicResultsPage)
     }
+    /// A signed-in document that uses the site-session settlement path.
+    pub const fn is_site_session(self) -> bool {
+        matches!(self, Self::SiteSession | Self::OriginSession)
+    }
+
+    /// Tests the native navigation boundary for this document policy.
+    pub fn contains(
+        self,
+        requested: &ContextNavigationTarget,
+        target: &ContextNavigationTarget,
+    ) -> bool {
+        if self == Self::OriginSession {
+            requested.as_url().origin() == target.as_url().origin()
+        } else {
+            same_site(requested, target)
+        }
+    }
+
     /// Checks trusted admission, before any request is sent to the native port.
     pub fn admits_request(self, requested: &ContextNavigationTarget) -> bool {
         let url = requested.as_url();
@@ -63,7 +83,7 @@ impl WorkBrowserDocumentPolicy {
                 && url.fragment().is_none()
                 && crate::semantic_wire::model_safe_public_url(requested);
         }
-        if self == Self::SiteSession {
+        if self.is_site_session() {
             return site_scheme(requested)
                 && url.fragment().is_none()
                 && crate::semantic_wire::model_safe_public_url(requested);
@@ -89,8 +109,8 @@ impl WorkBrowserDocumentPolicy {
         if requested == effective {
             return true;
         }
-        if self == Self::SiteSession {
-            return same_site(requested, effective);
+        if self.is_site_session() {
+            return self.contains(requested, effective);
         }
         if self == Self::PublicResultsPage {
             return same_site(requested, effective) && self.admits_request(effective);

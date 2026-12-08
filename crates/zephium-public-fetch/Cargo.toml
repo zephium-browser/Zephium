@@ -9,6 +9,7 @@ publish = false
 dom_query = { version = "=0.28.0", default-features = false }
 brotli-decompressor = { version = "=5.0.3", default-features = false, features = ["std"] }
 flate2 = { version = "=1.1.9", default-features = false, features = ["rust_backend"] }
+httpdate = "=1.0.3"
 psl = "=2.1.220"
 reqwest = { version = "=0.13.4", default-features = false, features = ["http2", "rustls"] }
 tokio = { workspace = true, features = ["net", "sync", "time"] }
@@ -26,3 +27,4 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Netw
 [dev-dependencies]
 brotli = { version = "=8.0.4", default-features = false, features = ["std"] }
 proptest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

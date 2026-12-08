@@ -120,6 +120,9 @@ pub enum MapFailure {
     Blocked,
     Challenge,
     Consent,
+    LoginRequired,
+    RateLimited,
+    Denied,
     NoResults,
     Unreadable,
     Unavailable,
@@ -133,7 +136,7 @@ impl From<session::Failure> for Failure {
         use session::Failure as F;
         match failure {
             F::Offline => Self::Offline,
-            F::Backoff => Self::Unavailable,
+            F::Backoff => Self::RateLimited,
             F::Cancelled => Self::Cancelled,
             F::Missing | F::Client => Self::Missing,
             F::Server | F::Unavailable => Self::Unavailable,
@@ -142,6 +145,8 @@ impl From<session::Failure> for Failure {
             F::External | F::Robots => Self::Blocked,
             F::Challenge => Self::Challenge,
             F::Consent => Self::Consent,
+            F::Denied => Self::Denied,
+            F::LoginRequired => Self::LoginRequired,
             F::NoResults => Self::NoResults,
             F::Limit => Self::Limit,
         }

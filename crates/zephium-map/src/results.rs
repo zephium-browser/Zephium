@@ -119,6 +119,8 @@ pub struct FirstLayer {
 pub enum Wall {
     Challenge,
     Consent,
+    LoginRequired,
+    Denied,
     NoResults,
     Unreadable,
 }
@@ -747,6 +749,9 @@ pub fn read_results_with_stats(
             page.scope(t, previous, next)
         })
         .collect();
+    if let Some(wall) = crate::site::access_wall(doc) {
+        return ResultsRead::Wall { wall };
+    }
     let mut layer = FirstLayer::default();
     let mut first_title = None;
     let mut positions = Vec::new();

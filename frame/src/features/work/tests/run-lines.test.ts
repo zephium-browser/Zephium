@@ -57,6 +57,7 @@ test("a site's parts across its countries are one, named as people call it", () 
     "EPAM",
   );
   expect(siteName("cmu.edu")).toBe("Carnegie Mellon");
+  expect(siteName("www.allegro.pl")).toBe("Allegro");
   // Without a real name, the address as written: never a name made from a fragment.
   expect(siteName("dthain.github.io")).toBe("dthain.github.io");
   expect(siteName("www.cl.cam.ac.uk")).toBe("cam.ac.uk");

@@ -293,6 +293,7 @@ impl ReadMeasure {
     fn settle(self, started: Instant, in_flight: bool) -> WorkStepMeasurementsV1 {
         WorkStepMeasurementsV1 {
             settled_revision: None,
+            site_session_offer: false,
             outcome: None,
             resolved_handoff: self.resolved_handoff,
             image_disclosure: None,
@@ -338,10 +339,44 @@ fn reader_outcome(status: WorkStepStatus) -> WorkBrowserOutcome {
     }
 }
 
+fn reader_blocked(reason: WorkReadFailure) -> WorkBrowserOutcome {
+    WorkBrowserOutcome {
+        note: Some(reason.note().into()),
+        measurements: Some(WorkStepMeasurementsV1 {
+            outcome: Some(WorkPageOutcomeV1::ReadBlocked { reason }),
+            ..Default::default()
+        }),
+        ..reader_outcome(WorkStepStatus::Failed)
+    }
+}
+
+fn results_blocked(reason: WorkReadFailure) -> WorkBrowserOutcome {
+    use zephium_core::work::search::{WorkSearchPage, WorkSearchWall};
+    WorkBrowserOutcome {
+        search: Some(WorkSearchPage::Wall(WorkSearchWall::Blocked(reason))),
+        ..reader_blocked(reason)
+    }
+}
+
+async fn admit_render(
+    reader: &zephium_public_fetch::PublicReader,
+    probe: &WorkAttemptProbe,
+    target: &ContextNavigationTarget,
+    search: bool,
+) -> Result<Result<(), WorkReadFailure>, WorkError> {
+    read_before_deadline(probe, reader.admit_render(target.as_url(), search))
+        .await
+        .map(|result| {
+            result.map_err(|refusal| {
+                zephium_map_driver::work_page::reason(zephium_map_driver::public_failure(refusal))
+            })
+        })
+}
+
 async fn read_before_deadline<T>(
     probe: &WorkAttemptProbe,
-    read: impl std::future::Future<Output = zephium_map_driver::work_page::Read<T>>,
-) -> Result<zephium_map_driver::work_page::Read<T>, WorkError> {
+    read: impl std::future::Future<Output = T>,
+) -> Result<T, WorkError> {
     let result = tokio::select! {
         biased;
         _ = probe.wait_cancelled() => return Err(WorkError::Expired),
@@ -565,17 +600,18 @@ impl NativeWorkComposition {
                 redirect: None,
             });
         }
-        if settings.profile.profile() != probe.profile() || session_account(&request)?.is_some() {
+        if settings.profile.profile() != probe.profile()
+            || session_account(probe, &request)?.is_some()
+        {
             return Err(WorkError::Invalid);
         }
-        let id = request.id;
-        let admission = probe.admit_read_page(id, &request.step).await?;
+        let admission = probe.admit_read_page(request.id, &request.step).await?;
         if let Some(reader) = self.public_reader.get() {
-            use zephium_map_driver::work_page::{self, Read};
+            use zephium_map_driver::work_page::{self, Outcome};
             let WorkStepKindV1::Search { query } = &request.step else {
                 return Err(WorkError::Invalid);
             };
-            public_read_target(page.url.as_str())?;
+            let target = public_read_target(page.url.as_str())?;
             if !request.private_run {
                 use zephium_core::work::threads::{ContactKind, MomentContact};
                 if let Some(contact) = MomentContact::from_url(&page.url, ContactKind::Engine) {
@@ -587,21 +623,25 @@ impl NativeWorkComposition {
                 work_page::results(reader, &page.url, page.engine, query),
             )
             .await?
+            .outcome
             {
-                Read::Ready(search) => {
+                Outcome::Ready(search) => {
                     return Ok(WorkBrowserOutcome {
                         search: Some(search),
                         ..reader_outcome(WorkStepStatus::Succeeded)
                     })
                 }
-                Read::Render => probe.reserve_render_fallback()?,
-                Read::Redirect(next) => {
+                Outcome::Render(_) => probe.reserve_render_fallback()?,
+                Outcome::Redirect(next) => {
                     return Ok(WorkBrowserOutcome {
                         redirect: Some(next.to_string()),
                         ..reader_outcome(WorkStepStatus::Failed)
                     })
                 }
-                Read::Refused => return Ok(reader_outcome(WorkStepStatus::Failed)),
+                Outcome::Blocked(reason) => return Ok(results_blocked(reason)),
+            }
+            if let Err(reason) = admit_render(reader, probe, &target, true).await? {
+                return Ok(results_blocked(reason));
             }
         }
         settings.decisions = WorkDecisionPreference::Disabled;
@@ -662,7 +702,7 @@ impl NativeWorkComposition {
                 limits,
                 &outputs,
                 None,
-                Some((id, url)),
+                None,
                 diagnostics,
                 WorkDecisionPreference::Disabled,
                 Some(resume_plan),
@@ -674,13 +714,37 @@ impl NativeWorkComposition {
                     "work: phase=search page_refused=run error={error:?}"
                 ))
             })?;
-        let search = reader.take();
+        let mut search = reader.take();
+        use zephium_core::work::search::{WorkSearchPage, WorkSearchWall};
+        if let Some(WorkSearchPage::Wall(WorkSearchWall::Blocked(WorkReadFailure::RateLimited))) =
+            search
+        {
+            if let Some(reader) = self.public_reader.get() {
+                reader.defer_origin(&page.url);
+            }
+        }
+        if search.is_none() && run.status == WorkAttemptStatus::Failed && run.redirect.is_none() {
+            search = Some(WorkSearchPage::Wall(WorkSearchWall::Blocked(
+                match run.measurements.outcome {
+                    Some(WorkPageOutcomeV1::ReadBlocked { reason }) => reason,
+                    Some(WorkPageOutcomeV1::NeedsSignIn) => WorkReadFailure::LoginRequired,
+                    Some(WorkPageOutcomeV1::NeedsCheck) => WorkReadFailure::Challenge,
+                    _ => WorkReadFailure::Unreadable,
+                },
+            )));
+        }
         Ok(WorkBrowserOutcome {
             status: match (&search, run.status) {
-                (Some(_), _) => WorkStepStatus::Succeeded,
+                (
+                    Some(
+                        WorkSearchPage::Results(_)
+                        | WorkSearchPage::Wall(WorkSearchWall::NoResults),
+                    ),
+                    _,
+                ) => WorkStepStatus::Succeeded,
                 (None, WorkAttemptStatus::Cancelled) => WorkStepStatus::Cancelled,
                 (None, WorkAttemptStatus::OutcomeUnknown) => WorkStepStatus::OutcomeUnknown,
-                (None, _) => WorkStepStatus::Failed,
+                _ => WorkStepStatus::Failed,
             },
             usage: run.usage,
             artifacts: vec![],
@@ -805,7 +869,7 @@ impl NativeWorkComposition {
         };
         // Every page of a run shares its page group: reads and page tasks,
         // anonymous or in the person's session, each in its own store.
-        let signed_in = session_origin(&request);
+        let signed_in = session_origin(probe, &request)?;
         let admission = if matches!(request.step, WorkStepKindV1::Read { .. }) {
             Some(
                 probe
@@ -823,6 +887,7 @@ impl NativeWorkComposition {
         if settings.profile.profile() != probe.profile() {
             return Err(WorkError::ProfileUnavailable);
         }
+        let mut fallback_reason = None;
         if let (
             Some(reader),
             WorkStepKindV1::Read {
@@ -830,7 +895,7 @@ impl NativeWorkComposition {
             },
         ) = (self.public_reader.get(), &request.step)
         {
-            if collection.is_none() && session_account(&request)?.is_none() {
+            if collection.is_none() && session_account(probe, &request)?.is_none() {
                 #[cfg(feature = "public-qualification")]
                 let fixture = settings.loopback_anonymous;
                 #[cfg(not(feature = "public-qualification"))]
@@ -845,23 +910,36 @@ impl NativeWorkComposition {
                             probe.record_moment_contact(contact);
                         }
                     }
-                    use zephium_map_driver::work_page::{self, Read};
+                    use zephium_map_driver::work_page::{self, Outcome};
                     match read_before_deadline(probe, work_page::article(reader, target.as_url()))
                         .await?
+                        .outcome
                     {
-                        Read::Ready(article) => {
+                        Outcome::Ready(article) => {
                             return public_article(probe, &request, url, article).await
                         }
-                        Read::Redirect(next) => {
+                        Outcome::Redirect(next) => {
                             let next = public_read_target(next.as_str())?;
                             return Ok(WorkBrowserOutcome {
                                 redirect: Some(next.as_url().to_string()),
                                 ..reader_outcome(WorkStepStatus::Failed)
                             });
                         }
-                        Read::Render => probe.reserve_render_fallback()?,
-                        Read::Refused => return Ok(reader_outcome(WorkStepStatus::Failed)),
+                        Outcome::Render(reason) => {
+                            probe.reserve_render_fallback()?;
+                            fallback_reason = Some(reason);
+                        }
+                        Outcome::Blocked(reason) => return Ok(reader_blocked(reason)),
                     }
+                }
+            }
+        }
+        if let (Some(reader), WorkStepKindV1::Read { url, .. }) =
+            (self.public_reader.get(), &request.step)
+        {
+            if let Ok(target) = ContextNavigationTarget::parse(url) {
+                if let Err(reason) = admit_render(reader, probe, &target, false).await? {
+                    return Ok(reader_blocked(reason));
                 }
             }
         }
@@ -877,6 +955,7 @@ impl NativeWorkComposition {
         )
         .holding_typing(request.hold_typing)
         .expecting_account(signed_in.is_some() || request.entry)
+        .public_research(request.private_run && signed_in.is_none() && !request.entry)
         .sending(match &request.step {
             WorkStepKindV1::Read {
                 goal: Some(goal), ..
@@ -934,6 +1013,7 @@ impl NativeWorkComposition {
             Some(page) => invocation.with_page_admission(page),
             None => invocation,
         };
+        let page_target = ContextNavigationTarget::parse(&page.1).ok();
         let mut run = self
             .run_retained(
                 shell,
@@ -991,6 +1071,25 @@ impl NativeWorkComposition {
                     .as_deref()
                     .unwrap_or("The page outcome is unverified.")
             ));
+        }
+        if let Some(reason) = fallback_reason.filter(|_| {
+            run.status == WorkAttemptStatus::Failed
+                && matches!(
+                    run.measurements.outcome,
+                    None | Some(WorkPageOutcomeV1::Incomplete)
+                )
+        }) {
+            run.measurements.outcome = Some(WorkPageOutcomeV1::ReadBlocked { reason });
+            run.note = Some(reason.note().into());
+        }
+        if run.measurements.outcome
+            == Some(WorkPageOutcomeV1::ReadBlocked {
+                reason: WorkReadFailure::RateLimited,
+            })
+        {
+            if let (Some(reader), Some(target)) = (self.public_reader.get(), page_target) {
+                reader.defer_origin(target.as_url());
+            }
         }
         if let Some(host) = host.filter(|_| collection.is_none()) {
             for artifact in &mut run.artifacts {
@@ -1729,7 +1828,7 @@ impl NativeWorkComposition {
                         let plan = resume_plan.as_ref().ok_or(WorkError::Invalid)?;
                         // A page continues in the session it started in.
                         resume_stage = "account";
-                        let account = match session_account(&plan.request)? {
+                        let account = match session_account(attempt, &plan.request)? {
                             Some(account) => PublicReadWorkAccount::Identified {
                                 account,
                                 source: Box::new(crate::account_scope::SessionAccount { account }),
@@ -2809,6 +2908,7 @@ fn failure_note(failure: AgentWorkFailure) -> &'static str {
         AgentWorkFailure::ContextLost => zephium_core::work::runtime::read_note::UNSETTLED,
         AgentWorkFailure::Redirected => "The page redirects elsewhere",
         AgentWorkFailure::Unreachable => zephium_core::work::runtime::read_note::UNREACHABLE,
+        AgentWorkFailure::ReadBlocked(reason) => reason.note(),
         AgentWorkFailure::Browser(Browser::TurnLimit | Browser::ActionLimit) => {
             "The page needed more steps than one read allows"
         }
@@ -2985,6 +3085,7 @@ fn page_failure_outcome(failure: AgentWorkFailure) -> WorkPageOutcomeV1 {
     let stage = match failure {
         AgentWorkFailure::Redirected => return Outcome::Redirected,
         AgentWorkFailure::Unreachable => return Outcome::SiteError,
+        AgentWorkFailure::ReadBlocked(reason) => return Outcome::ReadBlocked { reason },
         AgentWorkFailure::Cancelled => return Outcome::Cancelled,
         AgentWorkFailure::Browser(Browser::TurnLimit | Browser::ActionLimit) => {
             return Outcome::TooManySteps;
@@ -4014,26 +4115,42 @@ fn page_task(request: &WorkAgentBrowseRequest) -> bool {
     matches!(request.step, WorkStepKindV1::Read { goal: Some(_), .. })
 }
 /// The page's own origin when it opens in the person's session.
-fn session_origin(request: &WorkAgentBrowseRequest) -> Option<String> {
-    let zephium_app::work_sites::SiteSession::Yours { .. } = &request.session else {
-        return None;
-    };
+fn session_origin(
+    probe: &WorkAttemptProbe,
+    request: &WorkAgentBrowseRequest,
+) -> Result<Option<String>, WorkError> {
+    if session_account(probe, request)?.is_none() {
+        return Ok(None);
+    }
     let WorkStepKindV1::Read { url, .. } = &request.step else {
-        return None;
+        return Err(WorkError::Invalid);
     };
-    SemanticOrigin::parse(url)
-        .ok()
-        .map(|origin| origin.as_url().origin().ascii_serialization())
+    let origin = SemanticOrigin::parse(url).map_err(|_| WorkError::Invalid)?;
+    Ok(Some(origin.as_url().origin().ascii_serialization()))
 }
-/// The run's account key for the person's session on this page's site.
-fn session_account(request: &WorkAgentBrowseRequest) -> Result<Option<AgentAccountId>, WorkError> {
+
+fn session_account(
+    probe: &WorkAttemptProbe,
+    request: &WorkAgentBrowseRequest,
+) -> Result<Option<AgentAccountId>, WorkError> {
+    use zephium_app::work_sites::SiteSession;
     match &request.session {
-        zephium_app::work_sites::SiteSession::Yours { account, .. } => {
-            AgentAccountId::parse(account)
+        SiteSession::Yours { account, .. } => AgentAccountId::parse(account)
+            .map(Some)
+            .ok_or(WorkError::Invalid),
+        SiteSession::Continuation(grant) => {
+            let WorkStepKindV1::Read { url, .. } = &request.step else {
+                return Err(WorkError::Invalid);
+            };
+            if request.allow_edits || request.entry || request.private_run {
+                return Err(WorkError::Invalid);
+            }
+            grant
+                .account_for(probe, url)
                 .map(Some)
                 .ok_or(WorkError::Invalid)
         }
-        zephium_app::work_sites::SiteSession::Private => Ok(None),
+        SiteSession::Private => Ok(None),
     }
 }
 
@@ -4122,7 +4239,7 @@ fn compile_page_step(
     )
     .map_err(|_| refused(&settings, "budget", WorkError::Capacity))?;
     let hops = usize::from(request.hops.clamp(1, 8));
-    let signed_in = session_account(&request)?;
+    let signed_in = session_account(probe, &request)?;
     let task = page_task(&request);
     #[cfg(feature = "public-qualification")]
     let loopback = settings.loopback_anonymous && signed_in.is_none() && !task;
@@ -4133,7 +4250,9 @@ fn compile_page_step(
             url, goal, verbatim, ..
         } => {
             let target = ContextNavigationTarget::parse(url).map_err(|_| WorkError::Invalid)?;
-            let navigation = if task {
+            let navigation = if matches!(request.session, zephium_app::work_sites::SiteSession::Continuation(_)) {
+                AgentNavigationDiscovery::try_new_origin_session(target, if task { PAGE_TASK_HOPS } else { 1 })
+            } else if task {
                 AgentNavigationDiscovery::try_new_site_session(target, PAGE_TASK_HOPS)
             } else if signed_in.is_some() {
                 AgentNavigationDiscovery::try_new_site_session(target, 1)
@@ -4180,18 +4299,21 @@ fn compile_page_step(
     };
     let site = navigation.is_site_session();
     let navigation = if let Some(resume) = &resume {
-        if site {
+        if navigation.document_policy() == WorkBrowserDocumentPolicy::OriginSession {
+            navigation
+        } else if site {
             AgentNavigationDiscovery::try_new_site_session(
                 navigation.departure().clone(),
                 navigation.max_hops(),
             )
+            .map_err(|_| WorkError::Invalid)?
         } else {
             AgentNavigationDiscovery::try_new_account_page(
                 navigation.departure().clone(),
                 resume.document_policy,
             )
+            .map_err(|_| WorkError::Invalid)?
         }
-        .map_err(|_| WorkError::Invalid)?
     } else if matches!(request.step, WorkStepKindV1::Read { .. }) && !site && !loopback {
         navigation
             .with_same_document_query_updates()

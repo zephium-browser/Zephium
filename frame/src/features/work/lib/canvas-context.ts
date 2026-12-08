@@ -47,6 +47,7 @@ export type BoardActions = {
   compare?: (id: string) => void;
   /** A draft's Send: always through Confirm. */
   send?: (id: string) => void;
+  siteContinuation?: (id: string) => SiteContinuationAction | undefined;
   /** A note's new Markdown, written through the notes store; a draft's new words. */
   write?: (id: string, markdown: string) => void;
   /** What the person made of a draft: their words, its review and whether it went. */
@@ -57,6 +58,13 @@ export type BoardActions = {
   edit?: (id: string, change: (data: OwnedData) => OwnedData) => void;
   /** Save as note until the note exists, then Open note; nothing for what has no text. */
   note: (id: string) => { label: string; disabled?: boolean; onclick?: () => void } | undefined;
+};
+
+export type SiteContinuationAction = {
+  site: string;
+  reason: "sign_in" | "challenge" | "denied";
+  useSession: () => Promise<boolean>;
+  openSite: () => void;
 };
 
 export type DraftReview = "comment" | "approve" | "request_changes";

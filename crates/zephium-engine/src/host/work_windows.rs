@@ -639,7 +639,7 @@ impl EngineHost {
             let borrows_bootstrap = borrowed.is_some();
             let profile_source = tab.or(borrowed);
             let origin = document.as_url().origin().ascii_serialization();
-            let scope = crate::work_site_session::session_scope(document, None)
+            let scope = cookie_scope(guard, document, None)
                 .map_err(|_| ContextPortFailure::NativeRefused)?;
             let context = guard.resource().identity().context();
             let done = guard.clone();
@@ -779,9 +779,7 @@ impl EngineHost {
             .is_some_and(|view| {
                 let current = crate::platform::imp::current_url(view.view())
                     .and_then(|current| url::Url::parse(&current).ok());
-                let Ok(scope) =
-                    crate::work_site_session::session_scope(&document, current.as_ref())
-                else {
+                let Ok(scope) = cookie_scope(guard, &document, current.as_ref()) else {
                     return false;
                 };
                 let done = guard.clone();
@@ -954,6 +952,18 @@ fn query_cookie_presence(
             result.close();
             return Err(());
         }
+    }
+}
+
+fn cookie_scope(
+    guard: &WorkResourceGuard,
+    document: &zephium_agentic::ContextNavigationTarget,
+    current: Option<&url::Url>,
+) -> Result<zephium_agentic::ContextCookieScope, ()> {
+    if guard.document_policy() == zephium_agentic::WorkBrowserDocumentPolicy::OriginSession {
+        crate::work_site_session::origin_session_scope(document)
+    } else {
+        crate::work_site_session::session_scope(document, current)
     }
 }
 

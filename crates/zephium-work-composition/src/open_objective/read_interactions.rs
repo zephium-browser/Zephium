@@ -352,6 +352,14 @@ fn consequential(text: &str) -> bool {
 }
 
 impl AgentWorkLocalActionPolicy for ReadingInteractionPolicy {
+    fn read_block(&self, observation: &SemanticObservation) -> Option<WorkReadFailure> {
+        super::site_work::read_block(observation)
+    }
+
+    fn allows_access_handoff(&self) -> bool {
+        false
+    }
+
     fn prefers_direct_extraction(&self) -> bool {
         true
     }
@@ -546,6 +554,10 @@ impl AgentWorkLocalActionPolicy for ReadingInteractionPolicy {
 pub(super) struct SessionReadingPolicy;
 
 impl AgentWorkLocalActionPolicy for SessionReadingPolicy {
+    fn read_block(&self, observation: &SemanticObservation) -> Option<WorkReadFailure> {
+        super::site_work::read_block(observation)
+    }
+
     fn human_wall(&self, observation: &SemanticObservation) -> Option<AgentBrowserHumanReason> {
         super::site_work::reading_wall(observation)
     }

@@ -84,7 +84,6 @@ struct Job {
 }
 enum Pending {
     Results,
-    TopUp,
     Cache(usize),
     Job(Job),
 }
@@ -732,20 +731,9 @@ impl Session {
         if mapped {
             self.destinations = destinations::destinations(&layer, None);
         }
-        let shown = layer.organic.len();
         self.emit(MapEvent::FirstLayer { layer }, out);
         if mapped {
-            let next = (self.destinations.len() < destinations::TOP_UP_BELOW
-                && self.elapsed < self.cfg.last_start)
-                .then(|| self.next_results(&doc, shown))
-                .flatten();
-            self.publish_destinations(0, next.is_some(), out);
-            if let Some(url) = next {
-                let id = self.id();
-                self.pending.insert(id, Pending::TopUp);
-                self.counts(Phase::Results).started += 1;
-                out.push(Effect::LoadResults { id, url });
-            }
+            self.publish_destinations(0, false, out);
         }
         if self.first_passage.is_some() {
             self.update_passages(out);
@@ -769,26 +757,6 @@ impl Session {
         }
         Ok(())
     }
-    /// The engine's next page of results. DuckDuckGo's own page names where it
-    /// goes on; one read without that form goes on after the results it showed.
-    fn next_results(&self, doc: &Doc, shown: usize) -> Option<Url> {
-        let query = self
-            .results_url
-            .as_ref()?
-            .query_pairs()
-            .find(|(key, _)| key == "q")?
-            .1;
-        let offset = doc.next_offset.or_else(|| {
-            (self.cfg.engine == SearchEngine::DuckDuckGo)
-                .then(|| u32::try_from(shown).ok())
-                .flatten()
-                .filter(|&n| n > 0)
-        });
-        self.cfg
-            .engine
-            .next_results(&query, offset.and_then(|n| n.try_into().ok()))
-    }
-
     fn publish_destinations(&mut self, start: usize, more: bool, out: &mut Vec<Effect>) {
         self.emit(
             MapEvent::Destinations {
@@ -1287,7 +1255,6 @@ impl Session {
                     self.pending.get(&id),
                     Some(
                         Pending::Results
-                            | Pending::TopUp
                             | Pending::Job(Job {
                                 work: Work::Anonymous(..),
                                 ..
@@ -1297,17 +1264,6 @@ impl Session {
                     return out;
                 }
                 match self.pending.remove(&id) {
-                    Some(Pending::TopUp) => {
-                        self.counts(Phase::Results).completed += 1;
-                        let start = self.destinations.len();
-                        match result.and_then(|doc| {
-                            self.read(&doc, self.query.as_ref().ok_or(Failure::Unreadable)?)
-                        }) {
-                            Ok(layer) => destinations::append(&mut self.destinations, &layer),
-                            Err(failure) => self.refused(Phase::Results, failure),
-                        }
-                        self.publish_destinations(start, false, &mut out);
-                    }
                     Some(Pending::Results) => {
                         self.counts(Phase::Results).completed += 1;
                         if let Err(f) = result.and_then(|doc| self.results(doc, &mut out)) {
@@ -1519,9 +1475,6 @@ impl Session {
     }
     fn finish(&mut self, out: &mut Vec<Effect>) {
         if self.elapsed >= self.cfg.elapsed {
-            if self.pending.values().any(|p| matches!(p, Pending::TopUp)) {
-                self.publish_destinations(self.destinations.len(), false, out);
-            }
             let waiting = std::mem::take(&mut self.landings)
                 .into_values()
                 .flatten()

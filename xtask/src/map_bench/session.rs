@@ -11,7 +11,7 @@ use zephium_map::{
     read_query, Config, Doc, DocLimits, Effect, FirstLayer, Input, MapEvent, Place, QueryKind,
     Session, SiteKey, Source,
 };
-use zephium_public_fetch::{PublicBody, ReadRefusal, StatusRefusal};
+use zephium_public_fetch::PublicBody;
 
 use super::corpus::{CorpusQuery, Group, Kind};
 use super::engine::{
@@ -566,26 +566,13 @@ fn session_body(body: PublicBody, expect: Expectation) -> SessionFetch {
 }
 
 fn failure(refusal: FetchRefusal) -> Failure {
-    use ReadRefusal as R;
-    use StatusRefusal as S;
     match refusal {
-        FetchRefusal::Reader(
-            R::NotPublicHttps | R::RedirectRefused | R::TooManyRedirects | R::DnsRefused,
-        ) => Failure::External,
-        FetchRefusal::Reader(
-            R::ProxyUnsupported | R::RouteChanged | R::Transport | R::Status(S::Denied),
-        )
-        | FetchRefusal::NotRecorded
-        | FetchRefusal::Interrupted
-        | FetchRefusal::Storage => Failure::Unavailable,
+        FetchRefusal::Reader(refusal) => zephium_map_driver::public_failure(refusal),
+        FetchRefusal::NotRecorded | FetchRefusal::Interrupted | FetchRefusal::Storage => {
+            Failure::Unavailable
+        }
         FetchRefusal::RobotsDenied => Failure::Robots,
-        FetchRefusal::Reader(R::Timeout(_)) => Failure::Timeout,
-        FetchRefusal::Reader(R::Status(S::Client)) => Failure::Client,
-        FetchRefusal::Reader(R::Status(S::RateLimited | S::Server)) => Failure::Server,
-        FetchRefusal::Reader(R::Status(S::Challenge)) => Failure::Challenge,
-        FetchRefusal::Reader(R::Status(S::Unexpected) | R::Encoding) => Failure::Unreadable,
-        FetchRefusal::Reader(R::WrongContentType) => Failure::ContentType,
-        FetchRefusal::Reader(R::TooLarge(_)) | FetchRefusal::Limit => Failure::Limit,
+        FetchRefusal::Limit => Failure::Limit,
     }
 }
 
@@ -805,6 +792,7 @@ mod tests {
     use super::*;
     use crate::map_bench::engine::FetchResult;
     use std::time::Duration;
+    use zephium_public_fetch::ReadRefusal;
 
     #[test]
     fn every_reader_refusal_maps_once() {
@@ -820,8 +808,8 @@ mod tests {
             F::Timeout,
             F::Timeout,
             F::Timeout,
-            F::Unavailable,
-            F::Server,
+            F::Denied,
+            F::Backoff,
             F::Challenge,
             F::Client,
             F::Server,
@@ -831,6 +819,7 @@ mod tests {
             F::Limit,
             F::Unreadable,
             F::Unavailable,
+            F::LoginRequired,
         ];
         assert_eq!(
             ReadRefusal::ALL.map(|class| failure(FetchRefusal::Reader(class))),
