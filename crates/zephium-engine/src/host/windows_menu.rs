@@ -37,6 +37,7 @@ pub(super) fn windows_menu_item_allowed(name: &str) -> bool {
             | "extension"
     )
 }
+
 pub(super) fn windows_menu_item_replacement_label(
     name: &str,
     displayed: &str,
@@ -47,9 +48,24 @@ pub(super) fn windows_menu_item_replacement_label(
         .then_some("Open link in new tab")
 }
 
+/// Returns whether the menu can still be shown after attempting the replacement.
+pub(super) fn replace_windows_menu_item(
+    index: u32,
+    insert: impl FnOnce(u32) -> bool,
+    remove: impl Fn(u32) -> bool,
+) -> bool {
+    if !insert(index) {
+        return true;
+    }
+    // The original shifts by one. If removal fails, undo the insertion.
+    remove(index + 1) || remove(index)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
     #[test]
     fn native_windows_context_menu_keeps_file_actions_but_denies_unbrokered_surfaces() {
         assert!(windows_menu_item_allowed("saveImageAs"));
@@ -87,5 +103,49 @@ mod tests {
                 None
             );
         }
+    }
+
+    const ORIGINAL_LABEL: &str = "Open link in new window";
+
+    fn relabel_link_menu(
+        insert_succeeds: bool,
+        remove_original_succeeds: bool,
+    ) -> Vec<&'static str> {
+        let name = "openLinkInNewWindow";
+        assert!(windows_menu_item_allowed(name));
+        let label = windows_menu_item_replacement_label(name, ORIGINAL_LABEL).unwrap();
+        let rows = RefCell::new(vec!["Back", ORIGINAL_LABEL, "Copy"]);
+        assert!(replace_windows_menu_item(
+            1,
+            |index| {
+                if insert_succeeds {
+                    rows.borrow_mut().insert(index as usize, label);
+                }
+                insert_succeeds
+            },
+            |index| {
+                if index == 2 && !remove_original_succeeds {
+                    return false;
+                }
+                rows.borrow_mut().remove(index as usize);
+                true
+            },
+        ));
+        rows.into_inner()
+    }
+
+    #[test]
+    fn relabels_the_allowed_link_command_in_place() {
+        assert_eq!(
+            relabel_link_menu(true, true),
+            ["Back", "Open link in new tab", "Copy"]
+        );
+    }
+
+    #[test]
+    fn failed_relabel_keeps_the_original_link_command_in_place() {
+        let original = ["Back", ORIGINAL_LABEL, "Copy"];
+        assert_eq!(relabel_link_menu(false, true), original);
+        assert_eq!(relabel_link_menu(true, false), original);
     }
 }

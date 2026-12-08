@@ -322,7 +322,7 @@ fn native_download_staging_and_media_capabilities() {
     println!("VIDEO_MENU {:?}", menu.borrow());
     assert!(menu.borrow().iter().any(|name| {
         matches!(name.as_str(), "pictureInPciture" | "pictureInPicture")
-            && super::page_open::windows_menu_item_allowed(name)
+            && super::windows_menu::windows_menu_item_allowed(name)
     }));
     let menu_pip = protocol(
         &view,
