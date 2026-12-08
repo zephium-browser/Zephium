@@ -140,10 +140,10 @@ fn reaches_executable(command: Option<&str>, exists: impl Fn(&Path) -> bool) -> 
         .is_some_and(|program| exists(Path::new(program)))
 }
 
-/// The quoted program at the start of an open command.
+/// The quoted absolute program followed by the exact link argument.
 fn command_executable(command: &str) -> Option<&str> {
     let (program, rest) = command.strip_prefix('"')?.split_once('"')?;
-    (!program.is_empty() && rest.contains("%1")).then_some(program)
+    (rest == " \"%1\"" && Path::new(program).is_absolute()).then_some(program)
 }
 
 fn open_command(exe: &str) -> String {
@@ -407,6 +407,21 @@ mod tests {
             r#""C:\zephium.exe"#,
             r#""" "%1""#,
             r#""C:\zephium.exe""#,
+        ] {
+            assert_eq!(command_executable(malformed), None, "{malformed}");
+        }
+    }
+
+    #[test]
+    fn the_open_command_refuses_malformed_arguments_and_relative_paths() {
+        for malformed in [
+            r#""C:\zephium.exe" "%10""#,
+            r#""C:\zephium.exe" %1"#,
+            r#""C:\zephium.exe" "%1"#,
+            r#""C:\zephium.exe" "%1" --extra"#,
+            r#""zephium.exe" "%1""#,
+            r#""C:zephium.exe" "%1""#,
+            r#""\zephium.exe" "%1""#,
         ] {
             assert_eq!(command_executable(malformed), None, "{malformed}");
         }
