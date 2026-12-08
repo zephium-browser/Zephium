@@ -176,6 +176,22 @@ test("welcome credit, holds and the daily limit read apart, holds never as charg
     .toBeVisible();
 });
 
+test("composition Escape preserves a daily limit draft", async () => {
+  await page.viewport(1100, 1200);
+  native.get.mockResolvedValue(reply(signedIn));
+  const screen = await render(AccountPage);
+  await screen.getByRole("button", { name: "Set…", exact: true }).click();
+  const field = screen.getByLabelText("Credits per day");
+  await field.fill("125");
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, ...composition });
+    field.element().dispatchEvent(event);
+    await expect.element(field).toHaveValue("125");
+  }
+  await userEvent.keyboard("{Escape}");
+  await expect.element(field).not.toBeInTheDocument();
+});
+
 test("usage history loads on request, groups calls by task, pages by its cursor and opens a receipt", async () => {
   await page.viewport(1100, 1400);
   native.get.mockResolvedValue(reply(signedIn));
