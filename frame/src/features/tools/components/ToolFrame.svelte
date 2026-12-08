@@ -18,6 +18,7 @@
     Search01Icon,
   } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
+  import { isComposing } from "$shared/lib/keyboard";
   import { parkCaret } from "$shared/lib/parked-caret";
   import "./tools.css";
   let {
@@ -172,6 +173,7 @@
               if (!event.currentTarget.value) onsearchidle?.();
             }}
             onkeydown={(event) => {
+              if (isComposing(event)) return;
               // An empty field lets Escape through to the host.
               if (event.key !== "Escape" || !onsearchdismiss || !event.currentTarget.value) return;
               event.preventDefault();

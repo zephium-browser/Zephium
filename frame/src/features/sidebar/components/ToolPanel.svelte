@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack, type Snippet } from "svelte";
+  import { isComposing } from "$shared/lib/keyboard";
   import * as tools from "$session/tools.svelte";
   import { fullColumnShown } from "$session/sidebar-mode.svelte";
   import { OUTSIDE_POINTER_DOWN, raiseChrome } from "$session/chrome-raise";
@@ -145,7 +146,7 @@
     if (
       event.key !== "Escape" ||
       event.defaultPrevented ||
-      event.isComposing ||
+      isComposing(event) ||
       kind === null ||
       covered ||
       !box
@@ -182,7 +183,7 @@
     if (
       event.key !== "Escape" ||
       event.defaultPrevented ||
-      event.isComposing ||
+      isComposing(event) ||
       kind === null ||
       covered ||
       !box

@@ -11,6 +11,18 @@ test("the leading heading is the title and the text after it the preview", () =>
     preview: "No heading here Later",
   });
   expect(outline("---\ntags: a\n---\n# Front\nbody").heading).toBe("Front");
+  expect(outline("---\r\ntags: a\r\n---\r\n# Front\r\nbody")).toEqual({
+    heading: "Front",
+    preview: "body",
+  });
+});
+
+test.each([
+  ["LF", "\n"],
+  ["CRLF", "\r\n"],
+])("keeps the heading and preview after empty %s front matter", (_name, newline) => {
+  const markdown = ["---", "---", "# Front", "", "body", "", "---", "", "more"].join(newline);
+  expect(outline(markdown)).toEqual({ heading: "Front", preview: "body more" });
 });
 
 test("previews stop reading once they are long enough", () => {

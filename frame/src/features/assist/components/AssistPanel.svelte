@@ -6,6 +6,7 @@
   import { commands } from "$shared/ipc/bindings";
   import { events } from "$shared/ipc/native-events";
   import * as m from "$shared/i18n/messages";
+  import { isComposing } from "$shared/lib/keyboard";
   import IconButton from "$shared/ui/IconButton";
   import type { MenuEntry } from "$shared/ui/Menu";
   import { AssistSession } from "../lib/assist-session.svelte";
@@ -172,7 +173,7 @@
 <!-- Escape steps back from a sheet, then closes the panel; the composer takes it first to stop. -->
 <svelte:window
   onkeydown={(event) => {
-    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+    if (event.key !== "Escape" || event.defaultPrevented || isComposing(event)) return;
     if (session?.picking) {
       event.preventDefault();
       session.cancelPick();
