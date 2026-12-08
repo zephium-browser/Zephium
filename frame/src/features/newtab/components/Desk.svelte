@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { untrack, type Snippet } from "svelte";
   import { Tween } from "svelte/motion";
   import { quartOut } from "svelte/easing";
@@ -213,7 +214,7 @@
       event.shiftKey ||
       event.altKey ||
       !(IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) ||
-      event.isComposing
+      isComposing(event)
     )
       return;
     event.preventDefault();

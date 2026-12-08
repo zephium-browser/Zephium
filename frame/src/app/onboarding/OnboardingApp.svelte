@@ -15,6 +15,7 @@
   import WindowControls from "$shared/ui/WindowControls";
   import { applyLanguage } from "$shared/lib/locale.svelte";
   import { prepareSky, scene } from "$shared/sky";
+  import { TooltipLayer } from "$shared/ui/Tooltip";
 
   $effect(() => void applyLanguage(preferences.value("ui.language")));
 
@@ -103,9 +104,11 @@
   });
 </script>
 
-{#if ready && !finished}
-  <Onboarding onfinish={finish}
-    >{#snippet windowControls()}{#if !IS_MAC && !IS_WINDOWS}<WindowControls
-        />{/if}{/snippet}</Onboarding
-  >
-{/if}
+<TooltipLayer>
+  {#if ready && !finished}
+    <Onboarding onfinish={finish}
+      >{#snippet windowControls()}{#if !IS_MAC && !IS_WINDOWS}<WindowControls
+          />{/if}{/snippet}</Onboarding
+    >
+  {/if}
+</TooltipLayer>

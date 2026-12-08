@@ -58,12 +58,15 @@
   // Grown into a sheet, the tool covers the main view from its own edge to the
   // window's, and the chrome comes over the page for it.
   let sheetStart = $state(0);
+  // Below the lights' row, so the sheet's header never sits under the lights or the sidebar's own row.
+  let sheetTop = $state(GUTTER);
   let viewport = $state({ width: window.innerWidth, height: window.innerHeight });
   $effect(() => {
     if (!sheet || !slot) return;
     const measure = () => {
       viewport = { width: window.innerWidth, height: window.innerHeight };
       sheetStart = Math.round(slot?.getBoundingClientRect().left ?? 0);
+      sheetTop = Math.max(GUTTER, Math.round(slot?.getBoundingClientRect().top ?? 0));
     };
     measure();
     window.addEventListener("resize", measure);
@@ -79,9 +82,9 @@
     const wanted = sheet && overPage && !covered;
     const rect = new DOMRect(
       sheetStart,
-      GUTTER,
+      sheetTop,
       Math.max(1, viewport.width - sheetStart - GUTTER),
-      Math.max(1, viewport.height - GUTTER * 2),
+      Math.max(1, viewport.height - sheetTop - GUTTER),
     );
     return untrack(() => {
       if (!wanted) {
@@ -118,7 +121,7 @@
     return untrack(() => {
       const target = () =>
         panel.querySelector<HTMLElement>("[data-tool-focus]:not(:disabled)") ??
-        panel.querySelector<HTMLElement>('.shared-tool-search input, input[type="search"]');
+        panel.querySelector<HTMLElement>('input[type="search"]');
       const settle = () => {
         const into = target();
         if (!into) return false;
@@ -240,6 +243,7 @@
       data-tool={kind}
       data-sheet={sheet || undefined}
       style:inset-inline-start={sheet ? `${sheetStart}px` : undefined}
+      style:inset-block-start={sheet ? `${sheetTop}px` : undefined}
       inert={covered}
     >
       {#key kind}<div class="tool-panel-body">{@render children(kind)}</div>{/key}

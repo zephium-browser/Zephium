@@ -14,17 +14,16 @@
   -webkit-user-select: none;
   user-select: none;
   transition:
-    color var(--motion-instant) var(--ease-smooth),
-    background-color var(--motion-instant) var(--ease-smooth),
-    opacity var(--motion-base) var(--ease-smooth),
-    transform var(--motion-fast) var(--ease-smooth);
+    color var(--motion-ui-fast) var(--ease-ui),
+    background-color var(--motion-ui-fast) var(--ease-ui),
+    opacity var(--motion-ui-normal) var(--ease-ui),
+    transform var(--motion-ui-fast) var(--ease-ui);
 }
 
 .chrome-button:active:not(:disabled),
 .window-button:active:not(:disabled),
 .icon-button:active:not(:disabled) {
   transform: scale(0.94);
-  transition-duration: var(--motion-fast), var(--motion-fast), var(--motion-fast);
 }
 
 .press {

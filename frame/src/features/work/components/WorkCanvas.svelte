@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { CanvasHost, type CanvasCamera, type CanvasKeyboard } from "$shared/canvas/host";
   import { pointerTool as currentTool, setPointerTool } from "../lib/pointer-tool.svelte";
   const pointerTool = $derived(currentTool());
@@ -38,7 +39,7 @@
   } from "../lib/canvas-context";
   import CanvasNode from "./CanvasNode.svelte";
   import AreaNode from "./AreaNode.svelte";
-  import AgentMark from "./AgentMark.svelte";
+  import AgentAnchor from "./AgentAnchor.svelte";
   import WorkEdge from "./WorkEdge.svelte";
   import AgentCable from "./agents/AgentCable.svelte";
   import {
@@ -673,7 +674,7 @@
   // One bad card never hides the canvas: the scene is repaired, then guarded.
   const scene = $derived(sanitizeScene(items, links));
   let valid = $derived(validScene(scene.items, scene.links));
-  const nodeTypes = { work: CanvasNode, area: AreaNode, agent: AgentMark };
+  const nodeTypes = { work: CanvasNode, area: AreaNode, agent: AgentAnchor };
   const edgeTypes = { work: WorkEdge, cable: AgentCable };
   let selection: string[] = [];
   let selectedIds = $state.raw<ReadonlySet<string>>(new Set());
@@ -1329,7 +1330,7 @@
     untrack(frameFit);
   });
   function zoomKeys(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing || !host?.isConnected) return;
+    if (event.defaultPrevented || isComposing(event) || !host?.isConnected) return;
     if (!(host.checkVisibility?.() ?? true)) return;
     if (!(event.metaKey || event.ctrlKey)) {
       if (
@@ -1617,7 +1618,7 @@
     z-index: 1000 !important;
   }
 
-  /* The agent's mark walks to its work on a spring; it never takes the pointer. */
+  /* The agent's anchor never takes the pointer. */
   /* stylelint-disable-next-line selector-class-pattern */
   .work-canvas :global(.svelte-flow__node-agent) {
     pointer-events: none;

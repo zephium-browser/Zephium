@@ -3,6 +3,7 @@
  * current keys and its defaults. Native owns validation and storage; this is
  * the mirror Keyboard settings draws and the chrome key handler matches.
  */
+import { isComposing } from "$shared/lib/keyboard";
 import { commands, type KeymapEntry, type KeymapOutcome } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
 import { sameAccelerator } from "$shared/lib/accelerator";
@@ -49,7 +50,7 @@ export function dispose() {
 /** The command a chrome key press names, if any. The launcher is global and
  *  Work keys belong to the pane, so neither is matched here. */
 export function commandFor(event: KeyboardEvent, mac: boolean, pressed: string): string | null {
-  if (event.isComposing || event.repeat) return null;
+  if (isComposing(event) || event.repeat) return null;
   let hit = entries.find(
     (entry) =>
       entry.id !== "launcher.toggle" &&

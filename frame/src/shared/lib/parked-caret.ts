@@ -1,3 +1,4 @@
+import { isComposing } from "./keyboard";
 import { IS_MAC } from "$shared/platform";
 
 const IDLE_MS = 4000;
@@ -85,7 +86,8 @@ export function parkCaret(
     if (event.metaKey && !paste) return;
     if (MODIFIERS.has(event.key)) return;
     input.focus({ preventScroll: true });
-    const text = paste || event.key.length === 1 || STARTS_TEXT.has(event.key) || event.isComposing;
+    const text =
+      paste || event.key.length === 1 || STARTS_TEXT.has(event.key) || isComposing(event);
     if (text || event.key === "Tab" || event.target === input) return;
     event.stopImmediatePropagation();
     const echo = new KeyboardEvent("keydown", {

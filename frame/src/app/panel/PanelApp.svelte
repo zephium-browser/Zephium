@@ -21,6 +21,7 @@
   import { loadCapture, type CaptureLine } from "$features/capture";
   import * as m from "$shared/i18n/messages";
   import { applyLanguage } from "$shared/lib/locale.svelte";
+  import { TooltipLayer } from "$shared/ui/Tooltip";
 
   let presentation = $state<PanelState | null>(null);
   let Launcher = $state<Awaited<ReturnType<typeof loadLauncherPanel>>["default"] | null>(null);
@@ -237,28 +238,30 @@
   let lineFocus = $state(0);
 </script>
 
-<div
-  class="panel-root"
-  style:--panel-radius={`${presentation?.corner_radius ?? 20}px`}
-  data-visible={presentation?.visible ?? false}
->
-  {#if failed}<div class="panel-error" role="alert">{m.panel_action_failed()}</div>{/if}
-  <RenderBoundary title={m.surface_render_failed()} retryLabel={m.surface_retry()}>
-    {#if Switcher && (presentation?.visible ? presentation.switcher : leaving)}
-      <Switcher
-        snapshot={(presentation?.visible ? presentation.switcher : leaving)!}
-        frozen={!presentation?.visible}
-      />
-    {:else if !presentation?.switcher && Launcher}{#key off.join()}<Launcher
-          context={presentation}
-          onTool={open}
-          {task}
-          onMode={setMode}
-          hidden={off}
-          onDismiss={() => void intent({ type: "dismiss" })}
-        />{/key}{/if}
-  </RenderBoundary>
-</div>
+<TooltipLayer>
+  <div
+    class="panel-root"
+    style:--panel-radius={`${presentation?.corner_radius ?? 20}px`}
+    data-visible={presentation?.visible ?? false}
+  >
+    {#if failed}<div class="panel-error" role="alert">{m.panel_action_failed()}</div>{/if}
+    <RenderBoundary title={m.surface_render_failed()} retryLabel={m.surface_retry()}>
+      {#if Switcher && (presentation?.visible ? presentation.switcher : leaving)}
+        <Switcher
+          snapshot={(presentation?.visible ? presentation.switcher : leaving)!}
+          frozen={!presentation?.visible}
+        />
+      {:else if !presentation?.switcher && Launcher}{#key off.join()}<Launcher
+            context={presentation}
+            onTool={open}
+            {task}
+            onMode={setMode}
+            hidden={off}
+            onDismiss={() => void intent({ type: "dismiss" })}
+          />{/key}{/if}
+    </RenderBoundary>
+  </div>
+</TooltipLayer>
 
 {#snippet taskField()}{#if Capture && line}<Capture.Field
       {line}

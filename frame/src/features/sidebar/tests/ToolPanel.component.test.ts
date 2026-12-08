@@ -185,6 +185,18 @@ test("in its place a tool raises nothing; grown over a page the chrome rises for
   await expect.poll(() => native.raise.mock.calls.at(-1)).toEqual([null, "sheet"]);
 });
 
+test("a grown sheet starts below the sidebar's own row, clear of the lights", async () => {
+  await render(ToolPanelHost, { overPage: true, headed: 40 });
+  tools.open("time", { expanded: true });
+  await expect.poll(() => panel()?.dataset.sheet).toBe("true");
+  await settled();
+  expect(panel()!.getBoundingClientRect().top).toBe(40);
+  await expect
+    .poll(() => native.raise.mock.calls.at(-1))
+    .toEqual([{ x: 48, y: 40, width: 1144, height: 752 }, "sheet"]);
+  tools.fold();
+});
+
 test("a press Windows' input shield took beside the raised sheet folds it back", async () => {
   await render(ToolPanelHost, { overPage: true });
   tools.open("time", { expanded: true });

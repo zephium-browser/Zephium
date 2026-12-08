@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { onMount } from "svelte";
   import Button from "$shared/ui/Button";
   import Chip from "$shared/ui/Chip";
@@ -84,7 +85,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing) return;
+    if (event.defaultPrevented || isComposing(event)) return;
     if (event.key === "Enter" && (IS_MAC ? event.metaKey : event.ctrlKey)) {
       event.preventDefault();
       confirm();

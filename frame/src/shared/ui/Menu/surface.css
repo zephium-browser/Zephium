@@ -74,9 +74,9 @@
   translate: 0 0;
   visibility: visible;
   transition:
-    opacity var(--motion-fast) var(--ease-out),
-    scale var(--motion-base) var(--ease-out),
-    translate var(--motion-base) var(--ease-out),
+    opacity var(--motion-ui-fast) var(--ease-ui),
+    scale var(--motion-ui-normal) var(--ease-ui),
+    translate var(--motion-ui-normal) var(--ease-ui),
     visibility 0s;
 }
 
@@ -101,7 +101,7 @@
   /* stylelint-disable-next-line property-no-vendor-prefix */
   -webkit-user-select: none;
   user-select: none;
-  transition: background-color var(--motion-instant) var(--ease-smooth);
+  transition: background-color var(--motion-ui-fast) var(--ease-ui);
 }
 
 /* A choice menu renders the mark column on every row whether or not the row

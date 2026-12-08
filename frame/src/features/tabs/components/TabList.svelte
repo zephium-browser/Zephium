@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import * as tabDrag from "$session/tab-drag.svelte";
   import { SvelteSet } from "svelte/reactivity";
   import type { SidebarSectionView, TabView } from "$shared/ipc/bindings";
@@ -133,7 +134,7 @@
       selectionEscapeBlocked ||
       event.defaultPrevented ||
       event.key !== "Escape" ||
-      event.isComposing ||
+      isComposing(event) ||
       event.keyCode === 229
     )
       return;

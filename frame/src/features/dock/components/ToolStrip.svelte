@@ -1,13 +1,6 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
   import { untrack } from "svelte";
-  import {
-    CheckListIcon,
-    Download01Icon,
-    HourglassIcon,
-    Note01Icon,
-    ZapIcon,
-  } from "@hugeicons/core-free-icons";
   import type { IconSvgElement } from "@hugeicons/svelte";
   import type { InboxBadge } from "$domain/inbox";
   import * as tools from "$session/tools.svelte";
@@ -17,6 +10,7 @@
   import { acceleratorKeys } from "$shared/lib/accelerator";
   import { IS_MAC } from "$shared/platform";
   import IconButton from "$shared/ui/IconButton";
+  import { toolGlyphs } from "$shared/ui/ToolGlyphs";
 
   let {
     system = true,
@@ -37,7 +31,7 @@
   const keysFor = (command: string | undefined) => {
     if (!command) return undefined;
     const accelerator = keymap.all().find((entry) => entry.id === command)?.accelerator;
-    return accelerator ? acceleratorKeys(accelerator, IS_MAC).join(IS_MAC ? "" : "+") : undefined;
+    return accelerator ? acceleratorKeys(accelerator, IS_MAC) : undefined;
   };
 
   const entries = $derived.by((): Entry[] => {
@@ -45,24 +39,30 @@
     if (system && preferences.enabled("tasks"))
       list.push({
         id: "tasks",
-        icon: CheckListIcon,
+        icon: toolGlyphs.tasks,
         label: m.tool_tasks(),
         command: "tool.tasks",
         holds: "inbox",
       });
-    if (system) list.push({ id: "automations", icon: ZapIcon, label: m.left_automations() });
+    if (system)
+      list.push({ id: "automations", icon: toolGlyphs.automations, label: m.left_automations() });
     if (preferences.enabled("notes"))
-      list.push({ id: "notes", icon: Note01Icon, label: m.tool_notes(), command: "tool.notes" });
+      list.push({
+        id: "notes",
+        icon: toolGlyphs.notes,
+        label: m.tool_notes(),
+        command: "tool.notes",
+      });
     if (preferences.enabled("time"))
       list.push({
         id: "time",
-        icon: HourglassIcon,
+        icon: toolGlyphs.time,
         label: m.tool_time_focus(),
         command: "tool.time",
       });
     list.push({
       id: "downloads",
-      icon: Download01Icon,
+      icon: toolGlyphs.downloads,
       label: m.menu_downloads(),
       command: "tool.downloads",
     });
@@ -119,9 +119,8 @@
       <IconButton
         icon={entry.icon}
         label={count > 0 ? `${entry.label}, ${waitingWords}` : entry.label}
-        title={[entry.label, keys && `(${keys})`, count > 0 && `· ${waitingWords}`]
-          .filter(Boolean)
-          .join(" ")}
+        shortcut={keys}
+        tooltipSide="right"
         size={17}
         buttonSize={34}
         active={current}

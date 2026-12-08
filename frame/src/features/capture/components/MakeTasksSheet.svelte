@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { onMount, tick, untrack } from "svelte";
   import { AreasSession } from "$domain/areas";
   import { ProjectsSession, TaskWrites } from "$domain/tasks";
@@ -81,7 +82,7 @@
   }
 
   async function rowKey(event: KeyboardEvent, index: number) {
-    if (event.isComposing || event.keyCode === 229) return;
+    if (isComposing(event)) return;
     const mod = IS_MAC ? event.metaKey : event.ctrlKey;
     if (event.key === "Enter") {
       event.preventDefault();

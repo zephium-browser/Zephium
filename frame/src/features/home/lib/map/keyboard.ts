@@ -1,3 +1,4 @@
+import { isComposing } from "$shared/lib/keyboard";
 import { IS_MAC } from "$shared/platform";
 import type { Direction } from "$shared/canvas";
 import type { MapHost } from "./host.svelte";
@@ -36,7 +37,7 @@ const take = (event: KeyboardEvent) => {
  * → opens subpages, and Esc steps back through what is open.
  */
 export function mapKey(event: KeyboardEvent, where: Where) {
-  if (event.defaultPrevented || event.isComposing) return;
+  if (event.defaultPrevented || isComposing(event)) return;
   const { host, search, stop, moves, destination } = where;
   const command = IS_MAC ? event.metaKey : event.ctrlKey;
   if (event.key === "Enter" && command) {

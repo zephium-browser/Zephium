@@ -6,31 +6,27 @@
   import * as tools from "$session/tools.svelte";
   import { loadTimePage, loadTimePanel } from "$features/time";
   import LazyView from "$shared/ui/LazyView";
-  import type { MenuEntry } from "$shared/ui/Menu";
   import * as m from "$shared/i18n/messages";
   import ToolFrame from "../ToolFrame.svelte";
   let props: PanelHostProps = $props();
 
-  const entries: MenuEntry[] = [
-    { kind: "item", id: "settings", label: m.time_settings(), icon: Settings01Icon },
-  ];
   const expanded = $derived(tools.isExpanded());
-
-  function act(id: string) {
-    if (id === "settings") {
+  const settings = {
+    icon: Settings01Icon,
+    label: m.time_settings(),
+    onclick: () => {
       void commands.runCommand("settings.focus");
       props.onclose();
-    }
-  }
+    },
+  };
   const toggle = () => (expanded ? tools.fold() : tools.expand());
 </script>
 
-<!-- The day at a glance in the panel; Expand grows it into the week in depth. -->
+<!-- The day at a glance in the panel; Show all grows it into the week in depth. -->
 <ToolFrame
   {...props}
   caption={false}
-  more={entries}
-  onmore={act}
+  primary={settings}
   sheet={{ expanded, toggle }}
   scrolls={!expanded}
   filters={expanded

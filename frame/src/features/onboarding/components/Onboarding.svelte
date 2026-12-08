@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { onMount, untrack, type Snippet } from "svelte";
   import * as m from "$shared/i18n/messages";
   import { browserImport } from "$domain/browser-import";
@@ -183,7 +184,7 @@
   };
 
   function keydown(event: KeyboardEvent) {
-    if (event.key !== "Enter" || event.repeat || event.isComposing) return;
+    if (event.key !== "Enter" || event.repeat || isComposing(event)) return;
     if ((event.target as HTMLElement | null)?.closest("button, a, input")) return;
     event.preventDefault();
     if (step === "welcome") begin();

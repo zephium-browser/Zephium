@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import {
     Alert02Icon,
     Download01Icon,
@@ -49,7 +50,7 @@
 
   // The card sits inside the address form, so Enter must not submit that.
   function signInKey(event: KeyboardEvent) {
-    if (event.isComposing) return;
+    if (isComposing(event)) return;
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();

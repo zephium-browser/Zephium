@@ -15,8 +15,8 @@
   max-height: var(--bits-floating-available-height, 420px);
   transform-origin: var(--bits-floating-transform-origin, top);
   animation:
-    ui-menu-fade var(--motion-fast) var(--ease-out),
-    ui-menu-in var(--motion-base) var(--ease-out);
+    ui-menu-fade var(--motion-ui-fast) var(--ease-ui),
+    ui-menu-in var(--motion-ui-normal) var(--ease-ui);
 }
 
 /* A list opened beside a row stays a list to scroll, never a column the
@@ -60,6 +60,10 @@
   .ui-menu[data-state="closed"] {
     animation: ui-menu-fade var(--motion-instant) linear;
   }
+}
+
+:root[data-reduce-motion="true"] :is(.ui-menu, .ui-menu[data-state="closed"]) {
+  animation: ui-menu-fade var(--motion-instant) linear;
 }
 
 /* The list scrolls, the panel does not: padding stays put and the rounded

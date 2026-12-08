@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import * as m from "$shared/i18n/messages";
   import "$shared/ui/AreaGlyph/area-hue.css";
   import {
@@ -190,7 +191,7 @@
   // A view inside the editor steps back to the look; the look puts it back.
   $effect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+      if (event.key !== "Escape" || isComposing(event)) return;
       // An open pop-up inside a view closes first.
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('[aria-expanded="true"], [role="listbox"]')) return;

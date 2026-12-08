@@ -2,6 +2,8 @@
   import type { IconSvgElement } from "@hugeicons/svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
   import Icon from "../Icon/Icon.svelte";
+  import Tooltip from "../Tooltip/Tooltip.svelte";
+  import type { TooltipSide } from "../Tooltip/context";
 
   let {
     icon,
@@ -20,8 +22,10 @@
     pending = false,
     shape = "rounded",
     shortcut,
+    title,
+    tooltipSide,
     ...rest
-  }: Omit<HTMLButtonAttributes, "onclick" | "class"> & {
+  }: Omit<HTMLButtonAttributes, "onclick" | "class" | "title"> & {
     icon: IconSvgElement;
     shape?: "rounded" | "circle";
     /** Solid is the one filled action at the end of a composer, such as Send. */
@@ -42,7 +46,11 @@
      *  click. Gets the button's box, for a menu to hang from. */
     onmenu?: (anchor: DOMRect) => void;
     /** The key that does the same, said in the tooltip after the label. */
-    shortcut?: string;
+    shortcut?: string | string[];
+    /** Says more than the label in the tooltip, where the name alone is not enough. */
+    title?: string;
+    /** Where the tooltip opens: beside a vertical column, below a row. */
+    tooltipSide?: TooltipSide;
   } = $props();
 
   const HOLD_MS = 450;
@@ -89,30 +97,39 @@
   }
 </script>
 
-<button
-  {...rest}
-  type="button"
-  data-shape={shape}
-  data-variant={variant}
-  aria-label={label}
-  title={rest.title ?? (shortcut ? `${label} (${shortcut})` : label)}
-  aria-pressed={active || undefined}
-  aria-haspopup={haspopup === true ? "menu" : haspopup || undefined}
-  aria-expanded={expanded}
-  aria-controls={controls}
+<Tooltip
+  label={title ?? label}
+  {shortcut}
+  side={tooltipSide}
+  describes={title !== undefined && title !== label}
   disabled={disabled || pending}
-  aria-busy={pending || undefined}
+  {...rest}
   onclick={click}
   onpointerdown={press}
   onpointermove={drift}
   onpointerup={release}
   onpointercancel={release}
   oncontextmenu={menu}
-  class={["icon-button", active && "icon-button-active", className]}
-  style:--icon-button-size={`${buttonSize}px`}
 >
-  <Icon {icon} {size} />
-</button>
+  {#snippet child({ props })}
+    <button
+      {...props}
+      type="button"
+      data-shape={shape}
+      data-variant={variant}
+      aria-label={label}
+      aria-pressed={active || undefined}
+      aria-haspopup={haspopup === true ? "menu" : haspopup || undefined}
+      aria-expanded={expanded}
+      aria-controls={controls}
+      aria-busy={pending || undefined}
+      class={["icon-button", active && "icon-button-active", className]}
+      style:--icon-button-size={`${buttonSize}px`}
+    >
+      <Icon {icon} {size} />
+    </button>
+  {/snippet}
+</Tooltip>
 
 <style>
   /* The raised sibling of the flat chrome button: same footprint, the shared
@@ -124,10 +141,10 @@
     color: var(--color-on-control);
     box-shadow: var(--shadow-control);
     transition:
-      background-color var(--motion-instant) var(--ease-smooth),
-      color var(--motion-instant) var(--ease-smooth),
-      box-shadow var(--motion-instant) var(--ease-smooth),
-      scale var(--motion-slow) var(--ease-smooth);
+      background-color var(--motion-ui-fast) var(--ease-ui),
+      color var(--motion-ui-fast) var(--ease-ui),
+      box-shadow var(--motion-ui-fast) var(--ease-ui),
+      scale var(--motion-ui-normal) var(--ease-ui);
   }
 
   .icon-button[data-variant="glass"][data-shape="circle"] {
@@ -143,7 +160,7 @@
     background: var(--color-control-pressed);
     transform: none;
     scale: 0.96;
-    transition-duration: var(--motion-fast);
+    transition-duration: var(--motion-ui-fast);
   }
 
   .icon-button[data-variant="glass"].icon-button-active {

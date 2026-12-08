@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { isComposing } from "$shared/lib/keyboard";
 import { callback, callbackSource } from "$shared/testing/svelte-handlers";
 
 test("explicit switcher grid navigation includes New Tab without changing CtrlTab cycling", () => {
@@ -15,6 +16,7 @@ test("explicit switcher grid navigation includes New Tab without changing CtrlTa
     across: 2,
     count: 3,
     send,
+    isComposing,
   });
   const event = (key: string) => ({
     key,

@@ -16,6 +16,7 @@
   import * as m from "$shared/i18n/messages";
   import { applyLanguage } from "$shared/lib/locale.svelte";
   import { IS_MAC } from "$shared/platform";
+  import { TooltipLayer } from "$shared/ui/Tooltip";
 
   let { label }: { label: string } = $props();
   // Native names the window by this label; it never changes.
@@ -127,15 +128,17 @@
 
 <svelte:window {onkeydown} />
 
-<div class="mini-root">
-  <RenderBoundary title={m.surface_render_failed()} retryLabel={m.surface_retry()}>
-    <MiniToolbar
-      {tab}
-      {spaces}
-      {pinned}
-      frame={IS_MAC ? "lights" : "controls"}
-      onAction={act}
-      onSpaceMenu={spaceMenu}
-    />
-  </RenderBoundary>
-</div>
+<TooltipLayer>
+  <div class="mini-root">
+    <RenderBoundary title={m.surface_render_failed()} retryLabel={m.surface_retry()}>
+      <MiniToolbar
+        {tab}
+        {spaces}
+        {pinned}
+        frame={IS_MAC ? "lights" : "controls"}
+        onAction={act}
+        onSpaceMenu={spaceMenu}
+      />
+    </RenderBoundary>
+  </div>
+</TooltipLayer>

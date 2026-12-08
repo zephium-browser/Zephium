@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { tick } from "svelte";
   import { Cancel01Icon, Link01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
@@ -61,7 +62,7 @@
   }
 
   function notesKey(event: KeyboardEvent) {
-    if (event.isComposing || event.keyCode === 229) return;
+    if (isComposing(event)) return;
     const mod = IS_MAC ? event.metaKey : event.ctrlKey;
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();

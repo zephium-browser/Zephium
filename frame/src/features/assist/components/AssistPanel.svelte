@@ -7,8 +7,8 @@
   import { events } from "$shared/ipc/native-events";
   import * as m from "$shared/i18n/messages";
   import { isComposing } from "$shared/lib/keyboard";
-  import IconButton from "$shared/ui/IconButton";
   import type { MenuEntry } from "$shared/ui/Menu";
+  import type { PanelAction } from "$shared/ui/PanelHeader";
   import { AssistSession } from "../lib/assist-session.svelte";
   import {
     Cancel01Icon,
@@ -28,7 +28,7 @@
     ToolHostProps & {
       caption?: boolean;
       scrolls?: boolean;
-      actions?: Snippet;
+      primary?: PanelAction;
       more?: MenuEntry[];
       moreLabel?: string;
       onmore?: (id: string) => void;
@@ -192,19 +192,17 @@
     more={entries}
     moreLabel={m.assist_more()}
     onmore={choose}
+    primary={{
+      icon: PencilEdit02Icon,
+      label: m.assist_new(),
+      disabled: empty,
+      onclick: () => {
+        view = "thread";
+        void session?.newConversation();
+        composer?.focus();
+      },
+    }}
   >
-    {#snippet actions()}
-      <IconButton
-        icon={PencilEdit02Icon}
-        label={m.assist_new()}
-        disabled={empty}
-        onclick={() => {
-          view = "thread";
-          void session?.newConversation();
-          composer?.focus();
-        }}
-      />
-    {/snippet}
     {#if session}
       {#if view === "history"}<HistoryView {session} onback={() => (view = "thread")} />
       {:else if view === "styles"}<SiteStyles {session} onback={() => (view = "thread")} />

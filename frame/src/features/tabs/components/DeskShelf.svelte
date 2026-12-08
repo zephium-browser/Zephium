@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { on } from "svelte/events";
   import * as m from "$shared/i18n/messages";
@@ -79,7 +80,7 @@
   });
 
   function keys(event: KeyboardEvent) {
-    if (event.isComposing || event.defaultPrevented) return;
+    if (isComposing(event) || event.defaultPrevented) return;
     const target = event.target as HTMLElement;
     const editing = target instanceof HTMLInputElement && target.dataset.rename !== undefined;
     if (event.key === "Escape") {
@@ -122,7 +123,7 @@
   }
 
   function findKeys(event: KeyboardEvent) {
-    if (event.key !== "Enter" || event.isComposing) return;
+    if (event.key !== "Enter" || isComposing(event)) return;
     const first = shelf.shown[0];
     if (!first) return;
     event.preventDefault();
@@ -130,7 +131,7 @@
   }
 
   function renameKeys(event: KeyboardEvent, id: string) {
-    if (event.isComposing) return;
+    if (isComposing(event)) return;
     if (event.key === "Enter") {
       event.preventDefault();
       void shelf.commit(id, (event.currentTarget as HTMLInputElement).value);

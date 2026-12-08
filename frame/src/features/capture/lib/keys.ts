@@ -1,3 +1,5 @@
+import { isComposing } from "$shared/lib/keyboard";
+
 /** What a key does in the capture line. */
 export type CaptureKey =
   | { kind: "commit"; keep: boolean }
@@ -27,7 +29,7 @@ type Key = Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "metaKey" | "ctrl
 /** One table for the line's keys, so the launcher and inline hosts agree. */
 export function captureKey(event: Key, state: KeyState): CaptureKey {
   // WebKit ends a composition before the key that committed it; that key still says 229.
-  if (event.isComposing || event.keyCode === 229) return null;
+  if (isComposing(event)) return null;
   const mod = state.mac ? event.metaKey : event.ctrlKey;
   const word = state.mac ? event.altKey : event.ctrlKey;
   switch (event.key) {

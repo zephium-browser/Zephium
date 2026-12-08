@@ -5,7 +5,14 @@
     overPage = false,
     menuOpen = false,
     fieldTakesEscape = false,
-  }: { overPage?: boolean; menuOpen?: boolean; fieldTakesEscape?: boolean } = $props();
+    headed = 0,
+  }: {
+    overPage?: boolean;
+    menuOpen?: boolean;
+    fieldTakesEscape?: boolean;
+    /** Height of the sidebar's own row above the tool, as the lights' row is. */
+    headed?: number;
+  } = $props();
 
   function own(event: KeyboardEvent) {
     if (!fieldTakesEscape || event.key !== "Escape") return;
@@ -15,7 +22,10 @@
   }
 </script>
 
-<aside class="browser-sidebar column">
+<aside
+  class="browser-sidebar column"
+  style:padding-block-start={headed ? `${headed}px` : undefined}
+>
   <div class="toolbar">
     <button type="button" class="opener" data-tool="history">Open</button>
   </div>
