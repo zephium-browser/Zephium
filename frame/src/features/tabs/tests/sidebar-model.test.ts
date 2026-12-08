@@ -174,6 +174,52 @@ describe("the left side while Home is on", () => {
     expect(branches.get("tab:a1")).toMatchObject({ last: true });
   });
 
+  it("draws a search asked again as its latest asking, and a page open twice as one row", () => {
+    const asked = (id: string, search: string, text: string, url: string, engine = "duckduckgo") =>
+      ({
+        ...tab(id),
+        url,
+        search: { id: search, text, results: false, engine },
+      }) as TabView;
+    const RTX = "https://www.nvidia.com/rtx-5090/";
+    const pages = [
+      asked("r1", "q-rtx-1", "nvidia rtx 5090", RTX),
+      asked("z1", "q-zep", "zephium", "https://zephium.com/about"),
+      asked("z2", "q-zep", "zephium", "https://zephium.com/about"),
+      asked("r2", "q-rtx-2", "  NVIDIA  rtx 5090 ", RTX),
+      asked("g1", "q-rtx-3", "nvidia rtx 5090", "https://www.google.com/rtx", "google"),
+      asked("z3", "q-zep", "zephium", "https://zephium.com/about"),
+      { ...asked("n1", "q-new", "new tab", "https://a.example/"), url: null },
+      { ...asked("n2", "q-new", "new tab", "https://a.example/"), url: null },
+    ];
+    const tree = sidebarTree(
+      pages.map(({ id }) => tabNode(id)),
+      pages,
+    );
+    const rows = sidebarDisplayUnits("today", tree.today, null);
+    const keys = (active: string | null) =>
+      deskTree(rows, active).units.map(({ key, depth }) => [key, depth]);
+    // The same words of the same engine are one search, named by its latest asking where
+    // it stands; one address is one row, the newest. Another engine's search stays apart.
+    expect(keys(null)).toEqual([
+      ["search:q-zep", 0],
+      ["tab:z3", 1],
+      ["search:q-rtx-2", 0],
+      ["tab:r2", 1],
+      ["search:q-rtx-3", 0],
+      ["tab:g1", 1],
+      ["search:q-new", 0],
+      ["tab:n1", 1],
+      ["tab:n2", 1],
+    ]);
+    // The page in front is the row kept, wherever it stands.
+    expect(keys("z1")).toContainEqual(["tab:z1", 1]);
+    expect(keys("z1")).not.toContainEqual(["tab:z3", 1]);
+    expect(keys("r1")).toContainEqual(["tab:r1", 1]);
+    // Outside a desk's tree every record keeps its row.
+    expect(homeDisplayUnits(rows, null).filter((unit) => unit.kind === "tab")).toHaveLength(8);
+  });
+
   it("keeps a page inside a folder where it is, ungathered", () => {
     const nodes: SidebarNodeView[] = [
       { id: "f", parent_id: null, section: "today", kind: { type: "folder", name: "Kept" } },
