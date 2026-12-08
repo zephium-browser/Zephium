@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { dotSize, edgeLight, frameFor, INKS, paperOf, pictureOf, printSky } from "../dither";
+import { dotSize, edgeLight, frameFor, INKS, paperOf, printSky } from "../dither";
 
 const flat = (rgb: readonly number[], width = 8, height = 8) => {
-  const rgba = new Uint8ClampedArray(width * height * 4);
-  for (let i = 0; i < rgba.length; i += 4) rgba.set([...rgb, 255], i);
-  return pictureOf(rgba, width, height);
+  const data = new Uint8Array(width * height * 3);
+  for (let i = 0; i < data.length; i += 3) data.set(rgb, i);
+  return { data, width, height };
 };
 
 describe("dotSize", () => {

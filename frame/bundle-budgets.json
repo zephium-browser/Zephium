@@ -7,7 +7,7 @@
   },
   "browser-panel-mini": {
     "browser": {
-      "js": 576961,
+      "js": 541948,
       "css": 163241
     },
     "lazy:app/browser/DeskWorkspace.svelte": {
@@ -423,7 +423,7 @@
       "css": 3760
     },
     "lazy:features/settings/components/Settings.svelte": {
-      "js": 150851,
+      "js": 185864,
       "css": 12962
     },
     "lazy:features/settings/components/SettingsIdentity.svelte": {
@@ -570,6 +570,10 @@
       "js": 17506,
       "css": 4685
     },
+    "lazy:features/work/components/board/BlockHost.svelte": {
+      "js": 33936,
+      "css": 22555
+    },
     "lazy:features/work/components/local/CommandInspector.svelte": {
       "js": 8397,
       "css": 1582
@@ -607,8 +611,8 @@
       "css": 1659
     },
     "lazy:features/work/components/WorkCanvas.svelte": {
-      "js": 415169,
-      "css": 106118
+      "js": 336420,
+      "css": 72159
     },
     "lazy:features/work/components/WorkEnvironmentWorkspace.svelte": {
       "js": 719890,

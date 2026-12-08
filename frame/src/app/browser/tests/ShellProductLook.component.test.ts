@@ -1,7 +1,8 @@
 import "$styles/global.css";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { commands, page } from "vitest/browser";
+import { frameFootprint } from "$shared/testing/frame-footprint";
 import type { SidebarNodeView, TabView } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
@@ -62,6 +63,9 @@ vi.mock("$shared/ipc/bindings", async () => {
     },
     voiceStop: async () => true,
     voiceCancel: async () => true,
+    ...(import.meta.env.VITE_FRAME_COST
+      ? (await import("./tool-memory-fixture")).toolMemoryFixture("profile-a")
+      : {}),
   });
 });
 vi.mock("$domain/inbox", () => ({
@@ -249,6 +253,47 @@ async function paint(options: { active: string; kept?: boolean | "one"; deskInFr
 
 const shots = "../../../../../target/look/shell";
 const settle = () => new Promise((resolve) => setTimeout(resolve, 900));
+
+test.skipIf(!import.meta.env.VITE_FRAME_COST)(
+  "sidebar tool memory",
+  { timeout: 120_000 },
+  async () => {
+    await page.viewport(1200, 800);
+    const screen = await paint({ active: "a1" });
+    await settle();
+    const ids = [
+      ...screen.container.querySelectorAll<HTMLButtonElement>(".tool-strip button[data-tool]"),
+    ].map((button) => button.dataset.tool!);
+    expect(ids.length).toBeGreaterThan(0);
+    const samples = [];
+    for (const id of ids) {
+      const before = await frameFootprint();
+      const button = screen.container.querySelector<HTMLButtonElement>(
+        `.tool-strip button[data-tool="${id}"]`,
+      )!;
+      button.click();
+      await expect.poll(() => tools.activeTool()).toBe(id);
+      await expect
+        .poll(() =>
+          screen.container.querySelector(
+            `.tool-panel .shared-tool[data-tool="${id}"] .shared-tool-content`,
+          ),
+        )
+        .not.toBeNull();
+      await settle();
+      const open = await frameFootprint();
+      await screen.getByRole("button", { name: "Back", exact: true }).click();
+      await expect.poll(() => screen.container.querySelector(".tool-panel")).toBeNull();
+      await settle();
+      samples.push({ id, before, open, closed: await frameFootprint() });
+    }
+    await commands.writeFile(
+      "./node_modules/.cache/frame-cost-tools.json",
+      JSON.stringify(samples, null, 2),
+    );
+    await screen.unmount();
+  },
+);
 
 for (const theme of ["light", "dark"] as const)
   for (const [width, height] of [

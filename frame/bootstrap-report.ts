@@ -140,6 +140,19 @@ export function bootstrapReport(pages: readonly Page[]): Plugin {
             css.add(style);
         };
         walk(root.file);
+        if (name === "browser" && modules.has("src/features/settings/lib/catalog.ts"))
+          this.error("Browser startup includes the Settings field catalog");
+        if (name === "lazy:features/work/components/WorkCanvas.svelte") {
+          for (const host of [
+            "board/BlockHost",
+            "run/ObjectHost",
+            "cards/ResultCard",
+            "run/PartRow",
+          ]) {
+            if (modules.has(`src/features/work/components/${host}.svelte`))
+              this.error(`Opening the canvas eagerly loads ${host}`);
+          }
+        }
         if (root.surface && visited.size + css.size > 24) {
           this.error(
             `${name} startup requests exceed the native asset budget: ${visited.size + css.size} (limit 24)`,
