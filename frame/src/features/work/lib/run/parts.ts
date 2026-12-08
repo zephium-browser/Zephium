@@ -119,11 +119,11 @@ function stepTimes(steps: readonly Step[]): { began?: number; ended?: number } {
 }
 
 /**
- * Why a step runs, in the run's words: its intent ("Checking which ports Mac
- * mini M4 has") once the run records one, else a page task's goal.
+ * Why a step runs, in the run's words: the purpose it records ("Check the
+ * WD's price and ratings"), else an older run's page-task goal.
  */
 function intentOf(step: Step): string | undefined {
-  const intent = (step as Step & { intent?: string | null }).intent?.trim();
+  const intent = step.local?.purpose?.intent?.trim();
   if (intent) return intent;
   return step.kind.kind === "read" ? step.kind.goal?.trim() || undefined : undefined;
 }

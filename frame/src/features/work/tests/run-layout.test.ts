@@ -179,7 +179,7 @@ test("every column joins the next and the last joins the result, under the canva
 
 test("a part with many pages keeps one stack, and nothing it found or that follows lies over it", () => {
   const pages = (id: string, count: number) => ({
-    part: { id, ...partSize({ kind: "pages", count }) },
+    part: { id, ...partSize({ kind: "pages", count, framed: true }) },
     found: [] as { id: string; width: number; height: number }[],
     feeds: true,
     phase: 0,

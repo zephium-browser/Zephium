@@ -39,13 +39,19 @@ type FigureView = { label: string; value: string; note?: string };
 /** What a partial answer could not do, and the one next step it offers. */
 export type EndingView = {
   /** One plain sentence: what is missing and why. */
-  said: string;
-  /** The next step: open the site, or carry on there with the person's session. */
-  offer?: { label: string; kind: "open" | "continue"; url?: string; host?: string };
+  said?: string;
+  /** The sentence stands for the closing lines (an older run's); otherwise it follows them. */
+  replace?: boolean;
+  /** The site that kept the run from finishing, by its own name. */
+  site?: string;
+  /** Open the site for the person: plain navigation, no access granted. */
+  offer?: { label: string; url: string; host?: string };
+  /** Carry on there with the person's signed-in session, for this task only. */
+  session?: { label: string };
 };
 export type ReplyView = ObjectBase & {
   kind: "reply";
-  /** A run that stopped short: its plain ending replaces the closing lines. */
+  /** A run that stopped short: what is missing, why, and the way on. */
   ending?: EndingView;
   headline: string;
   /** ≤ 480 chars; inline **bold** and `code` only. */
@@ -374,5 +380,7 @@ export type ObjectActions = {
   review?: (id: string, review: "comment" | "approve" | "request_changes") => void;
   /** The person's own object changed in place: present only on what they own. */
   edit?: (id: string, change: (data: OwnedData) => OwnedData) => void;
+  /** A partial answer carried on with the person's session; false when it could not start. */
+  session?: (id: string) => Promise<boolean>;
 };
 export type OwnedData = WorkArtifactDataV1_Deserialize;

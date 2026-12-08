@@ -45,9 +45,9 @@ export function namedIn(headline: string, candidates: readonly Candidate[]): Can
 }
 
 /**
- * The run's one recommended thing: the one its headline names, else the one
- * its picks mark. Rust will name it by candidate id; until then this is read
- * from the answer itself, never guessed from the figures.
+ * An older run's one recommended thing, for runs that recorded no comparison:
+ * the one its headline names, else the one its picks mark, never guessed from
+ * the figures.
  */
 export function answerWinner(
   reply: ReplyView | undefined,
@@ -269,17 +269,83 @@ export function sheetBars(sheet: SheetView): ChartBars | null {
   return entries.length >= 3 ? { label: columnLabel(column), entries } : null;
 }
 
+/** The run's own comparison, as Rust recorded it: its candidates by id and the one it recommends. */
+export type AnswerContract = {
+  recommended: string | null;
+  candidates: readonly { id: string; name: string; url?: string }[];
+};
+
+const pageKey = (url: string | undefined) => {
+  if (!url) return "";
+  try {
+    const parsed = new URL(url);
+    return `${parsed.hostname.replace(/^www\./u, "")}${parsed.pathname.replace(/\/$/u, "")}`;
+  } catch {
+    return "";
+  }
+};
+
+/** The contract's candidate a thing stands for: the same page, else the same name. */
+function candidateOf(contract: AnswerContract, name: string, url?: string): string | undefined {
+  const page = pageKey(url);
+  return (
+    (page ? contract.candidates.find((entry) => pageKey(entry.url) === page) : undefined) ??
+    contract.candidates.find((entry) => key(entry.name) === key(name))
+  )?.id;
+}
+
+/** Each pick and row named by the contract's candidate id, where it names one. */
+function tagged<T extends Shown>(objects: readonly T[], contract: AnswerContract): T[] {
+  return objects.map((object) => {
+    const view = object.view;
+    if (picksOf(view))
+      return {
+        ...object,
+        view: {
+          ...view,
+          items: view.items.map((item) => {
+            const id = item.candidate ?? candidateOf(contract, item.name, item.url);
+            return id ? { ...item, candidate: id } : item;
+          }),
+        },
+      };
+    if (sheetOf(view))
+      return {
+        ...object,
+        view: {
+          ...view,
+          rows: view.rows.map((row) => {
+            const id = row.candidate ?? candidateOf(contract, row.cells[0] ?? "");
+            return id ? { ...row, candidate: id } : row;
+          }),
+        },
+      };
+    return object;
+  });
+}
+
 /**
  * A run's objects composed as one answer: one recommended thing, first and
  * marked the same in every object; one comparison where a set and a table
  * compare the same things (the other folded into it, nothing lost); money in
  * the run's currency; a chart where three or more things compare on a number.
+ * A run that recorded its comparison names the winner by candidate id, or
+ * none; an older run's is read from its answer.
  */
 export function composeAnswer<T extends Shown>(
   reply: ReplyView | undefined,
-  objects: readonly T[],
+  given: readonly T[],
+  contract?: AnswerContract,
 ): T[] {
-  const winner = answerWinner(reply, objects);
+  const objects = contract ? tagged(given, contract) : given;
+  const chosen = contract?.recommended
+    ? contract.candidates.find((entry) => entry.id === contract.recommended)
+    : undefined;
+  const winner: Candidate | null = contract
+    ? chosen
+      ? { name: chosen.name, candidate: chosen.id }
+      : null
+    : answerWinner(reply, objects);
   const wins = (candidate: Candidate) => !!winner && same(candidate, winner);
   const answer = objects.filter((object) => !object.part);
   const currencies = new Set(

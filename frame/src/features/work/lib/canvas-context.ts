@@ -72,7 +72,8 @@ export type SiteContinuationAction = {
   site: string;
   reason: "sign_in" | "challenge" | "denied";
   useSession: () => Promise<boolean>;
-  openSite: () => void;
+  /** The page that stopped the run, opened for the person: no access granted. */
+  url: string;
 };
 
 export type DraftReview = "comment" | "approve" | "request_changes";

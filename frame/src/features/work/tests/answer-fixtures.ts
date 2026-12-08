@@ -1,5 +1,7 @@
 import type {
   WorkArtifactDataV1,
+  WorkComparisonV1,
+  WorkContinuationV1,
   WorkExecutionFact,
   WorkPartFactV1,
   WorkPickV1,
@@ -57,8 +59,17 @@ type Read = {
   part?: string;
   frame?: string;
   failed?: string;
+  /** The lead's recorded purpose; without it the goal stays on the read as older runs left it. */
+  field?: string;
+  offer?: boolean;
 };
-type Made = { id: string; title: string; data: WorkArtifactDataV1; cite?: number[] };
+type Made = {
+  id: string;
+  title: string;
+  data: WorkArtifactDataV1;
+  cite?: number[];
+  comparison?: WorkComparisonV1;
+};
 
 function lead(
   id: string,
@@ -71,6 +82,8 @@ function lead(
     made = [],
     answered = true,
     citations = [],
+    note,
+    continuation,
   }: {
     parts?: WorkPartFactV1[];
     said: string;
@@ -79,6 +92,8 @@ function lead(
     made?: Made[];
     answered?: boolean;
     citations?: { url: string; title: string; snippet?: string }[];
+    note?: string;
+    continuation?: WorkContinuationV1;
   },
 ): WorkExecutionFact {
   const evidence = `${id}-evidence`;
@@ -98,11 +113,25 @@ function lead(
       return {
         id: step,
         turn: 3,
-        kind: { kind: "read", url: read.url, ...(read.goal ? { goal: read.goal } : {}) },
+        kind: {
+          kind: "read",
+          url: read.url,
+          ...(read.goal && !read.field ? { goal: read.goal } : {}),
+        },
         status: read.failed ? "failed" : "succeeded",
         ...(read.part ? { part: read.part } : {}),
         ...(read.failed ? { note: read.failed } : {}),
-        local: { page_title: read.title } as NonNullable<WorkStepFact["local"]>,
+        ...(read.offer
+          ? {
+              measurements: { site_session_offer: true } as NonNullable<
+                WorkStepFact["measurements"]
+              >,
+            }
+          : {}),
+        local: {
+          page_title: read.title,
+          ...(read.goal && read.field ? { purpose: { intent: read.goal, field: read.field } } : {}),
+        } as NonNullable<WorkStepFact["local"]>,
       };
     }),
     ...made.map((entry, index): WorkStepFact => ({
@@ -111,6 +140,9 @@ function lead(
       kind: { kind: "publish" },
       status: "succeeded",
       artifacts: [entry.id],
+      ...(entry.comparison
+        ? { local: { comparison: entry.comparison } as NonNullable<WorkStepFact["local"]> }
+        : {}),
       note:
         entry.data.kind === "reply" ? "Placed the answer" : `Placed ${entry.title.toLowerCase()}`,
     })),
@@ -119,6 +151,8 @@ function lead(
       turn: 4 + made.length,
       kind: { kind: "finish", answered },
       status: "succeeded",
+      ...(note ? { note } : {}),
+      ...(continuation ? { local: { continuation } as NonNullable<WorkStepFact["local"]> } : {}),
     } as WorkStepFact,
   ];
   return {
@@ -277,6 +311,37 @@ const SSD_CITES = [
   { url: SE880, title: "ADATA SE880 500GB SSD USB-C 2000 MB/s - Allegro" },
 ];
 
+/** The comparison the lead records on a publish: candidates by id, each tied to a cited source. */
+function compared(
+  execution: string,
+  required: string[],
+  recommended: string | null,
+  rows: {
+    id: string;
+    name: string;
+    url: string;
+    source: number;
+    values?: Record<string, string>;
+  }[],
+): WorkComparisonV1 {
+  const link = (source_id: number) => ({ extraction_id: `${execution}-evidence`, source_id });
+  return {
+    required,
+    recommended,
+    candidates: rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      url: row.url,
+      source: link(row.source),
+      values: Object.entries(row.values ?? {}).map(([field, value]) => ({
+        field,
+        value,
+        source: link(row.source),
+      })),
+    })),
+  };
+}
+
 /** Two pasted Allegro listings, compared with what else fits under 400 zł. */
 export function ssdScene(): BoardScene {
   const id = "ssd";
@@ -306,6 +371,7 @@ export function ssdScene(): BoardScene {
           part,
           frame: "page-allegro-wd.svg",
           goal: "Check the WD's price, speed and seller ratings",
+          field: "price",
         },
         {
           url: SC610,
@@ -313,6 +379,7 @@ export function ssdScene(): BoardScene {
           part,
           frame: "page-allegro-sc610.svg",
           goal: "Check the SC610's price, speed and seller ratings",
+          field: "price",
         },
         {
           url: FF952,
@@ -320,6 +387,7 @@ export function ssdScene(): BoardScene {
           part,
           frame: "page-allegro-ff952.svg",
           goal: "See if a faster drive fits under 400 zł",
+          field: "read speed",
         },
       ],
       citations: SSD_CITES,
@@ -329,6 +397,12 @@ export function ssdScene(): BoardScene {
           title: "External SSDs",
           data: { kind: "picks", facet: "product", items: ssdPicks(id, true) },
           cite: [1, 2, 3, 4],
+          comparison: compared(id, ["price", "read speed"], "wd", [
+            { id: "sc610", name: "ADATA SC610 500GB", url: SC610, source: 2 },
+            { id: "wd", name: "WD My Passport SSD 500GB", url: WD, source: 1 },
+            { id: "ff952", name: "Fanxiang FF952 512GB", url: FF952, source: 3 },
+            { id: "se880", name: "ADATA SE880 500GB", url: SE880, source: 4 },
+          ]),
         },
         {
           id: "ssd-sheet",
@@ -376,6 +450,8 @@ export function ssdPartialScene(): BoardScene {
   const part = "ssdp-listings";
   const CENEO_SC610 = "https://www.ceneo.pl/112530671";
   const CENEO_WD = "https://www.ceneo.pl/130948270";
+  const GAPS =
+    "Still missing rating. This site requires a person to pass a check. Open allegro.pl to check.";
   const execution = lead(id, "Find the best external SSD around 500 GB under 400 zł on Allegro", {
     said: "I'm checking Allegro listings for 500 GB external SSDs under 400 zł.",
     parts: [
@@ -399,18 +475,22 @@ export function ssdPartialScene(): BoardScene {
         part,
         failed: "The page asked for a human check",
         goal: "List 500 GB drives under 400 zł",
+        field: "price",
+        offer: true,
       },
       {
         url: CENEO_SC610,
         title: "ADATA SC610 500GB - Ceneo.pl",
         part,
         goal: "Compare shop prices for the SC610",
+        field: "price",
       },
       {
         url: CENEO_WD,
         title: "WD My Passport SSD 500GB - Ceneo.pl",
         part,
         goal: "Compare shop prices for the WD",
+        field: "price",
       },
     ],
     citations: [
@@ -418,6 +498,8 @@ export function ssdPartialScene(): BoardScene {
       { url: CENEO_WD, title: "WD My Passport SSD 500GB - Ceneo.pl" },
     ],
     answered: false,
+    note: GAPS,
+    continuation: { kind: "open_site", site: "allegro.pl", reason: "challenge" },
     made: [
       {
         id: "ssdp-picks",
@@ -446,6 +528,10 @@ export function ssdPartialScene(): BoardScene {
           ],
         },
         cite: [1, 2],
+        comparison: compared(id, ["price", "rating"], "wd", [
+          { id: "sc610", name: "ADATA SC610 500GB", url: CENEO_SC610, source: 1 },
+          { id: "wd", name: "WD My Passport SSD 500GB", url: CENEO_WD, source: 2 },
+        ]),
       },
       {
         id: "ssdp-answer",
@@ -453,7 +539,7 @@ export function ssdPartialScene(): BoardScene {
         data: {
           kind: "reply",
           headline: "WD My Passport SSD 500GB looks like the best buy so far",
-          text: "Ceneo lists it from 349 zł with twice the SC610's read speed.",
+          text: `Ceneo lists it from 349 zł with twice the SC610's read speed. ${GAPS}`,
           figures: [],
           points: [],
         },
@@ -503,6 +589,7 @@ export function rtxScene(): BoardScene {
           part,
           frame: "page-nvidia-5090.svg",
           goal: "Confirm the 5090's memory and launch price",
+          field: "memory",
         },
         {
           url: XTX,
@@ -510,6 +597,7 @@ export function rtxScene(): BoardScene {
           part,
           frame: "page-amd-7900xtx.svg",
           goal: "Check the 7900 XTX's memory and bandwidth",
+          field: "bandwidth",
         },
         {
           url: REVIEW,
@@ -517,12 +605,14 @@ export function rtxScene(): BoardScene {
           part,
           frame: "page-review.svg",
           goal: "Find measured local-LLM speed for both cards",
+          field: "tokens per second",
         },
         {
           url: N3090,
           title: "GeForce RTX 3090 Family | NVIDIA",
           part,
           goal: "Confirm the 3090's memory",
+          field: "memory",
         },
       ],
       citations: [
@@ -593,6 +683,17 @@ export function rtxScene(): BoardScene {
             ],
           },
           cite: [1, 2, 3, 4],
+          comparison: compared(id, ["memory", "bandwidth"], "rtx-5090", [
+            {
+              id: "rtx-4090",
+              name: "RTX 4090",
+              url: "https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4090/",
+              source: 3,
+            },
+            { id: "rtx-5090", name: "RTX 5090", url: N5090, source: 1 },
+            { id: "rtx-3090", name: "RTX 3090", url: N3090, source: 4 },
+            { id: "rx-7900-xtx", name: "Radeon RX 7900 XTX", url: XTX, source: 2 },
+          ]),
         },
         {
           id: "rtx-answer",

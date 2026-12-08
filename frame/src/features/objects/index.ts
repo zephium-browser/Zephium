@@ -1,7 +1,7 @@
 export type * from "./lib/types";
 export { centreSize } from "./lib/centre";
 export { comparable, picksSheet } from "./lib/picks-sheet";
-export { composeAnswer } from "./lib/answer";
+export { composeAnswer, type AnswerContract } from "./lib/answer";
 export { ownPicture, sharedPictures } from "./lib/likeness";
 export { priceText } from "./lib/price";
 export { objectFoot, objectPage, objectProbe } from "./lib/host";
