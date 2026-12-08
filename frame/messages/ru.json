@@ -3933,5 +3933,6 @@
   "bookmark_all_tabs_loading": "Загрузка папок закладок…",
   "bookmark_all_tabs_load_error": "Не удалось загрузить папки закладок. Отмените действие и попробуйте снова.",
   "bookmark_all_tabs_save_error": "Папка может быть сохранена не полностью. Проверьте закладки перед повторной попыткой.",
-  "bookmark_all_tabs_save": "Сохранить"
+  "bookmark_all_tabs_save": "Сохранить",
+  "bookmark_all_tabs_import_error": "Не удалось открыть окно закладок. Попробуйте ещё раз."
 }

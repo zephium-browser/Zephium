@@ -3933,5 +3933,6 @@
   "bookmark_all_tabs_loading": "ブックマークフォルダーを読み込み中…",
   "bookmark_all_tabs_load_error": "ブックマークフォルダーを読み込めませんでした。キャンセルしてもう一度お試しください。",
   "bookmark_all_tabs_save_error": "フォルダーが不完全な可能性があります。再試行する前にブックマークを確認してください。",
-  "bookmark_all_tabs_save": "保存"
+  "bookmark_all_tabs_save": "保存",
+  "bookmark_all_tabs_import_error": "ブックマークダイアログを開けませんでした。もう一度お試しください。"
 }

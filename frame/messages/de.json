@@ -3933,5 +3933,6 @@
   "bookmark_all_tabs_loading": "Lesezeichenordner werden geladen…",
   "bookmark_all_tabs_load_error": "Lesezeichenordner konnten nicht geladen werden. Brich ab und versuche es erneut.",
   "bookmark_all_tabs_save_error": "Der Ordner ist möglicherweise unvollständig. Prüfe deine Lesezeichen, bevor du es erneut versuchst.",
-  "bookmark_all_tabs_save": "Speichern"
+  "bookmark_all_tabs_save": "Speichern",
+  "bookmark_all_tabs_import_error": "Der Lesezeichen-Dialog konnte nicht geöffnet werden. Versuche es erneut."
 }

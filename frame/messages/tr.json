@@ -3933,5 +3933,6 @@
   "bookmark_all_tabs_loading": "Yer imi klasörleri yükleniyor…",
   "bookmark_all_tabs_load_error": "Yer imi klasörleri yüklenemedi. İptal edip yeniden deneyin.",
   "bookmark_all_tabs_save_error": "Klasör eksik olabilir. Yeniden denemeden önce yer imlerinizi kontrol edin.",
-  "bookmark_all_tabs_save": "Kaydet"
+  "bookmark_all_tabs_save": "Kaydet",
+  "bookmark_all_tabs_import_error": "Yer imi penceresi açılamadı. Yeniden deneyin."
 }

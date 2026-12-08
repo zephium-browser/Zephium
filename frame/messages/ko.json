@@ -3933,5 +3933,6 @@
   "bookmark_all_tabs_loading": "북마크 폴더를 불러오는 중…",
   "bookmark_all_tabs_load_error": "북마크 폴더를 불러오지 못했습니다. 취소한 뒤 다시 시도하세요.",
   "bookmark_all_tabs_save_error": "폴더가 일부만 저장되었을 수 있습니다. 다시 시도하기 전에 북마크를 확인하세요.",
-  "bookmark_all_tabs_save": "저장"
+  "bookmark_all_tabs_save": "저장",
+  "bookmark_all_tabs_import_error": "북마크 대화상자를 열지 못했습니다. 다시 시도하세요."
 }

@@ -3933,5 +3933,6 @@
   "bookmark_all_tabs_loading": "Chargement des dossiers de favoris…",
   "bookmark_all_tabs_load_error": "Impossible de charger les dossiers de favoris. Annulez et réessayez.",
   "bookmark_all_tabs_save_error": "Le dossier est peut-être incomplet. Vérifiez vos favoris avant de réessayer.",
-  "bookmark_all_tabs_save": "Enregistrer"
+  "bookmark_all_tabs_save": "Enregistrer",
+  "bookmark_all_tabs_import_error": "Impossible d’ouvrir la fenêtre des favoris. Réessayez."
 }

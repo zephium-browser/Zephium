@@ -8,15 +8,29 @@ import { emitNativeEvent } from "$shared/testing/native-events";
 import { tabFixture, revision, spaceFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
+import * as notices from "$session/notice.svelte";
+import { uiCommands as ui } from "$domain/ui-commands";
 import Shell from "../Shell.svelte";
+import BookmarkAllTabs from "$features/bookmarks/components/BookmarkAllTabs.svelte";
 
 const native = vi.hoisted(() => ({
   activate: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
+  loadBookmarkAllTabs: vi.fn(),
+  bookmarkCall: vi.fn(async () => ({
+    kind: "listing" as const,
+    folder: null,
+    path: [],
+    items: [],
+  })),
 }));
 
 // The new tab is drawn here as on macOS; NewTabMaterial covers Windows' caption band.
 vi.mock("$shared/platform", () => ({ IS_MAC: true, IS_WINDOWS: false }));
 vi.mock("../WorkWorkspace.svelte", async () => await import("./StageStub.svelte"));
+vi.mock("$features/bookmarks", () => ({
+  bookmarkReveal: { request: vi.fn() },
+  loadBookmarkAllTabs: native.loadBookmarkAllTabs,
+}));
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -29,11 +43,15 @@ vi.mock("$shared/ipc/bindings", async () => {
     tabsBootstrap: async () => {},
     tabsActivate: native.activate,
     sidebarSetHidden: async () => {},
+    chromeModal: async () => {},
+    bookmarkCall: native.bookmarkCall,
   });
 });
 afterEach(() => {
   surface.dispose();
   tabs.dispose();
+  ui.dispose();
+  notices.dismiss(notices.notice()?.id ?? 0);
   vi.clearAllMocks();
 });
 
@@ -211,6 +229,44 @@ test("leaving Work or Settings gives back the column the window had", async () =
   emitNativeEvent("browserReturn", { ...items, projection_revision: revision(45) });
   await expect.poll(shown).toEqual(browse);
   expect(screen.container.querySelector(".settings-sidebar-navigation")).toBeNull();
+});
+
+test("a failed lazy bookmark dialog import shows a notice and retries on the next command", async () => {
+  await surface.init();
+  await tabs.init();
+  await ui.init();
+  const tab = tabFixture();
+  emitNativeEvent("itemsChanged", {
+    projection_revision: revision(70),
+    profile: { id: "profile", name: "Personal", kind: "default" },
+    spaces: [],
+    active_space_id: null,
+    nodes: [],
+    tabs: [tab],
+    active: tab.id,
+    split_group: null,
+  });
+  native.loadBookmarkAllTabs
+    .mockRejectedValueOnce(new Error("chunk unavailable"))
+    .mockResolvedValueOnce({ default: BookmarkAllTabs });
+  const screen = await render(Shell);
+
+  emitNativeEvent("uiCommand", "bookmark.allTabs");
+  await expect.poll(() => native.loadBookmarkAllTabs).toHaveBeenCalledTimes(1);
+  await expect
+    .poll(() => notices.notice()?.text)
+    .toBe("Could not open the bookmark dialog. Try again.");
+  expect(native.loadBookmarkAllTabs).toHaveBeenCalledTimes(1);
+
+  emitNativeEvent("uiCommand", "bookmark.allTabs");
+  await expect.element(screen.getByRole("dialog")).toBeVisible();
+  await expect
+    .poll(() => native.bookmarkCall)
+    .toHaveBeenCalledWith("profile", {
+      kind: "list",
+      folder: null,
+    });
+  expect(native.loadBookmarkAllTabs).toHaveBeenCalledTimes(2);
 });
 
 test("the new tab settings button opens General after another section was selected", async () => {

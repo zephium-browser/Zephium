@@ -3933,5 +3933,6 @@
   "bookmark_all_tabs_loading": "Cargando carpetas de marcadores…",
   "bookmark_all_tabs_load_error": "No se pudieron cargar las carpetas de marcadores. Cancela y vuelve a intentarlo.",
   "bookmark_all_tabs_save_error": "Puede que la carpeta esté incompleta. Revisa tus marcadores antes de volver a intentarlo.",
-  "bookmark_all_tabs_save": "Guardar"
+  "bookmark_all_tabs_save": "Guardar",
+  "bookmark_all_tabs_import_error": "No se pudo abrir el diálogo de marcadores. Inténtalo de nuevo."
 }

@@ -3933,5 +3933,6 @@
   "bookmark_all_tabs_loading": "正在加载书签文件夹…",
   "bookmark_all_tabs_load_error": "无法加载书签文件夹。请取消后重试。",
   "bookmark_all_tabs_save_error": "文件夹可能不完整。请检查书签后再重试。",
-  "bookmark_all_tabs_save": "保存"
+  "bookmark_all_tabs_save": "保存",
+  "bookmark_all_tabs_import_error": "无法打开书签对话框，请重试。"
 }

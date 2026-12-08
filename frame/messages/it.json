@@ -3933,5 +3933,6 @@
   "bookmark_all_tabs_loading": "Caricamento delle cartelle dei segnalibri…",
   "bookmark_all_tabs_load_error": "Impossibile caricare le cartelle dei segnalibri. Annulla e riprova.",
   "bookmark_all_tabs_save_error": "La cartella potrebbe essere incompleta. Controlla i segnalibri prima di riprovare.",
-  "bookmark_all_tabs_save": "Salva"
+  "bookmark_all_tabs_save": "Salva",
+  "bookmark_all_tabs_import_error": "Impossibile aprire la finestra dei segnalibri. Riprova."
 }

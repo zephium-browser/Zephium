@@ -3933,5 +3933,6 @@
   "bookmark_all_tabs_loading": "Carregando pastas de favoritos…",
   "bookmark_all_tabs_load_error": "Não foi possível carregar as pastas de favoritos. Cancele e tente novamente.",
   "bookmark_all_tabs_save_error": "A pasta pode estar incompleta. Confira seus favoritos antes de tentar novamente.",
-  "bookmark_all_tabs_save": "Salvar"
+  "bookmark_all_tabs_save": "Salvar",
+  "bookmark_all_tabs_import_error": "Não foi possível abrir a janela de favoritos. Tente novamente."
 }

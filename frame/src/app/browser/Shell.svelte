@@ -347,7 +347,9 @@
       if (command.id === "bookmark.allTabs") {
         bookmarkAllTabsRequest += 1;
         if (!BookmarkAllTabs)
-          void loadBookmarkAllTabs().then((module) => (BookmarkAllTabs = module.default));
+          void loadBookmarkAllTabs()
+            .then((module) => (BookmarkAllTabs = module.default))
+            .catch(() => notices.show(m.bookmark_all_tabs_import_error(), "data"));
       }
       if (command.id === "find.show") findInPage.show(tabs.activeId());
       if (command.id === "find.next") findInPage.step(true, tabs.activeId());

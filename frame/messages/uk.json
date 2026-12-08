@@ -3933,5 +3933,6 @@
   "bookmark_all_tabs_loading": "Завантаження папок закладок…",
   "bookmark_all_tabs_load_error": "Не вдалося завантажити папки закладок. Скасуйте дію й спробуйте ще раз.",
   "bookmark_all_tabs_save_error": "Папка може бути збережена не повністю. Перевірте закладки перед повторною спробою.",
-  "bookmark_all_tabs_save": "Зберегти"
+  "bookmark_all_tabs_save": "Зберегти",
+  "bookmark_all_tabs_import_error": "Не вдалося відкрити вікно закладок. Спробуйте ще раз."
 }
