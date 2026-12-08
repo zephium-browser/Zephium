@@ -2803,4 +2803,11 @@ pub(crate) mod tab_preview {
     pub(crate) fn capture(_view: &wry::WebView, done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>) {
         done(None);
     }
+    pub(crate) fn capture_background(
+        _view: &wry::WebView,
+        _scroll_y: i32,
+        done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
+    ) {
+        done(None);
+    }
 }
