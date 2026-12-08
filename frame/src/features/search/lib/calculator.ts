@@ -87,8 +87,8 @@ function relativePercent(tokens: Token[], start: number, end: number): boolean {
   // The grouped percentage must apply to a single primary.
   if (end - start === 2) return true;
   const token = tokens[start];
-  if (token?.kind === "word" && FUNCTIONS[(token as { kind: "word"; value: string }).value])
-    start++;
+  const name = token?.kind === "word" ? (token as { kind: "word"; value: string }).value : "";
+  if (FUNCTIONS[name]) start++;
   return wrapsOperand(tokens, start, end - 1);
 }
 
