@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack, onMount, setContext, tick } from "svelte";
   import type { CanvasKeyboard } from "$shared/canvas/host";
-  import type { CanvasSearchGroup, DeskWork, Rect, Viewport } from "$shared/canvas";
+  import type { CanvasSearchGroup, DeskFlow, DeskWork, Rect, Viewport } from "$shared/canvas";
   import { provideLeadLook } from "$shared/ui/presence/shapes";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import {
@@ -18,7 +18,7 @@
   import { ulidTime } from "../lib/ulid-time";
   import { defaultTitle, firstRunName } from "../lib/work-name";
   import { needWords } from "../lib/run/need";
-  import { deskFolds } from "../lib/run/fold";
+  import { deskRuns } from "../lib/run/fold";
   import { revealTask } from "$features/tasks";
   import type {
     TabView,
@@ -96,7 +96,7 @@
   import { OwnedObjects, blankObject } from "$domain/resources";
   import { ownedView } from "../lib/board/objects";
   import { ownedObjectSize } from "../lib/card-size";
-  import { deskView, searchGroupId } from "../lib/project-desk-view";
+  import { deskView } from "../lib/project-desk-view";
   import type { DraftView, ObjectActions, ObjectView, OwnedData } from "../lib/board/types";
   import { objectIcon, objectLabel } from "../lib/object-kind";
   import { clipText, defaultSize, validViewport } from "../lib/canvas-model";
@@ -120,7 +120,12 @@
     fileEvidence,
     viewPlacements,
   } from "../lib/project-environment";
-  import { canvasOpenTasks, canvasProbe } from "../lib/canvas-context";
+  import {
+    canvasNoteEdit,
+    canvasOpenTasks,
+    canvasProbe,
+    type NoteEdit,
+  } from "../lib/canvas-context";
   import {
     environmentRequests,
     requestDress,
@@ -134,7 +139,7 @@
   import { openOver, type PaneRect } from "../lib/pane-geometry";
   import { organizeExecution, pendingOrganize, elementFor } from "../lib/organize";
   import { CanvasPlacing } from "../lib/workspace/placing.svelte";
-  import { bounds, dropSpot, freeSpot, toCanvas } from "$shared/canvas";
+  import { bounds, dropSpot, FLOW, freeSpot, insertionPoint, toCanvas } from "$shared/canvas";
   import { PictureQueue } from "../lib/workspace/pictures.svelte";
   import { environmentResults, type ResultReference } from "../lib/project-environment-results";
   import type { EvidenceReference } from "$shared/ui/data/Artifact";
@@ -160,7 +165,6 @@
     cableLinks,
     landing,
   } from "../lib/desk-agents";
-  import type { DeskCamera } from "../lib/desk-camera";
   let {
     session,
     startAgent = false,
@@ -176,18 +180,15 @@
     searchOpen = false,
     keyboard,
     firstSearch = null,
-    revealSearch = null,
+    flow = null,
     fitRequest = 0,
     insetTop = 72,
     onenteragent,
     oncomposer,
     onfocusstop,
-    oncamera,
-    onagents,
     ondeskwork,
     oncanvasready,
     onviewport,
-    onviewrest,
     onwork,
     onread,
     review = null,
@@ -212,22 +213,18 @@
     searchOpen?: boolean;
     keyboard?: CanvasKeyboard;
     firstSearch?: string | null;
-    revealSearch?: { search: string; serial: number } | null;
+    /** Which run of the desk stands open and where: only an open agent request is drawn. */
+    flow?: DeskFlow | null;
     /** Counted each time the whole desk should be framed. */
     fitRequest?: number;
     insetTop?: number;
     onenteragent?: () => void;
     oncomposer?: (composer: DeskComposer | null) => void;
     onfocusstop?: (focus: (id: string) => void) => void;
-    /** The desk's camera, once the canvas stands, for bringing new things into view. */
-    oncamera?: (camera: DeskCamera) => void;
-    /** The agents standing on this desk, as the desk around it counts them. */
-    onagents?: (groups: readonly CanvasSearchGroup[]) => void;
     /** Where this desk's agent work stands, so its searches stand clear of it. */
     ondeskwork?: (work: DeskWork | null) => void;
     oncanvasready?: (enter: () => void) => void;
     onviewport?: (view: Viewport, local: boolean) => void;
-    onviewrest?: (view: Viewport) => void;
     onwork?: (rect: Rect | null) => void;
     /** The desk has been read: what is on it, or that nothing is, is now known. */
     onread?: () => void;
@@ -353,6 +350,11 @@
   function openLift(id: string) {
     const item = items.find((item) => item.id === id);
     if (!item) return;
+    // A desk's notes are written where they stand, never over the desk.
+    if (item.type === "note" && session.desk && item.note && !item.unavailable) {
+      editingNote = id;
+      return;
+    }
     // A block opens where it stands; its board makes room.
     if (item.type === "block" || item.type === "object") {
       // A reviewed plan's result keeps its review: it opens in the lift, on its run.
@@ -894,6 +896,24 @@
     "tabs" | "media" | "attach" | "add" | "add-attach" | "agents" | "voice" | null
   >(null);
   setContext(canvasOpenTasks, () => toolHost.open("tasks"));
+  /** The note being written on its card; it settles clear of everything once it closes. */
+  let editingNote = $state<string | null>(null);
+  setContext(canvasNoteEdit, {
+    get editing() {
+      return editingNote;
+    },
+    get profile() {
+      return session.profile;
+    },
+    get host() {
+      return `${notesHost}:card`;
+    },
+    close: () => {
+      const closing = editingNote;
+      editingNote = null;
+      if (closing) settleNote(closing);
+    },
+  } satisfies NoteEdit);
   let attachKind = $state<AttachKind>("tabs");
   let objectivePending = $state(false);
   let sending = $state(false);
@@ -990,7 +1010,7 @@
     session: () => session,
     busy: () => busy,
     spot: (at, size, id) => {
-      if (!at) return clearSpot(id, size);
+      if (!at) return id ? clearSpot(id, size) : addSpot(size);
       // Something new dropped on anything already there slides to the nearest free room.
       const corner = dropSpot({ x: at.x - size.width / 2, y: at.y - size.height / 2, ...size }, [
         ...taken(id, false),
@@ -1072,7 +1092,6 @@
     }),
   );
   const deskGroups = $derived([...groups, ...agentGroups]);
-  $effect(() => onagents?.(agentGroups));
   const shownAgents = $derived(
     new Set(agentGroups.flatMap((group) => agentOfCard(group.id) ?? [])),
   );
@@ -1089,7 +1108,7 @@
       const fresh = list.filter(
         (tile) => !model.position({ session: tile.id }) && !landed.has(tile.id),
       );
-      const near = fresh.length ? placingCentre() : null;
+      const near = fresh.length ? (flow ? addSpot(AGENT_CARD) : placingCentre()) : null;
       if (!near) return;
       const room = [...taken(null), ...Object.values(searchRects)];
       const changes = fresh.map((tile) => {
@@ -1103,7 +1122,7 @@
   });
   /** Free room in view for an agent started here; native places the card there or nearest it. */
   function agentSpot() {
-    const near = placingCentre();
+    const near = flow ? addSpot(AGENT_CARD) : placingCentre();
     return near ? landing(near, [...taken(null), ...Object.values(searchRects)]) : null;
   }
   // One the person just started here is framed once, as it lands.
@@ -1456,8 +1475,6 @@
   );
   /** Requests the person opened to read whole. */
   const openRequests = new SvelteSet<string>();
-  /** Finished runs the person opened again on the desk. */
-  const unfoldedRuns = new SvelteSet<string>();
   /**
    * The person's own arrangement as it stands now: the unsaved one while a
    * save is pending, so a save that lands late never puts a card back.
@@ -1533,10 +1550,6 @@
     }
     return ownRectsLast;
   });
-  const foldableRuns = $derived(
-    session.desk && snapshot ? deskFolds(snapshot, projections) : new Set<string>(),
-  );
-  const foldedRuns = $derived(new Set([...foldableRuns].filter((card) => !unfoldedRuns.has(card))));
   /** Every request of the canvas as a band: its words, its branches, its result. */
   const stages = $derived(
     snapshot
@@ -1554,30 +1567,51 @@
               ? partAsks(objectiveSession, { session: human, work: objective }, openStep)
               : [],
           requests: openRequests,
-          folded: foldedRuns,
+          ...(session.desk && flow ? { flow: { card: flow.agent, at: flow.anchor } } : {}),
           exchange: exchangeOf,
           held: (objective: string) =>
             (human.pages.get(objective) ?? []).some((page) => page.phase === "waiting_for_human"),
         })
       : [],
   );
-  /** The desk's agent work as its searches must stand clear of it. */
+  /** The desk's agent requests, for their stacks and for which one stands open. */
+  const runViews = $derived(
+    session.desk && snapshot ? deskRuns(snapshot, projections, recordedPages) : [],
+  );
+  /** The open agent request as it is drawn: what the camera holds. */
+  const openStage = $derived(
+    flow?.agent ? stages.find((stage) => stage.card === flow.agent) : undefined,
+  );
+  /** The runs as last read whole: a projection read late is never a run that started. */
+  let readRuns: DeskWork["runs"] | null = null;
+  /** The desk's agent work, as the flow of its runs needs it; null until its runs are read. */
   const deskWork = $derived.by((): DeskWork | null => {
     if (!session.desk || !snapshot) return null;
+    const unread = snapshot.elements.some(
+      ({ reference }) =>
+        reference.kind === "objective" &&
+        !projections.has(reference.objective) &&
+        !context.unavailable.has(reference.objective),
+    );
+    if (!unread) readRuns = runViews;
+    if (!readRuns) return null;
+    // Requests are runs, laid by the flow: only the person's own things and the coding agents count.
+    const requests = new Set(
+      snapshot.elements.flatMap((element) =>
+        element.reference.kind === "objective" ? [element.id] : [],
+      ),
+    );
     const boxes = [
-      ...stages.map((stage) => stage.lane.box),
-      ...Object.values(ownRects),
+      ...Object.entries(ownRects).flatMap(([id, rect]) => (requests.has(id) ? [] : [rect])),
       ...agentGroups.map((group) => group.box),
     ];
-    let at: number | null = null;
-    for (const stage of stages) {
-      const time = ulidTime(stage.executions[0] ?? stage.objective)?.getTime() ?? null;
-      if (time !== null && (at === null || time > at)) at = time;
-    }
-    const requests = snapshot.elements.filter(
-      (element) => element.reference.kind === "objective",
-    ).length;
-    return { boxes, requests, at };
+    const box = openStage?.lane.box;
+    return {
+      boxes,
+      runs: readRuns,
+      open:
+        openStage && box ? { card: openStage.card, width: box.width, height: box.height } : null,
+    };
   });
   let deskWorkKey = "";
   $effect(() => {
@@ -1654,21 +1688,6 @@
   // A run that ends while the person follows it shows them its result's top if it is out of view.
   let wasLive = new Set<string>();
   let sentFromDesk = $state<string | null>(null);
-  // A desk's first request can arrive with its canvas: it is centred all the same.
-  let broughtTo: { objective: string; canvas: object } | null = null;
-  $effect(() => {
-    const objective = sentFromDesk;
-    const canvas = canvasRef;
-    if (!session.desk || !objective || !canvas) return;
-    if (broughtTo?.objective === objective && broughtTo.canvas === canvas) return;
-    const card = snapshot?.elements.find(
-      (element) =>
-        element.reference.kind === "objective" && element.reference.objective === objective,
-    );
-    if (!card || !items.some((item) => item.id === card.id)) return;
-    broughtTo = { objective, canvas };
-    untrack(() => canvas.centreRequest(card.id));
-  });
   let liveDeskRun: string | undefined;
   $effect(() => {
     if (session.desk) {
@@ -1823,17 +1842,24 @@
     ),
   );
   const claimedFolders = $derived(runFolders(stages));
+  /** On a desk only the open request is drawn; every other one stands as its stack. */
+  const drawnRequests = $derived(
+    session.desk && flow ? new Set(stages.map((stage) => stage.card)) : null,
+  );
   const items = $derived([
     ...searchItems,
     ...[
-      ...results.items.filter((item) => !(item.type === "folder" && claimedFolders.has(item.id))),
+      ...results.items.filter(
+        (item) =>
+          !(item.type === "folder" && claimedFolders.has(item.id)) &&
+          !(item.type === "objective" && drawnRequests && !drawnRequests.has(item.id)),
+      ),
       ...requests.items,
     ].map((item) =>
       item.type === "objective" || item.type === "request"
         ? {
             ...item,
             expanded: openRequests.has(item.id),
-            ...(unfoldedRuns.has(item.id) && foldableRuns.has(item.id) ? { foldable: true } : {}),
             ...(askedAt.get(item.id) ? { when: askedAt.get(item.id) } : {}),
             ...(remembering.get(item.id) ? { remember: remembering.get(item.id) } : {}),
             ...dressOf.get(item.id),
@@ -2746,9 +2772,10 @@
     const id = current.note?.id;
     if (!id || !(await current.flush()) || environment !== session.snapshot?.id) return;
     const reference = { kind: "resource" as const, resource: id };
-    if (!(await placing.place(reference, "note", clearSpot(null, NOTE_SIZE)))) return;
+    if (!(await placing.place(reference, "note", addSpot(NOTE_SIZE)))) return;
     const element = session.snapshot ? elementFor(session.snapshot, reference) : undefined;
-    if (element) lift(element.id);
+    if (element && session.desk) editingNote = element.id;
+    else if (element) lift(element.id);
   }
   const NOTE_SIZE = { width: 360, height: 304 } as const;
   /** A block the person puts down: an empty table, checklist or calendar of their own, ready to fill. */
@@ -2763,7 +2790,7 @@
     const view = ownedView(id, title, data);
     const { width, height } = view ? ownedObjectSize(view) : { width: 400, height: 240 };
     const size = { width, height };
-    await placing.place({ kind: "resource", resource: id }, "object", clearSpot(null, size), size);
+    await placing.place({ kind: "resource", resource: id }, "object", addSpot(size), size);
   }
   /** What stands on the canvas now, one thing left out: the runs and every placed item. */
   function taken(except: string | null, includeLanes = true) {
@@ -2808,6 +2835,26 @@
     const at = except ? view?.positions[except] : null;
     const want = at ? { x: at.x + size.width / 2, y: at.y + size.height / 2 } : placingCentre();
     return want ? freeSpot(want, size, taken(except)) : null;
+  }
+  /** The open run of the desk as it stands now, else null. */
+  function openRect(): Rect | null {
+    if (!flow?.open) return null;
+    if (openStage) return openStage.lane.box;
+    return searchRects[`desk-search:${flow.open}`] ?? null;
+  }
+  /**
+   * The centre of where something the person adds lands: on a desk, under the
+   * open run, after what already stands in that row; elsewhere, free room in view.
+   */
+  function addSpot(size: { width: number; height: number }) {
+    if (!session.desk || !flow) return clearSpot(null, size);
+    const at = insertionPoint(
+      openRect(),
+      size,
+      [...taken(null), ...Object.values(searchRects)],
+      flow.anchor,
+    );
+    return { x: at.x + size.width / 2, y: at.y + size.height / 2 };
   }
   /** A note put down after writing it lands clear of everything else, near where it was, and stays. */
   function settleNote(id: string) {
@@ -3054,7 +3101,6 @@
   }
   function cameraRest(view: Viewport, persist: boolean) {
     camera = view;
-    onviewrest?.(view);
     const saved = session.viewDraft?.view ?? snapshot?.view;
     if (!persist || !saved || !inScope() || !validViewport(view)) return;
     session.checkpoint({
@@ -3066,10 +3112,7 @@
     void session.flushView();
   }
   function checkpoint(view: CanvasView, local: boolean) {
-    if (!local) {
-      camera = view.viewport;
-      onviewrest?.(view.viewport);
-    }
+    if (!local) camera = view.viewport;
     if (!snapshot || session.loading) return;
     const ids = Object.keys(view.positions).filter(
       (id) => results.references.has(id) && !snapshot.elements.some((element) => element.id === id),
@@ -3157,8 +3200,12 @@
     panel = null;
     return true;
   }
-  async function selectionAction(action: "area" | "ask" | "remove", ids: string[]) {
+  async function selectionAction(action: "area" | "ask" | "move" | "remove", ids: string[]) {
     const owned = ownedElements(ids);
+    if (action === "move") {
+      moveSelection(ids);
+      return;
+    }
     if (action === "ask") {
       focusAgent();
       return;
@@ -3172,6 +3219,41 @@
       if (!(await session.edit({ kind: "remove", element: id }))) return;
       if (inspected === id) inspected = null;
     }
+  }
+  /** The selection goes to another desk: a search by its moment, a run's every card by its work. */
+  function moveSelection(ids: readonly string[]) {
+    const from = session.desk;
+    if (!from || !snapshot) return;
+    const elements = new Set(snapshot.elements.map((element) => element.id));
+    const moments = ids.flatMap((id) =>
+      id.startsWith("desk-search:") ? [id.slice("desk-search:".length)] : [],
+    );
+    const moving = ids.flatMap((id) => {
+      if (id.startsWith("desk-search:")) return [];
+      if (elements.has(id)) return [id];
+      const stage = stages.find((entry) => entry.card === id || !!entry.lane.rects[id]);
+      return stage ? [stage.element] : [];
+    });
+    const moves = [
+      ...[...new Set(moments)].map((moment) => ({ kind: "moment" as const, moment })),
+      ...[...new Set(moving)].map((element) => ({ kind: "element" as const, element })),
+    ];
+    if (!moves.length) return;
+    const rect = canvasRef?.screenRect(ids[0]!);
+    const first = moves[0]!;
+    const named =
+      first.kind === "moment"
+        ? groups.find((group) => group.id === `desk-search:${first.moment}`)?.label
+        : (stages.find((stage) => stage.element === first.element)?.request ??
+          items.find((item) => item.id === first.element)?.title);
+    desks.askMove({
+      from,
+      items: moves,
+      label: moves.length === 1 ? (named ?? "") : "",
+      at: rect
+        ? { x: rect.left + 16, y: rect.top + 16 }
+        : { x: innerWidth / 2, y: innerHeight / 2 },
+    });
   }
   /** Opens one of the bar's panels; the tab and media tools open the attach panel on their kind. */
   function openPanel(next: typeof panel, open: boolean) {
@@ -3210,29 +3292,10 @@
     fitted = next;
     canvas.fit();
   });
-  let revealed = 0;
-  $effect(() => {
-    const next = revealSearch;
-    const canvas = canvasRef;
-    if (!next || !canvas || next.serial === revealed) return;
-    if (canvas.revealSearch(searchGroupId(next.search))) revealed = next.serial;
-  });
   $effect(() => {
     const canvas = canvasRef;
     if (!canvas) return;
     onfocusstop?.(canvas.focusStop);
-    oncamera?.({
-      bring: (target, since) =>
-        canvas.bring(
-          "search" in target
-            ? searchGroupId(target.search)
-            : "agent" in target
-              ? agentCardId(target.agent)
-              : target.item,
-          since,
-        ),
-      moves: canvas.moves,
-    });
     oncanvasready?.(() => {
       if (firstSearch) canvas.focusStop(firstSearch);
       else if (items[0]) canvas.focusCard(items[0].id);
@@ -3594,6 +3657,15 @@
               oncamerasettle={session.desk ? cameraRest : undefined}
               {authoritative}
               deskLayout={!!session.desk}
+              deskRun={session.desk && flow
+                ? {
+                    serial: flow.serial,
+                    box: openStage?.lane.box ?? null,
+                    open: !!flow.open,
+                    lead: flow.lead,
+                    gap: FLOW.aside,
+                  }
+                : undefined}
               expose={(api) => (canvasRef = api)}
               board={boardActions}
               work={(objective: string) =>
@@ -3625,7 +3697,7 @@
               }}
               onareachange={(id: string, area: string | null) =>
                 void session.edit({ kind: "assign_area", element: id, area })}
-              onselectionaction={(action: "area" | "ask" | "remove", ids: string[]) =>
+              onselectionaction={(action: "area" | "ask" | "move" | "remove", ids: string[]) =>
                 void selectionAction(action, ids)}
               onareaedit={(
                 area: string,
@@ -3670,14 +3742,13 @@
                   extendWait(action === "wait" ? id : action.slice("wait:".length));
                   return;
                 }
+                if (action === "move") {
+                  moveSelection([id]);
+                  return;
+                }
                 if (action === "expand-request") {
                   if (openRequests.has(id)) openRequests.delete(id);
                   else openRequests.add(id);
-                  return;
-                }
-                if (action === "fold-run") {
-                  if (unfoldedRuns.has(id)) unfoldedRuns.delete(id);
-                  else unfoldedRuns.add(id);
                   return;
                 }
                 if (action?.startsWith("need:")) {

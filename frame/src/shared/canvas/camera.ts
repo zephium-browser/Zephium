@@ -33,6 +33,47 @@ export function frameSpan(
   return { x: air - rect.x * zoom - over, y: room.top + 40 - rect.y * zoom, zoom };
 }
 
+/** How the open run is read: at 100%, never under 80% unless the person zoomed, `air` clear of the chrome. */
+export const READ = { zoom: 1, least: 0.8, air: 48 } as const;
+
+/** The zoom the desk reads a run at: the person's once they chose one, else 100%, down to `READ.least` to take it in whole. */
+export function readZoom(run: Rect, room: Room, chosen: number | null): number {
+  if (chosen !== null && Number.isFinite(chosen) && chosen > 0) return chosen;
+  const across = Math.max(1, room.width - READ.air * 2);
+  const down = Math.max(1, room.height - room.top - room.bottom - READ.air * 2);
+  const fits = Math.min(across / Math.max(1, run.width), down / Math.max(1, run.height));
+  return Math.max(READ.least, Math.min(READ.zoom, fits));
+}
+
+/**
+ * Where the open run is read from at `zoom`: its top `READ.air` under the
+ * field. What stands at its left (`lead`, the stacks, `gap` of it bare)
+ * comes into view with it when both fit, and when the run is too wide to
+ * fit anyway; when only the run fits it stands whole and they stand wholly
+ * out of view, never cut at the edge.
+ */
+export function frameRun(run: Rect, room: Room, zoom: number, lead = 0, gap = 0): Viewport {
+  const width = run.width * zoom;
+  const across = room.width - READ.air * 2;
+  const reach = lead * zoom;
+  let left = Math.max(READ.air, (room.width - width) / 2);
+  if (lead > 0) {
+    if (width + reach <= across) left = (room.width - width - reach) / 2 + reach;
+    else if (width > across) left = READ.air + reach;
+    else left = Math.min(left, gap * zoom);
+  }
+  return { x: left - run.x * zoom, y: room.top + READ.air - run.y * zoom, zoom };
+}
+
+/** Whether the start of the open run is in view between the field and the island. */
+export function shows(run: Rect, view: Viewport, room: Room): boolean {
+  const left = run.x * view.zoom + view.x;
+  const top = run.y * view.zoom + view.y;
+  const right = left + Math.min(run.width, 480) * view.zoom;
+  const bottom = top + Math.min(run.height, 160) * view.zoom;
+  return right > 0 && left < room.width && bottom > room.top && top < room.height - room.bottom;
+}
+
 /** How close an arriving map is seen from, and how far it may go to fit. */
 export const ARRIVAL = { zoom: 1, least: 0.6, start: 48, top: 48, air: 24 } as const;
 

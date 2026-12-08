@@ -69,6 +69,18 @@ fn a_thread_moves_with_its_pages_and_pictures_once_per_request() {
     save_search_on(&mut hub, &a, 1, "lisbon flights");
     save_search_on(&mut hub, &a, 2, "lisbon flights in may");
     save_search_on(&mut hub, &a, 3, "garden seeds");
+    // A desk is one thread; the person splits the unrelated request off.
+    call(
+        &mut hub,
+        P1,
+        DeskCall::Threads {
+            desk: a.id,
+            action: ThreadAction::Split {
+                moment: SearchId(3).to_string(),
+            },
+        },
+    )
+    .unwrap();
     let mut opened = page(11, Some(1), "Flights");
     opened.row = Some(PageRow {
         slot: 0,

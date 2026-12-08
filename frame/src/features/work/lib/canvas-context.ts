@@ -23,6 +23,14 @@ export const canvasAreaActions = Symbol("canvas-area-actions");
 export { objectProbe as canvasProbe } from "$features/objects";
 /** The runs behind the canvas, for a helper's own view of a part: `(objective) => projection`. */
 export const canvasWork = Symbol("canvas-work");
+/** A note written in place on its card: which one is open, and where its words are read from. */
+export const canvasNoteEdit = Symbol("canvas-note-edit");
+export type NoteEdit = {
+  readonly editing: string | null;
+  readonly profile: string;
+  readonly host: string;
+  close: () => void;
+};
 /** What a board's blocks ask of their canvas: see `BoardActions`. */
 export const canvasBoard = Symbol("canvas-board");
 /** A board's blocks report their size, open in place, and act through the canvas's owner. */

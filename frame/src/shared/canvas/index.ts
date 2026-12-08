@@ -9,8 +9,12 @@ export {
   frameMoment,
   MOMENT,
   frameSpan,
+  frameRun,
   OPENING,
+  READ,
+  readZoom,
   reveal,
+  shows,
   toCanvas,
   toScreen,
   type Viewport,
@@ -39,5 +43,16 @@ export {
 } from "./lines";
 
 export { CLEARANCE, dropSpot, freeSpot, touches } from "./free-space";
-export type { CanvasSearchGroup, DeskWork } from "./search-group";
+export type { CanvasSearchGroup, DeskFlow, DeskRunView, DeskWork } from "./search-group";
+export {
+  anchorBelow,
+  FLOW,
+  FlowStarts,
+  foldedOrder,
+  insertionPoint,
+  openRun,
+  stackColumn,
+  stackSheet,
+  type FlowRun,
+} from "./desk-flow";
 export { cameraAuthority } from "./camera-authority";

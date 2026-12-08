@@ -36,34 +36,13 @@ pub(super) fn record(
             |r| r.get(0),
         )?)
     } else {
-        let current = tx.query_row(
-            "SELECT id,title FROM desk_threads WHERE desk=?1 ORDER BY updated DESC,id DESC LIMIT 1",
-            [desk], |r| Ok((r.get::<_,String>(0)?, r.get_ref(1)?.as_str().unwrap_or_default().to_owned())),
-        ).optional()?;
-        if let Some((id, title)) = current {
-            let mut statement = tx.prepare_cached(
-                "WITH recent AS (
-                    SELECT id,at,search,work FROM desk_moments WHERE thread=?1 ORDER BY at DESC,id DESC LIMIT 8
-                 )
-                 SELECT coalesce(s.text,w.objective) AS text,m.at AS at,m.id AS id FROM recent m
-                 LEFT JOIN desk_searches s ON s.id=m.search LEFT JOIN works w ON w.id=m.work
-                 UNION ALL SELECT p.title,p.opened_ms,p.id FROM desk_pages p
-                 WHERE p.environment_id=?2 AND p.opened_ms<=?3 AND p.title!='' AND
-                 (p.search_id IN (SELECT search FROM recent) OR substr(p.agent_origin,1,26) IN (SELECT work FROM recent))
-                 ORDER BY at DESC,id DESC LIMIT 8",
-            )?;
-            let mut recent = Vec::with_capacity(9);
-            let mut queries = statement.query(params![id, desk, at])?;
-            while let Some(row) = queries.next()? {
-                if let Ok(text) = row.get_ref(0)?.as_str() {
-                    recent.push(text.to_owned());
-                }
-            }
-            recent.push(title);
-            follows_topic(query, &recent).then_some(id)
-        } else {
-            None
-        }
+        // A desk is one thread: every request on it continues it, never a guess by its words.
+        tx.query_row(
+            "SELECT id FROM desk_threads WHERE desk=?1 ORDER BY updated DESC,id DESC LIMIT 1",
+            [desk],
+            |r| r.get(0),
+        )
+        .optional()?
     };
     let thread = match thread {
         Some(id) => {

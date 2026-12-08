@@ -26,7 +26,6 @@ import { runTrail } from "./board/trail";
 import type { Picture } from "./board/types";
 import { partColumns } from "./run/columns";
 import { RUN, placeRun, type RunInputs } from "./run/layout";
-import { runLight } from "./run/light";
 import { localReads, runParts, type PartAsk, type RunInputView, type RunPart } from "./run/parts";
 import { PART, partSize, rowKey, type PartShape } from "./run/part-size";
 import { runSources } from "./run/sources";
@@ -164,8 +163,6 @@ export type StageOptions = {
   open?: string | null;
   /** Requests whose words the person opened to read whole. */
   requests?: ReadonlySet<string>;
-  /** Requests drawn folded: a finished run keeps only its light form. */
-  folded?: ReadonlySet<string>;
   /** Questions waiting on the person, by the work they belong to. */
   asks?: (objective: string) => readonly PartAsk[];
   /** Whether a page of the request is held for the person (a check, a sign-in). */
@@ -177,10 +174,9 @@ export type StageOptions = {
   /** Where the person's own things stand, by element: every run is laid out clear of them. */
   around?: Readonly<Record<string, Box>>;
   deskPositions?: Readonly<Record<string, CanvasPosition>>;
+  /** The desk's flow: only its open request is drawn, starting at `at`; every other one is its stack. */
+  flow?: { card: string | null; at: CanvasPosition };
 };
-
-/** What a folded request shows under its words: the answer's line, its picture and its sources. */
-const LIGHT_HEIGHT = 96;
 
 /** An input's mark: its name over what kind of thing it is, its tile where its line leaves. */
 const INPUT = { width: 200, height: 36 } as const;
@@ -402,6 +398,7 @@ export function environmentStages(
     /** What earlier requests of this thread already showed they drew on. */
     const shown = new Set<string>();
     for (const draft of threadOf(element.id, projection)) {
+      if (options.flow && options.flow.card !== draft.card) continue;
       const runs = draft.executions.flatMap((id) => {
         const execution = projection.executions.find((entry) => entry.id === id);
         return execution ? [execution] : [];
@@ -411,6 +408,7 @@ export function environmentStages(
       // The whole run moves as one, context, ask, sources and result left to right:
       // clearing what is in its way never leaves the request behind.
       const lay = (run: RunInputs) => {
+        if (options.flow) return placeRun(options.flow.at.y, run, options.flow.at);
         const fixed = draft.card === element.id ? options.deskPositions?.[element.id] : undefined;
         const previous = options.deskPositions ? stages.at(-1) : undefined;
         const column = draft.card !== element.id ? previous?.place.x : undefined;
@@ -427,53 +425,6 @@ export function environmentStages(
         }
         return lane;
       };
-      const last = runs.at(-1);
-      if (last && !live && options.folded?.has(draft.card)) {
-        const request = clipText(draft.request, REQUEST_TEXT);
-        const opened = !!options.requests?.has(draft.card);
-        const light = runLight(last, recorded);
-        const words = requestTextSize(request, opened);
-        const lane = lay({
-          request: {
-            id: draft.card,
-            width: words.width,
-            height:
-              measured.get(measureKey(draft.card, RUN.request, opened)) ??
-              words.height + LIGHT_HEIGHT,
-          },
-          inputs: [],
-          rows: [],
-          board: boardLayout([]),
-          pins: new Map(),
-        });
-        const place = lane.rects[draft.card]!;
-        stages.push({
-          element: element.id,
-          objective: projection.work.id,
-          card: draft.card,
-          request,
-          executions: draft.executions,
-          live,
-          place,
-          board: boardOf({ id: `board:${draft.card}`, executions: [], elements: [] }),
-          lane,
-          trail: [],
-          pinned: new Set(),
-          column: { parts: [] },
-          objects: [],
-          revised: [],
-          parts: [],
-          inputs: [],
-          found: new Map(),
-          notes: new Map(),
-          turns: { local: [], exchange: [] },
-          folders: [],
-          targets: { [draft.card]: { x: place.x, y: place.y } },
-          light,
-        });
-        top = lane.extent + RUN.between;
-        continue;
-      }
       const trail = runTrail(runs, live);
       const elements = snapshot.elements.filter((candidate) => {
         const reference = candidate.reference;

@@ -7,14 +7,15 @@ import type { MomentView, ThreadView as NativeThread } from "$shared/ipc/binding
 import { resultsPicture, sitePicture } from "$shared/testing/home-pictures";
 import type { HomeTop } from "../lib/context";
 import type { HomeNode } from "../lib/layout";
-import { spine, TRAIL } from "../lib/spine";
+import { FLOW, foldedOrder, openRun } from "$shared/canvas";
+import { spine } from "../lib/spine";
 import SpineStage from "./SpineStage.svelte";
 import * as fixture from "./fixtures";
 import { iconImage, pictured } from "./pictures";
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
-  return mockBindings({});
+  return mockBindings({ workReleaseMemory: async () => true });
 });
 
 const shots = "../../../../../target/look/spine";
@@ -170,10 +171,9 @@ function grid(list: ThreadView[], current = "one"): readonly HomeNode[] {
     kind: "trail" as const,
     id: `tr:${thread.id}`,
     box: {
-      x: (index % 4) * (TRAIL.width + TRAIL.gap),
-      y: Math.floor(index / 4) * (TRAIL.height + TRAIL.gap),
-      width: TRAIL.width,
-      height: TRAIL.height,
+      x: (index % 4) * (FLOW.stack.width + FLOW.gap),
+      y: Math.floor(index / 4) * (FLOW.stack.height + FLOW.gap),
+      ...FLOW.stack,
     },
     thread,
     current: thread.id === current,
@@ -206,7 +206,7 @@ test("a stack shows where the work ended, its question and page count, and a cli
   expect(question.clientHeight).toBeLessThanOrEqual(2 * 18 + 1);
   expect(question.scrollHeight).toBeGreaterThan(question.clientHeight);
   expect(opens[6]!.querySelector(".question")!.getAttribute("dir")).toBe("auto");
-  for (const open of opens) expect(open.scrollWidth).toBeLessThanOrEqual(TRAIL.width);
+  for (const open of opens) expect(open.scrollWidth).toBeLessThanOrEqual(FLOW.stack.width);
   opens[1]!.click();
   expect(activate).toHaveBeenCalledWith("tr:bare");
 });
@@ -277,7 +277,7 @@ test("the open thread's line names the sites it contacted; the list opens below 
   await expect.poll(() => screen.container.querySelector(".ledger")).toBeNull();
 });
 
-test("right-click or the menu key asks where to move the thread, and nothing moves yet", async () => {
+test("right-click or the menu key asks where to move the run, and nothing moves yet", async () => {
   await page.viewport(1200, 640);
   const { desks } = await import("$domain/desks");
   vi.spyOn(desks, "current", "get").mockReturnValue({ id: "desk-a" } as never);
@@ -290,9 +290,7 @@ test("right-click or the menu key asks where to move the thread, and nothing mov
   );
   expect(ask).toHaveBeenLastCalledWith({
     from: "desk-a",
-    items: list[2]!.id.startsWith("t:")
-      ? list[2]!.moments.map((moment) => ({ kind: "moment", moment: moment.id }))
-      : [{ kind: "thread", thread: list[2]!.id }],
+    items: list[2]!.moments.map((moment) => ({ kind: "moment", moment: moment.id })),
     label: list[2]!.title,
     at: { x: 300, y: 200 },
   });
@@ -311,13 +309,17 @@ for (const theme of ["light", "dark"])
     await page.screenshot({ path: `${shots}/cards-${theme}.png` });
   });
 
-/** A desk of several threads: earlier ones on the spine, the newest open under its card. */
+/** A desk of several runs: one open, the newest unless one is picked, every other its stack. */
 function desk(
   model: HomeModel,
-  view: { current?: string; overview?: boolean } = {},
+  view: { picked?: string; overview?: boolean } = {},
   native: readonly NativeThread[] | null = null,
 ) {
   const all = threads.deskThreads(model, native).threads;
+  const runs = all.flatMap((thread) =>
+    thread.moments.map((moment) => ({ key: moment.id, at: moment.at })),
+  );
+  const run = view.overview ? null : openRun(runs, view.picked ?? null);
   return spine([model.today, ...model.earlier], {
     expanded: new Set(),
     shown: new Set(),
@@ -325,7 +327,8 @@ function desk(
     lead: null,
     marked: null,
     threads: all,
-    current: view.current ?? null,
+    run,
+    folded: foldedOrder(runs, run),
     overview: view.overview ?? false,
   }).nodes;
 }
@@ -335,13 +338,13 @@ const scenes: Record<string, () => readonly HomeNode[]> = {
   several: () => desk(pictured(fixture.today())),
   reopened: () => {
     const model = pictured(fixture.today());
-    const first = threads.deskThreads(model, null).threads[0]!.id;
-    return desk(model, { current: first });
+    const first = threads.deskThreads(model, null).threads[0]!.moments[0]!.id;
+    return desk(model, { picked: first });
   },
   overview: () => desk(pictured(fixture.today()), { overview: true }),
   followup: () => {
     const model = pictured(fixture.home([fixture.raycast(), fixture.stripe(), fixture.grinders()]));
-    return desk(model, { current: "t-follow" }, joined("t-follow", ["q-grinders", "q-payments"]));
+    return desk(model, {}, joined("t-follow", ["q-grinders", "q-payments"]));
   },
 };
 

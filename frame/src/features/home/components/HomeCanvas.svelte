@@ -527,6 +527,7 @@
     if (!action) return;
     if (action.kind === "more") flip(expanded, action.key);
     else if (action.kind === "open") openSearch(action.search);
+    else if (action.kind === "run") openSearch(action.run);
     else if (action.kind === "menu") flip(shown, `${action.search}/${action.row}`);
     else if (action.kind === "menuAll") shown.add(`${action.search}/${action.row}/all`);
     else if (action.kind === "edit") enterElement(action.element);

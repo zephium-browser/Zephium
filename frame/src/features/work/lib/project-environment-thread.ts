@@ -155,8 +155,7 @@ export function environmentRequests(stages: readonly WorkStage[]): {
     Object.assign(positions, stage.targets);
     links.push(...runLinks(stage));
     links.push(...reviseLinks(stage, stages.slice(0, index)));
-    const previous = stages[index - 1];
-    if (!previous || previous.element !== stage.element) continue;
+    if (stage.card === stage.element) continue;
     items.push({
       id: stage.card,
       type: "request",
@@ -165,6 +164,8 @@ export function environmentRequests(stages: readonly WorkStage[]): {
       detail: "",
       status: "",
     });
+    const previous = stages[index - 1];
+    if (!previous || previous.element !== stage.element) continue;
     const above = previous.place;
     const below = stage.place;
     const x = THREAD_X;

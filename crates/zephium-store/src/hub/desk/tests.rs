@@ -3875,14 +3875,27 @@ fn thread_actions_scope_join_move_split_page_and_bound_contacts() {
         DeskReply::Threads(view) => view,
         _ => panic!("missing threads"),
     };
-    let first = view(&mut hub, None, 2);
-    assert_eq!(first.threads.len(), 2);
-    let target = first.threads[1].id;
-    let second = view(&mut hub, first.next, 2);
-    assert_eq!(second.threads.len(), 1);
-    assert_eq!(second.threads[0].id, first.threads[0].id);
-    assert!(second.next.is_none());
+    // Every request on a desk continues its one thread, whatever its words.
+    let one = view(&mut hub, None, 32);
+    assert_eq!(one.threads.len(), 1);
+    assert_eq!(one.threads[0].moments.len(), 4);
     let fourth = SearchId(4).to_string();
+    act(
+        &mut hub,
+        ThreadAction::Split {
+            moment: fourth.clone(),
+        },
+    )
+    .unwrap();
+    let first = view(&mut hub, None, 1);
+    assert_eq!(first.threads.len(), 1);
+    // Pages count moments: the other three stand on the second page, one thread.
+    let second = view(&mut hub, first.next, 3);
+    assert_eq!(second.threads.len(), 1);
+    assert_eq!(second.threads[0].moments.len(), 3);
+    assert!(second.next.is_none());
+    assert_ne!(first.threads[0].id, second.threads[0].id);
+    let target = one.threads[0].id;
     act(
         &mut hub,
         ThreadAction::Move {
@@ -3891,6 +3904,7 @@ fn thread_actions_scope_join_move_split_page_and_bound_contacts() {
         },
     )
     .unwrap();
+    assert_eq!(view(&mut hub, None, 32).threads.len(), 1);
     act(
         &mut hub,
         ThreadAction::Split {
@@ -3898,7 +3912,16 @@ fn thread_actions_scope_join_move_split_page_and_bound_contacts() {
         },
     )
     .unwrap();
-    assert_eq!(view(&mut hub, None, 32).threads.len(), 3);
+    assert_eq!(view(&mut hub, None, 32).threads.len(), 2);
+    // A request asked after a split continues the newest thread.
+    save_search_on(&mut hub, &desk, 5, "garden seeds again");
+    let after = view(&mut hub, None, 32);
+    assert_eq!(after.threads.len(), 2);
+    assert!(after.threads.iter().any(|thread| thread
+        .moments
+        .iter()
+        .any(|moment| moment.id == SearchId(5).to_string())
+        && thread.moments.iter().any(|moment| moment.id == fourth)));
     for n in 0..=LEDGER_LIMIT {
         let host = format!("site{n}.example");
         act(

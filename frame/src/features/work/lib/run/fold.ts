@@ -1,46 +1,48 @@
-import type { WorkEnvironmentSnapshot, WorkRuntimeProjection } from "$shared/ipc/bindings";
+import type {
+  WorkEnvironmentSnapshot,
+  WorkPageV1,
+  WorkRuntimeProjection,
+} from "$shared/ipc/bindings";
+import type { DeskRunView } from "$shared/canvas";
 import { isLive } from "../agent-steps";
 import { threadOf } from "../project-environment-thread";
 import { ulidTime } from "../ulid-time";
-
-type Asked = { work: string; at: number; order: number };
-/** Whether `a` was asked after `b`: by time, else by its place in the same work's thread. */
-const later = (a: Asked, b: Asked) =>
-  a.at > b.at || (a.at === b.at && a.work === b.work && a.order > b.order);
+import { runLight } from "./light";
 
 /**
- * The requests a desk draws folded: every finished run asked before another,
- * as a newer search folds the maps under it, unless the person opened it again.
- * A desk opened again shows its newest work and folds what came before. A
- * run whose id tells no time is as old as its work, in the order it was asked.
+ * Every agent request on a desk, oldest first, as its stack shows it when it
+ * is not the open run. A run whose id tells no time is as old as its work,
+ * its follow-ups a moment later each, in the order they were asked.
  */
-export function deskFolds(
+export function deskRuns(
   snapshot: WorkEnvironmentSnapshot,
   objectives: ReadonlyMap<string, WorkRuntimeProjection>,
-  opened: ReadonlySet<string> = new Set(),
-): Set<string> {
-  const asked: Asked[] = [];
-  const settled: { card: string; asked: Asked }[] = [];
+  recorded: (work: string) => readonly WorkPageV1[] = () => [],
+): DeskRunView[] {
+  const runs: DeskRunView[] = [];
   for (const element of snapshot.elements) {
     if (element.reference.kind !== "objective") continue;
     const work = element.reference.objective;
     const projection = objectives.get(work);
     if (!projection) continue;
-    for (const [order, draft] of threadOf(element.id, projection).entries()) {
-      const first = draft.executions[0];
-      if (!first) continue;
-      const at = (ulidTime(first) ?? ulidTime(work))?.getTime() ?? -Infinity;
-      const one = { work, at, order };
-      asked.push(one);
-      const live = projection.executions.some(
-        (run) => draft.executions.includes(run.id) && isLive(projection, run),
-      );
-      if (!live) settled.push({ card: draft.card, asked: one });
+    const since = ulidTime(work)?.getTime() ?? 0;
+    for (const [step, draft] of threadOf(element.id, projection).entries()) {
+      const executions = projection.executions.filter((run) => draft.executions.includes(run.id));
+      const first = executions[0];
+      const last = executions.at(-1);
+      const light = last ? runLight(last, recorded(work)) : null;
+      runs.push({
+        card: draft.card,
+        work,
+        element: element.id,
+        at: (first && ulidTime(first.id)?.getTime()) || since + step,
+        request: draft.request,
+        headline: light?.headline ?? null,
+        picture: light?.picture ?? null,
+        live: executions.some((run) => isLive(projection, run)),
+      });
     }
   }
-  return new Set(
-    settled.flatMap(({ card, asked: one }) =>
-      !opened.has(card) && asked.some((other) => later(other, one)) ? [card] : [],
-    ),
-  );
+  // A stable sort: runs asked at the same time keep the order they were asked in.
+  return runs.sort((a, b) => a.at - b.at);
 }

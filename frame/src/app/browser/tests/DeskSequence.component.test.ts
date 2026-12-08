@@ -259,6 +259,14 @@ const nodes = (searches: boolean) =>
       (node.dataset.id?.startsWith("desk-search:") ?? false) === searches &&
       !node.classList.contains("svelte-flow__node-lines"),
   );
+/** The zoom the desk's canvas reads at. */
+const zoomOf = () =>
+  Number(
+    /scale\(([\d.]+)\)/u.exec(
+      document.querySelector<HTMLElement>(".work-canvas .svelte-flow__viewport")?.style.transform ??
+        "",
+    )?.[1],
+  );
 const mapPieces = () => document.querySelectorAll(".work-canvas .map-piece").length;
 const trailCards = () => document.querySelectorAll('.work-canvas [data-canvas-stop^="tr:"]').length;
 const requestCards = () =>
@@ -297,6 +305,22 @@ function expectClear(element: Element | null, what: string) {
   expect(box.right, `${what} off the right`).toBeLessThanOrEqual(canvas.right + 1);
 }
 
+/**
+ * The folded stacks stand in one column wholly left of the open run, level
+ * with it; in view when the run read at its zoom leaves room for them.
+ */
+function expectStacks(run: Element) {
+  const canvas = rect(document.querySelector(".work-canvas")!);
+  const start = rect(run).left;
+  const stacks = [...document.querySelectorAll('.work-canvas [data-canvas-stop^="tr:"]')];
+  expect(new Set(stacks.map((card) => Math.round(rect(card).left))).size).toBe(1);
+  for (const card of stacks) {
+    const what = `the folded ${card.getAttribute("data-canvas-stop")}`;
+    expect(rect(card).right, `${what} left of the open run`).toBeLessThan(start);
+    if (start - canvas.left >= rect(card).width + 48) expectClear(card, what);
+  }
+}
+
 async function askAgent(screen: Awaited<ReturnType<typeof openDesk>>, words: string) {
   const field = await switchToAgent(screen);
   await field.fill(words);
@@ -314,7 +338,7 @@ async function askAgent(screen: Awaited<ReturnType<typeof openDesk>>, words: str
     .toBe("search");
 }
 
-test("five searches and two agent runs in, every map and run stands clear, each framed as it arrives", async () => {
+test("five searches and two agent runs in, one run stands open at a time, read at 100%", async () => {
   await page.viewport(1280, 803);
   const start = Date.now() - 40 * minute;
   asked.length = 0;
@@ -332,11 +356,10 @@ test("five searches and two agent runs in, every map and run stands clear, each 
   expectApart();
   expectClear(requestCards()[0]!, "the first request");
   expectClear(document.querySelector('.svelte-flow__node[data-id="answer-2"]'), "the first answer");
-  for (const card of document.querySelectorAll('.work-canvas [data-canvas-stop^="tr:"]'))
-    expectClear(card, `the folded ${card.getAttribute("data-canvas-stop")}`);
+  expectStacks(requestCards()[0]!);
   await page.screenshot({ path: `${shots}/first-run.png` });
 
-  // Two searches: each opens clear of the run, framed whole.
+  // Two searches: each opens where the run stood, the run folding to its stack.
   for (const index of [3, 4]) {
     await searchArrives(index);
     const map = () =>
@@ -346,7 +369,11 @@ test("five searches and two agent runs in, every map and run stands clear, each 
       .toBeGreaterThan(3);
     await settle(2200);
     expectApart();
+    expect(requestCards()).toHaveLength(0);
+    expect(trailCards()).toBe(index + 1);
+    expect(zoomOf()).toBeGreaterThanOrEqual(0.8);
     expectClear(document.querySelector(`[data-canvas-stop="s:q-${index}"]`), `search ${index}`);
+    expectStacks(document.querySelector(`[data-canvas-stop="s:q-${index}"]`)!);
     // The spine's cards stand clear of the open map's branch names.
     for (const label of map()!.querySelectorAll(".branch .label"))
       for (const card of document.querySelectorAll('.work-canvas [data-canvas-stop^="tr:"]')) {
@@ -361,24 +388,23 @@ test("five searches and two agent runs in, every map and run stands clear, each 
       }
     await page.screenshot({ path: `${shots}/search-${index + 1}.png` });
   }
-  expect(trailCards()).toBe(4);
+  expect(trailCards()).toBe(5);
 
-  // The second agent request: the open map folds, the new request stands below the first run.
+  // The second agent request: the open map folds, the new request opens where it stood.
   await askAgent(screen, "Which grinder suits a small flat");
   await expect.poll(() => mapPieces(), { timeout: 10_000 }).toBe(0);
-  await expect.poll(() => trailCards()).toBe(5);
-  await expect.poll(() => requestCards().length, { timeout: 10_000 }).toBe(2);
+  await expect.poll(() => trailCards()).toBe(6);
+  await expect.poll(() => requestCards().length, { timeout: 10_000 }).toBe(1);
   await settle(1800);
   expectApart();
-  const [first, second] = requestCards().sort((a, b) =>
-    (a.dataset.id ?? "").localeCompare(b.dataset.id ?? ""),
-  );
-  expect(overlaps(rect(first!), rect(second!))).toBe(false);
-  expectClear(second!, "the second request");
+  expect(requestCards()[0]!.dataset.id).toBe("request-3");
+  expect(zoomOf()).toBeGreaterThanOrEqual(0.8);
+  expectClear(requestCards()[0]!, "the second request");
   expectClear(
     document.querySelector('.svelte-flow__node[data-id="answer-4"]'),
     "the second answer, though it came before its request was centred",
   );
+  expectStacks(requestCards()[0]!);
   await page.screenshot({ path: `${shots}/after-two-runs.png` });
   screen.unmount();
 }, 90_000);
@@ -393,12 +419,6 @@ test("a search arriving after the person picked a zoom is panned to at that zoom
   await settle(1500);
   const canvas = document.querySelector<HTMLElement>(".work-canvas")!;
   const box = rect(canvas);
-  const zoomOf = () =>
-    Number(
-      /scale\(([\d.]+)\)/u.exec(
-        canvas.querySelector<HTMLElement>(".svelte-flow__viewport")!.style.transform,
-      )?.[1],
-    );
   for (let step = 0; step < 8; step++) {
     canvas.dispatchEvent(
       new WheelEvent("wheel", {

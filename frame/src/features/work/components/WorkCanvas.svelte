@@ -52,9 +52,13 @@
     fitZoom,
     frameArrival,
     frameMoment,
+    frameRun,
     frameSpan,
     OPENING,
+    READ,
+    readZoom,
     reveal,
+    shows,
     stepZoom,
     toCanvas,
     toScreen,
@@ -129,6 +133,7 @@
     onsearchmove,
     deskFrame = false,
     deskLayout = false,
+    deskRun,
     fitTopInset = 0,
     home,
     still = false,
@@ -168,6 +173,11 @@
     onsearchmove?: (id: string, position: CanvasPosition) => void;
     deskFrame?: boolean;
     deskLayout?: boolean;
+    /**
+     * The desk's open run: `box` when its work draws it (an agent request),
+     * else the search drawn as the moment. Each new `serial` goes to it.
+     */
+    deskRun?: { serial: number; box: Rect | null; open: boolean; lead?: number; gap?: number };
     fitTopInset?: number;
     /** The run a canvas with no saved camera opens on: framed to its width, its result whole. */
     home?: { x: number; y: number; width: number };
@@ -184,7 +194,7 @@
     onselectionchange?: (ids: string[]) => void;
     onareachange?: (id: string, area: string | null) => void;
     /** A selection bar action on the selected cards. */
-    onselectionaction?: (action: "area" | "ask" | "remove", ids: string[]) => void;
+    onselectionaction?: (action: "area" | "ask" | "move" | "remove", ids: string[]) => void;
     onareaedit?: (
       area: string,
       edit: { kind: "rename"; title: string } | { kind: "remove" },
@@ -347,8 +357,20 @@
     }
     return moment ? { moment, card } : null;
   }
+  /** The open run of a desk that has a flow, as it is drawn now. */
+  function currentRun(): Rect | null {
+    return deskRun ? (deskRun.box ?? momentBoxes()?.moment ?? null) : null;
+  }
+  /** The open run read from its start under the field, at the person's zoom or as near 100% as reads. */
+  function runView(): CameraView | null {
+    const run = currentRun();
+    if (!run || !canvasWidth || !canvasHeight) return null;
+    const room = deskRoom();
+    return frameRun(run, room, readZoom(run, room, authority.chosen), deskRun?.lead, deskRun?.gap);
+  }
   /** Where the desk rests: the moment in front centred, its card on the spine above it. */
   function momentView() {
+    if (deskRun) return runView();
     const held = deskLayout ? momentBoxes() : null;
     return held && canvasWidth && canvasHeight
       ? frameMoment(held.moment, held.card, deskRoom())
@@ -554,18 +576,8 @@
       };
       const inset = 24;
       const view = cameraView();
-      const zoom = Math.max(
-        zoomRange.min,
-        Math.min(
-          view.zoom,
-          (room.width - inset * 2) / pair.width,
-          (room.height - room.top - room.bottom - inset * 2) / pair.height,
-        ),
-      );
-      const next =
-        zoom < view.zoom || uncentred
-          ? centreOn(pair, room, zoom)
-          : reveal(pair, view, room, inset);
+      // The answer is read at the zoom the person reads at: the camera pans to it, never away.
+      const next = uncentred ? centreOn(pair, room, view.zoom) : reveal(pair, view, room, inset);
       if (next)
         glide(
           { view: next, ms: glideMs(reducedMotion(), duration("page")) },
@@ -639,6 +651,13 @@
     if (!homed || !canvasWidth) return;
     if (deskLayout) {
       if (!canvasHeight) return;
+      if (deskRun?.open) {
+        untrack(() => {
+          homed = false;
+          framed = { serial: runSerial, took, jump: true };
+        });
+        return;
+      }
       void nodes;
       // A desk opens on its moment in front, held there while it measures itself.
       const moment = untrack(momentView);
@@ -672,6 +691,79 @@
     const settle = setTimeout(() => (homed = false), HOME_SETTLE);
     return () => clearTimeout(settle);
   });
+  /**
+   * The open run a new serial went to: the camera holds it, read from its
+   * start under the field, while it grows, by pans at the zoom it was framed
+   * at, until the person moves. Never a zoom of its own.
+   */
+  type Hold = { serial: number; took: number; zoom?: number; jump?: boolean };
+  let framed = $state.raw<Hold | null>(null);
+  let runSerial = untrack(() => deskRun?.serial ?? 0);
+  $effect(() => {
+    const serial = deskRun?.serial ?? 0;
+    if (!deskRun || serial === runSerial || !cameraReady) return;
+    runSerial = serial;
+    untrack(() => {
+      homed = false;
+      following = true;
+      arriving = null;
+      pendingReveal = null;
+      framed = { serial, took };
+    });
+  });
+  $effect(() => {
+    const hold = framed;
+    if (!hold || !deskRun) return;
+    void nodes;
+    void deskRun.box;
+    void canvasWidth;
+    void canvasHeight;
+    untrack(() => holdRun(hold));
+  });
+  function holdRun(hold: Hold) {
+    if (took !== hold.took || still) return void (framed = null);
+    if (authority.local || moving) return;
+    const run = currentRun();
+    if (!run || !canvasWidth || !canvasHeight) return;
+    const room = deskRoom();
+    const placed = hold.zoom !== undefined;
+    const zoom = hold.zoom ?? readZoom(run, room, authority.chosen);
+    hold.zoom = zoom;
+    const target = frameRun(run, room, zoom, deskRun?.lead, deskRun?.gap);
+    const view = cameraView();
+    let x = target.x;
+    if (placed && Math.abs(view.zoom - zoom) < 1e-4) {
+      // Growing, the run keeps its start where it stood, moving left only to bring its end in,
+      // never past where it is read from, and never so far that its stacks are cut at the edge.
+      const start = run.x * zoom + view.x;
+      const end = (run.x + run.width) * zoom + view.x;
+      const least = run.x * zoom + target.x;
+      const over = end - (room.width - READ.air);
+      const kept = start - Math.max(0, Math.min(over, start - least));
+      const reach = (deskRun?.lead ?? 0) * zoom;
+      const whole = !reach || kept - reach >= 0 || kept - (deskRun?.gap ?? 0) * zoom <= 0;
+      if (start >= least - 1 && start <= room.width / 2 && whole) x = view.x - (start - kept);
+    }
+    if (Math.abs(x - view.x) < 1 && Math.abs(target.y - view.y) < 1 && view.zoom === zoom) return;
+    const ms =
+      reducedMotion() || (hold.jump && !placed) ? 0 : placed ? duration("base") : duration("page");
+    if (!camera || ms === 0) {
+      viewport = { x, y: target.y, zoom };
+      return;
+    }
+    aim = { x, y: target.y, zoom };
+    camera.glide(aim, ms);
+  }
+  /** Back to the open run when it is out of view: the one pill the desk keeps. */
+  const runAway = $derived.by(() => {
+    if (!deskRun || !canvasWidth || !canvasHeight) return false;
+    void nodes;
+    const run = currentRun();
+    return !!run && !shows(run, viewport, deskRoom());
+  });
+  function backToNow() {
+    framed = { serial: runSerial, took };
+  }
   // One bad card never hides the canvas: the scene is repaired, then guarded.
   const scene = $derived(sanitizeScene(items, links));
   let valid = $derived(validScene(scene.items, scene.links));
@@ -1175,7 +1267,7 @@
       for (const id of fresh) requests[id] = true;
       const sent = requestsSeen && fresh.length === 1 ? fresh[0] : undefined;
       requestsSeen = true;
-      if (sent && !authority.local && !moving && !paused) {
+      if (sent && !deskRun && !authority.local && !moving && !paused) {
         following = true;
         centring++;
         const since = settled;
@@ -1563,11 +1655,18 @@
           onalign={alignSelection}
           onarea={() => onselectionaction?.("area", selectedItems)}
           onask={() => onselectionaction?.("ask", selectedItems)}
+          onmove={deskLayout ? () => onselectionaction?.("move", selectedItems) : undefined}
           onremove={() => onselectionaction?.("remove", selectedItems)}
         />
       </NodeToolbar>
     </CanvasHost>
-    {#if live && !following && !still}<button
+    {#if runAway && !still}<button
+        type="button"
+        class="follow"
+        style:inset-block-end={`${fitBottomInset + 14}px`}
+        transition:fade={{ duration: duration("fast") }}
+        onclick={backToNow}><Icon icon={Navigation03Icon} size={13} />{m.desk_back_to_now()}</button
+      >{:else if live && !following && !still && !deskRun}<button
         type="button"
         class="follow"
         style:inset-block-end={`${fitBottomInset + 14}px`}

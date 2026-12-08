@@ -80,15 +80,23 @@
       askMove(box.left + 16, box.top + 16);
     }
   }
-  /** A thread native keeps moves whole; one the desk drew alone moves by its moments. */
+  /** The run moves whole: its search, or the work its request belongs to. */
   function askMove(x: number, y: number) {
     const from = desks.current?.id;
     if (!from) return;
+    const items = [
+      ...new Map(
+        thread.moments.map((moment) => [
+          moment.id,
+          moment.kind === "agent"
+            ? { kind: "element" as const, element: moment.id }
+            : { kind: "moment" as const, moment: moment.id },
+        ]),
+      ).values(),
+    ];
     desks.askMove({
       from,
-      items: thread.id.startsWith("t:")
-        ? thread.moments.map((moment) => ({ kind: "moment" as const, moment: moment.id }))
-        : [{ kind: "thread", thread: thread.id }],
+      items,
       label: thread.title,
       at: { x, y },
     });

@@ -1,7 +1,6 @@
 use super::{DeskPageId, ThreadId, WorkEnvironmentId, WorkId};
 use crate::home::SearchId;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 
 pub const LIVE_MAP_PAGES: usize = 3;
 pub const MAP_PIN_LIMIT: u8 = 6;
@@ -15,36 +14,6 @@ pub fn valid_moment(id: &str) -> bool {
 
 pub fn valid_thread_page(after: Option<&str>, limit: u16) -> bool {
     (1..=THREAD_PAGE_LIMIT).contains(&limit) && after.is_none_or(valid_moment)
-}
-
-fn tokens(query: &str) -> BTreeSet<String> {
-    if query.len() > super::MAX_WORK_TEXT_BYTES
-        || query.chars().any(|c| c.is_control() && !c.is_whitespace())
-    {
-        return BTreeSet::new();
-    }
-    query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .take(64)
-        .map(str::to_lowercase)
-        .filter(|word| {
-            !matches!(
-                word.as_str(),
-                "a" | "an" | "and" | "for" | "of" | "the" | "to" | "what" | "is"
-            )
-        })
-        .collect()
-}
-
-pub fn follows_topic(query: &str, recent: &[String]) -> bool {
-    let query = tokens(query);
-    !query.is_empty()
-        && recent.iter().take(9).any(|text| {
-            let other = tokens(text);
-            let shared = query.intersection(&other).count();
-            shared > 0 && shared * 2 >= query.len() + other.len() - shared
-        })
 }
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
@@ -180,17 +149,6 @@ impl ThreadAction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn joins_at_half_the_distinct_tokens() {
-        let recent = ["Rust browser".into()];
-        assert!(follows_topic("rust", &recent));
-        assert!(follows_topic("Rust browser memory", &recent));
-        assert!(!follows_topic("rust problems", &recent));
-        for bad in ["", "the is", "---", "Rust\0browser", &"rust ".repeat(2000)] {
-            assert!(!follows_topic(bad, &recent));
-        }
-    }
-
     #[test]
     fn contact_discards_everything_but_the_host() {
         let url =

@@ -19,25 +19,37 @@ const settle = () => new Promise((done) => setTimeout(done, 50));
 
 async function mount() {
   const home = fromSnapshot(snapshot([stripe(), raycast()]), { tabs: HOME_TABS }, NOW);
-  const onstep = vi.fn();
+  const all = threads.deskThreads(home, null).threads;
+  const order = all.flatMap((thread) => thread.moments).toSorted((a, b) => a.at - b.at);
+  const opened: (string | null)[] = [];
   const onoverview = vi.fn();
   const screen = await render(Stage, {
     home,
-    threads: threads.deskThreads(home, null).threads,
-    onstep,
+    threads: all,
+    onflow: (open: string | null) => {
+      if (opened.at(-1) !== open) opened.push(open);
+    },
     onoverview,
   });
   await settle();
-  return { screen, onstep, onoverview };
+  const [older, newer] = [order[0]!.id, order.at(-1)!.id];
+  const seen = {
+    get open() {
+      return opened.at(-1) ?? null;
+    },
+    opened,
+  };
+  return { screen, seen, onoverview, older, newer };
 }
 
-test("native's desk commands step the moments and open the overview, the field's focus included", async () => {
-  const { screen, onstep, onoverview } = await mount();
+test("native's desk commands open the run before and after, and the overview, the field's focus included", async () => {
+  const { screen, seen, onoverview, older, newer } = await mount();
+  expect(seen.open).toBe(newer);
   (document.activeElement as HTMLElement | null)?.blur();
   emitNativeEvent("uiCommand", "desk.previousMoment");
-  await expect.poll(() => onstep.mock.calls).toEqual([[-1]]);
+  await expect.poll(() => seen.open).toBe(older);
   emitNativeEvent("uiCommand", "desk.nextMoment");
-  await expect.poll(() => onstep.mock.calls).toEqual([[-1], [1]]);
+  await expect.poll(() => seen.open).toBe(newer);
   emitNativeEvent("uiCommand", "desk.overview");
   await expect.poll(() => onoverview.mock.calls).toEqual([[true]]);
 
@@ -45,8 +57,8 @@ test("native's desk commands step the moments and open the overview, the field's
   const field = document.body.appendChild(document.createElement("textarea"));
   field.setAttribute("role", "combobox");
   field.focus();
-  emitNativeEvent("uiCommand", "desk.nextMoment");
-  await expect.poll(() => onstep.mock.calls).toEqual([[-1], [1], [1]]);
+  emitNativeEvent("uiCommand", "desk.previousMoment");
+  await expect.poll(() => seen.open).toBe(older);
   emitNativeEvent("uiCommand", "desk.overview");
   await expect.poll(() => onoverview.mock.calls).toEqual([[true], [true]]);
   expect(document.activeElement).toBe(field);
@@ -55,23 +67,23 @@ test("native's desk commands step the moments and open the overview, the field's
   const editor = document.body.appendChild(document.createElement("div"));
   editor.contentEditable = "true";
   editor.focus();
-  emitNativeEvent("uiCommand", "desk.previousMoment");
+  emitNativeEvent("uiCommand", "desk.nextMoment");
   emitNativeEvent("uiCommand", "desk.overview");
   await settle();
   editor.remove();
-  expect(onstep).toHaveBeenCalledTimes(3);
+  expect(seen.open).toBe(older);
   expect(onoverview).toHaveBeenCalledTimes(2);
 
   (screen.container.querySelector(".stage") as HTMLElement).style.display = "none";
   emitNativeEvent("uiCommand", "desk.nextMoment");
   await settle();
-  expect(onstep).toHaveBeenCalledTimes(3);
+  expect(seen.open).toBe(older);
 });
 
 test("a command sent before the desk was drawn is not replayed when it appears", async () => {
   emitNativeEvent("uiCommand", "desk.previousMoment");
   await settle();
-  const { onstep } = await mount();
+  const { seen, newer } = await mount();
   await settle();
-  expect(onstep).not.toHaveBeenCalled();
+  expect(seen.opened).toEqual([newer]);
 });
