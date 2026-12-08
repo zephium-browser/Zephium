@@ -29,6 +29,8 @@
   import { duration, easing, reducedMotion } from "$shared/lib/motion";
   import SidebarResizeHandle from "./SidebarResizeHandle.svelte";
   import ToolPanel from "./ToolPanel.svelte";
+  import IconButton from "$shared/ui/IconButton";
+  import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
 
   let {
     settingsNavigation,
@@ -37,6 +39,7 @@
     dock,
     tools: toolButtons,
     profile,
+    spaces,
   }: {
     settingsNavigation: Snippet;
     toolPanel: Snippet<[tools.ToolKind]>;
@@ -48,6 +51,8 @@
     tools?: Snippet;
     /** The profile button, at the toolbar's foot. */
     profile?: Snippet;
+    /** The space switcher, at the head of the window's top row. */
+    spaces?: Snippet;
   } = $props();
   let settings = $derived(browserPage.currentPage() === "settings");
   let tool = $derived(tools.activeTool());
@@ -458,7 +463,9 @@
    *  tool's own view fades in with its panel. */
   function arrive(opening: boolean) {
     const parts = columns?.querySelectorAll<HTMLElement>(
-      opening ? ".toolbar-rule, .toolbar-rail" : ".sidebar-browser-column > .side",
+      opening
+        ? ".toolbar-back, .toolbar-rule, .toolbar-rail"
+        : ".sidebar-browser-column > .side, .toolbar > .tool-strip, .toolbar > .profile",
     );
     for (const part of parts ?? [])
       part.animate([{ opacity: 0 }, { opacity: 1 }], {
@@ -575,6 +582,7 @@
       ontoggle={toggleShape}
       pageControls={!railed && !deskInFront}
       onexpand={chosenCompact ? () => setMode("default") : undefined}
+      {spaces}
     />{/if}
   <div
     bind:this={columns}
@@ -591,14 +599,25 @@
         inert={settings}
       >
         <div class="toolbar" data-tauri-drag-region>
-          {@render toolButtons?.()}
+          <!-- An open tool has the sidebar's place: the other tools step aside
+               for the way back, and the column keeps the pages and kept apps. -->
+          {#if toolOpen}<span class="toolbar-back"
+              ><IconButton
+                icon={ArrowLeft02Icon}
+                label={m.ui_back()}
+                shortcut="Esc"
+                size={17}
+                buttonSize={34}
+                onclick={() => tools.close()}
+              /></span
+            >{:else}{@render toolButtons?.()}{/if}
           {#if compact}<span class="toolbar-rule" aria-hidden="true"></span>
             <div class="toolbar-rail">
               {@render browserBody(true)}
               {@render dock(true)}
             </div>{:else}<span class="toolbar-gap" data-tauri-drag-region aria-hidden="true"
             ></span>{/if}
-          {@render profile?.()}
+          {#if !toolOpen}{@render profile?.()}{/if}
         </div>
         {#if !compact}<div class="side">
             {@render browserBody(false)}
@@ -646,6 +665,12 @@
     inline-size: 48px;
     min-block-size: 0;
     padding-block: 2px var(--sidebar-inset);
+  }
+
+  .toolbar-back {
+    display: grid;
+    flex: none;
+    color: var(--color-muted);
   }
 
   .toolbar-gap {

@@ -20,20 +20,26 @@
   import { fullscreen } from "$shared/lib/fullscreen.svelte";
   import IconButton from "$shared/ui/IconButton";
   import WindowControls from "$shared/ui/WindowControls";
+  import type { Snippet } from "svelte";
+  import { commandKeys } from "../lib/command-keys";
 
   let {
     compact,
     ontoggle,
     pageControls = true,
     onexpand,
+    spaces,
   }: {
     compact: boolean;
     ontoggle: () => void;
-    /** Back, forward and reload act on a page; Work shows none. */
+    /** Back, forward and reload act on a page; the desk shows none. */
     pageControls?: boolean;
     /** Set when icons only is the person's own width: the way back to the full side. */
     onexpand?: () => void;
+    /** The space switcher, first in the row. */
+    spaces?: Snippet;
   } = $props();
+  const toggleKeys = $derived(commandKeys("sidebar.toggleCompact"));
 
   let active = $derived(tabs.activeTab());
   // A desk's page at the start of its history goes back to its desk, and stays open.
@@ -143,9 +149,10 @@
   </header>
 {:else}
   <!--
-    One row with the window's own controls on macOS: the way to put the column
-    away beside them, and back, forward and reload at the row's far end. On
-    Windows the caption buttons stand at the window's other corner.
+    One row with the window's own controls on macOS: the space this window
+    holds, then back, forward and reload while a page is in front, and the
+    way to put the column away at the row's far end. On Windows the caption
+    buttons stand at the window's other corner.
   -->
   <header
     class="sidebar-head"
@@ -153,14 +160,7 @@
     data-tauri-drag-region
     aria-label={m.ui_navigation()}
   >
-    <IconButton
-      icon={SidebarLeftIcon}
-      label={m.ui_compact_mode()}
-      shape="rounded"
-      buttonSize={28}
-      size={16}
-      onclick={ontoggle}
-    />
+    {@render spaces?.()}
     <span class="head-gap" data-tauri-drag-region aria-hidden="true"></span>
     {#if pageControls}<div class="head-page" role="group" aria-label={m.ui_navigation()}>
         <IconButton
@@ -193,6 +193,15 @@
           onclick={tabs.reloadActive}
         />
       </div>{/if}
+    <IconButton
+      icon={SidebarLeftIcon}
+      label={m.ui_compact_mode()}
+      shortcut={toggleKeys}
+      shape="rounded"
+      buttonSize={28}
+      size={16}
+      onclick={ontoggle}
+    />
 
     {#if !IS_MAC && !IS_WINDOWS}
       <WindowControls />
@@ -209,7 +218,7 @@
     align-items: center;
     gap: 2px;
     block-size: var(--titlebar-height);
-    padding-inline: 6px;
+    padding-inline: 8px 6px;
   }
 
   /* macOS keeps the leading room for AppKit's lights, which sit on the row. */

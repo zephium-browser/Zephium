@@ -66,9 +66,9 @@
   import { loadNewTabSearch } from "$features/search";
   import { loadDesk, loadNewTab, type DeskStage } from "$features/newtab";
   import {
-    DeskNameRow,
     PrivateBar,
     PrivateReturn,
+    SearchRow,
     Sidebar,
     SidebarSearch,
     SidebarNotice,
@@ -283,7 +283,6 @@
     };
   });
   const sidebarDesk = $derived(deskPreview ? (desks.selected ?? activeDesk) : activeDesk);
-  const deskName = $derived(deskLabel(desks.all.find((desk) => desk.id === sidebarDesk) ?? null));
   const deskIdentity = $derived(JSON.stringify([deskProfile, tabs.activeSpaceId(), activeDesk]));
   let startOnDesk = $state<string | null>(null);
   let areaOpen = $state(false);
@@ -775,7 +774,19 @@
   let railEssentials = $derived(
     favorites.flatMap((entry) => (entry.kind === "tab" ? [entry.tab] : [])),
   );
-  // Beside a tool the rail keeps only the current tab; the switcher holds the rest.
+  // Beside an open tool the rail keeps every open page, the current desk's first.
+  let toolRailTabs = $derived.by(() => {
+    if (!everyDesk) return railTabs;
+    const desk = tabs.selectedDeskId();
+    const open = tabs
+      .tabs()
+      .filter((tab) => !railEssentials.some((essential) => essential.id === tab.id));
+    const mine = open.filter((tab) => tab.home || (desk && tab.desk_id === desk));
+    const loose = open.filter((tab) => !tab.home && !tab.desk_id);
+    const others = open.filter((tab) => !tab.home && tab.desk_id && tab.desk_id !== desk);
+    return [...mine, ...loose, ...others];
+  });
+  // Beside a page in full the rail keeps only the current tab; the switcher holds the rest.
   let railCurrent = $derived(railTabs.filter((tab) => tab.id === tabs.activeId()));
   const openSwitcher = () => void commands.tabSwitcherOpen().catch(() => false);
   let railClosable = $derived(
@@ -1080,7 +1091,7 @@
       />{/await}{/if}{/snippet}
 
 {#snippet spaceSwitch()}{#if !incognito && tabs.activeSpace()}<SpaceBar
-      foot
+      head
       onOpenChange={(open) => (areaOpen = open)}
     />{/if}{/snippet}
 
@@ -1109,7 +1120,7 @@
       ><span data-zephium-tab-label>{hiddenActive.title}</span></span
     >
   {/if}
-  <Sidebar
+  <Sidebar spaces={spaceSwitch}
     >{#snippet tools()}<ToolStrip system={!incognito} />{/snippet}{#snippet profile()}<ProfileMenu
         prepare={() => void loadSettings().catch(() => {})}
       />{/snippet}{#snippet browserBody(compact)}
@@ -1128,12 +1139,13 @@
         </div>
       {:else}
         {@render pageAddress()}
-        {#if deskShown}<DeskNameRow name={deskName} />{/if}
+        {#if addressHidden}<SearchRow />{/if}
       {/if}
       <div class="sidebar-mode-body">
         {#if compact}
           <TabRail
-            entries={besideRail ? railCurrent : railTabs}
+            entries={besideRail ? railCurrent : toolFolded ? toolRailTabs : railTabs}
+            folded={toolFolded && !besideRail}
             closable={railClosable}
             onSelect={selectTab}
             switcher={besideRail ? openSwitcher : undefined}
@@ -1169,7 +1181,7 @@
             {splitting}
             onSelect={selectTab}
             system={everyDesk}
-            spaceAtFoot={!incognito && !!tabs.activeSpace()}
+            spaceInHead={!incognito && !!tabs.activeSpace()}
             {areaOpen}
             {deskRequest}
             onDeskClose={closeDeskMenu}
@@ -1203,7 +1215,7 @@
         </Dock>{:else if incognito}
         <!-- A private window keeps nothing, so it has no kept sites;
              its foot names the scope and closes it. -->
-        <PrivateBar />{:else}<Dock spaces={spaceSwitch}>
+        <PrivateBar />{:else}<Dock>
           {#snippet sites()}{@render keptApps()}{/snippet}
         </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<SettingsNavigation
       />{/snippet}{#snippet toolPanel(kind)}<LazyView

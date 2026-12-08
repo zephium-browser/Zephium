@@ -1,45 +1,38 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
   import { commands } from "$shared/ipc/bindings";
-  import { keymap } from "$domain/keymap";
-  import { acceleratorKeys } from "$shared/lib/accelerator";
-  import { IS_MAC } from "$shared/platform";
-  import { DESK_MARK } from "$shared/ui/AreaGlyph";
+  import { Search01Icon } from "@hugeicons/core-free-icons";
   import Icon from "$shared/ui/Icon";
+  import { commandKeys } from "../lib/command-keys";
 
-  let { name }: { name: string } = $props();
-
-  const keys = $derived.by(() => {
-    const accelerator =
-      keymap.all().find((entry) => entry.id === "tab.new")?.accelerator ?? "CmdOrCtrl+T";
-    return acceleratorKeys(accelerator, IS_MAC).join(IS_MAC ? "" : "+");
-  });
+  const keys = $derived(commandKeys("launcher.toggle"));
   const open = () => void commands.runCommand("launcher.toggle").catch(() => {});
 </script>
 
-<!-- Where the address stands on a page: on a desk, the desk's name, and the way into the launcher. -->
-<div class="desk-name-slot">
+<!-- Where the address stands on a page: elsewhere, the way into the launcher.
+     A search made there starts a desk of its own. -->
+<div class="search-row-slot">
   <button
     type="button"
-    class="desk-name"
+    class="search-row"
     data-left-row
     aria-keyshortcuts={keys}
-    aria-label={`${name}. ${m.shell_search_row_label()}`}
+    aria-label={m.shell_search_row_label()}
     onclick={open}
   >
-    <Icon icon={DESK_MARK} size={15} />
-    <span class="words" dir="auto">{name}</span>
-    <kbd>{keys}</kbd>
+    <Icon icon={Search01Icon} size={15} />
+    <span class="words">{m.shell_search_row()}</span>
+    {#if keys}<kbd>{keys}</kbd>{/if}
   </button>
 </div>
 
 <style>
-  .desk-name-slot {
+  .search-row-slot {
     flex: none;
-    padding-block-end: 8px;
+    padding-block-end: 6px;
   }
 
-  .desk-name {
+  .search-row {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -60,12 +53,12 @@
       color var(--motion-fast) var(--ease-out);
   }
 
-  .desk-name:hover {
+  .search-row:hover {
     background: var(--color-address-hover);
     color: var(--color-muted);
   }
 
-  .desk-name:focus-visible {
+  .search-row:focus-visible {
     outline: 2px solid var(--color-ring);
     outline-offset: -2px;
   }
@@ -74,8 +67,7 @@
     flex: 1;
     min-inline-size: 0;
     overflow: hidden;
-    color: var(--color-text);
-    font-weight: 550;
+    color: var(--color-muted);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -94,7 +86,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .desk-name {
+    .search-row {
       transition: none;
     }
   }
