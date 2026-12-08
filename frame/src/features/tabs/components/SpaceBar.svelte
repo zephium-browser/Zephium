@@ -14,12 +14,12 @@
   /** What the browser sets beside the plus: pinned extensions. */
   let {
     extras,
-    foot = false,
+    head = false,
     onOpenChange,
   }: {
     extras?: Snippet;
-    /** At the column's foot: the chip alone, its panel rising over the column. */
-    foot?: boolean;
+    /** In the window's top row: the chip alone, its panel dropping over the column. */
+    head?: boolean;
     onOpenChange?: (open: boolean) => void;
   } = $props();
 
@@ -91,9 +91,9 @@
 -->
 <div
   class="space-bar"
-  data-foot={foot || undefined}
-  data-cascade
-  data-under-panel
+  data-head={head || undefined}
+  data-cascade={!head || undefined}
+  data-under-panel={!head || undefined}
   style:--cascade={0}
   role="presentation"
 >
@@ -118,7 +118,7 @@
     <span class="space-name">{flow.active?.name ?? ""}</span>
     <span class="space-chevron"><Icon icon={ArrowDown01Icon} size={12} strokeWidth={2} /></span>
   </button>
-  {#if !foot}<div class="space-end">
+  {#if !head}<div class="space-end">
       {@render extras?.()}
       <!-- With a desk, a new page starts there: the desk's own row is the way to it. -->
       {#if !tabs.homeOn()}<button
@@ -289,34 +289,38 @@
     }
   }
 
-  /* At the foot, the chip hugs its name and the panel rises from it. */
-  .space-bar[data-foot] {
-    padding-block: 2px 0;
-  }
-
-  .space-bar[data-foot] .space-chip {
+  /* In the top row, the chip hugs its name and the panel drops over the
+     column from the row itself, as wide as the column. */
+  .space-bar[data-head] {
+    position: static;
+    z-index: auto;
     flex: 0 1 auto;
-    height: 30px;
-    color: var(--color-muted);
-    font-weight: 550;
+    min-width: 0;
+    padding: 0;
   }
 
-  .space-bar[data-foot] .space-panel {
-    top: auto;
-    bottom: calc(100% + 6px);
-    transform-origin: 44px calc(100% + 10px);
-    translate: 0 4px;
+  .space-bar[data-head] .space-chip {
+    flex: 0 1 auto;
+    gap: 6px;
+    height: 28px;
+    padding-inline: 8px 6px;
+    color: var(--color-text);
+    font-weight: 600;
   }
 
-  .space-bar[data-foot] .space-panel[data-open="true"] {
-    translate: 0 0;
+  .space-bar[data-head] .space-chevron {
+    margin-inline-start: 0;
   }
 
-  .space-bar[data-foot] .space-chevron {
-    rotate: 180deg;
+  .space-bar[data-head] .space-panel {
+    top: calc(100% + 2px);
+    inset-inline: 8px;
+    transform-origin: 60px -8px;
   }
 
-  .space-bar[data-foot] .space-chip[data-state="open"] .space-chevron {
-    rotate: 0deg;
+  /* Under the chip, clear of the column of tools the lights stand over. */
+  :global(.sidebar-head[data-lights]) .space-bar[data-head] .space-panel {
+    inset-inline-start: calc(var(--traffic-light-inset) - 4px);
+    transform-origin: 24px -8px;
   }
 </style>

@@ -96,9 +96,7 @@ const LISBON_FOLD = "Hide the pages of Lisbon";
 
 test("with the system on: the area, Desks, each desk with its pages, then loose Pages", async () => {
   await mount();
-  await expect
-    .element(page.getByRole("button", { name: "Show the pages of Kitchen" }))
-    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Kitchen", exact: true })).toBeVisible();
   const order = [
     ...document.querySelectorAll<HTMLElement>(
       ".space-chip, #left-desks-title, .desks .open, .fold, .pages-head, [data-zephium-tab-id]",
@@ -116,13 +114,15 @@ test("with the system on: the area, Desks, each desk with its pages, then loose 
     "tab:a1",
     "tab:a2",
     "Kitchen",
-    "Show the pages of Kitchen",
     "tab:k1",
     "Pages",
     "tab:loose",
   ]);
   for (const id of ["home", "a1", "a2", "k1", "loose"]) expect(sentinels(id)).toBe(1);
   expect(document.querySelector(".inbox")).toBeNull();
+  expect(page.getByRole("button", { name: "Show the pages of Kitchen" }).elements()).toHaveLength(
+    0,
+  );
 });
 
 test("with the system off the list is the browser's own: no desks or groups", async () => {
@@ -153,23 +153,22 @@ test("folding a desk keeps only its page in front, and its sentinels stay", asyn
   await expect.poll(() => row("a2")?.checkVisibility()).toBe(true);
 });
 
-test("another desk opens its pages from its count, and the arrows fold it too", async () => {
+test("another desk is one row with its time, its pages kept out of sight", async () => {
   await mount();
   const row = (id: string) => document.querySelector<HTMLElement>(`[data-zephium-tab-id="${id}"]`);
-  await page.getByRole("button", { name: "Show the pages of Kitchen" }).click();
-  await expect.poll(() => row("k1")?.checkVisibility()).toBe(true);
-  page.getByRole("button", { name: "Kitchen", exact: true }).element().focus();
-  await userEvent.keyboard("{ArrowLeft}");
-  await expect.poll(() => row("k1")?.checkVisibility()).toBe(false);
+  const kitchen = page.getByRole("button", { name: "Kitchen", exact: true });
+  await expect.element(kitchen).toBeVisible();
+  expect(document.querySelector(".desk-end[data-when] .when")?.textContent).toBe("1m");
+  expect(row("k1")?.checkVisibility()).toBe(false);
+  kitchen.element().focus();
   await userEvent.keyboard("{ArrowRight}");
-  await expect.poll(() => row("k1")?.checkVisibility()).toBe(true);
+  expect(row("k1")?.checkVisibility()).toBe(false);
+  expect(sentinels("k1")).toBe(1);
 });
 
 test("the arrows walk the rows: the desks, then their pages", async () => {
   await mount();
-  await expect
-    .element(page.getByRole("button", { name: "Show the pages of Kitchen" }))
-    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Kitchen", exact: true })).toBeVisible();
   page.getByRole("button", { name: "Kitchen", exact: true }).element().focus();
   await userEvent.keyboard("{ArrowUp}");
   expect(document.activeElement?.textContent).toContain("Hotels");
@@ -180,9 +179,7 @@ test("the arrows walk the rows: the desks, then their pages", async () => {
 
 test("Tab walks the area row, the desks heading, the desk in front and its options, then its pages", async () => {
   await mount();
-  await expect
-    .element(page.getByRole("button", { name: "Show the pages of Kitchen" }))
-    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Kitchen", exact: true })).toBeVisible();
   page.getByRole("button", { name: "Spaces: Personal" }).element().focus();
   const reached: string[] = [];
   for (let step = 0; step < 7; step++) {

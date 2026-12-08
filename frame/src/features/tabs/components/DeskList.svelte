@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack, type Snippet } from "svelte";
   import { on } from "svelte/events";
-  import { SvelteSet } from "svelte/reactivity";
   import * as m from "$shared/i18n/messages";
   import {
     Add01Icon,
@@ -10,6 +9,7 @@
     MoreHorizontalIcon,
   } from "@hugeicons/core-free-icons";
   import Icon from "$shared/ui/Icon";
+  import IconButton from "$shared/ui/IconButton";
   import type { MenuEntry } from "$shared/ui/Menu";
   import { ListMotion } from "$shared/lib/list-motion";
   import { tabs } from "$domain/tabs";
@@ -21,6 +21,9 @@
   import { deskFolds } from "../lib/desk-folds.svelte";
   import TabRow from "./TabRow.svelte";
   import DeskMark from "./DeskMark.svelte";
+  import WorkingGroup from "./WorkingGroup.svelte";
+  import { shortSince } from "../lib/desk-words";
+  import { workingSessions, type WorkingRow } from "../lib/working";
 
   let {
     onSelect,
@@ -57,8 +60,44 @@
     kept ? desks.frontCard(profile, tabs.activeSpaceId(), tabs.selectedDeskId()) : null,
   );
   const currentName = $derived(kept ? deskLabel(current) : m.desk_name());
+  // What an agent is doing on each desk: the one in front from its own requests,
+  // the rest as native reports them from elsewhere in the Space.
+  const live = $derived(kept ? deskAgents.current : null);
+  // Desks with an agent at work elsewhere, and coding sessions, lead the column
+  // as Working; the desk in front says it on its own row.
+  const working = $derived.by((): WorkingRow[] => {
+    const away = (live?.elsewhere ?? [])
+      .filter((one) => one.desk !== current?.id && (one.working > 0 || one.waiting > 0))
+      .map((one): WorkingRow => ({
+        key: `desk:${one.desk}`,
+        kind: "desk",
+        id: one.desk,
+        name: deskLabel(desks.all.find((desk) => desk.id === one.desk) ?? { name: one.name }),
+        waiting: one.waiting > 0,
+        since: null,
+      }));
+    return [...away, ...(kept ? workingSessions(tabs.activeSpaceId()) : [])];
+  });
+  const workingDesks = $derived(
+    new Set(working.flatMap((row) => (row.kind === "desk" ? [row.id] : []))),
+  );
   // Desks keep their places while the person moves between them; a new one comes in at the top.
-  const ordered = $derived(kept ? desks.listed : []);
+  const ordered = $derived(
+    kept ? desks.listed.filter((desk) => desk.front || !workingDesks.has(desk.id)) : [],
+  );
+  // Times are read when the list is drawn and again when the window comes back;
+  // only while an agent works do they count on by the minute.
+  let now = $state(Date.now());
+  $effect(() => {
+    const read = () => (now = Date.now());
+    window.addEventListener("focus", read);
+    const ticking = working.some((row) => row.since !== null && !row.waiting);
+    const timer = ticking ? setInterval(read, 30_000) : undefined;
+    return () => {
+      window.removeEventListener("focus", read);
+      clearInterval(timer);
+    };
+  });
   let expanded = $state(false);
   const more = $derived(ordered.length > SHOWN);
   const shown = $derived.by(() => {
@@ -66,7 +105,6 @@
     const first = ordered.slice(0, SHOWN - 1);
     return current && !first.some((desk) => desk.id === current.id) ? [...first, current] : first;
   });
-  const peeked = new SvelteSet<string>();
   let sorting = $state(false);
   let menuFor = $state<string | null>(null);
   const scope = $derived(JSON.stringify([profile, tabs.activeSpaceId()]));
@@ -76,35 +114,26 @@
       expanded = false;
       sorting = false;
       menuFor = null;
-      peeked.clear();
       shelf.renaming = null;
       shelf.asking = null;
       shelf.trouble = null;
     });
   });
 
-  const isOpen = (id: string) => (id === current?.id ? !deskFolds.has(id) : peeked.has(id));
+  // Only the desk in front opens into its pages; another desk opens itself.
+  const isOpen = (id: string) => id === current?.id && !deskFolds.has(id);
   function toggle(id: string) {
-    if (id === current?.id) {
-      if (deskFolds.has(id)) deskFolds.delete(id);
-      else deskFolds.add(id);
-    } else if (peeked.has(id)) peeked.delete(id);
-    else peeked.add(id);
+    if (id !== current?.id) return;
+    if (deskFolds.has(id)) deskFolds.delete(id);
+    else deskFolds.add(id);
   }
 
-  // What an agent is doing on each desk: the one in front from its own requests,
-  // the rest as native reports them from elsewhere in the Space.
-  const live = $derived(kept ? deskAgents.current : null);
   function stateOf(id: string): "working" | "waiting" | null {
-    if (!live) return null;
-    if (id === current?.id) {
-      if (live.requests.some((one) => one.state === "waiting")) return "waiting";
-      return live.requests.some((one) => one.state === "starting" || one.state === "working")
-        ? "working"
-        : null;
-    }
-    const away = live.elsewhere.find((one) => one.desk === id);
-    return away?.waiting ? "waiting" : away?.working ? "working" : null;
+    if (!live || id !== current?.id) return null;
+    if (live.requests.some((one) => one.state === "waiting")) return "waiting";
+    return live.requests.some((one) => one.state === "starting" || one.state === "working")
+      ? "working"
+      : null;
   }
 
   let root = $state<HTMLElement>();
@@ -155,7 +184,7 @@
     } else if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
       void shelf.ask(id);
-    } else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+    } else if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && id === current?.id) {
       const rtl = getComputedStyle(target).direction === "rtl";
       const opening = (event.key === "ArrowRight") !== rtl;
       if (opening === isOpen(id) || !count?.(id)) return;
@@ -256,8 +285,9 @@
 {#snippet currentMark()}<DeskMark {profile} desk={current?.id} />{/snippet}
 
 {#snippet end(desk: DeskCard, label: string)}
+  {@const front = desk.id === current?.id}
   {@const state = stateOf(desk.id)}
-  {@const pageCount = count?.(desk.id) ?? 0}
+  {@const pageCount = front ? (count?.(desk.id) ?? 0) : 0}
   {@const open = isOpen(desk.id)}
   {#if shelf.renaming === desk.id}<input
       class="rename"
@@ -272,7 +302,11 @@
       onkeydown={(event) => renameKeys(event, desk.id)}
       onblur={(event) => void shelf.commit(desk.id, event.currentTarget.value)}
     />{/if}
-  <span class="end desk-end" data-menu-open={menuFor === desk.id || undefined}>
+  <span
+    class="end desk-end"
+    data-when={!front || undefined}
+    data-menu-open={menuFor === desk.id || undefined}
+  >
     {#if state === "working"}<span class="state" title={m.left_desk_working()}
         >{m.shell_desk_working()}</span
       >{:else if state === "waiting"}<span class="state waiting" title={m.left_desk_waiting()}
@@ -291,6 +325,7 @@
           ><Icon icon={open ? ArrowDown01Icon : ArrowRight01Icon} size={12} strokeWidth={2} /></span
         ></button
       >{/if}
+    {#if !front && desk.used > 0}<span class="when">{shortSince(desk.used, now)}</span>{/if}
     {#await loadMenu() then { default: Menu }}<Menu
         label={m.left_desk_options({ name: label })}
         triggerClass="desk-more"
@@ -326,6 +361,13 @@
     </li>{/if}
 {/snippet}
 
+{#if working.length > 0}<WorkingGroup
+    rows={working}
+    {now}
+    {profile}
+    onopen={(row) => void shelf.open(row.id)}
+  />{/if}
+
 <section
   bind:this={root}
   class="desks"
@@ -344,13 +386,14 @@
           onclick={showDesksOverview}>{m.left_desks()}</button
         >{:else}{m.left_desks()}{/if}
     </h2>
-    {#if kept}<button
-        type="button"
-        class="add"
-        title={m.desk_new()}
-        aria-label={m.desk_new()}
-        aria-busy={shelf.working === "new"}
-        onclick={() => void shelf.create("")}><Icon icon={Add01Icon} size={14} /></button
+    {#if kept}<span class="add" aria-busy={shelf.working === "new"}
+        ><IconButton
+          icon={Add01Icon}
+          label={m.desk_new()}
+          size={14}
+          buttonSize={24}
+          onclick={() => void shelf.create("")}
+        /></span
       >{/if}
   </div>
   <ul bind:this={list} class="rows" role="list">
@@ -433,7 +476,7 @@
         {#await loadNote() then { default: DeskNote }}<DeskNote
             {shelf}
             at="new"
-            onescape={() => root?.querySelector<HTMLElement>(".add")?.focus()}
+            onescape={() => root?.querySelector<HTMLElement>(".add button")?.focus()}
           />{/await}
       </li>{/if}
     {#if kept && desks.failure}<li class="row failed" role="status">
@@ -464,7 +507,8 @@
         spaceId={tabs.activeSpaceId()}
         onclose={(restore) => {
           sorting = false;
-          if (restore) void tick().then(() => root?.querySelector<HTMLElement>(".add")?.focus());
+          if (restore)
+            void tick().then(() => root?.querySelector<HTMLElement>(".add button")?.focus());
         }}
       />{/await}{/if}
   {#if note}<p class="note" role="status">{wording[note]()}</p>{/if}
@@ -511,32 +555,12 @@
 
   .add {
     display: grid;
-    inline-size: 22px;
-    block-size: 22px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: transparent;
+    flex: none;
     color: var(--color-muted);
-    cursor: default;
-    opacity: 0;
-    place-items: center;
-    transition:
-      opacity var(--motion-fast) var(--ease-out),
-      background-color var(--motion-fast) var(--ease-out),
-      color var(--motion-fast) var(--ease-out);
   }
 
-  .add:hover,
-  .add:focus-visible {
-    background: var(--row-hover);
-    color: var(--color-text);
-    outline-offset: -2px;
-  }
-
-  .add:focus-visible,
-  .head:hover .add {
-    opacity: 1;
+  .add[aria-busy="true"] {
+    opacity: 0.6;
   }
 
   .rows {
@@ -644,6 +668,31 @@
   /* The desk in front keeps its name clear of its end. */
   :global(.browse-tab:has(> .desk-end) > .tab-open) {
     padding-inline-end: 72px;
+  }
+
+  /* When another desk was last used, where its menu comes on pointing. */
+  .end[data-when] {
+    position: relative;
+  }
+
+  .when {
+    min-inline-size: 22px;
+    padding-inline: 4px;
+    color: var(--color-faint);
+    font-size: var(--text-caption);
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+    white-space: nowrap;
+  }
+
+  .end[data-menu-open] .when,
+  :global(li:is(:hover, :focus-within)) > .end .when {
+    visibility: hidden;
+  }
+
+  .end[data-when] :global(.desk-more) {
+    position: absolute;
+    inset-inline-end: 4px;
   }
 
   /* What an agent is doing on the desk, in a word. */
@@ -808,7 +857,6 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .add,
     .row,
     .end :global(.desk-more) {
       transition: none;

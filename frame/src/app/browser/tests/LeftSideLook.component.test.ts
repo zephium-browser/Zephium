@@ -93,11 +93,9 @@ for (const theme of ["light", "dark"] as const)
     await page.viewport(260, 560);
     document.body.style.cssText = "margin:0;block-size:560px";
     render(LeftSideLook);
-    await expect
-      .element(page.getByRole("button", { name: "Show the pages of Kitchen" }))
-      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Kitchen", exact: true })).toBeVisible();
     // The desk's pages hang from it, and the pages found by one search from that search.
-    // A folded desk keeps its rows hidden, branches and all.
+    // Another desk is one row; its pages stay hidden, branches and all.
     const shown = () => document.querySelectorAll(".desks li:not(.hidden) > .branch").length;
     await expect.poll(shown).toBe(4);
     await new Promise((resolve) => setTimeout(resolve, 500));
