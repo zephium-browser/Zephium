@@ -370,15 +370,15 @@ test("the island's Agents names each coding agent, whether it is here, and attac
     .element(list.getByRole("button", { name: "Attach a running session", exact: true }))
     .toBeVisible();
   await tools.getByRole("button", { name: "Add", exact: true }).click();
-  await expect.element(page.getByRole("list", { name: "Add", exact: true })).toBeVisible();
+  await expect.element(page.getByRole("menu")).toBeVisible();
   expect(page.getByRole("button", { name: /already running/u }).query()).toBeNull();
 });
 
 test("each coding agent opens its own start sheet, and the field stays on Search", async () => {
   agentNative.sessions = [];
   open = await openAgentDesk();
-  const searchMode = open.screen.getByRole("radio", { name: "Search", exact: true });
-  await expect.element(searchMode).toBeChecked();
+  const mode = () => document.querySelector<HTMLElement>(".desk .field")?.dataset.mode;
+  await expect.poll(mode).toBe("search");
   for (const name of ["Codex", "Claude Code"]) {
     await pickCoder(name);
     const sheet = page.getByRole("dialog", { name: "New coding session" });
@@ -386,7 +386,7 @@ test("each coding agent opens its own start sheet, and the field stays on Search
     await expect
       .element(sheet.getByRole("button", { name: new RegExp(`^${name}`, "u") }))
       .toHaveAttribute("aria-pressed", "true");
-    await expect.element(searchMode).toBeChecked();
+    expect(mode()).toBe("search");
     await userEvent.keyboard("{Escape}");
     await expect.element(sheet).not.toBeInTheDocument();
   }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
-  import { Orb, Shimmer } from "$shared/ui/presence";
+  import { Character, Shimmer } from "$shared/ui/presence";
   import type { PageAssistPhaseV1 } from "$shared/ipc/bindings";
 
   let { phase }: { phase: PageAssistPhaseV1 | null } = $props();
@@ -24,7 +24,9 @@
 </script>
 
 <p class="working" role="status">
-  <Orb size={14} /><span class="words"><Shimmer text={words} /></span>
+  <Character kind="lead" mood="working" size={16} /><span class="words"
+    ><Shimmer text={words} /></span
+  >
 </p>
 
 <style>

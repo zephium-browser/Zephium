@@ -18,7 +18,7 @@
   import { runSources } from "../lib/run/sources";
   import { setAgentLive } from "../lib/agent-live.svelte";
   import type { CanvasItem } from "../lib/canvas-model";
-  import { Character, Orb, Shimmer, type Mood } from "$shared/ui/presence";
+  import { Character, Shimmer, type Mood } from "$shared/ui/presence";
   import HostGlyph, { siteMark } from "./cards/HostGlyph.svelte";
   import Icon from "$shared/ui/Icon";
   import {
@@ -490,11 +490,9 @@
 
   /** What the person opened the capsule for; a question takes it whenever it is open. */
   let want = $state<"agents" | "answer" | "next" | null>(null);
-  /** The clipped words opened where they stand: the line itself grows to hold them. */
-  let whole = $state(false);
   let answer = $state("");
   let host = $state<HTMLElement>();
-  /** The headline is one line; when it is clipped its words open the whole of it. */
+  /** The headline is one line; clipped words are read whole in its tooltip. */
   let words = $state<HTMLElement>();
   let clipped = $state(false);
   const panel = $derived(
@@ -519,12 +517,8 @@
   });
   $effect(() => {
     void headline;
-    whole = false;
-  });
-  $effect(() => {
-    void headline;
     const element = words;
-    if (!element || whole) return;
+    if (!element) return;
     const measure = () => (clipped = element.scrollWidth > element.clientWidth);
     void tick().then(measure);
     const observer = new ResizeObserver(measure);
@@ -572,6 +566,8 @@
       working: mark === "live",
       waiting: mark === "waiting",
       line: mark === "live" ? liveWords : headline,
+      told: !resting && calm && (mark === "done" || mark === "stopped"),
+      rest: () => (resting = true),
     });
   });
   $effect(() => {
@@ -584,7 +580,7 @@
     docked && settled && mark !== "waiting" && !remedy && !problem && !refused && !intervention,
   );
   const restKey = $derived(calm ? `${execution?.id ?? ""}:${execution?.status ?? ""}` : null);
-  const REST_MS = 8000;
+  const REST_MS = 5000;
   let hovering = $state(false);
   /**
    * Runs this line saw at work. Only their finish is announced; a run already
@@ -770,12 +766,7 @@
             aria-label={m.work_line_agents()}
             onclick={() => (want = want === "agents" ? null : "agents")}
           >
-            {#if thinking}<Orb size={20} label={m.work_agent_line()} />{:else}<Character
-                kind="lead"
-                mood={face}
-                size={22}
-                label={m.work_agent_line()}
-              />{/if}
+            <Character kind="lead" mood={face} size={22} label={m.work_agent_line()} />
           </button>
           <div class="state">
             {#if waiting}
@@ -799,24 +790,22 @@
               >
             {:else}
               {#key headline}
-                {#if clipped || whole}
-                  <button
-                    type="button"
-                    class="words more"
-                    class:whole
-                    aria-expanded={whole}
-                    onclick={() => (whole = !whole)}
-                    ><span class="text" bind:this={words}>{headline}</span><span
-                      class="turn"
-                      aria-hidden="true"><Icon icon={ArrowDown01Icon} size={12} /></span
-                    ></button
-                  >
-                {:else if thinking}
-                  <span class="words"
+                {#if thinking}
+                  <span class="words" title={clipped ? liveWords : undefined}
                     ><span class="text" bind:this={words}><Shimmer text={liveWords} /></span></span
                   >
+                {:else if showable}
+                  <button
+                    type="button"
+                    class="words told"
+                    title={clipped ? headline : m.work_line_show_answer()}
+                    onclick={showAnswer}
+                    ><span class="text" bind:this={words}>{headline}</span></button
+                  >
                 {:else}
-                  <span class="words"><span class="text" bind:this={words}>{headline}</span></span>
+                  <span class="words" title={clipped ? headline : undefined}
+                    ><span class="text" bind:this={words}>{headline}</span></span
+                  >
                 {/if}
               {/key}
             {/if}
@@ -853,12 +842,6 @@
                 >{remedy.label}</button
               >
             {:else}
-              {#if showable}<button
-                  type="button"
-                  class="action"
-                  title={m.work_line_show_answer()}
-                  onclick={showAnswer}>{m.work_line_show()}</button
-                >{/if}
               {#if nextRows}
                 <!-- The disclosure of the capsule's growth, not a second surface. -->
                 <button
@@ -961,17 +944,17 @@
     padding: 6px 6px 4px;
   }
 
+  /* As wide as what it says, never a blank stretch; long words end in an ellipsis. */
   .docked .line {
     position: relative;
     grid-area: line;
-    inline-size: 300px;
-    max-inline-size: 100%;
+    min-inline-size: min(220px, 100%);
+    max-inline-size: min(360px, 100%);
     padding: 0 12px 0 4px;
-    transition: inline-size var(--motion-slow) var(--ease-spring);
   }
 
   .docked .line[data-shape="told"] {
-    inline-size: 440px;
+    max-inline-size: min(440px, 100%);
   }
 
   .docked .line::after {
@@ -985,12 +968,6 @@
 
   .docked .shown .expand-inner {
     border-block-end: 1px solid var(--color-border);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .docked .line {
-      transition: none;
-    }
   }
 
   .agent-line:not(.docked) .capsule.open .line {
@@ -1044,55 +1021,22 @@
     white-space: nowrap;
   }
 
-  button.more {
-    align-items: center;
-    gap: 4px;
+  button.told {
     padding: 0;
     border: 0;
     background: transparent;
     color: inherit;
     font: inherit;
-    font-size: var(--text-label);
     cursor: default;
   }
 
-  button.more:focus-visible {
+  button.told:hover {
+    color: var(--color-text);
+  }
+
+  button.told:focus-visible {
     outline: 2px solid var(--color-ring);
     outline-offset: 2px;
-  }
-
-  button.more :global(svg),
-  .disclosure :global(svg) {
-    flex: none;
-    transition: rotate var(--motion-base) var(--ease-emphasized);
-  }
-
-  button.more :global(svg) {
-    color: var(--color-muted);
-  }
-
-  button.more[aria-expanded="true"] :global(svg) {
-    rotate: 180deg;
-  }
-
-  /* Opened in place: the words wrap and the island grows to hold them. */
-  button.more.whole {
-    align-items: flex-start;
-    padding-block: 8px;
-    text-align: start;
-  }
-
-  button.more.whole .text {
-    overflow: visible;
-    white-space: normal;
-    line-height: 16px;
-  }
-
-  .turn {
-    display: grid;
-    flex: none;
-    block-size: 16px;
-    place-items: center;
   }
 
   .settled .words {
@@ -1217,7 +1161,9 @@
   }
 
   .disclosure :global(svg) {
+    flex: none;
     rotate: 180deg;
+    transition: rotate var(--motion-base) var(--ease-emphasized);
   }
 
   .disclosure[aria-expanded="true"] :global(svg) {

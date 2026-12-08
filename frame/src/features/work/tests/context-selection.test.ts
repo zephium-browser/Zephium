@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { contextSelection, formatBytes, referencesCanvasBlock } from "../lib/context-selection";
+import { contextSelection, referencesCanvasBlock } from "../lib/context-selection";
 import type { WorkEnvironmentSnapshot, WorkRuntimeProjection } from "$shared/ipc/bindings";
 import { tabFixture } from "$shared/testing/fixtures";
 
@@ -107,12 +107,6 @@ describe("contextSelection", () => {
       items: [],
       tabs: true,
     });
-  });
-
-  test("formats sizes for the manifest", () => {
-    expect(formatBytes(512)).toBe("512 B");
-    expect(formatBytes(2048)).toBe("2.0 KB");
-    expect(formatBytes(20 * 1024)).toBe("20 KB");
   });
 });
 

@@ -295,9 +295,7 @@ test("while the agent is refused, its side of the switch stays quiet and Tab mov
   await expect.poll(() => document.querySelector(".desk textarea")).not.toBeNull();
   const input = document.querySelector<HTMLTextAreaElement>(".desk textarea")!;
   expect(input.closest(".field")?.getAttribute("data-mode")).toBe("search");
-  expect(document.querySelector(".desk [data-field-dock]")?.getAttribute("data-agent")).toBe(
-    "refused",
-  );
+  expect(input.closest(".field")?.getAttribute("data-agent")).toBe("refused");
   input.focus();
   await userEvent.keyboard("{Tab}");
   await expect.poll(() => document.activeElement).not.toBe(input);

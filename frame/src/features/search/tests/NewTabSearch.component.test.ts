@@ -74,7 +74,7 @@ async function mount(props: {
       readonly agent: boolean;
       readonly offered: boolean;
       set: (mode: "search" | "agent") => void;
-      open: (on: boolean) => void;
+      leave?: () => boolean;
     };
     composer: DeskComposer;
   };
@@ -504,6 +504,9 @@ test("the engine menu puts a shortcut's keyword in front of the query", async ()
   expect(screen.container.querySelector("[data-mark]")?.getAttribute("data-mark")).toBe("youtube");
 });
 
+const voiceTool = createRawSnippet(() => ({
+  render: () => `<button type="button" aria-label="Voice">Voice</button>`,
+}));
 const plusTool = createRawSnippet(() => ({
   render: () =>
     '<button type="button" class="plus-tool" aria-label="Add to the request">+</button>',
@@ -537,18 +540,17 @@ async function agentField(
     ...(plus ? { lead: plusTool } : {}),
   };
   const mode = { agent: start === "agent" };
-  const open = vi.fn();
   // The desk owns the switch: a new side reaches the field as a new prop.
-  const ask = () => ({ agent: mode.agent, offered: true, set, open });
+  const ask = () => ({ agent: mode.agent, offered: true, set });
   const set = vi.fn((next: "search" | "agent") => {
     mode.agent = next === "agent";
     void screen.rerender({ desk: { ask: ask(), composer } });
   });
   const screen = await mount({ tabId: "tab-1", desk: { ask: ask(), composer } });
-  return { screen, submit, change, set, open, mode };
+  return { screen, submit, change, set, mode };
 }
 
-const agentInput = () => page.getByRole("combobox", { name: "Ask the agent" });
+const agentInput = () => page.getByRole("combobox", { name: "Ask Zephium" });
 const send = IS_MAC ? "{Meta>}{Enter}{/Meta}" : "{Control>}{Enter}{/Control}";
 
 test("the field submits Agent words to the desk composer and keeps refused text", async () => {
@@ -635,37 +637,57 @@ test("the field's end says what Enter would do: switch while empty, send once th
   expect(trail().querySelector(".switch-hint")).toBeNull();
   screen.unmount();
 
+  // An empty ask ends with the voice, never the hint: Tab still switches back.
   const agent = await agentField(null, "agent");
-  expect(agent.screen.container.querySelector(".trail .switch-hint")).not.toBeNull();
+  expect(agent.screen.container.querySelector(".trail .switch-hint")).toBeNull();
+  await expect.element(agentInput()).toHaveAttribute("placeholder", "Ask Zephium…");
   await agentInput().fill("Compare the tide tables");
   await agent.screen.getByRole("button", { name: "Send", exact: true }).click();
   await expect.poll(() => agent.submit.mock.calls.length).toBe(1);
 });
 
-test("the dock opens into its strip while the field is in use; Escape folds it, then lets go", async () => {
-  const { screen, open } = await agentField(null, "search", { plus: true });
+test("the field is one slab: its engine or model inside it, and nothing opens below it", async () => {
+  const { screen, set } = await agentField(null, "search", { plus: true });
   const field = page.getByRole("combobox");
-  const strip = () => screen.container.querySelector<HTMLElement>(".strip")!;
-  expect(screen.container.querySelector(".lead .glass")).not.toBeNull();
+  const side = () => screen.container.querySelector<HTMLElement>(".bar .side")!;
+  expect(side()).not.toBeNull();
+  expect(side().getAttribute("aria-label")).toBe("Engine and model");
+  expect(screen.container.querySelector(".strip, [role='radio']")).toBeNull();
   await field.click();
-  await expect.poll(() => strip().dataset.open).toBe("true");
-  expect(open).toHaveBeenLastCalledWith(true);
-  expect(screen.container.querySelector(".trail .switch-hint")?.textContent).toContain("to switch");
-  expect(screen.container.querySelector(".strip .engine-chip")).not.toBeNull();
+  expect(screen.container.querySelector(".strip")).toBeNull();
+
+  // The hint is a control: a click turns the field to Agent and keeps the words' focus.
+  await screen.getByRole("button", { name: "Switch to Agent" }).click();
+  expect(set).toHaveBeenLastCalledWith("agent");
+  await expect.element(agentInput()).toHaveFocus();
+  expect(side().querySelector(".engine-chip")).toBeNull();
 
   await userEvent.keyboard("{Escape}");
-  await expect.poll(() => strip().dataset.open).toBe("false");
-  expect(open).toHaveBeenLastCalledWith(false);
-  expect(strip().inert).toBe(true);
-  await expect.element(field).toHaveFocus();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(field).not.toHaveFocus();
+  await expect.element(agentInput()).not.toHaveFocus();
+});
 
-  await field.click();
-  await expect.poll(() => strip().dataset.open).toBe("true");
-  document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-  document.body.focus();
-  await expect.poll(() => strip().dataset.open).toBe("false");
+test("a voice the composer offers ends an empty ask, and words replace it with Send", async () => {
+  const draft = new SvelteMap<string, string>([["text", ""]]);
+  const composer: DeskComposer = {
+    get text() {
+      return draft.get("text")!;
+    },
+    busy: false,
+    disabled: false,
+    placeholder: "Ask for anything",
+    change: (value) => draft.set("text", value),
+    submit: vi.fn(async () => null),
+    dictate: () => {},
+    voice: voiceTool,
+  };
+  const screen = await mount({
+    tabId: "tab-1",
+    desk: { ask: { agent: true, offered: true, set: vi.fn() }, composer },
+  });
+  await expect.element(screen.getByRole("button", { name: "Voice" })).toBeVisible();
+  await agentInput().fill("Plan a weekend");
+  await expect.element(screen.getByRole("button", { name: "Send", exact: true })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Voice" }).query()).toBeNull();
 });
 
 test("on a desk Search leads with its glass and Agent with the desk's +; without a desk the engine does", async () => {
@@ -682,7 +704,7 @@ test("on a desk Search leads with its glass and Agent with the desk's +; without
   const bare = await mount({ tabId: "tab-1" });
   expect(bare.container.querySelector(".lead .glass")).toBeNull();
   expect(bare.container.querySelector(".lead .engine")).not.toBeNull();
-  expect(bare.container.querySelector(".strip")).toBeNull();
+  expect(bare.container.querySelector(".side")).toBeNull();
 });
 
 test("without a desk the field keeps one line and its engine at the start", async () => {
@@ -692,7 +714,7 @@ test("without a desk the field keeps one line and its engine at the start", asyn
   await field.click();
   await userEvent.keyboard("cats{Shift>}{Enter}{/Shift}");
   expect((field.element() as HTMLTextAreaElement).value).toBe("cats");
-  expect(screen.container.querySelector(".strip")).toBeNull();
+  expect(screen.container.querySelector(".side")).toBeNull();
   await expect
     .element(screen.getByRole("button", { name: "Search engine and shortcuts" }))
     .toBeVisible();
@@ -748,11 +770,11 @@ const visit = (title: string, url: string): SearchResult => ({
   action: { type: "OpenUrl", url },
 });
 
-/** A desk whose agent cannot take a request: the field keeps its dock and strip. */
+/** A desk whose agent cannot take a request: the field stays a search field on its slab. */
 async function refusedDesk() {
   const set = vi.fn();
   const leave = vi.fn(() => false);
-  const ask = { agent: false, offered: false, set, open: vi.fn(), leave };
+  const ask = { agent: false, offered: false, set, leave };
   const screen = await mount({ tabId: "tab-1", desk: { ask, composer: null as never } });
   return { screen, set, leave };
 }
@@ -817,7 +839,7 @@ test("Agent's + attaches what goes with the request, and Backspace at the start 
     attach,
   };
   const mode = { agent: true };
-  const ask = () => ({ agent: mode.agent, offered: true, set, open: vi.fn() });
+  const ask = () => ({ agent: mode.agent, offered: true, set });
   const set = vi.fn((next: "search" | "agent") => {
     mode.agent = next === "agent";
     void screen.rerender({ desk: { ask: ask(), composer } });

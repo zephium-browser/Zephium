@@ -307,11 +307,10 @@ for (const theme of ["light", "dark"])
         .poll(() => context.isPointInPath(new Path2D(contour()), middle, 100, "evenodd"))
         .toBe(true);
       const clip = new Path2D(contour());
-      // The notch the field stands in, and under its middle the dock hanging from it,
-      // folded or opened into its strip as the field takes the keyboard.
+      // The notch the field stands in, one slab: nothing hangs under its middle.
       expect(context.isPointInPath(clip, middle, 26, "evenodd")).toBe(false);
       expect(context.isPointInPath(clip, middle - 200, 40, "evenodd")).toBe(false);
-      expect(context.isPointInPath(clip, middle, 76, "evenodd")).toBe(false);
+      expect(context.isPointInPath(clip, middle, 64, "evenodd")).toBe(true);
       expect(context.isPointInPath(clip, middle, 100, "evenodd")).toBe(true);
       expect(context.isPointInPath(clip, middle - 270, 54, "evenodd")).toBe(true);
       await settle();
@@ -785,24 +784,25 @@ async function openOnDesk(options: WindowState = {}) {
 
 const searchField = () =>
   page.getByRole("combobox", { name: "Search the web or enter an address" });
-const agentSide = () => page.getByRole("radio", { name: "Agent", exact: true });
+const fieldMode = () => document.querySelector<HTMLElement>(".desk .field")?.dataset.mode;
+const fieldAgent = () => document.querySelector<HTMLElement>(".desk .field")?.dataset.agent;
 // The platform is mocked as macOS above.
 const flip = "{Meta>}/{/Meta}";
 const markCount = () => document.querySelectorAll(".desk .field .zephium-tile").length;
 
-test("⌘/ turns the dock's switch; Search leads with its glass and Agent with the +", async () => {
+test("⌘/ turns the field; Search leads with its glass and Agent with the +", async () => {
   await openOnDesk();
   const field = searchField();
-  await expect.element(agentSide()).toHaveAttribute("aria-checked", "false");
+  await expect.poll(fieldMode).toBe("search");
   expect(markCount()).toBe(0);
   await expect.poll(() => document.querySelector(".desk .field .lead .glass")).not.toBeNull();
   expect(document.querySelector(".desk .field .lead[data-plus]")).toBeNull();
   await field.click();
   await userEvent.keyboard(flip);
-  const ask = page.getByRole("combobox", { name: "Ask the agent" });
+  const ask = page.getByRole("combobox", { name: "Ask Zephium" });
   await expect.element(ask).toHaveFocus();
-  await expect.element(ask).toHaveAttribute("placeholder", "Ask an agent");
-  await expect.element(agentSide()).toHaveAttribute("aria-checked", "true");
+  await expect.element(ask).toHaveAttribute("placeholder", "Ask Zephium…");
+  await expect.poll(fieldMode).toBe("agent");
   // Agent never leads with Search's glass; its + comes with the desk's composer.
   await expect.poll(() => document.querySelector(".desk .field .lead .glass")).toBeNull();
   // Our agent is its character, never the old two-half mark.
@@ -810,22 +810,25 @@ test("⌘/ turns the dock's switch; Search leads with its glass and Agent with t
 
   await userEvent.keyboard(flip);
   await expect.element(field).toHaveFocus();
-  await expect.element(agentSide()).toHaveAttribute("aria-checked", "false");
+  await expect.poll(fieldMode).toBe("search");
   await expect.poll(() => document.querySelector(".desk .field .lead .glass")).not.toBeNull();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(field).toHaveFocus();
+  // Nothing folds first: an empty field lets go on the first Escape.
   await userEvent.keyboard("{Escape}");
   await expect.element(field).not.toHaveFocus();
-  await expect.element(agentSide()).toHaveAttribute("aria-checked", "false");
+  await expect.poll(fieldMode).toBe("search");
 });
 
 test("a private window keeps the agent's side quiet, says why, and reads no agent", async () => {
   await open({ private: true, tabs: [TABS[0]!] });
   await expect.element(searchField()).toBeVisible();
-  await expect.element(agentSide()).toBeDisabled();
-  expect(document.querySelector("[data-field-dock]")?.getAttribute("title")).toBe(
-    "An agent can't work on a desk yet.",
-  );
+  await expect.poll(fieldAgent).toBe("refused");
+  // No hint offers what cannot be had; asking for the agent says why, once, in place.
+  expect(document.querySelector(".desk .field .switch-hint")).toBeNull();
+  await searchField().fill("plan a weekend");
+  await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+  await expect
+    .element(page.getByRole("status").filter({ hasText: "An agent can't work on a desk yet." }))
+    .toBeVisible();
   await expect.poll(markCount).toBe(0);
   expect(native.agentCall).not.toHaveBeenCalled();
 });
@@ -833,14 +836,14 @@ test("a private window keeps the agent's side quiet, says why, and reads no agen
 test("switching AI off turns the switch back to search and leaves the agent's side quiet", async () => {
   await preferences.init();
   await openOnDesk();
-  await expect.element(agentSide()).toHaveAttribute("aria-checked", "false");
+  await expect.poll(fieldMode).toBe("search");
   await searchField().click();
   await userEvent.keyboard(flip);
-  await expect.element(agentSide()).toHaveAttribute("aria-checked", "true");
+  await expect.poll(fieldMode).toBe("agent");
   emitNativeEvent("uiCommand", "preference.ai.enabled=false");
   await expect.poll(preferences.aiEnabled).toBe(false);
-  await expect.element(agentSide()).toHaveAttribute("aria-checked", "false");
-  await expect.element(agentSide()).toBeDisabled();
+  await expect.poll(fieldMode).toBe("search");
+  await expect.poll(fieldAgent).toBe("refused");
   await expect.element(searchField()).toHaveFocus();
   await expect.poll(markCount).toBe(0);
 });

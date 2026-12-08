@@ -1,12 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  groundPath,
-  notchShape,
-  notchWidth,
-  roundedRect,
-  tabShape,
-  type Notch,
-} from "../lib/ground";
+import { groundPath, notchShape, notchWidth, roundedRect, type Notch } from "../lib/ground";
 
 const NOTCH: Notch = { width: 600, height: 64, radius: 20, flare: 12 };
 
@@ -80,32 +73,5 @@ describe("roundedRect", () => {
       "M26 20H94A16 16 0 0 1 110 36V44A16 16 0 0 1 94 60H26A16 16 0 0 1 10 44V36A16 16 0 0 1 26 20Z",
     );
     expect(roundedRect(0, 0, 40, 20, 99)).toContain("A10 10");
-  });
-});
-
-describe("the notch's tab", () => {
-  const tab = { width: 168, height: 30, radius: 12, fillet: 10 };
-
-  it("hangs from the middle of the notch's foot, joined by inner curves", () => {
-    const path = groundPath(1000, 800, { ...NOTCH, tab });
-    expect(path).toContain(
-      "A20 20 0 0 0 220 64H406A10 10 0 0 1 416 74V82A12 12 0 0 0 428 94H572A12 12 0 0 0 584 82V74A10 10 0 0 1 594 64H780",
-    );
-  });
-
-  it("is the same outline alone, shut along the notch's foot", () => {
-    expect(tabShape(1000, 800, { ...NOTCH, tab })).toBe(
-      "M406 64A10 10 0 0 1 416 74V82A12 12 0 0 0 428 94H572A12 12 0 0 0 584 82V74A10 10 0 0 1 594 64Z",
-    );
-  });
-
-  it("never reaches past the notch's own corners", () => {
-    const wide = groundPath(1000, 800, { ...NOTCH, tab: { ...tab, width: 2000 } });
-    expect(wide).toContain("A20 20 0 0 0 220 64H220A10 10 0 0 1 230 74");
-    expect(wide).toContain("A10 10 0 0 1 780 64H780");
-  });
-
-  it("is left out without a tab", () => {
-    expect(tabShape(1000, 800, NOTCH)).toBe("");
   });
 });

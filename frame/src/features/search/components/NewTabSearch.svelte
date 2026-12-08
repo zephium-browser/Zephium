@@ -19,13 +19,14 @@
   import { parkCaret } from "$shared/lib/parked-caret";
   import type { OperationDisposition } from "$shared/ipc/bindings";
 
-  /** What the desk tells its field: the switch's side, whether an agent is
-   *  offered, and where the keyboard goes down onto the desk. */
+  /** What the desk tells its field: whether it asks the agent, whether an
+   *  agent is offered, and where the keyboard goes down onto the desk. */
   type DeskAsk = {
     readonly agent: boolean;
     readonly offered: boolean;
+    /** Why no agent is offered here, said when the person asks for one. */
+    readonly refusal?: string | null;
     set: (mode: "search" | "agent") => void;
-    open: (on: boolean) => void;
     /** ArrowDown with no list: true where the desk took the keyboard itself. */
     leave?: () => boolean;
   };
@@ -58,9 +59,9 @@
     /** Which way the suggestions open: up from a field at the window's foot. */
     opens?: "down" | "up";
     /**
-     * Set on the desk: its switch between a search and the agent, and the
-     * agent's composer, which takes the words on Enter while the switch is on
-     * Agent and on ⌘Enter always. The picker chooses which agent that is.
+     * Set on the desk: whether the field searches or asks the agent, and the
+     * agent's composer, which takes the words on Enter in Agent mode and on
+     * ⌘Enter always. The picker chooses which agent that is.
      */
     desk?: { ask: DeskAsk; composer: FieldComposer | null; picker?: Snippet } | null;
     agentFocus?: number;
@@ -87,8 +88,9 @@
     ),
   });
 
-  /** On a desk the field has its dock and grows with its lines, agent or not. */
+  /** On a desk the field is one slab: its engine or model inside, and it grows with its lines. */
   let docked = $derived(!!desk);
+  let barWidth = $state(0);
   /** An agent can take a request here. */
   let offered = $derived(!!desk?.ask.offered);
   let asking = $derived(offered && !!desk?.ask.agent);
@@ -212,17 +214,6 @@
   // A parked caret stands in for the focus, so the field keeps its awake look.
   let parked = $state(false);
   let value = $derived(asking ? said : surface.query);
-
-  /** In use: the dock is open into its strip until the person goes elsewhere or presses Escape. */
-  let engaged = $state(false);
-  let folded = $state(false);
-  let strip = $derived(docked && engaged && !folded);
-  $effect(() => {
-    const ask = desk?.ask;
-    const on = strip;
-    untrack(() => ask?.open(on));
-  });
-  $effect(() => () => untrack(() => desk)?.ask.open(false));
 
   /** A line of the field, and the most it grows to before it scrolls. */
   const LINE = 22;
@@ -348,10 +339,7 @@
   function escape(event: KeyboardEvent) {
     // Only a list or words in the field are put away first; an empty field goes on.
     if (!asking && (visible || surface.query) && surface.dismiss()) event.preventDefault();
-    else if (strip) {
-      event.preventDefault();
-      folded = true;
-    } else if (docked) {
+    else if (docked) {
       event.preventDefault();
       // Focus first releases a parked caret, so letting go leaves no caret behind.
       input?.focus();
@@ -397,7 +385,7 @@
       if (primary(event) && docked) {
         // ⌘Enter always means the agent; where there is none it says why.
         if (composer && !composer.disabled) toAgent();
-        else say(m.field_agents_off());
+        else say(desk?.ask.refusal ?? m.field_agents_off());
       } else if (asking) {
         if (!event.altKey) void send();
       }
@@ -439,34 +427,26 @@
     }
   }
 
+  /** The hint at the field's end turns it to Agent, as Tab would, and leaves the keyboard here. */
+  function toAgentMode() {
+    desk?.ask.set("agent");
+    input?.focus();
+  }
+
   function changed(next: string) {
-    folded = false;
     if (asking) {
       composer?.change(next);
       refusal = null;
     } else surface.changed(next);
   }
 
-  /** The desk's switch, and floating panels the strip opens, keep it open. */
+  /** Floating panels the field opens: focus held there is still the field's. */
   const FLOATING =
-    '[data-field-dock], [data-popover-content], [data-menu-content], [role="menu"], [role="dialog"], [role="listbox"]';
-  const away = (target: EventTarget | null) =>
-    target instanceof Element && !root.contains(target) && !target.closest(FLOATING);
+    '[data-popover-content], [data-menu-content], [role="menu"], [role="dialog"], [role="listbox"]';
 
   onMount(() => {
-    const engage = (event: Event) => {
-      if (root.contains(event.target as Node)) {
-        engaged = true;
-        folded = false;
-      } else if (away(event.target)) engaged = false;
-    };
-    const leave = (event: Event) => {
-      if (away(event.target)) engaged = false;
-    };
-    document.addEventListener("focusin", engage);
-    document.addEventListener("pointerdown", leave, true);
-    // A desk opens with its field in use, its engine or model in the dock, however it was
-    // reached: from a row or New desk on the left side as much as from a key.
+    // A desk opens with its field in use however it was reached: from a row or
+    // New desk on the left side as much as from a key.
     const held = document.activeElement;
     const fromSide =
       docked &&
@@ -492,8 +472,6 @@
     const stop = surface.mount();
     const unpark = input ? parkCaret(input, (next) => (parked = next)) : () => {};
     return () => {
-      document.removeEventListener("focusin", engage);
-      document.removeEventListener("pointerdown", leave, true);
       window.removeEventListener("resize", resized);
       unpark();
       stop();
@@ -516,7 +494,13 @@
     surface.blurred();
   }}
 >
-  <div class="bar" role="search" data-glass-text>
+  <div
+    class="bar"
+    role="search"
+    data-glass-text
+    data-narrow={(docked && barWidth > 0 && barWidth <= 420) || undefined}
+    bind:clientWidth={barWidth}
+  >
     <label class="sr-only" for={uid}
       >{asking
         ? m.desk_agent_ask()
@@ -525,7 +509,7 @@
           : m.search_web()}</label
     >
     <!-- On a desk Search leads with its glass and Agent with the + for what goes with the
-         request; the engine and the model wait in the dock below. -->
+         request; the engine or the model stands inside the slab, before its end. -->
     <span class="lead" data-plus={(asking && (!!attach || !!plus)) || undefined}
       >{#if asking && attach}<AttachMenu
           offered={attach.offered}
@@ -556,7 +540,7 @@
       placeholder={asking
         ? composer?.continuing
           ? composer.placeholder
-          : m.desk_field_agent_placeholder()
+          : m.assist_placeholder()
         : m.search_web_short()}
       role="combobox"
       aria-controls="newtab-search-results"
@@ -592,6 +576,17 @@
         else surface.compositionEnd(text);
       }}></textarea>
     {#if docked}
+      <!-- Search's engine or Agent's model, inside the slab. -->
+      <span class="side" role="group" aria-label={m.desk_field_strip()}>
+        {#if asking}{#if composer && !composer.disabled}{@render composer.model?.()}{/if}{:else}<EngineMenu
+            query={surface.query}
+            awake
+            chip
+            {loadMenu}
+            {onsettings}
+            onpick={picked}
+          />{/if}
+      </span>
       <!-- The end of the field says what Enter would do: switch while empty, send once there
            are words, and the voice for an empty ask. -->
       <span class="trail">
@@ -609,8 +604,13 @@
             }}
           />{:else if asking && composer && !composer.disabled && (composer.voice ?? composer.trail)}{@render (
             composer.voice ?? composer.trail
-          )?.()}{:else if offered && !chips.length}<span class="switch-hint"
-            ><KeyHint keys={["Tab"]} />{m.desk_field_switch_hint()}</span
+          )?.()}{:else if offered && !asking && !chips.length}<button
+            type="button"
+            class="switch-hint"
+            aria-label={m.desk_field_switch_to_agent()}
+            title={m.desk_field_switch_to_agent()}
+            onpointerdown={(event) => event.preventDefault()}
+            onclick={toAgentMode}><KeyHint keys={["Tab"]} />{m.desk_field_switch_hint()}</button
           >{/if}
       </span>
     {:else if value}
@@ -627,27 +627,6 @@
     {/if}
   </div>
 
-  {#if docked}
-    <div
-      class="strip"
-      role="group"
-      aria-label={m.desk_field_strip()}
-      data-open={strip}
-      inert={!strip}
-    >
-      <!-- Search's engine or Agent's model. -->
-      <div class="side start">
-        {#if asking}{#if composer && !composer.disabled}{@render composer.model?.()}{/if}{:else}<EngineMenu
-            query={surface.query}
-            awake
-            chip
-            {loadMenu}
-            {onsettings}
-            onpick={picked}
-          />{/if}
-      </div>
-    </div>
-  {/if}
   {#if needs && !note}
     <p class="refusal needs" role="status">
       <span>{needs.text}</span><Button size="compact" variant="secondary" onclick={needs.act}
@@ -775,15 +754,36 @@
     animation: send-in var(--motion-fast) var(--ease-out);
   }
 
+  /* Says what Tab does, and does it under the pointer too. */
   .switch-hint {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding-inline-end: 8px;
+    block-size: 28px;
+    margin-inline-end: 4px;
+    padding-inline: 4px 8px;
+    border: 0;
+    border-radius: var(--radius-control-compact);
+    background: transparent;
     color: var(--color-faint);
+    font: inherit;
     font-size: var(--text-label);
     white-space: nowrap;
+    cursor: default;
     animation: send-in var(--motion-fast) var(--ease-out);
+    transition:
+      background-color var(--motion-fast) var(--ease-out),
+      color var(--motion-fast) var(--ease-out);
+  }
+
+  .switch-hint:hover {
+    background: var(--color-fill);
+    color: var(--color-muted);
+  }
+
+  .switch-hint:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 0;
   }
 
   @keyframes send-in {
@@ -839,53 +839,29 @@
     color: var(--color-faint);
   }
 
-  /* The dock's strip: what goes with the request either side of the desk's
-     switch, which stands in the gap between them. */
-  .strip {
-    position: absolute;
-    z-index: 1;
-    inset-block-start: 100%;
-    inset-inline: var(--dock-inset, 30px);
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) var(--dock-switch, 168px) minmax(0, 1fr);
-    align-items: center;
-    block-size: var(--dock-height, 40px);
-    opacity: 0;
-    transition: opacity var(--motion-fast) var(--ease-out);
-  }
-
-  .strip[data-open="true"] {
-    opacity: 1;
-    transition-delay: 80ms;
-  }
-
+  /* The engine or the model, inside the slab before its end: named while there
+     is room, its mark alone where the field is narrow. */
   .side {
     display: flex;
+    flex: 0 1 auto;
     align-items: center;
-    gap: 2px;
+    justify-content: flex-end;
     min-inline-size: 0;
-    container-type: inline-size;
+    max-inline-size: 44%;
+    block-size: 52px;
   }
 
-  /* Too narrow to name the model whole: its mark alone, never a clipped letter. */
-  @container (max-width: 132px) {
-    .side :global(.model-trigger .trigger-name) {
-      display: none;
-    }
-  }
-
-  .start {
-    grid-column: 1;
-    justify-content: flex-start;
-    padding-inline-start: 6px;
+  /* A narrow field keeps the engine's and the model's marks, not their names. Measured, not a
+     container query: containment would make the bar hold its panels and clip them. */
+  .bar[data-narrow] .side :global(:is(.model-trigger .trigger-name, .engine-chip .name)) {
+    display: none;
   }
 
   .side :global(.agent-tools) {
     min-inline-size: 0;
   }
 
-  /* The model sits in the strip at its height, named alone and as quiet as the
-     agent beside the switch: its effort is one press away in the picker. */
+  /* The model is named alone and quiet: its effort is one press away in the picker. */
   .side :global(.model-trigger) {
     flex-shrink: 1;
     min-inline-size: 0;
@@ -912,7 +888,7 @@
   .below {
     position: absolute;
     z-index: 1;
-    inset-block-start: calc(100% + var(--dock-height, 0px) + 10px);
+    inset-block-start: calc(100% + 10px);
     inset-inline: 18px;
     display: flex;
     justify-content: center;
@@ -921,7 +897,7 @@
   .refusal {
     position: absolute;
     z-index: 1;
-    inset-block-start: calc(100% + var(--dock-height, 0px) + 10px);
+    inset-block-start: calc(100% + 10px);
     inset-inline: 18px;
     margin: 0;
     padding: 7px 12px;
@@ -962,7 +938,7 @@
     --gap: 6px;
 
     position: absolute;
-    inset-block-start: calc(100% + var(--dock-height, 0px) + var(--gap));
+    inset-block-start: calc(100% + var(--gap));
     inset-inline: 0;
     z-index: 1;
     max-block-size: var(--available);
@@ -1080,10 +1056,6 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .strip {
-      transition: none;
-    }
-
     .trail :global(.icon-button[data-variant="solid"]),
     .switch-hint {
       animation-name: fade-in;
@@ -1114,7 +1086,7 @@
     }
   }
 
-  :global(:root[data-reduce-motion="true"]) :is(.strip, .sheet[data-measured="true"]) {
+  :global(:root[data-reduce-motion="true"]) .sheet[data-measured="true"] {
     transition: none;
   }
 

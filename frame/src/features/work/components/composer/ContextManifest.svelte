@@ -1,7 +1,8 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import type { IconSvgElement } from "@hugeicons/svelte";
   import type {
-    WorkContextDisclosureV1,
+    WorkContextItemKind,
     WorkContextPurpose,
     WorkContextSelectionV1,
     WorkFailureV1,
@@ -9,29 +10,40 @@
   import { commands } from "$shared/ipc/bindings";
   import { observe } from "$shared/lib/observe";
   import Icon from "$shared/ui/Icon";
-  import { ArrowDown01Icon, Link04Icon } from "../../lib/icons";
-  import ContextManifestList from "./ContextManifestList.svelte";
+  import {
+    Alert02Icon,
+    BrowserIcon,
+    Cancel01Icon,
+    CheckListIcon,
+    CubeIcon,
+    Doc01Icon,
+    GlobalIcon,
+    Note01Icon,
+    Target01Icon,
+  } from "../../lib/icons";
   import * as m from "$shared/i18n/messages";
   let {
     profile,
     selection,
     purpose,
-    opens = "up",
     onreview,
+    onremove,
   }: {
     profile: string;
     selection: WorkContextSelectionV1;
     purpose: WorkContextPurpose;
-    opens?: "up" | "down";
     /** Whether the admitted selection needs the reviewed-plan route. */
     onreview?: (required: boolean) => void;
+    /** Takes one object, or with no id the whole selection, out of the request. */
+    onremove?: (element?: string) => void;
   } = $props();
+  const SHOWN = 2;
+  type Item = { element: string; kind: WorkContextItemKind; title: string };
   let preview = $state.raw<
     | { kind: "pending" }
-    | { kind: "admitted"; disclosure: WorkContextDisclosureV1 }
+    | { kind: "admitted"; items: Item[]; review: boolean }
     | { kind: "refused"; error: WorkFailureV1 | "transport" }
   >({ kind: "pending" });
-  let open = $state(false);
   const key = $derived(JSON.stringify([profile, purpose, selection]));
   $effect(() => {
     void key;
@@ -51,30 +63,42 @@
         return;
       }
       const value = result.value;
-      preview = value;
-      onreview?.(
-        value.kind === "admitted" &&
-          value.disclosure.items.some((item) => item.visibility === "private"),
-      );
+      if (value.kind !== "admitted") {
+        preview = value;
+        onreview?.(false);
+        return;
+      }
+      const all = value.disclosure.items;
+      const required = all.some((item) => item.visibility === "private");
+      preview = {
+        kind: "admitted",
+        items: all
+          .filter((item) => !item.implicit)
+          .map(({ element, kind, title }) => ({ element, kind, title })),
+        review: required && currentPurpose === "public_read",
+      };
+      onreview?.(required);
     })();
     return () => lifetime.abort();
   });
-  const requiresReview = $derived(
-    preview.kind === "admitted" &&
-      purpose === "public_read" &&
-      preview.disclosure.items.some((item) => item.visibility === "private"),
+  const marks: Record<WorkContextItemKind, IconSvgElement> = {
+    note: Note01Icon,
+    task: CheckListIcon,
+    object: CubeIcon,
+    tab: BrowserIcon,
+    objective: Target01Icon,
+    artifact: Doc01Icon,
+    subject: Target01Icon,
+    finding: Doc01Icon,
+    source: GlobalIcon,
+    decision: CheckListIcon,
+  };
+  const items = $derived(preview.kind === "admitted" ? preview.items : []);
+  const note = $derived(
+    preview.kind === "admitted" && preview.review ? m.work_context_review_note() : undefined,
   );
-  const count = $derived(
-    preview.kind === "admitted"
-      ? preview.disclosure.items.filter((item) => !item.implicit).length
-      : selection.items.length,
-  );
-  /** What the selection is, said in full to assistive technology and on hover. */
-  const said = $derived.by(() => {
-    if (failure) return failure;
-    if (preview.kind === "pending") return m.work_context_preparing();
-    return count === 1 ? m.work_context_using_one() : m.work_context_using({ count });
-  });
+  const rest = $derived(items.slice(SHOWN));
+  const named = (item: Item) => item.title || m.work_env_untitled_tab();
   const failure = $derived.by(() => {
     if (preview.kind !== "refused") return null;
     switch (preview.error) {
@@ -88,114 +112,159 @@
   });
 </script>
 
-<!-- A compact chip in the field: what goes with the ask, opened above it, never a line of its own. -->
-<div class="context-manifest" class:review={requiresReview} class:failed={!!failure}>
-  <button
-    type="button"
-    class="summary"
-    aria-expanded={open}
-    aria-label={said}
-    title={requiresReview ? `${said}. ${m.work_context_review_note()}` : said}
-    onclick={() => (open = !open)}
-    disabled={preview.kind !== "admitted"}
-  >
-    <Icon icon={Link04Icon} size={13} />
-    <span class="count"
-      >{failure
-        ? failure
-        : count === 1
-          ? m.work_context_chip_one()
-          : m.work_context_chip({ count })}</span
-    >
-    {#if preview.kind === "admitted"}<span class="chevron" class:open
-        ><Icon icon={ArrowDown01Icon} size={12} /></span
+{#snippet chip(label: string, mark: IconSvgElement, element?: string)}
+  <span class="chip" class:review={!!note} title={note ? `${label}. ${note}` : label}>
+    <span class="mark" aria-hidden="true"><Icon icon={mark} size={14} /></span>
+    <span class="label" dir="auto">{label}</span>
+    {#if onremove}<button
+        type="button"
+        class="remove"
+        aria-label={m.field_remove({ name: label })}
+        onpointerdown={(event) => event.preventDefault()}
+        onclick={() => onremove?.(element)}
+        ><Icon icon={Cancel01Icon} size={12} strokeWidth={2} /></button
       >{/if}
-  </button>
-  {#if open && preview.kind === "admitted"}
-    <div class="details" data-opens={opens}>
-      {#if requiresReview}<p class="note">{m.work_context_review_note()}</p>{/if}
-      <ContextManifestList disclosure={preview.disclosure} compact />
-    </div>
-  {/if}
-</div>
+  </span>
+{/snippet}
+
+<!-- What goes with the ask: each object a chip, its mark and its name. -->
+{#if failure || items.length}
+  <span
+    class="context-manifest"
+    role="list"
+    aria-label={items.length === 1
+      ? m.work_context_using_one()
+      : m.work_context_using({ count: items.length })}
+  >
+    {#if failure}
+      <span role="listitem" class="failed">{@render chip(failure, Alert02Icon)}</span>
+    {:else}
+      {#each items.slice(0, SHOWN) as item (item.element)}
+        <span role="listitem">{@render chip(named(item), marks[item.kind], item.element)}</span>
+      {/each}
+      {#if rest.length}<span role="listitem" class="more" title={rest.map(named).join(", ")}
+          >+{rest.length}</span
+        >{/if}
+    {/if}
+  </span>
+{/if}
 
 <style>
   .context-manifest {
-    position: relative;
     display: inline-flex;
-    flex: none;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: 4px;
+    min-inline-size: 0;
   }
 
-  .count {
-    max-inline-size: 180px;
+  .context-manifest > span {
+    display: inline-flex;
+    min-inline-size: 0;
+  }
+
+  .chip {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    box-sizing: border-box;
+    min-inline-size: 0;
+    max-inline-size: 168px;
+    block-size: 24px;
+    padding-inline: 7px 9px;
+    border-radius: var(--radius-inset);
+    background: var(--color-fill);
+    color: var(--color-label-secondary);
+    font-size: var(--text-label);
+    line-height: 16px;
+  }
+
+  .failed .chip {
+    max-inline-size: 260px;
+  }
+
+  .chip .mark {
+    display: grid;
+    flex: none;
+    place-items: center;
+    inline-size: 14px;
+    block-size: 14px;
+    transition: opacity var(--motion-instant) var(--ease-out);
+  }
+
+  .chip.review .mark,
+  .failed .chip .mark {
+    color: var(--color-warning);
+  }
+
+  .label {
+    min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .summary {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    block-size: 26px;
-    padding: 0 10px 0 8px;
+  /* The cross takes the mark's place, so nothing moves when it shows. */
+  .chip .remove {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 4px;
+    display: grid;
+    place-items: center;
+    inline-size: 20px;
+    padding: 0;
     border: 0;
-    border-radius: var(--radius-capsule);
+    border-radius: var(--radius-swatch);
+    background: transparent;
+    color: var(--color-text);
+    opacity: 0;
+    cursor: default;
+    transition: opacity var(--motion-instant) var(--ease-out);
+  }
+
+  .chip .remove:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 0;
+  }
+
+  .chip:hover .remove,
+  .chip .remove:focus-visible {
+    opacity: 1;
+  }
+
+  .chip:hover:has(.remove) .mark,
+  .chip:has(.remove:focus-visible) .mark {
+    opacity: 0;
+  }
+
+  .more {
+    flex: none;
+    align-items: center;
+    block-size: 24px;
+    padding-inline: 7px;
+    border-radius: var(--radius-inset);
     background: var(--color-fill);
     color: var(--color-muted);
-    font: inherit;
-    font-size: var(--text-caption);
-    cursor: default;
-    justify-self: start;
+    font-size: var(--text-label);
+    font-variant-numeric: tabular-nums;
   }
 
-  .review .summary {
-    color: var(--color-warning);
+  @media (prefers-reduced-motion: reduce) {
+    .chip .mark,
+    .chip .remove {
+      transition: none;
+    }
   }
 
-  .failed .summary {
-    color: var(--color-danger);
+  :global(:root[data-reduce-motion="true"]) :is(.chip .mark, .chip .remove) {
+    transition: none;
   }
 
-  .summary:hover:not(:disabled) {
-    background: var(--color-fill-hover);
-    color: var(--color-text);
-  }
-
-  .chevron {
-    display: inline-flex;
-    transition: rotate var(--motion-fast) var(--ease-smooth);
-  }
-
-  .chevron.open {
-    rotate: 180deg;
-  }
-
-  .note {
-    margin: 0 0 6px;
-    color: var(--color-warning);
-    font-size: 11.5px;
-  }
-
-  .details {
-    position: absolute;
-    inset-inline-start: 0;
-    z-index: 10;
-    inline-size: 320px;
-    max-block-size: 280px;
-    overflow: auto;
-    padding: 8px 10px;
-    border-radius: var(--radius-row);
-    background: var(--color-float);
-    box-shadow: var(--shadow-menu);
-  }
-
-  .details[data-opens="up"] {
-    inset-block-end: calc(100% + 10px);
-  }
-
-  .details[data-opens="down"] {
-    inset-block-start: calc(100% + 10px);
-    inset-inline: auto 0;
+  @media (forced-colors: active) {
+    .chip,
+    .more {
+      border: 1px solid CanvasText;
+    }
   }
 </style>
