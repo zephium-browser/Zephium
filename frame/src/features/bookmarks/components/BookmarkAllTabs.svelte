@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { SvelteSet } from "svelte/reactivity";
-  import type { BookmarkResponse, TabView } from "$shared/ipc/bindings";
-  import { commands } from "$shared/ipc/bindings";
+  import type { TabView } from "$shared/ipc/bindings";
   import { tabs as browserTabs } from "$domain/tabs";
   import { holdChromeModal } from "$domain/surface";
   import Button from "$shared/ui/Button";
   import * as m from "$shared/i18n/messages";
-  import { bookmarkableTabs, saveBookmarkFolder } from "../lib/bookmark-all-tabs";
+  import {
+    bookmarkableTabs,
+    readBookmarkFolders,
+    saveBookmarkFolder,
+  } from "../lib/bookmark-all-tabs";
 
   let { request }: { request: number } = $props();
   let open = $state(false);
@@ -22,6 +24,7 @@
   let nameInput: HTMLInputElement | undefined = $state();
   let opener: HTMLElement | null = null;
   let observedRequest = 0;
+  let folderLoadGeneration = 0;
 
   $effect(() => {
     if (open) return holdChromeModal();
@@ -47,32 +50,15 @@
     void start();
   });
 
-  async function readFolders(owner: string) {
-    const result: Array<{ id: string; title: string; depth: number }> = [];
-    const seen = new SvelteSet<string>();
-    async function visit(parent: string | null, depth: number): Promise<boolean> {
-      let response: BookmarkResponse;
-      try {
-        response = await commands.bookmarkCall(owner, { kind: "list", folder: parent });
-      } catch {
-        return false;
-      }
-      if (response.kind !== "listing") return false;
-      for (const item of response.items) {
-        if (item.url !== null || seen.has(item.id)) continue;
-        seen.add(item.id);
-        result.push({ id: item.id, title: item.title, depth });
-        if (item.children > 0 && depth < 31 && !(await visit(item.id, depth + 1))) return false;
-      }
-      return true;
-    }
-    return (await visit(null, 0)) ? result : null;
-  }
-
   async function start() {
+    const generation = ++folderLoadGeneration;
     const owner = browserTabs.profile()?.id;
     const snapshot = bookmarkableTabs(browserTabs.tabs());
-    if (!owner || snapshot.length === 0) return;
+    if (!owner || snapshot.length === 0) {
+      loading = false;
+      open = false;
+      return;
+    }
     profile = owner;
     pages = snapshot;
     folderName = m.bookmark_all_tabs_default_name();
@@ -81,7 +67,8 @@
     problem = null;
     open = true;
     loading = true;
-    const loaded = await readFolders(owner);
+    const loaded = await readBookmarkFolders(owner);
+    if (generation !== folderLoadGeneration) return;
     loading = false;
     if (loaded === null) {
       problem = "load";
@@ -96,12 +83,17 @@
     problem = null;
     const outcome = await saveBookmarkFolder(profile, pages, folderName, selectedParent || null);
     saving = false;
-    if (outcome === "saved") open = false;
+    if (outcome === "saved") close();
     else if (outcome === "failed") problem = "save";
   }
 
-  function closed() {
+  function close() {
+    folderLoadGeneration += 1;
     open = false;
+  }
+
+  function closed() {
+    close();
     if (opener?.isConnected) opener.focus();
     opener = null;
   }
@@ -113,12 +105,12 @@
   aria-labelledby="bookmark-all-tabs-title"
   aria-describedby="bookmark-all-tabs-description"
   onclick={(event) => {
-    if (event.target === dialog && !saving) open = false;
+    if (event.target === dialog && !saving) close();
   }}
   onclose={closed}
   oncancel={(event) => {
     event.preventDefault();
-    if (!saving) open = false;
+    if (!saving) close();
   }}
 >
   <h2 id="bookmark-all-tabs-title" class="settings-dialog-title">{m.bookmark_all_tabs_title()}</h2>
@@ -155,7 +147,7 @@
       {/if}
     </div>
     <footer>
-      <Button onclick={() => (open = false)} disabled={saving}>{m.action_cancel()}</Button>
+      <Button onclick={close} disabled={saving}>{m.action_cancel()}</Button>
       <Button
         type="submit"
         variant="primary"

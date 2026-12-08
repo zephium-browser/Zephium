@@ -3,6 +3,7 @@ import { commands } from "$shared/ipc/bindings";
 
 export type BookmarkableTab = Pick<TabView, "title" | "url" | "content">;
 export type BookmarkCallFn = (profile: string, call: BookmarkCall) => Promise<BookmarkResponse>;
+export type BookmarkFolderDestination = { id: string; title: string; depth: number };
 
 export function bookmarkableTabs(tabs: readonly BookmarkableTab[]): BookmarkableTab[] {
   return tabs.filter((tab) => {
@@ -19,6 +20,33 @@ export function bookmarkableTabs(tabs: readonly BookmarkableTab[]): Bookmarkable
       return false;
     }
   });
+}
+
+/** Lists folders that can safely contain both the new folder and its links. */
+export async function readBookmarkFolders(
+  profile: string,
+  call: BookmarkCallFn = commands.bookmarkCall,
+): Promise<BookmarkFolderDestination[] | null> {
+  const result: BookmarkFolderDestination[] = [];
+  const seen = new Set<string>();
+  async function visit(parent: string | null, depth: number): Promise<boolean> {
+    let response: BookmarkResponse;
+    try {
+      response = await call(profile, { kind: "list", folder: parent });
+    } catch {
+      return false;
+    }
+    if (response.kind !== "listing") return false;
+    for (const item of response.items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      if (item.url !== null) continue;
+      if (depth <= 29) result.push({ id: item.id, title: item.title, depth });
+      if (item.children > 0 && depth < 29 && !(await visit(item.id, depth + 1))) return false;
+    }
+    return true;
+  }
+  return (await visit(null, 0)) ? result : null;
 }
 
 export async function saveBookmarkFolder(
