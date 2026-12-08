@@ -296,7 +296,7 @@ for (const theme of ["light", "dark"])
       await page.viewport(width, height);
 
       let screen = await open();
-      await expect.poll(() => document.querySelector(".desk .rest time")).not.toBeNull();
+      await expect.poll(() => document.querySelector(".desk .field")).not.toBeNull();
       const sheet = document.querySelector(".desk > .sheet")!;
       const contour = () => getComputedStyle(sheet).clipPath.match(/"([^"]+)"/u)?.[1];
       await expect.poll(contour).toBeDefined();
@@ -751,16 +751,13 @@ test("what waits in the Inbox is a count on Tasks, not a line on the desk, and T
   toolHost.close();
 });
 
-test("an empty desk is the new tab: the sky, the name and the time, with no greeting or hint", async () => {
+test("an empty desk is the canvas: no sky, wordmark, time, greeting or hint", async () => {
   await page.viewport(1440, 900);
   let screen = await open();
-  await expect.poll(() => document.querySelector(".desk .rest time")).not.toBeNull();
-  expect(document.querySelector(".desk .rest canvas.sky-print")).not.toBeNull();
-  expect(document.querySelector(".desk .rest svg.mark")?.getAttribute("aria-label")).toBe(
-    "Zephium",
-  );
+  await expect.poll(() => document.querySelector(".desk .field")).not.toBeNull();
+  expect(document.querySelector(".desk .rest, .desk canvas.sky-print, .desk svg.mark")).toBeNull();
   expect(document.querySelector(".desk .day-words")).toBeNull();
-  expect(document.querySelector(".desk .rest")?.textContent).not.toMatch(/Search, |Good /u);
+  expect(document.querySelector(".desk")?.textContent).not.toMatch(/Search, |Good /u);
   close(screen);
   native.inboxCall.mockClear().mockResolvedValue(inboxCounts(3, 4));
   screen = await open({ private: true, tabs: [TABS[0]!] });

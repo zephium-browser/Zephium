@@ -190,7 +190,6 @@
     oncanvasready,
     onviewport,
     onwork,
-    onread,
     review = null,
     onreviewclose,
     onopen,
@@ -226,8 +225,6 @@
     oncanvasready?: (enter: () => void) => void;
     onviewport?: (view: Viewport, local: boolean) => void;
     onwork?: (rect: Rect | null) => void;
-    /** The desk has been read: what is on it, or that nothing is, is now known. */
-    onread?: () => void;
     review?: { desk: string; target: DeskAgentNativeAskV1 } | null;
     onreviewclose?: () => void;
     /** Explicit Browse handoff for one Space tab; the pane is the default way to look at a page. */
@@ -1048,9 +1045,6 @@
     letZoomPadGo(ZOOM_PAD_IDLE);
   }
   $effect(() => () => clearTimeout(zoomPadTimer));
-  $effect(() => {
-    if (snapshot) onread?.();
-  });
   provideLeadLook(() => session.snapshot?.id);
 
   /** The coding agents that live on this desk, each a card where native keeps its place. */

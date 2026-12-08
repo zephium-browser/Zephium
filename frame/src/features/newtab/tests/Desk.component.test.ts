@@ -162,12 +162,10 @@ test("the day's line fades as the fresh desk leaves rest", async () => {
 
   await screen.rerender({ fresh: false });
   expect(desk.querySelector(".day-words")).toBeNull();
-  // An empty desk is the new tab, not the day's words; it recedes once work stands on it.
+  // An empty desk is the canvas itself: no day's words, and no sky, wordmark or clock behind it.
   await screen.rerender({ docked: false });
   expect(desk.querySelector(".day-words")).toBeNull();
-  await expect.poll(() => desk.querySelector(".rest time")).not.toBeNull();
-  await screen.rerender({ docked: true });
-  await expect.poll(() => desk.querySelector(".rest")).toBeNull();
+  expect(desk.querySelector(".rest")).toBeNull();
 });
 
 test("the notch is 560 wide, and narrower by 160 on a narrow desk", async () => {

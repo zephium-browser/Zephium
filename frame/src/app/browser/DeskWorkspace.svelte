@@ -25,7 +25,6 @@
     oncomposer,
     onfield,
     oncanvasready,
-    onread,
   }: {
     profile: string;
     space: string;
@@ -40,7 +39,6 @@
     oncomposer: (composer: DeskComposer | null) => void;
     onfield: (agent?: boolean) => void;
     oncanvasready: (enter: () => void) => void;
-    onread?: () => void;
   } = $props();
 
   const session = untrack(() => environmentSession(profile, space, desk));
@@ -118,7 +116,6 @@
                 onenteragent={() => onfield(true)}
                 {oncomposer}
                 {oncanvasready}
-                {onread}
                 onfocusstop={(next) => (focus = next)}
                 ondeskwork={(next) => (work = next)}
                 onnewtab={tabs.open}
