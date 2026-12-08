@@ -142,7 +142,13 @@ async fn work_page_tasks_ask_once_per_site_and_keep_the_answer() {
     install_sessions();
     let store = Arc::new(zephium_store::SqliteStore::in_memory().unwrap());
     let (mut shell, queue, handle, profile) = fixture(store);
-    let work = new_work(&mut shell, &queue, &handle, "Catch up on #design in Slack").await;
+    let work = new_work(
+        &mut shell,
+        &queue,
+        &handle,
+        "Catch up on #design in Slack and search for page detail formats",
+    )
+    .await;
     let service = WorkAgentService::new(handle.clone());
 
     // Origin grants are retired: a run carrying one is refused outright.
@@ -182,6 +188,7 @@ async fn work_page_tasks_ask_once_per_site_and_keep_the_answer() {
         output(vec![read("https://app.slack.com/client/T1/C2")]),
         output(vec![browse("slack.com", "Draft a reply to Dana")]),
         output(vec![search("Page detail. Page detail. Page detail. hours")]),
+        output(vec![search("page detail formats")]),
     ]);
     let opened = Opened::default();
     let sources = Sources::default();
@@ -256,11 +263,16 @@ async fn work_page_tasks_ask_once_per_site_and_keep_the_answer() {
     assert!(seen[4]
         .notices
         .iter()
-        .any(|n| n.starts_with("A search query repeated private context")));
-    assert!(!execution
+        .any(|n| n.contains("Private context cannot supply a public query")));
+    let queries: Vec<_> = execution
         .steps
         .iter()
-        .any(|step| matches!(step.kind, WorkStepKindV1::Search { .. })));
+        .filter_map(|step| match &step.kind {
+            WorkStepKindV1::Search { query } => Some(query.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(queries, ["page detail formats"]);
 }
 
 #[tokio::test]

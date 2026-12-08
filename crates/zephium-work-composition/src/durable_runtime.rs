@@ -1844,7 +1844,12 @@ impl NativeWorkComposition {
                             .checked_add(resume.actions)
                             .ok_or(WorkError::Capacity)?;
                         resume_stage = "remaining";
-                        let remaining = remaining_read(limits, total, calls, actions, task)?;
+                        let mut remaining = remaining_read(limits, total, calls, actions, task)?;
+                        if let Some(budget) = plan.request.research_budget {
+                            remaining.2 = remaining
+                                .2
+                                .min(u64::from(budget.actions).saturating_sub(u64::from(actions)));
+                        }
                         resume_stage = "access";
                         let access = resume_access(plan.chosen.as_ref()).await?;
                         let mut request = plan.request.clone();
@@ -4396,6 +4401,17 @@ fn compile_page_step(
             probe.deadline().min(Instant::now() + MAX_STEP_DURATION),
         ),
     };
+    let (max_actions, deadline) = match request.research_budget {
+        Some(budget) => (
+            Some(
+                max_actions
+                    .unwrap_or(u64::from(budget.actions))
+                    .min(u64::from(budget.actions)),
+            ),
+            deadline.min(budget.deadline),
+        ),
+        None => (max_actions, deadline),
+    };
     let invocation = PublicReadWorkInvocation::new(
         PublicReadWorkObjective {
             objective,
@@ -5253,6 +5269,7 @@ mod public_asset_retry_tests {
     use super::*;
     fn request() -> WorkAgentBrowseRequest {
         WorkAgentBrowseRequest {
+            research_budget: None,
             image_entry_blocked: false,
             construction_attempt: WorkBrowserConstructionAttempt::default(),
             id: WorkStepId::from(1),

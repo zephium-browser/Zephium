@@ -5,6 +5,7 @@
 //! Rust admits every tool call.
 pub(crate) mod blocks;
 mod call;
+mod comparison;
 pub(crate) mod continuation;
 mod folders;
 mod found;
@@ -21,6 +22,7 @@ pub(crate) mod route;
 mod run;
 mod schema;
 pub mod skills;
+mod task;
 pub mod tools;
 mod value_sources;
 
@@ -364,7 +366,14 @@ impl WorkLeadService {
         let original = attempt.attempt();
         let limits = attempt.specification().limits;
         let (granted, allowed) = folders::earlier(&projection, receipt.execution);
+        let objective = attempt.disclosure_objective()?;
+        let request = execution
+            .spec
+            .request
+            .as_deref()
+            .unwrap_or(&attempt.node().objective);
         let mut run = run::LeadRun::new(
+            request,
             attempt.probe(),
             self.handle.clone(),
             profile,
@@ -382,7 +391,6 @@ impl WorkLeadService {
             ));
         }
         run.computer = self.computer;
-        let objective = attempt.disclosure_objective()?;
         run.blocks.bind(block_selection, &objective);
         let named = if grant.private {
             Vec::new()
@@ -390,7 +398,7 @@ impl WorkLeadService {
             folders::ask_in_place(&run, &objective).await
         };
         run.allow_links_in(&objective);
-        run.trust_sites_in(&objective);
+        run.trust_sites_in(request);
         let earlier: Vec<&WorkExecutionFact> = projection
             .executions
             .iter()
@@ -452,7 +460,38 @@ impl WorkLeadService {
             context.push_str(&boundary.evidence(objects::read(&run, &canvas, &[id])));
             if continuation::additive(&objective) {
                 let id = target.artifact.id;
-                context.push_str(&format!("\nExtend result {id} with revise. Keep its fields, values and citations and add the requested material before finish.\n"));
+                let prior = earlier
+                    .iter()
+                    .find(|e| e.id == target.artifact.execution)
+                    .and_then(|e| {
+                        e.steps
+                            .iter()
+                            .find(|s| s.artifacts.contains(&id))
+                            .filter(|s| {
+                                !e.user_artifacts
+                                    .iter()
+                                    .any(|u| s.artifacts.contains(&u.artifact))
+                            })
+                            .and_then(|s| {
+                                Some((s.local.as_ref()?.comparison.as_ref()?, &s.artifacts))
+                            })
+                    });
+                if let Some((contract, ids)) = prior {
+                    let objects = canvas
+                        .iter()
+                        .filter(|o| o.current && ids.contains(&o.artifact.id))
+                        .map(|o| (o.artifact.data.kind_name().into(), o.artifact.id))
+                        .collect();
+                    run.task().extend(contract, objects);
+                    let candidates: Vec<_> = contract
+                        .candidates
+                        .iter()
+                        .map(|c| (&c.id, &c.name))
+                        .collect();
+                    context.push_str(&format!("\nThe comparison already has these candidate IDs: {candidates:?}. Check the additional candidate on {}. Use record_candidate and finish with one winner id.\n", contract.required.join(", ")));
+                } else {
+                    context.push_str(&format!("\nExtend result {id} with revise. Keep its fields, values and citations and add the requested material before finish.\n"));
+                }
             }
         }
         drop(canvas);

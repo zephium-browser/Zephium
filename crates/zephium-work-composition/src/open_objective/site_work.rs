@@ -47,6 +47,7 @@ impl Consequence {
 /// What one proposed step would do, read from the page, never from the model.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SiteEffect {
+    Unknown,
     Read,
     Draft,
     Commit(Consequence),
@@ -730,9 +731,9 @@ pub(crate) fn classify(
                 } else {
                     SiteEffect::Commit(Consequence::Save)
                 }
+            } else if text.trim().is_empty() {
+                SiteEffect::Unknown
             } else {
-                // A label or absent submit semantics cannot establish that
-                // a page handler has only local effects.
                 SiteEffect::Commit(Consequence::Save)
             }
         }
@@ -2286,6 +2287,9 @@ impl AgentWorkLocalActionPolicy for SiteWorkPolicy {
             node,
             snapshot,
         );
+        if observed == SiteEffect::Unknown {
+            return Err(AgentWorkFailure::ActionDenied);
+        }
         if action.kind() == SemanticActionKind::Fill {
             let mut state = self.gate.state();
             if let Some(text) = action.fill_text() {
@@ -2738,6 +2742,48 @@ mod tests {
                 &unknown
             )
             .is_ok());
+    }
+
+    #[test]
+    fn unnamed_controls_require_an_observed_effect_for_click_and_keyboard() {
+        let unknown = page(vec![
+            json!({"k":1,"r":"document","o":16}),
+            json!({"k":2,"p":0,"r":"button","o":9,"ak":1,"fc":true,
+                "b":{"x":1,"y":1,"w":100,"h":30}}),
+        ]);
+        let disclosure = page(vec![
+            json!({"k":1,"r":"document","o":16}),
+            json!({"k":2,"p":0,"r":"button","o":9,"ak":6,"fc":true,"b":{"x":1,"y":1,"w":100,"h":30}}),
+        ]);
+        assert_eq!(
+            effect(&disclosure, 2, SemanticActionKind::Click),
+            SiteEffect::Read
+        );
+        for (kind, key) in [
+            (SemanticActionKind::Click, None),
+            (SemanticActionKind::Press, Some(SemanticPressKey::Enter)),
+            (SemanticActionKind::Press, Some(SemanticPressKey::Space)),
+        ] {
+            assert_eq!(effect_key(&unknown, 2, kind, key), SiteEffect::Unknown);
+        }
+        let gate = Arc::new(SiteGate::new("example.com".into(), false, false));
+        let policy = SiteWorkPolicy {
+            gate: gate.clone(),
+            asks: true,
+        };
+        assert_eq!(
+            policy
+                .assess(&click(&unknown, 2, SemanticEffectClass::Read), &unknown)
+                .err(),
+            Some(AgentWorkFailure::ActionDenied)
+        );
+        assert!(gate.pending().is_none());
+        assert!(policy
+            .assess(
+                &click(&unknown, 2, SemanticEffectClass::ExternalWrite),
+                &unknown
+            )
+            .is_err());
     }
 
     #[test]
@@ -3532,8 +3578,8 @@ mod tests {
             Err(AgentWorkFailure::ActionDenied)
         ));
         assert!(
-            gate.pending().is_some(),
-            "an unnamed control keeps the card"
+            gate.pending().is_none(),
+            "an unknown effect cannot offer an exact approval"
         );
         gate.decline();
         let send = click(&look, 5, SemanticEffectClass::LocalWrite);

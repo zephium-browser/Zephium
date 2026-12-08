@@ -143,6 +143,14 @@ pub(crate) async fn call(
             .probe
             .deadline()
             .min(std::time::Instant::now() + CALL_TIMEOUT);
+        let deadline = {
+            let task = run.task();
+            if task.comparison {
+                deadline.min(task.deadline)
+            } else {
+                deadline
+            }
+        };
         let result = tokio::select! {
             biased;
             _ = run.probe.wait_cancelled() => {

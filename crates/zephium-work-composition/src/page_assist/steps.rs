@@ -280,6 +280,7 @@ pub fn plan(
     };
     let key = (kind == SemanticActionKind::Press).then_some(SemanticPressKey::Enter);
     let (effect, class) = match classify(kind, key, node, snapshot) {
+        SiteEffect::Unknown => return Err(StepFailure::Unsuitable),
         SiteEffect::Read => (StepEffect::Read, SemanticEffectClass::Read),
         SiteEffect::Draft => (StepEffect::Draft, SemanticEffectClass::LocalWrite),
         SiteEffect::Commit(consequence) => (

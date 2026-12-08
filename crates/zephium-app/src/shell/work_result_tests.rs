@@ -2,6 +2,7 @@ use super::*;
 
 struct RecordedTurns {
     turns: Value,
+    legacy: bool,
     prior: Option<WorkArtifactV1>,
     plot: Option<WorkArtifactId>,
 }
@@ -21,7 +22,7 @@ impl WorkModelClient for RecordedTurns {
             let seen = results(&request);
             let turns = self.turns.as_array().unwrap();
             assert!(at < turns.len(), "unexpected turn {at}: {seen}");
-            if at > 0 && turns[at - 1][0]["name"] == "finish" {
+            if self.legacy && at > 0 && turns[at - 1][0]["name"] == "finish" {
                 let repair = if self.prior.is_some() {
                     "revise on the previous result"
                 } else {
@@ -29,7 +30,7 @@ impl WorkModelClient for RecordedTurns {
                 };
                 assert!(seen.contains(repair), "{seen}");
             }
-            if self.prior.is_some() && at == 2 {
+            if self.legacy && self.prior.is_some() && at == 2 {
                 assert!(seen.contains("Keep the existing fields"), "{seen}");
             }
             if at > 0
@@ -95,7 +96,89 @@ impl WorkModelClient for RecordedTurns {
     }
 }
 
-async fn replay(case: usize) {
+fn criteria(case: usize) -> [&'static str; 2] {
+    if case == 0 {
+        ["workflow", "platform"]
+    } else {
+        ["per seat", "team monthly"]
+    }
+}
+
+fn comparison_turns(case: usize, tape: &Value, index: usize) -> Value {
+    let fields = criteria(case);
+    let mut turns = Vec::new();
+    if index == 0 {
+        turns.push(json!([{"name":"plan_comparison","arguments":{"fields":fields}}]));
+    }
+    let pages = &tape["pages"].as_array().unwrap()[if index == 0 { 0..2 } else { 2..3 }];
+    turns.push(json!(pages.iter().map(|p|json!({"name":"web_fetch","arguments":{"url":p["url"], "intent":"Checking the published comparison details","field":fields[0]}})).collect::<Vec<_>>()));
+    let observations = pages.iter().enumerate().map(|(i,p)| {
+        let terms: Vec<_> = p["claim"].as_str().unwrap().split(" · ").collect();
+        let source = format!("s{}", if index == 0 {i+1} else {3});
+        let facts: Vec<_> = fields.iter().zip(&terms[1..]).map(|(f,v)| json!({"source":source,"field":f,"value":v})).collect();
+        json!({"name":"record_candidate","arguments":{"source":source,"name":terms[0],"facts":facts}})
+    }).collect::<Vec<_>>();
+    turns.push(json!(observations));
+    turns.push(json!([{"name":"finish","arguments":{"title":"Compared options","winner":"c1"}}]));
+    json!(turns)
+}
+
+fn comparison_preview(
+    shell: &mut crate::Shell,
+    command: crate::Command,
+    tape: &Value,
+    case: usize,
+) {
+    let crate::Command::WorkDocument(submission) = command else {
+        return shell.handle(command);
+    };
+    let payload = submission.take().unwrap();
+    if let port::WorkRequest::ReadEvidence { link, .. } = &payload.request {
+        if let Some((_, page)) =
+            tape["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .find(|(i, _)| {
+                    link.extraction_id == WorkArtifactId::from(902 + *i as u128)
+                        && link.source_id == 1
+                })
+        {
+            let url = page["url"].as_str().unwrap();
+            let terms: Vec<_> = page["claim"].as_str().unwrap().split(" · ").collect();
+            let text = criteria(case)
+                .iter()
+                .zip(&terms[1..])
+                .map(|(f, v)| format!("{f}: {v}"))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            let profile = shell.windows.focused().unwrap().profile;
+            assert_eq!(Some(profile), payload.expected_owner);
+            payload.reply.try_send(Ok(crate::WorkDocumentProjection {
+                profile,
+                reply: port::WorkReply::Evidence(WorkEvidencePreviewV1 {
+                    version: 1,
+                    link: link.clone(),
+                    origin: url::Url::parse(url).unwrap().origin().ascii_serialization(),
+                    role: "paragraph".into(),
+                    source_bytes: text.len().to_string(),
+                    text,
+                    truncated: false,
+                    link_destination: None,
+                    source: WorkEvidenceSourceV1::PublicPage {
+                        url: url.into(),
+                        title: terms[0].into(),
+                    },
+                }),
+            }));
+            return;
+        }
+    }
+    shell.work_document(crate::WorkDocumentSubmission::resume(payload));
+}
+
+async fn replay(case: usize, legacy: bool) {
     let tape: Value =
         serde_json::from_str(include_str!("fixtures/result-continuations.json")).unwrap();
     let tape = &tape[case];
@@ -103,7 +186,15 @@ async fn replay(case: usize) {
         fixture(Arc::new(zephium_store::SqliteStore::in_memory().unwrap()));
     let create = handle
         .work_document(WorkIntent::Create {
-            objective: tape["requests"][0].as_str().unwrap().into(),
+            objective: if legacy {
+                [
+                    "List browser workflows and platforms in a table",
+                    "List Linear and Jira team costs in a table",
+                ][case]
+                    .into()
+            } else {
+                tape["requests"][0].as_str().unwrap().into()
+            },
         })
         .unwrap();
     let work = create.work_id().unwrap();
@@ -130,7 +221,12 @@ async fn replay(case: usize) {
             revision = snapshot.revision;
         }
         let client = model(Arc::new(RecordedTurns {
-            turns: turns.clone(),
+            turns: if legacy {
+                turns.clone()
+            } else {
+                comparison_turns(case, tape, index)
+            },
+            legacy,
             prior: previous.clone(),
             plot,
         }));
@@ -139,7 +235,7 @@ async fn replay(case: usize) {
             page: client.clone(),
             light: client,
         };
-        let projection = drive(
+        let projection = super::super::work_planning_tests::drive_with(
             &mut shell,
             &queue,
             service.run(
@@ -166,6 +262,13 @@ async fn replay(case: usize) {
                 },
                 |_| {},
             ),
+            |shell, command| {
+                if legacy {
+                    shell.handle(command)
+                } else {
+                    comparison_preview(shell, command, tape, case)
+                }
+            },
         )
         .await
         .unwrap();
@@ -212,7 +315,7 @@ async fn replay(case: usize) {
             published.evidence.truncate(1);
             assert!(crate::work_lead::continuation::depth_fault(&shallow).is_some());
         }
-        if case == 1 {
+        if case == 1 && (legacy || index > 0) {
             let chart = run
                 .artifacts
                 .iter()
@@ -223,9 +326,12 @@ async fn replay(case: usize) {
                 unreachable!()
             };
             assert_eq!(series[0].points.len(), rows.len());
-            assert!(series[0].points.iter().zip(rows).all(
-                |(point, row)| point.x == row.cells[0] && point.y.as_ref() == row.cells.get(2)
-            ));
+            assert!(series[0]
+                .points
+                .iter()
+                .zip(rows)
+                .all(|(point, row)| point.x == row.cells[0]
+                    && point.y.as_ref() == row.cells.get(if legacy { 2 } else { 1 })));
             assert_eq!(chart.evidence, sheet.evidence);
             plot = Some(chart.id);
         }
@@ -261,10 +367,16 @@ async fn replay(case: usize) {
 
 #[tokio::test]
 async fn browser_shortlist_adds_aside() {
-    replay(0).await;
+    replay(0, false).await;
 }
 
 #[tokio::test]
 async fn team_pricing_adds_youtrack() {
-    replay(1).await;
+    replay(1, false).await;
+}
+
+#[tokio::test]
+async fn existing_tables_and_their_citations_survive_additive_followups() {
+    replay(0, true).await;
+    replay(1, true).await;
 }

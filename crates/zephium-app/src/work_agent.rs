@@ -21,10 +21,18 @@ pub(crate) use reads::names_site;
 #[path = "work_agent_walls.rs"]
 pub(crate) mod walls;
 
+/// A share of the lead's research budget for this native page and its retained continuations.
+#[derive(Clone, Copy)]
+pub struct WorkResearchPageBudget {
+    pub actions: u8,
+    pub deadline: Instant,
+}
+
 /// A page read or page task the loop admitted for one step. The host opens
 /// it in the session the run decided for its site.
 #[derive(Clone)]
 pub struct WorkAgentBrowseRequest {
+    pub research_budget: Option<WorkResearchPageBudget>,
     /// Removal-only entry refusal. It never grants screenshot permission.
     pub image_entry_blocked: bool,
     pub construction_attempt: zephium_agentic::WorkBrowserConstructionAttempt,
@@ -493,6 +501,7 @@ impl WorkAgentService {
             stopped: std::sync::Mutex::new(None),
             waiting: false,
             files: None,
+            purposes: Vec::new(),
             previews: Vec::new(),
             used: WorkUsage::default(),
             steps: 0,
@@ -608,6 +617,10 @@ struct Driver {
     /// Folders the person granted, once admitted by policy.
     files: Option<crate::work_files::WorkFileGrant>,
     private: Vec<String>,
+    purposes: Vec<(
+        WorkStepKindV1,
+        zephium_core::work::comparison::WorkReadPurposeV1,
+    )>,
     previews: Vec<WorkEvidencePreviewV1>,
     used: WorkUsage,
     steps: u32,
@@ -749,6 +762,16 @@ impl Driver {
             && (self.grant.no_usage_charge || self.remaining().cost_micro_usd > 1)
     }
     fn step(&self, kind: WorkStepKindV1, status: WorkStepStatus) -> WorkStepFact {
+        let local = self
+            .purposes
+            .iter()
+            .find(|(k, _)| k == &kind)
+            .map(|(_, purpose)| {
+                Box::new(WorkLocalStepV1 {
+                    purpose: Some(purpose.clone()),
+                    ..Default::default()
+                })
+            });
         WorkStepFact {
             model_fault: None,
             part: self.part,
@@ -761,7 +784,7 @@ impl Driver {
             evidence: None,
             note: None,
             measurements: None,
-            local: None,
+            local,
             account: None,
         }
     }
@@ -1301,13 +1324,17 @@ impl Driver {
             if !turn.fetch.is_empty() {
                 let leaked = turn.fetch.iter().any(|kind| match kind {
                     WorkStepKindV1::Search { query } | WorkStepKindV1::Discover { query, .. } => {
-                        query_discloses(query, &self.private)
+                        !public_query_allowed(
+                            query,
+                            &attempt.node().objective,
+                            !self.private.is_empty() || self.grant.private,
+                        )
                     }
                     _ => false,
                 });
                 if leaked {
                     self.failed_turns += 1;
-                    self.notice("A search query repeated private context and was not sent. Rephrase the query without that text.");
+                    self.notice("Search using a phrase from the person's request. Private context cannot supply a public query.");
                     if self.failed_turns >= MAX_FAILED_TURNS {
                         return self.fail_turn(PRIVATE_QUERY).await;
                     }
@@ -1568,6 +1595,7 @@ impl Driver {
                 continue;
             }
             let request = WorkAgentBrowseRequest {
+                research_budget: None,
                 image_entry_blocked: false,
                 construction_attempt: Default::default(),
                 id: *id,
@@ -2603,6 +2631,7 @@ impl WorkPartDriver {
             unreadable_polls: std::sync::atomic::AtomicU8::new(0),
             stopped: std::sync::Mutex::new(None),
             waiting: false,
+            purposes: Vec::new(),
             previews: Vec::new(),
             used: WorkUsage::default(),
             steps: 0,
@@ -2704,6 +2733,15 @@ impl WorkPartDriver {
         }
     }
     /// Page tasks on these start pages only read what the app's view lists.
+    pub(crate) fn purposes(
+        &mut self,
+        purposes: Vec<(
+            WorkStepKindV1,
+            zephium_core::work::comparison::WorkReadPurposeV1,
+        )>,
+    ) {
+        self.0.purposes = purposes;
+    }
     pub(crate) fn view_pages(&mut self, pages: Vec<String>) {
         self.0.views = pages;
     }
@@ -3316,6 +3354,30 @@ pub(crate) fn read_handoff_resolves(
             .is_some_and(|receipt| receipt.includes(kind))
 }
 
+/// Once the model has seen private inputs, the exported phrase must have
+/// independent provenance in the person's own request.
+pub(crate) fn public_query_allowed(query: &str, request: &str, private_context: bool) -> bool {
+    if query.is_empty() || zephium_agentic::contains_recognized_secret(query) {
+        return false;
+    }
+    if !private_context {
+        return true;
+    }
+    let phrase = query.trim().to_lowercase();
+    let request = request.to_lowercase();
+    !phrase.is_empty()
+        && request.match_indices(&phrase).any(|(start, _)| {
+            !request[..start]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+                && !request[start + phrase.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_alphanumeric)
+        })
+}
+
 /// Search text may not repeat private context. Short names, diagnoses and
 /// contact details carry private information too; compare complete words and
 /// normalized phone digits as well as longer passages.
@@ -3781,6 +3843,24 @@ mod tests {
         for title in ["Result 2.1", "Result 16.1", "Result 17.4"] {
             assert!(context.artifacts.iter().any(|a| a.title == title));
         }
+    }
+
+    #[test]
+    fn search_export_uses_request_provenance_after_private_input() {
+        let request = "Compare Mac mini M4 ports and storage";
+        assert!(public_query_allowed("Mac mini M4 ports", request, true));
+        assert!(public_query_allowed(
+            "Thunderbolt bandwidth",
+            request,
+            false
+        ));
+        assert!(!public_query_allowed(
+            "confidential acquisition",
+            request,
+            true
+        ));
+        assert!(!public_query_allowed("ini M4", request, true));
+        assert!(!public_query_allowed("storage Mac", request, true));
     }
 
     #[test]

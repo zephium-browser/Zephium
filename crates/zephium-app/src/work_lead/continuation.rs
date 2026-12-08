@@ -74,10 +74,16 @@ pub(super) fn target<'a>(
     }
     // A comparison can have a companion plot. Its sheet holds the fields and citations.
     let top = || candidates().filter(|o| o.artifact.part.is_none());
-    if !top().all(|o| matches!(o.artifact.data, Data::Sheet { .. } | Data::Plot { .. })) {
+    if !top().all(|o| {
+        matches!(
+            o.artifact.data,
+            Data::Sheet { .. } | Data::Picks { .. } | Data::Plot { .. }
+        )
+    }) {
         return None;
     }
-    let mut sheets = top().filter(|o| matches!(o.artifact.data, Data::Sheet { .. }));
+    let mut sheets =
+        top().filter(|o| matches!(o.artifact.data, Data::Sheet { .. } | Data::Picks { .. }));
     let sheet = sheets.next()?;
     sheets.next().is_none().then_some(sheet)
 }

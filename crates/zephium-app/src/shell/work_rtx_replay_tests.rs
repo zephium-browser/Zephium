@@ -12,162 +12,39 @@ fn fetch(id: &str, url: &str) -> WorkModelPart {
     call(id, "web_fetch", json!({"url":url}))
 }
 
-fn search(id: &str, query: &str) -> WorkModelPart {
-    call(id, "web_search", json!({"query":query}))
-}
+const SSD: &str = "https://www.samsung.com/portable-ssd/t7";
+const SHOP: &str = "https://allegro.pl/listing";
 
-fn sheet(seen: &str, invalid: bool) -> WorkModelPart {
-    let source = first_key(
-        seen.lines()
-            .find(|line| line.contains("32 GB of VRAM"))
-            .unwrap(),
-    );
-    let mut rows: Vec<_> = CARDS
-        .iter()
-        .enumerate()
-        .map(|(i, card)| {
-            let maker = if i == 3 { "AMD" } else { "NVIDIA" };
-            let capacity = if i == 0 { "32 GB" } else { "24 GB" };
-            let bandwidth = match (i, invalid) {
-                (0, true) => "2 TB/s",
-                (0, false) => "1,792 GB/s",
-                _ => "—",
-            };
-            json!({"cells":[card, maker, capacity, bandwidth]})
-        })
-        .collect();
-    rows[0]["source"] = json!(source);
-    call(
-        "sheet",
-        "create",
-        json!({"kind":"sheet","title":"GPU comparison","data":{
-            "columns":[{"label":"Card","kind":"entity"},{"label":"Maker","kind":"text"},{"label":"VRAM","kind":"text"},{"label":"Bandwidth","kind":"text"}],
-            "rows":rows,"note":format!("Capacity is per card. {}", "Runtime overhead varies. ".repeat(10))
-        }}),
-    )
-}
-
-// The retained QA trace records tool names and refusal classes, without arguments or page text.
-// Supply representative findings and the same sequence, including the old post-finish tail.
-fn rtx_turn(turn: usize, seen: &str) -> Vec<WorkModelPart> {
-    match turn + 1 {
-        1 => vec![call(
-            "skill",
-            "load_skill",
-            json!({"name":"compare-and-choose"}),
-        )],
-        2 => vec![
-            fetch("a", "https://www.techpowerup.com/gpu-specs/?name=5090"),
-            fetch("b", "https://www.techpowerup.com/gpu-specs/?name=4090"),
-            fetch("c", "https://www.techpowerup.com/gpu-specs/?name=3090"),
-            fetch("d", "https://www.techpowerup.com/gpu-specs/?name=7900"),
-            search("n", "Nvidia GPU specifications"),
-            search("a1", "AMD GPU specifications"),
-        ],
-        3 => vec![
-            search("v", "local AI VRAM"),
-            search("b", "GPU bandwidth"),
-            search("p", "GPU prices"),
-            fetch("n", PAGES[0]),
-            fetch("a", PAGES[3]),
-            fetch("x", "https://www.nvidia.com/search/?q=VRAM"),
-        ],
-        4 => vec![
-            fetch("n1", PAGES[1]),
-            fetch("n2", PAGES[2]),
-            fetch("n3", "https://www.nvidia.com/specifications"),
-            fetch("a", "https://www.amd.com/specifications"),
-            fetch("w", "https://www.techpowerup.com/"),
-        ],
-        5 => vec![sheet(seen, true)],
-        6 => {
-            assert!(
-                seen.contains("rows[0].cells[3] (row 1, cell 4) has no unambiguous observed value"),
-                "{seen}"
-            );
-            vec![sheet(seen, false)]
-        }
-        7 => vec![call(
-            "reply",
-            "create",
-            json!({"kind":"reply","title":"Local GPU choice",
-            "data":{"headline":"Choose the RTX 5090 for local AI","text":"Its 32 GB fits larger models than the three 24 GB alternatives."},
-            "sources":[first_key(seen.lines().find(|line| line.contains("32 GB of VRAM")).unwrap())]}),
-        )],
-        8 => vec![call(
-            "finish",
-            "finish",
-            json!({"title":"Local GPU choice","followups":["Size my model for VRAM"]}),
-        )],
-        9 => {
-            let WorkModelPart::ToolCall(mut retry) = sheet(seen, false) else {
-                unreachable!()
-            };
-            retry.arguments["data"]["note"] = json!("Capacity is per card.");
-            vec![WorkModelPart::ToolCall(retry)]
-        }
-        10 => vec![fetch("n", PAGES[0]), fetch("a", PAGES[3])],
-        11 => vec![call(
-            "next",
-            "create",
-            json!({"kind":"list","title":"Model fit check","data":{
-            "style":"todo","items":[{"title":"Choose a model and quantization"}]}}),
-        )],
-        12 | 13 => {
-            let id = seen
-                .split("Placed reply ")
-                .nth(1)
-                .unwrap()
-                .split_whitespace()
-                .next()
-                .unwrap()
-                .trim_end_matches('.');
-            let text = if turn + 1 == 12 {
-                "Its 32 GB fits larger models than the three 24 GB alternatives. Allow room for context."
-            } else {
-                "The others have 24 GB."
-            };
-            vec![call(
-                "revise",
-                "revise",
-                json!({"id":id,"data":{
-                "headline":"Choose the RTX 5090 for local AI","text":text}}),
-            )]
-        }
-        14 => vec![call(
-            "finish",
-            "finish",
-            json!({"title":"Local GPU choice","reply":{
-            "headline":"The RTX 5090 has the most headroom","text":"It offers 32 GB for local AI."}}),
-        )],
-        15 | 16 => vec![call("read", "read_canvas", json!({"ids":[]}))],
-        _ => panic!("past the recorded run"),
-    }
-}
-
-const GPU_EXCERPT: &str = "NVIDIA RTX 5090 has 32 GB of VRAM and 1,792 GB/s memory bandwidth.";
-
-// Supply the captured-page excerpt at the same evidence-read port used after a native read.
-// All publications, turns, and settlement still go through the fixture's SQLite store.
-fn dispatch_with_gpu_excerpt(shell: &mut crate::Shell, command: crate::Command) {
+fn cited_page(shell: &mut crate::Shell, command: crate::Command) {
     let crate::Command::WorkDocument(submission) = command else {
         return shell.handle(command);
     };
     let payload = submission.take().unwrap();
     if let port::WorkRequest::ReadEvidence { link, .. } = &payload.request {
-        if link.extraction_id == WorkArtifactId::from(902) && link.source_id == 1 {
+        let pages = PAGES.into_iter().zip(CARDS).chain([(SSD, "Samsung T7")]);
+        if let Some((index, (url, name))) = pages.enumerate().find(|(i, _)| {
+            link.extraction_id == WorkArtifactId::from(902 + *i as u128) && link.source_id == 1
+        }) {
+            let text = match index {
+                0 => "VRAM: 32 GB",
+                4 => "Capacity: 500 GB",
+                _ => "VRAM: 24 GB",
+            };
             let profile = shell.windows.focused().unwrap().profile;
-            assert_eq!(payload.expected_owner, Some(profile));
+            assert_eq!(profile, payload.expected_owner.unwrap());
             let preview = WorkEvidencePreviewV1 {
                 version: 1,
                 link: link.clone(),
-                origin: "https://www.nvidia.com".into(),
+                origin: url::Url::parse(url).unwrap().origin().ascii_serialization(),
                 role: "paragraph".into(),
-                text: GPU_EXCERPT.into(),
+                text: text.into(),
                 truncated: false,
-                source_bytes: GPU_EXCERPT.len().to_string(),
+                source_bytes: text.len().to_string(),
                 link_destination: None,
-                source: WorkEvidenceSourceV1::NativeExtraction,
+                source: WorkEvidenceSourceV1::PublicPage {
+                    url: url.into(),
+                    title: name.into(),
+                },
             };
             payload.reply.try_send(Ok(crate::WorkDocumentProjection {
                 profile,
@@ -179,99 +56,190 @@ fn dispatch_with_gpu_excerpt(shell: &mut crate::Shell, command: crate::Command) 
     shell.work_document(crate::WorkDocumentSubmission::resume(payload));
 }
 
+fn observed_page(
+    _: crate::work_runtime::WorkAttemptProbe,
+    request: WorkAgentBrowseRequest,
+) -> WorkBrowserOutcome {
+    let WorkStepKindV1::Read { url, .. } = &request.step else {
+        panic!("unexpected visit")
+    };
+    if url == SHOP {
+        assert_eq!(request.session, crate::work_sites::SiteSession::Private);
+        return WorkBrowserOutcome {
+            status: WorkStepStatus::Failed,
+            measurements: Some(WorkStepMeasurementsV1 {
+                outcome: Some(WorkPageOutcomeV1::ReadBlocked {
+                    reason: WorkReadFailure::Challenge,
+                }),
+                ..Default::default()
+            }),
+            ..outcome(None, vec![])
+        };
+    }
+    let index = PAGES
+        .into_iter()
+        .chain([SSD])
+        .position(|page| page == url)
+        .expect("a visit without a gap reached the browser");
+    let mut answer = notes(
+        request,
+        if index == 4 {
+            "Capacity: 500 GB"
+        } else if index == 0 {
+            "VRAM: 32 GB"
+        } else {
+            "VRAM: 24 GB"
+        },
+    );
+    answer.artifacts[0].evidence[0].extraction_id = WorkArtifactId::from(902 + index as u128);
+    answer
+}
+
 #[tokio::test]
-async fn first_live_rtx_tool_sequence_finishes_with_its_published_answer() {
-    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+async fn gpu_comparison_checks_each_candidate_then_publishes_one_cited_winner() {
+    fn turns(turn: usize, seen: &str) -> Vec<WorkModelPart> {
+        match turn {
+            0=>vec![call("plan","plan_comparison",json!({"fields":["vram"],"candidates":CARDS}))],
+            1=>PAGES.iter().zip(CARDS).enumerate().map(|(i,(url,name))|call(&format!("page{i}"),"web_fetch",json!({"url":url,"intent":format!("Checking memory on the {name}"),"field":"vram"}))).collect(),
+            2=>vec![call("invented","record_candidate",json!({"source":"s1","name":CARDS[0],"facts":[{"field":"vram","value":"320 GB","source":"s1"}]}))],
+            3=>{
+                assert!(seen.contains("does not verify"),"{seen}");
+                CARDS.iter().enumerate().map(|(i,name)|{
+                    let source=format!("s{}",i+1);
+                    call(&format!("row{i}"),"record_candidate",json!({"source":source,"name":name,"facts":[{"field":"vram","value":if i==0{"32 GB"}else{"24 GB"},"source":source}]}))
+                }).collect()
+            }
+            4=>vec![fetch("unnecessary","https://www.nvidia.com/unnecessary")],
+            5=>{assert!(seen.contains("Name the missing field"),"{seen}");vec![call("bad","finish",json!({"winner":"c1","reply":{"headline":"Choose RTX 4090"},"title":"GPU memory"}))]}
+            6=>{assert!(seen.contains("one winner id"),"{seen}");vec![call("end","finish",json!({"winner":"c1","title":"GPU memory"}))]}
+            _=>panic!("comparison failed to finish: {seen}")
+        }
+    }
     let run = scripted_on_page(
         "Compare RTX 5090, RTX 4090, RTX 3090 and RX 7900 XTX for local AI",
-        Arc::new(StreamedTurns(rtx_turn)),
-        &browser_search(&asked),
-        dispatch_with_gpu_excerpt,
-        |_, request| {
-            if request.results.is_some() {
-                return outcome(
-                    Some(WorkSearchPage::Results(
-                        PAGES
-                            .iter()
-                            .zip(CARDS)
-                            .map(|(url, card)| WorkSearchHit {
-                                title: card.into(),
-                                url: (*url).into(),
-                                snippet: None,
-                            })
-                            .collect(),
-                    )),
-                    vec![],
-                );
-            }
-            let WorkStepKindV1::Read { url, .. } = &request.step else {
-                panic!("expected GPU read")
-            };
-            if url.ends_with("/specifications") {
-                let mut answer = notes(request, "Available memory limits model size.");
-                answer.artifacts[0].evidence[0].extraction_id = WorkArtifactId::generate();
-                return answer;
-            }
-            let Some(i) = PAGES.iter().position(|page| url == page) else {
-                return WorkBrowserOutcome {
-                    status: WorkStepStatus::Failed,
-                    ..outcome(None, vec![])
-                };
-            };
-            let mut answer = notes(
-                request,
-                &format!(
-                    "{} has {} GB of VRAM.",
-                    CARDS[i],
-                    if i == 0 { 32 } else { 24 }
-                ),
-            );
-            answer.artifacts[0].evidence[0].extraction_id = WorkArtifactId::from(902 + i as u128);
-            answer
-        },
+        Arc::new(StreamedTurns(turns)),
+        &Search,
+        cited_page,
+        observed_page,
     )
     .await;
     assert_eq!(run.status, WorkExecutionStatus::Completed);
-    assert_eq!(run.attempts[0].status, WorkAttemptStatus::Succeeded);
-    let finish = run.steps.last().unwrap();
+    assert_eq!(reads(&run).len(), 4);
+    let publication = run
+        .steps
+        .iter()
+        .find(|s| matches!(s.kind, WorkStepKindV1::Publish))
+        .unwrap();
+    let result = publication
+        .local
+        .as_ref()
+        .unwrap()
+        .comparison
+        .as_ref()
+        .unwrap();
+    assert_eq!(result.recommended.as_deref(), Some("c1"));
+    assert_eq!(result.candidates[0].name, "RTX 5090");
+    let objects = publication
+        .artifacts
+        .iter()
+        .map(|id| run.artifacts.iter().find(|a| a.id == *id).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        objects
+            .iter()
+            .map(|a| a.data.kind_name())
+            .collect::<Vec<_>>(),
+        ["reply", "sheet", "plot"]
+    );
+    assert!(
+        matches!(&objects[0].data,WorkArtifactDataV1::Reply{headline,text,..} if headline=="RTX 5090" && text.contains("32 GB"))
+    );
+    assert!(
+        matches!(&objects[1].data,WorkArtifactDataV1::Sheet{rows,..} if rows.len()==4 && rows[0].cells==["RTX 5090","32 GB"])
+    );
+    assert!(
+        matches!(&objects[2].data,WorkArtifactDataV1::Plot{series,..} if series[0].points[0].x=="RTX 5090" && series[0].points[0].y.as_deref()==Some("32"))
+    );
+    for step in &run.steps {
+        if matches!(
+            step.kind,
+            WorkStepKindV1::Turn
+                | WorkStepKindV1::Publish
+                | WorkStepKindV1::Finish { .. }
+                | WorkStepKindV1::Read { .. }
+        ) {
+            assert!(step
+                .local
+                .as_ref()
+                .and_then(|local| local.purpose.as_ref())
+                .is_some_and(|purpose| purpose.valid()));
+        }
+    }
+    for s in run
+        .steps
+        .iter()
+        .filter(|s| matches!(s.kind, WorkStepKindV1::Read { .. }))
+    {
+        assert_eq!(
+            s.local.as_ref().unwrap().purpose.as_ref().unwrap().field,
+            "vram"
+        );
+    }
+}
+
+#[tokio::test]
+async fn blocked_required_store_keeps_verified_ssd_and_offers_a_site_without_granting_entry() {
+    fn turns(turn: usize, seen: &str) -> Vec<WorkModelPart> {
+        match turn {
+            0 => vec![call(
+                "plan",
+                "plan_comparison",
+                json!({"fields":["capacity","price"],"candidates":["Samsung T7"],"required_sites":["allegro.pl"]}),
+            )],
+            1 => vec![call(
+                "read",
+                "web_fetch",
+                json!({"url":SSD,"intent":"Checking the T7 capacity","field":"capacity"}),
+            )],
+            2 => vec![call(
+                "record",
+                "record_candidate",
+                json!({"source":"s1","name":"Samsung T7","facts":[{"field":"capacity","value":"500 GB","source":"s1"}]}),
+            )],
+            3 => vec![call(
+                "shop",
+                "web_fetch",
+                json!({"url":SHOP,"intent":"Checking the price on Allegro","field":"price"}),
+            )],
+            4 => vec![call(
+                "end",
+                "finish",
+                json!({"winner":"c1","title":"Portable SSD"}),
+            )],
+            _ => panic!("SSD partial failed to settle: {seen}"),
+        }
+    }
+    let run = scripted_on_page(
+        "Recommend a 500 GB SSD on Allegro with a price",
+        Arc::new(Turns(turns)),
+        &Search,
+        cited_page,
+        observed_page,
+    )
+    .await;
+    let end = run.steps.last().unwrap();
     assert!(matches!(
-        finish.kind,
+        end.kind,
         WorkStepKindV1::Finish {
-            answered: true,
-            budget_ended: false,
+            answered: false,
             ..
         }
     ));
-    assert_eq!(
-        finish.turn, 8,
-        "first finish, before either read_canvas-only turn"
+    assert!(end.note.as_ref().unwrap().contains("price"));
+    assert!(
+        matches!(end.local.as_ref().and_then(|l|l.continuation.as_ref()),Some(zephium_core::work::comparison::WorkContinuationV1::OpenSite{site,reason:WorkReadFailure::Challenge}) if site=="allegro.pl")
     );
-    let turns = run
-        .steps
-        .iter()
-        .filter(|s| matches!(s.kind, WorkStepKindV1::Turn))
-        .count();
-    assert_eq!(turns, 8);
-    let sheet = run
-        .artifacts
-        .iter()
-        .find(|a| matches!(a.data, WorkArtifactDataV1::Sheet { .. }))
-        .unwrap();
-    let WorkArtifactDataV1::Sheet { rows, note, .. } = &sheet.data else {
-        unreachable!()
-    };
-    assert_eq!(rows.len(), 4);
-    assert_eq!(rows[0].cells[3], "1,792 GB/s");
-    assert!(rows[0].source.is_some());
-    let note = note.as_ref().unwrap();
-    assert!(note.starts_with("Capacity is per card.") && note.ends_with("overhead varies."));
-    assert!(note.chars().count() <= zephium_core::work::objects::limit::SHEET_NOTE);
-    let verdict = run
-        .artifacts
-        .iter()
-        .find(|a| matches!(a.data, WorkArtifactDataV1::Reply { .. }))
-        .unwrap();
-    assert!(!verdict.evidence.is_empty());
+    assert!(run.artifacts.iter().any(|a|matches!(&a.data,WorkArtifactDataV1::Picks{items,..} if items[0].recommended && items[0].price.is_none() && items[0].facts[0].value=="500 GB")));
 }
 
 #[tokio::test]
@@ -297,7 +265,7 @@ async fn a_restated_finish_keeps_the_published_reply_in_both_delivery_modes() {
         [Arc::new(Turns(turns)), Arc::new(StreamedTurns(turns))];
     for model in models {
         let run = scripted_on(
-            "Choose the GPU with the most VRAM",
+            "Explain how GPU memory affects model size",
             model,
             &Search,
             |_| panic!(),
@@ -340,7 +308,7 @@ async fn a_held_finish_settles_after_one_repair_turn_without_a_second_finish_cal
         }
     }
     let run = scripted_search(
-        "Compare Nvidia and AMD GPU memory",
+        "Summarize Nvidia and AMD GPU memory",
         turns,
         &Search,
         |request| {

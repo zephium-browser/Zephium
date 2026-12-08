@@ -65,6 +65,7 @@ struct State {
     /// Sites the person named in the request or while it ran, and sites they
     /// let the run open addresses on.
     trusted_sites: Vec<String>,
+    private_query_input: bool,
     /// The person's own words: the request and what they added while it ran.
     said: String,
     /// What the person asked the run to create or change in their own
@@ -89,6 +90,7 @@ struct State {
 }
 
 pub(crate) struct LeadRun {
+    task: Mutex<super::task::Task>,
     pub page_budget: crate::work_agent::PageBudget,
     pub computer: bool,
     pub records: Mutex<super::records::Records>,
@@ -149,6 +151,7 @@ impl Drop for Waiting<'_> {
 impl LeadRun {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
+        objective: &str,
         probe: WorkAttemptProbe,
         handle: crate::Handle,
         profile: ProfileId,
@@ -159,6 +162,11 @@ impl LeadRun {
         diagnostic: Option<fn(super::WorkLeadDiagnostic)>,
     ) -> Self {
         Self {
+            task: Mutex::new(super::task::Task::new(
+                objective,
+                limits,
+                grant.skill.as_deref() == Some("compare-and-choose"),
+            )),
             page_budget: PageBudget::new(PageBudget::MAX_PAGES),
             computer: true,
             records: Mutex::new(super::records::Records::default()),
@@ -188,6 +196,7 @@ impl LeadRun {
                 allowed: Vec::new(),
                 private: false,
                 trusted_sites: Vec::new(),
+                private_query_input: false,
                 said: String::new(),
                 asked_saves: None,
                 entries: Vec::new(),
@@ -269,6 +278,12 @@ impl LeadRun {
             .find(|(known, _)| known == site)
             .map(|(_, answer)| *answer)
     }
+    pub(super) fn task(&self) -> MutexGuard<'_, super::task::Task> {
+        self.task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state
             .lock()
@@ -462,9 +477,12 @@ impl LeadRun {
     }
     pub(crate) async fn begin(
         &self,
-        step: WorkStepFact,
+        mut step: WorkStepFact,
         artifacts: Vec<WorkArtifactV1>,
     ) -> Result<WorkStepId, WorkError> {
+        if let Some(purpose) = self.task().step_purpose(&step.kind) {
+            step.local.get_or_insert_with(Default::default).purpose = Some(purpose);
+        }
         let id = step.id;
         self.probe
             .commit_step(WorkRuntimeUpdate::BeginStep {
@@ -526,6 +544,9 @@ impl LeadRun {
             .map(|_| ())
     }
     pub(crate) async fn input(&self, input: WorkInputFactV1) {
+        if input.kind != WorkInputKindV1::Skill {
+            self.state().private_query_input = true;
+        }
         if reads_private(input.kind) {
             self.mark_private();
         }
@@ -926,6 +947,10 @@ impl LeadRun {
     pub(crate) fn no_page_read(&self) -> bool {
         let state = self.state();
         state.pages_tried > 0 && state.pages_read == 0
+    }
+    pub(crate) fn permits_public_query(&self, query: &str) -> bool {
+        let private = self.is_private() || self.state().private_query_input || self.grant.private;
+        crate::work_agent::public_query_allowed(query, &self.said(), private)
     }
     pub(crate) fn is_private(&self) -> bool {
         let private = self.state().private;

@@ -1079,6 +1079,17 @@ pub(crate) async fn publish(
     part: Option<WorkPartId>,
     revises: Option<WorkArtifactId>,
 ) -> Result<WorkArtifactId, WorkError> {
+    if run.task().comparison
+        && matches!(
+            proposed.data,
+            WorkArtifactDataV1::Reply { .. }
+                | WorkArtifactDataV1::Sheet { .. }
+                | WorkArtifactDataV1::Picks { .. }
+                | WorkArtifactDataV1::Plot { .. }
+        )
+    {
+        return Err(WorkError::Invalid);
+    }
     let kind = proposed.data.kind_name();
     let artifact = WorkArtifactV1 {
         version: 1,
