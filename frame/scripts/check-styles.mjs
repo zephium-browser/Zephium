@@ -3,8 +3,12 @@ import { fileURLToPath } from "node:url";
 import postcss from "postcss";
 import { CONTROLLED, DEBT, scanControls } from "../feature-controls.ts";
 
+// Windows lists nested files with backslashes; every key and filter here uses "/".
+const list = async (url) =>
+  (await readdir(url, { recursive: true })).map((file) => file.replaceAll("\\", "/"));
+
 const dist = new URL("../dist/", import.meta.url);
-const files = (await readdir(dist, { recursive: true })).filter((path) => path.endsWith(".css"));
+const files = (await list(dist)).filter((path) => path.endsWith(".css"));
 if (!files.length) throw new Error("No built CSS found; run pnpm -C frame build first");
 const failures = [];
 for (const file of files) {
@@ -48,7 +52,7 @@ for (const file of files) {
 const source = new URL("../src/", import.meta.url);
 const sizeRadius =
   /(?<![\w-])rounded(?:-(?:[trblse]|tl|tr|bl|br|ss|se|es|ee))?-(?:xs|sm|md|lg|xl|[2-4]xl)(?![\w-])/u;
-for (const file of await readdir(source, { recursive: true })) {
+for (const file of await list(source)) {
   if (!/\.(?:svelte|ts)$/u.test(file) || /(?:^|\/)tests\//u.test(file)) continue;
   const lines = (await readFile(new URL(file, source), "utf8")).split("\n");
   lines.forEach((line, index) => {
@@ -60,7 +64,7 @@ for (const file of await readdir(source, { recursive: true })) {
 const features = new URL("../src/features/", import.meta.url);
 const counted = new Map();
 for (const folder of CONTROLLED) {
-  for (const file of await readdir(new URL(`${folder}/`, features), { recursive: true })) {
+  for (const file of await list(new URL(`${folder}/`, features))) {
     if (!file.endsWith(".svelte") || /(?:^|\/)tests\//u.test(file)) continue;
     const path = `${folder}/${file}`;
     const found = scanControls(path, await readFile(new URL(path, features), "utf8"));
