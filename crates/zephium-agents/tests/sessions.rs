@@ -652,6 +652,87 @@ async fn sleeping_process_releases_slot_and_resumes_native_id() {
     f.host.stop(&f.id).await;
 }
 #[tokio::test]
+async fn a_model_chosen_while_asleep_starts_the_next_wake_and_turn() {
+    const LISTED: &str = r#"{"read":{"/method":"model/list"},"reply":{"data":[{"model":"fixture","displayName":"Fixture"},{"model":"next","displayName":"Next"}]}}"#;
+    let listed = |line: &str| {
+        if line.contains("/method\":\"model/list") {
+            LISTED.to_owned()
+        } else {
+            line.to_owned()
+        }
+    };
+    let script = codex_init()
+        .lines()
+        .map(listed)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut f = Fixture::new(Provider::Codex, &script);
+    f.start().await;
+    tokio::time::pause();
+    tokio::time::advance(bounds::IDLE + Duration::from_secs(1)).await;
+    loop {
+        if let Some(HostEvent::Session {
+            event: SessionEvent::State(State::Ready { awake: false }),
+            ..
+        }) = f.events.recv().await
+        {
+            break;
+        }
+    }
+    tokio::time::resume();
+    assert_eq!(
+        f.host
+            .configure(&f.id, ConfigChange::Model("unlisted".into())),
+        Err(SessionRefusal::Invalid)
+    );
+    f.host
+        .configure(&f.id, ConfigChange::Model("next".into()))
+        .unwrap();
+    let script = CODEX
+        .lines()
+        .map(|line| {
+            if line.contains("/method\":\"thread/start") {
+                r#"{"read":{"/method":"thread/resume","/params/threadId":"native","/params/model":"next"},"reply":{"thread":{"id":"native"},"model":"next"}}"#.to_owned()
+            } else if line.contains("/method\":\"turn/start") {
+                line.replacen(
+                    r#""/method":"turn/start""#,
+                    r#""/method":"turn/start","/params/model":"next""#,
+                    1,
+                )
+            } else {
+                listed(line)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(f.program.with_extension("jsonl"), script).unwrap();
+    f.send();
+    let mut model = None;
+    loop {
+        match f.next().await {
+            SessionEvent::Started {
+                model: reported, ..
+            } => model = reported,
+            SessionEvent::RequestOpened(r) => f
+                .host
+                .answer(
+                    &f.id,
+                    &r.id,
+                    Answer::Option("acceptWithExecpolicyAmendment".into()),
+                )
+                .unwrap(),
+            SessionEvent::TurnEnded { outcome, .. } => {
+                assert_eq!(outcome, TurnOutcome::Completed);
+                break;
+            }
+            SessionEvent::State(State::Failed(f)) => panic!("{f:?}"),
+            _ => {}
+        }
+    }
+    assert_eq!(model.as_deref(), Some("next"));
+    f.host.stop(&f.id).await;
+}
+#[tokio::test]
 async fn full_host_and_shutdown_kill_descendant() {
     let script = format!(
         "{}\n{}",

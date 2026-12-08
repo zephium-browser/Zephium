@@ -409,7 +409,8 @@ impl Runtime {
     pub fn configure(&self, id: &SessionId, c: ConfigChange) -> Result<(), SessionRefusal> {
         let e = self.entry(id)?;
         let v = e.view.lock().expect("view");
-        if !v.ready || !v.awake || v.busy {
+        // A sleeping session keeps the choice for its next wake; a working one for its next turn.
+        if !v.ready {
             return Err(SessionRefusal::Busy);
         }
         let allowed = match &c {
@@ -1030,6 +1031,14 @@ async fn configure(
     }
     Ok(false)
 }
+/// A choice made while the process sleeps: the next wake starts with it.
+fn asleep(spec: &mut StartSpec, change: ConfigChange) {
+    match change {
+        ConfigChange::Model(model) => spec.model = Some(model),
+        ConfigChange::Effort(effort) => spec.effort = Some(effort),
+        ConfigChange::Mode(mode) => spec.mode = mode,
+    }
+}
 async fn drive(
     env: &SessionEnv,
     d: &mut Driver,
@@ -1039,13 +1048,16 @@ async fn drive(
 ) -> Result<bool, Failure> {
     use tokio::time::{sleep_until, Instant};
     let mut idle_since = None;
+    let mut restart_when_quiet = false;
     loop {
-        let idle = d.turn.is_none()
+        let quiet = d.turn.is_none()
             && !d.awaiting_reply()
             && d.requests.is_empty()
-            && !d.native.0.is_empty()
-            && d.caps.resume_after_restart
             && !env.entry.view.lock().expect("view").busy;
+        if restart_when_quiet && quiet {
+            return Ok(true);
+        }
+        let idle = quiet && !d.native.0.is_empty() && d.caps.resume_after_restart;
         if !idle {
             idle_since = None
         }
@@ -1122,9 +1134,8 @@ async fn drive(
                 }
             }
             Intent::Configure(change) => {
-                if configure(d, link, spec, change).await? {
-                    return Ok(true);
-                }
+                // A change that needs a fresh process waits for the turn in flight.
+                restart_when_quiet |= configure(d, link, spec, change).await?;
             }
         }
     }
@@ -1261,13 +1272,17 @@ async fn run(
             }
             env.emit(SessionEvent::State(State::Ready { awake: false }))
                 .await?;
-            match rx.recv().await {
-                Some(Intent::Send(input, Some(permit), staged)) => {
-                    leases = staged;
-                    slot = Some(permit);
-                    prompt = Some(input)
+            loop {
+                match rx.recv().await {
+                    Some(Intent::Send(input, Some(permit), staged)) => {
+                        leases = staged;
+                        slot = Some(permit);
+                        prompt = Some(input);
+                        break;
+                    }
+                    Some(Intent::Configure(change)) => asleep(spec, change),
+                    _ => return Err(Failure::Overloaded),
                 }
-                _ => return Err(Failure::Overloaded),
             }
         }
     };
