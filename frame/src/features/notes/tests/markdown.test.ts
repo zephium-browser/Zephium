@@ -152,6 +152,23 @@ describe("an untouched note", () => {
     expect(document.serialize(doc)).toBe(markdown);
   });
 
+  test.each([
+    ["LF", "\n"],
+    ["CRLF", "\r\n"],
+  ])("keeps the body editable after empty %s front matter", (_name, newline) => {
+    const frontMatter = `---${newline}---`;
+    const markdown = `${frontMatter}${newline}# Front\n\nbody\n\n---\n\nmore`;
+    const { document, doc } = load(markdown);
+    expect(document.json.content).toEqual([
+      { type: "rawBlock", attrs: { source: frontMatter } },
+      { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: "Front" }] },
+      { type: "paragraph", content: [{ type: "text", text: "body" }] },
+      { type: "horizontalRule", attrs: { marker: "---" } },
+      { type: "paragraph", content: [{ type: "text", text: "more" }] },
+    ]);
+    expect(document.serialize(doc)).toBe(markdown);
+  });
+
   test("an empty note stays empty", () => {
     const { document, doc } = load("");
     expect(document.serialize(doc)).toBe("");

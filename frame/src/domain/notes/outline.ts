@@ -2,7 +2,7 @@
  *  edited, before the saved file's own description comes back. It runs on
  *  every keystroke, so it reads only as many lines as a preview needs. */
 const PREVIEW_CHARS = 180;
-const FRONT_MATTER = /^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u;
+const FRONT_MATTER = /^---\r?\n(?:[\s\S]*?\r?\n)??(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u;
 
 function plain(line: string): string {
   return line

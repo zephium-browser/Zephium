@@ -17,7 +17,7 @@ export type Parsed = {
 
 type MarkJSON = { type: string; attrs?: Record<string, unknown> };
 
-const FRONT_MATTER = /^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u;
+const FRONT_MATTER = /^---\r?\n(?:[\s\S]*?\r?\n)??(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u;
 
 function raw(source: string): JSONContent {
   return { type: "rawBlock", attrs: { source } };

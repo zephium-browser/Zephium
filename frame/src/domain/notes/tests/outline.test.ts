@@ -17,6 +17,14 @@ test("the leading heading is the title and the text after it the preview", () =>
   });
 });
 
+test.each([
+  ["LF", "\n"],
+  ["CRLF", "\r\n"],
+])("keeps the heading and preview after empty %s front matter", (_name, newline) => {
+  const markdown = ["---", "---", "# Front", "", "body", "", "---", "", "more"].join(newline);
+  expect(outline(markdown)).toEqual({ heading: "Front", preview: "body more" });
+});
+
 test("previews stop reading once they are long enough", () => {
   const long = `# T\n\n${"word ".repeat(100_000)}`;
   const started = performance.now();
