@@ -61,6 +61,37 @@ function tokenize(input: string): Token[] | null {
   return tokens;
 }
 
+function wrapsOperand(tokens: Token[], start: number, end: number): boolean {
+  if (tokens[start]?.kind !== "(" || tokens[end - 1]?.kind !== ")") return false;
+
+  let depth = 1;
+  for (let at = start + 1; at < end; at++) {
+    if (tokens[at]?.kind === "(") depth++;
+    else if (tokens[at]?.kind === ")") depth--;
+    if (depth === 0) return at === end - 1;
+  }
+  return false;
+}
+
+function relativePercent(tokens: Token[], start: number, end: number): boolean {
+  if (tokens[end - 1]?.kind === "%") return true;
+
+  for (;;) {
+    while (tokens[start]?.kind === "+" || tokens[start]?.kind === "-") start++;
+    if (!wrapsOperand(tokens, start, end)) break;
+    start++;
+    end--;
+  }
+
+  if (tokens[end - 1]?.kind !== "%") return false;
+  // The grouped percentage must apply to a single primary.
+  if (end - start === 2) return true;
+  const token = tokens[start];
+  const name = token?.kind === "word" ? (token as { kind: "word"; value: string }).value : "";
+  if (FUNCTIONS[name]) start++;
+  return wrapsOperand(tokens, start, end - 1);
+}
+
 function parse(tokens: Token[]): number | null {
   let at = 0;
   const peek = () => tokens[at];
@@ -73,8 +104,11 @@ function parse(tokens: Token[]): number | null {
     for (;;) {
       const sign = take("+") ? 1 : take("-") ? -1 : 0;
       if (!sign) return value;
+      const start = at;
       const operand = term();
-      value = tokens[at - 1]?.kind === "%" ? value * (1 + sign * operand) : value + sign * operand;
+      value = relativePercent(tokens, start, at)
+        ? value * (1 + sign * operand)
+        : value + sign * operand;
     }
   }
   function term(): number {
