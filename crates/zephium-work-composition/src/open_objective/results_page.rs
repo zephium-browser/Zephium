@@ -23,7 +23,7 @@ impl ResultsReader {
         }
     }
 
-    fn wall(observation: &SemanticObservation) -> Option<WorkSearchWall> {
+    pub(super) fn wall(observation: &SemanticObservation) -> Option<WorkSearchWall> {
         super::site_work::read_block(observation)
             .map(WorkSearchWall::Blocked)
             .or_else(|| match super::site_work::reading_wall(observation) {

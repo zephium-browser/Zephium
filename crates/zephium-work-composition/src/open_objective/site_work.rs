@@ -2803,9 +2803,17 @@ mod tests {
                 None,
             )),
         };
-        for (look, reason) in [
-            (sign_in, AgentBrowserHumanReason::SignIn),
-            (check, AgentBrowserHumanReason::HumanChallenge),
+        for (look, reason, wall) in [
+            (
+                sign_in,
+                AgentBrowserHumanReason::SignIn,
+                zephium_core::work::search::WorkSearchWall::Blocked(WorkReadFailure::LoginRequired),
+            ),
+            (
+                check,
+                AgentBrowserHumanReason::HumanChallenge,
+                zephium_core::work::search::WorkSearchWall::Challenge,
+            ),
         ] {
             assert_eq!(
                 super::super::read_interactions::ReadingInteractionPolicy.human_wall(&look),
@@ -2815,7 +2823,12 @@ mod tests {
                 super::super::read_interactions::SessionReadingPolicy.human_wall(&look),
                 Some(reason)
             );
-            assert_eq!(results.human_wall(&look), Some(reason));
+            // A results page reports its wall as a typed read outcome, never a handoff.
+            assert_eq!(results.human_wall(&look), None);
+            assert_eq!(
+                super::super::results_page::ResultsReader::wall(&look),
+                Some(wall)
+            );
         }
     }
 
