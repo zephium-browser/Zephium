@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { isComposing } from "$shared/lib/keyboard";
   import type { TaskSession } from "$domain/resources";
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
@@ -139,6 +140,7 @@
             bind:value={editing.title}
             disabled={busy}
             onkeydown={(event) => {
+              if (isComposing(event)) return;
               if (event.key === "Escape") editing = null;
             }}
           /><IconButton

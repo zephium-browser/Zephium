@@ -40,7 +40,7 @@
     });
   });
 
-  const open = (url: string) => commands.browserOpenUrl(url, false);
+  const open = (url: string, newTab: boolean) => commands.browserOpenUrl(url, newTab);
 </script>
 
 {#if !query.trim()}<ClosedTabs {profile} />{/if}
@@ -56,5 +56,5 @@
     {#snippet icon()}<Icon icon={Clock01Icon} size={22} />{/snippet}
   </EmptyState>
 {:else}
-  <HistoryList {session} density="panel" onopen={(url) => void open(url)} />
+  <HistoryList {session} density="panel" onopen={(url, newTab) => void open(url, newTab)} />
 {/if}
