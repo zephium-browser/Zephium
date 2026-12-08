@@ -267,21 +267,38 @@ test("history navigation leaves composing keys to the input method", async () =>
   serve([only]);
   render(HistoryPage);
   await expect.element(page.getByText("Rust Book")).toBeVisible();
-  const list = page.getByRole("listbox").element() as HTMLElement;
+  const listbox = page.getByRole("listbox");
+  const list = listbox.element() as HTMLElement;
   list.focus();
   await userEvent.keyboard("{Home}");
+
+  const row = listbox.getByRole("option").element() as HTMLElement;
   for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
-    const event = new KeyboardEvent("keydown", {
-      key: "Enter",
-      bubbles: true,
-      cancelable: true,
-      ...composition,
-    });
-    expect(list.dispatchEvent(event)).toBe(true);
+    for (const [target, key] of [
+      [list, "Enter"],
+      [list, "Delete"],
+      [row, " "],
+    ] as const) {
+      const event = new KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+        ...composition,
+      });
+      expect(target.dispatchEvent(event)).toBe(true);
+    }
   }
+  expect(native.history.mock.calls.some((call) => call[1].kind === "forget")).toBe(false);
   expect(native.open).not.toHaveBeenCalled();
+
   await userEvent.keyboard("{Enter}");
   expect(native.open).toHaveBeenCalledWith(only.url, false);
+  expect(native.open).toHaveBeenCalledTimes(1);
+
+  row.focus();
+  await userEvent.keyboard(" ");
+  expect(native.open).toHaveBeenCalledTimes(2);
+  expect(native.open).toHaveBeenLastCalledWith(only.url, false);
 });
 
 test("renders in both themes", async () => {
