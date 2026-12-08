@@ -3925,7 +3925,7 @@
   "command_mini_open_in_main": "Відкрити міні-вікно в Zephium",
   "command_mini_keep_on_top": "Міні-вікно поверх інших вікон",
   "bookmark_all_tabs_title": "Додати всі вкладки в закладки",
-  "bookmark_all_tabs_description": "Збережіть {count} вкладок у новій папці.",
+  "bookmark_all_tabs_description": "Збережіть вкладки ({count}) у новій папці.",
   "bookmark_all_tabs_folder_name": "Назва папки",
   "bookmark_all_tabs_location": "Зберегти в",
   "bookmark_all_tabs_top_level": "Верхній рівень",

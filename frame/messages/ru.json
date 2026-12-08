@@ -3925,7 +3925,7 @@
   "command_mini_open_in_main": "Открыть мини-окно в Zephium",
   "command_mini_keep_on_top": "Мини-окно поверх других окон",
   "bookmark_all_tabs_title": "Добавить все вкладки в закладки",
-  "bookmark_all_tabs_description": "Сохраните {count} вкладок в новой папке.",
+  "bookmark_all_tabs_description": "Сохраните вкладки ({count}) в новой папке.",
   "bookmark_all_tabs_folder_name": "Название папки",
   "bookmark_all_tabs_location": "Сохранить в",
   "bookmark_all_tabs_top_level": "Верхний уровень",
