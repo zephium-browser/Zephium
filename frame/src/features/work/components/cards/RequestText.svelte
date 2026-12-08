@@ -1,6 +1,8 @@
 <script lang="ts">
   import { getContext, untrack } from "svelte";
   import Icon from "$shared/ui/Icon";
+  import Button from "$shared/ui/Button";
+  import ListRow from "$shared/ui/ListRow";
   import type { CanvasItem } from "../../lib/canvas-model";
   import { canvasBoard, type BoardActions } from "../../lib/canvas-context";
   import { RUN } from "../../lib/run/layout";
@@ -98,63 +100,62 @@
     </p>
     {#if said}<p class="words" class:open={item.expanded} bind:this={words}>{said}</p>{/if}
     {#if links.length}<ul class="links">
-        {#each links as link (link.url)}<li>
-            <button
-              type="button"
-              class="listing nodrag nopan"
+        {#each links as link (link.url)}<li class="listing nodrag nopan">
+            <ListRow
               title={link.title}
               onclick={(event) => {
                 event.stopPropagation();
                 board?.page(link.url);
               }}
             >
-              {#if link.picture}<img
-                  class="thumb"
-                  src={link.picture}
-                  alt=""
-                  loading="lazy"
-                  decoding="async"
-                  draggable="false"
-                />{/if}
-              <span class="about">
-                <span class="title">{link.title}</span>
-                <span class="where"
-                  >{#if link.price}<span class="price">{link.price}</span>{/if}<span class="site"
-                    ><HostGlyph host={link.host} size={12} />{link.host}</span
-                  ></span
-                >
-              </span>
-            </button>
+              <span class="shown"
+                >{#if link.picture}<img
+                    class="thumb"
+                    src={link.picture}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    draggable="false"
+                  />{/if}<span class="about">
+                  <span class="title">{link.title}</span>
+                  <span class="where"
+                    >{#if link.price}<span class="price">{link.price}</span>{/if}<span class="site"
+                      ><HostGlyph host={link.host} size={12} />{link.host}</span
+                    ></span
+                  >
+                </span></span
+              >
+            </ListRow>
           </li>{/each}
       </ul>{/if}
     {#if clipped || item.expanded || (item.actionLabel && onaction) || (item.foldable && onfold)}<p
         class="actions"
       >
-        {#if clipped || item.expanded}<button
-            type="button"
+        {#if clipped || item.expanded}<Button
+            variant="link"
             class="more nodrag nopan"
             aria-expanded={!!item.expanded}
             onclick={(event) => {
               event.stopPropagation();
               ontoggle();
-            }}>{item.expanded ? m.work_request_less() : m.work_request_more()}</button
+            }}>{item.expanded ? m.work_request_less() : m.work_request_more()}</Button
           >{/if}
-        {#if item.actionLabel && onaction}<button
-            type="button"
+        {#if item.actionLabel && onaction}<Button
+            variant="link"
             class="more nodrag nopan"
             onclick={(event) => {
               event.stopPropagation();
               onaction();
-            }}>{item.actionLabel}</button
+            }}>{item.actionLabel}</Button
           >{/if}
-        {#if item.foldable && onfold}<button
-            type="button"
+        {#if item.foldable && onfold}<Button
+            variant="link"
             class="more nodrag nopan"
             aria-expanded="true"
             onclick={(event) => {
               event.stopPropagation();
               onfold();
-            }}>{m.work_run_fold()}</button
+            }}>{m.work_run_fold()}</Button
           >{/if}
       </p>{/if}
     {#if item.light}<!-- A folded run: its answer in a line, one picture, what it read. -->
@@ -165,14 +166,14 @@
             {#if item.light.sources}<span
                 >{m.work_env_sources_count({ count: item.light.sources })}</span
               >{/if}
-            {#if onfold}<button
-                type="button"
+            {#if onfold}<Button
+                variant="link"
                 class="more nodrag nopan"
                 aria-expanded="false"
                 onclick={(event) => {
                   event.stopPropagation();
                   onfold();
-                }}>{m.work_run_unfold()}</button
+                }}>{m.work_run_unfold()}</Button
               >{/if}
           </p>
         </div>
@@ -280,28 +281,15 @@
 
   /* A pasted link as its listing: the page's picture, its title, its price and site. */
   .listing {
+    border-radius: var(--radius-row);
+    background: var(--color-fill);
+  }
+
+  .shown {
     display: flex;
     align-items: center;
     gap: 10px;
-    inline-size: 100%;
-    padding: 6px 10px 6px 6px;
-    border: 0;
-    border-radius: var(--radius-row);
-    background: var(--color-fill);
-    color: inherit;
-    font: inherit;
-    text-align: start;
-    cursor: default;
-    transition: background-color var(--motion-fast) var(--ease-out);
-  }
-
-  .listing:hover {
-    background: var(--color-fill-strong);
-  }
-
-  .listing:focus-visible {
-    outline: 2px solid var(--color-ring);
-    outline-offset: 2px;
+    min-inline-size: 0;
   }
 
   .thumb {
@@ -364,20 +352,17 @@
     display: flex;
     gap: 14px;
     margin: 4px 0 0;
-  }
-
-  .more {
-    padding: 0;
-    border: 0;
-    background: transparent;
     color: var(--color-muted);
-    font: inherit;
     font-size: var(--text-label);
     font-weight: 500;
-    cursor: default;
   }
 
-  .more:hover {
+  .foot :global(.more) {
+    color: var(--color-muted);
+  }
+
+  .actions :global(.more:hover),
+  .foot :global(.more:hover) {
     color: var(--color-text);
   }
 
@@ -553,11 +538,5 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
-  }
-
-  .more:focus-visible {
-    border-radius: var(--radius-inset);
-    outline: 2px solid var(--color-ring);
-    outline-offset: 2px;
   }
 </style>

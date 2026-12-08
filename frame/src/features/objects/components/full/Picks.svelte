@@ -125,6 +125,7 @@
             {actions}
             video={object.facet === "video"}
             product={object.facet === "product"}
+            well={pictured}
             onopen={actions.open ? () => actions.open?.(object.id, index) : undefined}
           />
         </div>
@@ -134,6 +135,7 @@
           {actions}
           video={object.facet === "video"}
           product={object.facet === "product"}
+          well={pictured}
           onopen={actions.open ? () => actions.open?.(object.id, index) : undefined}
         />{/if}
     {/each}

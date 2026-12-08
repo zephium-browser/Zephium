@@ -189,3 +189,33 @@ test("the recommended thing is the one marked, and the price bars light it", asy
   expect(screen.container.querySelectorAll(".bars li")).toHaveLength(3);
   await screen.unmount();
 });
+
+test("a card without a photo keeps its neighbours' picture well, never a borrowed photo", async () => {
+  const photo = {
+    src: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+  };
+  const screen = await render(Picks, {
+    object: {
+      id: "p",
+      kind: "picks",
+      facet: "product",
+      items: [
+        pick({ name: "WD My Passport SSD 500GB", picture: photo }),
+        pick({ name: "ADATA SC610 500GB", picture: photo }),
+        pick({ name: "ADATA SE880 500GB", logo: "adata.com" }),
+      ],
+      sources: {},
+    },
+  });
+  const cards = [...screen.container.querySelectorAll<HTMLElement>(".pick")];
+  const bare = cards[2]!;
+  expect(bare.querySelector(".photo.well")).not.toBeNull();
+  expect(bare.querySelector(".photo > canvas, .photo > img")).toBeNull();
+  expect(bare.querySelector(".photo.well .mark")).not.toBeNull();
+  expect(bare.querySelector("header .mark")).toBeNull();
+  expect(bare.querySelector(".photo")!.getBoundingClientRect().height).toBeCloseTo(
+    cards[0]!.querySelector(".photo")!.getBoundingClientRect().height,
+    0,
+  );
+  await screen.unmount();
+});

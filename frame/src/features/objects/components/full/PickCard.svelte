@@ -24,6 +24,7 @@
     added = false,
     video = false,
     product = false,
+    well = false,
     actions = {},
     onopen,
   }: {
@@ -33,6 +34,8 @@
     video?: boolean;
     /** A product: its photo is shown whole on a plate, never cropped. */
     product?: boolean;
+    /** Its neighbours stand on pictures: without one of its own it keeps the well, never a borrowed photo. */
+    well?: boolean;
     actions?: ObjectActions;
     onopen?: () => void;
   } = $props();
@@ -71,6 +74,8 @@
   const photoWidth = $derived(scale?.far ? 240 : 640);
   const failed = $derived(!!pick.picture && broken === pick.picture.src);
   const picture = $derived(pick.picture && !failed ? pick.picture : null);
+  /** An empty well where the cards beside it show photos, so the row keeps one shape. */
+  const empty = $derived(!picture && well && !video);
   /** A product wears its maker's real logo or none: a shop's or a CMS's icon is not its mark. */
   const logo = $derived(
     !picture && pick.logo && hasMark(pick.logo) && (!product || knownMaker(pick.logo))
@@ -104,7 +109,7 @@
   class="pick"
   class:recommended={pick.recommended}
   class:chosen={pick.chosen}
-  class:pictured={!!picture}
+  class:pictured={!!picture || empty}
 >
   {#if picture}
     <div class="photo" class:video class:product>
@@ -122,12 +127,18 @@
         >{#if pick.duration}<span class="length">{pick.duration}</span>{/if}{/if}
       {#if pick.recommended}<span class="badge"><Star size={11} />{m.work_pick_top()}</span>{/if}
     </div>
+  {:else if empty}
+    <div class="photo well" class:product>
+      {#if logo}<Mark address={logo} size={32} />{/if}
+      {#if pick.recommended}<span class="badge"><Star size={11} />{m.work_pick_top()}</span>{/if}
+    </div>
   {/if}
   <div class="body">
-    {#if !picture && pick.recommended}<span class="flag"><Star size={11} />{m.work_pick_top()}</span
+    {#if !picture && !empty && pick.recommended}<span class="flag"
+        ><Star size={11} />{m.work_pick_top()}</span
       >{/if}
     <header>
-      {#if logo}<Mark address={logo} size={20} />{/if}
+      {#if logo && !empty}<Mark address={logo} size={20} />{/if}
       <div class="names" bind:clientWidth={room}>
         <h4 class:added style:--longest={longest} class:hyphenate title={pick.name}>
           {#if pick.url}<a
@@ -248,6 +259,12 @@
 
   .photo.video {
     aspect-ratio: 16 / 9;
+  }
+
+  /* No photo of its own: the well stays, its maker's mark small at its centre. */
+  .photo.well {
+    display: grid;
+    place-items: center;
   }
 
   .photo canvas {
