@@ -30,17 +30,7 @@ export type SidebarDisplayUnit =
       key: string;
       tabs: SidebarTabEntry[];
       depth: number;
-    }
-  | SidebarSearchHead;
-
-/** A search on the desk, heading the pages opened from it in the outline. */
-export type SidebarSearchHead = {
-  kind: "search";
-  key: string;
-  search: string;
-  text: string;
-  depth: 0;
-};
+    };
 
 export type SidebarTree = Record<SidebarSectionView, SidebarEntry[]>;
 
@@ -217,9 +207,9 @@ export function collapsedSidebarUnits(
 
 /**
  * Today's rows while Home is on. The space's Home tab is drawn at the head of
- * the column, not here. Two or more pages opened from one search follow one
- * quiet title, where the first of them stood; a search's results page shows among them
- * only while it is in front. Nothing is reordered past its group, and a page
+ * the column, not here. Pages opened from one search stand together, where the
+ * first of them stood, with no row for the search; a search's results page shows
+ * among them only while it is in front. Nothing is reordered past its group, and a page
  * inside a folder or a split stays where it is.
  */
 /** The same words asked of the same engine: one search, however often it was asked. */
@@ -247,15 +237,10 @@ function onePerPage(members: readonly SidebarTabEntry[], activeId: string | null
 export function homeDisplayUnits(
   units: readonly SidebarDisplayUnit[],
   activeId: string | null,
-  nested = true,
-  /**
-   * Under a desk a search names itself for one page too: the page hangs from
-   * it. The desk's tree also draws a search asked again as the latest asking
-   * alone, holding the pages of both, and a page open twice as one row.
-   */
+  /** Under a desk a page open twice is one row, however often its search was asked. */
   single = false,
 ): SidebarDisplayUnit[] {
-  const groups = new Map<string, { search: string; text: string; members: SidebarTabEntry[] }>();
+  const groups = new Map<string, { search: string; members: SidebarTabEntry[] }>();
   const order: (SidebarDisplayUnit | string | null)[] = [];
   const slot = new Map<string, number>();
   for (const unit of units) {
@@ -273,16 +258,15 @@ export function homeDisplayUnits(
     const key = single ? sameSearch(search) : search.id;
     const group = groups.get(key);
     if (!group) {
-      groups.set(key, { search: search.id, text: search.text, members: [unit] });
+      groups.set(key, { search: search.id, members: [unit] });
       slot.set(key, order.length);
       order.push(key);
       continue;
     }
     group.members.push(unit);
     if (group.search === search.id) continue;
-    // Asked again: the latest asking names the group, where it stands.
+    // Asked again: the group moves to where the latest asking stands.
     group.search = search.id;
-    group.text = search.text;
     order[slot.get(key)!] = null;
     slot.set(key, order.length);
     order.push(key);
@@ -291,20 +275,8 @@ export function homeDisplayUnits(
     if (item === null) return [];
     if (typeof item !== "string") return [item];
     const group = groups.get(item)!;
-    const members = single ? onePerPage(group.members, activeId) : group.members;
-    // One page is just a page: a search is named only once it holds several.
-    if (members.length < (single ? 1 : 2)) return members;
-    const head: SidebarSearchHead = {
-      kind: "search",
-      key: `search:${group.search}`,
-      search: group.search,
-      text: group.text,
-      depth: 0,
-    };
-    // The pages hang under their search, one step in: the outline is a tree.
-    // Under a desk the search is the second level already, and its pages stay flush.
-    if (!nested) return [head, ...members];
-    return [head, ...members.map((member) => ({ ...member, depth: member.depth + 1 }))];
+    // The left side lists pages: a search keeps its pages together, never a row of its own.
+    return single ? onePerPage(group.members, activeId) : group.members;
   });
 }
 

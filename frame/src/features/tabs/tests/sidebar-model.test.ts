@@ -108,22 +108,11 @@ describe("the left side while Home is on", () => {
   };
   const keys = (list: ReturnType<typeof units>) => list.map((unit) => unit.key);
 
-  it("leaves Home out and gathers a search's pages under one head where its first page stood", () => {
-    expect(keys(units("plain"))).toEqual([
-      "tab:plain",
-      "search:q-a",
-      "tab:a1",
-      "tab:a2",
-      "tab:b1",
-      "tab:later",
-    ]);
-    expect(units("plain")[1]).toMatchObject({ kind: "search", text: "words q-a", depth: 0 });
-    // The outline is a tree: a search's pages hang one step under it, plain pages stay level.
+  it("leaves Home out and keeps a search's pages together where its first page stood, with no row for the search", () => {
     expect(units("plain").map((unit) => [unit.key, unit.depth])).toEqual([
       ["tab:plain", 0],
-      ["search:q-a", 0],
-      ["tab:a1", 1],
-      ["tab:a2", 1],
+      ["tab:a1", 0],
+      ["tab:a2", 0],
       ["tab:b1", 0],
       ["tab:later", 0],
     ]);
@@ -132,7 +121,6 @@ describe("the left side while Home is on", () => {
   it("lists a results page only while it is in front", () => {
     expect(keys(units("ar"))).toEqual([
       "tab:plain",
-      "search:q-a",
       "tab:a1",
       "tab:ar",
       "tab:a2",
@@ -141,7 +129,7 @@ describe("the left side while Home is on", () => {
     ]);
   });
 
-  it("uses a plain row for one page and adds a head when a second page is visible", () => {
+  it("never draws a row for the search, however many of its pages are visible", () => {
     const pages = [found("a1", "q-a"), found("ar", "q-a", true)];
     const tree = sidebarTree(
       pages.map(({ id }) => tabNode(id)),
@@ -152,13 +140,12 @@ describe("the left side while Home is on", () => {
       homeDisplayUnits(rows, active).map(({ key, depth }) => [key, depth]);
     expect(shown("a1")).toEqual([["tab:a1", 0]]);
     expect(shown("ar")).toEqual([
-      ["search:q-a", 0],
-      ["tab:a1", 1],
-      ["tab:ar", 1],
+      ["tab:a1", 0],
+      ["tab:ar", 0],
     ]);
   });
 
-  it("hangs the one page opened from a desk's map under its search, the loose page beside it", () => {
+  it("hangs a desk's pages straight from the desk, found by a search or not", () => {
     const pages = [found("a1", "q-a"), found("ar", "q-a", true), tab("plain")];
     const tree = sidebarTree(
       pages.map(({ id }) => tabNode(id)),
@@ -167,14 +154,14 @@ describe("the left side while Home is on", () => {
     const rows = sidebarDisplayUnits("today", tree.today, null);
     const { units, branches } = deskTree(rows, "a1");
     expect(units.map(({ key, depth }) => [key, depth])).toEqual([
-      ["search:q-a", 0],
-      ["tab:a1", 1],
+      ["tab:a1", 0],
       ["tab:plain", 0],
     ]);
-    expect(branches.get("tab:a1")).toMatchObject({ last: true });
+    expect(branches.get("tab:a1")).toMatchObject({ last: false });
+    expect(branches.get("tab:plain")).toMatchObject({ last: true });
   });
 
-  it("draws a search asked again as its latest asking, and a page open twice as one row", () => {
+  it("moves a search asked again to its latest asking, and draws a page open twice as one row", () => {
     const asked = (id: string, search: string, text: string, url: string, engine = "duckduckgo") =>
       ({
         ...tab(id),
@@ -199,23 +186,19 @@ describe("the left side while Home is on", () => {
     const rows = sidebarDisplayUnits("today", tree.today, null);
     const keys = (active: string | null) =>
       deskTree(rows, active).units.map(({ key, depth }) => [key, depth]);
-    // The same words of the same engine are one search, named by its latest asking where
-    // it stands; one address is one row, the newest. Another engine's search stays apart.
+    // The same words of the same engine are one search, standing where its latest asking
+    // stands; one address is one row, the newest. Another engine's search stays apart.
     expect(keys(null)).toEqual([
-      ["search:q-zep", 0],
-      ["tab:z3", 1],
-      ["search:q-rtx-2", 0],
-      ["tab:r2", 1],
-      ["search:q-rtx-3", 0],
-      ["tab:g1", 1],
-      ["search:q-new", 0],
-      ["tab:n1", 1],
-      ["tab:n2", 1],
+      ["tab:z3", 0],
+      ["tab:r2", 0],
+      ["tab:g1", 0],
+      ["tab:n1", 0],
+      ["tab:n2", 0],
     ]);
     // The page in front is the row kept, wherever it stands.
-    expect(keys("z1")).toContainEqual(["tab:z1", 1]);
-    expect(keys("z1")).not.toContainEqual(["tab:z3", 1]);
-    expect(keys("r1")).toContainEqual(["tab:r1", 1]);
+    expect(keys("z1")).toContainEqual(["tab:z1", 0]);
+    expect(keys("z1")).not.toContainEqual(["tab:z3", 0]);
+    expect(keys("r1")).toContainEqual(["tab:r1", 0]);
     // Outside a desk's tree every record keeps its row.
     expect(homeDisplayUnits(rows, null).filter((unit) => unit.kind === "tab")).toHaveLength(8);
   });
@@ -334,7 +317,7 @@ describe("pages grouped by desk", () => {
     expect(groupByDesk(tree, ["desk-b"], null, "r").groups[0]?.count).toBe(1);
   });
 
-  it("keeps a search's pages flush under its head inside a desk", () => {
+  it("keeps a search's pages flush inside a desk, each entry unchanged", () => {
     const found = [
       on("s1", "desk-a", { search: { id: "q", text: "q", results: false } }),
       on("s2", "desk-a", { search: { id: "q", text: "q", results: false } }),
@@ -343,12 +326,11 @@ describe("pages grouped by desk", () => {
       found.map((one) => tabNode(one.id)),
       found,
     );
-    const units = homeDisplayUnits(sidebarDisplayUnits("today", tree.today, null), null, false);
+    const units = homeDisplayUnits(sidebarDisplayUnits("today", tree.today, null), null);
     expect(units.map(({ key, depth }) => [key, depth])).toEqual([
-      ["search:q", 0],
       ["tab:s1", 0],
       ["tab:s2", 0],
     ]);
-    expect(units[1]).toBe(tree.today[0]);
+    expect(units[0]).toBe(tree.today[0]);
   });
 });

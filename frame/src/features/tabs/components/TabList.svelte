@@ -14,7 +14,6 @@
     homeDisplayUnits,
     type SidebarEntry,
   } from "../lib/sidebar-model";
-  import SearchGroupHead from "./SearchGroupHead.svelte";
   import { deskTree } from "../lib/desk-tree";
   import SplitGroupRow from "./SplitGroupRow.svelte";
   import TabRow from "./TabRow.svelte";
@@ -84,7 +83,7 @@
     // A desk's own pages are its tree; Pages and the kept apps stay a list.
     if (homed && nested) return deskTree(units, tabs.activeId());
     return {
-      units: homed ? homeDisplayUnits(units, tabs.activeId(), !grouped) : units,
+      units: homed ? homeDisplayUnits(units, tabs.activeId()) : units,
       branches: null,
     };
   });
@@ -108,7 +107,7 @@
   const selectedIds = $derived(selectable ? (selection?.value.ids ?? []) : []);
   const visibleOrder = $derived(
     displayUnits.flatMap((unit) => {
-      if (hiddenUnits.has(unit.key) || unit.kind === "folder" || unit.kind === "search") return [];
+      if (hiddenUnits.has(unit.key) || unit.kind === "folder") return [];
       return unit.kind === "split" ? unit.tabs.map((entry) => entry.tab.id) : [unit.tab.id];
     }),
   );
@@ -308,15 +307,6 @@
             variant === "essentials" ? "col-span-full" : "",
             hiddenUnits.has(unit.key) ? "hidden" : "",
           ].join(" ")}
-        />
-      {:else if unit.kind === "search"}
-        <SearchGroupHead
-          motionKey={unit.key}
-          search={unit.search}
-          text={unit.text}
-          quiet={grouped}
-          branch={branches?.get(unit.key)}
-          class={hiddenUnits.has(unit.key) ? "hidden" : ""}
         />
       {:else if unit.kind === "split"}
         <SplitGroupRow

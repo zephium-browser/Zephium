@@ -158,10 +158,6 @@ const newTabPlus = () =>
   document.querySelector(
     ".browser-sidebar .space-new-tab, .browser-sidebar .new-tab-slot .new-tab",
   );
-const heads = () =>
-  [...document.querySelectorAll<HTMLElement>(".search-head button")].map(
-    (head) => head.textContent,
-  );
 const canvasDrawn = () =>
   expect
     .poll(() => one(".home-canvas .svelte-flow__node").length, { timeout: 10_000 })
@@ -186,18 +182,15 @@ test("the left side puts the space name before the desk and the desk before the 
   expect(one("[data-zephium-new-tab]")).toHaveLength(1);
   expect(document.querySelector('[aria-label="Switch between Browse and Work"]')).toBeNull();
 
-  expect(heads()).toEqual(["stripe pricing"]);
-  for (const head of document.querySelectorAll(".search-head")) {
-    expect(head.querySelector("[aria-expanded], [draggable='true']")).toBeNull();
-  }
-  const list = [
-    ...document.querySelectorAll<HTMLElement>("nav [data-zephium-tab-id], .search-head"),
-  ];
-  expect(
-    list.map((element) => element.dataset.zephiumTabId ?? `head:${element.textContent?.trim()}`),
-  ).toEqual(["wiki", "head:stripe pricing", "tab-pricing", "tab-docs", "tab-g1"]);
-  // With the desks listed, a search is a lighter second level whose pages stay flush.
-  expect(document.querySelector(".search-head[data-quiet]")).not.toBeNull();
+  // The left side lists pages: a search keeps its pages together, never a row of its own.
+  expect(document.querySelector(".search-head")).toBeNull();
+  const list = [...document.querySelectorAll<HTMLElement>("nav [data-zephium-tab-id]")];
+  expect(list.map((element) => element.dataset.zephiumTabId)).toEqual([
+    "wiki",
+    "tab-pricing",
+    "tab-docs",
+    "tab-g1",
+  ]);
   for (const id of ["wiki", "tab-pricing", "tab-g1"])
     expect(row(id)!.classList).not.toContain("tree-leaf");
   // The results page is listed only while it is the page in front.
@@ -365,7 +358,7 @@ test("icons only is a width the person keeps, with a way back to the full side",
   await expect.poll(() => sidebar.sidebarMode()).toBe("default");
 });
 
-test("a group's header shows Home at its search, and asking for the desk from a page activates it", async () => {
+test("asking for the desk from a page activates it", async () => {
   await page.viewport(1440, 900);
   native.searches = fixture.todayWire();
   await open({ active: "tab-results" });
@@ -373,8 +366,6 @@ test("a group's header shows Home at its search, and asking for the desk from a 
   expect(row("home")!.querySelector('[aria-current="page"]')).toBeNull();
   expect(one("[data-zephium-new-tab]")).toHaveLength(0);
 
-  document.querySelector<HTMLElement>('[aria-label="Pages from stripe pricing"]')!.click();
-  await expect.poll(() => native.calls).toContainEqual(["focus", "q-payments"]);
   native.calls = [];
   row("home")!.querySelector<HTMLElement>(".tab-open")!.click();
   await expect.poll(() => native.calls).toEqual([["activate", "home"]]);
