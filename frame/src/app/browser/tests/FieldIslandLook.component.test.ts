@@ -91,6 +91,12 @@ function run(status: "running" | "completed"): WorkRuntimeProjection {
           turn: 1,
           kind: { kind: "read", url: LONG },
           status: status === "running" ? "running" : "succeeded",
+          local: {
+            purpose: {
+              intent: "Checking the M4 Pro price on Allegro against the Apple Store",
+              field: "price",
+            },
+          },
         },
       ],
     },
@@ -194,6 +200,14 @@ for (const [width, height] of [
     objective.selected = "objective";
     objective.projection = run("running");
     await expect.element(screen.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+    await expect
+      .poll(() => document.querySelector("[data-island]")?.textContent)
+      .toContain("Checking the M4 Pro price on Allegro");
+    // Long words end in an ellipsis inside the line; the island is no wider than the line.
+    const wide = (selector: string) =>
+      document.querySelector(selector)!.getBoundingClientRect().width;
+    expect(wide("[data-island]")).toBeLessThanOrEqual(wide("[data-island] .line") + 8);
+    expect(wide("[data-island] .line")).toBeLessThanOrEqual(360);
     await shoot("08-island-working");
 
     objective.projection = run("completed");

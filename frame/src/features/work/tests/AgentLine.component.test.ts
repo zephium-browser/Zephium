@@ -117,6 +117,63 @@ test("a running agent says only what it is doing and its question stands in the 
   session.dispose();
 });
 
+test("a running step says what it does and why in the agent's own words, and an empty purpose falls back", async () => {
+  const session = new WorkSession("profile");
+  session.selected = "objective";
+  const execution = agentRun("running");
+  const read = {
+    id: "read-1",
+    turn: 2,
+    kind: { kind: "read" as const, url: "https://lego.com/sets" },
+    status: "running" as const,
+    local: {
+      purpose: { intent: "  Checking the price of\nthe Millennium Falcon set ", field: "price" },
+    },
+  };
+  execution.steps = [...execution.steps!, read];
+  session.projection = {
+    ...structuredClone(projection),
+    executions: [execution],
+    owners: [{ execution: execution.id, owner: "owner" }],
+  };
+  session.activity = [
+    {
+      version: 1,
+      owner: "owner",
+      profile: "profile",
+      work: "objective",
+      basis_revision: session.projection.work.revision,
+      execution: execution.id,
+      attempt: "attempt",
+      node: "node",
+      activity: "reading",
+    },
+  ];
+  const screen = await render(AgentLine, { session });
+  await expect
+    .element(
+      screen.getByText("Checking the price of the Millennium Falcon set", { exact: true }).first(),
+    )
+    .toBeVisible();
+  session.projection = {
+    ...session.projection,
+    executions: [
+      {
+        ...execution,
+        steps: [
+          ...agentRun("running").steps!,
+          { ...read, local: { purpose: { intent: "   ", field: "price" } } },
+        ],
+      },
+    ],
+  };
+  await expect
+    .element(screen.getByText("Reading lego.com", { exact: true }).first().first())
+    .toBeVisible();
+  await screen.unmount();
+  session.dispose();
+});
+
 test("a finished run closes on its own sentence and a follow-up continues the work", async () => {
   const session = new WorkSession("profile");
   session.selected = "objective";

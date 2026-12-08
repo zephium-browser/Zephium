@@ -4662,6 +4662,7 @@
   "desk_field_agent": "Agent",
   "desk_field_switch_hint": "to switch",
   "desk_field_switch_to_agent": "Switch to Agent",
+  "desk_field_switch_to_search": "Switch to Search",
   "desk_field_strip": "Engine and model",
   "desk_agent_not_yet": "An agent can't work on a desk yet.",
   "desk_runs": "Agents on this desk",

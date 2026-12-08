@@ -433,6 +433,12 @@
     input?.focus();
   }
 
+  /** The glass in Agent turns the field back to Search, as Tab would. */
+  function toSearchMode() {
+    desk?.ask.set("search");
+    input?.focus();
+  }
+
   function changed(next: string) {
     if (asking) {
       composer?.change(next);
@@ -510,8 +516,18 @@
     >
     <!-- On a desk Search leads with its glass and Agent with the + for what goes with the
          request; the engine or the model stands inside the slab, before its end. -->
-    <span class="lead" data-plus={(asking && (!!attach || !!plus)) || undefined}
-      >{#if asking && attach}<AttachMenu
+    <span class="lead" data-plus={(asking && (docked || !!attach || !!plus)) || undefined}
+      >{#if asking && docked}<!-- Search's glass stays where it stood: pressed, it turns the field back. --><IconButton
+          icon={Search01Icon}
+          label={m.desk_field_switch_to_search()}
+          shortcut="Tab"
+          shape="circle"
+          size={17}
+          buttonSize={32}
+          class="back"
+          onpointerdown={(event) => event.preventDefault()}
+          onclick={toSearchMode}
+        />{/if}{#if asking && attach}<AttachMenu
           offered={attach.offered}
           {loadMenu}
           onattach={attachKind}
@@ -714,9 +730,10 @@
   }
 
   .lead {
-    display: grid;
+    display: flex;
     flex: none;
-    place-items: center;
+    align-items: center;
+    justify-content: center;
     min-inline-size: 18px;
     block-size: 44px;
   }
@@ -795,12 +812,6 @@
 
   .plus :global(.agent-tools) {
     gap: 4px;
-  }
-
-  /* Quiet at rest, a plate only under the pointer or while its panel is open. */
-  .plus :global(.bar-tool.small:not(:hover, [data-state="open"])) {
-    background: transparent;
-    box-shadow: none;
   }
 
   textarea {

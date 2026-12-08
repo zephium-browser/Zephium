@@ -44,6 +44,7 @@
     label,
     entries,
     trigger,
+    control,
     triggerClass = "",
     contentClass = "",
     side = "bottom",
@@ -57,7 +58,11 @@
   }: {
     label: string;
     entries: MenuEntry[];
-    trigger: Snippet;
+    /** What the menu's own trigger shows. */
+    trigger?: Snippet;
+    /** Draws the trigger itself, such as an IconButton, in place of `trigger`:
+     *  spread `props` on it. */
+    control?: Snippet<[{ props: Record<string, unknown> }]>;
     triggerClass?: string;
     /** Added to the floating panel, for a surface that needs its own material. */
     contentClass?: string;
@@ -178,7 +183,9 @@
     onopenchange?.(open);
   }}
 >
-  {#if tooltip}<Tooltip label={tooltip} {disabled}>
+  {#if control}<DropdownMenu.Trigger bind:ref={triggerElement} aria-label={label} {disabled}>
+      {#snippet child({ props })}{@render control({ props })}{/snippet}
+    </DropdownMenu.Trigger>{:else if tooltip}<Tooltip label={tooltip} {disabled}>
       {#snippet child({ props })}<DropdownMenu.Trigger
           {...props}
           bind:ref={triggerElement}
@@ -186,7 +193,7 @@
           aria-label={label}
           {disabled}
         >
-          {@render trigger()}
+          {@render trigger?.()}
         </DropdownMenu.Trigger>{/snippet}
     </Tooltip>{:else}<DropdownMenu.Trigger
       bind:ref={triggerElement}
@@ -194,7 +201,7 @@
       aria-label={label}
       {disabled}
     >
-      {@render trigger()}
+      {@render trigger?.()}
     </DropdownMenu.Trigger>{/if}
   <DropdownMenu.Portal to={layer}>
     <DropdownMenu.Content

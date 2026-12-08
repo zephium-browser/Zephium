@@ -3387,7 +3387,6 @@
     icon={hand ? HandGrabIcon : Cursor01Icon}
     label={hand ? m.work_tool_hand() : m.work_tool_select()}
     keys={[hand ? "H" : "V"]}
-    also={{ label: hand ? m.work_tool_select() : m.work_tool_hand(), keys: [hand ? "V" : "H"] }}
     onclick={() => {
       panel = null;
       setPointerTool(hand ? "select" : "hand");

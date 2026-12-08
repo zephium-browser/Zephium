@@ -134,6 +134,19 @@
     }
   });
   /** What the agent is doing in a granted folder, when it is doing that. */
+  /** The model is asked for one line of at most this many characters. */
+  const INTENT_MAX = 160;
+  /** What the running step does and why, in the agent's own line; the newest wins. */
+  const stepIntent = $derived.by(() => {
+    const steps = execution?.steps ?? [];
+    for (let index = steps.length - 1; index >= 0; index -= 1) {
+      const step = steps[index]!;
+      if (step.status !== "running") continue;
+      const intent = step.local?.purpose?.intent?.replace(/\s+/gu, " ").trim();
+      if (intent) return intent.slice(0, INTENT_MAX);
+    }
+    return "";
+  });
   const fileState = $derived.by(() => {
     for (const step of execution?.steps ?? []) {
       if (step.status !== "running") continue;
@@ -295,6 +308,7 @@
     if (stoppedQuestion) return m.work_line_waiting_for_you();
     if (live) {
       if (fileState) return fileState;
+      if (stepIntent) return stepIntent;
       if (activity === "reading" && readingHost) return m.work_line_reading({ host: readingHost });
       if (activity) return activityStates[activity]?.() ?? m.work_line_thinking();
       return execution?.status === "cancel_requested"
@@ -935,8 +949,10 @@
     display: contents;
   }
 
+  /* What the line opens takes the island's width and never sets it, folded or open. */
   .docked .expand {
     grid-area: expand;
+    contain: inline-size;
   }
 
   .docked .ask {
@@ -949,12 +965,14 @@
     position: relative;
     grid-area: line;
     min-inline-size: min(220px, 100%);
-    max-inline-size: min(360px, 100%);
+
+    /* A plain length: a percentage here would not bound what the line asks of the island. */
+    max-inline-size: 360px;
     padding: 0 12px 0 4px;
   }
 
   .docked .line[data-shape="told"] {
-    max-inline-size: min(440px, 100%);
+    max-inline-size: 440px;
   }
 
   .docked .line::after {
