@@ -10,6 +10,7 @@ import {
   claudeProvider,
   codexProvider,
 } from "$shared/testing/agent-sessions";
+import SessionStart from "../components/SessionStart.svelte";
 import StartSheet from "../components/StartSheet.svelte";
 import WorkingView from "../components/WorkingView.svelte";
 import {
@@ -159,9 +160,28 @@ test("the review session from Claude Code", async () => {
   await ui.unmount();
 });
 
-test("the start sheet: new, review and continue", async () => {
-  install(false);
-  const ui = await render(StartSheet, {
+test("one start: the running session's first screen, a folder to trust, and continue", async () => {
+  let trustAsked = false;
+  const start = () => new Promise<never>(() => {});
+  dispose = agentSessions.install(
+    transportFixture({
+      subscribe: (scope, receive) => {
+        receive.sessions({ space: scope.space, sessions: [recordedCodex, recordedClaude] });
+        return () => {};
+      },
+      providers: async () => [codexProvider, claudeProvider],
+      launchOptions: async () => recordedCodex.capabilities,
+      defaultFolder: async () => ({
+        grant: "g",
+        display: "/Users/sam/Code/ledger-api",
+        trusted: !trustAsked,
+        settings_files: trustAsked ? ["AGENTS.md", ".codex/config.toml"] : [],
+      }),
+      start,
+    }),
+    () => agentScope,
+  );
+  const first = await render(SessionStart, {
     ...agentScope,
     area: null,
     agent: "codex",
@@ -169,22 +189,50 @@ test("the start sheet: new, review and continue", async () => {
     onclose: vi.fn(),
     onstarted: vi.fn(),
   });
-  await expect.element(ui.getByRole("button", { name: "Start session" })).toBeVisible();
+  frame(first.container);
+  await expect.element(first.getByText("Starting", { exact: true }).first()).toBeVisible();
   await shoot("start", [[1200, 800]]);
-  await ui.getByRole("button", { name: "Continue a session from this computer" }).click();
-  await ui.getByRole("button", { name: /Migrate invoices/u }).click();
-  await shoot("continue", [[1200, 800]]);
-  await ui.unmount();
-  const review = await render(StartSheet, {
+  await first.unmount();
+  trustAsked = true;
+  const trust = await render(SessionStart, {
     ...agentScope,
     area: null,
-    agent: "claude_code",
-    review: recordedCodex.session,
+    agent: "codex",
     mode: "new",
     onclose: vi.fn(),
     onstarted: vi.fn(),
   });
-  await expect.element(review.getByText("From Codex")).toBeVisible();
-  await shoot("start-review", [[1200, 800]]);
-  await review.unmount();
+  frame(trust.container);
+  await expect.element(trust.getByRole("button", { name: "Trust folder" })).toBeVisible();
+  await shoot("start-trust", [[1200, 800]]);
+  await trust.unmount();
+  dispose?.();
+  install(false);
+  const ui = await render(StartSheet, {
+    ...agentScope,
+    area: null,
+    agent: "codex",
+    mode: "continue",
+    onclose: vi.fn(),
+    onstarted: vi.fn(),
+  });
+  await ui.getByRole("button", { name: /Migrate invoices/u }).click();
+  await shoot("continue", [[1200, 800]]);
+  await ui.unmount();
+});
+
+test("the header row's model and access choices", async () => {
+  install(false);
+  const ui = await render(WorkingView, {
+    profile: agentScope.profile,
+    session: recordedClaude.session,
+    insetTop: 0,
+    onclose: vi.fn(),
+  });
+  frame(ui.container);
+  await expect.element(ui.getByText("Window reset.")).toBeVisible();
+  await ui.getByRole("button", { name: "Model", exact: true }).click();
+  await expect.element(page.getByRole("menuitemcheckbox", { name: "Medium" })).toBeVisible();
+  await shoot("header-model", [[1200, 800]]);
+  await ui.unmount();
 });

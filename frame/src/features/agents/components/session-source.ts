@@ -5,7 +5,8 @@ export function installSessionSource(client: AgentTransport, areas?: AgentDeskAr
   return installAgentSessions(
     {
       loadView: () => import("./WorkingView.svelte"),
-      loadStart: () => import("./StartSheet.svelte"),
+      loadStart: () => import("./SessionStart.svelte"),
+      loadContinue: () => import("./StartSheet.svelte"),
     },
     client,
     areas,

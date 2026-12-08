@@ -1447,6 +1447,8 @@ export type AgentSessionV1_Deserialize = {
 	folder_display: string,
 	program_version: string | null,
 	mode: string,
+	/**  The reasoning effort chosen for its turns, when one was. */
+	effort: string | null,
 	capabilities: Capabilities,
 	browser_access: boolean,
 	failure: AgentFailureV1 | null,
@@ -1456,6 +1458,8 @@ export type AgentSessionV1_Serialize = {
 	folder_display: string,
 	program_version: string | null,
 	mode: string,
+	/**  The reasoning effort chosen for its turns, when one was. */
+	effort: string | null,
 	capabilities: Capabilities,
 	browser_access: boolean,
 	failure: AgentFailureV1 | null,

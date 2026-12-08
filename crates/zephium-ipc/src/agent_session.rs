@@ -326,6 +326,8 @@ pub struct AgentSessionV1 {
     pub folder_display: String,
     pub program_version: Option<String>,
     pub mode: String,
+    /// The reasoning effort chosen for its turns, when one was.
+    pub effort: Option<String>,
     pub capabilities: Capabilities,
     pub browser_access: bool,
     pub failure: Option<AgentFailureV1>,

@@ -557,6 +557,54 @@ async fn grants_are_private_bounded_and_live() {
 }
 
 #[tokio::test]
+async fn a_grant_names_the_bundled_cli_and_a_build_without_it_refuses() {
+    let f = Fixture::new(caller(reader()));
+    let request = || SessionGrantRequest {
+        profile: "profile".into(),
+        space: "s".into(),
+        task: Some(TASK.into()),
+        session: SESSION.into(),
+        label: "Agent".into(),
+        scopes: ScopeSet::agent_session(Some(TASK)),
+        permission_tool: false,
+    };
+    let cli = std::env::current_exe().unwrap();
+    let issuer = FileGrantIssuer::new(f.registry.clone(), f.files.clone(), cli.clone());
+    let endpoint = issuer.issue(request()).unwrap();
+    assert_eq!(endpoint.program, cli);
+    assert_eq!(endpoint.args[..2], ["mcp", "--grant"]);
+    assert_eq!(
+        endpoint.env,
+        vec![("ZEPHIUM_GRANT".to_owned(), endpoint.args[2].clone())]
+    );
+    assert!(f
+        .files
+        .read_grant(std::path::Path::new(&endpoint.args[2]))
+        .is_ok());
+    issuer.revoke(&endpoint.grant);
+    // A bundle built without its CLI beside the app has nothing to run.
+    let missing = FileGrantIssuer::new(
+        f.registry.clone(),
+        f.files.clone(),
+        cli.with_file_name("zephium-cli-missing"),
+    );
+    assert!(matches!(
+        missing.issue(request()),
+        Err(GrantRefusal::CliMissing)
+    ));
+    let relative = FileGrantIssuer::new(f.registry.clone(), f.files.clone(), "zephium-cli".into());
+    assert!(matches!(
+        relative.issue(request()),
+        Err(GrantRefusal::CliMissing)
+    ));
+    let bundled = FileGrantIssuer::bundled(f.registry.clone(), f.files.clone()).unwrap();
+    assert!(matches!(
+        bundled.issue(request()),
+        Err(GrantRefusal::CliMissing)
+    ));
+}
+
+#[tokio::test]
 async fn mcp_scopes_notifications_untrusted_content_and_permission() {
     use rmcp::{model::*, service::NotificationContext, ClientHandler, RoleClient, ServiceExt};
     struct Observer(mpsc::Sender<()>);

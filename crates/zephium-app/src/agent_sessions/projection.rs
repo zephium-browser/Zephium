@@ -177,6 +177,7 @@ fn project(
         folder_display: r.folder.clone(),
         program_version: r.version.clone(),
         mode: r.mode.clone(),
+        effort: r.effort.clone(),
         capabilities: l.map(|l| l.caps.clone()).unwrap_or_default(),
         browser_access: r.browser_access,
         failure,

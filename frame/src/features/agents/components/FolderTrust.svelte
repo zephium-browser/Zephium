@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import * as m from "$shared/i18n/messages";
   import type { AgentFolderV1 } from "$shared/ipc/bindings";
   import Button from "$shared/ui/Button";
@@ -6,7 +7,14 @@
     folder,
     pending,
     ontrust,
-  }: { folder: AgentFolderV1; pending: boolean; ontrust: () => void } = $props();
+    more,
+  }: {
+    folder: AgentFolderV1;
+    pending: boolean;
+    ontrust: () => void;
+    /** Other ways on, beside Trust, such as another folder. */
+    more?: Snippet;
+  } = $props();
 </script>
 
 <div class="trust">
@@ -17,7 +25,11 @@
       {#each folder.settings_files as file, index (index)}<li>{file}</li>{/each}
     </ul>
   {/if}
-  <Button variant="secondary" disabled={pending} onclick={ontrust}>{m.agent_trust_folder()}</Button>
+  <div class="actions">
+    <Button variant="secondary" disabled={pending} onclick={ontrust}
+      >{m.agent_trust_folder()}</Button
+    >{@render more?.()}
+  </div>
 </div>
 
 <style>
@@ -34,6 +46,12 @@
   p,
   ul {
     margin: 0;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
   ul {

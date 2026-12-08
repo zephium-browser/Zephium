@@ -216,7 +216,7 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
                     ItemId("zephium-mcp".into()),
                     ItemBody::Notice {
                         level: Level::Warning,
-                        text: "Zephium tools unavailable".into(),
+                        text: "Zephium's browser tools didn't start in this session, so the agent works without them. Restart the session to try again.".into(),
                     },
                     ItemStatus::Done,
                 ))

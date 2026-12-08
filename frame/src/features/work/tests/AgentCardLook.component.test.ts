@@ -1,5 +1,5 @@
 import "$styles/global.css";
-import { afterEach, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { SessionTile } from "$domain/sessions";
@@ -34,8 +34,10 @@ const tiles: SessionTile[] = [
     ...base,
     id: "build",
     tail: [
-      { id: "1", kind: "command", text: "pnpm vitest run test/rate-limit.test.ts", at: now },
-      { id: "2", kind: "diff", text: "src/middleware/rate-limit.ts", at: now },
+      { id: "1", kind: "diff", text: "src/middleware/rate-limit.ts", at: now - 4000 },
+      { id: "2", kind: "command", text: "pnpm vitest run test/rate-limit.test.ts", at: now - 3000 },
+      { id: "3", kind: "diff", text: "src/routes/search.ts", at: now - 2000 },
+      { id: "4", kind: "command", text: "pnpm tsc --noEmit", at: now - 1000 },
     ],
     changedFiles: 3,
     plan: { done: 2, total: 4 },
@@ -112,6 +114,16 @@ test("desk cards in their four states", async () => {
     });
     disposers.push(() => ui.unmount());
   }
+  const build = document.querySelector('[data-agent-card="build"]')!;
+  expect([...build.querySelectorAll(".part")].map((part) => part.textContent?.trim())).toEqual([
+    "Ran pnpm vitest run test/rate-limit.test.ts",
+    "Edited search.ts",
+  ]);
+  expect(build.querySelector(".step")?.textContent).toContain("pnpm tsc --noEmit");
+  const ask = document.querySelector('[data-agent-card="ask"]')!;
+  expect(ask.querySelector(".parts")).toBeNull();
+  for (const card of document.querySelectorAll<HTMLElement>(".agent-card .face"))
+    expect(card.scrollHeight).toBeLessThanOrEqual(card.clientHeight);
   for (const theme of ["light", "dark"]) {
     document.documentElement.dataset.theme = theme;
     await new Promise((done) => setTimeout(done, 600));

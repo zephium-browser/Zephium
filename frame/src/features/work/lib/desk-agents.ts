@@ -76,6 +76,33 @@ export function liveLines(tile: SessionTile, count = 3) {
     .slice(-count);
 }
 
+const TESTS =
+  /\b(?:test|tests|vitest|jest|pytest|nextest|mocha|rspec|phpunit|ctest|xctest|playwright)\b/iu;
+
+/**
+ * The parts of the work worth a glance besides the current step: the file it
+ * last edited and the tests it last ran, newest last.
+ */
+export function cardParts(tile: SessionTile, step: string | null) {
+  const lines = liveLines(tile, 6).filter((entry) => entry.id !== step);
+  const edit = lines.findLast((entry) => entry.kind === "diff");
+  const test = lines.findLast((entry) => entry.kind === "command" && TESTS.test(entry.text));
+  return [edit, test]
+    .filter((entry) => !!entry)
+    .sort((one, two) => one.at - two.at)
+    .map((entry) => ({
+      id: entry.id,
+      kind: entry.kind as "diff" | "command",
+      text: entry.kind === "diff" ? edited(entry.text) : entry.text,
+    }));
+}
+
+/** "Edited src/a/b.ts" says the file's name. */
+function edited(text: string) {
+  const path = text.replace(/^Edited\s+/u, "");
+  return path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1) || path;
+}
+
 /**
  * Where a new agent lands: the free room nearest the middle of the view, clear
  * of everything already on the desk, as a top-left corner.

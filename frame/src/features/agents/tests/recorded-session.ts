@@ -51,6 +51,7 @@ export const recordedCodex: AgentSessionV1 = {
   ],
   updated_at: at(10),
   mode: "ask",
+  effort: "medium",
   capabilities: {
     ...agentCapabilities,
     modes: [
@@ -73,7 +74,23 @@ export const recordedClaude: AgentSessionV1 = {
   request: "Review Codex's rate limiting change before it ships.",
   title: "Review the rate limiting change",
   provider: claudeProvider.provider,
-  model_label: "Opus 4.5",
+  model_label: "claude-opus-4-5",
+  mode: "default",
+  effort: "high",
+  capabilities: {
+    ...recordedCodex.capabilities,
+    modes: [
+      { id: "default", label: "Ask before edits" },
+      { id: "acceptEdits", label: "Accept edits" },
+      { id: "plan", label: "Plan first" },
+      { id: "bypassPermissions", label: "Full access" },
+    ],
+    models: [
+      { id: "claude-opus-4-5", label: "claude-opus-4-5" },
+      { id: "claude-sonnet-4-5", label: "claude-sonnet-4-5" },
+      { id: "claude-haiku-4-5", label: "claude-haiku-4-5" },
+    ],
+  },
   state: { kind: "ready", value: { awake: true } },
   line: "Two notes on the window reset",
   changed_files: 0,

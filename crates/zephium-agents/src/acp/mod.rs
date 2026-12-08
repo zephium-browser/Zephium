@@ -38,8 +38,7 @@ pub(crate) async fn start(
     d.caps.fork = session["fork"].is_object();
     d.embedded_context = caps["promptCapabilities"]["embeddedContext"] == true;
     d.caps.images = caps["promptCapabilities"]["image"] == true;
-    let servers=spec.mcp.iter().map(|m|json!({"name":"zephium","command":m.program,"args":m.args,"env":m.env.iter().map(|(k,v)|json!({"name":k,"value":v})).collect::<Vec<_>>()})).collect::<Vec<_>>();
-    let mut params = json!({"cwd":spec.folder,"mcpServers":servers});
+    let mut params = json!({"cwd":spec.folder,"mcpServers":servers(spec)});
     let method = match &spec.launch {
         Launch::New { .. } => "session/new",
         Launch::Continue(id) => {
@@ -288,4 +287,13 @@ pub(crate) fn answer(p: &Pending, a: &Answer) -> Result<V, Failure> {
         _ => return Err(Failure::Protocol),
     };
     Ok(json!({"jsonrpc":"2.0","id":p.wire_id,"result":{"outcome":outcome}}))
+}
+/// Zephium's tools as an ACP session's MCP servers: the scoped CLI and its grant.
+pub(crate) fn servers(spec: &StartSpec) -> Vec<V> {
+    spec.mcp
+        .iter()
+        .map(|m| {
+            json!({"name":"zephium","command":m.program,"args":m.args,"env":m.env.iter().map(|(k,v)|json!({"name":k,"value":v})).collect::<Vec<_>>()})
+        })
+        .collect()
 }

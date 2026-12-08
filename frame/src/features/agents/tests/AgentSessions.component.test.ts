@@ -19,6 +19,7 @@ import {
 } from "$shared/testing/agent-sessions";
 import { transportFixture } from "./transport-fixture";
 import RequestCard from "../components/RequestCard.svelte";
+import SessionStart from "../components/SessionStart.svelte";
 import StartSheet from "../components/StartSheet.svelte";
 import WorkingView from "../components/WorkingView.svelte";
 
@@ -88,24 +89,6 @@ function useAgentFixture(overrides: Partial<AgentTransport> = {}) {
   };
 }
 
-async function typeMessage(editor: HTMLTextAreaElement, text: string, settle: () => Promise<void>) {
-  const blur = vi.fn();
-  editor.addEventListener("blur", blur);
-  try {
-    for (const [index, key] of Array.from(text).entries()) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      if (index === 14) await settle();
-      expect(document.activeElement).toBe(editor);
-      await userEvent.keyboard(key);
-      expect(document.activeElement).toBe(editor);
-      expect(editor.value).toBe(text.slice(0, index + 1));
-    }
-    expect(blur).not.toHaveBeenCalled();
-  } finally {
-    editor.removeEventListener("blur", blur);
-  }
-}
-
 test("the working header shows session details and keeps a refused rename open", async () => {
   const rename = vi.fn<AgentTransport["rename"]>().mockRejectedValue("busy");
   useAgentFixture({ rename });
@@ -113,12 +96,10 @@ test("the working header shows session details and keeps a refused rename open",
   const ui = await render(WorkingView, {
     profile: agentScope.profile,
     session: agentSession.session,
-    taskTitle: "Parser task",
     insetTop: 0,
     onclose,
   });
   await expect.element(ui.getByRole("heading", { name: agentSession.title })).toBeVisible();
-  await expect.element(ui.getByText("Parser task", { exact: true })).toBeVisible();
   await expect.element(ui.getByText("Ready", { exact: true })).toBeVisible();
   await expect
     .element(ui.getByRole("button", { name: "Model", exact: true }))
@@ -141,6 +122,86 @@ test("the working header shows session details and keeps a refused rename open",
   await userEvent.keyboard("{Escape}");
   await expect.element(ui.getByRole("heading", { name: agentSession.title })).toBeVisible();
   expect(onclose).not.toHaveBeenCalled();
+  await ui.unmount();
+});
+
+test("the header row sets model, effort and access for the next turn and moves an untouched folder", async () => {
+  const configure = vi.fn<AgentTransport["configure"]>().mockResolvedValue();
+  const stop = vi.fn<AgentTransport["stop"]>().mockResolvedValue();
+  const restartInFolder = vi.fn<AgentTransport["restartInFolder"]>().mockResolvedValue();
+  const fresh = {
+    ...agentSession,
+    request: "",
+    tail: [],
+    model_label: "claude-opus-5-5",
+    effort: "high",
+    capabilities: {
+      ...agentCapabilities,
+      models: [
+        { id: "claude-opus-5-5", label: "claude-opus-5-5" },
+        { id: "claude-sonnet-5", label: "claude-sonnet-5" },
+      ],
+    },
+  };
+  let project: ((sessions: (typeof agentSession)[]) => void) | undefined;
+  useAgentFixture({
+    configure,
+    stop: async (id) => {
+      await stop(id);
+      project?.([{ ...fresh, state: { kind: "stopped", value: "person" } }]);
+    },
+    restartInFolder,
+    focus: async () => ({ items: [], cursor: null }),
+    subscribe: (scope, receive) => {
+      project = (sessions) => receive.sessions({ space: scope.space, sessions });
+      project([fresh]);
+      return () => {};
+    },
+  });
+  const ui = await render(WorkingView, {
+    profile: agentScope.profile,
+    session: fresh.session,
+    insetTop: 0,
+    onclose: vi.fn(),
+  });
+  const model = ui.getByRole("button", { name: "Model", exact: true });
+  await expect.element(model).toHaveTextContent("Opus 5.5 · High");
+  await model.click();
+  await page.getByRole("menuitemcheckbox", { name: "Sonnet 5" }).click();
+  expect(configure).toHaveBeenLastCalledWith(
+    expect.objectContaining({ session: fresh.session, model: "claude-sonnet-5", effort: null }),
+  );
+  await model.click();
+  await page.getByRole("menuitemcheckbox", { name: "Low" }).click();
+  expect(configure).toHaveBeenLastCalledWith(
+    expect.objectContaining({ model: null, effort: "low", mode: null }),
+  );
+  await ui.getByRole("button", { name: "Mode", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Full access" }).click();
+  expect(configure).toHaveBeenCalledTimes(2);
+  await ui.getByRole("button", { name: "Enable Full access" }).click();
+  expect(configure).toHaveBeenLastCalledWith(
+    expect.objectContaining({ mode: "danger-full-access", confirm_full_access: true }),
+  );
+  await ui.getByRole("button", { name: "Folder", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Choose folder…" }).click();
+  await ui.getByRole("button", { name: "Trust folder" }).click();
+  await expect.poll(() => restartInFolder.mock.calls.length).toBe(1);
+  expect(stop).toHaveBeenCalledExactlyOnceWith(fresh.session);
+  expect(restartInFolder).toHaveBeenCalledWith(fresh.session, agentFolder.grant);
+  await ui.unmount();
+});
+
+test("a session that has been asked keeps its folder as a fact", async () => {
+  useAgentFixture();
+  const ui = await render(WorkingView, {
+    profile: agentScope.profile,
+    session: agentSession.session,
+    insetTop: 0,
+    onclose: vi.fn(),
+  });
+  await expect.element(ui.getByText("preview", { exact: true })).toBeVisible();
+  expect(ui.getByRole("button", { name: "Folder", exact: true }).query()).toBeNull();
   await ui.unmount();
 });
 
@@ -378,239 +439,141 @@ test("shows Queue and limits attachment grants to eight", async () => {
   await ui.unmount();
 });
 
-test("requires folder trust and an explicit red Full access confirmation before admitting a start", async () => {
-  const { start, trustFolder } = useAgentFixture();
-  const onstarted = vi.fn();
-  const ui = await render(StartSheet, {
+function startProps(extra: Record<string, unknown> = {}) {
+  return {
     ...agentScope,
     area: null,
-    mode: "new",
+    mode: "new" as const,
     onclose: vi.fn(),
-    onstarted,
-  });
-  await ui.getByRole("button", { name: "Choose folder…" }).click();
-  await expect.element(ui.getByText("AGENTS.md", { exact: true })).toBeVisible();
-  await expect.element(ui.getByRole("button", { name: "Start session" })).toBeDisabled();
-  await ui.getByRole("button", { name: "Trust folder" }).click();
-  expect(trustFolder).toHaveBeenCalledExactlyOnceWith(agentFolder.grant);
-  await ui.getByRole("button", { name: "Mode", exact: true }).click();
-  await page.getByRole("menuitemcheckbox", { name: "Full access" }).click();
-  await expect.element(ui.getByRole("button", { name: "Start session" })).toBeDisabled();
-  expect(start).not.toHaveBeenCalled();
-  await ui.getByRole("button", { name: "Enable Full access" }).click();
-  await ui.getByRole("button", { name: "Start session" }).click();
+    onstarted: vi.fn(),
+    ...extra,
+  };
+}
+
+test("choosing an agent starts it at once in its folder, with the composer focused", async () => {
+  const recent = { ...agentFolder, trusted: true };
+  const { start } = useAgentFixture({ defaultFolder: async () => recent });
+  const props = startProps({ agent: "claude_code" });
+  const ui = await render(SessionStart, props);
+  await expect.poll(() => props.onstarted.mock.calls[0]?.[0]).toBe("new-session");
   expect(start).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
-      folder: { kind: "grant", grant: agentFolder.grant },
-      mode: "danger-full-access",
-      confirm_full_access: true,
+      folder: { kind: "grant", grant: recent.grant },
+      provider: "claude",
+      model: null,
+      effort: null,
+      mode: "ask",
+      confirm_full_access: false,
+      text: "",
     }),
   );
-  await expect.poll(() => onstarted.mock.calls[0]?.[0]).toBe("new-session");
+  await expect.element(ui.getByRole("heading", { name: "Claude Code" })).toBeVisible();
+  await expect.element(ui.getByRole("textbox", { name: "Message" })).toHaveFocus();
+  expect(ui.getByRole("button", { name: /Codex/u }).query()).toBeNull();
+  expect(ui.getByRole("dialog").query()).toBeNull();
   await ui.unmount();
 });
 
-test("a new task folder is selected by default and Start waits for native settlement", async () => {
-  const onstarted = vi.fn();
-  let settle!: (value: { session: string }) => void;
-  const start = vi.fn<AgentTransport["start"]>();
-  start.mockRejectedValueOnce("create_folder");
-  start.mockImplementationOnce(() => new Promise((resolve) => (settle = resolve)));
-  const choose = vi.fn<AgentTransport["defaultFolder"]>().mockResolvedValue(null);
-  useAgentFixture({ start, defaultFolder: choose });
-  const ui = await render(StartSheet, {
-    ...agentScope,
-    area: null,
-    mode: "new",
-    onclose: vi.fn(),
-    onstarted,
-  });
-  await expect.element(ui.getByText("A new folder for this task")).toBeVisible();
-  await expect.element(ui.getByRole("button", { name: "Choose folder…" })).toBeVisible();
-  const button = ui.getByRole("button", { name: "Start session" });
-  await button.click();
-  expect(choose).toHaveBeenCalledExactlyOnceWith(agentScope.space, null);
+test("words from the field start the agent working, in a new folder when none is set", async () => {
+  const { start } = useAgentFixture({ providers: async () => [codexProvider] });
+  const props = startProps({ text: "  Fix the parser  " });
+  const ui = await render(SessionStart, props);
+  await expect.poll(() => props.onstarted.mock.calls.length).toBe(1);
   expect(start).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      folder: { kind: "new_folder" },
+      provider: "codex",
+      text: "Fix the parser",
+    }),
+  );
+  await ui.unmount();
+});
+
+test("an untrusted folder asks once, and trusting it, another folder or a new one starts", async () => {
+  const { start, trustFolder } = useAgentFixture({ defaultFolder: async () => agentFolder });
+  const props = startProps({ agent: "codex" });
+  const ui = await render(SessionStart, props);
+  await expect.element(ui.getByText("AGENTS.md", { exact: true })).toBeVisible();
+  expect(start).not.toHaveBeenCalled();
+  await ui.getByRole("button", { name: "Trust folder" }).click();
+  expect(trustFolder).toHaveBeenCalledExactlyOnceWith(agentFolder.grant);
+  await expect.poll(() => props.onstarted.mock.calls.length).toBe(1);
+  expect(start).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ folder: { kind: "grant", grant: agentFolder.grant } }),
+  );
+  await ui.unmount();
+
+  const other = startProps({ agent: "codex" });
+  const again = await render(SessionStart, other);
+  await again.getByRole("button", { name: "Use a new folder" }).click();
+  await expect.poll(() => other.onstarted.mock.calls.length).toBe(1);
+  expect(start).toHaveBeenLastCalledWith(
     expect.objectContaining({ folder: { kind: "new_folder" } }),
   );
-  await expect.element(ui.getByRole("alert")).toHaveTextContent("Couldn't create a task folder");
-  expect(onstarted).not.toHaveBeenCalled();
-  await button.click();
+  await again.unmount();
+});
+
+test("words typed while it starts carry into the session's composer", async () => {
+  let settle!: (value: { session: string }) => void;
+  const start = vi.fn<AgentTransport["start"]>(() => new Promise((resolve) => (settle = resolve)));
+  useAgentFixture({ start, defaultFolder: async () => ({ ...agentFolder, trusted: true }) });
+  const props = startProps({ agent: "codex" });
+  const ui = await render(SessionStart, props);
+  const editor = ui.getByRole("textbox", { name: "Message" });
+  await expect.element(editor).toHaveFocus();
+  await expect.poll(() => start.mock.calls.length).toBe(1);
+  await userEvent.keyboard("Check the tests");
   await expect.element(ui.getByRole("button", { name: "Starting session…" })).toBeDisabled();
-  expect(onstarted).not.toHaveBeenCalled();
-  settle({ session: "new-session" });
-  await expect.poll(() => onstarted.mock.calls[0]?.[0]).toBe("new-session");
+  settle({ session: agentSession.session });
+  await expect.poll(() => props.onstarted.mock.calls.length).toBe(1);
   await ui.unmount();
+  const view = await render(WorkingView, {
+    profile: agentScope.profile,
+    session: agentSession.session,
+    insetTop: 0,
+    onclose: vi.fn(),
+  });
+  await expect
+    .element(view.getByRole("textbox", { name: "Message" }))
+    .toHaveValue("Check the tests");
+  await view.unmount();
 });
 
-test("typing in the start sheet keeps the same editor as launch options arrive", async () => {
-  let resolveOptions!: (options: typeof agentCapabilities) => void;
-  const options = new Promise<typeof agentCapabilities>((resolve) => (resolveOptions = resolve));
-  const { start } = useAgentFixture({ launchOptions: () => options });
-  start.mockRejectedValueOnce("busy");
-  const ui = await render(StartSheet, {
-    ...agentScope,
-    area: null,
-    mode: "new",
-    onclose: vi.fn(),
-    onstarted: vi.fn(),
-  });
-  const message = ui.getByRole("textbox", { name: "Message" });
-  await message.click();
-  const editor = message.element() as HTMLTextAreaElement;
-  const text = "Review the parser changes and explain the shortest safe fix.";
-  await typeMessage(editor, text, async () => {
-    resolveOptions(agentCapabilities);
-    await expect.element(ui.getByRole("button", { name: "Start session" })).toBeEnabled();
-  });
-  await expect.element(message).toHaveValue(text);
-  expect(document.activeElement).toBe(editor);
-  const committing = new KeyboardEvent("keydown", {
-    key: "Enter",
-    bubbles: true,
-    cancelable: true,
-  });
-  Object.defineProperty(committing, "keyCode", { value: 229 });
-  editor.dispatchEvent(committing);
-  expect(start).not.toHaveBeenCalled();
-  await userEvent.keyboard("{Enter}");
-  await expect.element(ui.getByRole("alert")).toHaveTextContent("The agent is busy.");
-  expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text }));
-  await expect.element(message).toHaveValue(text);
-  expect(document.activeElement).toBe(editor);
-  await ui.unmount();
-}, 10000);
-
-test("a typing burst in the settled start sheet stays in the dialog and submits intact", async () => {
-  const { start } = useAgentFixture({
-    defaultFolder: async () => ({ ...agentFolder, trusted: true }),
-    providers: async () => [codexProvider],
-  });
-  const onclose = vi.fn();
-  const onstarted = vi.fn();
-  const ui = await render(StartSheet, {
-    ...agentScope,
-    area: null,
-    mode: "new",
-    onclose,
-    onstarted,
-  });
-  await expect.element(ui.getByRole("button", { name: "Start session" })).toBeEnabled();
-  const message = ui.getByRole("textbox", { name: "Message" });
-  await message.click();
-  const editor = message.element();
-  const captured = vi.fn((event: KeyboardEvent) => event.target);
-  const bubbled = vi.fn();
-  const blur = vi.fn();
-  window.addEventListener("keydown", captured, true);
-  window.addEventListener("keydown", bubbled);
-  editor.addEventListener("blur", blur);
-  try {
-    const text = "Three bullets: what changed, why it matters and how to verify it.";
-    await userEvent.keyboard(text);
-    expect(
-      captured.mock.results.filter(({ value }) => value === editor).length,
-    ).toBeGreaterThanOrEqual(text.length);
-    expect(blur).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(editor);
-    await expect.element(message).toHaveValue(text);
-    await userEvent.keyboard("{Enter}");
-    expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text }));
-    await expect.poll(() => onstarted.mock.calls.length).toBe(1);
-    await userEvent.keyboard("{Escape}");
-    expect(onclose).toHaveBeenCalledTimes(1);
-    expect(bubbled).not.toHaveBeenCalled();
-  } finally {
-    window.removeEventListener("keydown", captured, true);
-    window.removeEventListener("keydown", bubbled);
-    editor.removeEventListener("blur", blur);
+test("a missing, outdated or signed-out agent says why in words with one action", async () => {
+  const cases = [
+    { providers: [codexProvider], text: "Claude Code isn't installed on this computer." },
+    {
+      providers: [{ ...claudeProvider, below_floor: true }],
+      text: "This version of Claude Code is too old to start a session. Update it, then try again.",
+    },
+    {
+      providers: [{ ...claudeProvider, signed_in: { kind: "no" } as const }],
+      text: "Claude Code is signed out. Sign in to it, then try again.",
+    },
+  ];
+  for (const { providers, text } of cases) {
+    const { start } = useAgentFixture({ providers: async () => providers });
+    const ui = await render(SessionStart, startProps({ agent: "claude_code" }));
+    await expect.element(ui.getByRole("status")).toHaveTextContent(text);
+    await expect.element(ui.getByRole("button", { name: "Open Settings" })).toBeVisible();
+    expect(start).not.toHaveBeenCalled();
     await ui.unmount();
+    dispose?.();
+    dispose = undefined;
   }
 });
 
-test("a long task folder keeps the start sheet controls inside the sheet", async () => {
-  const title = "A-long-task-title-with-no-breaks-".repeat(4) + "final";
-  const display = `/Users/qa/Zephium/Tasks/${title}`;
-  useAgentFixture({ defaultFolder: async () => ({ ...agentFolder, display, trusted: true }) });
-  const ui = await render(StartSheet, {
-    ...agentScope,
-    area: null,
-    mode: "new",
-    onclose: vi.fn(),
-    onstarted: vi.fn(),
-  });
-  const sheet = ui.getByRole("dialog", { name: "New coding session" });
-  const controls = ["Refresh", "Choose folder…", "Start session"].map((name) =>
-    ui.getByRole("button", { name, exact: true }),
-  );
-  try {
-    await expect.element(controls[2]!).toBeEnabled();
-    const path = ui.container.querySelector<HTMLElement>(".folder-path")!;
-    expect(path.title).toBe(display);
-    expect(path.textContent).toBe(`~/Zephium/Tasks/${title}`);
-    for (const width of [900, 400]) {
-      await page.viewport(width, 800);
-      const dialog = sheet.element();
-      const bounds = dialog.getBoundingClientRect();
-      expect(bounds.width).toBeLessThanOrEqual(Math.min(620, width - 32));
-      expect(dialog.scrollWidth).toBe(dialog.clientWidth);
-      const head = path.firstElementChild!;
-      const tail = path.lastElementChild!.getBoundingClientRect();
-      const suffix = path.lastElementChild!.firstElementChild!.getBoundingClientRect();
-      expect(head.scrollWidth).toBeGreaterThan(head.clientWidth);
-      expect(suffix.left).toBeLessThan(tail.left);
-      expect(Math.abs(suffix.right - tail.right)).toBeLessThanOrEqual(1);
-      expect(tail.right).toBeLessThanOrEqual(bounds.right);
-      for (const control of controls) {
-        await expect.element(control).toBeVisible();
-        const button = control.element().getBoundingClientRect();
-        expect(button.left).toBeGreaterThanOrEqual(bounds.left);
-        expect(button.right).toBeLessThanOrEqual(bounds.right);
-      }
-    }
-  } finally {
-    await ui.unmount();
-  }
-});
-
-test("preselects a recent folder and shows installed agents without account identifiers", async () => {
-  const recent = { ...agentFolder, trusted: true };
-  const claude = {
-    ...claudeProvider,
-    signed_in: { kind: "yes", value: "user@example.invalid" } as const,
-  };
-  const { start } = useAgentFixture({
-    defaultFolder: async () => recent,
-    providers: async () => [
-      codexProvider,
-      claude,
-      {
-        ...codexProvider,
-        provider: { kind: "acp", label: "Gemini", acp_agent: "gemini" },
-        path: null,
-      },
-    ],
-  });
-  const ui = await render(StartSheet, {
-    ...agentScope,
-    area: null,
-    agent: "claude_code",
-    mode: "new",
-    onclose: vi.fn(),
-    onstarted: vi.fn(),
-  });
-  await expect
-    .poll(() => ui.container.querySelector(".folder-path")?.textContent)
-    .toBe(recent.display);
-  await expect
-    .element(ui.getByRole("button", { name: /Claude Code Signed in · 1.0.0/ }))
-    .toHaveAttribute("aria-pressed", "true");
-  expect(ui.getByText("Gemini", { exact: true }).query()).toBeNull();
-  expect(ui.getByText("user@example.invalid", { exact: true }).query()).toBeNull();
-  await ui.getByRole("button", { name: "Start session" }).click();
-  expect(start).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ folder: { kind: "grant", grant: recent.grant }, provider: "claude" }),
-  );
+test("a refused start says why and tries again from the same screen", async () => {
+  const start = vi.fn<AgentTransport["start"]>();
+  start.mockRejectedValueOnce("create_folder").mockResolvedValue({ session: "new-session" });
+  useAgentFixture({ start });
+  const props = startProps({ agent: "codex" });
+  const ui = await render(SessionStart, props);
+  await expect.element(ui.getByRole("status")).toHaveTextContent("Couldn't create a task folder");
+  expect(props.onstarted).not.toHaveBeenCalled();
+  await ui.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(() => props.onstarted.mock.calls[0]?.[0]).toBe("new-session");
+  expect(start).toHaveBeenCalledTimes(2);
   await ui.unmount();
 });
 
@@ -651,68 +614,5 @@ test("the request card in list density does not auto-answer", async () => {
   const ui = await render(RequestCard, { need: agentNeed, density: "list" });
   await expect.element(ui.getByRole("region", { name: "Run a command" })).toBeVisible();
   expect(answer).not.toHaveBeenCalled();
-  await ui.unmount();
-});
-
-test("sixty keystrokes keep their value and focus when a provider refresh returns empty", async () => {
-  let finish!: (value: []) => void;
-  const refreshed = new Promise<[]>((resolve) => (finish = resolve));
-  const providers = vi
-    .fn<AgentTransport["providers"]>()
-    .mockResolvedValueOnce([codexProvider])
-    .mockReturnValueOnce(refreshed)
-    .mockResolvedValue([codexProvider]);
-  const { start } = useAgentFixture({ providers });
-  const ui = await render(StartSheet, {
-    ...agentScope,
-    area: null,
-    mode: "new",
-    onclose: vi.fn(),
-    onstarted: vi.fn(),
-  });
-  const button = ui.getByRole("button", { name: "Start session" });
-  await expect.element(button).toBeEnabled();
-  const refresh = ui.getByRole("button", { name: "Refresh" });
-  await refresh.click();
-  const field = ui.getByRole("textbox", { name: "Message" });
-  await field.click();
-  const editor = field.element() as HTMLTextAreaElement;
-  const text = "Review the parser changes and explain the shortest safe fix.";
-  await typeMessage(editor, text, async () => {
-    finish([]);
-    await expect.element(ui.getByText("No agents installed.")).toBeVisible();
-  });
-  await expect.element(field).toHaveValue(text);
-  await expect.element(button).toBeDisabled();
-  await userEvent.keyboard("{Enter}");
-  expect(start).not.toHaveBeenCalled();
-  expect(document.activeElement).toBe(editor);
-  await refresh.click();
-  await button.click();
-  expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text }));
-  await ui.unmount();
-}, 10000);
-
-test("choosing a protected folder warns before admission and choosing a safe folder clears it", async () => {
-  const pickFolder = vi
-    .fn<AgentTransport["pickFolder"]>()
-    .mockResolvedValueOnce({ ...agentFolder, trusted: true, protected: true })
-    .mockResolvedValueOnce({ ...agentFolder, trusted: true });
-  const start = vi.fn<AgentTransport["start"]>();
-  useAgentFixture({ pickFolder, start });
-  const ui = await render(StartSheet, {
-    ...agentScope,
-    area: null,
-    mode: "new",
-    onclose: vi.fn(),
-    onstarted: vi.fn(),
-  });
-  const pick = ui.getByRole("button", { name: "Choose folder…" });
-  await pick.click();
-  const warning = ui.getByText("macOS will ask to allow access to this folder.");
-  await expect.element(warning).toBeVisible();
-  expect(start).not.toHaveBeenCalled();
-  await pick.click();
-  await expect.poll(() => warning.query()).toBeNull();
   await ui.unmount();
 });

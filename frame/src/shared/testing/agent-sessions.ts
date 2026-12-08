@@ -71,6 +71,7 @@ export const agentSession: AgentSessionV1 = {
   folder_display: agentFolder.display,
   program_version: codexProvider.version,
   mode: "ask",
+  effort: null,
   capabilities: agentCapabilities,
   browser_access: false,
   failure: null,

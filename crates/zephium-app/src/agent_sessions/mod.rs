@@ -278,6 +278,28 @@ struct PreparedStart {
     leases: Vec<StagedAttachment>,
     host: AgentHost,
     restarting: bool,
+    /// Why the session runs without Zephium's tools, when it does.
+    without_tools: Option<GrantRefusal>,
+}
+
+/// A session started without words that has not had a turn since.
+fn untouched(row: &Record) -> bool {
+    row.origin == "new" && row.request.is_empty() && row.last_turn_at.is_none()
+}
+
+/// Why a session runs without Zephium's tools, in words with the next step.
+pub(crate) fn without_tools(refusal: GrantRefusal) -> &'static str {
+    match refusal {
+        GrantRefusal::CliMissing => {
+            "This copy of Zephium is missing its browser tools, so the agent works without them. Reinstall Zephium to bring them back."
+        }
+        GrantRefusal::Capacity => {
+            "Too many agents are using Zephium's browser tools, so this one works without them. Stop another session, then restart this one."
+        }
+        GrantRefusal::Disabled | GrantRefusal::Store => {
+            "Zephium's browser tools couldn't start for this agent, so it works without them. Restart the session to try again."
+        }
+    }
 }
 
 pub type DeskReply<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
@@ -1012,6 +1034,7 @@ impl AgentSessions {
             leases,
             host,
             restarting,
+            without_tools: None,
             spec: StartSpec {
                 #[cfg(target_os = "macos")]
                 group_record: self
@@ -1055,18 +1078,21 @@ impl AgentSessions {
         }
         let home = ready.row.home_task.as_deref().ok_or(R::NotFound)?;
         admission::still_admitting()?;
-        ready.spec.mcp = self
-            .issuer
-            .issue(SessionGrantRequest {
-                profile: ready.owner.profile.to_string(),
-                space: ready.row.space.clone(),
-                task: Some(home.into()),
-                session: id.clone(),
-                label: ready.row.title.clone(),
-                scopes: ScopeSet::agent_session(Some(home)),
-                permission_tool: ready.spec.provider == ProviderSel::Claude,
-            })
-            .ok();
+        match self.issuer.issue(SessionGrantRequest {
+            profile: ready.owner.profile.to_string(),
+            space: ready.row.space.clone(),
+            task: Some(home.into()),
+            session: id.clone(),
+            label: ready.row.title.clone(),
+            scopes: ScopeSet::agent_session(Some(home)),
+            permission_tool: ready.spec.provider == ProviderSel::Claude,
+        }) {
+            Ok(endpoint) => ready.spec.mcp = Some(endpoint),
+            Err(refusal) => {
+                ready.spec.mcp = None;
+                ready.without_tools = Some(refusal);
+            }
+        }
         let grant = ready.spec.mcp.as_ref().map(|e| e.grant.clone());
         let persist_and_start = || self.persist_and_start(ready);
         let result = match permit {
@@ -1097,6 +1123,7 @@ impl AgentSessions {
             leases,
             host,
             restarting,
+            without_tools: refused,
         } = ready;
         let id = row.id.clone();
         admission::still_admitting()?;
@@ -1130,7 +1157,7 @@ impl AgentSessions {
             }
         }))?;
         inserted?;
-        if spec.mcp.is_none() {
+        if let (None, Some(refusal)) = (&spec.mcp, refused) {
             base += 1;
             let item = Item {
                 id: ItemId(new_id()),
@@ -1139,8 +1166,8 @@ impl AgentSessions {
                 rev: 1,
                 status: ItemStatus::Done,
                 body: ItemBody::Notice {
-                    level: Level::Info,
-                    text: "Zephium tools unavailable".into(),
+                    level: Level::Warning,
+                    text: without_tools(refusal).into(),
                 },
             };
             let key = id.clone();
@@ -1493,6 +1520,9 @@ impl AgentSessions {
             folder: row.folder.clone().into(),
             provider: from_row(&row),
             launch: match &row.native {
+                // Nothing was ever asked: there is no conversation to resume, so it starts fresh,
+                // in whatever folder it now has.
+                Some(_) if untouched(&row) => Launch::New { prompt: None },
                 Some(native) => Launch::Continue(NativeId(native.clone())),
                 None => {
                     let session = id.to_owned();

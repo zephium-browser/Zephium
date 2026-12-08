@@ -139,6 +139,16 @@ test("a waiting desk and running sessions lead in words, and the desk leaves Des
   ]);
   expect(listed()).not.toContain("Standing desks");
   expect(listed()).toContain("Kitchen");
+  for (const theme of ["light", "dark"]) {
+    document.documentElement.dataset.theme = theme;
+    document.body.style.background = "var(--color-sidebar, var(--color-page))";
+    await new Promise((done) => setTimeout(done, 300));
+    await page.screenshot({
+      path: `../../../../../target/look/code/working-${theme}.png`,
+      element: document.querySelector<HTMLElement>(".working")!,
+    });
+  }
+  delete document.documentElement.dataset.theme;
 
   await page.getByRole("button", { name: /^Fix the login redirect/ }).click();
   expect(live.opened).toEqual(["s-new"]);
