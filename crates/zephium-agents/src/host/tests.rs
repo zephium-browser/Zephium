@@ -192,3 +192,50 @@ fn codex_endpoint_arguments_are_toml_values_and_prompt_stays_off_argv() {
         Some("grant with space")
     );
 }
+
+fn endpoint() -> zephium_control::grants::ScopedMcpEndpoint {
+    zephium_control::grants::ScopedMcpEndpoint {
+        grant: zephium_control::grants::GrantId("g".into()),
+        program: "/Applications/Zephium.app/Contents/MacOS/zephium-cli".into(),
+        args: vec!["mcp".into(), "--grant".into(), "/grants/g.json".into()],
+        env: vec![("ZEPHIUM_GRANT".into(), "/grants/g.json".into())],
+    }
+}
+
+#[test]
+fn claude_and_acp_receive_the_scoped_cli_as_their_zephium_server() {
+    let mut spec = spec(2);
+    spec.provider = ProviderSel::Claude;
+    spec.mcp = Some(endpoint());
+    let args = crate::claude::args(&spec, &NativeId("native".into()), false).unwrap();
+    let config = |args: &[String]| -> serde_json::Value {
+        let at = args.iter().position(|a| a == "--mcp-config").unwrap();
+        serde_json::from_str(&args[at + 1]).unwrap()
+    };
+    assert_eq!(
+        config(&args)["mcpServers"]["zephium"],
+        serde_json::json!({
+            "type": "stdio",
+            "command": "/Applications/Zephium.app/Contents/MacOS/zephium-cli",
+            "args": ["mcp", "--grant", "/grants/g.json"],
+            "env": {"ZEPHIUM_GRANT": "/grants/g.json"},
+        })
+    );
+    let fallback = crate::claude::args(&spec, &NativeId("native".into()), true).unwrap();
+    assert!(fallback
+        .windows(2)
+        .any(|p| p[0] == "--permission-prompt-tool" && p[1] == "mcp__zephium__permission"));
+    assert_eq!(
+        crate::acp::servers(&spec),
+        vec![serde_json::json!({
+            "name": "zephium",
+            "command": "/Applications/Zephium.app/Contents/MacOS/zephium-cli",
+            "args": ["mcp", "--grant", "/grants/g.json"],
+            "env": [{"name": "ZEPHIUM_GRANT", "value": "/grants/g.json"}],
+        })]
+    );
+    spec.mcp = None;
+    let args = crate::claude::args(&spec, &NativeId("native".into()), false).unwrap();
+    assert_eq!(config(&args)["mcpServers"], serde_json::json!({}));
+    assert!(crate::acp::servers(&spec).is_empty());
+}
