@@ -21,7 +21,11 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 
-async function workspace(edit?: (state: WorkRuntimeProjection) => void) {
+/**
+ * `watched`: the run is seen at work and then finishes, as the island announces only a finish
+ * it saw; a run already done when the desk opens rests at once (f217b4470, rules.md §4).
+ */
+async function workspace(edit?: (state: WorkRuntimeProjection) => void, watched = false) {
   await page.viewport(1200, 800);
   const { workSession } = await import("$domain/work");
   const { projection, snapshot } = await import("./environment-fixtures");
@@ -66,8 +70,10 @@ async function workspace(edit?: (state: WorkRuntimeProjection) => void) {
   environment.selected = snapshot.id;
   const objective = workSession(snapshot.profile)!;
   vi.spyOn(objective, "start").mockResolvedValue();
+  const running = structuredClone(state);
+  running.executions[0]!.status = "running";
   vi.spyOn(objective, "open").mockImplementation(async (id: string) => {
-    objective.projection = structuredClone(state);
+    objective.projection = structuredClone(watched ? running : state);
     objective.selected = id;
     return true;
   });
@@ -82,6 +88,14 @@ async function workspace(edit?: (state: WorkRuntimeProjection) => void) {
   const root = screen.container.querySelector(".environment") as HTMLElement;
   root.style.height = "720px";
   root.style.width = "1100px";
+  if (watched) {
+    await expect.poll(() => objective.projection?.executions[0]?.status).toBe("running");
+    await expect.poll(() => screen.container.querySelector(".agent-line")).not.toBeNull();
+    objective.projection = structuredClone(state);
+    await expect
+      .poll(() => screen.container.querySelector('.agent-line [data-shape="told"]'))
+      .not.toBeNull();
+  }
   return {
     screen,
     notes,
@@ -94,7 +108,7 @@ async function workspace(edit?: (state: WorkRuntimeProjection) => void) {
 }
 
 test("a document result is saved as a note only when asked, and then opens it", async () => {
-  const { screen, notes, close } = await workspace();
+  const { screen, notes, close } = await workspace(undefined, true);
   const cover = () => screen.container.querySelector<HTMLElement>('[data-card-id="result-card"]');
   await expect.poll(cover, { timeout: 5000 }).not.toBeNull();
   // The line offers the same action beside the agent's follow-ups, for a document.
@@ -127,7 +141,7 @@ test("a document result is saved as a note only when asked, and then opens it", 
 });
 
 test("the line writes a document up from its row, and offers nothing for any other result", async () => {
-  const first = await workspace();
+  const first = await workspace(undefined, true);
   await first.screen.getByRole("button", { name: "Follow up", exact: true }).click();
   const row = first.screen.getByRole("button", { name: "Write this up as a note", exact: true });
   await expect.element(row).toBeVisible();
@@ -144,7 +158,7 @@ test("the line writes a document up from its row, and offers nothing for any oth
     const run = state.executions[0]!;
     run.user_artifacts = [];
     run.artifacts[0]!.data = { kind: "table", columns: ["Name"], rows: [["One"]] };
-  });
+  }, true);
   await expect.poll(() => table.screen.container.querySelector(".agent-line")).not.toBeNull();
   expect(table.screen.container.textContent).not.toContain("Follow up");
   expect(table.screen.container.textContent).not.toContain("Write this up as a note");

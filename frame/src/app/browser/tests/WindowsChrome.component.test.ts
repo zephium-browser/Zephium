@@ -2,6 +2,7 @@ import "$styles/global.css";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { surface } from "$domain/surface";
+import { emitNativeEvent } from "$shared/testing/native-events";
 import { tabs } from "$domain/tabs";
 import * as tools from "$session/tools.svelte";
 import Shell from "../Shell.svelte";
@@ -42,13 +43,17 @@ test("acrylic retains its color wash through the transparent material reset", ()
   expect(getComputedStyle(document.body).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
 });
 
-test("the Windows Settings rail keeps search at the top without reserving a page title band", async () => {
+// Settings takes the whole column with its own search at the top since 918dd5f3d.
+test("the Windows Settings column keeps search at the top without reserving a page title band", async () => {
   await surface.init();
   await tabs.init();
-  void surface.open("settings");
   const screen = await render(Shell);
-  const search = screen.getByRole("button", { name: "Search or enter an address", exact: true });
+  emitNativeEvent("uiCommand", "browser.settings");
+  const search = screen.getByRole("searchbox", { name: "Search settings", exact: true });
   await expect.element(search).toBeVisible();
+  const column = screen.container.querySelector(".sidebar-settings-column")!;
+  const field = (await search.element()).getBoundingClientRect();
+  expect(field.top - column.getBoundingClientRect().top).toBeLessThan(64);
   expect(screen.container.querySelector(".title-band")).toBeNull();
   const stage = screen.container.querySelector(".stage-column")!;
   expect(stage.getBoundingClientRect().top).toBe(8);

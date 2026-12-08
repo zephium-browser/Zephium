@@ -47,11 +47,13 @@ const native = vi.hoisted(() => ({
   open: vi.fn(async () => true),
   remove: vi.fn(async () => true),
   url: vi.fn(async () => ({ accepted: true, operation_id: null })),
-  surface: vi.fn(async () => true),
+  find: vi.fn(),
+  deskOpen: vi.fn(async (_desk: string) => ({ ok: true }) as const),
 }));
 
 vi.mock("$domain/tabs", async () => ({ tabs: (await import("./tabs-stub.svelte")).tabs }));
-vi.mock("$domain/surface", () => ({ surface: { open: native.surface } }));
+vi.mock("$domain/surface", () => ({ surface: { open: async () => true } }));
+vi.mock("$domain/desks", () => ({ desks: { open: native.deskOpen } }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   const { models } = await import("$shared/testing/work-models");
@@ -81,6 +83,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     accountGet: async () => ({ account: accountFixture(), fault: null, retry_after: null }),
     settingGet: async () => null,
     runCommand: async () => ({ accepted: true, operation_id: null }),
+    workCall: native.find,
   });
 });
 
@@ -92,6 +95,7 @@ beforeEach(() => {
     tabs: [tab(TAB, "https://news.ycombinator.com/", "Hacker News")],
     active: TAB,
     space: SPACE,
+    profile: { id: PROFILE, name: "Personal", kind: "default" },
   });
 });
 
@@ -349,7 +353,24 @@ test("a typing confirm shows the full value and sites read before approval", asy
   await expect.poll(() => native.decide.mock.calls.at(-1)).toEqual([CONVERSATION, 2, 0, "approve"]);
 });
 
+// Work mode went in c6af6e1f2: the started work is found on its desk, and that desk opens.
 test("Continue on a desk starts it; once started, Open on a desk goes there", async () => {
+  native.find.mockResolvedValue({
+    version: 1,
+    profile: PROFILE,
+    reply: {
+      kind: "environment",
+      reply: {
+        kind: "snapshot",
+        snapshot: {
+          id: "desk-1",
+          profile: PROFILE,
+          space: SPACE,
+          elements: [{ id: "e1", area: null, reference: { kind: "objective", objective: "w1" } }],
+        },
+      },
+    },
+  });
   const { screen } = await open(
     status([person(1, "Set up the status page"), reply(2, [text("Work fits."), HANDOFF()])]),
   );
@@ -360,7 +381,36 @@ test("Continue on a desk starts it; once started, Open on a desk goes there", as
     event(2, { type: "block", block: 1, value: HANDOFF({ state: "started", work: "w1" }) }),
   );
   await screen.getByRole("button", { name: "Open on a desk" }).click();
-  await expect.poll(() => native.surface.mock.calls.at(-1)).toEqual(["work"]);
+  await expect.poll(() => native.deskOpen.mock.calls.at(-1)).toEqual(["desk-1"]);
+  expect(native.find).toHaveBeenLastCalledWith(PROFILE, {
+    version: 1,
+    kind: "environment",
+    request: { kind: "find_objective", space: SPACE, objective: "w1" },
+  });
+});
+
+test("Open on a desk opens nothing when no desk of this Space holds the work", async () => {
+  native.find.mockResolvedValue({
+    version: 1,
+    profile: PROFILE,
+    reply: {
+      kind: "environment",
+      reply: {
+        kind: "snapshot",
+        snapshot: { id: "desk-2", profile: PROFILE, space: "space-2", elements: [] },
+      },
+    },
+  });
+  const { screen } = await open(
+    status([
+      person(1, "Set up the status page"),
+      reply(2, [HANDOFF({ state: "started", work: "w1" })]),
+    ]),
+  );
+  await screen.getByRole("button", { name: "Open on a desk" }).click();
+  await expect.poll(() => native.find.mock.calls.length).toBe(1);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(native.deskOpen).not.toHaveBeenCalled();
 });
 
 test("Not now declines the handoff on its block", async () => {

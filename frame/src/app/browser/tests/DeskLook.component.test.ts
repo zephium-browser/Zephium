@@ -380,6 +380,8 @@ for (const theme of ["light", "dark"])
     }, 120_000);
 
 const SHELF = "Desks in Personal";
+// A desk never named reads "Untitled desk", never its Space's name, since e14f7a122.
+const UNNAMED = "Untitled desk";
 const find = () => page.getByRole("searchbox", { name: "Find a desk" });
 const deskRow = (name: string) =>
   page
@@ -442,7 +444,7 @@ test("New desk with no name becomes the desk in front after native creates it", 
   await open({ selected: initial.desks[0].id });
   await expect.element(deskRow(initial.desks[0].title)).toHaveAttribute("aria-current", "page");
   await page.getByRole("button", { name: "New desk", exact: true }).click();
-  await expect.element(deskRow("Personal")).toHaveAttribute("aria-current", "page");
+  await expect.element(deskRow(UNNAMED)).toHaveAttribute("aria-current", "page");
   expect(native.deskCall).toHaveBeenCalledWith({ kind: "create", title: "" });
 });
 
@@ -470,7 +472,7 @@ test("the first saved search names the desk and its results stay while the list 
     return { accepted: true, operation_id: null };
   });
   await open({ selected: front.id, tabs: [TABS[0]!, ordinary] });
-  await expect.element(deskRow("Personal")).toBeVisible();
+  await expect.element(deskRow(UNNAMED)).toBeVisible();
   const field = page.getByRole("combobox", { name: "Search the web or enter an address" });
   await field.fill(query);
   await expect.poll(() => native.search.mock.calls.at(-1)?.[0]).toBe(query);
@@ -640,17 +642,12 @@ test("draws the new desk snapshot and keeps every desk's pages under their desk"
   const ordinaryTab = page.getByRole("button", { name: "Ordinary tab", exact: true });
   await expect.element(oldTab).toBeVisible();
   await expect.element(ordinaryTab).toBeVisible();
-  // The desk in front shows its pages; another keeps its own folded under its row.
+  // Only the desk in front opens into its tree; another is one row, its pages kept out of
+  // sight under it (4badc8ce6).
+  await expect.element(deskRow("standing desk under 400")).toBeVisible();
   await expect
     .poll(leftSide)
-    .toEqual([
-      "Hide the pages of Lisbon in March",
-      "tab:old",
-      "Show the pages of standing desk under 400",
-      "tab:new",
-      "Pages",
-      "tab:loose",
-    ]);
+    .toEqual(["Hide the pages of Lisbon in March", "tab:old", "tab:new", "Pages", "tab:loose"]);
   await expect.poll(() => shown("new")).toBe(false);
   const oldSearch = page.getByText("Old search", { exact: true }).first();
   await expect.element(oldSearch).toBeVisible();
@@ -661,7 +658,6 @@ test("draws the new desk snapshot and keeps every desk's pages under their desk"
   await expect
     .poll(leftSide)
     .toEqual([
-      "Show the pages of Lisbon in March",
       "tab:old",
       "Hide the pages of standing desk under 400",
       "tab:new",
@@ -730,7 +726,7 @@ test("native menu intents show every desk and create a desk once", async () => {
     .toEqual([[{ kind: "create", title: "" }]]);
   await expect.element(page.getByRole("group", { name: SHELF })).not.toBeInTheDocument();
   sidebar.adoptMode("default");
-  await expect.element(deskRow("Personal")).toBeVisible();
+  await expect.element(deskRow(UNNAMED)).toBeVisible();
   expect(native.deskCall.mock.calls.filter(([intent]) => intent.kind === "create")).toHaveLength(1);
 });
 
@@ -739,18 +735,19 @@ const inboxCounts = (needs_you: number, results: number) => ({
   counts: { needs_you, results, updates: 0, captures: 0 },
 });
 
-// Tasks replaced the Inbox tool in c32416925: what waits leads the Tasks page.
-test("the day's line says what waits in the Inbox, and a word of it opens Tasks", async () => {
+// The desk's day line went in ef5769980: what waits is a count on Tasks, and Tasks opens its tool.
+test("what waits in the Inbox is a count on Tasks, not a line on the desk, and Tasks opens it", async () => {
   await page.viewport(1440, 900);
   native.inboxCall.mockResolvedValue(inboxCounts(2, 1));
   await open();
-  const line = page.getByLabelText("Your day", { exact: true });
-  await expect.element(line.getByRole("button", { name: "2 decisions" })).toBeVisible();
-  await expect.element(line.getByRole("button", { name: "1 result" })).toBeVisible();
+  const tasks = page.getByRole("button", { name: "Tasks, 2 things need you", exact: true });
+  await expect.element(tasks).toBeVisible();
+  expect(document.querySelector(".tool[data-morph='tool:tasks'] .count")?.textContent).toBe("2");
+  expect(document.querySelector(".desk .day-words, .desk [aria-label='Your day']")).toBeNull();
+  await tasks.click();
+  await expect.poll(() => toolHost.activeTool()).toBe("tasks");
   expect(native.runCommand).not.toHaveBeenCalledWith("browser.tasks");
-  await line.getByRole("button", { name: "1 result" }).click();
-  await expect.poll(() => native.runCommand.mock.calls).toContainEqual(["browser.tasks"]);
-  expect(toolHost.activeTool()).not.toBe("inbox");
+  toolHost.close();
 });
 
 test("an empty desk is the new tab: the sky, the name and the time, with no greeting or hint", async () => {

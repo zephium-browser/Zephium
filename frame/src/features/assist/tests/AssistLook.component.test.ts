@@ -194,7 +194,9 @@ test("streaming: text grows with numbered cites under one working line", async (
   emitNativeEvent("pageAssistChanged", event(2, { type: "cites", block: 0, cites: CITES }));
   await expect.element(screen.getByRole("button", { name: /Source 1/u })).toBeVisible();
   await expect.element(screen.getByText("Thinking…").first()).toBeVisible();
-  expect(screen.container.querySelectorAll(".orb")).toHaveLength(1);
+  // One working mark: the agent's character replaced the line's orb in f217b4470.
+  expect(screen.container.querySelectorAll(".working .character")).toHaveLength(1);
+  expect(screen.container.querySelectorAll(".character, .orb")).toHaveLength(1);
   await screen.getByRole("button", { name: /Source 1/u }).hover();
   await expect.element(screen.getByRole("tooltip")).toHaveTextContent(/On news\.ycombinator\.com/u);
   await capture(screen.container, "streaming");

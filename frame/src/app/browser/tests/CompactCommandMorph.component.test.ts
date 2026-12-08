@@ -30,10 +30,12 @@ afterEach(() => {
   surface.dispose();
   tabs.dispose();
 });
+// Wide enough for the toolbar and the sidebar beside it, the column a window gives native's view.
+const WIDE = 360;
 const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
 
 test("going to the rail and back carries the kept sites both ways", async () => {
-  await page.viewport(268, 700);
+  await page.viewport(WIDE, 700);
   launch.dispose();
   await surface.init();
   await tabs.init();
@@ -75,7 +77,7 @@ test("going to the rail and back carries the kept sites both ways", async () => 
   await frame();
   await frame();
   expect(kept().getAnimations().length).toBeGreaterThan(0);
-  await page.viewport(268, 700);
+  await page.viewport(WIDE, 700);
   await frame();
   await frame();
   expect(kept().getAnimations()[0]?.playState).toBe("running");

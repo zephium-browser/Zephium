@@ -257,13 +257,15 @@ test("with the desk in front the column has no page controls; a page brings them
   expect(document.querySelector(".desk")).toBeNull();
 });
 
-test("the field stays in the top notch when the desk fills; the empty desk has no name or figures", async () => {
+// The empty desk is the new tab since 141d062c2: sky, wordmark and time, no day line or figures.
+test("the field stays in the top notch when the desk fills; the empty desk is the new tab without figures", async () => {
   await page.viewport(1440, 900);
   const screen = await open({ tabs: [TABS[0]!] });
   const desk = () => document.querySelector<HTMLElement>(".desk")!;
   const field = () => desk().querySelector<HTMLElement>(".field")!;
-  await expect.poll(() => document.querySelector(".desk .day-words .measure")).not.toBeNull();
-  expect(desk().querySelector('.day-words .figure, .day-words [aria-label="Zephium"]')).toBeNull();
+  await expect.poll(() => document.querySelector(".desk .rest time")).not.toBeNull();
+  expect(desk().querySelector('.rest svg.mark[aria-label="Zephium"]')).not.toBeNull();
+  expect(desk().querySelector(".day-words, .figure")).toBeNull();
   expect(desk().querySelector('.corner, [aria-label="Settings"]')).toBeNull();
   const position = () => {
     const box = field().getBoundingClientRect();
@@ -286,7 +288,8 @@ test("the field stays in the top notch when the desk fills; the empty desk has n
   expect(desk().querySelector(".day-words")).toBeNull();
   expect(desk().querySelector('.corner, [aria-label="Settings"]')).toBeNull();
   const canvas = desk().querySelector(".canvas")!;
-  expect(getComputedStyle(canvas).maskImage).toMatch(/linear-gradient\(.+30px.+78px\)/u);
+  // The fade under the notch moved down with the calmer field in 6b290a835.
+  expect(getComputedStyle(canvas).maskImage).toMatch(/linear-gradient\(.+40px.+88px\)/u);
 });
 
 test("while the agent is refused, its side of the switch stays quiet and Tab moves on from the field", async () => {
@@ -308,8 +311,7 @@ test.each([false, true])(
     if (withWork) native.searches = fixture.todayWire();
     const screen = await open({ kept: ["wiki"] });
     if (withWork) await canvasDrawn();
-    else
-      await expect.poll(() => document.querySelector(".desk .day-words .measure")).not.toBeNull();
+    else await expect.poll(() => document.querySelector(".desk .rest time")).not.toBeNull();
     const kept = () => row("wiki")?.closest(".browser-sidebar footer.dock");
     await expect.poll(kept).not.toBeNull();
     await expect
