@@ -5974,13 +5974,14 @@ export type TabMenuContext = {
 };
 
 /**
- *  The search a tab came from: its id on Home, the words asked and whether
- *  the tab is that search's results page.
+ *  The search a tab came from: its id on Home, the words asked, the engine
+ *  asked and whether the tab is that search's results page.
  */
 export type TabSearchView = {
 	id: string,
 	text: string,
 	results: boolean,
+	engine?: SearchEngine | null,
 };
 
 export type TabSwitcherAction = { type: "move"; dx: number; dy: number } | { type: "step"; reverse: boolean } | { type: "select"; index: number } | { type: "commit" } | { type: "cancel" } | { type: "close" } |

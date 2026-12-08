@@ -355,6 +355,7 @@ fn a_search_that_is_no_map_loads_its_results_as_before_and_is_recorded() {
     let view = shell.home_tab_search(home).unwrap();
     assert_eq!(view.id, search.id.to_string());
     assert!(view.results);
+    assert_eq!(view.engine, Some(search.engine));
 }
 
 #[test]

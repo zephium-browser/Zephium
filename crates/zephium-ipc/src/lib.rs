@@ -84,13 +84,16 @@ pub struct TabView {
     pub desk_id: Option<zephium_core::work::WorkEnvironmentId>,
 }
 
-/// The search a tab came from: its id on Home, the words asked and whether
-/// the tab is that search's results page.
+/// The search a tab came from: its id on Home, the words asked, the engine
+/// asked and whether the tab is that search's results page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TabSearchView {
     pub id: String,
     pub text: String,
     pub results: bool,
+    #[serde(default)]
+    #[specta(optional)]
+    pub engine: Option<zephium_core::search::SearchEngine>,
 }
 
 /// The sidebar's player: the media of the tab that most recently started

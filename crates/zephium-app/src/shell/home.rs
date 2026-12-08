@@ -139,6 +139,7 @@ impl Shell {
             id: search.id.to_string(),
             text: search.text.clone(),
             results: search.results == Some(id),
+            engine: Some(search.engine),
         })
     }
 
