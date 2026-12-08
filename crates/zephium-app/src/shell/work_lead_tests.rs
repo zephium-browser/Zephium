@@ -1817,7 +1817,7 @@ async fn a_finish_held_for_uncited_reads_is_held_once() {
             _ => panic!("the run finished at turn 2: {seen}"),
         }
     }
-    let run = scripted_search("Compare Rust async runtimes", turns, &Search, |request| {
+    let run = scripted_search("Summarize Rust async runtimes", turns, &Search, |request| {
         notes(request, "Tokio schedules tasks on a work-stealing pool.")
     })
     .await;
@@ -2843,7 +2843,13 @@ async fn a_public_cross_site_redirect_is_isolated_and_chains_stop_at_their_bound
         }
     }
     let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let run = scripted_search("Compare plans", turns, &browser_search(&asked), browse).await;
+    let run = scripted_search(
+        "Read the linked plans",
+        turns,
+        &browser_search(&asked),
+        browse,
+    )
+    .await;
     assert_eq!(run.status, WorkExecutionStatus::Completed);
     let urls: Vec<String> = reads(&run).into_iter().map(|(url, ..)| url).collect();
     // Each address is read once: the bound ends one chain, the loop another.
@@ -4095,7 +4101,7 @@ async fn native_record_finish_fixture(mode: u8) {
     let (mut shell, queue, handle, profile) = fixture(store);
     let create = handle
         .work_document(WorkIntent::Create {
-            objective: "Read https://records.example.com/one and compare the two offers".into(),
+            objective: "Read https://records.example.com/one and list the two offers".into(),
         })
         .unwrap();
     let work = create.work_id().unwrap();
@@ -4486,7 +4492,7 @@ async fn gpu_comparison_reuses_public_reads_across_turns() {
         )]
     }
     let run = scripted_search(
-        "Compare RTX 5090, 4090, 3090 and RX 7900 XTX memory for local AI",
+        "Look up RTX 5090, 4090, 3090 and RX 7900 XTX memory for local AI",
         turns,
         &Search,
         |request| {
@@ -4744,7 +4750,13 @@ async fn page_and_model_caps_end_a_productive_loop_with_a_partial_result() {
             WorkStepKindV1::Read { url, .. } if url.contains("/spec/") => {
                 redirected(&url.replace("/spec/", "/official/"))
             }
-            _ => notes(r, "This version has local storage."),
+            WorkStepKindV1::Read { url, .. } => {
+                let page = url.rsplit('/').next().unwrap().parse::<u128>().unwrap();
+                let mut outcome = notes(r, "This version has local storage.");
+                outcome.artifacts[0].evidence[0].extraction_id = WorkArtifactId::from(902 + page);
+                outcome
+            }
+            _ => panic!("expected a specification read"),
         },
     )
     .await;

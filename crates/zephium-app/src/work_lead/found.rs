@@ -568,10 +568,12 @@ fn rating(said: &str) -> Option<(String, u8)> {
     {
         return None;
     }
-    let max = if lower.contains("/10") || lower.contains("of 10") || value > 5.0 {
+    let max = if lower.contains("/10") || lower.contains("of 10") {
         10
-    } else {
+    } else if lower.contains("/5") || lower.contains("of 5") {
         5
+    } else {
+        return None;
     };
     (value <= f64::from(max)).then_some((number, max))
 }
@@ -604,7 +606,7 @@ mod tests {
     #[test]
     fn ratings_keep_their_scale_and_counts_are_not_ratings() {
         assert_eq!(rating("4.5 out of 5 stars"), Some(("4.5".into(), 5)));
-        assert_eq!(rating("Scored 8,7"), Some(("8.7".into(), 10)));
+        assert_eq!(rating("Scored 8,7"), None);
         assert_eq!(rating("4.6/5"), Some(("4.6".into(), 5)));
         assert_eq!(rating("7,210 ratings"), None);
     }

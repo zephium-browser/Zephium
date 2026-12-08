@@ -7157,6 +7157,14 @@ export type WorkCallV1_Deserialize = ({ kind: "environment"; version: number; re
  */
 export type WorkCallV1_Serialize = ({ kind: "environment"; version: number; request: WorkEnvironmentCall_Serialize }) & { command?: never } | ({ kind: "query"; request: WorkQueryV1 }) & { command?: never; version?: never } | ({ kind: "author"; command: WorkAuthoringCommandV1 }) & { request?: never; version?: never } | ({ kind: "execute"; command: WorkCommandV1_Serialize }) & { request?: never; version?: never };
 
+export type WorkCandidateV1 = {
+	id: string,
+	name: string,
+	url: string,
+	source: WorkEvidenceLink,
+	values: WorkComparisonValueV1[],
+};
+
 export type WorkCapability = WorkCapability_Serialize | WorkCapability_Deserialize;
 
 export type WorkCapability_Deserialize =
@@ -7452,6 +7460,18 @@ export type WorkCommandV1_Serialize = {
 export type WorkComparisonAlternative = {
 	name: string,
 	values: string[],
+};
+
+export type WorkComparisonV1 = {
+	required: string[],
+	candidates: WorkCandidateV1[],
+	recommended: string | null,
+};
+
+export type WorkComparisonValueV1 = {
+	field: string,
+	value: string,
+	source: WorkEvidenceLink,
 };
 
 export type WorkComposerDraft = {
@@ -7779,6 +7799,8 @@ export type WorkContextTabV1_Serialize = {
  *  user-directed public read. Everything the user wrote or browsed is private.
  */
 export type WorkContextVisibility = "public" | "private";
+
+export type WorkContinuationV1 = { kind: "open_site"; site: string; reason: WorkReadFailure };
 
 /**  How exactly a measured cost is known, weakest call first. */
 export type WorkCostBasis =
@@ -8662,6 +8684,10 @@ export type WorkLocalServerV1 = {
 export type WorkLocalStepV1 = WorkLocalStepV1_Serialize | WorkLocalStepV1_Deserialize;
 
 export type WorkLocalStepV1_Deserialize = {
+	research?: WorkResearchTaskV1 | null,
+	purpose?: WorkReadPurposeV1 | null,
+	comparison?: WorkComparisonV1 | null,
+	continuation?: WorkContinuationV1 | null,
 	/**  Identifies the verbatim findings captured by the public reader for this step. */
 	public_source?: WorkArtifactId | null,
 	/**  Observed public title for a read step's URL, retained after settlement. */
@@ -8677,6 +8703,10 @@ export type WorkLocalStepV1_Deserialize = {
 };
 
 export type WorkLocalStepV1_Serialize = {
+	research?: WorkResearchTaskV1 | null,
+	purpose?: WorkReadPurposeV1 | null,
+	comparison?: WorkComparisonV1 | null,
+	continuation?: WorkContinuationV1 | null,
 	/**  Identifies the verbatim findings captured by the public reader for this step. */
 	public_source?: WorkArtifactId | null,
 	/**  Observed public title for a read step's URL, retained after settlement. */
@@ -9136,7 +9166,7 @@ export type WorkPageImageDisclosureV1 =
 /**  An exact site screenshot consent authorized the exact image. */
 "site_consent";
 
-export type WorkPageOutcomeV1 = { kind: "completed" } | { kind: "incomplete" } | { kind: "needs_sign_in" } | { kind: "needs_check" } | { kind: "needs_approval" } | { kind: "needs_interaction" } | { kind: "too_many_steps" } | { kind: "redirected" } | { kind: "refused"; stage: WorkPageFailureStageV1 } | { kind: "site_error" } | { kind: "cancelled" } | { kind: "outcome_unknown" };
+export type WorkPageOutcomeV1 = { kind: "completed" } | { kind: "incomplete" } | { kind: "needs_sign_in" } | { kind: "needs_check" } | { kind: "needs_approval" } | { kind: "needs_interaction" } | { kind: "too_many_steps" } | { kind: "redirected" } | { kind: "refused"; stage: WorkPageFailureStageV1 } | { kind: "read_blocked"; reason: WorkReadFailure } | { kind: "site_error" } | { kind: "cancelled" } | { kind: "outcome_unknown" };
 
 /**
  *  A page one browser step opened, with its newest bounded frame for the
@@ -9872,6 +9902,13 @@ export type WorkRatingV1_Serialize = {
 	count?: number | null,
 };
 
+export type WorkReadFailure = "login_required" | "consent" | "challenge" | "rate_limited" | "denied" | "unreadable" | "content_type" | "no_results" | "robots" | "outside_scope" | "not_found" | "unavailable" | "timeout" | "resource_limit" | "cancelled" | "invalid_query";
+
+export type WorkReadPurposeV1 = {
+	intent: string,
+	field: string,
+};
+
 export type WorkRecordMediaOriginV1 =
 /**  Exact anonymous HTTPS source, retrieved under the original public-read grant. */
 "public_fetch" | "native_fetch" | "native_crop";
@@ -9921,6 +9958,20 @@ export type WorkReplyV1_Serialize = ({ kind: "public_read_admitted"; projection:
  *  `Run` carries it in the agent grant's `accounts`.
  */
 ({ kind: "account_grant_draft"; work: WorkId; grant: WorkAccountGrantV1_Serialize }) & { error?: never; evidence?: never; expected_revision?: never; next?: never; plan?: never; projection?: never; receipt?: never; replayed?: never; reply?: never; revisions?: never; snapshot?: never; spec?: never; works?: never } | ({ kind: "projection"; projection: WorkRuntimeProjection_Serialize }) & { error?: never; evidence?: never; expected_revision?: never; grant?: never; next?: never; plan?: never; receipt?: never; replayed?: never; reply?: never; revisions?: never; snapshot?: never; spec?: never; work?: never; works?: never } | ({ kind: "authoring_applied"; receipt: WorkAuthoringReceipt }) & { error?: never; evidence?: never; expected_revision?: never; grant?: never; next?: never; plan?: never; projection?: never; replayed?: never; reply?: never; revisions?: never; snapshot?: never; spec?: never; work?: never; works?: never } | ({ kind: "execution_applied"; projection: WorkRuntimeProjection_Serialize; receipt: WorkCommandReceipt }) & { error?: never; evidence?: never; expected_revision?: never; grant?: never; next?: never; plan?: never; replayed?: never; reply?: never; revisions?: never; snapshot?: never; spec?: never; work?: never; works?: never } | ({ kind: "evidence"; evidence: WorkEvidencePreviewV1_Serialize }) & { error?: never; expected_revision?: never; grant?: never; next?: never; plan?: never; projection?: never; receipt?: never; replayed?: never; reply?: never; revisions?: never; snapshot?: never; spec?: never; work?: never; works?: never } | ({ kind: "snapshot"; snapshot: WorkSnapshot_Serialize }) & { error?: never; evidence?: never; expected_revision?: never; grant?: never; next?: never; plan?: never; projection?: never; receipt?: never; replayed?: never; reply?: never; revisions?: never; spec?: never; work?: never; works?: never } | ({ kind: "plan"; plan: WorkPlanRevision_Serialize }) & { error?: never; evidence?: never; expected_revision?: never; grant?: never; next?: never; projection?: never; receipt?: never; replayed?: never; reply?: never; revisions?: never; snapshot?: never; spec?: never; work?: never; works?: never } | ({ kind: "plan_history"; revisions: WorkRevision[] }) & { error?: never; evidence?: never; expected_revision?: never; grant?: never; next?: never; plan?: never; projection?: never; receipt?: never; replayed?: never; reply?: never; snapshot?: never; spec?: never; work?: never; works?: never } | ({ kind: "page"; works: WorkSummary[]; next: WorkId | null }) & { error?: never; evidence?: never; expected_revision?: never; grant?: never; plan?: never; projection?: never; receipt?: never; replayed?: never; reply?: never; revisions?: never; snapshot?: never; spec?: never; work?: never } | ({ kind: "error"; error: WorkFailureV1 }) & { evidence?: never; expected_revision?: never; grant?: never; next?: never; plan?: never; projection?: never; receipt?: never; replayed?: never; reply?: never; revisions?: never; snapshot?: never; spec?: never; work?: never; works?: never };
+
+/**
+ *  Criteria refer to the request already retained on this execution. Named
+ *  sites describe its scope; they never grant an account or an origin.
+ */
+export type WorkResearchTaskV1 = {
+	fields: string[],
+	candidates: string[],
+	named_sites: string[],
+	allowed_origins: string[],
+	required_sites: string[],
+	action_limit: number,
+	timeout_seconds: number,
+};
 
 /**
  *  Closed product reply grammar: the host-only RuntimeStarted reply cannot

@@ -68,7 +68,7 @@ pub(super) fn screen(request: &WorkAgentBrowseRequest, outcome: &mut WorkBrowser
         return;
     }
     let wall = outcome.measurements.is_some_and(|m| matches!(m.outcome,
-        Some(WorkPageOutcomeV1::NeedsSignIn | WorkPageOutcomeV1::NeedsCheck)))
+        Some(WorkPageOutcomeV1::NeedsSignIn | WorkPageOutcomeV1::NeedsCheck | WorkPageOutcomeV1::ReadBlocked { .. })))
         || outcome.intervention.as_ref().is_some_and(|i| matches!(i.kind, WorkInterventionKindV1::Challenge | WorkInterventionKindV1::SignIn))
         || address(url) || outcome.redirect.as_deref().is_some_and(address)
         || outcome.artifacts.iter().any(|a| heading(&a.title))
@@ -91,6 +91,11 @@ pub(crate) fn skip(outcome: &mut WorkBrowserOutcome) {
         outcome.status = WorkStepStatus::Failed;
         outcome.note = Some(SKIPPED.into());
         outcome.artifacts.clear();
+        let human_reason = outcome.intervention.as_ref().and_then(|i| match i.kind {
+            WorkInterventionKindV1::Challenge => Some(WorkReadFailure::Challenge),
+            WorkInterventionKindV1::SignIn => Some(WorkReadFailure::LoginRequired),
+            _ => None,
+        });
         outcome.intervention = None;
         outcome.redirect = None;
         outcome.rerun = false;
@@ -98,9 +103,15 @@ pub(crate) fn skip(outcome: &mut WorkBrowserOutcome) {
         let measurements = outcome.measurements.get_or_insert_with(Default::default);
         if !matches!(
             measurements.outcome,
-            Some(WorkPageOutcomeV1::NeedsSignIn | WorkPageOutcomeV1::NeedsCheck)
+            Some(
+                WorkPageOutcomeV1::NeedsSignIn
+                    | WorkPageOutcomeV1::NeedsCheck
+                    | WorkPageOutcomeV1::ReadBlocked { .. }
+            )
         ) {
-            measurements.outcome = Some(WorkPageOutcomeV1::Incomplete);
+            measurements.outcome = Some(WorkPageOutcomeV1::ReadBlocked {
+                reason: human_reason.unwrap_or(WorkReadFailure::Unreadable),
+            });
         }
     }
 }

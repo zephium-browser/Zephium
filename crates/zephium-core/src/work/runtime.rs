@@ -1240,6 +1240,51 @@ impl WorkPageHandoffKindV1 {
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkReadFailure {
+    LoginRequired,
+    Consent,
+    Challenge,
+    RateLimited,
+    Denied,
+    Unreadable,
+    ContentType,
+    NoResults,
+    Robots,
+    OutsideScope,
+    NotFound,
+    Unavailable,
+    Timeout,
+    ResourceLimit,
+    Cancelled,
+    InvalidQuery,
+}
+
+impl WorkReadFailure {
+    pub const fn note(self) -> &'static str {
+        match self {
+            Self::LoginRequired => "This site requires sign-in.",
+            Self::Consent => "This site asks for a privacy choice before showing the page.",
+            Self::Challenge => "This site requires a person to pass a check.",
+            Self::RateLimited => "This site is temporarily limiting requests. Try again later.",
+            Self::Denied => "This site denied access to the page.",
+            Self::Unreadable => "The page did not provide readable content.",
+            Self::ContentType => "The site did not return a readable page.",
+            Self::NoResults => "The search engine found no results.",
+            Self::Robots => "The site restricts automated reading of this page.",
+            Self::OutsideScope => "The page is outside the permitted browsing scope.",
+            Self::NotFound => "The site could not find this page.",
+            Self::Unavailable => "The page is unavailable. Try again later.",
+            Self::Timeout => "The page took too long to respond. Try again later.",
+            Self::ResourceLimit => "The page exceeded the reading limits.",
+            Self::Cancelled => "The read was stopped.",
+            Self::InvalidQuery => "The search terms could not be used.",
+        }
+    }
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkPageOutcomeV1 {
     Completed,
@@ -1251,6 +1296,7 @@ pub enum WorkPageOutcomeV1 {
     TooManySteps,
     Redirected,
     Refused { stage: WorkPageFailureStageV1 },
+    ReadBlocked { reason: WorkReadFailure },
     SiteError,
     Cancelled,
     OutcomeUnknown,
