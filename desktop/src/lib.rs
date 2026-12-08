@@ -10481,7 +10481,7 @@ mod tests {
 
         // The profile button opens its own menu and keeps the native menu on
         // its secondary click. Neither route mutates tabs from the frame.
-        assert!(profile.contains("<Menu"));
+        assert!(profile.contains("<Disclosure"));
         assert!(profile.contains("oncontextmenu={nativeMenu}"));
         assert!(profile.contains("toolsMenuPopup"));
         assert!(!profile.contains("tabs.split("));
