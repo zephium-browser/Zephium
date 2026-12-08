@@ -15,6 +15,7 @@
 
   let {
     kind = $bindable("tabs"),
+    single = false,
     busy = false,
     folderPending = false,
     picker,
@@ -24,6 +25,8 @@
     onchoosefolder,
   }: {
     kind?: AttachKind;
+    /** One kind only, picked already from Add: no switcher at the foot. */
+    single?: boolean;
     busy?: boolean;
     folderPending?: boolean;
     picker: Snippet;
@@ -125,22 +128,22 @@
       {@render media(kind)}
     {/if}
   </Morph>
-  <div class="segments" role="group" aria-label={m.work_tool_attach()}>
-    {#each segments as segment (segment.key)}
-      <button
-        type="button"
-        class="segment"
-        class:ui-shine={kind === segment.key}
-        title={segment.label()}
-        aria-pressed={kind === segment.key}
-        onclick={() => (kind = segment.key)}
-      >
-        <Icon icon={segment.icon} size={15} strokeWidth={1.7} /><span class="name"
-          ><span>{segment.label()}</span></span
+  {#if !single}<div class="segments" role="group" aria-label={m.work_tool_attach()}>
+      {#each segments as segment (segment.key)}
+        <button
+          type="button"
+          class="segment"
+          class:ui-shine={kind === segment.key}
+          title={segment.label()}
+          aria-pressed={kind === segment.key}
+          onclick={() => (kind = segment.key)}
         >
-      </button>
-    {/each}
-  </div>
+          <Icon icon={segment.icon} size={15} strokeWidth={1.7} /><span class="name"
+            ><span>{segment.label()}</span></span
+          >
+        </button>
+      {/each}
+    </div>{/if}
 </div>
 
 <style>

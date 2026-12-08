@@ -408,7 +408,7 @@ test("the desk field starts a fresh objective and follows the request and settle
     return true;
   });
   const field = await switchToAgent(screen);
-  await expect.element(field).toHaveAttribute("placeholder", "Ask an agent");
+  await expect.element(field).toHaveAttribute("placeholder", "Ask Zephium…");
   await field.fill(words);
   await userEvent.keyboard("{Enter}");
   await expect.element(screen.getByText(words, { exact: true })).toBeVisible();
@@ -475,7 +475,7 @@ test("selecting a request or answer deliberately targets its objective", async (
   emitNativeEvent("uiCommand", "desk.fit");
   await screen.getByText(earlierRequest, { exact: true }).click();
   const field = await switchToAgent(screen);
-  await expect.element(field).toHaveAttribute("placeholder", "Message the agent…");
+  await expect.element(field).toHaveAttribute("placeholder", "Message Zephium…");
   const words = "Include the last opening time.";
   await field.fill(words);
   await expect.element(field).toHaveFocus();
@@ -484,7 +484,7 @@ test("selecting a request or answer deliberately targets its objective", async (
   await expect.element(field).toHaveValue("");
 
   await screen.getByRole("heading", { name: newestAnswer, exact: true }).click();
-  await expect.element(field).toHaveAttribute("placeholder", "Message the agent…");
+  await expect.element(field).toHaveAttribute("placeholder", "Message Zephium…");
   const next = "Show the schedule for both rooms.";
   await field.fill(next);
   await userEvent.keyboard("{Enter}");
@@ -620,10 +620,7 @@ test("blocks from the island land in free room beside an answer, never on it", a
   const blocks = ["Checklist", "Table", "Checklist"];
   for (const [index, name] of blocks.entries()) {
     await screen.getByRole("button", { name: "Add", exact: true }).click();
-    await page
-      .getByRole("list", { name: "Add", exact: true })
-      .getByRole("button", { name, exact: true })
-      .click();
+    await page.getByRole("menu").getByRole("menuitem", { name, exact: true }).click();
     await expect
       .poll(() => card(screen.container, `placed-made-${index + 1}`), { timeout: 5000 })
       .not.toBeNull();

@@ -56,7 +56,7 @@
   import Island from "./bar/Island.svelte";
   import AgentsPanel from "./bar/AgentsPanel.svelte";
   import VoicePanel from "./bar/VoicePanel.svelte";
-  import AddPanel, { type AddKind, type BlockKind } from "./bar/AddPanel.svelte";
+  import { addEntries, addKind, type AddKind, type BlockKind } from "./bar/add-kinds";
   import { centreSize, picksSheet } from "./objects/centre";
   import { partAsks } from "./asks/actions";
   import {
@@ -302,13 +302,23 @@
     moves: () => number;
   }>();
   let selectedIds = $state.raw<string[]>([]);
+  /** Selected objects the person took out of the request; a new selection brings them back. */
+  let dropped = $state.raw<{ from: readonly string[]; ids: readonly string[] }>({
+    from: [],
+    ids: [],
+  });
+  const contextIds = $derived(
+    dropped.from === selectedIds
+      ? selectedIds.filter((id) => !dropped.ids.includes(id))
+      : selectedIds,
+  );
   let canvasSelection = $state.raw<string[]>([]);
   /** The person's consent to list their open tabs, for the next request only. */
   let openTabs = $state(false);
   const contextSel = $derived(
     contextSelection(
       session.snapshot,
-      selectedIds,
+      contextIds,
       tabs,
       {
         notes: context.notes,
@@ -879,9 +889,9 @@
     }
   }
   /** The bar's one open panel: a tool's, or the field's own attach. */
-  let panel = $state<"tabs" | "media" | "attach" | "add" | "agents" | "voice" | null>(null);
-  /** What the Add tool shows: the kinds to add, or the attach panel at a link or an image. */
-  let addView = $state<"kinds" | "attach">("kinds");
+  let panel = $state<
+    "tabs" | "media" | "attach" | "add" | "add-attach" | "agents" | "voice" | null
+  >(null);
   setContext(canvasOpenTasks, () => toolHost.open("tasks"));
   let attachKind = $state<AttachKind>("tabs");
   let objectivePending = $state(false);
@@ -3130,14 +3140,15 @@
       return;
     }
     if (next === "tabs") attachKind = "tabs";
-    if (next === "add") addView = "kinds";
     panel = next;
   }
-  /** A kind picked from Add: a card goes down at once; a link or an image opens its attach view. */
-  function add(kind: AddKind) {
+  /** A row picked from Add: a card goes down at once; a link, an image or a file opens its own panel. */
+  function add(id: string) {
+    const kind: AddKind | null = addKind(id);
+    if (!kind) return;
     if (kind === "link" || kind === "image" || kind === "file") {
       attachKind = kind === "file" ? "document" : kind;
-      addView = "attach";
+      panel = "add-attach";
       return;
     }
     void createBlock(kind);
@@ -3227,8 +3238,9 @@
   });
 </script>
 
-{#snippet attachPanel()}<AttachPanel
+{#snippet attachPanel(single = false)}<AttachPanel
     bind:kind={attachKind}
+    {single}
     {busy}
     folderPending={placing.folderPending}
     onaddlink={(raw: string) =>
@@ -3287,14 +3299,14 @@
     label={m.work_tool_add()}
     keys={["A"]}
     disabled={!snapshot}
-    wide={addView === "attach"}
-    menu
-    open={panel === "add"}
-    onopenchange={(open) => openPanel("add", open)}
-    >{#snippet content()}{#if addView === "attach"}{@render attachPanel()}{:else}<AddPanel
-          {busy}
-          onpick={add}
-        />{/if}{/snippet}</BarTool
+    entries={addEntries(busy)}
+    menuOpen={panel === "add"}
+    onmenuchange={(open) => openPanel("add", open)}
+    onselect={add}
+    wide
+    open={panel === "add-attach"}
+    onopenchange={(open) => openPanel("add-attach", open)}
+    >{#snippet content()}{@render attachPanel(true)}{/snippet}</BarTool
   >
   {#if aiEnabled && session.desk && sessions.source}<BarTool
       label={m.desk_island_agents()}
@@ -3316,6 +3328,7 @@
   {#if aiEnabled}<BarTool
       icon={AudioWave01Icon}
       label={m.desk_island_voice()}
+      text={m.desk_island_voice()}
       menu
       open={panel === "voice"}
       onopenchange={(open) => openPanel("voice", open)}
@@ -3453,7 +3466,13 @@
         profile={session.profile}
         selection={contextSel}
         purpose="agent"
-        opens="down"
+        onremove={(element) =>
+          (dropped = {
+            from: selectedIds,
+            ids: element
+              ? [...(dropped.from === selectedIds ? dropped.ids : []), element]
+              : selectedIds,
+          })}
       />
     {/if}
     {#if openTabs}<OpenTabsChip

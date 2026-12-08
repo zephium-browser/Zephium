@@ -89,14 +89,14 @@ test("a decision is recorded, shown on its card, and disclosed in the desk Agent
   const decided = screen.getByText("Decided", { exact: true });
   await expect.element(decided).toBeVisible();
   const contextLabel = { name: "Using the selected object as context", exact: true };
-  await expect.element(screen.getByRole("button", contextLabel)).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("list", contextLabel)).not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Ask", exact: true }).click();
   const field = agentField(screen);
   await expect.element(field).toHaveFocus();
-  await expect.element(field).toHaveAttribute("placeholder", "Ask an agent");
+  await expect.element(field).toHaveAttribute("placeholder", "Ask Zephium…");
   const tools = await agentTools(screen);
-  const chip = tools.getByRole("button", contextLabel);
-  await expect.element(chip).toBeEnabled();
+  const chip = tools.getByRole("list", contextLabel);
+  await expect.element(chip).toBeVisible();
   expect(native.preview).toHaveBeenCalledWith(snapshot.profile, "agent", {
     environment: snapshot.id,
     items: [{ element, revision: expect.stringMatching(/^[a-f0-9]{64}$/u) }],
@@ -107,21 +107,9 @@ test("a decision is recorded, shown on its card, and disclosed in the desk Agent
     .element(tools.getByRole("button", { name: "Add a model key", exact: true }))
     .toBeVisible();
   expect(chip.element().getBoundingClientRect().right).toBeCloseTo(chipRight, 0);
-  await chip.click();
-  await expect.element(chip).toHaveAttribute("aria-expanded", "true");
-  const details = tools.getByText("Decision", { exact: true });
-  await expect.element(details).toBeVisible();
-  await expect
-    .poll(() => {
-      const row = details.element();
-      const rect = row.getBoundingClientRect();
-      return !!document
-        .elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
-        ?.closest(".context-manifest");
-    })
-    .toBe(true);
-  await chip.click();
-  await expect.element(details).not.toBeInTheDocument();
+  // A chip names the object and takes it out with its cross; never a size or a block.
+  await expect.element(chip.getByRole("button", { name: /^Remove / })).toBeInTheDocument();
+  expect(chip.element().textContent).not.toMatch(/KB|bytes|leaves|Private|Public/u);
   await card.click();
   await screen.getByRole("button", { name: "Unchoose", exact: true }).click();
   await expect.poll(() => intents.at(-1)).toEqual({ kind: "undecide", element });

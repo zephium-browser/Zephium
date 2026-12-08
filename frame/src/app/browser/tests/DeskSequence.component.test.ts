@@ -306,7 +306,12 @@ async function askAgent(screen: Awaited<ReturnType<typeof openDesk>>, words: str
       timeout: 10_000,
     })
     .toBe(true);
-  await screen.getByRole("radio", { name: "Search", exact: true }).click();
+  // Back to Search the way the field offers it: ⌘/ from the field.
+  await field.click();
+  await userEvent.keyboard("{Meta>}/{/Meta}");
+  await expect
+    .poll(() => document.querySelector<HTMLElement>(".desk .field")?.dataset.mode)
+    .toBe("search");
 }
 
 test("five searches and two agent runs in, every map and run stands clear, each framed as it arrives", async () => {

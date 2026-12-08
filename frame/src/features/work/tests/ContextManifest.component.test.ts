@@ -40,9 +40,10 @@ const disclosure: WorkContextDisclosureV1 = {
   ],
 };
 
-test("the manifest previews exactly what Rust admitted and flags private context on a public read", async () => {
+test("each admitted object is a chip, its name and a cross, never a size or a visibility block", async () => {
   native.preview.mockResolvedValue({ kind: "admitted", disclosure });
   const onreview = vi.fn();
+  const onremove = vi.fn();
   const selection = {
     environment: "env",
     items: [
@@ -55,25 +56,49 @@ test("the manifest previews exactly what Rust admitted and flags private context
     selection,
     purpose: "public_read",
     onreview,
+    onremove,
   });
-  await expect
-    .element(screen.getByRole("button", { name: /Using 2 selected objects/ }))
-    .toBeVisible();
+  const list = screen.getByRole("list", { name: "Using 2 selected objects as context" });
+  await expect.element(list).toBeVisible();
   expect(native.preview).toHaveBeenCalledExactlyOnceWith("p", "public_read", selection);
   await expect.poll(() => onreview.mock.lastCall?.[0]).toBe(true);
-  // A compact chip in the field; opened, it says what goes and why it needs review.
-  await expect.element(screen.getByText("2 selected", { exact: true })).toBeVisible();
-  await screen.getByRole("button", { name: /Using 2 selected objects/ }).click();
-  await expect.element(screen.getByText(/Includes private objects/)).toBeVisible();
   await expect.element(screen.getByText("Keyboard notes")).toBeVisible();
   await expect.element(screen.getByText("Keyboard comparison")).toBeVisible();
-  await expect.element(screen.getByText("shortened")).toBeVisible();
-  await expect.element(screen.getByText("1.5 KB leaves the device.")).toBeVisible();
+  // The review note rides in the chip's tooltip, not in a block of its own.
+  expect(
+    screen.getByText("Keyboard notes").element().closest(".chip")?.getAttribute("title"),
+  ).toMatch(/Includes private objects/);
+  const text = list.element().textContent ?? "";
+  expect(text).not.toMatch(/KB|bytes|leaves|Private|Public|shortened/);
+  await screen.getByRole("button", { name: "Remove Keyboard notes" }).click();
+  expect(onremove).toHaveBeenCalledExactlyOnceWith("e-note");
   await screen.rerender({
     selection: { ...selection, items: selection.items.map((item) => ({ ...item })) },
   });
   await expect.element(screen.getByText("Keyboard notes")).toBeVisible();
   expect(native.preview).toHaveBeenCalledTimes(1);
+  await screen.unmount();
+});
+
+test("past two objects the rest fold into a count named in its tooltip", async () => {
+  const items = ["Alpha", "Beta", "Gamma", "Delta"].map((title, index) => ({
+    ...disclosure.items[0]!,
+    element: `e-${index}`,
+    title,
+  }));
+  native.preview.mockResolvedValue({ kind: "admitted", disclosure: { ...disclosure, items } });
+  const screen = await render(ContextManifest, {
+    profile: "p",
+    selection: {
+      environment: "env",
+      items: items.map((item) => ({ element: item.element, revision: "1" })),
+    },
+    purpose: "agent",
+  });
+  await expect.element(screen.getByText("Alpha")).toBeVisible();
+  await expect.element(screen.getByText("Beta")).toBeVisible();
+  await expect.element(screen.getByText("+2")).toHaveAttribute("title", "Gamma, Delta");
+  expect(screen.getByText("Gamma").query()).toBeNull();
   await screen.unmount();
 });
 
@@ -87,6 +112,7 @@ test("a stale selection is reported honestly instead of pretending admission", a
     onreview,
   });
   await expect.element(screen.getByText(/A selected object changed/)).toBeVisible();
+  expect(screen.getByRole("button").query()).toBeNull();
   await expect.poll(() => onreview.mock.calls.length).toBe(1);
   expect(onreview).toHaveBeenLastCalledWith(false);
   await screen.unmount();

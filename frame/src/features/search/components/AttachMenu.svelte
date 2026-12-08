@@ -66,7 +66,7 @@
     <MenuView
       label={m.field_attach()}
       {entries}
-      triggerClass="attach"
+      triggerClass="field-attach"
       contentClass="attach-menu"
       returnFocus={() => false}
       onselect={select}
@@ -76,7 +76,7 @@
   {:else}
     <button
       type="button"
-      class="attach"
+      class="field-attach"
       aria-label={m.field_attach()}
       aria-haspopup={loadMenu ? "menu" : undefined}
       onpointerenter={() => load()}
@@ -93,7 +93,7 @@
 
   /* The field's leading slot: a quiet press target the size of a compact
      control, centred on the first line. */
-  :global(.attach) {
+  :global(.field-attach) {
     display: grid;
     flex: none;
     place-items: center;
@@ -110,13 +110,13 @@
       color var(--motion-instant) var(--ease-smooth);
   }
 
-  :global(.attach:hover),
-  :global(.attach[data-state="open"]) {
+  :global(.field-attach:hover),
+  :global(.field-attach[data-state="open"]) {
     background: var(--color-fill);
     color: var(--color-text);
   }
 
-  :global(.attach:focus-visible) {
+  :global(.field-attach:focus-visible) {
     outline: 2px solid var(--color-ring);
     outline-offset: 2px;
   }
@@ -127,7 +127,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    :global(.attach) {
+    :global(.field-attach) {
       transition: none;
     }
   }

@@ -150,16 +150,35 @@ test("the desk field takes requests while one bottom island keeps the canvas too
   await expect.element(tools.getByRole("button", { name: "Hand", exact: true })).toBeVisible();
   await userEvent.hover(screen.container.querySelector<HTMLElement>("[data-work-zoom-slot]")!);
   await expect.poll(() => getComputedStyle(pad).opacity).toBe("1");
+  // Voice is named beside its mark; every tool says what it is.
+  await expect
+    .element(tools.getByRole("button", { name: "Voice", exact: true }))
+    .toHaveTextContent("Voice");
+  for (const button of tools.element().querySelectorAll("button"))
+    expect(button.getAttribute("aria-label") || button.textContent?.trim()).toBeTruthy();
   await tools.getByRole("button", { name: "Add", exact: true }).click();
-  const add = page.getByRole("list", { name: "Add", exact: true });
-  for (const name of ["Note", "Checklist", "Table", "Link", "Image"])
-    await expect.element(add.getByRole("button", { name, exact: true })).toBeVisible();
-  await expect.element(add.getByRole("button", { name: "Note", exact: true })).toHaveFocus();
+  const add = page.getByRole("menu");
+  const rows = ["Note", "Checklist", "Table", "Image", "Link", "File"];
+  for (const name of rows)
+    await expect.element(add.getByRole("menuitem", { name, exact: true })).toBeVisible();
+  expect(
+    [...add.element().querySelectorAll("[role='menuitem']")].map((row) => row.textContent?.trim()),
+  ).toEqual(rows);
   await userEvent.keyboard("{ArrowDown}");
-  await expect.element(add.getByRole("button", { name: "Checklist", exact: true })).toHaveFocus();
+  await expect.element(add.getByRole("menuitem", { name: "Note", exact: true })).toHaveFocus();
   await shoot("bar-add");
   await userEvent.keyboard("{Escape}");
   await expect.element(add).not.toBeInTheDocument();
+  // A row that needs more opens its own panel from the same island.
+  await tools.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Link", exact: true }).click();
+  const linkPanel = () =>
+    document.querySelector<HTMLElement>('.work-popover[data-state="open"][aria-label="Add"]');
+  await expect.poll(linkPanel).not.toBeNull();
+  // One kind was chosen, so the panel holds it alone: no switcher between kinds.
+  expect(linkPanel()!.querySelector(".segments, [role='radio']")).toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(linkPanel).toBeNull();
 
   const field = await switchToAgent(screen);
   await field.fill("Plan the trip");
@@ -169,7 +188,7 @@ test("the desk field takes requests while one bottom island keeps the canvas too
   await shoot("bar-focus");
   await field.fill("");
 
-  const status = screen.getByRole("region", { name: "Agent", exact: true });
+  const status = screen.getByRole("region", { name: "Zephium", exact: true });
   objective.selected = "objective";
   objective.projection = run("running");
   await expect.element(status.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
@@ -180,7 +199,7 @@ test("the desk field takes requests while one bottom island keeps the canvas too
     .poll(() => screen.container.querySelector("[data-island] .tools")?.hasAttribute("hidden"))
     .toBe(true);
   expect(island()[0]!.contains(screen.container.querySelector(".agent-line .line"))).toBe(true);
-  await expect.element(field).toHaveAttribute("placeholder", "Ask an agent");
+  await expect.element(field).toHaveAttribute("placeholder", "Ask Zephium…");
   await screen.getByText("Plan the trip", { exact: true }).click();
   await expect.element(field).toHaveAttribute("placeholder", "Add to this…");
   await shoot("bar-running");
@@ -191,8 +210,18 @@ test("the desk field takes requests while one bottom island keeps the canvas too
     .not.toBeInTheDocument();
   await expect.element(status).toHaveClass(/\bsettled\b/u);
   expect(island()).toHaveLength(1);
-  await expect.element(field).toHaveAttribute("placeholder", "Message the agent…");
+  await expect.element(field).toHaveAttribute("placeholder", "Message Zephium…");
+  // Done, the line stands alone a moment with its next step; any move on the desk puts it away.
+  await expect
+    .poll(() => screen.container.querySelector("[data-island]")?.hasAttribute("data-told"))
+    .toBe(true);
+  expect(screen.container.querySelector("[data-island] .tools")?.hasAttribute("hidden")).toBe(true);
+  await shoot("bar-done");
+  document
+    .querySelector(".home-canvas, .desk")
+    ?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   await expect.element(tools).toBeVisible();
+  expect(screen.container.querySelector("[data-island]")?.hasAttribute("data-told")).toBe(false);
   // The zoom level comes back with the tools.
   expect(screen.container.querySelector("[data-work-zoom-slot]")?.textContent).toMatch(/%/u);
   await shoot("bar-settled");

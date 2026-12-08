@@ -14,19 +14,44 @@
     status?: Snippet;
   } = $props();
   const tenant = $derived(deskIsland.tenant);
-  /** Our agent at work or waiting on the person: its line stands alone and the tools step aside. */
+  /** Our agent at work, waiting on the person or just done: its line stands alone. */
   const working = $derived(
-    !!status && !!(agentLive.current?.working || agentLive.current?.waiting),
+    !!status &&
+      !!(agentLive.current?.working || agentLive.current?.waiting || agentLive.current?.told),
   );
+  const told = $derived(!!status && !!agentLive.current?.told);
+  let island = $state<HTMLElement>();
+  // Any move on the desk puts a finished run's line away and gives the tools back.
+  $effect(() => {
+    if (!told) return;
+    const rest = (event: Event) => {
+      if (event.target instanceof Node && island?.contains(event.target)) return;
+      agentLive.current?.rest?.();
+    };
+    const key = (event: KeyboardEvent) => {
+      if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
+      rest(event);
+    };
+    window.addEventListener("pointerdown", rest, true);
+    window.addEventListener("wheel", rest, { capture: true, passive: true });
+    window.addEventListener("keydown", key, true);
+    return () => {
+      window.removeEventListener("pointerdown", rest, true);
+      window.removeEventListener("wheel", rest, { capture: true });
+      window.removeEventListener("keydown", key, true);
+    };
+  });
 </script>
 
 <!-- One floating island at the desk's foot. At rest it is the tools; a run widens it to the left
      with its line, and the voice island or an agent at work takes the tools' place while it speaks. -->
 <div
+  bind:this={island}
   class="island"
   data-island
   data-held={tenant?.kind}
   data-working={working || undefined}
+  data-told={told || undefined}
   data-aside={voiceIslandShown() || undefined}
   inert={voiceIslandShown()}
 >
