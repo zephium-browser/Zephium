@@ -49,17 +49,6 @@ const BAYER = (() => {
   return Float32Array.from(matrix.flat(), (v) => (v + 0.5) / 64);
 })();
 
-/** Keeps a decoded source's colour, three bytes a pixel. */
-export function pictureOf(rgba: Uint8ClampedArray, width: number, height: number): Picture {
-  const data = new Uint8Array(width * height * 3);
-  for (let i = 0, p = 0; p < data.length; i += 4, p += 3) {
-    data[p] = rgba[i]!;
-    data[p + 1] = rgba[i + 1]!;
-    data[p + 2] = rgba[i + 2]!;
-  }
-  return { data, width, height };
-}
-
 export type SkyFrame = {
   /** Dots across and down. */
   columns: number;

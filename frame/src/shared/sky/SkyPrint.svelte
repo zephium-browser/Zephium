@@ -2,6 +2,7 @@
   import { frameFor, type Quiet, type SkyFrame } from "./dither";
   import type { Box } from "./place";
   import { loadPicture } from "./picture";
+  import { skySurface } from "./release";
   import { printed } from "./print.svelte";
   import type { Scene } from "./scenes";
 
@@ -81,6 +82,7 @@
      stays crisp at any size: the canvas is the dots, scaled up without
      smoothing. -->
 <canvas
+  {@attach skySurface}
   bind:this={canvas}
   class="sky-print"
   aria-hidden="true"
