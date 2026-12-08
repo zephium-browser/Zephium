@@ -21,9 +21,8 @@
   import { deskFolds } from "../lib/desk-folds.svelte";
   import TabRow from "./TabRow.svelte";
   import DeskMark from "./DeskMark.svelte";
-  import WorkingGroup from "./WorkingGroup.svelte";
   import { shortSince } from "../lib/desk-words";
-  import { workingSessions, type WorkingRow } from "../lib/working";
+  import { workingSessions, type SessionStore, type WorkingRow } from "../lib/working";
 
   let {
     onSelect,
@@ -65,6 +64,13 @@
   const live = $derived(kept ? deskAgents.current : null);
   // Desks with an agent at work elsewhere, and coding sessions, lead the column
   // as Working; the desk in front says it on its own row.
+  // Coding sessions arrive with the agents' own code after launch; the list draws without them.
+  let sessions = $state<SessionStore | null>(null);
+  void import("$domain/agent-sessions").then(
+    (module) => (sessions = module.agentSessions),
+    () => {},
+  );
+  const loadWorking = () => import("./WorkingGroup.svelte");
   const working = $derived.by((): WorkingRow[] => {
     const away = (live?.elsewhere ?? [])
       .filter((one) => one.desk !== current?.id && (one.working > 0 || one.waiting > 0))
@@ -76,7 +82,7 @@
         waiting: one.waiting > 0,
         since: null,
       }));
-    return [...away, ...(kept ? workingSessions(tabs.activeSpaceId()) : [])];
+    return [...away, ...(kept ? workingSessions(sessions, tabs.activeSpaceId()) : [])];
   });
   const workingDesks = $derived(
     new Set(working.flatMap((row) => (row.kind === "desk" ? [row.id] : []))),
@@ -361,12 +367,12 @@
     </li>{/if}
 {/snippet}
 
-{#if working.length > 0}<WorkingGroup
-    rows={working}
-    {now}
-    {profile}
-    onopen={(row) => void shelf.open(row.id)}
-  />{/if}
+{#if working.length > 0}{#await loadWorking() then { default: WorkingGroup }}<WorkingGroup
+      rows={working}
+      {now}
+      {profile}
+      onopen={(row) => void shelf.open(row.id)}
+    />{/await}{/if}
 
 <section
   bind:this={root}

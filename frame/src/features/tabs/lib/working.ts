@@ -1,5 +1,8 @@
-import { agentSessions } from "$domain/agent-sessions";
+import type { agentSessions } from "$domain/agent-sessions";
 import type { AgentProviderLabelV1, AgentSessionV1 } from "$shared/ipc/bindings";
+
+/** The coding sessions' store, loaded with the agents after launch. */
+export type SessionStore = typeof agentSessions;
 
 type Provider = "open_ai" | "anthropic" | "google" | "compatible";
 
@@ -33,11 +36,12 @@ function started(row: AgentSessionV1): number | null {
 }
 
 /** The space's coding sessions that are running or waiting on the person, newest first. */
-export function workingSessions(space: string | null): WorkingRow[] {
-  const scope = agentSessions.scope();
+export function workingSessions(sessions: SessionStore | null, space: string | null): WorkingRow[] {
+  if (!sessions) return [];
+  const scope = sessions.scope();
   if (!space || scope?.space !== space) return [];
-  const asking = new Set(agentSessions.needs(space).map((need) => need.session));
-  return agentSessions
+  const asking = new Set(sessions.needs(space).map((need) => need.session));
+  return sessions
     .bySpace(space)
     .filter((row) => asking.has(row.session) || running(row))
     .map((row): WorkingRow => ({
