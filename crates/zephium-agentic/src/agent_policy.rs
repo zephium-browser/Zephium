@@ -6088,7 +6088,7 @@ mod tests {
             second_call,
             "fc_diff_request_2".to_owned(),
             "call_diff_request_2".to_owned(),
-            "reload",
+            "back",
             "{}".to_owned(),
         )
         .expect("second tool call");
