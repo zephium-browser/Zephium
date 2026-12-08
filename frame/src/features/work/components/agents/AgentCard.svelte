@@ -14,7 +14,14 @@
     MoreHorizontalIcon,
     Tick02Icon,
   } from "../../lib/icons";
-  import { AGENT_CARD, agentName, agentProvider, elapsed, liveLines } from "../../lib/desk-agents";
+  import {
+    AGENT_CARD,
+    agentName,
+    agentProvider,
+    cardParts,
+    elapsed,
+    liveLines,
+  } from "../../lib/desk-agents";
 
   let {
     id,
@@ -56,6 +63,9 @@
   const name = $derived(agentName(tile.agent));
   const live = $derived(tile.state === "working" || tile.state === "starting");
   const step = $derived(liveLines(tile, 1)[0] ?? null);
+  const parts = $derived(
+    tile.ask || tile.state === "failed" ? [] : cardParts(tile, step?.id ?? null),
+  );
   const reviewer = $derived(
     tile.agent === "codex"
       ? ({ agent: "claude_code", provider: "anthropic" } as const)
@@ -153,6 +163,18 @@
       </span>
     </span>
     <span class="title" dir="auto">{tile.title || tile.request || name}</span>
+    {#if parts.length}
+      <span class="parts">
+        {#each parts as part (part.id)}
+          <span class="part" data-kind={part.kind} dir="auto">
+            <span class="verb">
+              {part.kind === "diff" ? m.agent_step_edited() : m.agent_step_ran()}
+            </span>
+            <span class="subject">{part.text}</span>
+          </span>
+        {/each}
+      </span>
+    {/if}
     {#if tile.ask}
       <span class="step ask" dir="auto">{tile.ask.text}</span>
     {:else if tile.state === "failed" && tile.reason}
@@ -374,11 +396,31 @@
     white-space: nowrap;
   }
 
+  .parts {
+    display: grid;
+    gap: 2px;
+    margin-block-start: auto;
+  }
+
+  .parts + .step {
+    margin-block-start: 4px;
+  }
+
+  .part {
+    overflow: hidden;
+    color: var(--color-muted);
+    font-size: var(--text-caption);
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .step .verb {
     margin-inline-end: 0.35em;
   }
 
-  .step .subject {
+  .step .subject,
+  .part .subject {
     font-family: var(--font-mono);
     font-size: var(--text-caption);
   }
