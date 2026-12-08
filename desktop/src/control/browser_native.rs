@@ -17,10 +17,10 @@ use zephium_agentic::{
     SemanticScreenshotCoordinator, SemanticScreenshotRequestId, SemanticScreenshotSource,
     SemanticSettleInstant, WorkBrowserActionDispatch, WorkBrowserConstructionAttempt,
     WorkBrowserDocumentPolicy, WorkBrowserExecutionLease, WorkBrowserObservationCapability,
-    WorkBrowserObservationDispatch, WorkBrowserObservationEvent, WorkBrowserResourceDispatch,
-    WorkBrowserResourceEvent, WorkBrowserResourceId, WorkBrowserResourceJoin,
-    WorkBrowserResourcePhase, WorkBrowserResourceRequest, WorkBrowserResources, WorkBrowserSession,
-    WorkId,
+    WorkBrowserObservationDispatch, WorkBrowserObservationEvent, WorkBrowserRedirect,
+    WorkBrowserResourceDispatch, WorkBrowserResourceEvent, WorkBrowserResourceId,
+    WorkBrowserResourceJoin, WorkBrowserResourcePhase, WorkBrowserResourceRequest,
+    WorkBrowserResources, WorkBrowserSession, WorkId,
 };
 use zephium_control::{
     catalog::browser::{Verdict, VerdictReason},
@@ -83,6 +83,7 @@ impl ActionFailure {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NativeFailure {
+    BlockedOrigin,
     Refused(ContextPortFailure),
     Unsettled,
 }
@@ -90,6 +91,7 @@ pub(super) enum NativeFailure {
 impl NativeFailure {
     pub(super) fn reason(self) -> VerdictReason {
         match self {
+            Self::BlockedOrigin => VerdictReason::BlockedOrigin,
             Self::Refused(_) => VerdictReason::NativeRefused,
             Self::Unsettled => VerdictReason::NativeUnsettled,
         }
@@ -123,10 +125,20 @@ impl NativeBrowser {
         target: ContextNavigationTarget,
         session: &WorkBrowserSession,
         deadline: Instant,
+        signed_in: bool,
     ) -> Result<Page, NativeFailure> {
         let now = now()?;
         let lease_deadline = zephium_engine::work_browser_monotonic_deadline(deadline)
             .ok_or(NativeFailure::Unsettled)?;
+        let policy = if signed_in {
+            WorkBrowserDocumentPolicy::OriginSession
+        } else if WorkBrowserDocumentPolicy::PublicOriginPage.admits_request(&target) {
+            WorkBrowserDocumentPolicy::PublicOriginPage
+        } else {
+            WorkBrowserDocumentPolicy::Exact
+        };
+        let redirect = WorkBrowserRedirect::default();
+        let requested = target.clone();
         let request = {
             let mut rows = self.rows()?;
             // The profile is durable. The signed-out view selects its separate store below.
@@ -135,8 +147,8 @@ impl NativeBrowser {
                 ContextId::generate(),
                 ContextProfileStorageClass::Durable,
                 target,
-                WorkBrowserDocumentPolicy::Exact,
-                true,
+                policy,
+                !signed_in,
                 now,
             )
             .map_err(|_| NativeFailure::Refused(ContextPortFailure::ResourceExhausted))?
@@ -148,8 +160,20 @@ impl NativeBrowser {
                 WorkBrowserConstructionAttempt::Initial,
                 construction_deadline,
             )
-            .and_then(|request| request.with_anonymous_session(session.clone()))
-        {
+            .and_then(|request| {
+                if signed_in {
+                    Ok(request)
+                } else {
+                    request.with_anonymous_session(session.clone())
+                }
+            })
+            .and_then(|request| {
+                if policy.is_public() {
+                    request.with_redirect(redirect.clone())
+                } else {
+                    Ok(request)
+                }
+            }) {
             Ok(request) => request,
             Err(request) => {
                 let _ = self
@@ -164,6 +188,13 @@ impl NativeBrowser {
             .await;
         if result.is_err() && self.destroy(&resource).await.is_err() {
             return Err(NativeFailure::Unsettled);
+        }
+        if result.is_err()
+            && redirect
+                .destination()
+                .is_some_and(|destination| !policy.contains(&requested, &destination))
+        {
+            return Err(NativeFailure::BlockedOrigin);
         }
         result
     }
@@ -260,6 +291,20 @@ impl NativeBrowser {
             Some(WorkBrowserObservationEvent::DebtSettled) => Err(Error::Conflict),
             _ => Err(Error::Unavailable),
         }
+    }
+
+    pub async fn response_status(&self, page: &Page, deadline: Instant) -> Option<u16> {
+        let sample_deadline = (Instant::now() + Duration::from_secs(1)).min(deadline);
+        let observation = self
+            .observe(
+                page,
+                WorkBrowserObservationCapability::RESTRICTED,
+                None,
+                sample_deadline,
+            )
+            .await
+            .ok()?;
+        observation.frames().first()?.response_status()
     }
 
     pub async fn act(

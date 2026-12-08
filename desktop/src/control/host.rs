@@ -129,12 +129,25 @@ impl ports::ActionHost for Host {
                 any(target_os = "macos", target_os = "windows")
             ))]
             {
-                self.browser.admits_profile(within.caller)?;
-                if matches!(action, Action::BrowserSession(p) if matches!(p.request, zephium_control::catalog::browser::SessionRequest::Start { space: Some(_), .. }))
-                {
-                    return Err(Error::Scope);
-                }
-                return Ok(Target::default());
+                use zephium_control::catalog::browser::{SessionRequest, TabRequest};
+                let person_grant = matches!(action, Action::BrowserSession(p) if matches!(p.request, SessionRequest::Start { space: Some(_), .. }))
+                    || matches!(action, Action::BrowserTab(p) if matches!(p.request, TabRequest::Grant { .. }));
+                let scope = if person_grant {
+                    match ControlCommand::submit(
+                        &self.shell,
+                        &self.services,
+                        Operation::Resolve(within.caller.clone()),
+                        action.clone(),
+                    )
+                    .await?
+                    {
+                        ResultValue::Target(scope) => scope,
+                        _ => return Err(Error::Unavailable),
+                    }
+                } else {
+                    Target::default()
+                };
+                return self.browser.resolve(within.caller, action, scope);
             }
             #[cfg(not(all(
                 feature = "work-product",
@@ -150,7 +163,23 @@ impl ports::ActionHost for Host {
         )
         .await?
         {
-            ResultValue::Target(t) => Ok(t),
+            ResultValue::Target(t) => {
+                #[cfg(all(
+                    feature = "work-product",
+                    any(target_os = "macos", target_os = "windows")
+                ))]
+                if matches!(action, Action::PagesRead(_))
+                    && within.caller.kind != ports::ClientKind::Session
+                {
+                    let item = t
+                        .resource
+                        .as_deref()
+                        .and_then(zephium_core::ids::ItemId::parse)
+                        .ok_or(Error::NotFound)?;
+                    self.browser.personal_access(within.caller, item)?;
+                }
+                Ok(t)
+            }
             _ => Err(Error::Unavailable),
         }
     }
@@ -174,6 +203,7 @@ impl ports::ActionHost for Host {
             ))]
             return tauri::async_runtime::spawn(self.browser.clone().execute(
                 self.app.clone(),
+                self.engine.clone(),
                 e,
                 a,
                 t,
@@ -300,7 +330,8 @@ impl ports::ActionHost for Host {
                     .as_deref()
                     .and_then(zephium_core::ids::ItemId::parse)
                     .ok_or(Error::Invalid)?;
-                self.page(id, &value, p.max_chars.0 as usize).await?
+                self.page(&caller, id, &value, p.max_chars.0 as usize)
+                    .await?
             }
             _ => return Ok(value),
         };
@@ -355,14 +386,42 @@ impl Host {
         let detail = match a {
             Action::BrowserSession(p) => {
                 use zephium_control::catalog::browser::SessionRequest;
-                let SessionRequest::Start { local_edits, .. } = p.request else {
+                let SessionRequest::Start {
+                    local_edits,
+                    ref space,
+                    ..
+                } = p.request
+                else {
                     return Err(Error::Invalid);
                 };
-                if local_edits {
+                if space.is_some() {
+                    let client = &c.label;
+                    let name = t.label.as_deref().ok_or(Error::NotFound)?;
+                    let origin = t.document.as_deref().ok_or(Error::Invalid)?;
+                    format!("Allow {client} to read pages on {origin} in the {name} Space for five minutes.")
+                } else if local_edits {
                     "Let this client browse public pages and edit page controls in a temporary, signed-out session for five minutes.".into()
                 } else {
                     "Let this client browse public pages in a temporary, signed-out session for five minutes.".into()
                 }
+            }
+            Action::BrowserTab(_) => {
+                let client = &c.label;
+                let title: String = t
+                    .label
+                    .as_deref()
+                    .ok_or(Error::NotFound)?
+                    .chars()
+                    .take(120)
+                    .collect();
+                let origin = t
+                    .document
+                    .as_deref()
+                    .and_then(|raw| tauri::Url::parse(raw).ok())
+                    .ok_or(Error::Invalid)?
+                    .origin()
+                    .ascii_serialization();
+                format!("Allow {client} to read the current page in “{title}” on {origin} until its browser session ends.")
             }
             Action::AgentsStart(p) => format!(
                 "{} · {}\n{}",
@@ -383,6 +442,7 @@ impl Host {
             client_label: c.label.clone(),
             action_label: match a {
                 Action::BrowserSession(_) => "Start browser session".into(),
+                Action::BrowserTab(_) => "Read a personal tab".into(),
                 Action::TasksDelete(_) => {
                     crate::menu_text::message("control_delete_task", "Delete task")
                 }
@@ -407,10 +467,14 @@ impl Host {
                 .map(|c| if c.is_control() { ' ' } else { c })
                 .take(512)
                 .collect(),
-            danger: matches!(
-                a,
-                Action::TasksDelete(_) | Action::NotesDelete(_) | Action::TabsClose(_)
-            ),
+            danger: matches!(a, Action::BrowserSession(p) if matches!(p.request, zephium_control::catalog::browser::SessionRequest::Start { space: Some(_), .. }))
+                || matches!(
+                    a,
+                    Action::TasksDelete(_)
+                        | Action::NotesDelete(_)
+                        | Action::TabsClose(_)
+                        | Action::BrowserTab(_)
+                ),
             created_at: registry::now_ms().to_string(),
         };
         self.services
@@ -436,11 +500,26 @@ impl Host {
     #[cfg(feature = "work-product")]
     async fn page(
         &self,
+        caller: &Caller,
         id: zephium_core::ids::ItemId,
         tab: &serde_json::Value,
         max: usize,
     ) -> Result<serde_json::Value, Error> {
         use zephium_engine::page_reader::{committed_epoch, PageRole};
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if caller.kind != ports::ClientKind::Session {
+            use super::browser::{project_personal_text, read_personal};
+            let grant = self.browser.personal_access(caller, id)?;
+            let read = read_personal(&self.engine, id, grant.epoch()).await?;
+            grant.check()?;
+            let (text, truncated) = project_personal_text(&read, max);
+            return Ok(serde_json::json!({
+                "tab": id, "title": "", "host": tab["host"], "text": text,
+                "truncated": truncated, "untrusted": true,
+            }));
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let _ = caller;
         let epoch = committed_epoch(id).ok_or(Error::Unavailable)?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.engine.page_read(id, epoch, move |r| {
@@ -467,6 +546,7 @@ impl Host {
     #[cfg(not(feature = "work-product"))]
     async fn page(
         &self,
+        _: &Caller,
         _: zephium_core::ids::ItemId,
         _: &serde_json::Value,
         _: usize,

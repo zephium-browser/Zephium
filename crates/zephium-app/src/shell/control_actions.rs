@@ -6,7 +6,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::sync::Arc;
 use zephium_control::{
-    catalog::{types as ct, Action},
+    catalog::{browser::TabRequest, types as ct, Action},
     ports::{Caller, ClientKind, Resolution, Target},
     wire::Error,
 };
@@ -218,6 +218,12 @@ impl<'a> Context<'a> {
             return Err(Error::ProfileClosed);
         }
         let selected = match action {
+            Action::BrowserSession(p) => match &p.request {
+                zephium_control::catalog::browser::SessionRequest::Start { space, .. } => {
+                    space.as_ref().map(|id| id.as_str())
+                }
+                _ => None,
+            },
             Action::DeskRead(p) | Action::TabsList(p) => p.space.as_ref().map(|v| v.as_str()),
             Action::TasksCreate(p) => p.area.as_ref().map(|v| v.as_str()),
             Action::TasksList(p) => p.area.as_ref().map(|v| v.as_str()),
@@ -340,11 +346,32 @@ impl<'a> Context<'a> {
             target.task = within.task.map(str::to_owned);
         }
         match a {
+            Action::BrowserSession(_) => {
+                target.label = self
+                    .shell
+                    .spaces
+                    .get(self.scope.space)
+                    .map(|row| row.name.clone());
+            }
             Action::TabsClose(p) | Action::TabsFocus(p) => {
                 target.resource = Some(self.tab_id(&p.tab)?)
             }
             Action::TabsNavigate(p) => target.resource = Some(self.tab_id(&p.tab)?),
             Action::PagesRead(p) => target.resource = Some(self.tab_id(&p.tab)?),
+            Action::BrowserTab(p) => {
+                if let TabRequest::Grant { tab } = &p.request {
+                    let id = self.tab_id(tab)?;
+                    let item = self
+                        .shell
+                        .items
+                        .tab(ItemId::parse(&id).ok_or(Error::Invalid)?)
+                        .filter(|item| item.content == zephium_core::item::TabContent::Web)
+                        .ok_or(Error::NotFound)?;
+                    target.document = item.url.as_ref().map(ToString::to_string);
+                    target.label = Some(item.title.clone());
+                    target.resource = Some(id);
+                }
+            }
             Action::NotesRead(p) | Action::NotesDelete(p) => {
                 self.note_target(&p.note, within, &mut target)?
             }

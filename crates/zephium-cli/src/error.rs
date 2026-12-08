@@ -41,6 +41,7 @@ impl Failure {
             "ambiguous" => (2, "More than one item matches. Use a longer ID or the full name."),
             "invalid" => (2, "Zephium couldn't use that input. Check the command's --help and try again."),
             "conflict" => (1, "The item changed. Read it again before retrying."),
+            "taken_over" => (4, "The person took over this tab."),
             "rate_limited" => {
                 let message = data["retry_ms"].as_u64().map_or_else(
                     || "Too many requests. Wait a moment and try again.".into(),

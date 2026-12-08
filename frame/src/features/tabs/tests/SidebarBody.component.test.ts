@@ -8,11 +8,14 @@ import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
 import { deskScene } from "$shared/testing/desk-scenes";
 import { desks } from "$domain/desks";
 import { tabs } from "$domain/tabs";
+import { controlledTabs } from "$domain/control";
 import { uiCommands } from "$domain/ui-commands";
 import { IS_MAC } from "$shared/platform";
 import SidebarBody from "../components/SidebarBody.svelte";
 import { sidebarTree } from "../lib/sidebar-model";
 import { deskFolds } from "../lib/desk-folds.svelte";
+
+const nativeControl = vi.hoisted(() => ({ view: vi.fn(), takeOver: vi.fn() }));
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -22,6 +25,8 @@ vi.mock("$shared/ipc/bindings", async () => {
     tabsOpen: ok,
     tabsActivate: ok,
     keymapEntries: async () => [],
+    controlBrowserView: nativeControl.view,
+    controlTakeOverTab: nativeControl.takeOver,
   });
 });
 
@@ -175,6 +180,35 @@ test("the arrows walk the rows: the desks, then their pages", async () => {
   await userEvent.keyboard("{ArrowDown}");
   await userEvent.keyboard("{ArrowDown}");
   expect(document.activeElement?.textContent).toContain("Weather");
+});
+
+test("A controlled personal tab stays in its desk and takeover keeps its row", async () => {
+  nativeControl.view.mockResolvedValue({
+    status: "ok",
+    data: {
+      id: "lease",
+      client: "Codex",
+      stopping: false,
+      paused: false,
+      signed_in: null,
+      tabs: [{ id: "a1", host: "example.com", personal: true }],
+    },
+  });
+  nativeControl.takeOver.mockResolvedValue({ status: "ok", data: null });
+  await mount();
+  const stop = controlledTabs.follow("profile-a");
+  try {
+    await expect.element(page.getByText("Controlled by Codex")).toBeVisible();
+    expect(sentinels("a1")).toBe(1);
+    await page.getByRole("button", { name: "Take over", exact: true }).click();
+    await expect.element(page.getByText("Controlled by Codex")).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Flights", exact: true })).toHaveFocus();
+    expect(nativeControl.takeOver).toHaveBeenCalledWith("profile-a", "lease", "a1");
+    expect(sentinels("a1")).toBe(1);
+  } finally {
+    stop();
+    controlledTabs.follow(null)();
+  }
 });
 
 test("Tab walks the area row, the desks heading, the desk in front and its options, then its pages", async () => {

@@ -458,6 +458,9 @@ pub fn decode_semantic_snapshot(
     snapshot.media = crate::semantic_media::decode(raw.media, &snapshot)?;
     snapshot.scroll_sample = raw.scroll_sample;
     snapshot.page_dialog_sample = page_dialog_sample;
+    snapshot.response_status = raw
+        .response_status
+        .filter(|code| (100..=599).contains(code));
     Ok(snapshot)
 }
 
@@ -812,6 +815,8 @@ pub(crate) fn looks_like_secret_value(value: &str) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSnapshot {
+    #[serde(rename = "hs", default)]
+    response_status: Option<u16>,
     #[serde(rename = "ap", default)]
     approval_nonce: Option<String>,
     #[serde(rename = "m", default)]
@@ -1200,6 +1205,21 @@ mod tests {
             "n": nodes,
         }))
         .expect("encode")
+    }
+
+    #[test]
+    fn response_status_is_optional_and_bounded_to_http_codes() {
+        let mut sample = json!({"v":SEMANTIC_WIRE_VERSION,"i":7,"g":9,"c":"complete","n":[]});
+        let decode = |value: &serde_json::Value| {
+            decode_semantic_snapshot(decode_context(), &serde_json::to_vec(value).unwrap())
+        };
+        assert_eq!(decode(&sample).unwrap().response_status(), None);
+        for (code, expected) in [(0, None), (200, Some(200)), (404, Some(404)), (600, None)] {
+            sample["hs"] = json!(code);
+            assert_eq!(decode(&sample).unwrap().response_status(), expected);
+        }
+        sample["hs"] = json!("200");
+        assert_eq!(decode(&sample).unwrap_err(), SemanticDecodeError::Malformed);
     }
 
     #[test]

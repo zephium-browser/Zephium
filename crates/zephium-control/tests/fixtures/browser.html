@@ -13,6 +13,7 @@
 <main>
   <h1>Harbor Ferry Timetable</h1>
   <p>Weekday departures from Harbor Terminal.</p>
+  <p id="account" hidden>Fixture account itinerary</p>
   <table>
     <caption>Morning services</caption>
     <thead><tr><th>Departure</th><th>Destination</th></tr></thead>
@@ -35,6 +36,10 @@
   <footer><a href="#filter">Return to filter</a></footer>
 </main>
 <script>
+  if (location.search === "?fixture_session=1") {
+    document.cookie = "ferry_fixture_account=1; Path=/; SameSite=Lax; Secure";
+  }
+  document.querySelector("#account").hidden = !document.cookie.includes("ferry_fixture_account=1");
   const options = document.querySelector("#options");
   options.addEventListener("click", () => {
     options.setAttribute("aria-expanded", options.getAttribute("aria-expanded") === "false");

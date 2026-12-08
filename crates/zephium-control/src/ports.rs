@@ -91,6 +91,7 @@ pub trait Pairing: Send + Sync + 'static {
 pub struct Target {
     pub label: Option<String>,
     pub document: Option<String>,
+    pub document_epoch: Option<u64>,
     pub space: Option<String>,
     pub desk: Option<String>,
     pub task: Option<String>,

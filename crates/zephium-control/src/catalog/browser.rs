@@ -20,6 +20,7 @@ record!(BrowserSession {
 pub enum SessionRequest {
     Start {
         space: Option<Id>,
+        origin: Option<LinkUrl>,
         #[serde(default)]
         local_edits: bool,
     },
@@ -32,12 +33,15 @@ record!(BrowserSessionRow {
     id: Id,
     storage: SessionStorage,
     local_edits: bool,
+    #[serde(default)]
+    paused: bool,
     expires_in_ms: u32,
 });
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStorage {
     SignedOut,
+    SignedIn,
 }
 record!(BrowserSessionResult {
     sessions: Vec<BrowserSessionRow>,
@@ -52,6 +56,7 @@ record!(BrowserTab {
 pub enum TabRequest {
     New,
     List,
+    Grant { tab: Id },
     Focus { tab: Id },
     Close { tab: Id },
 }
@@ -73,6 +78,7 @@ record!(BrowserNavigationResult {
     action: BrowserVerdict,
     url: Option<String>,
     document: Option<Id>,
+    status: Option<u16>,
 });
 
 record!(BrowserRef {
@@ -293,8 +299,10 @@ pub enum VerdictReason {
     Obscured,
     Disabled,
     BlockedOrigin,
+    #[serde(rename = "taken_over")]
     Takeover,
     ApprovalRequired,
+    ReadOnlyLease,
     Unsupported,
     NoDocument,
     NoDownload,

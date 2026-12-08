@@ -749,6 +749,15 @@ export const commands = {
 	controlDeskVisits: (expectedProfile: string, visits: ControlDeskVisitsV1) => typedError<null, ControlUiErrorV1>(__TAURI_INVOKE("control_desk_visits", { expectedProfile, visits })),
 	controlSettings: (expectedProfile: string) => typedError<ControlSettingsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_settings", { expectedProfile })),
 	controlStopBrowser: (expectedProfile: string, session: string) => typedError<ControlSettingsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_stop_browser", { expectedProfile, session })),
+	controlBrowserView: (expectedProfile: string) => typedError<{
+	id: string,
+	client: string,
+	stopping: boolean,
+	paused: boolean,
+	signed_in: ControlBrowserSpaceV1 | null,
+	tabs: ControlBrowserTabV1[],
+} | null, ControlUiErrorV1>(__TAURI_INVOKE("control_browser_view", { expectedProfile })),
+	controlTakeOverTab: (expectedProfile: string, session: string, tab: string) => typedError<null, ControlUiErrorV1>(__TAURI_INVOKE("control_take_over_tab", { expectedProfile, session, tab })),
 	controlSetCliBrowserAccess: (expectedProfile: string, on: boolean) => typedError<ControlSettingsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_set_cli_browser_access", { expectedProfile, on })),
 	controlRevoke: (expectedProfile: string, id: string) => typedError<ControlSettingsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_revoke", { expectedProfile, id })),
 	controlNeeds: (expectedProfile: string) => typedError<ControlNeedsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_needs", { expectedProfile })),
@@ -2215,12 +2224,20 @@ export type ControlBrowserSessionV1 = {
 	id: string,
 	client: string,
 	stopping: boolean,
+	paused: boolean,
+	signed_in: ControlBrowserSpaceV1 | null,
 	tabs: ControlBrowserTabV1[],
+};
+
+export type ControlBrowserSpaceV1 = {
+	name: string,
+	origin: string,
 };
 
 export type ControlBrowserTabV1 = {
 	id: string,
 	host: string | null,
+	personal: boolean,
 };
 
 export type ControlClassV1 = "read" | "write" | "act";

@@ -99,6 +99,7 @@ pub struct ControlCliStatusV1 {
 pub struct ControlBrowserTabV1 {
     pub id: String,
     pub host: Option<String>,
+    pub personal: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -107,7 +108,16 @@ pub struct ControlBrowserSessionV1 {
     pub id: String,
     pub client: String,
     pub stopping: bool,
+    pub paused: bool,
+    pub signed_in: Option<ControlBrowserSpaceV1>,
     pub tabs: Vec<ControlBrowserTabV1>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct ControlBrowserSpaceV1 {
+    pub name: String,
+    pub origin: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

@@ -1,6 +1,9 @@
 use std::{
     collections::{BTreeSet, VecDeque},
-    sync::{Arc, Mutex as SyncMutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex as SyncMutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -8,8 +11,8 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{watch, Mutex};
 use zephium_agentic::{
-    ContextNavigationTarget, SemanticStandaloneWaitBackoff, WorkBrowserObservationCapability,
-    WorkBrowserSession, WorkId,
+    ContextCookieOrigin, ContextNavigationTarget, SemanticStandaloneWaitBackoff,
+    WorkBrowserDocumentPolicy, WorkBrowserObservationCapability, WorkBrowserSession, WorkId,
 };
 use zephium_control::{
     catalog::{browser::*, types::Id, Action},
@@ -17,8 +20,9 @@ use zephium_control::{
     wire::Error,
     Scope,
 };
-use zephium_core::ids::ProfileId;
-use zephium_ipc::control::{ControlBrowserSessionV1, ControlBrowserTabV1};
+use zephium_core::ids::{ItemId, ProfileId};
+use zephium_engine::{page_reader, WebviewEngine};
+use zephium_ipc::control::{ControlBrowserSessionV1, ControlBrowserSpaceV1, ControlBrowserTabV1};
 
 use super::{
     browser_action::{primary_reference, recipe, recovery},
@@ -51,9 +55,14 @@ impl Browser {
 
 struct PublishedLease {
     profile: ProfileId,
+    generation: u64,
+    owner: String,
+    deadline: Instant,
     view: ControlBrowserSessionV1,
     stop: watch::Sender<bool>,
+    paused: Arc<AtomicBool>,
     store: WorkBrowserSession,
+    personal: Vec<PersonalTab>,
 }
 
 struct Lease {
@@ -63,8 +72,10 @@ struct Lease {
     store: WorkBrowserSession,
     deadline: Instant,
     local_edits: bool,
+    signed_in: Option<SignedIn>,
     generation: u64,
     stop: watch::Sender<bool>,
+    paused: Arc<AtomicBool>,
     native: Option<NativeBrowser>,
     active: Option<String>,
     tabs: Vec<Tab>,
@@ -72,19 +83,128 @@ struct Lease {
 
 struct Tab {
     id: Id,
+    personal: Option<PersonalTab>,
     page: Option<Page>,
     document: Option<Id>,
     observation: Option<Observation>,
     actions: VecDeque<Id>,
 }
 
+#[derive(Clone)]
+pub(super) struct PersonalTab {
+    item: ItemId,
+    epoch: u64,
+    host: String,
+    taken_over: Arc<AtomicBool>,
+    document_changed: Arc<AtomicBool>,
+}
+
+impl PersonalTab {
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub fn check(&self) -> Result<(), Error> {
+        if self.taken_over.load(Ordering::Acquire) {
+            return Err(Error::TakenOver);
+        }
+        if self.document_changed.load(Ordering::Acquire)
+            || page_reader::committed_epoch(self.item) != Some(self.epoch)
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+}
+
+struct SignedIn {
+    name: String,
+    origin: ContextCookieOrigin,
+}
+
 impl Browser {
     pub fn view(&self, profile: ProfileId) -> Option<ControlBrowserSessionV1> {
         let slot = self.status.lock().ok()?;
-        let current = slot.as_ref().filter(|status| status.profile == profile)?;
+        let current = slot
+            .as_ref()
+            .filter(|status| status.profile == profile && Instant::now() < status.deadline)?;
         let mut view = current.view.clone();
         view.stopping = *current.stop.borrow();
+        view.paused = current.paused.load(Ordering::Acquire);
+        view.tabs.retain(|tab| {
+            !tab.personal
+                || (!view.stopping
+                    && !view.paused
+                    && current
+                        .personal
+                        .iter()
+                        .any(|grant| grant.item.to_string() == tab.id && grant.check().is_ok()))
+        });
         Some(view)
+    }
+
+    pub fn observe_tab(&self, item: ItemId) {
+        let Ok(slot) = self.status.lock() else { return };
+        let Some(lease) = slot.as_ref() else { return };
+        let Some(grant) = lease.personal.iter().find(|grant| grant.item == item) else {
+            return;
+        };
+        if page_reader::committed_epoch(item) == Some(grant.epoch)
+            || grant.document_changed.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let profile = lease.profile;
+        drop(slot);
+        (self.changed)(profile);
+    }
+
+    pub fn take_over(&self, profile: ProfileId, session: &str, item: ItemId) -> Result<(), Error> {
+        let slot = self.status.lock().map_err(|_| Error::Unavailable)?;
+        let current = slot
+            .as_ref()
+            .filter(|lease| lease.profile == profile && lease.view.id == session)
+            .ok_or(Error::NotFound)?;
+        let grant = current
+            .personal
+            .iter()
+            .find(|grant| grant.item == item)
+            .ok_or(Error::NotFound)?;
+        grant.taken_over.store(true, Ordering::Release);
+        current.paused.store(true, Ordering::Release);
+        drop(slot);
+        if let Ok(mut slot) = self.lease.try_lock() {
+            if let Some(lease) = slot.as_mut().filter(|lease| lease.id.as_str() == session) {
+                lease.clear_references();
+            }
+        }
+        (self.changed)(profile);
+        Ok(())
+    }
+
+    pub fn personal_access(&self, caller: &Caller, item: ItemId) -> Result<PersonalTab, Error> {
+        let (profile, generation) = self.current_profile(caller)?;
+        let slot = self.status.lock().map_err(|_| Error::Unavailable)?;
+        let lease = slot
+            .as_ref()
+            .filter(|lease| {
+                lease.profile == profile
+                    && lease.generation == generation
+                    && lease.owner == caller.client
+                    && Instant::now() < lease.deadline
+                    && !*lease.stop.borrow()
+            })
+            .ok_or(Error::Scope)?;
+        let grant = lease
+            .personal
+            .iter()
+            .find(|grant| grant.item == item)
+            .ok_or(Error::Scope)?;
+        grant.check()?;
+        if lease.paused.load(Ordering::Acquire) {
+            return Err(Error::TakenOver);
+        }
+        Ok(grant.clone())
     }
 
     pub fn stop(&self, profile: ProfileId, id: &str) -> Result<(), Error> {
@@ -104,9 +224,18 @@ impl Browser {
     fn publish(&self, profile: ProfileId, lease: Option<&Lease>) {
         let next = lease.map(|lease| PublishedLease {
             profile,
+            generation: lease.generation,
+            owner: lease.owner.client.clone(),
+            deadline: lease.deadline,
             view: lease.view(),
             stop: lease.stop.clone(),
+            paused: lease.paused.clone(),
             store: lease.store.clone(),
+            personal: lease
+                .tabs
+                .iter()
+                .filter_map(|tab| tab.personal.clone())
+                .collect(),
         });
         if let Ok(mut status) = self.status.lock() {
             if status.as_ref().map(|value| &value.view) == next.as_ref().map(|value| &value.view) {
@@ -137,19 +266,50 @@ impl Browser {
         Ok((profile, generation))
     }
 
-    pub fn admits_profile(&self, caller: &Caller) -> Result<(), Error> {
-        self.current_profile(caller).map(|_| ())
+    pub fn resolve(
+        &self,
+        caller: &Caller,
+        action: &Action,
+        scope: Target,
+    ) -> Result<Target, Error> {
+        let (profile, generation) = self.current_profile(caller)?;
+        if let Action::BrowserTab(BrowserTab {
+            session,
+            request: TabRequest::Grant { .. },
+        }) = action
+        {
+            let slot = self.status.lock().map_err(|_| Error::Unavailable)?;
+            let current = slot
+                .as_ref()
+                .filter(|lease| {
+                    lease.profile == profile
+                        && lease.generation == generation
+                        && lease.owner == caller.client
+                        && Instant::now() < lease.deadline
+                        && !*lease.stop.borrow()
+                })
+                .ok_or(Error::NotFound)?;
+            session.resolve(std::iter::once(current.view.id.as_str()))?;
+            if current.paused.load(Ordering::Acquire) {
+                return Err(Error::TakenOver);
+            }
+        }
+        resolve_scope(caller, action, scope)
     }
 
     pub async fn execute(
         self: Arc<Self>,
         app: tauri::AppHandle,
+        engine: Arc<WebviewEngine>,
         execution: Execution,
         action: Action,
         target: Target,
     ) -> Result<Value, Error> {
         let mut slot = self.lease.try_lock().map_err(|_| Error::Busy)?;
         let (caller, current) = execution.commit(&action, &target, |caller| {
+            if self.resolve(caller, &action, target.clone())? != target {
+                return Err(Error::Conflict);
+            }
             Ok((caller.clone(), self.current_profile(caller)?))
         })?;
         if slot
@@ -158,25 +318,38 @@ impl Browser {
         {
             return Err(Error::Conflict);
         }
+        let paused_at_start = slot.as_ref().is_some_and(Lease::is_paused);
+        let projects_page = matches!(
+            &action,
+            Action::BrowserNavigate(_)
+                | Action::BrowserRead(_)
+                | Action::BrowserSnapshot(_)
+                | Action::BrowserWait(_)
+                | Action::BrowserAct(_)
+                | Action::BrowserScreenshot(_)
+        );
         let result = match action {
             Action::BrowserSession(BrowserSession {
-                request: SessionRequest::Start { space, local_edits },
+                request: SessionRequest::Start { local_edits, .. },
             }) => {
-                if space.is_some() {
-                    return Err(Error::Scope);
-                }
                 if slot.is_some() {
                     return Err(Error::Busy);
                 }
                 let (profile, generation) = current;
-                let lease = Lease::new(caller, profile, generation, local_edits);
+                let mut lease = Lease::new(caller, profile, generation, local_edits);
+                if let Some(origin) = target.document {
+                    lease.signed_in = Some(SignedIn {
+                        name: target.label.ok_or(Error::Conflict)?,
+                        origin: ContextCookieOrigin::parse(&origin).map_err(|_| Error::Invalid)?,
+                    });
+                }
                 let result = session_output(Some(&lease));
                 tokio::spawn(self.clone().retire_when_due(
                     lease.id.clone(),
                     (Some(profile), generation),
                     lease.deadline,
                     execution.access(),
-                    lease.stop.subscribe(),
+                    lease.stop.clone(),
                     lease.store.clone(),
                 ));
                 *slot = Some(lease);
@@ -198,16 +371,20 @@ impl Browser {
             }
             Action::BrowserTab(p) => {
                 require_lease(&mut slot, &caller, &p.session)?
-                    .tab_command(p.request)
+                    .tab_command(p.request, &target)
                     .await
             }
             Action::BrowserNavigate(p) => {
                 let command = Action::BrowserNavigate(p.clone());
                 let lease = require_lease(&mut slot, &caller, &p.session)?;
                 let stop = lease.stop.clone();
+                let paused = lease.paused.clone();
                 lease
                     .navigate(&app, p, || {
                         execution.checkpoint(&command, &target, |caller| {
+                            if paused.load(Ordering::Acquire) {
+                                return Err(Error::TakenOver);
+                            }
                             if self.current_profile(caller)? != current || *stop.borrow() {
                                 return Err(Error::ProfileClosed);
                             }
@@ -221,15 +398,23 @@ impl Browser {
                     .snapshot(p)
                     .await
             }
-            Action::BrowserRead(p) => require_lease(&mut slot, &caller, &p.session)?.read(p).await,
+            Action::BrowserRead(p) => {
+                require_lease(&mut slot, &caller, &p.session)?
+                    .read(&engine, p)
+                    .await
+            }
             Action::BrowserWait(p) => require_lease(&mut slot, &caller, &p.session)?.wait(p).await,
             Action::BrowserAct(p) => {
                 let command = Action::BrowserAct(p.clone());
                 let lease = require_lease(&mut slot, &caller, &p.session)?;
                 let stop = lease.stop.clone();
+                let paused = lease.paused.clone();
                 lease
                     .act(p, || {
                         execution.checkpoint(&command, &target, |caller| {
+                            if paused.load(Ordering::Acquire) {
+                                return Err(Error::TakenOver);
+                            }
                             if self.current_profile(caller)? != current || *stop.borrow() {
                                 return Err(Error::ProfileClosed);
                             }
@@ -246,6 +431,12 @@ impl Browser {
             Action::BrowserDownload(p) => {
                 let lease = require_lease(&mut slot, &caller, &p.session)?;
                 let tab = lease.tab(&p.tab)?;
+                if lease.is_paused() || tab.personal.is_some() {
+                    return value(BrowserDownloadResult {
+                        action: blocked_tab(lease_reason(lease.is_paused()), tab.revision()),
+                        file: None,
+                    });
+                }
                 p.action.resolve(tab.actions.iter().map(Id::as_str))?;
                 let action = verdict(
                     Verdict::NotDispatched,
@@ -259,6 +450,9 @@ impl Browser {
             }
             _ => Err(Error::Invalid),
         };
+        if let Some(lease) = slot.as_mut().filter(|lease| lease.is_paused()) {
+            lease.clear_references();
+        }
         self.publish(current.0, slot.as_ref());
         let live = execution.caller()?;
         if self.current_profile(&live)? != current {
@@ -267,8 +461,14 @@ impl Browser {
         if !live.scopes.allows(Scope::PagesRead, None) {
             return Err(Error::Scope);
         }
-        if slot.as_ref().is_some_and(|lease| *lease.stop.borrow()) {
+        if slot
+            .as_ref()
+            .is_some_and(|lease| *lease.stop.borrow() || Instant::now() >= lease.deadline)
+        {
             return Err(Error::Conflict);
+        }
+        if projects_page && !paused_at_start && slot.as_ref().is_some_and(Lease::is_paused) {
+            return Err(Error::TakenOver);
         }
         result
     }
@@ -279,19 +479,24 @@ impl Browser {
         profile: (Option<ProfileId>, u64),
         deadline: Instant,
         mut access: Access,
-        mut stop: watch::Receiver<bool>,
+        stop: watch::Sender<bool>,
         storage: WorkBrowserSession,
     ) {
         let mut selected = self.profile.subscribe();
+        let mut stopped = stop.subscribe();
         tokio::select! {
             _ = tokio::time::sleep_until(deadline.into()) => {}
             _ = selected.wait_for(|current| *current != profile) => {}
-            _ = stop.wait_for(|stopped| *stopped) => {}
+            _ = stopped.wait_for(|stopped| *stopped) => {}
             _ = access.wait_for(|caller| caller.as_ref().is_none_or(|caller| {
                 !caller.scopes.allows(Scope::PagesRead, None)
             })) => {}
         }
+        let newly_stopped = !stop.send_replace(true);
         storage.close();
+        if let Some(profile) = profile.0.filter(|_| newly_stopped) {
+            (self.changed)(profile);
+        }
         let mut slot = self.lease.lock().await;
         if slot
             .as_ref()
@@ -320,8 +525,10 @@ impl Lease {
             store: WorkBrowserSession::new(profile, work, deadline),
             deadline,
             local_edits,
+            signed_in: None,
             generation,
             stop: watch::channel(false).0,
+            paused: Arc::new(AtomicBool::new(false)),
             native: None,
             active: None,
             tabs: Vec::new(),
@@ -333,16 +540,23 @@ impl Lease {
             id: self.id.as_str().into(),
             client: self.owner.label.clone(),
             stopping: *self.stop.borrow(),
+            paused: self.is_paused(),
+            signed_in: self.signed_in.as_ref().map(|grant| ControlBrowserSpaceV1 {
+                name: grant.name.clone(),
+                origin: grant.origin.as_url().origin().ascii_serialization(),
+            }),
             tabs: self
                 .tabs
                 .iter()
                 .map(|tab| ControlBrowserTabV1 {
                     id: tab.id.as_str().into(),
+                    personal: tab.personal.is_some(),
                     host: tab
                         .page
                         .as_ref()
                         .and_then(|page| page.target.as_url().host_str())
-                        .map(str::to_owned),
+                        .map(str::to_owned)
+                        .or_else(|| tab.personal.as_ref().map(|grant| grant.host.clone())),
                 })
                 .collect(),
         }
@@ -352,6 +566,17 @@ impl Lease {
         self.owner.client == caller.client
             && self.owner.profile.id == caller.profile.id
             && Instant::now() < self.deadline
+    }
+
+    fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
+    fn clear_references(&mut self) {
+        for tab in &mut self.tabs {
+            tab.observation = None;
+            tab.actions.clear();
+        }
     }
 
     fn tab_index(&self, id: &Id) -> Result<usize, Error> {
@@ -366,7 +591,10 @@ impl Lease {
         Ok(&self.tabs[self.tab_index(id)?])
     }
 
-    async fn tab_command(&mut self, command: TabRequest) -> Result<Value, Error> {
+    async fn tab_command(&mut self, command: TabRequest, scope: &Target) -> Result<Value, Error> {
+        if self.is_paused() && !matches!(command, TabRequest::List) {
+            return Err(Error::TakenOver);
+        }
         match command {
             TabRequest::New => {
                 if self.tabs.len() >= MAX_TABS {
@@ -376,15 +604,48 @@ impl Lease {
                 self.active = Some(id.as_str().into());
                 self.tabs.push(Tab {
                     id,
+                    personal: None,
                     page: None,
                     document: None,
                     observation: None,
                     actions: VecDeque::new(),
                 });
             }
+            TabRequest::Grant { .. } => {
+                if self.tabs.len() >= MAX_TABS {
+                    return Err(Error::Busy);
+                }
+                let id = scope.resource.clone().ok_or(Error::Conflict)?;
+                if self.tabs.iter().any(|tab| tab.id.as_str() == id) {
+                    return Err(Error::Conflict);
+                }
+                let item = ItemId::parse(&id).ok_or(Error::Invalid)?;
+                let document = scope.document.as_deref().ok_or(Error::Conflict)?;
+                let url = ContextNavigationTarget::parse(document).map_err(|_| Error::Invalid)?;
+                let grant = PersonalTab {
+                    item,
+                    epoch: scope.document_epoch.ok_or(Error::Conflict)?,
+                    host: url.as_url().host_str().ok_or(Error::Invalid)?.into(),
+                    taken_over: Arc::new(AtomicBool::new(false)),
+                    document_changed: Arc::new(AtomicBool::new(false)),
+                };
+                grant.check()?;
+                self.tabs.push(Tab {
+                    id: Id::try_from(id).map_err(|_| Error::Invalid)?,
+                    personal: Some(grant),
+                    page: None,
+                    document: Some(fresh_id()),
+                    observation: None,
+                    actions: VecDeque::new(),
+                });
+            }
             TabRequest::List => {}
             TabRequest::Focus { tab } => {
-                self.active = Some(self.tab(&tab)?.id.as_str().into());
+                let tab = self.tab(&tab)?;
+                if let Some(grant) = &tab.personal {
+                    grant.check()?;
+                }
+                self.active = Some(tab.id.as_str().into());
             }
             TabRequest::Close { tab } => {
                 let index = self.tab_index(&tab)?;
@@ -403,6 +664,11 @@ impl Lease {
             tabs: self
                 .tabs
                 .iter()
+                .filter(|tab| {
+                    tab.personal
+                        .as_ref()
+                        .is_none_or(|grant| grant.check().is_ok())
+                })
                 .map(|tab| BrowserTabRow {
                     id: tab.id.clone(),
                     active: self.active.as_deref() == Some(tab.id.as_str()),
@@ -420,12 +686,26 @@ impl Lease {
     ) -> Result<Value, Error> {
         use tauri::Manager;
         let index = self.tab_index(&params.tab)?;
+        let paused = self.is_paused();
         let tab = &mut self.tabs[index];
         let before = tab.revision();
+        if paused || tab.personal.is_some() {
+            return value(BrowserNavigationResult {
+                action: blocked_tab(lease_reason(paused), before),
+                url: None,
+                document: None,
+                status: None,
+            });
+        }
         let target =
             ContextNavigationTarget::parse(params.url.as_str()).map_err(|_| Error::Invalid)?;
+        let allowed_by_grant = self
+            .signed_in
+            .as_ref()
+            .is_none_or(|grant| grant.origin.as_url().origin() == target.as_url().origin());
         if !zephium_public_fetch::guard::public_target(target.as_url())
             || !target.is_public_disclosure_safe()
+            || !allowed_by_grant
         {
             let action = verdict(
                 Verdict::Blocked,
@@ -440,6 +720,7 @@ impl Lease {
                 action,
                 url: None,
                 document: tab.document.clone(),
+                status: None,
             });
         }
         check()?;
@@ -461,13 +742,16 @@ impl Lease {
         }
         check()?;
         let origin = target.as_url().origin().ascii_serialization();
-        let page = match native.open(target, &self.store, self.deadline).await {
+        let page = match native
+            .open(target, &self.store, self.deadline, self.signed_in.is_some())
+            .await
+        {
             Ok(page) => page,
             Err(failure) => {
-                let status = if failure == NativeFailure::Unsettled {
-                    Verdict::EffectUnconfirmed
-                } else {
-                    Verdict::NotDispatched
+                let status = match failure {
+                    NativeFailure::Unsettled => Verdict::EffectUnconfirmed,
+                    NativeFailure::BlockedOrigin => Verdict::Blocked,
+                    NativeFailure::Refused(_) => Verdict::NotDispatched,
                 };
                 let action = verdict(
                     status,
@@ -482,11 +766,16 @@ impl Lease {
                     action,
                     url: None,
                     document: None,
+                    status: None,
                 });
             }
         };
         let document = fresh_id();
-        let url = page.target.as_url().as_str().to_owned();
+        let url = page
+            .target
+            .is_public_disclosure_safe()
+            .then(|| page.target.as_url().as_str().to_owned());
+        let status = native.response_status(&page, self.deadline).await;
         tab.page = Some(page);
         tab.document = Some(document.clone());
         let action = verdict(
@@ -500,14 +789,22 @@ impl Lease {
         tab.record(&action);
         value(BrowserNavigationResult {
             action,
-            url: Some(url),
+            url,
             document: Some(document),
+            status,
         })
     }
 
     async fn snapshot(&mut self, params: BrowserSnapshot) -> Result<Value, Error> {
+        if self.is_paused() {
+            return Err(Error::TakenOver);
+        }
         let index = self.tab_index(&params.tab)?;
         let tab = &mut self.tabs[index];
+        if let Some(grant) = &tab.personal {
+            grant.check()?;
+            return Err(Error::Unavailable);
+        }
         let native = self.native.as_ref().ok_or(Error::NotFound)?;
         let observation = observe(
             native,
@@ -528,9 +825,30 @@ impl Lease {
         value(result)
     }
 
-    async fn read(&mut self, params: BrowserRead) -> Result<Value, Error> {
+    async fn read(&mut self, engine: &WebviewEngine, params: BrowserRead) -> Result<Value, Error> {
+        if self.is_paused() {
+            return Err(Error::TakenOver);
+        }
         let index = self.tab_index(&params.tab)?;
         let tab = &mut self.tabs[index];
+        if let Some(grant) = &tab.personal {
+            grant.check()?;
+            if params.scope.is_some() {
+                return Err(Error::Invalid);
+            }
+            let document = tab.document.clone().ok_or(Error::NotFound)?;
+            let read = read_personal(engine, grant.item, grant.epoch).await?;
+            grant.check()?;
+            let (text, truncated) = project_personal_text(&read, 12_000);
+            return value(BrowserReadResult {
+                document,
+                text,
+                links: Vec::new(),
+                tables: Vec::new(),
+                truncated,
+                untrusted: zephium_control::catalog::types::True,
+            });
+        }
         let native = self.native.as_ref().ok_or(Error::NotFound)?;
         let observation = observe(
             native,
@@ -550,8 +868,15 @@ impl Lease {
     }
 
     async fn wait(&mut self, params: BrowserWait) -> Result<Value, Error> {
+        if self.is_paused() {
+            return Err(Error::TakenOver);
+        }
         let index = self.tab_index(&params.tab)?;
         let tab = &mut self.tabs[index];
+        if let Some(grant) = &tab.personal {
+            grant.check()?;
+            return Err(Error::Unavailable);
+        }
         let native = self.native.as_ref().ok_or(Error::NotFound)?;
         let reference = match &params.condition {
             BrowserCondition::RefState { target, .. } => {
@@ -601,7 +926,22 @@ impl Lease {
 
     async fn screenshot(&mut self, params: BrowserScreenshot) -> Result<Value, Error> {
         let index = self.tab_index(&params.tab)?;
+        let paused = self.is_paused();
         let tab = &mut self.tabs[index];
+        if paused || self.signed_in.is_some() || tab.personal.is_some() {
+            return value(BrowserScreenshotResult {
+                action: blocked_tab(
+                    if paused {
+                        VerdictReason::Takeover
+                    } else {
+                        VerdictReason::ScreenshotProtected
+                    },
+                    tab.revision(),
+                ),
+                png_base64: None,
+                observation: None,
+            });
+        }
         let native = self.native.as_ref().ok_or(Error::NotFound)?;
         let before = tab.revision();
         let deadline = Instant::now() + CAPTURE_TIMEOUT;
@@ -666,9 +1006,21 @@ impl Lease {
         check: impl Fn() -> Result<(), Error>,
     ) -> Result<Value, Error> {
         let index = self.tab_index(&params.tab)?;
+        let paused = self.is_paused();
         let tab = &mut self.tabs[index];
         let before = tab.revision();
         let mut actions = Vec::with_capacity(params.actions.len());
+        if paused || self.signed_in.is_some() || tab.personal.is_some() {
+            let reason = lease_reason(paused);
+            return value(BrowserActResult {
+                actions: params
+                    .actions
+                    .iter()
+                    .map(|_| blocked_tab(reason, before.clone()))
+                    .collect(),
+                observation: None,
+            });
+        }
         if tab
             .observation
             .as_ref()
@@ -987,14 +1339,123 @@ fn exact_id(given: &Id, current: &Id) -> bool {
     given.as_str().eq_ignore_ascii_case(current.as_str())
 }
 
+fn resolve_scope(caller: &Caller, action: &Action, mut scope: Target) -> Result<Target, Error> {
+    if matches!(
+        action,
+        Action::BrowserTab(BrowserTab {
+            request: TabRequest::Grant { .. },
+            ..
+        })
+    ) {
+        if caller.kind == zephium_control::ports::ClientKind::Session {
+            return Err(Error::Scope);
+        }
+        let id = scope
+            .resource
+            .as_deref()
+            .and_then(ItemId::parse)
+            .ok_or(Error::NotFound)?;
+        let url = scope.document.as_deref().ok_or(Error::NotFound)?;
+        let target = ContextNavigationTarget::parse(url).map_err(|_| Error::Invalid)?;
+        let epoch = page_reader::committed_epoch(id).ok_or(Error::Unavailable)?;
+        if !target.is_public_disclosure_safe()
+            || !page_reader::readable(id)
+            || !page_reader::matches_document(id, epoch, url)
+        {
+            return Err(Error::Unavailable);
+        }
+        scope.document_epoch = Some(epoch);
+        return Ok(scope);
+    }
+    let Action::BrowserSession(BrowserSession {
+        request:
+            SessionRequest::Start {
+                space: Some(space),
+                origin: Some(origin),
+                local_edits: false,
+            },
+    }) = action
+    else {
+        return Ok(Target::default());
+    };
+    if caller.kind == zephium_control::ports::ClientKind::Session {
+        return Err(Error::Scope);
+    }
+    space.resolve(scope.space.as_deref())?;
+    let target = ContextNavigationTarget::parse(origin.as_str()).map_err(|_| Error::Invalid)?;
+    let url = target.as_url();
+    if !WorkBrowserDocumentPolicy::PublicOriginPage.admits_request(&target)
+        || !zephium_public_fetch::guard::public_target(url)
+        || url.path() != "/"
+        || url.query().is_some()
+    {
+        return Err(Error::Invalid);
+    }
+    scope.document = Some(url.origin().ascii_serialization());
+    Ok(scope)
+}
+
+pub(super) async fn read_personal(
+    engine: &WebviewEngine,
+    item: ItemId,
+    epoch: u64,
+) -> Result<page_reader::PageReadout, Error> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    engine.page_read(item, epoch, move |result| {
+        let _ = send.send(result);
+    });
+    let read = tokio::time::timeout(CAPTURE_TIMEOUT, receive)
+        .await
+        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| Error::Unavailable)?;
+    if read.epoch != epoch || page_reader::committed_epoch(item) != Some(epoch) {
+        return Err(Error::Conflict);
+    }
+    Ok(read)
+}
+
+pub(super) fn project_personal_text(
+    read: &page_reader::PageReadout,
+    max_chars: usize,
+) -> (String, bool) {
+    let mut chars = read
+        .passages
+        .iter()
+        .filter(|passage| {
+            !matches!(passage.role, page_reader::PageRole::Field(_))
+                && !zephium_agentic::contains_recognized_secret(&passage.text)
+        })
+        .flat_map(|passage| passage.text.chars().chain(std::iter::once('\n')));
+    let text = chars.by_ref().take(max_chars).collect();
+    (text, chars.next().is_some())
+}
+
+fn blocked_tab(reason: VerdictReason, before: Option<Id>) -> BrowserVerdict {
+    verdict(Verdict::Blocked, reason, before, None, Vec::new(), None)
+}
+
+fn lease_reason(paused: bool) -> VerdictReason {
+    if paused {
+        VerdictReason::Takeover
+    } else {
+        VerdictReason::ReadOnlyLease
+    }
+}
+
 fn session_output(lease: Option<&Lease>) -> Result<Value, Error> {
     value(BrowserSessionResult {
         sessions: lease
             .into_iter()
             .map(|lease| BrowserSessionRow {
                 id: lease.id.clone(),
-                storage: SessionStorage::SignedOut,
+                storage: if lease.signed_in.is_some() {
+                    SessionStorage::SignedIn
+                } else {
+                    SessionStorage::SignedOut
+                },
                 local_edits: lease.local_edits,
+                paused: lease.is_paused(),
                 expires_in_ms: lease
                     .deadline
                     .saturating_duration_since(Instant::now())
@@ -1034,7 +1495,11 @@ fn value(result: impl Serialize) -> Result<Value, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zephium_control::{catalog::types::Profile, ports::ClientKind, McpPreset, ScopeSet};
+    use zephium_control::{
+        catalog::types::{LinkUrl, Profile},
+        ports::ClientKind,
+        McpPreset, ScopeSet,
+    };
 
     fn caller(profile: ProfileId) -> Caller {
         Caller {
@@ -1093,5 +1558,127 @@ mod tests {
             require_lease(&mut Some(lease), &owner, &id),
             Err(Error::Conflict)
         ));
+    }
+
+    #[test]
+    fn signed_in_scope_is_resolved_in_the_selected_space_and_requires_one_origin() {
+        let profile = 1_u128.into();
+        let owner = caller(profile);
+        let space = fresh_id();
+        let scope = Target {
+            space: Some(space.as_str().into()),
+            label: Some("Fixture Space".into()),
+            ..Target::default()
+        };
+        let command = |origin: &str| {
+            Action::BrowserSession(BrowserSession {
+                request: SessionRequest::Start {
+                    space: Some(space.clone()),
+                    origin: Some(LinkUrl::try_from(origin.to_owned()).unwrap()),
+                    local_edits: false,
+                },
+            })
+        };
+        let browser = Browser::new(|_| {});
+        let exact = command("https://docs.example.com");
+        assert_eq!(
+            browser.resolve(&owner, &exact, scope.clone()).err(),
+            Some(Error::ProfileClosed)
+        );
+        browser.select_profile(Some(profile));
+        let authorized = browser.resolve(&owner, &exact, scope.clone()).unwrap();
+        assert_eq!(
+            authorized.document.as_deref(),
+            Some("https://docs.example.com")
+        );
+        assert_eq!(authorized.label, scope.label);
+        for invalid in [
+            "https://docs.example.com/page",
+            "https://docs.example.com/?name=alice",
+            "http://docs.example.com/",
+            "https://localhost/",
+        ] {
+            assert_eq!(
+                browser
+                    .resolve(&owner, &command(invalid), scope.clone())
+                    .err(),
+                Some(Error::Invalid)
+            );
+        }
+        let mut managed = owner;
+        managed.kind = ClientKind::Session;
+        assert_eq!(
+            browser.resolve(&managed, &exact, scope).err(),
+            Some(Error::Scope)
+        );
+    }
+
+    #[test]
+    fn takeover_pauses_the_session_and_withdraws_previously_admitted_authority() {
+        let profile = 1_u128.into();
+        let browser = Browser::new(|_| {});
+        let owner = caller(profile);
+        let item = ItemId::generate();
+        let grant = PersonalTab {
+            item,
+            epoch: 1,
+            host: "docs.example.com".into(),
+            taken_over: Arc::new(AtomicBool::new(false)),
+            document_changed: Arc::new(AtomicBool::new(false)),
+        };
+        let mut lease = Lease::new(owner, profile, 1, false);
+        lease.tabs.push(Tab {
+            id: Id::try_from(item.to_string()).unwrap(),
+            personal: Some(grant.clone()),
+            page: None,
+            document: Some(fresh_id()),
+            observation: None,
+            actions: VecDeque::from([fresh_id()]),
+        });
+        let id = lease.id.clone();
+        browser.publish(profile, Some(&lease));
+        *browser.lease.try_lock().unwrap() = Some(lease);
+        assert_eq!(
+            browser.take_over(2_u128.into(), id.as_str(), item),
+            Err(Error::NotFound)
+        );
+        assert_eq!(browser.take_over(profile, id.as_str(), item), Ok(()));
+        assert_eq!(grant.check(), Err(Error::TakenOver));
+        let slot = browser.lease.try_lock().unwrap();
+        let lease = slot.as_ref().unwrap();
+        assert!(lease.is_paused());
+        assert!(lease.tabs[0].actions.is_empty());
+        let result = serde_json::to_value(blocked_tab(lease_reason(true), None)).unwrap();
+        assert_eq!(result["verdict"], "blocked");
+        assert_eq!(result["reason"], "taken_over");
+    }
+
+    #[tokio::test]
+    async fn deadline_withdraws_access_while_an_operation_still_holds_the_lease() {
+        let profile = 1_u128.into();
+        let browser = Arc::new(Browser::new(|_| {}));
+        browser.select_profile(Some(profile));
+        let owner = caller(profile);
+        let lease = Lease::new(owner.clone(), profile, 1, false);
+        let mut slot = browser.lease.lock().await;
+        let (_access, receiver) = watch::channel(Some(owner));
+        let mut stopped = lease.stop.subscribe();
+        let cleanup = tokio::spawn(browser.clone().retire_when_due(
+            lease.id.clone(),
+            (Some(profile), 1),
+            Instant::now(),
+            receiver,
+            lease.stop.clone(),
+            lease.store.clone(),
+        ));
+        *slot = Some(lease);
+        tokio::time::timeout(Duration::from_secs(2), stopped.wait_for(|value| *value))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(slot.as_ref().is_some_and(|lease| *lease.stop.borrow()));
+        drop(slot);
+        cleanup.await.unwrap();
+        assert!(browser.lease.lock().await.is_none());
     }
 }

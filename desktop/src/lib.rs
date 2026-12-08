@@ -2335,6 +2335,8 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             control::control_desk_visits,
             control::control_settings,
             control::control_stop_browser,
+            control::control_browser_view,
+            control::control_take_over_tab,
             control::control_set_cli_browser_access,
             control::control_revoke,
             control::control_needs,
@@ -8181,6 +8183,11 @@ fn finish_browser_setup(
             #[cfg(feature = "adblock-qa")]
             blocker_bench::tab(&tab);
             page_assist::observe_tab(&tab);
+            #[cfg(all(
+                feature = "work-product",
+                any(target_os = "macos", target_os = "windows")
+            ))]
+            control::observe_tab(&emit_handle, &tab);
             emit_to_privileged(&emit_handle, MAIN_LABEL, EVENT_TAB, &tab)
         }
         Projection::Favicons(favicons) => emit_to_privileged(

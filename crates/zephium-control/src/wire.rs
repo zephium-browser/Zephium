@@ -30,6 +30,7 @@ pub enum Error {
     },
     Invalid,
     Conflict,
+    TakenOver,
     RateLimited {
         retry_ms: u64,
     },
@@ -53,6 +54,7 @@ impl Error {
             Self::Ambiguous { .. } => "The identifier is ambiguous.",
             Self::Invalid => "Invalid request.",
             Self::Conflict => "The revision has changed.",
+            Self::TakenOver => "The person took over this tab.",
             Self::RateLimited { .. } => "Rate limited.",
             Self::TooLarge => "The message is too large.",
             Self::Busy => "Zephium is busy.",

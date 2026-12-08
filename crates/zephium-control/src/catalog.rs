@@ -83,8 +83,8 @@ catalog! {
     NotesRead,"notes.read","notes_read",Read,[NotesRead],ByNote => Note,"Read a note.";
     TabsList,"tabs.list","tabs_list",Read,[TabsRead],SelectSpace => Vec<Tab>,"List tabs in an area.";
     PagesRead,"pages.read","pages_read",Read,[PagesRead],ReadPage => PageContent,"Read untrusted text from the current document of a tab.";
-    BrowserSession,"browser.session","browser_session",Write,[PagesRead],BrowserSession => BrowserSessionResult,"Start, list or end a bounded, signed-out browser lease.";
-    BrowserTab,"browser.tab","browser_tab",Write,[PagesRead],BrowserTab => BrowserTabResult,"Create, list, select or close tabs owned by a browser lease.";
+    BrowserSession,"browser.session","browser_session",Write,[PagesRead],BrowserSession => BrowserSessionResult,"Start, list or end a browser lease. Signed-in Space access requires approval in Zephium.";
+    BrowserTab,"browser.tab","browser_tab",Write,[PagesRead],BrowserTab => BrowserTabResult,"Manage lease tabs or ask the person for read access to a personal tab's current page.";
     BrowserNavigate,"browser.navigate","browser_navigate",Write,[PagesRead],BrowserNavigate => BrowserNavigationResult,"Navigate a leased tab and check whether the requested document committed.";
     BrowserSnapshot,"browser.snapshot","browser_snapshot",Read,[PagesRead],BrowserSnapshot => BrowserSnapshotResult,"Observe the untrusted semantic tree and revision-bound element references of a leased tab.";
     BrowserRead,"browser.read","browser_read",Read,[PagesRead],BrowserRead => BrowserReadResult,"Read untrusted rendered text, links and tables from a leased tab.";
@@ -171,10 +171,18 @@ impl Action {
             || matches!(
                 self,
                 Self::BrowserSession(BrowserSession {
-                    request: SessionRequest::Start {
-                        local_edits: true,
-                        ..
-                    }
+                    request: SessionRequest::Start { space: Some(_), .. }
+                        | SessionRequest::Start {
+                            local_edits: true,
+                            ..
+                        }
+                })
+            )
+            || matches!(
+                self,
+                Self::BrowserTab(BrowserTab {
+                    request: TabRequest::Grant { .. },
+                    ..
                 })
             )
     }
@@ -192,6 +200,16 @@ impl Action {
 
     fn validate(&self) -> Result<(), Error> {
         match self {
+            Self::BrowserSession(BrowserSession {
+                request:
+                    SessionRequest::Start {
+                        space,
+                        origin,
+                        local_edits,
+                    },
+            }) if space.is_some() != origin.is_some() || (space.is_some() && *local_edits) => {
+                Err(Error::Invalid)
+            }
             Self::BrowserAct(p) if !valid_batch(p) => Err(Error::Invalid),
             Self::DeskAdd(p) if (p.kind == DeskKind::Page) != p.url.is_some() => {
                 Err(Error::Invalid)

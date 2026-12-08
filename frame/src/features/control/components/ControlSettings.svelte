@@ -159,13 +159,27 @@
   {#if snapshot.browser}
     {@const browser = snapshot.browser}
     <SettingsGroup title={m.control_browser_session()}>
-      <SettingsRow title={browser.client} description={m.control_browser_session_owner()}>
+      <SettingsRow
+        title={browser.client}
+        description={browser.paused
+          ? m.control_browser_paused()
+          : browser.signed_in
+            ? m.control_browser_space_read({
+                origin: browser.signed_in.origin,
+                space: browser.signed_in.name,
+              })
+            : m.control_browser_session_owner()}
+      >
         <Button
           disabled={!!session?.busy || browser.stopping}
           pending={browser.stopping}
           onclick={() => void session?.stopBrowser(browser.id)}
         >
-          {browser.stopping ? m.control_browser_stopping() : m.control_browser_stop()}
+          {browser.stopping
+            ? m.control_browser_stopping()
+            : browser.signed_in
+              ? m.control_browser_revoke()
+              : m.control_browser_stop()}
         </Button>
       </SettingsRow>
       {#each browser.tabs as tab (tab.id)}

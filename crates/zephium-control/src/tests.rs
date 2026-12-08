@@ -1828,6 +1828,24 @@ fn browser_catalog_rejects_malformed_and_oversized_requests() {
     let mut nav = sample(BrowserNavigate);
     nav["url"] = json!("https://user:password@example.org/");
     assert!(matches!(BrowserNavigate.parse(nav), Err(Error::Invalid)));
+    for request in [
+        json!({"op":"start","space":TASK}),
+        json!({"op":"start","origin":"https://example.org/"}),
+        json!({"op":"start","space":TASK,"origin":"https://example.org/","local_edits":true}),
+    ] {
+        assert!(matches!(
+            BrowserSession.parse(json!({"request":request})),
+            Err(Error::Invalid)
+        ));
+    }
+    let start = BrowserSession
+        .parse(json!({"request":{"op":"start","space":TASK,"origin":"https://example.org/"}}))
+        .unwrap();
+    assert!(start.requires_confirmation());
+    let grant = BrowserTab
+        .parse(json!({"session":CLIENT,"request":{"op":"grant","tab":TASK}}))
+        .unwrap();
+    assert!(grant.requires_confirmation());
 }
 
 #[tokio::test]

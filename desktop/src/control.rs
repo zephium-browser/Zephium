@@ -501,6 +501,91 @@ pub(super) async fn control_settings(
 
 #[tauri::command]
 #[specta::specta]
+pub(super) async fn control_browser_view(
+    caller: WebviewWindow,
+    expected_profile: String,
+) -> Result<Option<ControlBrowserSessionV1>, ControlUiErrorV1> {
+    with_profile(
+        caller,
+        expected_profile,
+        "control_browser_view",
+        |state, profile| {
+            #[cfg(all(
+                feature = "work-product",
+                any(target_os = "macos", target_os = "windows")
+            ))]
+            return Ok(state.browser.view(profile));
+            #[cfg(not(all(
+                feature = "work-product",
+                any(target_os = "macos", target_os = "windows")
+            )))]
+            {
+                let _ = (state, profile);
+                Ok(None)
+            }
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn control_take_over_tab(
+    caller: WebviewWindow,
+    expected_profile: String,
+    session: String,
+    tab: String,
+) -> Result<(), ControlUiErrorV1> {
+    with_profile(
+        caller,
+        expected_profile,
+        "control_take_over_tab",
+        move |state, profile| {
+            #[cfg(all(
+                feature = "work-product",
+                any(target_os = "macos", target_os = "windows")
+            ))]
+            {
+                let item =
+                    zephium_core::ids::ItemId::parse(&tab).ok_or(ControlUiErrorV1::Invalid)?;
+                state
+                    .browser
+                    .take_over(profile, &session, item)
+                    .map_err(|error| {
+                        if error == zephium_control::wire::Error::NotFound {
+                            ControlUiErrorV1::NotFound
+                        } else {
+                            ControlUiErrorV1::Unavailable
+                        }
+                    })
+            }
+            #[cfg(not(all(
+                feature = "work-product",
+                any(target_os = "macos", target_os = "windows")
+            )))]
+            {
+                let _ = (state, profile, session, tab);
+                Err(ControlUiErrorV1::Unavailable)
+            }
+        },
+    )
+    .await
+}
+
+#[cfg(all(
+    feature = "work-product",
+    any(target_os = "macos", target_os = "windows")
+))]
+pub(super) fn observe_tab(app: &tauri::AppHandle, tab: &zephium_ipc::TabView) {
+    if let Some(state) = app.try_state::<Arc<ControlState>>() {
+        if let Some(item) = zephium_core::ids::ItemId::parse(&tab.id) {
+            state.browser.observe_tab(item);
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(super) async fn control_stop_browser(
     caller: WebviewWindow,
     expected_profile: String,
