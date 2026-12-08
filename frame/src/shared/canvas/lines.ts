@@ -117,18 +117,35 @@ export function tieRoute(from: Point, fromSide: Side, to: Point, toSide: Side): 
   const b = { x: to.x + bx * STUB, y: to.y + by * STUB };
   const across = (side: Side) => side === "left" || side === "right";
   let middle: Point[];
+  // A middle behind either stub would run back across that end's own card;
+  // the line then turns through the gap between the two ends instead.
+  const behind = (value: number, stub: number, out: number) => (value - stub) * out < 0;
   if (across(fromSide) && across(toSide)) {
     const x = Math.round((a.x + b.x) / 2);
-    middle = [
-      { x, y: a.y },
-      { x, y: b.y },
-    ];
+    if (behind(x, a.x, ax) || behind(x, b.x, bx)) {
+      const y = Math.round((a.y + b.y) / 2);
+      middle = [
+        { x: a.x, y },
+        { x: b.x, y },
+      ];
+    } else
+      middle = [
+        { x, y: a.y },
+        { x, y: b.y },
+      ];
   } else if (!across(fromSide) && !across(toSide)) {
     const y = Math.round((a.y + b.y) / 2);
-    middle = [
-      { x: a.x, y },
-      { x: b.x, y },
-    ];
+    if (behind(y, a.y, ay) || behind(y, b.y, by)) {
+      const x = Math.round((a.x + b.x) / 2);
+      middle = [
+        { x, y: a.y },
+        { x, y: b.y },
+      ];
+    } else
+      middle = [
+        { x: a.x, y },
+        { x: b.x, y },
+      ];
   } else middle = across(fromSide) ? [{ x: b.x, y: a.y }] : [{ x: a.x, y: b.y }];
   if (Math.abs(from.y - to.y) < 1 && across(fromSide) && ax === -bx && (to.x - from.x) * ax > 0)
     return [from, to];

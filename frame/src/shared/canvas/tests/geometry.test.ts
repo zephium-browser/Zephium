@@ -186,6 +186,25 @@ describe("lines", () => {
     expect(down[2]).toEqual({ x: 0, y: 200 });
   });
 
+  test("a tie to something behind its source turns through the gap, never back across the source", () => {
+    expect(tieRoute({ x: 300, y: 0 }, "right", { x: 0, y: 200 }, "left")).toEqual([
+      { x: 300, y: 0 },
+      { x: 320, y: 0 },
+      { x: 320, y: 100 },
+      { x: -20, y: 100 },
+      { x: -20, y: 200 },
+      { x: 0, y: 200 },
+    ]);
+    expect(tieRoute({ x: 0, y: 300 }, "bottom", { x: 200, y: 0 }, "top")).toEqual([
+      { x: 0, y: 300 },
+      { x: 0, y: 320 },
+      { x: 100, y: 320 },
+      { x: 100, y: -20 },
+      { x: 200, y: -20 },
+      { x: 200, y: 0 },
+    ]);
+  });
+
   test("every line is straight segments with square turns: no curve anywhere", () => {
     const routes = [
       connect({ x: 0, y: 0 }, { x: 56, y: 40 }),
