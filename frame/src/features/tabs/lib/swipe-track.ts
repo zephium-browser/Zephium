@@ -61,6 +61,7 @@ export class SwipeTracker {
   #velocity = 0;
   #time = 0;
   #magnitude = 0;
+  #wheelNeedsQuiet = false;
 
   constructor(options: Options) {
     this.#options = options;
@@ -96,13 +97,19 @@ export class SwipeTracker {
     return this.idle();
   }
 
-  wheel(dx: number, dy: number, time: number): Reading {
+  wheel(dx: number, dy: number, time: number, held = false): Reading {
     const gap = time - this.#time;
     const previous = this.#magnitude;
     this.#time = time;
     this.#magnitude = Math.abs(dx);
+    if (held) return NONE;
 
-    if (this.#phase !== "idle" && gap > QUIET) this.#phase = "idle";
+    if (gap > QUIET) {
+      this.#phase = "idle";
+      this.#wheelNeedsQuiet = false;
+    }
+    // The tail can still accelerate after an early flick commit.
+    if (this.#wheelNeedsQuiet) return NONE;
     if (this.#phase === "spent" || this.#phase === "ignored") {
       const sideways = Math.abs(dx) >= DOMINANCE * Math.abs(dy);
       if (!sideways || Math.abs(dx) <= previous * 2.2 + 8) return NONE;
@@ -115,6 +122,7 @@ export class SwipeTracker {
     const step: SwipeStep = offset < 0 ? 1 : -1;
     if (this.#options.canStep(step) && this.#flicked(offset, this.#velocity)) {
       this.#phase = "spent";
+      this.#wheelNeedsQuiet = true;
       return { kind: "commit", step, offset, velocity: this.#velocity };
     }
     return reading;

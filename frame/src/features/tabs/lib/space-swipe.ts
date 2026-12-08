@@ -252,14 +252,14 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
   };
 
   function onwheel(event: Wheel) {
-    if (nativeSwipeLive() || event.ctrlKey || event.deltaMode !== 0 || held) return;
+    if (nativeSwipeLive() || event.ctrlKey || event.deltaMode !== 0) return;
     if (event.target instanceof Element && event.target.closest("input, textarea, select")) return;
     heard = performance.now();
     const natural = event.webkitDirectionInvertedFromDevice !== false;
     const fingers = natural ? -event.deltaX : event.deltaX;
     // A sheet still settling is taken up from where it is.
-    if (!tracker.tracking) base = mode === "spring" ? motion.x : 0;
-    apply(tracker.wheel(fingers, event.deltaY, heard));
+    if (!held && !tracker.tracking) base = mode === "spring" ? motion.x : 0;
+    apply(tracker.wheel(fingers, event.deltaY, heard, held !== null));
     watch();
   }
 

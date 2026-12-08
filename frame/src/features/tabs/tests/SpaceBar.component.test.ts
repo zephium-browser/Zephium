@@ -467,6 +467,38 @@ test("a swipe the native side refuses brings the sheet back", async () => {
   await expect.poll(() => sheetOf(screen).style.transform, { timeout: 2000 }).toBe("");
 });
 
+test("an early wheel flick waits for quiet before another switch", async () => {
+  const screen = await mount();
+  const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
+  const spaces = [HOME, STUDIO, spaceFixture("reading", "Reading")];
+  project({ spaces });
+  await frame();
+
+  let time = performance.now();
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => time);
+  const wheel = (delta: number) => {
+    time += 16;
+    swipe(list, delta, 1);
+  };
+  try {
+    [9, 12, 14].forEach(wheel);
+    expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+
+    // The stream outlasts the quiet interval while the first switch is pending.
+    for (let index = 0; index < 8; index += 1) wheel(14);
+    project({ spaces, active_space_id: "studio" });
+    await frame();
+    [14, 14, 14, 40, 40].forEach(wheel);
+    expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+
+    time += 100;
+    [9, 12, 14].forEach(wheel);
+    expect(native.step.mock.calls).toEqual([[1], [1]]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 test("reduced motion admits only one swipe until the space arrives", async () => {
   const screen = await mount();
   const root = document.documentElement;
@@ -474,9 +506,10 @@ test("reduced motion admits only one swipe until the space arrives", async () =>
   root.dataset.reduceMotion = "true";
   try {
     const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
-    swipe(list, 30);
-    // The wheel fallback can recognize a sharp increase as a fresh gesture.
-    swipe(list, 100);
+    // Commit by distance, then send a jump large enough to start another gesture.
+    swipe(list, 100, 1);
+    swipe(list, 250, 1);
+    swipe(list, 5, 1);
     expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
     expect(sheetOf(screen).style.transform).toBe("");
 
