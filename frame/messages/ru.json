@@ -3923,5 +3923,15 @@
   "mini_open_in_main_hint": "Перенести эту страницу в Zephium как вкладку",
   "mini_choose_space": "Выбрать пространство",
   "command_mini_open_in_main": "Открыть мини-окно в Zephium",
-  "command_mini_keep_on_top": "Мини-окно поверх других окон"
+  "command_mini_keep_on_top": "Мини-окно поверх других окон",
+  "bookmark_all_tabs_title": "Добавить все вкладки в закладки",
+  "bookmark_all_tabs_description": "Сохраните {count} вкладок в новой папке.",
+  "bookmark_all_tabs_folder_name": "Название папки",
+  "bookmark_all_tabs_location": "Сохранить в",
+  "bookmark_all_tabs_top_level": "Верхний уровень",
+  "bookmark_all_tabs_default_name": "Сохранённые вкладки",
+  "bookmark_all_tabs_loading": "Загрузка папок закладок…",
+  "bookmark_all_tabs_load_error": "Не удалось загрузить папки закладок. Отмените действие и попробуйте снова.",
+  "bookmark_all_tabs_save_error": "Папка может быть сохранена не полностью. Проверьте закладки перед повторной попыткой.",
+  "bookmark_all_tabs_save": "Сохранить"
 }

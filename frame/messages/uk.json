@@ -3923,5 +3923,15 @@
   "mini_open_in_main_hint": "Перенести цю сторінку в Zephium як вкладку",
   "mini_choose_space": "Вибрати простір",
   "command_mini_open_in_main": "Відкрити міні-вікно в Zephium",
-  "command_mini_keep_on_top": "Міні-вікно поверх інших вікон"
+  "command_mini_keep_on_top": "Міні-вікно поверх інших вікон",
+  "bookmark_all_tabs_title": "Додати всі вкладки в закладки",
+  "bookmark_all_tabs_description": "Збережіть {count} вкладок у новій папці.",
+  "bookmark_all_tabs_folder_name": "Назва папки",
+  "bookmark_all_tabs_location": "Зберегти в",
+  "bookmark_all_tabs_top_level": "Верхній рівень",
+  "bookmark_all_tabs_default_name": "Збережені вкладки",
+  "bookmark_all_tabs_loading": "Завантаження папок закладок…",
+  "bookmark_all_tabs_load_error": "Не вдалося завантажити папки закладок. Скасуйте дію й спробуйте ще раз.",
+  "bookmark_all_tabs_save_error": "Папка може бути збережена не повністю. Перевірте закладки перед повторною спробою.",
+  "bookmark_all_tabs_save": "Зберегти"
 }

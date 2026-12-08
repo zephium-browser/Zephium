@@ -4356,7 +4356,13 @@ fn execute_command_or(
     // authoritative URL of the page it shows.
     if matches!(
         id,
-        "note.new" | "page.copyLink" | "find.show" | "find.next" | "find.previous" | "work.dictate"
+        "note.new"
+            | "page.copyLink"
+            | "find.show"
+            | "find.next"
+            | "find.previous"
+            | "work.dictate"
+            | "bookmark.allTabs"
     ) {
         return if try_emit_to_privileged(app, MAIN_LABEL, EVENT_UI, &id) {
             accepted_ui_operation()
@@ -6587,6 +6593,7 @@ fn build_menu(
         .build()?;
     let bookmarks = SubmenuBuilder::new(handle, menu_text::label("Bookmarks"))
         .item(&item("bookmark.add")?)
+        .item(&item("bookmark.allTabs")?)
         .item(&item("tool.bookmarks")?)
         .build()?;
     let spaces = spaces::build_menu_section(handle, overrides)?;
@@ -7046,6 +7053,7 @@ fn build_tools_menu(
     let history = item("tool.history")?;
     let downloads = item("tool.downloads")?;
     let bookmarks = item("tool.bookmarks")?;
+    let bookmark_all_tabs = item("bookmark.allTabs")?;
     let second = PredefinedMenuItem::separator(handle)?;
     // The panel is the quick way in; the full destination is its own entry, the
     // same shape as Show All History.
@@ -7055,8 +7063,18 @@ fn build_tools_menu(
     Menu::with_items(
         handle,
         &[
-            &notes, &tasks, &activity, &first, &history, &downloads, &bookmarks, &second,
-            &all_notes, &all_tasks, &settings,
+            &notes,
+            &tasks,
+            &activity,
+            &first,
+            &history,
+            &downloads,
+            &bookmarks,
+            &second,
+            &bookmark_all_tabs,
+            &all_notes,
+            &all_tasks,
+            &settings,
         ],
     )
 }

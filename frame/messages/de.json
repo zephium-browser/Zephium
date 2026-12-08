@@ -3923,5 +3923,15 @@
   "mini_open_in_main_hint": "Diese Seite als Tab in Zephium verschieben",
   "mini_choose_space": "Space wählen",
   "command_mini_open_in_main": "Kleines Fenster in Zephium öffnen",
-  "command_mini_keep_on_top": "Kleines Fenster im Vordergrund halten"
+  "command_mini_keep_on_top": "Kleines Fenster im Vordergrund halten",
+  "bookmark_all_tabs_title": "Alle Tabs als Lesezeichen speichern",
+  "bookmark_all_tabs_description": "Speichere {count} Tabs in einem neuen Ordner.",
+  "bookmark_all_tabs_folder_name": "Ordnername",
+  "bookmark_all_tabs_location": "Speichern in",
+  "bookmark_all_tabs_top_level": "Oberste Ebene",
+  "bookmark_all_tabs_default_name": "Gespeicherte Tabs",
+  "bookmark_all_tabs_loading": "Lesezeichenordner werden geladen…",
+  "bookmark_all_tabs_load_error": "Lesezeichenordner konnten nicht geladen werden. Brich ab und versuche es erneut.",
+  "bookmark_all_tabs_save_error": "Der Ordner ist möglicherweise unvollständig. Prüfe deine Lesezeichen, bevor du es erneut versuchst.",
+  "bookmark_all_tabs_save": "Speichern"
 }

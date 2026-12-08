@@ -581,7 +581,7 @@ mod tests {
         #[cfg(target_os = "macos")]
         assert!(read(&keymap.key_table)
             .iter()
-            .any(|(_, id)| *id == "work.dictate"));
+            .all(|(_, id)| *id != "work.dictate"));
     }
 
     #[test]

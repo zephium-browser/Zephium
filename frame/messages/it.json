@@ -3923,5 +3923,15 @@
   "mini_open_in_main_hint": "Sposta questa pagina in Zephium come scheda",
   "mini_choose_space": "Scegli uno spazio",
   "command_mini_open_in_main": "Apri la mini finestra in Zephium",
-  "command_mini_keep_on_top": "Mantieni la mini finestra in primo piano"
+  "command_mini_keep_on_top": "Mantieni la mini finestra in primo piano",
+  "bookmark_all_tabs_title": "Aggiungi tutte le schede ai segnalibri",
+  "bookmark_all_tabs_description": "Salva {count} schede in una nuova cartella.",
+  "bookmark_all_tabs_folder_name": "Nome cartella",
+  "bookmark_all_tabs_location": "Salva in",
+  "bookmark_all_tabs_top_level": "Livello principale",
+  "bookmark_all_tabs_default_name": "Schede salvate",
+  "bookmark_all_tabs_loading": "Caricamento delle cartelle dei segnalibri…",
+  "bookmark_all_tabs_load_error": "Impossibile caricare le cartelle dei segnalibri. Annulla e riprova.",
+  "bookmark_all_tabs_save_error": "La cartella potrebbe essere incompleta. Controlla i segnalibri prima di riprovare.",
+  "bookmark_all_tabs_save": "Salva"
 }

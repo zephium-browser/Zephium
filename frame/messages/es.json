@@ -3923,5 +3923,15 @@
   "mini_open_in_main_hint": "Mover esta página a Zephium como pestaña",
   "mini_choose_space": "Elegir un espacio",
   "command_mini_open_in_main": "Abrir la ventana pequeña en Zephium",
-  "command_mini_keep_on_top": "Mantener la ventana pequeña encima"
+  "command_mini_keep_on_top": "Mantener la ventana pequeña encima",
+  "bookmark_all_tabs_title": "Guardar todas las pestañas",
+  "bookmark_all_tabs_description": "Guarda {count} pestañas en una carpeta nueva.",
+  "bookmark_all_tabs_folder_name": "Nombre de la carpeta",
+  "bookmark_all_tabs_location": "Guardar en",
+  "bookmark_all_tabs_top_level": "Nivel superior",
+  "bookmark_all_tabs_default_name": "Pestañas guardadas",
+  "bookmark_all_tabs_loading": "Cargando carpetas de marcadores…",
+  "bookmark_all_tabs_load_error": "No se pudieron cargar las carpetas de marcadores. Cancela y vuelve a intentarlo.",
+  "bookmark_all_tabs_save_error": "Puede que la carpeta esté incompleta. Revisa tus marcadores antes de volver a intentarlo.",
+  "bookmark_all_tabs_save": "Guardar"
 }

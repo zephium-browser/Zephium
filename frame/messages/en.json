@@ -4016,5 +4016,15 @@
   "mini_open_in_main_hint": "Move this page into Zephium as a tab",
   "mini_choose_space": "Choose a space",
   "command_mini_open_in_main": "Open mini window in Zephium",
-  "command_mini_keep_on_top": "Keep mini window on top"
+  "command_mini_keep_on_top": "Keep mini window on top",
+  "bookmark_all_tabs_title": "Bookmark All Tabs",
+  "bookmark_all_tabs_description": "Save {count} tabs in a new folder.",
+  "bookmark_all_tabs_folder_name": "Folder name",
+  "bookmark_all_tabs_location": "Save in",
+  "bookmark_all_tabs_top_level": "Top level",
+  "bookmark_all_tabs_default_name": "Saved Tabs",
+  "bookmark_all_tabs_loading": "Loading bookmark folders…",
+  "bookmark_all_tabs_load_error": "Couldn’t load bookmark folders. Cancel and try again.",
+  "bookmark_all_tabs_save_error": "The folder may be incomplete. Check your bookmarks before trying again.",
+  "bookmark_all_tabs_save": "Save"
 }
