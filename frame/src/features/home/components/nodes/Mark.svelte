@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Globe02Icon } from "@hugeicons/core-free-icons";
   import FavIcon from "$shared/ui/FavIcon";
+  import { favicons } from "$domain/favicons";
 
   /**
    * A site's mark: its icon when native holds one, else a quiet globe. Never
@@ -11,7 +12,7 @@
 </script>
 
 <span class="mark" style:--size={`${size}px`}
-  ><FavIcon {image} {size} lit fallback={Globe02Icon} /></span
+  ><FavIcon {image} tone={favicons.imageTone(image)} {size} lit fallback={Globe02Icon} /></span
 >
 
 <style>

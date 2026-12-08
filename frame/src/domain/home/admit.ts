@@ -20,6 +20,7 @@ import {
   MAX_ACTIONS,
   MAX_ALSO,
   MAX_CHILDREN,
+  MAX_DESTINATIONS,
   MAX_KNOWN,
   MAX_LABEL,
   MAX_MORE,
@@ -280,6 +281,10 @@ function marksOf(search: HomeSearchV1_Serialize, map: MapState | null): Map<stri
   (map?.first?.also ?? [])
     .slice(0, MAX_ALSO)
     .forEach((also, index) => keep(also.host, fitIcon(search.also?.[index]?.icon)));
+  const held = search.destinations;
+  for (const one of map?.destinations?.slice(0, MAX_DESTINATIONS) ?? [])
+    if (held && typeof one?.id === "string" && Object.hasOwn(held, one.id))
+      keep(typeof one.host === "string" ? one.host : undefined, fitIcon(held[one.id]?.icon));
   return marks;
 }
 
