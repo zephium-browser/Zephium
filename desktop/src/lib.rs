@@ -2334,6 +2334,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             control_install::control_cli_remove,
             control::control_desk_visits,
             control::control_settings,
+            control::control_stop_browser,
             control::control_set_cli_browser_access,
             control::control_revoke,
             control::control_needs,

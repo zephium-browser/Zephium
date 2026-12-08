@@ -4,6 +4,7 @@ use std::io::{self, Write};
 #[derive(Debug)]
 pub struct Failure {
     pub code: u8,
+    pub wire: Option<zephium_control::wire::Error>,
     message: String,
     candidates: Vec<String>,
 }
@@ -12,6 +13,7 @@ impl Failure {
     pub fn new(code: u8, message: impl Into<String>) -> Self {
         Self {
             code,
+            wire: None,
             message: message.into(),
             candidates: Vec::new(),
         }

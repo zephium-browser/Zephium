@@ -1,4 +1,5 @@
 mod args;
+mod browser;
 mod control;
 mod dates;
 mod error;
@@ -26,12 +27,18 @@ fn main() -> ExitCode {
     let name = Channel::built().command();
     let matches = Cli::command().name(name).bin_name(name).get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    let json_browser = cli.json && cli.command.as_ref().is_some_and(Command::is_browser);
 
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             if error.code != 0 {
-                let _ = error.write(&mut io::stderr().lock());
+                let mut stderr = io::stderr().lock();
+                if let Some(reason) = error.wire.as_ref().filter(|_| json_browser) {
+                    let _ = render::json(&reason.reply(None)["error"]["data"], &mut stderr);
+                } else {
+                    let _ = error.write(&mut stderr);
+                }
             }
             ExitCode::from(error.code)
         }
@@ -54,6 +61,16 @@ fn run(cli: Cli) -> Result<(), Failure> {
         io::stdout()
             .lock()
             .write_all(&args::completions(shell, channel))?;
+        return Ok(());
+    }
+    if let Some(Command::Skill { install }) = cli.command {
+        let content = browser::skill(channel);
+        if let Some(client) = install {
+            let path = browser::install_skill(&std::env::current_dir()?, client, &content)?;
+            writeln!(io::stdout().lock(), "{}", path.display())?;
+        } else {
+            io::stdout().lock().write_all(content.as_bytes())?;
+        }
         return Ok(());
     }
 

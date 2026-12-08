@@ -53,6 +53,11 @@ mod terra;
 mod action;
 
 #[cfg(feature = "provider-transport")]
+mod scoped_action;
+#[cfg(feature = "provider-transport")]
+pub use scoped_action::ScopedBrowserAction;
+
+#[cfg(feature = "provider-transport")]
 mod work_reinspection;
 #[cfg(feature = "provider-transport")]
 pub use work_reinspection::{

@@ -227,8 +227,10 @@ impl Session for Connected {
 }
 
 fn refused(error: Error) -> Failure {
-    let data = json!(error);
-    Failure::refusal(data["reason"].as_str().unwrap_or("unavailable"), &data)
+    let data = json!(&error);
+    let mut failure = Failure::refusal(data["reason"].as_str().unwrap_or("unavailable"), &data);
+    failure.wire = Some(error);
+    failure
 }
 
 fn failure(error: ConnectError, command: &str) -> Failure {

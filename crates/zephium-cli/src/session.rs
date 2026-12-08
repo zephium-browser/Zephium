@@ -72,7 +72,7 @@ pub struct Output {
 impl Output {
     pub fn write(&self, action: &str, result: &Value, out: &mut impl Write) -> Result<(), Failure> {
         let capture = action == "tasks.capture";
-        if self.json {
+        if self.json || (!self.quiet && action.starts_with("browser.")) {
             render::json(if capture { &result["reading"] } else { result }, out)?;
         } else if !self.quiet {
             self.human.render(action, result, out)?;

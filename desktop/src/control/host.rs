@@ -15,6 +15,11 @@ pub(super) struct Host {
     pub services: Services,
     pub events: broadcast::Sender<ProfileEvent>,
     pub store: Arc<SqliteStore>,
+    #[cfg(all(
+        feature = "work-product",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    pub browser: Arc<super::browser::Browser>,
 }
 
 fn refusal(r: Refusal) -> Error {
@@ -118,6 +123,25 @@ impl ports::Pairing for Host {
 #[async_trait::async_trait]
 impl ports::ActionHost for Host {
     async fn resolve(&self, within: Resolution<'_>, action: &Action) -> Result<Target, Error> {
+        if action.name().is_browser() {
+            #[cfg(all(
+                feature = "work-product",
+                any(target_os = "macos", target_os = "windows")
+            ))]
+            {
+                self.browser.admits_profile(within.caller)?;
+                if matches!(action, Action::BrowserSession(p) if matches!(p.request, zephium_control::catalog::browser::SessionRequest::Start { space: Some(_), .. }))
+                {
+                    return Err(Error::Scope);
+                }
+                return Ok(Target::default());
+            }
+            #[cfg(not(all(
+                feature = "work-product",
+                any(target_os = "macos", target_os = "windows")
+            )))]
+            return Err(Error::Unavailable);
+        }
         match ControlCommand::submit(
             &self.shell,
             &self.services,
@@ -143,6 +167,25 @@ impl ports::ActionHost for Host {
         a: Action,
         t: Target,
     ) -> Result<serde_json::Value, Error> {
+        if a.name().is_browser() {
+            #[cfg(all(
+                feature = "work-product",
+                any(target_os = "macos", target_os = "windows")
+            ))]
+            return tauri::async_runtime::spawn(self.browser.clone().execute(
+                self.app.clone(),
+                e,
+                a,
+                t,
+            ))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+            #[cfg(not(all(
+                feature = "work-product",
+                any(target_os = "macos", target_os = "windows")
+            )))]
+            return Err(Error::Unavailable);
+        }
         let caller = e.caller()?;
         let mut services = self.services.clone();
         if rule_candidate(&caller, &a) {
@@ -310,6 +353,17 @@ fn rule_candidate(caller: &Caller, action: &Action) -> bool {
 impl Host {
     async fn confirm_person(&self, c: &Caller, a: &Action, t: &Target) -> Result<(), Error> {
         let detail = match a {
+            Action::BrowserSession(p) => {
+                use zephium_control::catalog::browser::SessionRequest;
+                let SessionRequest::Start { local_edits, .. } = p.request else {
+                    return Err(Error::Invalid);
+                };
+                if local_edits {
+                    "Let this client browse public pages and edit page controls in a temporary, signed-out session for five minutes.".into()
+                } else {
+                    "Let this client browse public pages in a temporary, signed-out session for five minutes.".into()
+                }
+            }
             Action::AgentsStart(p) => format!(
                 "{} · {}\n{}",
                 p.provider.as_str(),
@@ -328,6 +382,7 @@ impl Host {
             id: zephium_app::agent_sessions::new_id(),
             client_label: c.label.clone(),
             action_label: match a {
+                Action::BrowserSession(_) => "Start browser session".into(),
                 Action::TasksDelete(_) => {
                     crate::menu_text::message("control_delete_task", "Delete task")
                 }

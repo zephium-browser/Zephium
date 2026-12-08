@@ -125,6 +125,16 @@ fn sample(n: Name) -> Value {
         TasksRead | DeskFocus | TasksDelete | TasksUpdate => json!({"task":"01J0"}),
         NotesRead | NotesDelete => json!({"note":"01J0"}),
         PagesRead | TabsFocus | TabsClose => json!({"tab":"01J0"}),
+        BrowserSession => json!({"request":{"op":"list"}}),
+        BrowserTab => json!({"session":SESSION,"request":{"op":"list"}}),
+        BrowserNavigate => json!({"session":SESSION,"tab":TASK,"url":"https://example.org/"}),
+        BrowserSnapshot | BrowserRead | BrowserScreenshot => json!({"session":SESSION,"tab":TASK}),
+        BrowserAct => json!({"session":SESSION,"tab":TASK,"revision":CLIENT,
+            "actions":[{"input":{"op":"fill","reference":"@e4","text":"--literal"}}]}),
+        BrowserWait => {
+            json!({"session":SESSION,"tab":TASK,"condition":{"kind":"text","text":"Ready"}})
+        }
+        BrowserDownload => json!({"session":SESSION,"tab":TASK,"action":CLIENT}),
         SearchLocal | SearchWeb => json!({"query":"x"}),
         TimeRead => json!({"range":"week"}),
         AgentsRead | AgentsStop => json!({"session":"01J0"}),
@@ -1045,7 +1055,8 @@ fn presets_expose_exact_tool_lists() {
         Name::ALL
             .iter()
             .copied()
-            .filter(|n| !matches!(n, TabsList | PagesRead | ClientsList | ClientsRevoke))
+            .filter(|n| !n.is_browser()
+                && !matches!(n, TabsList | PagesRead | ClientsList | ClientsRevoke))
             .collect::<Vec<_>>()
     );
     for preset in [
@@ -1793,4 +1804,159 @@ fn system_results_distinguish_an_ambiguous_capture_from_a_write() {
         Name::InboxList.validate_result(&json!([entry])),
         Err(Error::Unavailable)
     );
+}
+
+#[test]
+fn browser_catalog_rejects_malformed_and_oversized_requests() {
+    use Name::*;
+    let mut act = sample(BrowserAct);
+    act["actions"] = json!([]);
+    assert!(matches!(BrowserAct.parse(act.clone()), Err(Error::Invalid)));
+    act["actions"] = json!(vec![json!({"input":{"op":"click","reference":"@e4"}}); 9]);
+    assert!(matches!(BrowserAct.parse(act), Err(Error::Invalid)));
+    for reference in ["e4", "@e00", "@e70000", "@e0", "@e4x"] {
+        let mut act = sample(BrowserAct);
+        act["actions"][0]["input"]["reference"] = json!(reference);
+        assert!(matches!(BrowserAct.parse(act), Err(Error::Invalid)));
+    }
+    let mut act = sample(BrowserAct);
+    act["actions"][0]["input"]["text"] = json!("\0");
+    assert!(matches!(BrowserAct.parse(act), Err(Error::Invalid)));
+    let mut wait = sample(BrowserWait);
+    wait["timeout_ms"] = json!(10001);
+    assert!(matches!(BrowserWait.parse(wait), Err(Error::Invalid)));
+    let mut nav = sample(BrowserNavigate);
+    nav["url"] = json!("https://user:password@example.org/");
+    assert!(matches!(BrowserNavigate.parse(nav), Err(Error::Invalid)));
+}
+
+#[tokio::test]
+async fn browser_session_admission_requires_person_and_revocation_ends_access() {
+    let mut fixture = Fixture::new(caller(ScopeSet::command_line(true)));
+    fixture
+        .host
+        .results
+        .lock()
+        .unwrap()
+        .insert(Name::BrowserSession, json!({"sessions":[]}));
+    let client = fixture.connect().await;
+    let start = json!({"request":{"op":"start","local_edits":true}});
+    let decide = async {
+        let request = fixture.confirms.recv().await.unwrap();
+        request.answer.send(Err(Error::ConfirmDeclined)).unwrap();
+    };
+    let (result, ()) = tokio::join!(client.call(Name::BrowserSession, start), decide);
+    assert_eq!(result, Err(Error::ConfirmDeclined));
+    assert_eq!(
+        fixture
+            .host
+            .executions
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert_eq!(
+        client
+            .call(Name::BrowserSession, json!({"request":{"op":"start"}}))
+            .await
+            .unwrap(),
+        json!({"sessions":[]})
+    );
+    assert_eq!(
+        client
+            .call(Name::BrowserSession, sample(Name::BrowserSession))
+            .await
+            .unwrap(),
+        json!({"sessions":[]})
+    );
+    fixture
+        .registry
+        .update_scopes(CLIENT, ScopeSet::command_line(false))
+        .unwrap();
+    assert_eq!(
+        client
+            .call(Name::BrowserSession, sample(Name::BrowserSession))
+            .await,
+        Err(Error::Scope)
+    );
+    let unpaired = Client::handshake(Box::new(fixture.stream()), hello(None, None)).await;
+    assert!(matches!(unpaired, Err(Error::Unauthorized)));
+}
+
+#[tokio::test]
+async fn browser_mcp_keeps_the_same_verdict_and_marks_web_content_untrusted() {
+    use rmcp::{
+        model::{
+            CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation,
+            ProtocolVersion,
+        },
+        ServiceExt,
+    };
+    let fixture = Fixture::new(caller(ScopeSet::command_line(true)));
+    let socket = fixture.connect().await;
+    let handler = super::mcp::Handler::connected(fixture.connect().await);
+    let (client_io, server_io) = tokio::io::duplex(8192);
+    let serving = tokio::spawn(async move {
+        handler
+            .serve(server_io)
+            .await
+            .unwrap()
+            .waiting()
+            .await
+            .unwrap()
+    });
+    let mcp = ClientConfig::new(
+        ClientCapabilities::default(),
+        Implementation::new("fixture", "1"),
+    )
+    .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
+    .serve(client_io)
+    .await
+    .unwrap();
+    let request = |name: Name, params: Value| {
+        let mut request = CallToolRequestParams::new(name.tool());
+        request.arguments = params.as_object().cloned();
+        request
+    };
+
+    for (name, output) in [
+        (
+            Name::BrowserNavigate,
+            json!({
+                "action":{
+                    "id":CLIENT,"verdict":"blocked","reason":"blocked_origin","before":null,"after":null,
+                    "evidence":[],"recovery":"check_destination"
+                },
+                "url":null,"document":null
+            }),
+        ),
+        (
+            Name::BrowserRead,
+            json!({
+                "document":TASK,"text":"Fixture page","links":[],"tables":[],"truncated":false,"untrusted":true
+            }),
+        ),
+    ] {
+        fixture
+            .host
+            .results
+            .lock()
+            .unwrap()
+            .insert(name, output.clone());
+        let params = sample(name);
+        let direct = socket.call(name, params.clone()).await.unwrap();
+        let stdio = mcp.call_tool(request(name, params)).await.unwrap();
+        assert_eq!(direct, output);
+        assert_eq!(stdio.structured_content, Some(output));
+        assert_eq!(stdio.meta.unwrap().0["zephium/untrusted"], true);
+    }
+    let invalid = mcp
+        .call_tool(request(Name::BrowserNavigate, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(
+        invalid.structured_content,
+        Some(json!({"reason":"invalid"}))
+    );
+    mcp.cancel().await.unwrap();
+    serving.await.unwrap();
 }

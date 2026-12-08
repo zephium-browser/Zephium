@@ -1,3 +1,28 @@
+#[cfg(all(
+    feature = "work-product",
+    any(target_os = "macos", target_os = "windows")
+))]
+mod browser;
+#[cfg(all(
+    feature = "work-product",
+    any(target_os = "macos", target_os = "windows")
+))]
+mod browser_action;
+#[cfg(all(
+    feature = "work-product",
+    any(target_os = "macos", target_os = "windows")
+))]
+mod browser_native;
+#[cfg(all(
+    feature = "work-product",
+    any(target_os = "macos", target_os = "windows")
+))]
+mod browser_projection;
+#[cfg(all(
+    feature = "work-product",
+    any(target_os = "macos", target_os = "windows")
+))]
+mod browser_screenshot;
 mod host;
 mod registry;
 use std::sync::Arc;
@@ -37,6 +62,11 @@ pub(super) struct ControlState {
     stopped: watch::Receiver<bool>,
     store: Arc<SqliteStore>,
     command: &'static str,
+    #[cfg(all(
+        feature = "work-product",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    browser: Arc<browser::Browser>,
 }
 
 impl ControlState {
@@ -46,6 +76,13 @@ impl ControlState {
             .map(|snapshot| {
                 let mut view = project(snapshot, self.command);
                 self.registry.settings_clients(profile, &mut view.clients);
+                #[cfg(all(
+                    feature = "work-product",
+                    any(target_os = "macos", target_os = "windows")
+                ))]
+                {
+                    view.browser = self.browser.view(profile);
+                }
                 view
             })
             .map_err(from_store)
@@ -102,6 +139,21 @@ pub(super) fn mount(
     let version = app.package_info().version.to_string();
     let resource_window = app.clone();
     let visits = Arc::new(zephium_app::control::DeskVisits::default());
+    #[cfg(all(
+        feature = "work-product",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    let browser = {
+        let frame = app.clone();
+        Arc::new(browser::Browser::new(move |profile| {
+            emit_to_privileged(
+                &frame,
+                MAIN_LABEL,
+                "zephium:control-settings-changed",
+                &profile,
+            );
+        }))
+    };
     let host = Arc::new(host::Host {
         app: app.clone(),
         engine,
@@ -144,6 +196,11 @@ pub(super) fn mount(
         },
         store: store.clone(),
         events: events.clone(),
+        #[cfg(all(
+            feature = "work-product",
+            any(target_os = "macos", target_os = "windows")
+        ))]
+        browser: browser.clone(),
     });
     let server = Arc::new(Server::new(registry.clone(), host.clone(), host, files));
     let (closing, mut close) = watch::channel(false);
@@ -159,6 +216,11 @@ pub(super) fn mount(
         events,
         closing,
         stopped,
+        #[cfg(all(
+            feature = "work-product",
+            any(target_os = "macos", target_os = "windows")
+        ))]
+        browser,
         command: if identity == Identity::DEV {
             "zephium-dev"
         } else {
@@ -181,6 +243,16 @@ pub(super) fn mount(
 }
 pub(super) fn profiles(app: &tauri::AppHandle, view: &zephium_ipc::ProfilesView) {
     if let Some(state) = app.try_state::<Arc<ControlState>>() {
+        #[cfg(all(
+            feature = "work-product",
+            any(target_os = "macos", target_os = "windows")
+        ))]
+        state.browser.select_profile(
+            view.current
+                .as_deref()
+                .filter(|_| !view.private)
+                .and_then(ProfileId::parse),
+        );
         let last = state
             .registry
             .profiles
@@ -241,6 +313,11 @@ pub(super) fn shutdown(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<Arc<ControlState>>() {
         state.closing.send_replace(true);
         state.needs.shutdown();
+        #[cfg(all(
+            feature = "work-product",
+            any(target_os = "macos", target_os = "windows")
+        ))]
+        state.browser.select_profile(None);
     }
 }
 pub(super) async fn drained(app: &tauri::AppHandle) -> bool {
@@ -375,6 +452,7 @@ fn project(snapshot: ControlStoreSnapshot, command: &str) -> ControlSettingsV1 {
         .collect();
     ControlSettingsV1 {
         cli_command: command.to_owned(),
+        browser: None,
         cli: ControlCliStatusV1 {
             installed: false,
             version: None,
@@ -417,6 +495,45 @@ pub(super) async fn control_settings(
         expected_profile,
         "control_settings",
         |state, profile| state.settings(profile),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn control_stop_browser(
+    caller: WebviewWindow,
+    expected_profile: String,
+    session: String,
+) -> Result<ControlSettingsV1, ControlUiErrorV1> {
+    with_profile(
+        caller,
+        expected_profile,
+        "control_stop_browser",
+        move |state, profile| {
+            #[cfg(all(
+                feature = "work-product",
+                any(target_os = "macos", target_os = "windows")
+            ))]
+            {
+                state.browser.stop(profile, &session).map_err(|error| {
+                    if error == zephium_control::wire::Error::NotFound {
+                        ControlUiErrorV1::NotFound
+                    } else {
+                        ControlUiErrorV1::Unavailable
+                    }
+                })?;
+                state.settings(profile)
+            }
+            #[cfg(not(all(
+                feature = "work-product",
+                any(target_os = "macos", target_os = "windows")
+            )))]
+            {
+                let _ = (state, profile, session);
+                Err(ControlUiErrorV1::Unavailable)
+            }
+        },
     )
     .await
 }

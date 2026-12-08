@@ -300,7 +300,9 @@ impl NativeWorkComposition {
 
     // Both product lifetimes share the original one-shot factory acquisition;
     // neither composition can reopen a port or fork native lifetime ownership.
-    fn native_factory(&self) -> zephium_app::RetainedWorkNativeFactory {
+    /// Reserve a bounded native lifetime through the same owner used by the
+    /// built-in agent. Its caller must drain the lifetime before releasing it.
+    pub fn native_factory(&self) -> zephium_app::RetainedWorkNativeFactory {
         self.native_factory_for_group(None)
     }
 

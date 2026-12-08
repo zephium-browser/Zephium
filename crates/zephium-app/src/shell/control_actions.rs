@@ -595,9 +595,10 @@ impl<'a> Context<'a> {
                 let (search, map) = self.shell.control_search(s, query)?;
                 Ok(json!({"search":search.to_string(),"map":map.to_string(),"engine":engine}))
             }
-            AgentsStart(_) | AgentsSend(_) | AgentsStop(_) | ClientsList(_) | ClientsRevoke(_) => {
-                Err(Error::Unavailable)
-            }
+            AgentsStart(_) | AgentsSend(_) | AgentsStop(_) | ClientsList(_) | ClientsRevoke(_)
+            | BrowserSession(_) | BrowserTab(_) | BrowserNavigate(_) | BrowserSnapshot(_)
+            | BrowserRead(_) | BrowserAct(_) | BrowserWait(_) | BrowserScreenshot(_)
+            | BrowserDownload(_) => Err(Error::Unavailable),
         }
     }
 }

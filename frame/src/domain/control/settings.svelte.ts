@@ -56,6 +56,10 @@ export class ControlSettingsSession {
     return this.run(id, () => commands.controlRevoke(this.profile, id));
   }
 
+  stopBrowser(id: string) {
+    return this.run(id, () => commands.controlStopBrowser(this.profile, id));
+  }
+
   private async run(
     operation: string,
     request: () => ReturnType<typeof commands.controlSettings>,

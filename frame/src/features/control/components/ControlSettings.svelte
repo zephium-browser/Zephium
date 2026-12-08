@@ -36,6 +36,17 @@
   const names = $derived(new Map(snapshot?.clients.map((client) => [client.id, client.name])));
   const timeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
   const marks = { cli: ComputerTerminal01Icon, mcp: Plug01Icon, session: AiBrain01Icon };
+  const browserActions: Readonly<Record<string, () => string>> = {
+    "browser.session": m.control_browser_session,
+    "browser.tab": m.control_browser_audit_tab,
+    "browser.navigate": m.control_browser_audit_open,
+    "browser.snapshot": m.control_browser_audit_snapshot,
+    "browser.read": m.control_browser_audit_read,
+    "browser.act": m.control_browser_audit_interact,
+    "browser.wait": m.control_browser_audit_wait,
+    "browser.screenshot": m.control_browser_audit_capture,
+    "browser.download": m.control_browser_audit_download,
+  };
 
   const completions = $derived.by<[string, string][]>(() => {
     if (!snapshot || !completionDetails) return [];
@@ -145,6 +156,25 @@
 </SettingsGroup>
 
 {#if snapshot}
+  {#if snapshot.browser}
+    {@const browser = snapshot.browser}
+    <SettingsGroup title={m.control_browser_session()}>
+      <SettingsRow title={browser.client} description={m.control_browser_session_owner()}>
+        <Button
+          disabled={!!session?.busy || browser.stopping}
+          pending={browser.stopping}
+          onclick={() => void session?.stopBrowser(browser.id)}
+        >
+          {browser.stopping ? m.control_browser_stopping() : m.control_browser_stop()}
+        </Button>
+      </SettingsRow>
+      {#each browser.tabs as tab (tab.id)}
+        <SettingsRow title={tab.host ?? m.control_browser_blank_tab()}>
+          <span class="controlled">{m.control_browser_controlled()}</span>
+        </SettingsRow>
+      {/each}
+    </SettingsGroup>
+  {/if}
   <SettingsGroup title={m.control_connected()}>
     {#each snapshot.clients as client (client.id)}
       <div class="client">
@@ -153,7 +183,7 @@
           <h3><bdi>{client.name}</bdi></h3>
           <p>{scopeSentence(client.scopes)}</p>
           <p class="usage">
-            {#if client.connected}<span class="dot" aria-hidden="true"></span>{m.control_live()} ·
+            {#if client.connected}{m.control_live()} ·
             {/if}
             {lastUsed(client.last_used)}
           </p>
@@ -177,7 +207,11 @@
           <li>
             <div>
               <bdi>{names.get(row.client) ?? row.client}</bdi>
-              <code>{row.action}</code>
+              {#if browserActions[row.action]}
+                <span>{browserActions[row.action]?.()}</span>
+              {:else}
+                <code>{row.action}</code>
+              {/if}
             </div>
             <div class="audit-right">
               <span>{row.outcome === "ok" ? m.control_action_ok() : row.outcome}</span>
@@ -262,11 +296,9 @@
     padding-block-start: 3px;
   }
 
-  .dot {
-    inline-size: 6px;
-    block-size: 6px;
-    border-radius: 50%;
-    background: var(--color-state-running);
+  .controlled {
+    color: var(--color-muted);
+    font-size: var(--text-label);
   }
 
   .audit,

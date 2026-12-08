@@ -32,6 +32,7 @@ afterEach(() => {
 const empty: ControlSettingsV1 = {
   cli_command: "zephium",
   cli: { installed: false, version: null, browser_access: false },
+  browser: null,
   clients: [],
   recent_actions: [],
 };

@@ -6,6 +6,7 @@ import { ControlSettings } from "../index";
 const native = vi.hoisted(() => ({
   settings: vi.fn(),
   revoke: vi.fn(),
+  stop: vi.fn(),
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -16,6 +17,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     }),
     controlSettings: native.settings,
     controlRevoke: native.revoke,
+    controlStopBrowser: native.stop,
   });
 });
 
@@ -24,6 +26,7 @@ afterEach(() => vi.resetAllMocks());
 test("Settings shows scope, usage and recent actions and removes only a settled revocation", async () => {
   const snapshot: ControlSettingsV1 = {
     cli_command: "zephium",
+    browser: null,
     cli: { installed: false, version: "1.0.0", browser_access: false },
     clients: [
       {
@@ -70,4 +73,33 @@ test("Settings shows scope, usage and recent actions and removes only a settled 
     ["profile", "editor"],
     ["profile", "editor"],
   ]);
+});
+
+test("A signed-out browser session stays visible until Zephium settles the stop", async () => {
+  const snapshot: ControlSettingsV1 = {
+    cli_command: "zephium",
+    browser: {
+      id: "lease",
+      client: "Codex",
+      stopping: false,
+      tabs: [{ id: "docs", host: "developer.mozilla.org" }],
+    },
+    cli: { installed: true, version: "1.0.5", browser_access: true },
+    clients: [],
+    recent_actions: [],
+  };
+  native.settings.mockResolvedValue({ status: "ok", data: snapshot });
+  native.stop.mockResolvedValue({
+    status: "ok",
+    data: { ...snapshot, browser: { ...snapshot.browser, stopping: true } },
+  });
+  const screen = await render(ControlSettings, { profile: "profile" });
+  await expect.element(screen.getByText("Agent-controlled")).toBeVisible();
+  await screen.getByRole("button", { name: "Stop session" }).click();
+  await expect.element(screen.getByRole("button", { name: "Stopping…" })).toBeDisabled();
+  expect(native.stop).toHaveBeenCalledWith("profile", "lease");
+
+  native.settings.mockResolvedValue({ status: "ok", data: { ...snapshot, browser: null } });
+  window.dispatchEvent(new CustomEvent("zephium:control-settings-changed", { detail: "profile" }));
+  await expect.element(screen.getByText("Agent-controlled")).not.toBeInTheDocument();
 });

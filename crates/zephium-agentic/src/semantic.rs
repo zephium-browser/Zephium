@@ -271,6 +271,13 @@ pub enum SemanticRole {
     FrameBoundary,
 }
 
+impl SemanticRole {
+    /// Stable role label used by the semantic wire projections.
+    pub fn label(self) -> &'static str {
+        crate::semantic_model::role_label(self)
+    }
+}
+
 /// Valid HTML/ARIA heading level.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SemanticHeadingLevel(u8);
