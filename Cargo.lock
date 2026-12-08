@@ -8137,6 +8137,7 @@ dependencies = [
  "brotli-decompressor",
  "dom_query 0.28.0",
  "flate2",
+ "httpdate",
  "proptest",
  "psl",
  "reqwest",

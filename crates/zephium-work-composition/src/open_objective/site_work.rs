@@ -941,6 +941,41 @@ pub(crate) fn reading_wall(observation: &SemanticObservation) -> Option<AgentBro
     }
 }
 
+pub(crate) fn read_block(observation: &SemanticObservation) -> Option<WorkReadFailure> {
+    let top = observation.frames().first()?;
+    if top.nodes().len() > 24 {
+        return None;
+    }
+    top.nodes()
+        .iter()
+        .filter(|node| node.role() == SemanticRole::Heading)
+        .find_map(|node| {
+            let title = node.name().or_else(|| node.text())?.as_str().trim();
+            if [
+                "Too Many Requests",
+                "429 Too Many Requests",
+                "503 Service Unavailable",
+            ]
+            .iter()
+            .any(|label| title.eq_ignore_ascii_case(label))
+            {
+                Some(WorkReadFailure::RateLimited)
+            } else if ["Access Denied", "Request Blocked", "403 Forbidden"]
+                .iter()
+                .any(|label| title.eq_ignore_ascii_case(label))
+            {
+                Some(WorkReadFailure::Denied)
+            } else if ["Before you continue", "Consent required"]
+                .iter()
+                .any(|label| title.eq_ignore_ascii_case(label))
+            {
+                Some(WorkReadFailure::Consent)
+            } else {
+                None
+            }
+        })
+}
+
 /// Titles a challenge widget's own frame carries. The frame is never read;
 /// its title alone says a person has to pass it.
 const EMBEDDED_CHALLENGE_TITLES: [&str; 5] = [
@@ -1515,6 +1550,7 @@ pub(crate) enum Receipt {
 
 #[derive(Default)]
 struct GateState {
+    public_research: bool,
     site: String,
     allow_edits: bool,
     /// Typing on this site waits for the person; see `Consequence::Type`.
@@ -1713,6 +1749,11 @@ impl SiteGate {
     pub(crate) fn signed_in_elsewhere(&self) -> bool {
         self.state().signed_in_elsewhere
     }
+    pub(crate) fn public_research(self, public: bool) -> Self {
+        self.state().public_research = public;
+        self
+    }
+
     pub(crate) fn pressed_consent(&self) -> bool {
         self.state().consent_pressed
     }
@@ -2096,6 +2137,14 @@ impl AgentWorkLocalActionPolicy for SiteWorkPolicy {
 
     fn patient_checks(&self) -> bool {
         true
+    }
+
+    fn allows_access_handoff(&self) -> bool {
+        !self.gate.state().public_research
+    }
+
+    fn read_block(&self, observation: &SemanticObservation) -> Option<WorkReadFailure> {
+        read_block(observation)
     }
 
     fn human_wall(&self, observation: &SemanticObservation) -> Option<AgentBrowserHumanReason> {

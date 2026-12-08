@@ -98,6 +98,7 @@ pub(crate) struct LeadRun {
     pub probe: WorkAttemptProbe,
     pub handle: crate::Handle,
     pub profile: ProfileId,
+    pub site_continuation: Option<crate::work_sites::SiteContinuation>,
     pub grant: WorkAgentGrantV1,
     /// Folders this run may read, the request's own first; a folder the
     /// person allows mid-run joins them.
@@ -166,6 +167,7 @@ impl LeadRun {
             probe,
             handle,
             profile,
+            site_continuation: None,
             grant,
             folders: Mutex::new({
                 let mut folders = Folders {

@@ -12,6 +12,7 @@ import type {
   WorkPageV1,
   WorkArtifactDataV1,
   WorkContextSelectionV1,
+  WorkSignedInV1,
 } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
 import { observe } from "$shared/lib/observe";
@@ -438,7 +439,13 @@ export class WorkSession {
   private async beginRun(
     scope: ContinuationScope,
     context: WorkContextSelectionV1 | null,
-    options: { private?: boolean; skill?: string | null; draft?: string; desk?: string | null },
+    options: {
+      private?: boolean;
+      skill?: string | null;
+      draft?: string;
+      desk?: string | null;
+      signedIn?: WorkSignedInV1;
+    },
   ): Promise<ContinuationResult> {
     const notStarted = { accepted: false, operation: null, failure: "unavailable" };
     if (!this.sameContinuation(scope) || this.pending || this.operations.busy(scope.work))
@@ -457,6 +464,7 @@ export class WorkSession {
     const operation = await this.operations.begin(
       {
         kind: "run",
+        ...(options.signedIn ? { signed_in: options.signedIn } : {}),
         ...(context ? { context } : {}),
         command: {
           version: 1,
@@ -487,7 +495,12 @@ export class WorkSession {
   async continueWith(
     text: string,
     context: WorkContextSelectionV1 | null = null,
-    options: { private?: boolean; draft?: string; desk?: string | null } = {},
+    options: {
+      private?: boolean;
+      draft?: string;
+      desk?: string | null;
+      signedIn?: WorkSignedInV1;
+    } = {},
   ): Promise<boolean> {
     const scope = this.continuationScope();
     return scope ? (await this.continueRequest(scope, text, context, options)).accepted : false;
@@ -496,7 +509,12 @@ export class WorkSession {
     scope: ContinuationScope,
     text: string,
     context: WorkContextSelectionV1 | null = null,
-    options: { private?: boolean; draft?: string; desk?: string | null } = {},
+    options: {
+      private?: boolean;
+      draft?: string;
+      desk?: string | null;
+      signedIn?: WorkSignedInV1;
+    } = {},
   ): Promise<ContinuationResult> {
     const message = text.trim();
     const notStarted = () => ({

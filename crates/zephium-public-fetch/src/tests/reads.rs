@@ -356,21 +356,22 @@ async fn each_status_class_is_refused_by_class() {
             _ => reply("200 OK", &[]),
         }
     });
-    let (reader, _) = reader();
+
     for (path, refusal) in [
-        ("/401", StatusRefusal::Denied),
+        ("/401", StatusRefusal::LoginRequired),
         ("/403", StatusRefusal::Denied),
         ("/429", StatusRefusal::RateLimited),
         ("/404", StatusRefusal::Client),
         ("/410", StatusRefusal::Client),
         ("/500", StatusRefusal::Server),
-        ("/503", StatusRefusal::Server),
+        ("/503", StatusRefusal::RateLimited),
         ("/204", StatusRefusal::Unexpected),
         ("/300", StatusRefusal::Unexpected),
         ("/cf", StatusRefusal::Challenge),
         ("/cf-ok", StatusRefusal::Challenge),
         ("/waf", StatusRefusal::Challenge),
     ] {
+        let (reader, _) = self::reader();
         assert_eq!(
             reader.read(html(server.url(path))).await,
             Err(ReadRefusal::Status(refusal)),
@@ -1152,20 +1153,25 @@ async fn cross_host_redirect_releases_global_capacity_before_waiting() {
 }
 
 #[tokio::test]
-async fn map_backoff_stops_only_the_responding_host_in_this_session() {
+async fn rate_limits_stop_map_work_spread_and_render_on_the_responding_origin() {
     for status in ["429 Too Many Requests", "503 Service Unavailable"] {
-        let server = Server::start(move |_| Reply::Keep(response(status, &[], b"")));
+        let server =
+            Server::start(move |_| Reply::Keep(response(status, &[("Retry-After", "120")], b"")));
+        let other = Server::start(|_| ok("text/html", PAGE));
         let (reader, _) = reader();
-        let session = reader.session().with_map_budget(1024 * 1024);
-        for path in ["/first", "/again"] {
-            assert!(matches!(
-                session.read(html(server.url(path))).await,
-                Err(ReadRefusal::Status(StatusRefusal::RateLimited))
-            ));
-        }
+        let refusal = ReadRefusal::Status(StatusRefusal::RateLimited);
+        let map = reader.session().with_map_budget(1024 * 1024);
+        let work = reader.session().with_map_budget(1024 * 1024);
+        let spread = reader.session();
+        assert_eq!(map.read(html(server.url("/first"))).await, Err(refusal));
+        assert_eq!(work.read(html(server.url("/work"))).await, Err(refusal));
+        assert_eq!(spread.read(html(server.url("/spread"))).await, Err(refusal));
+        assert_eq!(
+            reader.admit_render(&server.url("/render"), false).await,
+            Err(refusal)
+        );
+        assert!(spread.read(html(other.url("/other-origin"))).await.is_ok());
         assert_eq!(server.seen().len(), 1);
-        let _ = reader.read(html(server.url("/new"))).await;
-        assert_eq!(server.seen().len(), 2);
     }
 }
 

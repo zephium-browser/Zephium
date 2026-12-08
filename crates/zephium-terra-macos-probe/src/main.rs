@@ -602,8 +602,6 @@ impl ProbeFailure {
         match kind {
             AgentBrowserToolKind::Navigate => "navigate",
             AgentBrowserToolKind::Back => "back",
-            AgentBrowserToolKind::Forward => "forward",
-            AgentBrowserToolKind::Reload => "reload",
             AgentBrowserToolKind::Snapshot => "snapshot",
             AgentBrowserToolKind::Locate => "locate",
             AgentBrowserToolKind::Act => "act",

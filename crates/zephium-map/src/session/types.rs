@@ -137,12 +137,16 @@ pub enum Failure {
     NoResults,
     Limit,
     ContentType,
+    LoginRequired,
+    Denied,
 }
 impl From<Wall> for Failure {
     fn from(w: Wall) -> Self {
         match w {
             Wall::Challenge => Self::Challenge,
             Wall::Consent => Self::Consent,
+            Wall::LoginRequired => Self::LoginRequired,
+            Wall::Denied => Self::Denied,
             Wall::NoResults => Self::NoResults,
             Wall::Unreadable => Self::Unreadable,
         }

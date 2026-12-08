@@ -156,7 +156,9 @@ impl Fetcher for PublicIo {
                 .await
                 .map(|body| fetch_result(body, request.expect))
                 .map_err(|refusal| match refusal {
-                    ReadRefusal::Status(StatusRefusal::Denied) if work_policy_file => {
+                    ReadRefusal::Status(StatusRefusal::Denied | StatusRefusal::LoginRequired)
+                        if work_policy_file =>
+                    {
                         Failure::Robots
                     }
                     other => failure(other),
@@ -224,16 +226,16 @@ fn fetch_result(body: PublicBody, expect: Expect) -> FetchResult {
     }
 }
 
-pub(crate) fn failure(refusal: ReadRefusal) -> Failure {
+pub fn failure(refusal: ReadRefusal) -> Failure {
     use ReadRefusal as R;
     use StatusRefusal as S;
     match refusal {
         R::NotPublicHttps | R::RedirectRefused | R::TooManyRedirects | R::DnsRefused => {
             Failure::External
         }
-        R::ProxyUnsupported | R::RouteChanged | R::Transport | R::Status(S::Denied) => {
-            Failure::Unavailable
-        }
+        R::ProxyUnsupported | R::RouteChanged | R::Transport => Failure::Unavailable,
+        R::Status(S::Denied) => Failure::Denied,
+        R::Status(S::LoginRequired) => Failure::LoginRequired,
         R::Timeout(_) => Failure::Timeout,
         R::Status(S::Client) => Failure::Client,
         R::Status(S::RateLimited) => Failure::Backoff,
@@ -315,7 +317,7 @@ mod tests {
             F::Timeout,
             F::Timeout,
             F::Timeout,
-            F::Unavailable,
+            F::Denied,
             F::Backoff,
             F::Challenge,
             F::Client,
@@ -326,6 +328,7 @@ mod tests {
             F::Limit,
             F::Unreadable,
             F::Unavailable,
+            F::LoginRequired,
         ];
         assert_eq!(ReadRefusal::ALL.map(failure), expected);
     }

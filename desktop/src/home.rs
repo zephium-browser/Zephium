@@ -822,14 +822,17 @@ impl HomeMaps for HostPort {
                 page: page.clone(),
                 stats: ledger.reads.clone(),
             }),
-            None => Arc::new(ShellResults {
-                desk: None,
-                dispatch: self.0.dispatch.clone(),
-                map: start.map,
-                engine: start.engine,
-                query: start.query.clone(),
-                budgets: results::Budgets::default(),
-                stats: ledger.reads.clone(),
+            None => Arc::new(results::MapResults {
+                public: public.clone(),
+                opened: ShellResults {
+                    desk: None,
+                    dispatch: self.0.dispatch.clone(),
+                    map: start.map,
+                    engine: start.engine,
+                    query: start.query.clone(),
+                    budgets: results::Budgets::default(),
+                    stats: ledger.reads.clone(),
+                },
             }),
         };
         let io = Io {
@@ -932,7 +935,10 @@ impl HomeMaps for HostPort {
             Some(MapChange::End {
                 outcome:
                     wire::MapOutcome::Failed {
-                        failure: wire::MapFailure::Challenge | wire::MapFailure::Consent,
+                        failure:
+                            wire::MapFailure::Challenge
+                            | wire::MapFailure::Consent
+                            | wire::MapFailure::LoginRequired,
                     },
                 ..
             }) => ResultsState::NeedsPerson,

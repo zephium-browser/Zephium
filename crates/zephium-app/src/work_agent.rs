@@ -666,6 +666,7 @@ struct WorkSearchOutcomeOwned {
     record: Option<WorkProviderSearchRecordV1>,
     /// Why the search could not be run at all, for the diagnostic.
     error: Option<WorkError>,
+    wall: Option<WorkReadFailure>,
 }
 
 impl Driver {
@@ -1460,6 +1461,10 @@ impl Driver {
                 .map(|((id, scope, limits), opened)| {
                     let probe = self.probe.clone();
                     Box::pin(async move {
+                        let wall = match &opened {
+                            Some((Some(WorkSearchPage::Wall(wall)), _)) => Some(wall.reason()),
+                            _ => None,
+                        };
                         let (outcome, page_usage) = match opened {
                             Some((page, usage)) => (
                                 probe.run_search_on_page(search, &scope, page, limits).await,
@@ -1484,6 +1489,7 @@ impl Driver {
                                     note: outcome.note,
                                     record: outcome.record,
                                     error: None,
+                                    wall,
                                 },
                                 // Nothing was sent: a failed step, not a lost one.
                                 Err(error) => {
@@ -1496,6 +1502,7 @@ impl Driver {
                                         note: Some("The search could not be run"),
                                         record: None,
                                         error: Some(error),
+                                        wall,
                                     }
                                 }
                             },
@@ -1632,6 +1639,7 @@ impl Driver {
                     Some(WorkSearchPage::Wall(WorkSearchWall::Consent)) => "consent",
                     Some(WorkSearchPage::Wall(WorkSearchWall::NoResults)) => "no_results",
                     Some(WorkSearchPage::Wall(WorkSearchWall::Unreadable)) => "unreadable",
+                    Some(WorkSearchPage::Wall(WorkSearchWall::Blocked(_))) => "blocked",
                     None => "unopened",
                 }
             ));
@@ -1963,7 +1971,8 @@ impl Driver {
                                     "A search failed: {note}. Try one differently worded search or read a listed page."
                                 ));
                             }
-                            let note = match outcome.note {
+                            let note = outcome.wall.map(WorkReadFailure::note).or(outcome.note);
+                            let note = match note {
                                 Some(note) => note,
                                 None => self.why_stopped().await.unwrap_or(INTERRUPTED),
                             };
@@ -1974,7 +1983,10 @@ impl Driver {
                                 vec![],
                                 None,
                                 Some(note.into()),
-                                None,
+                                outcome.wall.map(|reason| WorkStepMeasurementsV1 {
+                                    outcome: Some(WorkPageOutcomeV1::ReadBlocked { reason }),
+                                    ..Default::default()
+                                }),
                             )
                             .await?;
                         }
@@ -1995,7 +2007,38 @@ impl Driver {
                             self.report(WorkAgentDiagnostic::HeldBack);
                             self.notice(HELD_BACK);
                         }
-                        let measurements = outcome.measurements;
+                        let mut measurements = outcome.measurements;
+                        if self.lead
+                            && !self.grant.private
+                            && !signed_in
+                            && outcome.status == WorkStepStatus::Failed
+                        {
+                            if let Some(measured) = measurements.as_mut().filter(|m| {
+                                m.outcome
+                                    .is_some_and(WorkPageOutcomeV1::allows_site_continuation)
+                            }) {
+                                let state = self.probe.runtime_projection().await?;
+                                measured.site_session_offer = state.work.objective_author
+                                    == zephium_core::work::WorkAuthor::User
+                                    && state
+                                        .executions
+                                        .iter()
+                                        .find(|execution| execution.id == self.probe.execution())
+                                        .and_then(|execution| {
+                                            execution.steps.iter().find(|step| step.id == id)
+                                        })
+                                        .and_then(|step| match &step.kind {
+                                            WorkStepKindV1::Read { url, .. } => {
+                                                crate::work_sites::continuation_target(
+                                                    &state.work.objective,
+                                                    url,
+                                                )
+                                            }
+                                            _ => None,
+                                        })
+                                        .is_some();
+                            }
+                        }
                         let usage = if outcome.status == WorkStepStatus::OutcomeUnknown {
                             None
                         } else {
@@ -2622,6 +2665,10 @@ impl WorkPartDriver {
     /// The sites among this driver's page tasks whose entry the run has not
     /// decided and that would ask the person first; the rest are decided now
     /// exactly as a page task would decide them.
+    pub(crate) fn set_site_continuation(&mut self, grant: crate::work_sites::SiteContinuation) {
+        self.0.sites.set_continuation(grant);
+    }
+
     pub(crate) async fn undecided_entries(&mut self, sites: Vec<String>) -> Vec<String> {
         let present = crate::work_context::sessions_present(self.0.profile, sites.clone()).await;
         sites
@@ -2982,6 +3029,7 @@ fn page_failure_notice(note: &str, outcome: Option<WorkPageOutcomeV1>) -> String
     let recovery = match outcome {
         Some(WorkPageOutcomeV1::NeedsSignIn) => "The person needs to sign in on the requested site. Keep the sign-in need visible and wait for that handoff; do not retry blindly.",
         Some(WorkPageOutcomeV1::NeedsCheck) => "The person needs to pass the check on the requested site. Keep that need visible and wait for the handoff; do not try other URLs on the site.",
+        Some(WorkPageOutcomeV1::ReadBlocked { .. }) => "Keep the site’s reason visible and continue with other evidence when possible. Do not retry the same blocked page.",
         Some(WorkPageOutcomeV1::NeedsInteraction) => "The page task needs manual interaction. State what could not be completed automatically; this outcome does not establish a sign-in or human-check wall.",
         Some(WorkPageOutcomeV1::Refused { .. }) => "Work could not execute this page step. Report the recorded failure accurately; do not blame the site or claim the task completed.",
         _ => "Keep the unfinished assignment explicit. Continue independent work where possible, without claiming this task completed.",

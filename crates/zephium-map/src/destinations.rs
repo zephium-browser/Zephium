@@ -9,7 +9,6 @@ pub const SEARCH_DESTINATIONS: usize = 20;
 /// Every destination is read at once: each card shows what is inside its page.
 pub const EAGER_GLANCES: usize = MAX_DESTINATIONS;
 /// A first results page shorter than this reads the second one too.
-pub const TOP_UP_BELOW: usize = 12;
 pub const MAX_SUBLINKS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

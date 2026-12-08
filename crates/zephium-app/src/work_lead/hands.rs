@@ -328,6 +328,9 @@ where
             part,
         )
         .await;
+        if let Some(grant) = &run.site_continuation {
+            driver.set_site_continuation(grant.clone());
+        }
         if let Ok(projection) = run.probe.runtime_projection().await {
             if projection.executions.iter().any(|execution| {
                 execution

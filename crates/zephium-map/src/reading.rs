@@ -469,7 +469,7 @@ pub fn work_reading(doc: &Doc) -> Option<Reading> {
 }
 
 fn reading_at_least(doc: &Doc, minimum: usize) -> Option<(Option<Reading>, glance::Glance)> {
-    if crate::site::challenge(doc) {
+    if crate::site::access_wall(doc).is_some() {
         return None;
     }
     let content = Content::new(doc);

@@ -1,21 +1,29 @@
 //! Anonymous Work reads share the map's route, robots policy and transfer limits.
 use crate::{media, PublicIo};
 use std::time::Duration;
-use url::Url;
+use url::{Origin, Url};
 use zephium_core::{
     search::SearchEngine,
-    work::search::{WorkSearchHit, WorkSearchPage, WorkSearchWall},
+    work::{
+        runtime::WorkReadFailure,
+        search::{WorkSearchHit, WorkSearchPage, WorkSearchWall},
+    },
 };
 use zephium_map::{reading::Block, session::Failure, Doc, DocLimits, ResultsRead, Wall};
 use zephium_public_fetch::PublicReader;
 
 pub const DEADLINE: Duration = Duration::from_secs(15);
 
-pub enum Read<T> {
+pub struct Read<T> {
+    pub origin: Origin,
+    pub outcome: Outcome<T>,
+}
+
+pub enum Outcome<T> {
     Ready(T),
     Redirect(Url),
-    Render,
-    Refused,
+    Render(WorkReadFailure),
+    Blocked(WorkReadFailure),
 }
 
 pub struct Article {
@@ -24,14 +32,38 @@ pub struct Article {
     pub partial: bool,
 }
 
-fn outcome<T>(result: Result<T, Failure>, redirect: Option<&Url>) -> Read<T> {
-    if let Some(target) = redirect {
-        return Read::Redirect(target.clone());
+pub fn reason(failure: Failure) -> WorkReadFailure {
+    match failure {
+        Failure::LoginRequired => WorkReadFailure::LoginRequired,
+        Failure::Consent => WorkReadFailure::Consent,
+        Failure::Challenge => WorkReadFailure::Challenge,
+        Failure::Backoff => WorkReadFailure::RateLimited,
+        Failure::Denied => WorkReadFailure::Denied,
+        Failure::Unreadable => WorkReadFailure::Unreadable,
+        Failure::ContentType => WorkReadFailure::ContentType,
+        Failure::NoResults => WorkReadFailure::NoResults,
+        Failure::Robots => WorkReadFailure::Robots,
+        Failure::External => WorkReadFailure::OutsideScope,
+        Failure::Missing | Failure::Client => WorkReadFailure::NotFound,
+        Failure::Offline | Failure::Server | Failure::Unavailable => WorkReadFailure::Unavailable,
+        Failure::Timeout => WorkReadFailure::Timeout,
+        Failure::Limit => WorkReadFailure::ResourceLimit,
+        Failure::Cancelled => WorkReadFailure::Cancelled,
     }
-    match result {
-        Ok(value) => Read::Ready(value),
-        Err(Failure::Unreadable | Failure::ContentType | Failure::Robots) => Read::Render,
-        Err(_) => Read::Refused,
+}
+
+fn outcome<T>(url: &Url, result: Result<T, Failure>, redirect: Option<&Url>) -> Read<T> {
+    let outcome = match (result, redirect) {
+        (_, Some(target)) => Outcome::Redirect(target.clone()),
+        (Ok(value), None) => Outcome::Ready(value),
+        (Err(failure @ (Failure::Unreadable | Failure::ContentType | Failure::Robots)), None) => {
+            Outcome::Render(reason(failure))
+        }
+        (Err(failure), None) => Outcome::Blocked(reason(failure)),
+    };
+    Read {
+        origin: url.origin(),
+        outcome,
     }
 }
 
@@ -67,51 +99,48 @@ pub async fn results(
     query: &str,
 ) -> Read<WorkSearchPage> {
     let Ok(query) = zephium_map::read_query(query) else {
-        return Read::Refused;
+        return Read {
+            origin: url.origin(),
+            outcome: Outcome::Blocked(WorkReadFailure::InvalidQuery),
+        };
     };
     let io = PublicIo::for_work_document(reader, url);
-    let result = read(&io, url, DocLimits::RESULTS, move |doc| {
-        Ok(
-            match zephium_map::read_results(engine, doc.page().host_str(), &query, doc) {
-                ResultsRead::FirstLayer { layer } => WorkSearchPage::Results(
-                    layer
-                        .organic
-                        .into_iter()
-                        .filter(|row| public_citation(&row.url))
-                        .take(8)
-                        .map(|row| WorkSearchHit {
-                            url: row.url.to_string(),
-                            title: row.title,
-                            snippet: row.snippet,
-                        })
-                        .collect(),
-                ),
-                ResultsRead::Wall { wall } => WorkSearchPage::Wall(match wall {
-                    Wall::Challenge => WorkSearchWall::Challenge,
-                    Wall::Consent => WorkSearchWall::Consent,
-                    Wall::NoResults => WorkSearchWall::NoResults,
-                    Wall::Unreadable => WorkSearchWall::Unreadable,
-                }),
-            },
-        )
-    })
-    .await
-    .or_else(|failure| match failure {
-        Failure::Challenge => Ok(WorkSearchPage::Wall(WorkSearchWall::Challenge)),
-        Failure::Consent => Ok(WorkSearchPage::Wall(WorkSearchWall::Consent)),
-        Failure::NoResults => Ok(WorkSearchPage::Wall(WorkSearchWall::NoResults)),
-        other => Err(other),
-    });
-    match result {
-        Ok(WorkSearchPage::Wall(WorkSearchWall::Unreadable)) => Read::Render,
-        Ok(WorkSearchPage::Results(ref hits)) if hits.is_empty() => Read::Render,
-        other => outcome(other, io.refused_redirect()),
-    }
+    let result = read(
+        &io,
+        url,
+        DocLimits::RESULTS,
+        move |doc| match zephium_map::read_results(engine, doc.page().host_str(), &query, doc) {
+            ResultsRead::FirstLayer { layer } => {
+                let hits: Vec<_> = layer
+                    .organic
+                    .into_iter()
+                    .filter(|row| public_citation(&row.url))
+                    .take(8)
+                    .map(|row| WorkSearchHit {
+                        url: row.url.to_string(),
+                        title: row.title,
+                        snippet: row.snippet,
+                    })
+                    .collect();
+                if hits.is_empty() {
+                    return Err(Failure::Unreadable);
+                }
+                Ok(WorkSearchPage::Results(hits))
+            }
+            ResultsRead::Wall {
+                wall: Wall::NoResults,
+            } => Ok(WorkSearchPage::Wall(WorkSearchWall::NoResults)),
+            ResultsRead::Wall { wall } => Err(wall.into()),
+        },
+    )
+    .await;
+    outcome(url, result, io.refused_redirect())
 }
 
 pub async fn article(reader: &PublicReader, url: &Url) -> Read<Article> {
     let io = PublicIo::for_work_document(reader, url);
     outcome(
+        url,
         read(&io, url, DocLimits::ARTICLE, article_text).await,
         io.refused_redirect(),
     )
@@ -181,22 +210,78 @@ fn article_text(doc: &Doc) -> Result<Article, Failure> {
 mod tests {
     use super::*;
     #[test]
-    fn only_a_reader_policy_or_unreadable_document_requests_native_fallback() {
-        for failure in [Failure::Robots, Failure::Unreadable, Failure::ContentType] {
-            assert!(matches!(outcome::<()>(Err(failure), None), Read::Render));
-        }
-        for failure in [
-            Failure::External,
-            Failure::Timeout,
-            Failure::Backoff,
-            Failure::Limit,
+    fn read_outcomes_keep_the_origin_and_reason() {
+        let origin = Url::parse("https://example.com:8443/read?q=value").unwrap();
+        for (failure, expected) in [
+            (Failure::LoginRequired, WorkReadFailure::LoginRequired),
+            (Failure::Consent, WorkReadFailure::Consent),
+            (Failure::Challenge, WorkReadFailure::Challenge),
+            (Failure::Backoff, WorkReadFailure::RateLimited),
+            (Failure::Denied, WorkReadFailure::Denied),
         ] {
-            assert!(matches!(outcome::<()>(Err(failure), None), Read::Refused));
+            let read = outcome::<()>(&origin, Err(failure), None);
+            assert_eq!(read.origin, origin.origin());
+            assert!(matches!(read.outcome, Outcome::Blocked(reason) if reason == expected));
         }
-        let next = Url::parse("https://example.com/next").unwrap();
+        for failure in [Failure::Robots, Failure::Unreadable, Failure::ContentType] {
+            assert!(matches!(
+                outcome::<()>(&origin, Err(failure), None).outcome,
+                Outcome::Render(_)
+            ));
+        }
+        assert!(matches!(
+            outcome(&origin, Ok(42), None).outcome,
+            Outcome::Ready(42)
+        ));
+        let next = Url::parse("https://example.org/next").unwrap();
         assert!(
-            matches!(outcome::<()>(Err(Failure::External), Some(&next)), Read::Redirect(url) if url == next)
+            matches!(outcome::<()>(&origin, Err(Failure::External), Some(&next)).outcome, Outcome::Redirect(url) if url == next)
         );
+    }
+
+    #[tokio::test]
+    async fn article_fixture_reads_stop_at_access_walls_before_extraction() {
+        struct Fixture(&'static str);
+        impl crate::Fetcher for Fixture {
+            fn fetch(
+                &self,
+                req: crate::FetchRequest,
+            ) -> crate::Reading<Result<zephium_map::session::FetchResult, Failure>> {
+                let (content_type, body) = if req.url.path() == "/robots.txt" {
+                    ("text/plain", "User-agent: *\nAllow: /")
+                } else {
+                    ("text/html", self.0)
+                };
+                Box::pin(async move {
+                    Ok(zephium_map::session::FetchResult {
+                        final_url: req.url,
+                        content_type: content_type.into(),
+                        charset: None,
+                        bytes: body.as_bytes().to_vec(),
+                        truncated: false,
+                    })
+                })
+            }
+        }
+        let url = Url::parse("https://example.com/article").unwrap();
+        for (html, expected) in [
+            ("<title>Sign in</title><form><input type='password'><button>Sign in</button></form>", Failure::LoginRequired),
+            ("<h1>Before you continue</h1><button>Reject all</button>", Failure::Consent),
+            ("<title>Just a moment</title><h1>Verify you are human</h1>", Failure::Challenge),
+            ("<title>Access denied</title><h1>Access denied</h1>", Failure::Denied),
+            ("<main><p>Loading</p></main>", Failure::Unreadable),
+        ] {
+            let result = read(&Fixture(html), &url, DocLimits::ARTICLE, article_text).await;
+            assert_eq!(result.err(), Some(expected), "{html}");
+        }
+        let readable = "<title>Repair guide</title><main><article><h1>Repair guide</h1><p>Install the drive in an external USB enclosure to get started. The enclosure connects to the computer with the short cable provided in the box.</p><p>Copy your files once the drive appears in the sidebar.</p></article></main>";
+        let article = read(&Fixture(readable), &url, DocLimits::ARTICLE, article_text)
+            .await
+            .unwrap();
+        assert!(article
+            .paragraphs
+            .iter()
+            .any(|text| text.contains("external USB enclosure")));
     }
 
     #[tokio::test]

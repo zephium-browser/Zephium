@@ -21,4 +21,4 @@ pub use page::{
     awaits_results, inspect_results, parse as parse_results_page, ResultsInspection,
     MAX_RESULTS_PAGE_BYTES, MAX_RESULTS_SOURCE_BYTES,
 };
-pub use public::PublicIo;
+pub use public::{failure as public_failure, PublicIo};

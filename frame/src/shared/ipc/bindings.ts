@@ -3770,7 +3770,7 @@ export type MapEntry_Serialize = {
 
 export type MapFact = { kind: "price"; amount: string; currency: string } | { kind: "price_range"; low: string; high: string; currency: string } | { kind: "rating"; tenths: number; count: number | null } | { kind: "duration"; seconds: number } | { kind: "date"; which: MapDateFact; date: string } | { kind: "location"; value: string } | { kind: "author"; value: string } | { kind: "in_stock"; value: boolean } | { kind: "version"; value: string };
 
-export type MapFailure = "offline" | "cancelled" | "blocked" | "challenge" | "consent" | "no_results" | "unreadable" | "unavailable" | "timeout" | "limit" | "missing";
+export type MapFailure = "offline" | "cancelled" | "blocked" | "challenge" | "consent" | "login_required" | "rate_limited" | "denied" | "no_results" | "unreadable" | "unavailable" | "timeout" | "limit" | "missing";
 
 export type MapGlance = MapGlance_Serialize | MapGlance_Deserialize;
 
@@ -9111,9 +9111,20 @@ signed_in?: WorkSignedInV1 }) & { request?: never } | ({ kind: "plan"; request: 
 export type WorkOutputReview = "mechanical" | "source_mapped_needs_review" | "user_acceptance";
 
 /**  A page item read under a grant: the canvas draws the account badge. */
-export type WorkPageAccountV1 = {
+export type WorkPageAccountV1 = WorkPageAccountV1_Serialize | WorkPageAccountV1_Deserialize;
+
+/**  A page item read under a grant: the canvas draws the account badge. */
+export type WorkPageAccountV1_Deserialize = {
 	host: string,
 	badge: boolean,
+	task_only?: boolean,
+};
+
+/**  A page item read under a grant: the canvas draws the account badge. */
+export type WorkPageAccountV1_Serialize = {
+	host: string,
+	badge: boolean,
+	task_only?: boolean,
 };
 
 export type WorkPageFailureStageV1 = "admission" | "observation" | "action" | "navigation" | "extraction" | "provider" | "storage" | "runtime";
@@ -9136,7 +9147,7 @@ export type WorkPageImageDisclosureV1 =
 /**  An exact site screenshot consent authorized the exact image. */
 "site_consent";
 
-export type WorkPageOutcomeV1 = { kind: "completed" } | { kind: "incomplete" } | { kind: "needs_sign_in" } | { kind: "needs_check" } | { kind: "needs_approval" } | { kind: "needs_interaction" } | { kind: "too_many_steps" } | { kind: "redirected" } | { kind: "refused"; stage: WorkPageFailureStageV1 } | { kind: "site_error" } | { kind: "cancelled" } | { kind: "outcome_unknown" };
+export type WorkPageOutcomeV1 = { kind: "completed" } | { kind: "incomplete" } | { kind: "needs_sign_in" } | { kind: "needs_check" } | { kind: "needs_approval" } | { kind: "needs_interaction" } | { kind: "too_many_steps" } | { kind: "redirected" } | { kind: "refused"; stage: WorkPageFailureStageV1 } | { kind: "read_blocked"; reason: WorkReadFailure } | { kind: "site_error" } | { kind: "cancelled" } | { kind: "outcome_unknown" };
 
 /**
  *  A page one browser step opened, with its newest bounded frame for the
@@ -9872,6 +9883,8 @@ export type WorkRatingV1_Serialize = {
 	count?: number | null,
 };
 
+export type WorkReadFailure = "login_required" | "consent" | "challenge" | "rate_limited" | "denied" | "unreadable" | "content_type" | "no_results" | "robots" | "outside_scope" | "not_found" | "unavailable" | "timeout" | "resource_limit" | "cancelled" | "invalid_query";
+
 export type WorkRecordMediaOriginV1 =
 /**  Exact anonymous HTTPS source, retrieved under the original public-read grant. */
 "public_fetch" | "native_fetch" | "native_crop";
@@ -10274,21 +10287,10 @@ export type WorkSignalV1 = {
 };
 
 /**
- *  A run sent without accounts may stop at a drafted origin grant instead of
- *  starting: the reply is then `account_grant_draft`, and the person's answer
- *  sends the request again with the grant or declined. Nothing is granted
- *  without that answer.
+ *  A person's signed-in continuation choice. The prior step identifies the
+ *  offer; Rust resolves its origin from the settled read.
  */
-export type WorkSignedInV1 =
-/**
- *  Draft a grant when the request names the site of an attached tab the
- *  profile holds a session for.
- */
-{ kind: "offer" } |
-/**  The person said not now: this request reads anonymously. */
-{ kind: "declined" } |
-/**  The person signed in to this origin and asked to read it as themselves. */
-{ kind: "origin"; origin: string };
+export type WorkSignedInV1 = { kind: "offer" } | { kind: "declined" } | { kind: "origin"; origin: string } | { kind: "continue_site"; execution: WorkExecutionId; step: WorkStepId };
 
 export type WorkSiteAccessResponseV1 = {
 	version: number,
@@ -10438,7 +10440,7 @@ export type WorkStepFact_Deserialize = {
 	measurements?: WorkStepMeasurementsV1_Deserialize | null,
 	local?: WorkLocalStepV1_Deserialize | null,
 	/**  A page opened in the person's own session on its site. */
-	account?: WorkPageAccountV1 | null,
+	account?: WorkPageAccountV1_Deserialize | null,
 	/**  The part of a lead run this step works for. */
 	part?: WorkPartId | null,
 	/**  Why a model turn failed, in closed words the person can act on. */
@@ -10464,7 +10466,7 @@ export type WorkStepFact_Serialize = {
 	measurements?: WorkStepMeasurementsV1_Serialize | null,
 	local?: WorkLocalStepV1_Serialize | null,
 	/**  A page opened in the person's own session on its site. */
-	account?: WorkPageAccountV1 | null,
+	account?: WorkPageAccountV1_Serialize | null,
 	/**  The part of a lead run this step works for. */
 	part?: WorkPartId | null,
 	/**  Why a model turn failed, in closed words the person can act on. */
@@ -10586,6 +10588,8 @@ export type WorkStepMeasurementsV1_Deserialize = {
 	settled_revision?: WorkRevision | null,
 	/**  Closed page outcome, independent of explanatory text. Absent on older steps. */
 	outcome?: WorkPageOutcomeV1 | null,
+	/**  A required public source can be retried using an explicit site-session grant. */
+	site_session_offer?: boolean,
 	/**  A wall verified clear before the same retained task resumed. */
 	resolved_handoff?: WorkPageHandoffKindV1 | null,
 	/**  Sticky model-image disclosure provenance, absent on older/text-only steps. */
@@ -10621,6 +10625,8 @@ export type WorkStepMeasurementsV1_Serialize = {
 	settled_revision?: WorkRevision | null,
 	/**  Closed page outcome, independent of explanatory text. Absent on older steps. */
 	outcome?: WorkPageOutcomeV1 | null,
+	/**  A required public source can be retried using an explicit site-session grant. */
+	site_session_offer?: boolean,
 	/**  A wall verified clear before the same retained task resumed. */
 	resolved_handoff?: WorkPageHandoffKindV1 | null,
 	/**  Sticky model-image disclosure provenance, absent on older/text-only steps. */

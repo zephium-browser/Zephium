@@ -178,6 +178,19 @@ impl AgentNavigationDiscovery {
         scope.document_policy = crate::WorkBrowserDocumentPolicy::SiteSession;
         Ok(scope)
     }
+    /// Authorizes signed-in navigation on the exact HTTPS departure origin.
+    pub fn try_new_origin_session(
+        departure: crate::ContextNavigationTarget,
+        max_hops: usize,
+    ) -> Result<Self, AgentManifestContractError> {
+        let mut scope = Self::try_new_site_session(departure, max_hops)?;
+        if scope.departure.as_url().scheme() != "https" {
+            return Err(AgentManifestContractError::NavigationRoute);
+        }
+        scope.document_policy = crate::WorkBrowserDocumentPolicy::OriginSession;
+        Ok(scope)
+    }
+
     /// Whether this scope works in one site's session.
     pub const fn is_site_session(&self) -> bool {
         matches!(self.profile, DiscoveryProfile::SiteSession)
@@ -350,7 +363,7 @@ impl AgentNavigationDiscovery {
         }
         if self.is_site_session() {
             return crate::ContextNavigationTarget::parse(origin.as_url().as_str())
-                .is_ok_and(|target| crate::same_work_site(&self.departure, &target));
+                .is_ok_and(|target| self.document_policy.contains(&self.departure, &target));
         }
         self.rules.iter().any(|rule| rule.origin() == origin)
     }
@@ -360,8 +373,8 @@ impl AgentNavigationDiscovery {
             return public_destination(target) && safe_path(target.as_url().path());
         }
         if self.is_site_session() {
-            return crate::WorkBrowserDocumentPolicy::SiteSession.admits_request(target)
-                && crate::same_work_site(&self.departure, target)
+            return self.document_policy.admits_request(target)
+                && self.document_policy.contains(&self.departure, target)
                 && target.as_url().as_str().len() <= crate::MAX_AGENT_BROWSER_NAVIGATION_URL_BYTES
                 && safe_path(target.as_url().path());
         }
@@ -420,6 +433,24 @@ mod public_tests {
             }
         }
     }
+    #[test]
+    fn signed_in_continuation_navigation_stays_on_the_exact_origin() {
+        let target = |url| crate::ContextNavigationTarget::parse(url).unwrap();
+        let start = target("https://allegro.pl/listing?string=ssd");
+        let scope = AgentNavigationDiscovery::try_new_origin_session(start.clone(), 3).unwrap();
+        let product = target("https://allegro.pl/oferta/ssd");
+        let other = target("https://konto.allegro.pl/login");
+        assert!(scope.admits(&product));
+        assert!(!scope.admits(&other));
+        assert!(scope
+            .document_policy()
+            .admits_final_document(&start, &product));
+        assert!(!scope
+            .document_policy()
+            .admits_final_document(&start, &other));
+        assert!(!scope.admits_origin(&SemanticOrigin::parse(other.as_url().as_str()).unwrap()));
+    }
+
     #[test]
     fn site_session_scope_spans_one_site_and_admits_session_authority() {
         let scope = AgentNavigationDiscovery::try_new_site_session(

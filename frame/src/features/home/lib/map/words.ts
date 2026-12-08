@@ -233,6 +233,12 @@ export function failureText(search: MapSearch): string {
       return m.map_challenge({ engine });
     case "consent":
       return m.map_consent({ engine });
+    case "login_required":
+      return m.map_login_required({ engine });
+    case "rate_limited":
+      return m.map_rate_limited({ engine });
+    case "denied":
+      return m.map_access_denied({ engine });
     case "no_results":
       return m.map_no_results({ engine });
     case "offline":
@@ -250,6 +256,8 @@ export function failureAction(search: MapSearch): "results" | "retry" | "engine"
   switch (search.failure) {
     case "challenge":
     case "consent":
+    case "login_required":
+    case "denied":
     case "missing":
     case "unreadable":
       return "results";

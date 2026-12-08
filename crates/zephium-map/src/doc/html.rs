@@ -951,22 +951,6 @@ impl DocBuilder {
                 self.doc.head.truncated |= std::mem::replace(&mut self.doc.truncated, body_loss);
                 continue;
             }
-            if n.tag() == "input"
-                && self.doc.next_offset.is_none()
-                && n.attr("name") == Some("s")
-                && n.attr("type")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("hidden"))
-                && !n.clipped("value")
-                && n.parent().is_some_and(|p| {
-                    std::iter::successors(Some(p), |n| n.parent())
-                        .any(|ancestor| ancestor.tag() == "form")
-                })
-            {
-                self.doc.next_offset = n
-                    .attr("value")
-                    .and_then(|v| v.parse().ok())
-                    .filter(|&v| v > 0 && v <= 100);
-            }
             if hidden(&n) || omitted_tag(n.tag()) {
                 continue;
             }

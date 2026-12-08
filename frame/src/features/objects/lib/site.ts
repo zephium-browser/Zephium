@@ -86,6 +86,7 @@ const KNOWN: Record<string, string> = {
   lot: "LOT",
   lufthansa: "Lufthansa",
   amazon: "Amazon",
+  allegro: "Allegro",
   apple: "Apple",
   microsoft: "Microsoft",
   notion: "Notion",

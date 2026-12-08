@@ -197,10 +197,6 @@ pub enum AgentBrowserToolKind {
     Navigate,
     /// Traverse one native history step backward.
     Back,
-    /// Traverse one native history step forward.
-    Forward,
-    /// Reload the exact current document.
-    Reload,
     /// Request one bounded semantic observation.
     Snapshot,
     /// Locate semantics without accepting a selector.
@@ -224,11 +220,9 @@ pub enum AgentBrowserToolKind {
 }
 
 impl AgentBrowserToolKind {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Navigate,
         Self::Back,
-        Self::Forward,
-        Self::Reload,
         Self::Snapshot,
         Self::Locate,
         Self::Act,
@@ -245,8 +239,6 @@ impl AgentBrowserToolKind {
         match value {
             "navigate" => Some(Self::Navigate),
             "back" => Some(Self::Back),
-            "forward" => Some(Self::Forward),
-            "reload" => Some(Self::Reload),
             "snapshot" => Some(Self::Snapshot),
             "locate" => Some(Self::Locate),
             "act" => Some(Self::Act),
@@ -266,8 +258,6 @@ impl AgentBrowserToolKind {
         match self {
             Self::Navigate => "navigate",
             Self::Back => "back",
-            Self::Forward => "forward",
-            Self::Reload => "reload",
             Self::Snapshot => "snapshot",
             Self::Locate => "locate",
             Self::Act => "act",
@@ -566,10 +556,6 @@ pub enum AgentBrowserToolProposal {
     Navigate(ContextNavigationTarget),
     /// Native history backward proposal.
     Back,
-    /// Native history forward proposal.
-    Forward,
-    /// Current-document reload proposal.
-    Reload,
     /// Bounded semantic observation proposal.
     Snapshot(AgentBrowserScopeProposal),
     /// Semantic query and scope proposal.
@@ -613,8 +599,6 @@ impl AgentBrowserToolProposal {
         match self {
             Self::Navigate(_) => AgentBrowserToolKind::Navigate,
             Self::Back => AgentBrowserToolKind::Back,
-            Self::Forward => AgentBrowserToolKind::Forward,
-            Self::Reload => AgentBrowserToolKind::Reload,
             Self::Snapshot(_) => AgentBrowserToolKind::Snapshot,
             Self::Locate { .. } => AgentBrowserToolKind::Locate,
             Self::Act(_) => AgentBrowserToolKind::Act,
@@ -643,12 +627,9 @@ impl fmt::Debug for AgentBrowserToolProposal {
                 .field("timeout", timeout),
             Self::Extract { scope, schema } => value.field("scope", scope).field("schema", schema),
             Self::ShowForHuman(reason) => value.field("reason", reason),
-            Self::Navigate(_)
-            | Self::Back
-            | Self::Forward
-            | Self::Reload
-            | Self::Screenshot
-            | Self::ResumeAfterHuman => &mut value,
+            Self::Navigate(_) | Self::Back | Self::Screenshot | Self::ResumeAfterHuman => {
+                &mut value
+            }
         };
         value.finish()
     }
@@ -1036,14 +1017,6 @@ pub(super) fn decode_proposal(
             parse_empty(arguments)?;
             Ok(AgentBrowserToolProposal::Back)
         }
-        AgentBrowserToolKind::Forward => {
-            parse_empty(arguments)?;
-            Ok(AgentBrowserToolProposal::Forward)
-        }
-        AgentBrowserToolKind::Reload => {
-            parse_empty(arguments)?;
-            Ok(AgentBrowserToolProposal::Reload)
-        }
         AgentBrowserToolKind::Snapshot => {
             let value: ScopeArgumentsWire = parse(arguments)?;
             Ok(AgentBrowserToolProposal::Snapshot(decode_scope(
@@ -1125,8 +1098,6 @@ pub(crate) fn browser_call_problem(
     let shape = against_schema.or_else(|| match kind {
         AgentBrowserToolKind::Navigate => serde_problem::<NavigateWire>(arguments),
         AgentBrowserToolKind::Back
-        | AgentBrowserToolKind::Forward
-        | AgentBrowserToolKind::Reload
         | AgentBrowserToolKind::Screenshot
         | AgentBrowserToolKind::ResumeAfterHuman => serde_problem::<EmptyWire>(arguments),
         AgentBrowserToolKind::Snapshot | AgentBrowserToolKind::Read => {
@@ -1875,13 +1846,7 @@ mod tests {
             target("https://app.example.test/#/settings"),
             "https://app.example.test/#/settings"
         );
-        for name in [
-            "back",
-            "forward",
-            "reload",
-            "screenshot",
-            "resume_after_human",
-        ] {
+        for name in ["back", "screenshot", "resume_after_human"] {
             assert_eq!(
                 decode(name, "{}")
                     .expect("empty tool")
@@ -1890,6 +1855,9 @@ mod tests {
                     .as_str(),
                 name
             );
+        }
+        for name in ["forward", "reload"] {
+            assert!(decode(name, "{}").is_err());
         }
         let snapshot = decode(
             "snapshot",

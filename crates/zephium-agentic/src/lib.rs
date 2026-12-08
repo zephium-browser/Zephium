@@ -91,6 +91,7 @@ pub use work_browser_resource::{
 pub use work_browser_session::{
     WeakWorkBrowserSession, WorkBrowserSession, WorkBrowserSessionHumanHold,
 };
+pub use zephium_core::work::runtime::WorkReadFailure;
 #[cfg(feature = "probe-harness")]
 mod contract;
 #[cfg(feature = "probe-harness")]

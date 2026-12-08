@@ -2306,6 +2306,7 @@ fn stored_origin_grants_still_load_and_session_pages_carry_their_badge() {
             Box::new(WorkPageAccountV1 {
                 host: host.into(),
                 badge: true,
+                task_only: false,
             })
         }),
     };

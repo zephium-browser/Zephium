@@ -217,6 +217,7 @@
     note: (id: string) => board?.note(id),
     compare: (id: string) => board?.compare?.(id),
     send: (id: string) => board?.send?.(id),
+    siteContinuation: (id: string) => board?.siteContinuation?.(id),
     write: (id: string, markdown: string) => board?.write?.(id, markdown),
     drafted: (id: string) => board?.drafted?.(id),
     review: (id: string, review: DraftReview) => board?.review?.(id, review),

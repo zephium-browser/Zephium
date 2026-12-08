@@ -2610,8 +2610,18 @@ fn step_reason(
         Some(*step)
     });
     if let Some(reason) = failed.and_then(|step| match step.measurements.and_then(|m| m.outcome) {
-        Some(WorkPageOutcomeV1::NeedsSignIn) => Some(WorkPartReasonV1::SignedOut),
-        Some(WorkPageOutcomeV1::NeedsCheck) => Some(WorkPartReasonV1::BlockedByCheck),
+        Some(
+            WorkPageOutcomeV1::NeedsSignIn
+            | WorkPageOutcomeV1::ReadBlocked {
+                reason: WorkReadFailure::LoginRequired,
+            },
+        ) => Some(WorkPartReasonV1::SignedOut),
+        Some(
+            WorkPageOutcomeV1::NeedsCheck
+            | WorkPageOutcomeV1::ReadBlocked {
+                reason: WorkReadFailure::Challenge,
+            },
+        ) => Some(WorkPartReasonV1::BlockedByCheck),
         Some(WorkPageOutcomeV1::SiteError) => Some(WorkPartReasonV1::SiteError),
         Some(_) => Some(WorkPartReasonV1::CouldntRead),
         None => note_reason(
@@ -3361,6 +3371,7 @@ mod tests {
         wall.account = Some(Box::new(WorkPageAccountV1 {
             host: "mail.example.com".into(),
             badge: true,
+            task_only: false,
         }));
         assert!(!handoff_resolved(
             &[&wall, &receipt],

@@ -430,6 +430,14 @@ pub trait AgentWorkTask: Send {
     fn human_wall(&self, _: &SemanticObservation) -> Option<AgentBrowserHumanReason> {
         None
     }
+    /// A closed access-wall outcome that does not admit a page interaction.
+    fn read_block(&self, _: &SemanticObservation) -> Option<WorkReadFailure> {
+        None
+    }
+    /// Whether this task can ask the person to take over an access wall.
+    fn allows_access_handoff(&self) -> bool {
+        true
+    }
     /// The page shows no sign-in form of its own: a page agent's request
     /// that the person sign in is refused, and it carries on as a guest.
     fn sign_in_optional(&self, _: &SemanticObservation) -> bool {
@@ -2635,6 +2643,9 @@ impl AgentWorkController {
                 return Ok((observation, false));
             }
         }
+        if !state.task.allows_access_handoff() {
+            return Err(AgentWorkFailure::ReadBlocked(WorkReadFailure::Challenge));
+        }
         let reason = AgentBrowserHumanReason::HumanChallenge;
         state
             .journal_mut()?
@@ -2681,6 +2692,16 @@ impl AgentWorkController {
         else {
             return Ok(false);
         };
+        if !state.task.allows_access_handoff() {
+            let block = match reason {
+                AgentBrowserHumanReason::SignIn => Some(WorkReadFailure::LoginRequired),
+                AgentBrowserHumanReason::HumanChallenge => Some(WorkReadFailure::Challenge),
+                _ => None,
+            };
+            if let Some(block) = block {
+                return Err(AgentWorkFailure::ReadBlocked(block));
+            }
+        }
         state
             .journal_mut()?
             .emit(AgentWorkEventKind::ModelRequestedHuman(reason))?;
@@ -3127,14 +3148,17 @@ impl AgentWorkController {
         } else {
             Self::fit_model_observation(observation)?
         };
+        if let Some(reason) = state.task.read_block(&observation) {
+            return Err(AgentWorkFailure::ReadBlocked(reason));
+        }
+        if state.task.reads_results_page() {
+            return Box::pin(Self::read_results_page(state, worker, browser, observation)).await;
+        }
         let (mut observation, challenged) =
             Self::settle_human_challenge(state, worker, browser, observation).await?;
         if challenged {
             state.observation = Some(observation);
             return Ok(());
-        }
-        if state.task.reads_results_page() {
-            return Box::pin(Self::read_results_page(state, worker, browser, observation)).await;
         }
         if state.task.reads_app_view() {
             if let Some(look) = Box::pin(Self::read_app_rows(state, worker, browser)).await? {
@@ -7643,6 +7667,8 @@ pub enum AgentWorkFailure {
     ScreenshotRequest(zephium_agentic::SemanticScreenshotRequestError),
     /// Renderer or navigation authority changed; stale refs are revoked.
     ContextLost,
+    /// The page exposes a closed reason why it cannot be read.
+    ReadBlocked(WorkReadFailure),
     /// The public page's first load was redirected before it was ready.
     /// The gate refused it; the destination stays with the read's owner.
     Redirected,

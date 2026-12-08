@@ -66,6 +66,7 @@
     folderChoice,
     openAsks,
     registrableSite,
+    siteName,
   } from "./asks/asks";
   import BarTool from "./bar/BarTool.svelte";
   import AttachPanel, { type AttachKind } from "./bar/AttachPanel.svelte";
@@ -91,7 +92,7 @@
     ownPlaces,
     requestTextSize,
   } from "../lib/project-environment-board";
-  import type { BoardActions, DraftEdit } from "../lib/canvas-context";
+  import type { BoardActions, DraftEdit, SiteContinuationAction } from "../lib/canvas-context";
   import { OwnedObjects, blankObject } from "$domain/resources";
   import { ownedView } from "../lib/board/objects";
   import { ownedObjectSize } from "../lib/card-size";
@@ -2289,7 +2290,46 @@
       draft: reference.artifact,
     });
   }
+  function siteContinuation(id: string): SiteContinuationAction | undefined {
+    const current = objectiveSession;
+    const projection = current?.projection;
+    const execution = projection?.executions.at(-1);
+    if (!current || !projection || !execution || activeExecution || !execution.spec.request) return;
+    const stage = stages.find(
+      (stage) => stage.reply?.id === id && stage.objective === projection.work.id,
+    );
+    if (!stage?.executions.includes(execution.id)) return;
+    const step = execution.steps?.find(
+      (step) =>
+        step.kind.kind === "read" &&
+        step.status === "failed" &&
+        step.measurements?.site_session_offer,
+    );
+    if (step?.kind.kind !== "read") return;
+    const outcome = step.measurements?.outcome;
+    const reason =
+      outcome?.kind === "needs_sign_in" ||
+      (outcome?.kind === "read_blocked" && outcome.reason === "login_required")
+        ? "sign_in"
+        : outcome?.kind === "needs_check" ||
+            (outcome?.kind === "read_blocked" && outcome.reason === "challenge")
+          ? "challenge"
+          : "denied";
+    const url = step.kind.url;
+    const request = execution.spec.request;
+    return {
+      site: siteName(host(url)),
+      reason,
+      useSession: () =>
+        current.continueWith(request, null, {
+          desk: session.desk,
+          signedIn: { kind: "continue_site", execution: execution.id, step: step.id },
+        }),
+      openSite: () => openCitation(url),
+    };
+  }
   const boardActions: BoardActions = {
+    siteContinuation,
     send: (id) => void sendDraft(id),
     write: (id, text) => editDraft(id, { body: text }),
     review: (id, review) => editDraft(id, { review }),

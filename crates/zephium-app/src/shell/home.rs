@@ -377,6 +377,16 @@ impl Shell {
                 self.home_read_results(id, map, url, ready, done);
             }
             HomeCommand::ReadPage { map, page, done } => self.home_read_page(map, page, done),
+            HomeCommand::ReadOpenedResults { map, done } => {
+                let Some(search) = self.home.searches.by_map(map).filter(|search| {
+                    search.results.is_some_and(|tab| {
+                        self.home_owns_tab(search, tab) && self.home_in_front(tab)
+                    })
+                }) else {
+                    return done.finish(Err(ResultsRefusal::Unavailable));
+                };
+                self.home_read_again(search.id, map, done);
+            }
             HomeCommand::ReadAgain { map, done } => {
                 let Some(id) = self.home.searches.by_map(map).map(|s| s.id) else {
                     return done.finish(Err(ResultsRefusal::Unknown));
@@ -808,7 +818,7 @@ impl Shell {
                 .is_some_and(|(map, maps)| {
                     matches!(
                         maps.results_state(map),
-                        ResultsState::Finished | ResultsState::Failed
+                        ResultsState::Finished | ResultsState::Failed | ResultsState::NeedsPerson
                     )
                 })
         {
@@ -830,7 +840,7 @@ impl Shell {
         };
         let Some(old) = record.map.filter(|map| match maps.results_state(*map) {
             ResultsState::NeedsPerson => true,
-            ResultsState::Failed => !after_load,
+            ResultsState::Failed => !after_load || self.home_results_seen(record),
             _ => false,
         }) else {
             return false;
@@ -1749,19 +1759,30 @@ impl Shell {
             .results
             .filter(|tab| self.home_owns_tab(record, *tab))
         {
-            let activated = self.operation_activate(tab);
-            return if !saved && activated.outcome == OperationOutcome::Applied {
-                home_opened_not_kept(WorkError::Unavailable)
-            } else {
-                activated
-            };
+            let normal = self
+                .items
+                .tab(tab)
+                .and_then(|state| state.url.as_ref())
+                .is_some_and(|url| self.home_shows_results(search, url));
+            if normal && self.home_results_seen(record) {
+                let activated = self.operation_activate(tab);
+                return if !saved && activated.outcome == OperationOutcome::Applied {
+                    home_opened_not_kept(WorkError::Unavailable)
+                } else {
+                    activated
+                };
+            }
         }
         let url = record
             .results_url
             .as_deref()
             .and_then(|url| url::Url::parse(url).ok())
-            .filter(|url| record.engine.shows_results_for(url, &record.text))
-            .or_else(|| record.engine.search(&record.text));
+            .filter(|url| self.home_shows_results(search, url))
+            .or_else(|| {
+                record
+                    .engine
+                    .configured_search(&record.text, &self.search.custom_url)
+            });
         let Some(url) = url else {
             return operation_result(
                 OperationOutcome::Rejected,
@@ -1833,7 +1854,6 @@ impl Shell {
     pub(super) fn home_shows_results(&self, id: SearchId, url: &url::Url) -> bool {
         self.home.searches.get(id).is_some_and(|search| {
             search.engine.shows_results_for(url, &search.text)
-                || search.engine.is_next_results(&search.text, url)
                 || (search.engine == SearchEngine::Custom
                     && search
                         .engine
@@ -1861,13 +1881,11 @@ impl Shell {
         let Some(search) = self.home.searches.get(id) else {
             return done.finish(Err(ResultsRefusal::Unknown));
         };
-        let next = search.engine.is_next_results(&search.text, &url);
-        if !next
-            && search
-                .engine
-                .configured_search(&search.text, &self.search.custom_url)
-                .as_ref()
-                != Some(&url)
+        if search
+            .engine
+            .configured_search(&search.text, &self.search.custom_url)
+            .as_ref()
+            != Some(&url)
         {
             return done.finish(Err(ResultsRefusal::Unknown));
         }
@@ -1885,19 +1903,12 @@ impl Shell {
         let open = results.filter(|tab| self.items.tab(*tab).is_some());
         let tab = match open {
             Some(tab) => {
-                if next && self.home_in_front(tab) {
-                    return done.finish(Err(ResultsRefusal::Unavailable));
-                }
                 let showing = self.items.tab(tab).is_some_and(|state| {
                     state.has_view()
-                        && state.url.as_ref().is_some_and(|shown| {
-                            if next {
-                                shown == &url
-                            } else {
-                                self.home_shows_results(id, shown)
-                                    && !search.engine.is_next_results(&search.text, shown)
-                            }
-                        })
+                        && state
+                            .url
+                            .as_ref()
+                            .is_some_and(|shown| self.home_shows_results(id, shown))
                 });
                 if !showing {
                     let effects = self.items.navigate(tab, url.as_str());
@@ -1942,7 +1953,7 @@ impl Shell {
             PendingRead {
                 search: id,
                 from_map: self.home.searches.by_map(map).is_some(),
-                continuation: next.then_some(url),
+                continuation: None,
                 tab,
                 read: None,
                 ready: Some(ready),

@@ -287,9 +287,9 @@ fn shows_own_results(search: &Search, url: &str) -> bool {
     let Ok(url) = url::Url::parse(url) else {
         return true;
     };
-    SearchEngine::of_results_url(&url).is_none()
-        || search.engine.shows_results_for(&url, &search.text)
-        || search.engine.is_next_results(&search.text, &url)
+    url.host_str() != Some("html.duckduckgo.com")
+        && (SearchEngine::of_results_url(&url).is_none()
+            || search.engine.shows_results_for(&url, &search.text))
 }
 
 #[derive(Default)]
@@ -440,6 +440,10 @@ pub enum HomeCommand {
         tab: zephium_core::ids::ItemId,
     },
     /// The page read had no results drawn yet: read it again as it is now.
+    ReadOpenedResults {
+        map: MapId,
+        done: ResultsReply,
+    },
     ReadAgain {
         map: MapId,
         done: ResultsReply,
@@ -518,6 +522,7 @@ impl fmt::Debug for HomeCommand {
             Self::ReadResults { .. } => "Home::ReadResults",
             Self::ReadPage { .. } => "Home::ReadPage",
             Self::SpreadPage { .. } => "Home::SpreadPage",
+            Self::ReadOpenedResults { .. } => "Home::ReadOpenedResults",
             Self::ReadAgain { .. } => "Home::ReadAgain",
             Self::ResultsFinished { .. } => "Home::ResultsFinished",
             Self::ReadAbandoned { .. } => "Home::ReadAbandoned",
@@ -620,10 +625,7 @@ mod tests {
     fn a_root_keeps_the_frame_of_its_own_engine_and_words() {
         let bing = search(SearchEngine::Bing, "how tides work");
         let own = SearchEngine::Bing.search("how tides work").unwrap();
-        let next = SearchEngine::Bing
-            .next_results("how tides work", None)
-            .unwrap();
-        for url in [own.as_str(), next.as_str(), "https://tides.example/why", ""] {
+        for url in [own.as_str(), "https://tides.example/why", ""] {
             assert!(
                 desk(vec![root(Some(bing.id), None, url)])
                     .results_picture(&bing)

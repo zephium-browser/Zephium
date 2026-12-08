@@ -171,21 +171,21 @@ pub struct WorkAccountApprovalRequestV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pages: Option<u8>,
 }
-/// A run sent without accounts may stop at a drafted origin grant instead of
-/// starting: the reply is then `account_grant_draft`, and the person's answer
-/// sends the request again with the grant or declined. Nothing is granted
-/// without that answer.
+/// A person's signed-in continuation choice. The prior step identifies the
+/// offer; Rust resolves its origin from the settled read.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Eq, PartialEq, Type)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkSignedInV1 {
-    /// Draft a grant when the request names the site of an attached tab the
-    /// profile holds a session for.
     #[default]
     Offer,
-    /// The person said not now: this request reads anonymously.
     Declined,
-    /// The person signed in to this origin and asked to read it as themselves.
-    Origin { origin: String },
+    Origin {
+        origin: String,
+    },
+    ContinueSite {
+        execution: WorkExecutionId,
+        step: WorkStepId,
+    },
 }
 impl WorkSignedInV1 {
     pub fn is_offer(&self) -> bool {
