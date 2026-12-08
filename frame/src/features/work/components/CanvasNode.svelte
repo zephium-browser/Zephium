@@ -1,3 +1,10 @@
+<script lang="ts" module>
+  const loadBlock = () => import("./board/BlockHost.svelte");
+  const loadObject = () => import("./run/ObjectHost.svelte");
+  const loadResult = () => import("./cards/ResultCard.svelte");
+  const loadPart = () => import("./run/PartRow.svelte");
+</script>
+
 <script lang="ts">
   import {
     Handle,
@@ -8,6 +15,7 @@
     type NodeProps,
   } from "@xyflow/svelte";
   import { getContext, onMount, tick } from "svelte";
+  import LazyView from "$shared/ui/LazyView";
   import Icon from "$shared/ui/Icon";
   import type { WorkItemNode } from "../lib/canvas-model";
   import {
@@ -26,17 +34,13 @@
   import NoteCard from "./cards/NoteCard.svelte";
   import MediaCard from "./cards/MediaCard.svelte";
   import ObjectiveCard from "./cards/ObjectiveCard.svelte";
-  import ResultCard from "./cards/ResultCard.svelte";
   import SubjectCard from "./cards/SubjectCard.svelte";
   import CompareCard from "./cards/CompareCard.svelte";
   import FolderCard from "./cards/FolderCard.svelte";
   import PageCard from "./cards/PageCard.svelte";
   import SourcesCard from "./cards/SourcesCard.svelte";
-  import PartRow from "./run/PartRow.svelte";
   import InputMark from "./run/InputMark.svelte";
-  import ObjectHost from "./run/ObjectHost.svelte";
   import RequestText from "./cards/RequestText.svelte";
-  import BlockHost from "./board/BlockHost.svelte";
   import BoardHead from "./board/BoardHead.svelte";
   import Trail from "./board/Trail.svelte";
   import * as m from "$shared/i18n/messages";
@@ -172,7 +176,14 @@
       {#if data.decision}<span class="decision" title={data.decision}
           ><Icon icon={Tick02Icon} size={12} />{m.work_env_decided()}</span
         >{/if}
-      {#if type === "block" && data.block}<BlockHost {id} item={data} {selected} />
+      {#if (type === "block" && data.block) || (type === "object" && data.object)}{#key type}<LazyView
+            loader={type === "block" ? loadBlock : loadObject}
+            fill
+            loadingLabel={m.surface_loading()}
+            failureLabel={m.surface_render_failed()}
+            retryLabel={m.surface_retry()}
+            >{#snippet children(Card)}<Card {id} item={data} {selected} />{/snippet}</LazyView
+          >{/key}
       {:else if type === "head"}<BoardHead {id} item={data} />
       {:else if type === "trail"}<Trail item={data} {selected} />
       {:else if type === "tab" || type === "link"}<TabCard
@@ -206,24 +217,37 @@
             onaction={() => action(id)}
           />
         </div>
-      {:else if type === "object" && data.object}<ObjectHost {id} item={data} {selected} />
       {:else if type === "input"}<InputMark item={data} />
       {:else if type === "sources"}<SourcesCard item={data} {selected} />
-      {:else if type === "part"}<PartRow
-          item={data}
-          {selected}
-          onopen={(page) => action(id, `page:${page}`)}
-          onneed={(how) => action(id, `need:${how}`)}
-          onwait={(page) => action(id, `wait:${page}`)}
-          onlist={() => open(id)}
-        />
+      {:else if type === "part"}<LazyView
+          loader={loadPart}
+          fill
+          loadingLabel={m.surface_loading()}
+          failureLabel={m.surface_render_failed()}
+          retryLabel={m.surface_retry()}
+          >{#snippet children(Card)}<Card
+              item={data}
+              {selected}
+              onopen={(page) => action(id, `page:${page}`)}
+              onneed={(how) => action(id, `need:${how}`)}
+              onwait={(page) => action(id, `wait:${page}`)}
+              onlist={() => open(id)}
+            />{/snippet}</LazyView
+        >
       {:else if data.artifact?.content.kind === "matrix"}<CompareCard item={data} {selected} />
-      {:else if type === "result" || data.artifact}<ResultCard
-          {id}
-          item={data}
-          {selected}
-          onaction={() => action(id)}
-        />
+      {:else if type === "result" || data.artifact}<LazyView
+          loader={loadResult}
+          fill
+          loadingLabel={m.surface_loading()}
+          failureLabel={m.surface_render_failed()}
+          retryLabel={m.surface_retry()}
+          >{#snippet children(Card)}<Card
+              {id}
+              item={data}
+              {selected}
+              onaction={() => action(id)}
+            />{/snippet}</LazyView
+        >
       {:else}<ObjectiveCard item={data} {selected} onaction={() => action(id)} />{/if}
     {/if}
   </div>

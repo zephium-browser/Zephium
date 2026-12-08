@@ -8,7 +8,6 @@ const state = vi.hoisted(() => ({
   rows: [] as { id: string; title: string; status: string }[],
   sessions: [] as { profile: string; disposed: boolean }[],
   open: vi.fn(),
-  released: vi.fn(),
 }));
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -33,11 +32,6 @@ vi.mock("$domain/tasks", () => ({
   },
 }));
 vi.mock("$session/tools.svelte", () => ({ open: state.open }));
-vi.mock("$shared/sky", async (original) => ({
-  ...(await original<Record<string, unknown>>()),
-  releaseSky: state.released,
-}));
-
 const props = { width: 1200, height: 800, notch: { height: 52 } };
 const row = (id: string, title: string, status = "ready") => ({ id, title, status });
 
@@ -46,7 +40,6 @@ beforeEach(async () => {
   state.rows = [];
   state.sessions = [];
   state.open.mockReset();
-  state.released.mockReset();
 });
 
 afterEach(cleanup);
@@ -91,12 +84,13 @@ test("a private window reads no tasks, and leaving the desk lets the sky and the
   const quiet = await render(DeskRest, { ...props, incognito: true });
   expect(quiet.container.querySelector(".tasks")).toBeNull();
   expect(state.sessions).toHaveLength(0);
-  quiet.unmount();
-  expect(state.released).toHaveBeenCalledTimes(1);
+  const sky = quiet.container.querySelector<HTMLCanvasElement>("canvas.sky-print")!;
+  await expect.poll(() => sky.width).toBeGreaterThan(300);
+  await quiet.unmount();
+  expect([sky.width, sky.height]).toEqual([0, 0]);
 
   const screen = await render(DeskRest, props);
   await expect.poll(() => state.sessions.length).toBe(1);
-  screen.unmount();
+  await screen.unmount();
   expect(state.sessions[0]!.disposed).toBe(true);
-  expect(state.released).toHaveBeenCalledTimes(2);
 });

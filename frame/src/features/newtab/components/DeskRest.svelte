@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, untrack } from "svelte";
+  import { untrack } from "svelte";
   import { preferences } from "$domain/preferences";
   import { tabs } from "$domain/tabs";
   import { TaskViewSession } from "$domain/tasks";
@@ -7,7 +7,7 @@
   import Button from "$shared/ui/Button";
   import * as m from "$shared/i18n/messages";
   import { WORDMARK } from "$shared/lib/wordmark";
-  import { PICTURE, placeSky, releaseSky, scene as skyScene, seen, SkyPrint } from "$shared/sky";
+  import { PICTURE, placeSky, scene as skyScene, seen, SkyPrint } from "$shared/sky";
   import type { Scene } from "$shared/sky";
   import { clockFace, clockFormat, observeClock } from "../lib/clock";
   import { readSystemClock, systemHour24 } from "../lib/system-clock.svelte";
@@ -33,8 +33,6 @@
   $effect.pre(() => {
     if (shown === null && seen(scene)) shown = scene;
   });
-  // The desk keeps nothing of the sky once work stands on it.
-  onDestroy(releaseSky);
 
   // As the new tab has it: the name, the sky's one large figure, centred over the time and
   // the date, the group standing a little above the middle of the sky.

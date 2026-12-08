@@ -1,7 +1,8 @@
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { commands, page } from "vitest/browser";
+import { frameFootprint } from "$shared/testing/frame-footprint";
 import BoardCanvas from "./BoardCanvas.svelte";
 import { rtxScene, ssdPartialScene, ssdScene } from "./answer-fixtures";
 import { midRun } from "./run-stages";
@@ -94,6 +95,7 @@ test.each(
           url: "https://allegro.pl/kategoria/dyski-zewnetrzne-ssd-257398",
         }
       : undefined;
+  const before = import.meta.env.VITE_FRAME_COST ? await frameFootprint() : null;
   const screen = await render(BoardCanvas, { scene, ...(continuation ? { continuation } : {}) });
   screen.container.style.width = `${width}px`;
   screen.container.style.height = `${height}px`;
@@ -120,6 +122,14 @@ test.each(
     await page.screenshot({ path: `${shots}/${name}-${width}-${theme}.png` });
   }
   document.documentElement.dataset.theme = "dark";
+  const open = before ? await frameFootprint() : null;
   await screen.unmount();
   screen.container.remove();
+  if (before) {
+    await new Promise((done) => requestAnimationFrame(done));
+    await commands.writeFile(
+      `./node_modules/.cache/frame-cost-${name}-${width}.json`,
+      JSON.stringify({ before, open, closed: await frameFootprint() }, null, 2),
+    );
+  }
 });
