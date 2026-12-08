@@ -9,11 +9,12 @@
   import { duration, easing, reducedMotion } from "$shared/lib/motion";
   import * as m from "$shared/i18n/messages";
   import { homeTop, type HomeTop } from "../../lib/context";
+  import type { Destination } from "$domain/home";
   import type { HomeNode } from "../../lib/layout";
   import { mapKey } from "../../lib/map/keyboard";
   import { mapKeys } from "../../lib/map/keys";
   import type { MapPiece } from "../../lib/map/layout";
-  import { needsPerson, pictured, restKey } from "../../lib/map/root";
+  import { needsPerson, restKey, rootFace } from "../../lib/map/root";
   import type { PathPiece } from "../../lib/map/path";
   import { MAP } from "../../lib/map/size";
   import { clockOf } from "../../lib/time";
@@ -24,6 +25,7 @@
     failureAction,
     failureText,
   } from "../../lib/map/words";
+  import Mark from "../nodes/Mark.svelte";
   import Sheet from "../nodes/Sheet.svelte";
   import DestinationNode from "./DestinationNode.svelte";
   import PathPage from "./PathPage.svelte";
@@ -287,7 +289,13 @@
     laid.branches.map((_, branch) => branched.filter((piece) => piece.branch === branch)),
   );
   const path = $derived(laid.pieces.filter((piece): piece is PathPiece => piece.kind === "page"));
-  const asPicture = $derived(pictured(search));
+  const face = $derived(rootFace(search));
+  const asPicture = $derived(face !== "plate");
+  // Destinations stand in rank order.
+  const firsts = $derived(face === "plate" ? [] : search.destinations.slice(0, 3));
+  const titleOf = (one: Destination) =>
+    (typeof one.glance === "object" && "title" in one.glance ? one.glance.title : null) ||
+    one.title;
   const handleName = (count: number) =>
     count === 1 ? m.map_results_handle_one() : m.map_results_handle({ count });
 </script>
@@ -336,10 +344,26 @@
         })}
     >
       {#if asPicture}
-        <Sheet picture={search.results.picture} width={MAP.root.width} height={MAP.root.picture}>
-          <span class="face"
-            >{#if search.engine}<EngineMark engine={search.engine} size={28} />{/if}</span
-          >
+        <Sheet
+          picture={face === "picture" ? search.results.picture : null}
+          width={MAP.root.width}
+          height={MAP.root.picture}
+        >
+          <ol class="firsts" aria-hidden="true">
+            {#each firsts as one (one.id)}<li>
+                <Mark image={top.icon(one.icon)} size={16} />
+                <span class="first">
+                  <span class="first-title" dir="auto">{titleOf(one)}</span>
+                  <span class="first-site" dir="auto">{one.host}</span>
+                </span>
+              </li>{:else}{#each [92, 74, 84] as width (width)}<li class="awaited">
+                  <span class="dot"></span>
+                  <span class="first">
+                    <span class="bar" style:inline-size="{width}%"></span>
+                    <span class="bar short"></span>
+                  </span>
+                </li>{/each}{/each}
+          </ol>
         </Sheet>
         <span class="caption">
           <span class="text" dir="auto">{search.text}</span>
@@ -595,12 +619,78 @@
     box-shadow: none;
   }
 
-  .face {
-    position: absolute;
-    inset: 0;
+  /* Its first results, in its picture's place until there is one. */
+  .firsts {
+    display: grid;
+    grid-auto-rows: 36px;
+    gap: 6px;
+    box-sizing: border-box;
+    block-size: 100%;
+    margin: 0;
+    padding: 8px 12px;
+    list-style: none;
+  }
+
+  .firsts li {
     display: flex;
-    align-items: center;
-    justify-content: center;
+    align-items: flex-start;
+    gap: 10px;
+    min-inline-size: 0;
+  }
+
+  .firsts li > :global(.mark) {
+    margin-block-start: 1px;
+  }
+
+  .first {
+    display: grid;
+    gap: 2px;
+    min-inline-size: 0;
+  }
+
+  .first-title,
+  .first-site {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .first-title {
+    color: var(--color-label-secondary);
+    font-size: var(--text-label);
+    font-weight: 600;
+    line-height: 17px;
+  }
+
+  .first-site {
+    color: var(--color-faint);
+    font-size: var(--text-caption);
+    line-height: 14px;
+  }
+
+  /* Results on their way: where they will stand, quiet. */
+  .awaited .first {
+    flex: 1;
+    gap: 6px;
+    padding-block-start: 3px;
+  }
+
+  .awaited .dot {
+    flex: none;
+    inline-size: 16px;
+    block-size: 16px;
+    border-radius: var(--radius-inset);
+    background: var(--color-fill);
+  }
+
+  .bar {
+    block-size: 9px;
+    border-radius: var(--radius-capsule);
+    background: var(--color-fill);
+  }
+
+  .bar.short {
+    inline-size: 40%;
   }
 
   .caption {

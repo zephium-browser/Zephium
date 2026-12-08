@@ -2,7 +2,6 @@
   import { getContext } from "svelte";
   import { Cancel01Icon } from "@hugeicons/core-free-icons";
   import { canvasFar, focusStop } from "$shared/canvas";
-  import EngineMark from "$shared/ui/EngineMark";
   import Button from "$shared/ui/Button";
   import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
@@ -23,6 +22,8 @@
   /** Where the work ended: the last page it opened, else the results it stopped at. */
   let ended = $derived(pages.findLast((page) => page.frame) ?? pages.at(-1) ?? null);
   let picture = $derived(ended?.frame ?? newest.results);
+  /** Without a picture the stack is its words: where its first results were stands in the foot. */
+  let hits = $derived(picture ? [] : newest.hits);
   let reading = $derived(newest.state === "reading" && pages.length === 0);
   /** Pointed at for a moment, the stack spreads its pages beside it. */
   let peek = $state(false);
@@ -159,7 +160,14 @@
               ? m.spine_stack_pages_one()
               : m.spine_stack_pages({ count: pages.length })}</span
           >
-        {:else if finding}<span class="site" dir="auto">{finding}</span>
+        {:else if finding}
+          {#if hits.length}<span class="hits"
+              >{#each hits as hit (hit.host)}<Mark
+                  image={top.icon(hit.icon)}
+                  size={12}
+                />{/each}</span
+            >{/if}
+          <span class="site" dir="auto">{finding}</span>
         {:else}
           <span class="time">{when}</span>
           {#if thread.moments.length > 1}<span class="count"
@@ -168,14 +176,9 @@
         {/if}
       </span>
     </span>
-    {#if !far?.far}
+    {#if picture && !far?.far}
       <Sheet {picture} width={STACK_PICTURE.width} height={STACK_PICTURE.height}>
-        <span class="face"
-          >{#if ended}<Mark
-              image={top.icon(ended.icon)}
-              size={20}
-            />{:else if newest.engine}<EngineMark engine={newest.engine} size={20} />{/if}</span
-        >
+        <span class="face"></span>
       </Sheet>
     {/if}
   </div>
@@ -183,10 +186,14 @@
     <div class="peek" role="group" aria-label={m.spine_stack_preview({ text: thread.title })}>
       {#each pages.slice(-PEEK_PAGES) as page (`${page.moment}/${page.id}`)}
         <span class="peeked">
-          <Sheet picture={page.frame} width={PEEK.width} height={PEEK.height}>
-            <span class="face"><Mark image={top.icon(page.icon)} size={18} /></span>
-          </Sheet>
-          <span class="peek-title" dir="auto">{page.title || page.host}</span>
+          {#if page.frame}<Sheet picture={page.frame} width={PEEK.width} height={PEEK.height}>
+              <span class="face"></span>
+            </Sheet>{/if}
+          <span class="peek-title" dir="auto"
+            >{#if !page.frame}<Mark image={top.icon(page.icon)} size={12} />{/if}<span
+              class="peek-name">{page.title || page.host}</span
+            ></span
+          >
         </span>
       {/each}
     </div>
@@ -331,6 +338,13 @@
     flex: none;
   }
 
+  .hits {
+    display: inline-flex;
+    flex: none;
+    gap: 3px;
+    margin-inline-end: 1px;
+  }
+
   .peek {
     position: absolute;
     inset-block-start: 0;
@@ -353,10 +367,17 @@
   }
 
   .peek-title {
-    overflow: hidden;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-inline-size: 0;
     color: var(--color-label-secondary);
     font-size: var(--text-caption);
     line-height: 15px;
+  }
+
+  .peek-name {
+    overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }

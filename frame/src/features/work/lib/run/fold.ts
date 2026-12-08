@@ -30,7 +30,17 @@ export function deskRuns(
       const executions = projection.executions.filter((run) => draft.executions.includes(run.id));
       const first = executions[0];
       const last = executions.at(-1);
-      const light = last ? runLight(last, recorded(work)) : null;
+      const pages = recorded(work);
+      const light = last ? runLight(last, pages) : null;
+      // A follow-up that found no picture keeps the one its run found before it.
+      const picture =
+        light?.picture ??
+        executions
+          .slice(0, -1)
+          .reverse()
+          .map((run) => runLight(run, pages).picture)
+          .find(Boolean) ??
+        null;
       runs.push({
         card: draft.card,
         work,
@@ -38,7 +48,7 @@ export function deskRuns(
         at: (first && ulidTime(first.id)?.getTime()) || since + step,
         request: draft.request,
         headline: light?.headline ?? null,
-        picture: light?.picture ?? null,
+        picture,
         live: executions.some((run) => isLive(projection, run)),
       });
     }

@@ -197,9 +197,17 @@ test("a stack shows where the work ended, its question and page count, and a cli
   expect(foot(3)).toMatch(/github\.com\s*· 2 pages$/u);
   expect(foot(4)).toMatch(/reddit\.com\s*· 3 pages$/u);
   expect(foot(5)).toMatch(/github\.com\s*· 4 pages$/u);
-  // Every stack has its picture or a quiet face, and the edges of the pages under it.
-  for (const open of opens) expect(open.querySelector(".sheet")).not.toBeNull();
-  for (const open of opens) expect(open.querySelector(".face")?.textContent?.trim() ?? "").toBe("");
+  // A stack with a picture shows it; one without stands as its words, never an empty
+  // well or a mark in a picture's place. Every one has the edges of the pages under it.
+  const list = states();
+  list.forEach((thread, index) => {
+    const pages = thread.moments.flatMap((moment) => moment.pages);
+    const picture = pages.findLast((page) => page.frame)?.frame ?? thread.moments.at(-1)!.results;
+    expect(!!opens[index]!.querySelector(".sheet"), thread.id).toBe(!!picture);
+  });
+  for (const open of opens)
+    expect(open.querySelector(".sheet .face")?.innerHTML.trim() ?? "").toBe("");
+  for (const open of opens) expect(open.querySelector(".engine-mark")).toBeNull();
   for (const trail of screen.container.querySelectorAll(".trail"))
     expect(trail.querySelectorAll(".edge")).toHaveLength(2);
   const question = opens[5]!.querySelector<HTMLElement>(".question")!;
@@ -229,25 +237,87 @@ test("resting on a stack spreads its pages beside it, and leaving folds them awa
   expect(screen.container.querySelector(".peek")).toBeNull();
 });
 
-test("a fold with no pages yet stands by its newest search's engine, never an earlier one's", async () => {
+test("a fold with no picture stands as its words, its first results' sites in its foot", async () => {
   await page.viewport(800, 600);
   const [base] = threads.deskThreads(
     fixture.home([fixture.stripe()]),
     joined("t-stripe", ["q-payments"]),
   ).threads;
   const moment = base!.moments[0]!;
+  const hits = ["stripe.com", "docs.stripe.com", "reddit.com"].map((host) => ({
+    host,
+    icon: ref(host),
+  }));
   const thread: ThreadView = {
     ...base!,
     id: "mixed",
     moments: [
-      { ...moment, engine: "google", pages: [] },
-      { ...moment, id: `${moment.id}-2`, engine: "bing", pages: [] },
+      { ...moment, engine: "google", pages: [], results: null, hits: [] },
+      {
+        ...moment,
+        id: `${moment.id}-2`,
+        engine: "bing",
+        pages: [],
+        results: null,
+        finding: "Stripe · Pricing & fees",
+        hits,
+      },
     ],
   };
   const screen = await render(SpineStage, { nodes: grid([thread], ""), top: top() });
-  const marks = [...screen.container.querySelectorAll<HTMLImageElement>(".open .engine-mark")];
-  expect(marks).toHaveLength(1);
-  expect(marks[0]!.src).toContain("bing");
+  const open = screen.container.querySelector<HTMLElement>(".open")!;
+  expect(open.querySelector(".sheet")).toBeNull();
+  expect(open.querySelector(".engine-mark")).toBeNull();
+  expect(open.querySelectorAll(".hits [data-favicon]")).toHaveLength(3);
+  expect(open.querySelector(".foot")!.textContent).toContain("Stripe · Pricing & fees");
+  // With a picture of its results it shows that, and its foot says no sites twice.
+  cleanup();
+  const pictured: ThreadView = {
+    ...thread,
+    moments: [{ ...thread.moments[1]!, results: sitePicture("stripe.com", "Pricing") }],
+  };
+  const again = await render(SpineStage, { nodes: grid([pictured], ""), top: top() });
+  expect(again.container.querySelector(".open .sheet canvas")).not.toBeNull();
+  expect(again.container.querySelector(".open .hits")).toBeNull();
+});
+
+test("an agent run folds to its picture when it found one, else to its words", async () => {
+  await page.viewport(800, 600);
+  const agent = (id: string, results: string | null, finding: string | null): ThreadView => ({
+    id,
+    title: "Find me the best SSDs for Mac mini M4",
+    created: Date.now() - 3 * 86_400_000,
+    updated: Date.now() - 3 * 86_400_000,
+    moments: [
+      {
+        id: `run-${id}`,
+        thread: id,
+        kind: "agent",
+        query: "Find me the best SSDs for Mac mini M4",
+        engine: null,
+        at: Date.now() - 3 * 86_400_000,
+        from: null,
+        state: "settled",
+        finding,
+        pages: [],
+        results,
+        hits: [],
+        contacted: 0,
+      },
+    ],
+  });
+  const screen = await render(SpineStage, {
+    nodes: grid([
+      agent("winner", sitePicture("samsung.com", "Samsung T9 Portable SSD"), "The Samsung T9 fits"),
+      agent("bare", null, null),
+    ]),
+    top: top(),
+  });
+  const [winner, bare] = [...screen.container.querySelectorAll<HTMLElement>(".open")];
+  expect(winner!.querySelector(".sheet canvas")).not.toBeNull();
+  expect(winner!.querySelector(".foot")!.textContent).toContain("The Samsung T9 fits");
+  expect(bare!.querySelector(".sheet")).toBeNull();
+  expect(bare!.querySelector(".foot .time")!.textContent).toMatch(/\d/u);
 });
 
 test("the open thread's line names the sites it contacted; the list opens below and Esc closes it", async () => {
@@ -307,6 +377,81 @@ for (const theme of ["light", "dark"])
     await render(SpineStage, { nodes: grid(states()), top: top() });
     await settle();
     await page.screenshot({ path: `${shots}/cards-${theme}.png` });
+  });
+
+for (const theme of ["light", "dark"])
+  test(`folded runs without and with pictures, ${theme}`, async () => {
+    await page.viewport(1280, 803);
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.material = "none";
+    const day = Date.now() - 2 * 86_400_000;
+    const run = (
+      id: string,
+      title: string,
+      shape: Partial<ThreadView["moments"][number]>,
+    ): ThreadView => ({
+      id,
+      title,
+      created: day,
+      updated: day,
+      moments: [
+        {
+          id: `m-${id}`,
+          thread: id,
+          kind: "search",
+          query: title,
+          engine: "duckduckgo",
+          at: day,
+          from: null,
+          state: "settled",
+          finding: null,
+          pages: [],
+          results: null,
+          hits: [],
+          contacted: 0,
+          ...shape,
+        },
+      ],
+    });
+    const hits = (...hosts: string[]) => hosts.map((host) => ({ host, icon: ref(host) }));
+    const list = [
+      run("amazon", "amazon", {
+        finding: "Amazon · Amazon.com. Spend less. Smile more.",
+        hits: hits("amazon.com", "en.wikipedia.org", "aboutamazon.com"),
+      }),
+      run("allegro", "allegro", {
+        pages: [page_("al", "Allegro - atrakcyjne ceny", "allegro.pl")],
+      }),
+      run("ssd", "Find me the best SSDs for Mac mini M4", {
+        kind: "agent",
+        engine: null,
+        finding: "The Samsung T9 is the one to buy",
+      }),
+      run("ssd-pictured", "Find me the best SSDs for Mac mini M4", {
+        kind: "agent",
+        engine: null,
+        finding: "The Samsung T9 is the one to buy",
+        results: sitePicture("samsung.com", "Samsung T9 Portable SSD"),
+      }),
+      run("iphone", "iphone 17e", {
+        finding: "Apple · iPhone 17e - Apple",
+        hits: hits("apple.com", "theverge.com", "gsmarena.com"),
+      }),
+      run("later", "Plan a weekend in Lisbon with a tram ride and a fado night", {
+        kind: "agent",
+        engine: null,
+      }),
+    ];
+    const nodes = list.map((thread, index) => ({
+      kind: "trail" as const,
+      id: `tr:${thread.id}`,
+      box: { x: 0, y: index * (FLOW.stack.height + FLOW.gap), ...FLOW.stack },
+      thread,
+      current: false,
+    }));
+    await render(SpineStage, { nodes, top: top() });
+    await settle();
+    await page.screenshot({ path: `${shots}/folds-${theme}.png` });
   });
 
 /** A desk of several runs: one open, the newest unless one is picked, every other its stack. */

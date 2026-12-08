@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import type { WorkExecutionFact } from "$shared/ipc/bindings";
 import { runSources } from "../lib/run/sources";
 import { runLight } from "../lib/run/light";
+import { recordMediaUrl } from "$domain/resources";
 import { RUN, placeRun } from "../lib/run/layout";
 import { PART, partSize, stackSize } from "../lib/run/part-size";
 import { projection } from "./environment-fixtures";
@@ -138,4 +139,76 @@ test("a folded run keeps its request, its newest headline, one picture and its s
   expect(light.picture).toContain("frame/at1/r1/2");
   // While nothing is answered, the fold says only what was asked.
   expect(runLight(run({ status: "running" })).headline).toBeNull();
+});
+
+test("a folded run's picture is the recommended thing's, else a compared one's, else any page it framed", () => {
+  const base = structuredClone(projection.executions[0]!.artifacts[0]!);
+  const media = (digest: string) => ({
+    profile: "01K7SEEDEDPR0F1E0000000000",
+    work: "work",
+    execution: "execution",
+    attempt: "attempt",
+    step: "step",
+    extraction: "extraction",
+    record: 0,
+    source: "a".repeat(64),
+    digest: digest.repeat(64),
+    width: 240,
+    height: 180,
+    origin: "public_fetch" as const,
+  });
+  const picks = (items: { name: string; digest?: string; recommended?: boolean }[]) => ({
+    ...base,
+    id: "picks",
+    data: {
+      kind: "picks" as const,
+      facet: "product" as const,
+      items: items.map(({ name, digest, recommended }) => ({
+        name,
+        ...(digest ? { record_media: media(digest) } : {}),
+        ...(recommended ? { recommended } : {}),
+      })),
+    },
+  });
+  const best = runLight(
+    run({
+      artifacts: [
+        picks([
+          { name: "Samsung T9", digest: "c" },
+          { name: "OWC Express 1M2", digest: "d", recommended: true },
+        ]),
+      ] as WorkExecutionFact["artifacts"],
+    }),
+  );
+  expect(best.picture).toBe(recordMediaUrl(media("d")));
+  const first = runLight(
+    run({
+      artifacts: [
+        picks([{ name: "Samsung T9", digest: "c" }, { name: "Crucial X10" }]),
+      ] as WorkExecutionFact["artifacts"],
+    }),
+  );
+  expect(first.picture).toBe(recordMediaUrl(media("c")));
+  // A page framed by a step that was not a read still stands for the run.
+  const execution = run({ steps: [], artifacts: [] });
+  const framed = runLight(execution, [
+    {
+      execution: execution.id,
+      attempt: "at1",
+      step: "open1",
+      url: "https://www.apple.com/mac-mini/",
+      live: false,
+      frame: { generation: 1, width: 1280, height: 800 },
+    },
+    {
+      execution: "another-run",
+      attempt: "at2",
+      step: "r9",
+      url: "https://example.org/",
+      live: false,
+      frame: { generation: 1, width: 1280, height: 800 },
+    },
+  ]);
+  expect(framed.picture).toContain("frame/at1/open1/1");
+  expect(runLight(execution, []).picture).toBeNull();
 });
