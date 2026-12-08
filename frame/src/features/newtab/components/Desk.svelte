@@ -1,18 +1,21 @@
 <script lang="ts">
   import { isComposing } from "$shared/lib/keyboard";
   import { untrack, type Snippet } from "svelte";
+  import { Tween } from "svelte/motion";
+  import { quartOut } from "svelte/easing";
   import type { Rect, Viewport } from "$shared/canvas";
   import * as m from "$shared/i18n/messages";
   import { IS_MAC } from "$shared/platform";
   import { fade } from "svelte/transition";
   import { duration, reducedMotion } from "$shared/lib/motion";
+  import SegmentedControl from "$shared/ui/SegmentedControl";
   const loadDay = () => import("./DeskDay.svelte");
   const loadRest = () => import("./DeskRest.svelte");
   import DeskGround from "./DeskGround.svelte";
   import { fieldWidth as fieldWidthFor, type FieldAsk, type FieldMode } from "../lib/field";
   import type { DeskStage } from "../lib/desk";
   import type { DayFact, DayFacts } from "../lib/day";
-  import { groundPath, type Notch } from "../lib/ground";
+  import { groundPath, tabShape, type Notch } from "../lib/ground";
 
   let {
     search,
@@ -49,10 +52,10 @@
 
   /** The notch the field stands in: the window's own material reaching down into the desk. */
   const NOTCH: Notch = { width: 560, height: 52, radius: 20, flare: 16 };
+  /** The dock hanging from the notch: the switch at rest, the strip while the field is in use. */
+  const DOCK = { width: 168, height: 30, open: 40, fillet: 10 };
   /** The band at the top that moves the window. */
   const TOP = NOTCH.height;
-  /** What rests on the desk keeps this far clear of the field's foot. */
-  const FIELD_GAP = 12;
   /** The notch the desk's tools stand in, rising from the window's foot. */
   const FOOT = { height: 52, radius: 20, flare: 16, inset: 4, actions: 184 };
 
@@ -61,12 +64,34 @@
   let fieldWidth = $derived(fieldWidthFor(width));
   /** The field's own height: the notch grows down with its lines. */
   let barHeight = $state(NOTCH.height);
+  let open = $state(false);
   const offered = $derived(agentRefusal === null);
+  const inset = NOTCH.radius + DOCK.fillet;
+  const dock = new Tween({ width: DOCK.width, height: DOCK.height }, { easing: quartOut });
+  let opened = false;
+  $effect(() => {
+    const on = open;
+    const next = on
+      ? { width: Math.max(DOCK.width, fieldWidth - 2 * inset), height: DOCK.open }
+      : { width: DOCK.width, height: DOCK.height };
+    untrack(() => {
+      // Only opening and folding move; a resize lands at once.
+      void dock.set(next, { duration: on === opened || reducedMotion() ? 0 : 240 });
+      opened = on;
+    });
+  });
   let notch = $derived<Notch>({
     ...NOTCH,
     width: fieldWidth,
     height: Math.max(NOTCH.height, Math.ceil(barHeight)),
+    tab: {
+      width: dock.current.width,
+      height: dock.current.height,
+      radius: Math.min(16, dock.current.height * 0.4),
+      fillet: DOCK.fillet,
+    },
   });
+  let tint = $derived(tabShape(width, height, notch));
   let tools = $state.raw<Parameters<DeskStage["tools"]>[0]>(null);
   let toolsWidth = $state(0);
   let primaryWidth = $state(0);
@@ -102,10 +127,8 @@
   let view = $state.raw<Viewport | null>(null);
   let work = $state.raw<Rect | null>(null);
   const stage: DeskStage = {
-    // What rests on the desk stands clear of the field, however many lines it has grown to.
-    get top() {
-      return notch.height + FIELD_GAP;
-    },
+    // What rests on the desk stands clear of the field and its dock, never under them.
+    top: NOTCH.height + DOCK.height + 8,
     enterAgent: () => ask.enter(),
     foot: 28,
     get rest() {
@@ -154,12 +177,12 @@
       x: (width - fieldWidth) / 2,
       y: 0,
       width: fieldWidth,
-      height: notch.height,
+      height: notch.height + dock.current.height,
     },
   ]);
 
   let mode = $state<FieldMode>("search");
-  // The agent being taken away never leaves the field asking it.
+  // The agent being taken away never leaves the switch on it.
   $effect(() => {
     if (agentRefusal !== null) untrack(() => (mode = "search"));
   });
@@ -179,9 +202,14 @@
     enter: () => {
       if (agentRefusal === null) mode = "agent";
     },
+    open: (on) => (open = on),
     leave: () => false,
   };
-  /** ⌘/ (Ctrl+/ off macOS) in the field turns it between Search and Agent, while there is an agent. */
+  let field = $state<HTMLElement>();
+  const pick = (next: string) => ask.set(next === "agent" ? "agent" : "search");
+  /** A press on the switch leaves the keyboard in the field; the arrow keys keep it on the switch. */
+  const typeHere = () => field?.querySelector<HTMLElement>("textarea, input")?.focus();
+  /** ⌘/ (Ctrl+/ off macOS) in the field turns the switch, while there is something to turn to. */
   function keydown(event: KeyboardEvent) {
     if (
       agentRefusal !== null ||
@@ -236,6 +264,8 @@
 
   <div class="drag" data-tauri-drag-region aria-hidden="true" style:height={`${TOP}px`}></div>
 
+  {#if tint}<div class="tab" aria-hidden="true" style:clip-path={`path("${tint}")`}></div>{/if}
+
   {#if tools}<div
       class="tools"
       data-desk-foot
@@ -250,18 +280,47 @@
     </div>{/if}
 
   <div
+    bind:this={field}
     class="field"
     data-desk-chrome
     data-desk-field
     data-focus-clear
     data-mode={mode}
-    data-agent={offered ? "offered" : "refused"}
+    data-open={open}
     data-away={away || undefined}
     inert={away}
     style:width={`${fieldWidth}px`}
+    style:--dock-inset={`${inset}px`}
+    style:--dock-switch={`${DOCK.width}px`}
+    style:--dock-height={`${dock.current.height}px`}
     onkeydowncapture={keydown}
   >
     <div class="row" bind:clientHeight={barHeight}>{@render search(ask)}</div>
+    <!-- Where no agent can take a request, its side stays, quiet, and says why. -->
+    <div
+      class="switch"
+      role="none"
+      data-field-dock
+      data-focus-clear
+      data-agent={offered ? "offered" : "refused"}
+      title={agentRefusal ?? undefined}
+      style:inset-block-start={`${notch.height}px`}
+      style:block-size={`${dock.current.height}px`}
+      onpointerdown={(event) => event.preventDefault()}
+      onpointerup={typeHere}
+    >
+      <SegmentedControl
+        label={m.desk_field_mode()}
+        options={[
+          { value: "search", label: m.desk_field_search() },
+          { value: "agent", label: m.desk_field_agent(), disabled: !offered },
+        ]}
+        value={mode}
+        size="compact"
+        full
+        onchange={pick}
+      />
+    </div>
   </div>
 </section>
 
@@ -361,6 +420,41 @@
     min-block-size: 52px;
   }
 
+  /* The dock is the notch's tab: one step of the desk's wash over the
+     window's material, so field and dock read as one shape. */
+  .tab {
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    background: var(--desk-dock);
+    pointer-events: none;
+  }
+
+  .switch {
+    position: absolute;
+    inset-inline: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* Two words on the tab itself, and one plate that travels between them. */
+  .switch :global(.segmented) {
+    --seg-height: 24px;
+    --seg-pad: 2px;
+    --seg-radius: 9px;
+
+    inline-size: calc(var(--dock-switch) - 12px);
+    background: transparent;
+  }
+
+  .switch :global(.segment) {
+    padding-inline: 8px;
+    color: var(--color-faint);
+    font-size: var(--text-label);
+    letter-spacing: 0;
+  }
+
   /* The tools are the window's too: they stand in the notch rising from its foot. */
   .tools {
     position: absolute;
@@ -380,6 +474,14 @@
     align-items: center;
     min-inline-size: 0;
     block-size: 100%;
+  }
+
+  .switch[data-agent="refused"] :global(.segment:disabled) {
+    opacity: 0.4;
+  }
+
+  :global(:root[data-reduce-motion="true"]) .switch :global(.thumb) {
+    transition: none;
   }
 
   @media (forced-colors: active) {

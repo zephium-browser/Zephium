@@ -30,7 +30,7 @@
     onpick,
     onsettings,
   }: {
-    /** Named beside its mark: the engine's own place on the field's slab. */
+    /** Named beside its mark: the engine's own place on the field's strip. */
     chip?: boolean;
     /** Opens where the shortcuts are kept, when the page offers it. */
     onsettings?: () => void;
@@ -169,32 +169,30 @@
     >{/if}
 {/snippet}
 
-<!-- Named on a field's slab, the engine stands only once there is one to name. -->
-{#if !chip || shown}<span class="host" bind:this={host}>
-    {#if MenuView}
-      <MenuView
-        label={m.search_menu_label()}
-        {entries}
-        triggerClass={chip ? "engine engine-chip" : "engine"}
-        contentClass="engine-menu"
-        returnFocus={() => false}
-        onselect={select}
-        bind:open
-        trigger={mark}
-      />
-    {:else}
-      <button
-        type="button"
-        class={chip ? "engine engine-chip" : "engine"}
-        aria-label={m.search_menu_label()}
-        aria-haspopup={loadMenu ? "menu" : undefined}
-        onpointerenter={() => load()}
-        onfocus={() => load()}
-        onclick={() => load(true)}>{@render mark()}</button
-      >
-    {/if}
-  </span>
-{/if}
+<span class="host" bind:this={host}>
+  {#if MenuView}
+    <MenuView
+      label={m.search_menu_label()}
+      {entries}
+      triggerClass={chip ? "engine engine-chip" : "engine"}
+      contentClass="engine-menu"
+      returnFocus={() => false}
+      onselect={select}
+      bind:open
+      trigger={mark}
+    />
+  {:else}
+    <button
+      type="button"
+      class={chip ? "engine engine-chip" : "engine"}
+      aria-label={m.search_menu_label()}
+      aria-haspopup={loadMenu ? "menu" : undefined}
+      onpointerenter={() => load()}
+      onfocus={() => load()}
+      onclick={() => load(true)}>{@render mark()}</button
+    >
+  {/if}
+</span>
 
 <style>
   /* The magnifier's place, a press target a little larger than it; with a

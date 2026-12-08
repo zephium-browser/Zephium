@@ -410,7 +410,7 @@ test("a new desk opens straight to rest, and a desk with work never rests while 
   await expect.poll(rest, { timeout: 5000 }).not.toBeNull();
   expect(failed()).toBeNull();
   await expect.poll(() => screen.container.querySelector("[data-island]")).not.toBeNull();
-  await expect.poll(() => screen.container.querySelector(".field .side")).not.toBeNull();
+  await expect.poll(() => screen.container.querySelector(".field .strip")).not.toBeNull();
 
   current = "held";
   native.searches = fixture.todayWire();

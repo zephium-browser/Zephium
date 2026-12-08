@@ -18,7 +18,8 @@ async function mount(agentRefusal: string | null) {
   return screen;
 }
 
-const mode = () => document.querySelector(".field")?.getAttribute("data-mode");
+const asking = () =>
+  document.querySelector('[role="radio"][aria-checked="true"]')?.textContent?.trim();
 const flip = IS_MAC ? "{Meta>}/{/Meta}" : "{Control>}/{/Control}";
 const frame = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
 
@@ -37,84 +38,84 @@ async function mountWithStage({ fresh = false } = {}) {
   return { screen, stage: stage! };
 }
 
-test("with an agent to ask, ⌘/ turns the field between Search and Agent and Tab moves on", async () => {
+test("with an agent to ask, the dock's switch turns with ⌘/ and Tab moves on", async () => {
   await page.viewport(1100, 700);
   const screen = await mount(null);
   const input = screen.getByRole("textbox", { name: "Search" });
   await input.click();
-  expect(mode()).toBe("search");
+  expect(asking()).toBe("Search");
 
   await userEvent.keyboard(flip);
-  expect(mode()).toBe("agent");
+  expect(asking()).toBe("Agent");
+  expect(screen.container.querySelector(".field")?.getAttribute("data-mode")).toBe("agent");
   await expect.element(input).toHaveFocus();
   await userEvent.keyboard(flip);
-  expect(mode()).toBe("search");
+  expect(asking()).toBe("Search");
 
   await userEvent.keyboard("{Tab}");
   await expect.element(input).not.toHaveFocus();
-  expect(mode()).toBe("search");
+  expect(asking()).toBe("Search");
 });
 
-test("the field is one slab: nothing hangs under the notch, and no switch stands on the desk", async () => {
+test("picking a side of the switch keeps the keyboard in the field", async () => {
   await page.viewport(1100, 700);
   const screen = await mount(null);
-  expect(screen.container.querySelector(".tab, .switch, [role='radio']")).toBeNull();
-  expect(screen.container.querySelector(".field")?.getAttribute("data-agent")).toBe("offered");
+  const input = screen.getByRole("textbox", { name: "Search" });
+  await input.click();
+  await screen.getByRole("radio", { name: "Agent" }).click();
+  expect(asking()).toBe("Agent");
+  await expect.element(input).toHaveFocus();
 });
 
-test("with no agent to ask, the field says so on itself and ⌘/ changes nothing", async () => {
+test("with no agent to ask, the dock stays, its Agent side says why and ⌘/ changes nothing", async () => {
   await page.viewport(1100, 700);
   const screen = await mount("No agent here.");
   const input = screen.getByRole("textbox", { name: "Search" });
-  expect(screen.container.querySelector(".field")?.getAttribute("data-agent")).toBe("refused");
+  await expect.element(screen.getByRole("radio", { name: "Agent" })).toBeDisabled();
+  await expect.poll(() => screen.container.querySelector(".tab")).not.toBeNull();
+  expect(screen.container.querySelector(".switch")?.getAttribute("title")).toBe("No agent here.");
   await input.click();
   await userEvent.keyboard(flip);
-  expect(mode()).toBe("search");
+  expect(screen.container.querySelector(".field")?.getAttribute("data-mode")).toBe("search");
 });
 
-test("refusing an available agent returns the field to Search", async () => {
+test("refusing an available agent returns the field to Search and quiets the Agent side", async () => {
+  const screen = await mount(null);
+  await screen.getByRole("radio", { name: "Agent" }).click();
+  expect(asking()).toBe("Agent");
+
+  await screen.rerender({ agentRefusal: "No agent here." });
+  await expect.element(screen.getByRole("radio", { name: "Agent" })).toBeDisabled();
+  expect(screen.container.querySelector(".field")?.getAttribute("data-mode")).toBe("search");
+
+  await screen.rerender({ agentRefusal: null });
+  await expect.element(screen.getByRole("radio", { name: "Search" })).toBeChecked();
+});
+
+test("the field opens its dock into a strip and the notch follows its lines down", async () => {
+  await page.viewport(1100, 700);
   let ask: FieldAsk | undefined;
-  const field = createRawSnippet((given: () => FieldAsk) => ({
-    render: () => '<div class="dock"><input aria-label="Search" /></div>',
+  const tall = createRawSnippet((given: () => FieldAsk) => ({
+    render: () => '<div class="dock" style="block-size: 96px"><input aria-label="Search" /></div>',
     setup: () => {
       ask = given();
     },
   }));
-  const screen = await render(Desk, { search: field, agentRefusal: null, docked: true });
-  ask!.set("agent");
-  await expect.poll(mode).toBe("agent");
-
-  await screen.rerender({ agentRefusal: "No agent here." });
-  await expect.poll(mode).toBe("search");
-  ask!.set("agent");
-  await expect.poll(mode).toBe("search");
-
-  await screen.rerender({ agentRefusal: null });
-  expect(mode()).toBe("search");
-});
-
-test("the notch follows the field's lines down, and the desk keeps its work clear of it", async () => {
-  await page.viewport(1100, 700);
-  let stage: DeskStage | undefined;
-  const canvas = createRawSnippet((given: () => DeskStage) => ({
-    render: () => "<div></div>",
-    setup: () => {
-      stage = given();
-    },
-  }));
-  const tall = createRawSnippet(() => ({
-    render: () => '<div class="dock" style="block-size: 52px"><input aria-label="Search" /></div>',
-  }));
-  const screen = await render(Desk, { search: tall, canvas, agentRefusal: null, docked: true });
+  const screen = await render(Desk, { search: tall, agentRefusal: null, docked: true });
   screen.container.style.blockSize = "600px";
-  const sheet = () => screen.container.querySelector<HTMLElement>(".sheet")!.style.clipPath;
-  await expect.poll(() => stage?.top).toBe(52 + 12);
-  const rest = sheet();
+  const tab = () => screen.container.querySelector<HTMLElement>(".tab")!.style.clipPath;
+  const switcher = () => screen.container.querySelector<HTMLElement>(".switch")!;
+  await expect.poll(() => switcher().style.insetBlockStart).toBe("96px");
+  await expect.poll(tab).toContain("96");
+  const rest = tab();
 
-  screen.container.querySelector<HTMLElement>(".dock")!.style.blockSize = "96px";
-  await expect.poll(() => stage?.top).toBe(96 + 12);
-  expect(sheet()).not.toBe(rest);
-  expect(sheet()).toContain("96");
+  ask!.open(true);
+  await expect.poll(() => switcher().style.blockSize).toBe("40px");
+  expect(screen.container.querySelector(".field")?.getAttribute("data-open")).toBe("true");
+  expect(tab()).not.toBe(rest);
+  ask!.open(false);
+  await expect.poll(() => switcher().style.blockSize).toBe("30px");
+  await expect.poll(tab).toBe(rest);
 });
 
 test("the ground follows the camera the canvas reports, and a still desk draws nothing", async () => {

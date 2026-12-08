@@ -172,7 +172,7 @@ for (const [width, height] of [
     const ask = agentField(screen);
     await expect.element(ask).toHaveFocus();
     await expect
-      .poll(() => document.querySelector(".field .side .agent-tools button"))
+      .poll(() => document.querySelector(".field .strip .agent-tools button"))
       .not.toBeNull();
     await shoot("04-field-agent-empty");
     await ask.fill(

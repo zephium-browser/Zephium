@@ -101,17 +101,22 @@ test("the desk Agent field, its Add to canvas menu, and its model picker in both
     await expect.element(picker).not.toBeInTheDocument();
     await field.fill("");
     await userEvent.keyboard("{Escape}");
+    await expect
+      .element(screen.container.querySelector<HTMLElement>(".strip")!)
+      .toHaveAttribute("data-open", "false");
+    await userEvent.keyboard("{Escape}");
     await expect.element(field).not.toHaveFocus();
   }
   await screen.unmount();
 }, 45_000);
 
-test("the desk Search field in use and at rest in both themes", async () => {
+test("the desk Search field with its dock open and at rest in both themes", async () => {
   const snapshot = deskSnapshot("Weekend in Lisbon");
   native.call.mockImplementation(mockDeskEnvironment(snapshot));
   const screen = await mountDesk(snapshot);
   await page.viewport(1440, 900);
   const field = screen.getByRole("combobox", { name: "Search the web or enter an address" });
+  const strip = () => screen.container.querySelector<HTMLElement>(".strip");
   const shoot = async (name: string) => {
     for (const theme of ["dark", "light"]) {
       document.documentElement.dataset.theme = theme;
@@ -120,9 +125,10 @@ test("the desk Search field in use and at rest in both themes", async () => {
     }
   };
   await field.click();
-  expect(screen.container.querySelector(".strip")).toBeNull();
+  await expect.poll(() => strip()?.dataset.open).toBe("true");
   await shoot("search-open");
   await userEvent.keyboard("{Escape}{Escape}");
+  await expect.poll(() => strip()?.dataset.open).toBe("false");
   await expect.element(field).not.toHaveFocus();
   await shoot("search-rest");
   await screen.unmount();

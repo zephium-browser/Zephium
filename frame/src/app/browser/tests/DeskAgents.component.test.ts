@@ -378,8 +378,8 @@ test("the island's Agents names each coding agent, whether it is here, and attac
 test("each coding agent opens its own start sheet, and the field stays on Search", async () => {
   agentNative.sessions = [];
   open = await openAgentDesk();
-  const mode = () => document.querySelector<HTMLElement>(".desk .field")?.dataset.mode;
-  await expect.poll(mode).toBe("search");
+  const searchMode = open.screen.getByRole("radio", { name: "Search", exact: true });
+  await expect.element(searchMode).toBeChecked();
   for (const name of ["Codex", "Claude Code"]) {
     await pickCoder(name);
     const sheet = page.getByRole("dialog", { name: "New coding session" });
@@ -387,7 +387,7 @@ test("each coding agent opens its own start sheet, and the field stays on Search
     await expect
       .element(sheet.getByRole("button", { name: new RegExp(`^${name}`, "u") }))
       .toHaveAttribute("aria-pressed", "true");
-    expect(mode()).toBe("search");
+    await expect.element(searchMode).toBeChecked();
     await userEvent.keyboard("{Escape}");
     await expect.element(sheet).not.toBeInTheDocument();
   }

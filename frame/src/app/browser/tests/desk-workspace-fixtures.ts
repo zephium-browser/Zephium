@@ -1,7 +1,7 @@
 import "$styles/global.css";
 import { expect } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page, userEvent } from "vitest/browser";
+import { userEvent } from "vitest/browser";
 import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
 import { uiCommands } from "$domain/ui-commands";
@@ -105,13 +105,12 @@ export function agentField(screen: DeskScreen) {
   return screen.getByRole("combobox", { name: "Ask Zephium", exact: true });
 }
 
-/** The field's slab in Agent mode: the +, the context chips, the model and the voice. */
+/** The field in Agent mode with its strip open: the +, the context chips, the model and the agent's tools. */
 export async function agentTools(screen: DeskScreen) {
-  const slab = '.dock[data-docked="true"] .bar';
   await expect
-    .poll(() => screen.container.querySelector(`${slab} .side .agent-tools`))
+    .poll(() => screen.container.querySelector('.strip[data-open="true"] .agent-tools'))
     .not.toBeNull();
-  return page.elementLocator(screen.container.querySelector<HTMLElement>(slab)!);
+  return screen;
 }
 
 /** Turns the field to Agent with Tab from an empty field; a field already asking stays so. */
