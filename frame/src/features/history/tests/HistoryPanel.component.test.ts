@@ -63,6 +63,29 @@ test("lists recent pages in the sidebar", async () => {
   await expect.element(page.getByText("Today")).toBeVisible();
 });
 
+test("retries a failed history search without dropping its query", async () => {
+  serve([visit("Rust Book", 60), visit("Release Notes", 120)]);
+  native.history.mockResolvedValueOnce({ kind: "error", error: "unavailable" });
+  const screen = await render(HistoryPanel, { profile: "retry-profile", query: "rust" });
+
+  await expect.element(screen.getByText("History could not be loaded.")).toBeVisible();
+  await screen.getByRole("button", { name: "Try again", exact: true }).click();
+
+  await expect.element(screen.getByText("Rust Book")).toBeVisible();
+  await expect.element(screen.getByText("Release Notes")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("History could not be loaded.")).not.toBeInTheDocument();
+  expect(native.history.mock.calls).toEqual([
+    [
+      "retry-profile",
+      { kind: "page", query: "rust", range: "everything", before: null, limit: 100 },
+    ],
+    [
+      "retry-profile",
+      { kind: "page", query: "rust", range: "everything", before: null, limit: 100 },
+    ],
+  ]);
+});
+
 test("highlights the original title after a lowercase expansion", async () => {
   serve([visit("İstanbul News", 60)]);
   const screen = await render(HistoryPanel, { profile: "unicode-highlight", query: "news" });
