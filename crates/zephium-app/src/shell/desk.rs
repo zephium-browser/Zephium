@@ -552,6 +552,13 @@ impl Shell {
         tab: ItemId,
     ) -> Option<WorkEnvironmentId> {
         self.selected_desk(window.profile, window.space)?;
+        // A kept app belongs to the space, so it stands at the foot on every desk.
+        if matches!(
+            self.items.get(tab).map(|item| item.placement),
+            Some(Placement::Favorites { .. })
+        ) {
+            return None;
+        }
         let binding = self.desk_current_binding(tab)?;
         let roster = self.home.desks.verified.get(&window.profile)?;
         ((binding.profile, binding.space) == (window.profile, window.space)

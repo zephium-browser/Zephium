@@ -3388,6 +3388,47 @@ fn review_page_and_destination(shell: &mut Shell, search: SearchId) -> (ItemId, 
 }
 
 #[test]
+fn a_kept_desk_page_stands_at_the_foot_on_every_desk() {
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+    let (_directory, mut shell, desk, search) = review_desk_with_search();
+    let address = "https://example.com/kept";
+    assert_eq!(
+        review_open_search_page(&mut shell, search, address).outcome,
+        OperationOutcome::Applied
+    );
+    let tab = front(&shell);
+    loaded(&mut shell, tab, address);
+    let tab_id = tab.to_string();
+    let desk_of = |shell: &Shell| {
+        shell
+            .items_snapshot()
+            .unwrap()
+            .tabs
+            .into_iter()
+            .find(|view| view.id == tab_id)
+            .map(|view| view.desk_id)
+    };
+    assert_eq!(desk_of(&shell), Some(Some(desk)));
+    shell.handle(Command::SetTabEssential {
+        id: tab,
+        essential: true,
+        before: None,
+    });
+    assert_eq!(desk_of(&shell), Some(None));
+    let DeskResponseV1::Selected { id: other } = shell.desk_intent(DeskIntentV1::Create {
+        title: "Other".into(),
+    }) else {
+        panic!("could not create the other desk");
+    };
+    assert_eq!(
+        shell.items_snapshot().unwrap().selected_desk_id,
+        Some(other)
+    );
+    assert_eq!(desk_of(&shell), Some(None));
+    assert!(shell.tab_on_selected_desk(shell.windows.focused().unwrap(), tab));
+}
+
+#[test]
 fn moving_a_desk_page_detaches_the_search_projection_in_its_old_space() {
     let (_directory, mut shell, desk, search) = review_desk_with_search();
     let source = shell.windows.focused().unwrap().space;
