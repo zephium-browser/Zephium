@@ -95,7 +95,7 @@ export function frameConfig(pages: readonly Page[]): UserConfig {
                 // never make a destination import the browser entry. Every
                 // privileged page reads the look and language, so those stay
                 // in this one chunk rather than splitting per set of pages.
-                test: /[\\/]src[\\/](?:shared[\\/](ipc[\\/]|platform\.ts|lib[\\/](?:motion\.ts|locale\.svelte\.ts)|i18n[\\/]runtime\.js)|domain[\\/](?:preferences|appearance)[\\/])|[\\/]@tauri-apps[\\/]api[\\/](?:window|dpi|image)\.js$/u,
+                test: /[\\/]src[\\/](?:shared[\\/](ipc[\\/]|platform\.ts|lib[\\/](?:motion\.ts|locale\.svelte\.ts|keyboard\.ts)|i18n[\\/]runtime\.js)|domain[\\/](?:preferences|appearance)[\\/])|[\\/]@tauri-apps[\\/]api[\\/](?:window|dpi|image)\.js$/u,
                 tags: ["$initial"],
               },
               {
