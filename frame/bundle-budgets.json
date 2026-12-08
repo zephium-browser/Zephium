@@ -603,7 +603,7 @@
       "css": 1659
     },
     "lazy:features/work/components/WorkCanvas.svelte": {
-      "js": 397195,
+      "js": 415169,
       "css": 106118
     },
     "lazy:features/work/components/WorkEnvironmentWorkspace.svelte": {
