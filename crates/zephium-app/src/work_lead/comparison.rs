@@ -361,11 +361,8 @@ pub(super) fn build(task: &Task, winner: Option<&str>) -> Result<ResultSet, Stri
         if gaps.len() > 3 {
             fields.push_str(&format!(" and {} more details", gaps.len() - 3));
         }
-        if let Some(WorkContinuationV1::OpenSite { site, reason }) = &continuation {
-            format!(
-                "Still missing {fields}. {} Open {site} to check.",
-                reason.note()
-            )
+        if let Some(WorkContinuationV1::OpenSite { reason, .. }) = &continuation {
+            format!("Still missing {fields}. {}", reason.note())
         } else {
             format!(
                 "Still missing {fields}. {} Check the product page for these details.",

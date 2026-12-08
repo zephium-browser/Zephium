@@ -2178,14 +2178,11 @@ where
             };
             step.note = Some(
                 if let Some(zephium_core::work::comparison::WorkContinuationV1::OpenSite {
-                    site,
                     reason,
+                    ..
                 }) = &offer
                 {
-                    format!(
-                        "Still missing {issue}. {} Open {site} to check.",
-                        reason.note()
-                    )
+                    format!("Still missing {issue}. {}", reason.note())
                 } else {
                     format!(
                         "Still missing {issue}. {} Check the product page.",
