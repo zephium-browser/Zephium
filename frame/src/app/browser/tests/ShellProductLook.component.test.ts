@@ -283,7 +283,7 @@ for (const theme of ["light", "dark"] as const)
     document.documentElement.dataset.theme = theme;
     await page.viewport(1200, 800);
     await paint({ active: "home" });
-    await expect.poll(() => document.querySelector(".desk-name")).not.toBeNull();
+    await expect.poll(() => document.querySelector(".search-row")).not.toBeNull();
     await settle();
     await page.screenshot({ path: `${shots}/window-desk-${theme}-1200.png` });
   });
@@ -315,7 +315,8 @@ for (const theme of ["light", "dark"] as const)
     await between();
     await page.screenshot({ path: `${shots}/tool-opening-${theme}.png` });
     await settle();
-    await tasks.click();
+    // With a tool open the column holds Back in the tools' place.
+    await screen.getByRole("button", { name: "Back", exact: true }).click();
     await between();
     await page.screenshot({ path: `${shots}/tool-closing-${theme}.png` });
     await settle();

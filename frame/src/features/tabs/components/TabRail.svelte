@@ -33,6 +33,7 @@
     spaces = true,
     roomy = false,
     system = false,
+    folded = false,
     lead,
     deskRequest,
     onDeskClose,
@@ -51,6 +52,8 @@
     roomy?: boolean;
     /** Desks lead the rail; the page in front is listed wherever it belongs. */
     system?: boolean;
+    /** Beside an open tool: every open page as given, and nothing else. */
+    folded?: boolean;
     /** Under the area: Tasks and Automations, as icons. */
     lead?: Snippet;
     deskRequest?: { serial: number; create?: () => boolean } | null;
@@ -127,7 +130,7 @@
     });
   });
   let homed = $derived(tabs.homeOn());
-  const listed = $derived(system ? entries : entries.filter(tabs.isListed));
+  const listed = $derived(system || folded ? entries : entries.filter(tabs.isListed));
   let shown = $derived(homed ? homeRailTabs(listed, tabs.activeId()) : listed);
   const detachedDesk = $derived(homed && !shown.some((tab) => tab.home));
   let shape = $derived(shown.map((tab) => tab.id).join(" "));
@@ -136,7 +139,7 @@
     untrack(() => {
       motion.capture(list);
       const dragged = tabs.tabs().find((tab) => tab.id === tabDrag.draggedId());
-      if (dragged && !system && !tabs.isListed(dragged)) drag.abandon();
+      if (dragged && !system && !folded && !tabs.isListed(dragged)) drag.abandon();
       drag.landed();
     });
   });
@@ -267,7 +270,7 @@
             tab,
           )}{#if system && homed && tab.home}{@render otherDesks()}{/if}
         {/each}
-        <li data-cascade style:--cascade={shown.length + 1}>
+        <li data-cascade style:--cascade={shown.length + 1} hidden={folded}>
           {#if switcher}{@const label = m.tab_switcher_all({
               count: tabs.listedTabs().length,
             })}<button

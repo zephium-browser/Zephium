@@ -30,7 +30,7 @@
     extras,
     system = false,
     lead,
-    spaceAtFoot = false,
+    spaceInHead = false,
     areaOpen = false,
     deskRequest,
     onDeskClose,
@@ -46,8 +46,8 @@
     system?: boolean;
     /** What stands over the desks and stays while the list scrolls: Tasks and Automations. */
     lead?: Snippet;
-    /** The space switcher stands at the column's foot. */
-    spaceAtFoot?: boolean;
+    /** The space switcher stands in the window's top row. */
+    spaceInHead?: boolean;
     /** That switcher's panel is open, and owns Escape. */
     areaOpen?: boolean;
     deskRequest?: { serial: number; create?: () => boolean } | null;
@@ -201,7 +201,7 @@
 -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="left-rows" onkeydown={walk}>
-  {#if spaced && !spaceAtFoot}<SpaceBar
+  {#if spaced && !spaceInHead}<SpaceBar
       {extras}
       onOpenChange={(open) => (barOpen = open)}
     />{:else}<div class="new-tab-slot" data-cascade style:--cascade={0}>

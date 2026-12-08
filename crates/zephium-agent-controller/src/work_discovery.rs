@@ -79,6 +79,16 @@ pub trait AgentWorkLocalActionPolicy: Send {
         None
     }
 
+    /// Classifies an access wall that should end the read without interaction.
+    fn read_block(&self, _: &SemanticObservation) -> Option<WorkReadFailure> {
+        None
+    }
+
+    /// Whether this task can ask the person to take over an access wall.
+    fn allows_access_handoff(&self) -> bool {
+        true
+    }
+
     /// The page shows no sign-in form: signing in is optional on it.
     fn sign_in_optional(&self, _: &SemanticObservation) -> bool {
         false
@@ -279,6 +289,18 @@ impl AgentWorkTask for AgentWorkDiscoveryTask {
             .as_ref()
             .and_then(|policy| policy.human_wall(observation))
     }
+    fn read_block(&self, observation: &SemanticObservation) -> Option<WorkReadFailure> {
+        self.local_actions
+            .as_ref()
+            .and_then(|policy| policy.read_block(observation))
+    }
+
+    fn allows_access_handoff(&self) -> bool {
+        self.local_actions
+            .as_ref()
+            .is_none_or(|policy| policy.allows_access_handoff())
+    }
+
     fn sign_in_optional(&self, observation: &SemanticObservation) -> bool {
         self.local_actions
             .as_ref()

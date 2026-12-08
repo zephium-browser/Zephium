@@ -6,6 +6,7 @@ pub mod agent;
 pub mod artifact;
 pub mod authoring;
 pub mod collection;
+pub mod comparison;
 pub mod context;
 pub mod desk;
 pub mod document;

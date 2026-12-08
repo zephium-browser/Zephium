@@ -837,9 +837,7 @@ for (const [width, height] of [
     emitNativeEvent("uiCommand", "desk.fit");
     await settle(1600);
     const room = canvas().getBoundingClientRect();
-    const dock = document
-      .querySelector<HTMLElement>(".switch[data-field-dock]")!
-      .getBoundingClientRect();
+    const dock = document.querySelector<HTMLElement>(".desk .field")!.getBoundingClientRect();
     const island = document.querySelector<HTMLElement>("[data-island]")!.getBoundingClientRect();
     await expect
       .poll(() => document.querySelectorAll(".work-canvas .map-piece").length)
@@ -873,9 +871,7 @@ for (const [width, height] of [
     emitNativeEvent("uiCommand", "desk.fit");
     await settle(1600);
     const room = canvas().getBoundingClientRect();
-    const dock = document
-      .querySelector<HTMLElement>(".switch[data-field-dock]")!
-      .getBoundingClientRect();
+    const dock = document.querySelector<HTMLElement>(".desk .field")!.getBoundingClientRect();
     const island = document.querySelector<HTMLElement>("[data-island]")!.getBoundingClientRect();
     const drawn = drawnBounds('.work-canvas .svelte-flow__node[data-id="desk-search:q-big"]');
     expect(drawn.top).toBeGreaterThanOrEqual(dock.bottom);

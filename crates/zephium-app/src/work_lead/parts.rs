@@ -46,6 +46,7 @@ const PART_FREE_SEARCHES: usize = 2;
 const FOUND_CHARS: usize = 6_000;
 
 pub(crate) struct PartSpec {
+    pub purpose: Option<zephium_core::work::comparison::WorkReadPurposeV1>,
     pub title: String,
     pub helper: WorkHelperV1,
     pub goal: String,
@@ -155,6 +156,7 @@ pub(crate) fn spec(args: &Value) -> Result<PartSpec, String> {
         .unwrap_or_default();
     let search = super::recipes::parse(args.get("search"))?;
     Ok(PartSpec {
+        purpose: super::task::intent(args),
         title,
         helper,
         goal,
@@ -232,6 +234,7 @@ fn with_committed(mut digest: String, committed: &[String]) -> String {
 
 /// A browser part this run started on a site, and how it ended.
 pub(crate) struct SitePart {
+    pub purpose: String,
     pub site: String,
     pub title: String,
     pub ended: Option<SiteEnd>,
@@ -254,14 +257,17 @@ pub(crate) enum SiteTurn {
 }
 
 /// What the parts that already ran on `site` in this request allow: a site
-/// is read once per request; one that failed for a reason another way in
+/// can serve distinct purposes; a purpose that failed for a reason another way in
 /// can fix is tried once more, differently; one that needs the person, or
 /// failed twice, is not tried again.
-pub(crate) fn site_turn(sites: &[SitePart], site: &str) -> SiteTurn {
+pub(crate) fn site_turn(sites: &[SitePart], site: &str, purpose: &str) -> SiteTurn {
     let mine: Vec<&SitePart> = sites.iter().filter(|p| p.site == site).collect();
-    if let Some(running) = mine.iter().find(|p| p.ended.is_none()) {
+    if let Some(running) = mine
+        .iter()
+        .find(|p| p.purpose == purpose && p.ended.is_none())
+    {
         return SiteTurn::Refuse(format!(
-            "Part {} is already working on {site}; its report comes back when it ends. Never start a second part on the same site.",
+            "Part {} is already working on {site}; its report comes back when it ends. Reuse its findings for this purpose.",
             running.title
         ));
     }
@@ -270,19 +276,6 @@ pub(crate) fn site_turn(sites: &[SitePart], site: &str) -> SiteTurn {
         .filter_map(|p| p.ended.as_ref().map(|end| (*p, end)))
         .filter(|(_, end)| end.state != WorkPartStateV1::Stopped)
         .collect();
-    if let Some((part, end)) = ended
-        .iter()
-        .find(|(_, end)| end.state == WorkPartStateV1::Done)
-    {
-        return SiteTurn::Refuse(format!(
-            "Part {} already read {site} in this request{}: build the result from its digest and the objects on its row. A request reads a site once.",
-            part.title,
-            end.summary
-                .as_deref()
-                .map(|s| format!(" ({s})"))
-                .unwrap_or_default()
-        ));
-    }
     if let Some((part, need)) = ended.iter().find_map(|(part, end)| {
         end.need
             .as_ref()
@@ -293,6 +286,23 @@ pub(crate) fn site_turn(sites: &[SitePart], site: &str) -> SiteTurn {
             "{site} needs {}; part {}'s row shows the fix. Don't start another part there: build the result from what the other parts found, and say in the reply what {site} needs.",
             need_words(need),
             part.title
+        ));
+    }
+    let ended: Vec<_> = ended
+        .into_iter()
+        .filter(|(part, _)| part.purpose == purpose)
+        .collect();
+    if let Some((part, end)) = ended
+        .iter()
+        .find(|(_, end)| end.state == WorkPartStateV1::Done)
+    {
+        return SiteTurn::Refuse(format!(
+            "Part {} already read {site} in this request{}: build the result from its digest and the objects on its row. Use another part only for a different gap.",
+            part.title,
+            end.summary
+                .as_deref()
+                .map(|s| format!(" ({s})"))
+                .unwrap_or_default()
         ));
     }
     let pages: usize = ended.iter().map(|(_, end)| end.pages).sum();
@@ -515,14 +525,53 @@ where
         if spec.helper == WorkHelperV1::Browser && self.run.browser_down() {
             return (BROWSER_DOWN.into(), true);
         }
+        if spec.search.as_ref().is_some_and(|search| {
+            [
+                &search.query,
+                &search.place,
+                &search.from,
+                &search.to,
+                &search.checkin,
+                &search.checkout,
+                &search.depart,
+                &search.back,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|term| !self.run.permits_public_query(term))
+        }) {
+            return (
+                "Use the person's requested search terms and dates for a public site search."
+                    .into(),
+                true,
+            );
+        }
         if let Some(service) = spec.service.as_mut() {
             if let Some(app) = service.host.as_deref().and_then(super::route::app_host) {
                 service.host = Some(app.into());
             }
         }
         let site = part_site(&spec);
+        let mut fields: Vec<_> = spec
+            .records
+            .iter()
+            .map(|field| field.trim().to_lowercase())
+            .collect();
+        fields.sort();
+        fields.dedup();
+        let purpose = if let Some(intent) = &spec.purpose {
+            intent.field.clone()
+        } else if fields.is_empty() {
+            spec.goal
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        } else {
+            format!("{}: {}", spec.goal.trim().to_lowercase(), fields.join(", "))
+        };
         if let Some(site) = &site {
-            match self.claim_site(site, &spec.title) {
+            match self.claim_site(site, &spec.title, &purpose) {
                 SiteTurn::Refuse(why) => return (why, true),
                 SiteTurn::Retry(note) => {
                     spec.brief = format!("{}\n{note}", spec.brief).trim().to_owned();
@@ -532,12 +581,11 @@ where
                 SiteTurn::Go => {}
             }
         }
-        let title = spec.title.clone();
         let release_site = |state: WorkPartStateV1, need, summary, pages| {
             if let Some(site) = &site {
                 self.end_site(
                     site,
-                    &title,
+                    &purpose,
                     SiteEnd {
                         state,
                         need,
@@ -764,13 +812,14 @@ where
         spec: &PartSpec,
     ) -> Option<(WorkArtifactId, usize)> {
         use super::found;
-        if !self
-            .run
-            .records
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .catalog(part)
-            .is_empty()
+        if self.run.task().comparison
+            || !self
+                .run
+                .records
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .catalog(part)
+                .is_empty()
         {
             return None;
         }
@@ -1029,6 +1078,7 @@ where
                 .enumerate()
                 .map(|(index, url)| Request {
                     call: format!("given-{index}"),
+                    purpose: spec.purpose.clone(),
                     kind: WorkStepKindV1::Read {
                         verbatim: None,
                         url: url.clone(),
@@ -1250,6 +1300,7 @@ where
                                 searches += usize::from(matches!(kind, WorkStepKindV1::Search { .. }));
                                 requests.push(Request {
                                     call: tool_call.id.clone(),
+                                    purpose: super::task::intent(&tool_call.arguments).or_else(||spec.purpose.clone()),
                                     kind,
                                     mine: tool_call
                                         .arguments
@@ -1601,15 +1652,18 @@ where
                                 answer: Some(answer),
                                 purpose: Some(WorkAskPurposeV1::Connection),
                                 ..
-                            } if *asked == prompt => Some(super::route::way(answer)),
+                            } if *asked == prompt => Some((
+                                super::route::way(answer),
+                                execution.id == self.run.probe.execution(),
+                            )),
                             _ => None,
                         })
                 })
             });
         let way = match (earlier, offer) {
             // They went to connect it: now that they have, it is used.
-            (Some(Way::Connect), Some(_)) => Way::Connection,
-            (Some(Way::Connect), None) | (None, _) => {
+            (Some((Way::Connect, _)), Some(_)) => Way::Connection,
+            (Some((Way::Connect, false)), None) | (None, _) => {
                 match self
                     .run
                     .ask(WorkAskPurposeV1::Connection, prompt, options, None)
@@ -1621,7 +1675,7 @@ where
                     None => Way::Website,
                 }
             }
-            (Some(way), _) => way,
+            (Some((way, _)), _) => way,
         };
         // A connection the person did not add cannot be used.
         let way = match (way, offer) {
@@ -2610,8 +2664,18 @@ fn step_reason(
         Some(*step)
     });
     if let Some(reason) = failed.and_then(|step| match step.measurements.and_then(|m| m.outcome) {
-        Some(WorkPageOutcomeV1::NeedsSignIn) => Some(WorkPartReasonV1::SignedOut),
-        Some(WorkPageOutcomeV1::NeedsCheck) => Some(WorkPartReasonV1::BlockedByCheck),
+        Some(
+            WorkPageOutcomeV1::NeedsSignIn
+            | WorkPageOutcomeV1::ReadBlocked {
+                reason: WorkReadFailure::LoginRequired,
+            },
+        ) => Some(WorkPartReasonV1::SignedOut),
+        Some(
+            WorkPageOutcomeV1::NeedsCheck
+            | WorkPageOutcomeV1::ReadBlocked {
+                reason: WorkReadFailure::Challenge,
+            },
+        ) => Some(WorkPartReasonV1::BlockedByCheck),
         Some(WorkPageOutcomeV1::SiteError) => Some(WorkPartReasonV1::SiteError),
         Some(_) => Some(WorkPartReasonV1::CouldntRead),
         None => note_reason(
@@ -2762,6 +2826,7 @@ mod tests {
     #[test]
     fn a_page_the_person_gave_is_read_as_given_by_the_part_for_its_site() {
         let spec = PartSpec {
+            purpose: None,
             title: "Sets".into(),
             helper: WorkHelperV1::Browser,
             goal: "Pick three sets".into(),
@@ -2827,6 +2892,7 @@ mod tests {
     #[test]
     fn a_typed_search_skips_only_the_bare_entry_page_and_keeps_specific_sources() {
         let mut part = PartSpec {
+            purpose: None,
             title: "Catalog".into(),
             helper: WorkHelperV1::Browser,
             goal: "Find three matching items".into(),
@@ -2990,6 +3056,7 @@ mod tests {
         let part =
             |title: &str, ended: Option<(WorkPartStateV1, Option<WorkPartNeedV1>, usize)>| {
                 SitePart {
+                    purpose: "prices".into(),
                     site: "x-kom.pl".into(),
                     title: title.into(),
                     ended: ended.map(|(state, need, pages)| SiteEnd {
@@ -3006,10 +3073,19 @@ mod tests {
                 reason,
             })
         };
-        assert_eq!(site_turn(&[], "x-kom.pl"), SiteTurn::Go);
-        let refused =
-            |sites: &[SitePart]| matches!(site_turn(sites, "x-kom.pl"), SiteTurn::Refuse(_));
+        assert_eq!(site_turn(&[], "x-kom.pl", "prices"), SiteTurn::Go);
+        let refused = |sites: &[SitePart]| {
+            matches!(site_turn(sites, "x-kom.pl", "prices"), SiteTurn::Refuse(_))
+        };
         assert!(refused(&[part("x-kom", None)]));
+        assert_eq!(
+            site_turn(
+                &[part("x-kom", Some((WorkPartStateV1::Done, None, 1)))],
+                "x-kom.pl",
+                "ports"
+            ),
+            SiteTurn::Go
+        );
         assert!(refused(&[part(
             "x-kom",
             Some((WorkPartStateV1::Done, None, 1))
@@ -3024,7 +3100,8 @@ mod tests {
                         1
                     ))
                 )],
-                "x-kom.pl"
+                "x-kom.pl",
+                "prices"
             ),
             SiteTurn::Retry(_)
         ));
@@ -3059,12 +3136,13 @@ mod tests {
         assert_eq!(
             site_turn(
                 &[part("x-kom", Some((WorkPartStateV1::Stopped, None, 1)))],
-                "x-kom.pl"
+                "x-kom.pl",
+                "prices"
             ),
             SiteTurn::Go
         );
         assert_eq!(
-            site_turn(&[part("x-kom", None)], "allegro.pl"),
+            site_turn(&[part("x-kom", None)], "allegro.pl", "prices"),
             SiteTurn::Go
         );
     }
@@ -3072,6 +3150,7 @@ mod tests {
     #[test]
     fn unknown_account_services_never_take_the_eager_public_read_path() {
         let mut part = PartSpec {
+            purpose: None,
             title: "Test account".into(),
             helper: WorkHelperV1::Browser,
             goal: "Read my account inbox".into(),
@@ -3111,6 +3190,7 @@ mod tests {
     #[test]
     fn a_services_pricing_is_its_public_site_not_the_persons_app() {
         let part = |goal: &str| PartSpec {
+            purpose: None,
             title: "Linear".into(),
             helper: WorkHelperV1::Browser,
             goal: goal.into(),
@@ -3361,6 +3441,7 @@ mod tests {
         wall.account = Some(Box::new(WorkPageAccountV1 {
             host: "mail.example.com".into(),
             badge: true,
+            task_only: false,
         }));
         assert!(!handoff_resolved(
             &[&wall, &receipt],

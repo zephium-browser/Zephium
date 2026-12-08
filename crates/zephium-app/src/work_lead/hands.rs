@@ -281,6 +281,7 @@ impl EntryDesk {
 /// One request the model made, as the step it becomes.
 #[derive(Clone)]
 pub(crate) struct Request {
+    pub purpose: Option<zephium_core::work::comparison::WorkReadPurposeV1>,
     pub call: String,
     pub kind: WorkStepKindV1,
     /// A page task about the person's own account on its site.
@@ -328,6 +329,9 @@ where
             part,
         )
         .await;
+        if let Some(grant) = &run.site_continuation {
+            driver.set_site_continuation(grant.clone());
+        }
         if let Ok(projection) = run.probe.runtime_projection().await {
             if projection.executions.iter().any(|execution| {
                 execution
@@ -380,9 +384,7 @@ where
             .runtime_projection()
             .await
             .map_err(|_| WorkAttemptStatus::Failed)?;
-        let mut private = crate::work_agent::projection_private_artifact_texts(&projection);
         let block_texts = self.run.blocks.private_texts();
-        private.extend(block_texts.iter().cloned());
         if projection.executions.iter().any(|execution| {
             execution
                 .steps
@@ -399,16 +401,19 @@ where
         if crate::work_agent::has_private_blocks(&projection) {
             self.run.mark_private();
         }
+        if !block_texts.is_empty() {
+            self.run.mark_private();
+        }
         let mut results = Vec::new();
         let mut admitted: Vec<Request> = Vec::with_capacity(requests.len());
         let mut duplicates = Vec::new();
-        for request in requests {
+        for mut request in requests {
             if matches!(&request.kind, WorkStepKindV1::Search { query } | WorkStepKindV1::Discover { query, .. }
-                if crate::work_agent::query_discloses(query, &private))
+                if !self.run.permits_public_query(query))
             {
                 results.push((
                     request.call,
-                    "A search would repeat private page content and was not sent.".into(),
+                    "Use a search phrase from the person's request. Private context cannot supply a public query.".into(),
                     true,
                 ));
                 continue;
@@ -461,6 +466,32 @@ where
                     ));
                     continue;
                 }
+            }
+            if matches!(
+                request.kind,
+                WorkStepKindV1::Read { .. }
+                    | WorkStepKindV1::Discover { .. }
+                    | WorkStepKindV1::Search { .. }
+            ) {
+                let native_shortlist = self
+                    .run
+                    .records
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .has_shortlist();
+                match self.run.task().admit(
+                    request.purpose.as_ref(),
+                    &request.kind,
+                    native_shortlist,
+                ) {
+                    Ok(purpose) => request.purpose = Some(purpose),
+                    Err(fault) => {
+                        results.push((request.call, fault, true));
+                        continue;
+                    }
+                }
+            }
+            if let WorkStepKindV1::Read { url, .. } = &request.kind {
                 if let Err(why) = self.run.admit_address(url, self.part).await {
                     results.push((request.call, why, true));
                     continue;
@@ -550,7 +581,7 @@ where
                     && !driver.works_as_person(site)
             })
             .collect();
-        let mut gate = |mut probe: WorkAttemptProbe, request: WorkAgentBrowseRequest| {
+        let mut gate = |mut probe: WorkAttemptProbe, mut request: WorkAgentBrowseRequest| {
             let lane = match &request.step {
                 WorkStepKindV1::Read {
                     url, goal: Some(_), ..
@@ -572,10 +603,20 @@ where
                 }
                 _ => None,
             };
+            let purpose = request.redirected_from.as_deref().and_then(|origin| {
+                requests.iter().find_map(|r| match &r.kind {
+                    WorkStepKindV1::Read { url, .. } if url == origin => r.purpose.clone(),
+                    _ => None,
+                })
+            });
             let browser = &self.browser;
             let (run, part) = (self.run, self.part);
             async move {
                 if let Some((url, kind)) = followed {
+                    let admitted = run.task().admit(purpose.as_ref(), &kind, false);
+                    if let Err(why) = admitted {
+                        return Ok(not_opened(why));
+                    }
                     run.allow_url(&url);
                     let admitted = match super::parts::redirected_read(&kind, &url, run) {
                         Ok(_) => run.admit_address(&url, part).await,
@@ -600,6 +641,11 @@ where
                         port.limit_public_page(page.clone());
                     }
                 }
+                let budget = run.task().reserve_page();
+                request.research_budget = budget;
+                let read_deadline = budget
+                    .filter(|_| matches!(request.step, WorkStepKindV1::Read { goal: None, .. }))
+                    .map(|b| b.deadline);
                 let future = {
                     let mut browser = browser
                         .browser
@@ -607,13 +653,35 @@ where
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     (browser)(probe, request)
                 };
-                let mut result = future.await?;
+                let outcome = if let Some(deadline) = read_deadline {
+                    tokio::time::timeout_at(deadline.into(), future)
+                        .await
+                        .map_err(|_| WorkError::Capacity)
+                        .and_then(|r| r)
+                } else {
+                    future.await
+                };
+                if let Some(budget) = budget {
+                    let observed = outcome
+                        .as_ref()
+                        .ok()
+                        .and_then(|r| r.measurements)
+                        .map(|m| m.native_actions);
+                    run.task().settle_page(budget, observed);
+                }
+                let mut result = outcome?;
                 if public_page.is_some_and(|page| page.reached().is_some()) {
                     crate::work_agent::walls::skip(&mut result);
                 }
                 Ok(result)
             }
         };
+        driver.purposes(
+            requests
+                .iter()
+                .filter_map(|r| Some((r.kind.clone(), r.purpose.clone()?)))
+                .collect(),
+        );
         let kinds: Vec<WorkStepKindV1> = requests.iter().map(|r| r.kind.clone()).collect();
         let search = SearchLane {
             inner: self.search,
@@ -758,7 +826,31 @@ where
                             self.run.skip_page(url);
                         }
                     }
-                    self.digest(execution, step, &asked, &driver)
+                    let result = self.digest(execution, step, &asked, &driver);
+                    if request.purpose.is_some() {
+                        let site = match &step.kind {
+                            WorkStepKindV1::Read { url, .. } => crate::work_sites::site_of(url),
+                            _ => None,
+                        };
+                        let links = step
+                            .artifacts
+                            .iter()
+                            .filter_map(|id| execution.artifacts.iter().find(|a| a.id == *id))
+                            .flat_map(|a| a.evidence.iter().cloned());
+                        let discoveries = execution
+                            .provider_evidence
+                            .iter()
+                            .filter(|record| Some(record.id) == step.evidence)
+                            .flat_map(|record| &record.evidence.citations)
+                            .map(|hit| hit.url.as_str());
+                        self.run.task().settled(
+                            site,
+                            step.measurements.and_then(|m| m.outcome),
+                            links,
+                            discoveries,
+                        );
+                    }
+                    result
                 }
                 _ => (
                     notices

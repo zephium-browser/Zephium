@@ -48,3 +48,35 @@ export const HELD_WHY: Record<HeldWhy, () => string> = {
   unreadable: m.desk_held_unreadable,
   claimed: m.desk_held_claimed,
 };
+
+/** How long ago, as short as a list's edge allows: "now", "5m", "2h", "3d", then a date. */
+export function shortSince(at: number, now = Date.now()): string {
+  const { value, unit } = since(at, now);
+  if (unit === "minute" && value < 1) return m.left_just_now();
+  if (unit === "month" || unit === "year") {
+    const sameYear = new Date(at).getFullYear() === new Date(now).getFullYear();
+    return new Intl.DateTimeFormat(undefined, {
+      day: "numeric",
+      month: "short",
+      year: sameYear ? undefined : "numeric",
+    }).format(at);
+  }
+  return new Intl.NumberFormat(undefined, {
+    style: "unit",
+    unit,
+    unitDisplay: "narrow",
+  }).format(value);
+}
+
+/** What an agent is doing, in words: "Needs you", "Working 2m". */
+export function workingWords(waiting: boolean, began: number | null, now = Date.now()): string {
+  if (waiting) return m.shell_desk_needs_you();
+  if (began === null || now - began < 60_000) return m.shell_desk_working();
+  const { value, unit } = since(began, now);
+  const time = new Intl.NumberFormat(undefined, {
+    style: "unit",
+    unit: unit === "month" || unit === "year" ? "day" : unit,
+    unitDisplay: "narrow",
+  }).format(unit === "month" || unit === "year" ? Math.floor((now - began) / 86_400_000) : value);
+  return m.left_working_for({ time });
+}

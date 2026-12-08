@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getContext, untrack } from "svelte";
+  import SiteContinuation from "./SiteContinuation.svelte";
   import ObjectView from "../objects/ObjectView.svelte";
   import { canvasBoard, canvasOpen, type BoardActions } from "../../lib/canvas-context";
   import type { CanvasItem } from "../../lib/canvas-model";
@@ -75,6 +76,10 @@
     item.owned ? { ...shared, edit: (target, change) => board?.edit?.(target, change) } : shared,
   );
 
+  const continuation = $derived(
+    view.kind === "reply" && view.state !== "pending" ? board?.siteContinuation?.(id) : undefined,
+  );
+
   let body = $state<HTMLElement>();
   // The object's height at its width, so its run makes the room it takes.
   let reported = "";
@@ -110,7 +115,10 @@
   class:selected
   data-card-id={id}
 >
-  <div class="body" bind:this={body}><ObjectView object={view} {actions} /></div>
+  <div class="body" bind:this={body}>
+    <ObjectView object={view} {actions} />
+    {#if continuation}<SiteContinuation action={continuation} />{/if}
+  </div>
 </div>
 
 <style>

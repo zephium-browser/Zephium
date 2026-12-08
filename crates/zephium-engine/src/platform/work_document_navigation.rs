@@ -355,7 +355,7 @@ impl State {
         };
         let policy = self.policy;
         if !ContextNavigationTarget::parse(raw).is_ok_and(|target| {
-            zephium_agentic::same_work_site(requested, &target)
+            self.policy.contains(requested, &target)
                 && (!policy.is_public() || policy.admits_request(&target))
         }) {
             return false;
@@ -408,8 +408,7 @@ impl State {
                 true
             }
             Phase::Ready
-                if (policy == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
-                    || self.initial_public_reload(raw))
+                if (policy.is_site_session() || self.initial_public_reload(raw))
                     && self.site_loads < MAX_SITE_LOADS
                     && self.first_document
                     && reloads(self.effective.as_ref(), raw)
@@ -452,7 +451,7 @@ impl State {
     /// and `location_changed` records the new address. The document an
     /// armed load committed routes itself the same way before it settles.
     fn route_move(&self, raw: &str) -> bool {
-        self.policy == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
+        self.policy.is_site_session()
             && matches!(
                 self.phase,
                 Phase::Committed | Phase::Finalizing | Phase::Sampling | Phase::Ready
@@ -467,7 +466,7 @@ impl State {
     /// action of the model's runs: cancelled, and kept for the controller,
     /// which loads it as its own navigation. Whether it was kept.
     fn keep_page_load(&mut self, raw: &str) -> bool {
-        if self.policy != zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
+        if !self.policy.is_site_session()
             || self.phase != Phase::Ready
             || self.follow.is_some()
             || self.operation.is_some()
@@ -484,7 +483,7 @@ impl State {
         if !self
             .target
             .as_ref()
-            .is_some_and(|requested| zephium_agentic::same_work_site(requested, &target))
+            .is_some_and(|requested| self.policy.contains(requested, &target))
             || !self.policy.admits_request(&target)
         {
             return false;
@@ -540,7 +539,7 @@ impl State {
     fn follow_from_action(&mut self, raw: &str, get: bool) -> bool {
         let same_site = self.target.as_ref().is_some_and(|requested| {
             ContextNavigationTarget::parse(raw)
-                .is_ok_and(|target| zephium_agentic::same_work_site(requested, &target))
+                .is_ok_and(|target| self.policy.contains(requested, &target))
         });
         let Some(follow) = self.follow.as_mut() else {
             return false;
@@ -654,12 +653,10 @@ impl WorkDocumentNavigation {
             {
                 state.write_dispatched = false;
             }
-            if state.policy == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession {
+            if state.policy.is_site_session() {
                 state.page_loads = Some(slot.clone());
             }
-            state.follow = (state.policy
-                == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
-                && state.phase == Phase::Ready)
+            state.follow = (state.policy.is_site_session() && state.phase == Phase::Ready)
                 .then_some(Follow {
                     post,
                     posted: false,
@@ -700,9 +697,7 @@ impl WorkDocumentNavigation {
     /// address without the route an app keeps in its fragment.
     pub(crate) fn departure(&self) -> Option<ContextNavigationTarget> {
         let state = self.0.lock().ok()?;
-        if state.phase != Phase::Ready
-            || state.policy != zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
-        {
+        if state.phase != Phase::Ready || !state.policy.is_site_session() {
             return None;
         }
         ContextNavigationTarget::parse(
@@ -717,7 +712,7 @@ impl WorkDocumentNavigation {
     /// finished: a page that keeps loading while it is already usable.
     pub(crate) fn committed_unfinished_since(&self) -> Option<Instant> {
         let state = self.0.lock().ok()?;
-        (state.policy == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
+        (state.policy.is_site_session()
             && state.phase == Phase::Committed
             && state.native_id.is_some())
         .then_some(state.committed_at)
@@ -881,7 +876,7 @@ impl WorkDocumentNavigation {
             Phase::Bootstrap | Phase::Human | Phase::Retired | Phase::Ready
         ) || state.operation.is_some_and(|armed| armed != operation)
             || state.navigation_epoch != source.navigation_epoch().get()
-            || state.policy != zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
+            || !state.policy.is_site_session()
             || !state.policy.admits_request(&target)
         {
             return Err(());
@@ -948,9 +943,7 @@ impl WorkDocumentNavigation {
             return Err(());
         }
         state.follow = None;
-        state.back_policy = (state.policy
-            == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession)
-            .then_some(state.policy);
+        state.back_policy = (state.policy.is_site_session()).then_some(state.policy);
         state.operation = Some(operation);
         state.first_document = true;
         state.page_loads_unstarted = 0;
@@ -1069,10 +1062,7 @@ impl WorkDocumentNavigation {
             return true;
         }
         #[cfg(target_os = "windows")]
-        if state.policy == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
-            && state.phase == Phase::Ready
-            && state.follow.is_some()
-        {
+        if state.policy.is_site_session() && state.phase == Phase::Ready && state.follow.is_some() {
             let confirmed = state
                 .follow
                 .as_ref()
@@ -1138,7 +1128,7 @@ impl WorkDocumentNavigation {
         }
         let same_site = state.target.as_ref().is_some_and(|target| {
             ContextNavigationTarget::parse(raw)
-                .is_ok_and(|request| zephium_agentic::same_work_site(target, &request))
+                .is_ok_and(|request| state.policy.contains(target, &request))
         });
         let confirmed = state
             .follow
@@ -1200,7 +1190,7 @@ impl WorkDocumentNavigation {
         if action.target_is_main_frame == Some(true) && action.is_get && state.route_move(target) {
             return true;
         }
-        if state.policy == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
+        if state.policy.is_site_session()
             && state.phase == Phase::Ready
             && action.target_is_main_frame == Some(true)
             && state.follow.is_some()
@@ -1208,8 +1198,7 @@ impl WorkDocumentNavigation {
             return state.follow_from_action(target, action.is_get);
         }
         let site_load = state.policy.follows_site_loads()
-            && (state.phase != Phase::Ready
-                || state.policy == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession);
+            && (state.phase != Phase::Ready || state.policy.is_site_session());
         let public_reload = state.initial_public_reload(target)
             && matches!(
                 action.navigation_type,
@@ -1224,7 +1213,7 @@ impl WorkDocumentNavigation {
         }
         // The page replaced its admitted POST, before it started, with a
         // same-site GET (a consent host handing back to the site).
-        if state.policy == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
+        if state.policy.is_site_session()
             && action.target_is_main_frame == Some(true)
             && action.is_get
             && state.phase == Phase::Armed
@@ -1233,7 +1222,7 @@ impl WorkDocumentNavigation {
             && state.follow.as_ref().is_some_and(|follow| follow.posted)
             && state.target.as_ref().is_some_and(|requested| {
                 ContextNavigationTarget::parse(target)
-                    .is_ok_and(|target| zephium_agentic::same_work_site(requested, &target))
+                    .is_ok_and(|target| state.policy.contains(requested, &target))
             })
         {
             return true;
@@ -1375,7 +1364,7 @@ impl WorkDocumentNavigation {
         let exact = state.target.as_ref().is_some_and(|target| {
             if site {
                 ContextNavigationTarget::parse(&event.url)
-                    .is_ok_and(|url| zephium_agentic::same_work_site(target, &url))
+                    .is_ok_and(|url| state.policy.contains(target, &url))
             } else {
                 target.as_url().as_str() == event.url
             }
@@ -1415,7 +1404,7 @@ impl WorkDocumentNavigation {
                 Ok((false, false))
             }
             (Phase::Loading, E::Committed) if exact && state.native_id == Some(event.id) => {
-                if state.policy == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession {
+                if state.policy.is_site_session() {
                     log_brand_move(state.target.as_ref(), &event.url);
                 }
                 #[cfg(feature = "native-agentic-work-resource-probe")]
@@ -1426,10 +1415,7 @@ impl WorkDocumentNavigation {
                 state.committed_at = Some(Instant::now());
                 state.document = ContextNavigationTarget::parse(&event.url).ok();
                 // The host schedules the wait for a load that never finishes.
-                Ok((
-                    true,
-                    state.policy == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession,
-                ))
+                Ok((true, state.policy.is_site_session()))
             }
             (Phase::Committed, E::Finished) if exact && state.native_id == Some(event.id) => {
                 #[cfg(all(target_os = "macos", feature = "native-agentic-semantic-probe"))]
@@ -1498,11 +1484,12 @@ impl WorkDocumentNavigation {
                 zephium_agentic::WorkBrowserDocumentPolicy::PublicSameDocumentQuery
                     | zephium_agentic::WorkBrowserDocumentPolicy::PublicResultsPage
                     | zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
+                    | zephium_agentic::WorkBrowserDocumentPolicy::OriginSession
             ) && state.native_id.is_some()
                 // A site page that arrived routes itself before the host has
                 // taken its arrival; the arrival is still that document.
                 && (state.operation.is_none()
-                    || state.policy == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession)
+                    || state.policy.is_site_session())
             {
                 let observed = current.and_then(|raw| {
                     ContextNavigationTarget::parse(raw)
@@ -1652,7 +1639,7 @@ impl WorkDocumentNavigation {
         let Ok(mut state) = self.0.lock() else {
             return false;
         };
-        if state.policy == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
+        if state.policy.is_site_session()
             && state.phase == Phase::Committed
             && state.native_id.is_some()
         {
@@ -1696,7 +1683,7 @@ impl WorkDocumentNavigation {
         self.0.lock().is_ok_and(|state| {
             state.phase == Phase::Refused
                 && state.operation.is_some()
-                && state.policy == zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
+                && state.policy.is_site_session()
         })
     }
     /// Whether a main-frame failure is the construction load's own: the load

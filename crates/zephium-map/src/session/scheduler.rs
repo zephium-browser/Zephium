@@ -574,9 +574,9 @@ impl Session {
             }
             Work::Section(i, key) => {
                 let doc = html(&r, DocLimits::SITE_PAGE)?;
-                if crate::site::challenge(&doc) {
+                if let Some(wall) = site::access_wall(&doc) {
                     self.stats.walls += 1;
-                    return Err(Failure::Challenge);
+                    return Err(wall.into());
                 }
                 if let Some(open) = &mut self.opening {
                     let (mut place, mut detail) = site::enrich_held(
@@ -639,8 +639,8 @@ impl Session {
                     return Err(Failure::External);
                 }
                 let doc = html(&r, DocLimits::GLANCE)?;
-                if site::challenge(&doc) {
-                    return Err(Failure::Challenge);
+                if let Some(wall) = site::access_wall(&doc) {
+                    return Err(wall.into());
                 }
                 let glance = glance::glance_at(&doc, self.cfg.now);
                 if !glance.has_content() {
@@ -653,9 +653,9 @@ impl Session {
             }
             Work::Passage(pos) => {
                 let doc = html(&r, DocLimits::ARTICLE)?;
-                if crate::site::challenge(&doc) {
+                if let Some(wall) = site::access_wall(&doc) {
                     self.stats.walls += 1;
-                    return Err(Failure::Challenge);
+                    return Err(wall.into());
                 }
                 self.articles.insert(pos, doc);
                 if self.sites.iter().all(Option::is_none) {
@@ -690,8 +690,8 @@ impl Session {
             }
             Work::Stranger => {
                 let doc = html(&r, DocLimits::ARTICLE)?;
-                if crate::site::challenge(&doc) {
-                    return Err(Failure::Challenge);
+                if let Some(wall) = site::access_wall(&doc) {
+                    return Err(wall.into());
                 }
                 self.strangers_page(&doc, out)?;
             }

@@ -2009,7 +2009,7 @@ pub(crate) fn assignment_objective(
     Ok(text)
 }
 
-async fn read(
+pub(crate) async fn read(
     handle: &crate::Handle,
     profile: ProfileId,
     work: WorkId,

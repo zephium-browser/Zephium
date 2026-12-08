@@ -5,6 +5,7 @@
 //! Rust admits every tool call.
 pub(crate) mod blocks;
 mod call;
+mod comparison;
 pub(crate) mod continuation;
 mod folders;
 mod found;
@@ -21,6 +22,7 @@ pub(crate) mod route;
 mod run;
 mod schema;
 pub mod skills;
+mod task;
 pub mod tools;
 mod value_sources;
 
@@ -161,6 +163,7 @@ pub struct WorkLeadService {
     desk_selection: Option<zephium_core::work::desk::DeskAgentSelection>,
     handle: crate::Handle,
     diagnostic: Option<fn(WorkLeadDiagnostic)>,
+    signed_in: zephium_ipc::work::WorkSignedInV1,
 }
 
 impl WorkLeadService {
@@ -170,6 +173,7 @@ impl WorkLeadService {
             computer: true,
             diagnostic: None,
             desk_selection: None,
+            signed_in: Default::default(),
         }
     }
     pub fn with_diagnostic(mut self, diagnostic: fn(WorkLeadDiagnostic)) -> Self {
@@ -187,6 +191,11 @@ impl WorkLeadService {
         context: Option<zephium_core::work::desk::DeskAgentSelection>,
     ) -> Self {
         self.desk_selection = context;
+        self
+    }
+
+    pub fn with_signed_in_intent(mut self, intent: zephium_ipc::work::WorkSignedInV1) -> Self {
+        self.signed_in = intent;
         self
     }
 
@@ -214,6 +223,30 @@ impl WorkLeadService {
         if command.version != 1 || !grant.accounts.is_empty() || grant.no_usage_charge {
             return Err(WorkError::Invalid);
         }
+        let continuation = if matches!(
+            self.signed_in,
+            zephium_ipc::work::WorkSignedInV1::ContinueSite { .. }
+        ) {
+            if grant.private {
+                return Err(WorkError::Invalid);
+            }
+            let state = crate::work_runtime::read(&self.handle, profile, command.work).await?;
+            if state.work.revision != command.expected_revision {
+                return Err(WorkError::Conflict);
+            }
+            let offer = crate::work_sites::continuation_offer(&state, &self.signed_in)?;
+            let site = crate::work_sites::site_of(&offer.url).ok_or(WorkError::Invalid)?;
+            let standing = crate::work_sites::standing(&self.handle, profile).await?;
+            if standing.iter().any(|entry| {
+                entry.site == site
+                    && entry.access == zephium_core::work::sites::WorkSiteAccessV1::Never
+            }) {
+                return Err(WorkError::Invalid);
+            }
+            Some(offer)
+        } else {
+            None
+        };
         grant.lead = Some(models.lead.entry.model.clone());
         let search_grant = search.grant();
         let search_fallback = search.fallback();
@@ -333,7 +366,14 @@ impl WorkLeadService {
         let original = attempt.attempt();
         let limits = attempt.specification().limits;
         let (granted, allowed) = folders::earlier(&projection, receipt.execution);
+        let objective = attempt.disclosure_objective()?;
+        let request = execution
+            .spec
+            .request
+            .as_deref()
+            .unwrap_or(&attempt.node().objective);
         let mut run = run::LeadRun::new(
+            request,
             attempt.probe(),
             self.handle.clone(),
             profile,
@@ -343,8 +383,14 @@ impl WorkLeadService {
             attempt.node().outputs[0].clone(),
             self.diagnostic,
         );
+        let continuation_url = continuation.as_ref().map(|offer| offer.url.clone());
+        if let Some(offer) = continuation {
+            run.allow_links_in(&offer.url);
+            run.site_continuation = Some(crate::work_sites::SiteContinuation::from_person(
+                offer, &run.probe,
+            ));
+        }
         run.computer = self.computer;
-        let objective = attempt.disclosure_objective()?;
         run.blocks.bind(block_selection, &objective);
         let named = if grant.private {
             Vec::new()
@@ -352,7 +398,7 @@ impl WorkLeadService {
             folders::ask_in_place(&run, &objective).await
         };
         run.allow_links_in(&objective);
-        run.trust_sites_in(&objective);
+        run.trust_sites_in(request);
         let earlier: Vec<&WorkExecutionFact> = projection
             .executions
             .iter()
@@ -400,6 +446,11 @@ impl WorkLeadService {
             attempt.decisions(),
             &grant,
         );
+        if let Some(address) = continuation_url {
+            context.push_str("\nThe person granted their session for the blocked site in this request. Resume the missing evidence at this page first: ");
+            context.push_str(&address);
+            context.push('\n');
+        }
         if let Some(target) = target {
             let id = target.artifact.id.to_string();
             let boundary = zephium_agentic::PageDataBoundary::for_run(receipt.execution.bytes());
@@ -409,7 +460,38 @@ impl WorkLeadService {
             context.push_str(&boundary.evidence(objects::read(&run, &canvas, &[id])));
             if continuation::additive(&objective) {
                 let id = target.artifact.id;
-                context.push_str(&format!("\nExtend result {id} with revise. Keep its fields, values and citations and add the requested material before finish.\n"));
+                let prior = earlier
+                    .iter()
+                    .find(|e| e.id == target.artifact.execution)
+                    .and_then(|e| {
+                        e.steps
+                            .iter()
+                            .find(|s| s.artifacts.contains(&id))
+                            .filter(|s| {
+                                !e.user_artifacts
+                                    .iter()
+                                    .any(|u| s.artifacts.contains(&u.artifact))
+                            })
+                            .and_then(|s| {
+                                Some((s.local.as_ref()?.comparison.as_ref()?, &s.artifacts))
+                            })
+                    });
+                if let Some((contract, ids)) = prior {
+                    let objects = canvas
+                        .iter()
+                        .filter(|o| o.current && ids.contains(&o.artifact.id))
+                        .map(|o| (o.artifact.data.kind_name().into(), o.artifact.id))
+                        .collect();
+                    run.task().extend(contract, objects);
+                    let candidates: Vec<_> = contract
+                        .candidates
+                        .iter()
+                        .map(|c| (&c.id, &c.name))
+                        .collect();
+                    context.push_str(&format!("\nThe comparison already has these candidate IDs: {candidates:?}. Check the additional candidate on {}. Use record_candidate and finish with one winner id.\n", contract.required.join(", ")));
+                } else {
+                    context.push_str(&format!("\nExtend result {id} with revise. Keep its fields, values and citations and add the requested material before finish.\n"));
+                }
             }
         }
         drop(canvas);
@@ -760,7 +842,7 @@ fn entered_sites(earlier: &[&WorkExecutionFact]) -> Vec<String> {
     let mut sites: Vec<String> = earlier
         .iter()
         .flat_map(|execution| &execution.steps)
-        .filter_map(|step| step.account.as_ref())
+        .filter_map(|step| step.account.as_ref().filter(|account| !account.task_only))
         .filter_map(|account| crate::work_sites::site_of(&format!("https://{}/", account.host)))
         .collect();
     sites.sort();

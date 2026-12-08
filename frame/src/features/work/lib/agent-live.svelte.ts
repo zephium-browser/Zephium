@@ -9,6 +9,10 @@ export type AgentLive = {
   waiting: boolean;
   /** The one line the agent says now, already in the person's words. */
   line: string;
+  /** A finished run's line still stands, not yet put away. */
+  told?: boolean;
+  /** Puts a finished run's line away, so the island is its tools again. */
+  rest?: () => void;
 };
 
 let current = $state.raw<AgentLive | null>(null);
@@ -25,7 +29,8 @@ export function setAgentLive(next: AgentLive | null) {
     current &&
     next.working === current.working &&
     next.waiting === current.waiting &&
-    next.line === current.line
+    next.line === current.line &&
+    !!next.told === !!current.told
   )
     return;
   current = next;

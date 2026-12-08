@@ -312,6 +312,85 @@ impl Records {
     }
 
     /// The name of the record a key names, as read.
+    pub(super) fn candidate(
+        &self,
+        key: &str,
+        required: &[String],
+    ) -> Option<zephium_core::work::comparison::WorkCandidateV1> {
+        use zephium_core::work::comparison::{WorkCandidateV1, WorkComparisonValueV1};
+        let row = self.rows.get(
+            key.strip_prefix('r')?
+                .parse::<usize>()
+                .ok()?
+                .checked_sub(1)?,
+        )?;
+        let url = row.subject.homepage.clone()?;
+        let mut values = Vec::new();
+        for (criterion, cell) in &row.fields {
+            let field = criterion.name.replace('_', " ").to_lowercase();
+            if !required.contains(&field)
+                || matches!(field.as_str(), "picture" | "image" | "photo" | "link")
+                || cell.general_knowledge
+            {
+                continue;
+            }
+            let Some(source) = cell
+                .evidence
+                .first()
+                .and_then(|i| row.evidence.get(usize::from(*i)))
+            else {
+                continue;
+            };
+            let Some(value) = display(&cell.value) else {
+                continue;
+            };
+            let value = match (&criterion.kind, &cell.value) {
+                (
+                    WorkCriterionKind::Measurement { unit, .. },
+                    WorkCellValue::Measurement { .. },
+                ) => format!("{value} {unit}"),
+                (WorkCriterionKind::Rating { scale_max, .. }, WorkCellValue::Rating { .. }) => {
+                    format!("{value}/{scale_max}")
+                }
+                _ => value,
+            };
+            values.push(WorkComparisonValueV1 {
+                field,
+                value,
+                source: source.clone(),
+            });
+        }
+        let source = values
+            .first()
+            .map(|v| &v.source)
+            .or_else(|| {
+                row.fields
+                    .iter()
+                    .filter(|(_, c)| !c.general_knowledge)
+                    .flat_map(|(_, c)| &c.evidence)
+                    .find_map(|i| row.evidence.get(usize::from(*i)))
+            })?
+            .clone();
+        if required.iter().any(|f| f == "link") {
+            values.push(WorkComparisonValueV1 {
+                field: "link".into(),
+                value: url.clone(),
+                source: source.clone(),
+            });
+        }
+        Some(WorkCandidateV1 {
+            id: String::new(),
+            name: row.subject.name.clone(),
+            url,
+            source,
+            values,
+        })
+    }
+
+    pub fn has_shortlist(&self) -> bool {
+        self.rows.len() >= 2
+    }
+
     pub fn name_of(&self, key: &str) -> Option<&str> {
         let index = key
             .trim()

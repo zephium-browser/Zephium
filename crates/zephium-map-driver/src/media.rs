@@ -254,7 +254,7 @@ impl RobotsBook {
     }
 }
 
-pub(crate) async fn read_robots(fetch: &dyn Fetcher, url: &Url) -> Result<Robots, Failure> {
+pub async fn read_robots(fetch: &dyn Fetcher, url: &Url) -> Result<Robots, Failure> {
     let Ok(address) = url.join("/robots.txt") else {
         return Err(Failure::External);
     };
@@ -366,8 +366,8 @@ pub async fn read_destination<T: Send + 'static>(
             doc.record_body_truncation(zephium_map::doc::Truncation::InputBytes);
         }
         drop(reply);
-        if zephium_map::site::challenge(&doc) {
-            return Err(Failure::Challenge);
+        if let Some(wall) = zephium_map::site::access_wall(&doc) {
+            return Err(wall.into());
         }
         extract(&doc)
     })

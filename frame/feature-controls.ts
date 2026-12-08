@@ -184,7 +184,6 @@ export const DEBT: Readonly<Record<string, number>> = {
   "work/components/cards/AnswerCard.svelte": 2,
   "work/components/cards/NoteCard.svelte": 2,
   "work/components/cards/ObjectiveCard.svelte": 2,
-  "work/components/cards/RequestText.svelte": 2,
   "work/components/cards/ResultCard.svelte": 2,
   "work/components/cards/SourcesCard.svelte": 4,
   "work/components/cards/TabCard.svelte": 1,

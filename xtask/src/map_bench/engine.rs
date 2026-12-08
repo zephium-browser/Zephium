@@ -102,7 +102,10 @@ impl FetchRefusal {
         matches!(
             self,
             Self::Reader(ReadRefusal::Status(
-                StatusRefusal::Denied | StatusRefusal::RateLimited | StatusRefusal::Challenge
+                StatusRefusal::LoginRequired
+                    | StatusRefusal::Denied
+                    | StatusRefusal::RateLimited
+                    | StatusRefusal::Challenge
             ))
         )
     }

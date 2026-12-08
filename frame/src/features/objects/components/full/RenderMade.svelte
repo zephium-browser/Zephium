@@ -47,7 +47,7 @@
   });
 </script>
 
-{#if object.kind === "reply"}<Reply {object} {centre} />
+{#if object.kind === "reply"}<Reply {object} {actions} {centre} />
 {:else if object.kind === "sheet" && actions.edit && table}{#await table() then block}
     {@const Table = block.default as Renderer}
     <Table {object} {actions} />

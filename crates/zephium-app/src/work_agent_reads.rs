@@ -49,9 +49,10 @@ impl Driver {
                 continue;
             };
             let anonymous = self.lead && (goal.is_none() || self.sites.public_only(&site));
+            let continuation = self.sites.continuation_session(&self.probe, url);
             if let Some(blocked) = blockers
                 .iter()
-                .find(|blocked| !anonymous && blocked.site == site)
+                .find(|blocked| continuation.is_none() && !anonymous && blocked.site == site)
             {
                 if !retrying.insert(site.clone()) {
                     self.notice(&blocked.notice());
@@ -85,8 +86,9 @@ impl Driver {
                     continue;
                 }
             }
-            let session = match goal.clone() {
-                Some(goal) => {
+            let session = match (continuation, goal.clone()) {
+                (Some(session), _) => session,
+                (None, Some(goal)) => {
                     let view = self.views.contains(url);
                     if let Some(entry) = view
                         .then(|| crate::work_sites::view_home(url))
@@ -124,8 +126,8 @@ impl Driver {
                         Err(status) => return Ok(Some(status)),
                     }
                 }
-                None if self.lead => SiteSession::Private,
-                None => self.sites.read_session(
+                (None, None) if self.lead => SiteSession::Private,
+                (None, None) => self.sites.read_session(
                     &site,
                     state.work.objective_author == zephium_core::work::WorkAuthor::User
                         && names_site(&state.work.objective, &site),
@@ -198,8 +200,13 @@ impl Driver {
                 };
                 let mut step = self.step(kind.clone(), WorkStepStatus::Running);
                 if *session != SiteSession::Private {
-                    step.account = crate::work_sites::host_of(url)
-                        .map(|host| Box::new(WorkPageAccountV1 { host, badge: true }));
+                    step.account = crate::work_sites::host_of(url).map(|host| {
+                        Box::new(WorkPageAccountV1 {
+                            host,
+                            badge: true,
+                            task_only: matches!(session, SiteSession::Continuation(_)),
+                        })
+                    });
                 }
                 if !self.page_budget.take() {
                     self.notice(PAGE_LIMIT);
@@ -249,6 +256,7 @@ impl Driver {
                 self.probe.record_activity(WorkActivityV1::Reading);
                 let board = matches!(kind, WorkStepKindV1::Read { ref url, .. } if job_board(url));
                 let request = WorkAgentBrowseRequest {
+                    research_budget: None,
                     image_entry_blocked: crate::work_sites::site_of(url)
                         .is_some_and(|site| self.sites.image_entry_blocked(&site)),
                     // A board's listings render late: its page gets the longer
@@ -275,9 +283,11 @@ impl Driver {
                     entry: task && entries.contains(&url.clone()),
                     view: task && viewing.contains(url),
                     allow_edits: task
+                        && !matches!(session, SiteSession::Continuation(_))
                         && crate::work_sites::site_of(url)
                             .is_some_and(|site| self.sites.edits_allowed(&site)),
                     hold_typing: task
+                        && !matches!(session, SiteSession::Continuation(_))
                         && crate::work_sites::site_of(url)
                             .is_some_and(|site| self.typing_held.contains(&site)),
                     results: None,
@@ -480,13 +490,16 @@ impl Driver {
             self.notice(PAGE_LIMIT);
             return Ok(None);
         }
-        let id = self
-            .begin(
-                self.step(kind.clone(), WorkStepStatus::Running),
-                vec![],
-                None,
-            )
-            .await?;
+        let mut step = self.step(kind.clone(), WorkStepStatus::Running);
+        if let Some((_, purpose)) = self.purposes.iter().find(|(k, _)| k == &request.step) {
+            let purpose = purpose.clone();
+            step.local = Some(Box::new(WorkLocalStepV1 {
+                purpose: Some(purpose.clone()),
+                ..Default::default()
+            }));
+            self.purposes.push((kind.clone(), purpose));
+        }
+        let id = self.begin(step, vec![], None).await?;
         if let Some(site) = crate::work_sites::site_of(destination) {
             self.page_sites.push((id, site));
         }
@@ -2002,6 +2015,7 @@ mod tests {
         first[0].account = Some(Box::new(WorkPageAccountV1 {
             host: "example.com".into(),
             badge: true,
+            task_only: false,
         }));
         let mut help = blocker_read(
             "https://example.com/help/login",
@@ -2026,6 +2040,7 @@ mod tests {
         public.account = Some(Box::new(WorkPageAccountV1 {
             host: "example.com".into(),
             badge: true,
+            task_only: false,
         }));
         if let WorkStepKindV1::Read { goal, .. } = &mut public.kind {
             *goal = Some("Read my inbox".into());
@@ -2267,6 +2282,7 @@ mod tests {
         wall.account = Some(Box::new(WorkPageAccountV1 {
             host: "mail.example.com".into(),
             badge: true,
+            task_only: false,
         }));
         let mut resumed = blocker_read(
             "https://docs.example.com/login",

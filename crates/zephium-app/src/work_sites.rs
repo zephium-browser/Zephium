@@ -5,8 +5,12 @@ use zephium_core::{
     ids::ProfileId,
     work::{
         port::{WorkReply, WorkRequest},
+        runtime::{
+            WorkExecutionAuthorization, WorkPageOutcomeV1, WorkRuntimeProjection, WorkStepKindV1,
+            WorkStepStatus,
+        },
         sites::*,
-        WorkError,
+        WorkError, WorkExecutionId,
     },
 };
 
@@ -346,9 +350,127 @@ pub fn site_of(url: &str) -> Option<String> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SiteSession {
     /// The person's own session on the site, under this run's account key.
-    Yours { site: String, account: String },
+    Yours {
+        site: String,
+        account: String,
+    },
+    Continuation(SiteContinuation),
     /// The run's own empty storage.
     Private,
+}
+
+#[derive(Clone, Debug)]
+pub struct SiteContinuation {
+    session: zephium_agentic::WorkBrowserSession,
+    execution: WorkExecutionId,
+    origin: url::Origin,
+    account: zephium_agentic::AgentAccountId,
+}
+
+impl PartialEq for SiteContinuation {
+    fn eq(&self, other: &Self) -> bool {
+        self.account == other.account
+    }
+}
+impl Eq for SiteContinuation {}
+
+impl SiteContinuation {
+    pub(crate) fn from_person(
+        offer: SiteContinuationOffer,
+        probe: &crate::work_runtime::WorkAttemptProbe,
+    ) -> Self {
+        Self {
+            session: probe.browser_session(),
+            execution: probe.execution(),
+            origin: offer.origin,
+            account: zephium_agentic::AgentAccountId::generate(),
+        }
+    }
+
+    pub fn account_for(
+        &self,
+        probe: &crate::work_runtime::WorkAttemptProbe,
+        url: &str,
+    ) -> Option<zephium_agentic::AgentAccountId> {
+        self.admits(&probe.browser_session(), probe.execution(), url)
+            .then_some(self.account)
+    }
+
+    fn admits(
+        &self,
+        session: &zephium_agentic::WorkBrowserSession,
+        execution: WorkExecutionId,
+        url: &str,
+    ) -> bool {
+        self.session.id() == session.id()
+            && self.execution == execution
+            && self.session.is_current()
+            && zephium_agentic::ContextNavigationTarget::parse(url).is_ok_and(|target| {
+                target.as_url().origin() == self.origin
+                    && zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
+                        .admits_request(&target)
+            })
+    }
+}
+
+pub(crate) struct SiteContinuationOffer {
+    origin: url::Origin,
+    pub(crate) url: String,
+}
+
+pub(crate) fn continuation_offer(
+    state: &WorkRuntimeProjection,
+    intent: &zephium_ipc::work::WorkSignedInV1,
+) -> Result<SiteContinuationOffer, WorkError> {
+    let zephium_ipc::work::WorkSignedInV1::ContinueSite { execution, step } = *intent else {
+        return Err(WorkError::Invalid);
+    };
+    let previous = state
+        .executions
+        .last()
+        .filter(|previous| {
+            previous.id == execution
+                && previous.status.terminal()
+                && previous.authorization == WorkExecutionAuthorization::UserDirectedAgent
+                && previous.agent_grant().is_some_and(|grant| !grant.private)
+                && previous.spec.request.as_deref() == Some(state.work.objective.as_str())
+        })
+        .ok_or(WorkError::Invalid)?;
+    let step = previous
+        .steps
+        .iter()
+        .find(|fact| {
+            fact.id == step
+                && fact.status == WorkStepStatus::Failed
+                && fact.account.is_none()
+                && fact.measurements.is_some_and(|m| {
+                    m.site_session_offer
+                        && m.outcome
+                            .is_some_and(WorkPageOutcomeV1::allows_site_continuation)
+                })
+        })
+        .ok_or(WorkError::Invalid)?;
+    let WorkStepKindV1::Read { url, .. } = &step.kind else {
+        return Err(WorkError::Invalid);
+    };
+    let target = continuation_target(&state.work.objective, url).ok_or(WorkError::Invalid)?;
+    Ok(SiteContinuationOffer {
+        origin: target.as_url().origin(),
+        url: url.clone(),
+    })
+}
+
+pub(crate) fn continuation_target(
+    objective: &str,
+    url: &str,
+) -> Option<zephium_agentic::ContextNavigationTarget> {
+    let target = zephium_agentic::ContextNavigationTarget::parse(url).ok()?;
+    let site = zephium_agentic::registrable_site(&target)?;
+    (!is_sensitive(&site)
+        && crate::work_agent::names_site(objective, &site)
+        && target.as_url().scheme() == "https"
+        && zephium_agentic::WorkBrowserDocumentPolicy::SiteSession.admits_request(&target))
+    .then_some(target)
 }
 
 /// Why a page task works without the person's session.
@@ -471,6 +593,7 @@ pub struct RunSites {
     account: Vec<String>,
     /// Sites where the person allowed edits for this run.
     edits: Vec<String>,
+    continuation: Option<SiteContinuation>,
 }
 impl RunSites {
     pub fn new(private: bool, standing: Vec<WorkSiteEntryV1>) -> Self {
@@ -481,8 +604,28 @@ impl RunSites {
             public: Vec::new(),
             account: Vec::new(),
             edits: Vec::new(),
+            continuation: None,
         }
     }
+    pub(crate) fn set_continuation(&mut self, grant: SiteContinuation) {
+        self.continuation = Some(grant);
+    }
+
+    pub(crate) fn continuation_session(
+        &self,
+        probe: &crate::work_runtime::WorkAttemptProbe,
+        url: &str,
+    ) -> Option<SiteSession> {
+        let grant = self.continuation.as_ref()?;
+        Some(
+            if !self.private && grant.account_for(probe, url).is_some() {
+                SiteSession::Continuation(grant.clone())
+            } else {
+                SiteSession::Private
+            },
+        )
+    }
+
     /// A page task on the site reads what anyone sees there: it never asks,
     /// and where the person is signed in it opens without their session.
     /// Undone by `personal`.
@@ -688,6 +831,87 @@ async fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_in_continuation_admits_only_safe_pages_for_a_site_the_person_named() {
+        let task = "Compare SSDs on Allegro";
+        assert!(continuation_target(task, "https://allegro.pl/listing?string=ssd").is_some());
+        for (request, url) in [
+            ("Compare SSDs", "https://allegro.pl/listing"),
+            (task, "https://allegro.pl.evil.com/listing"),
+            (task, "https://allegro.pl/listing?access_token=secret"),
+            (task, "http://allegro.pl/listing"),
+            ("Check Paypal", "https://paypal.com/activity"),
+            (task, "not a URL"),
+        ] {
+            assert!(continuation_target(request, url).is_none());
+        }
+        assert!(RunSites::default().continuation.is_none());
+    }
+
+    #[test]
+    fn a_session_choice_without_a_settled_offer_cannot_create_a_grant() {
+        use zephium_ipc::work::WorkSignedInV1;
+        let state = WorkRuntimeProjection {
+            version: 1,
+            work: zephium_core::work::WorkSnapshot::create(
+                2.into(),
+                1.into(),
+                "Compare SSDs on Allegro".into(),
+            )
+            .unwrap(),
+            executions: vec![],
+            interrupted: vec![],
+            owners: vec![],
+        };
+        for intent in [
+            WorkSignedInV1::Offer,
+            WorkSignedInV1::Declined,
+            WorkSignedInV1::Origin {
+                origin: "https://allegro.pl".into(),
+            },
+            WorkSignedInV1::ContinueSite {
+                execution: 3.into(),
+                step: 4.into(),
+            },
+        ] {
+            assert_eq!(
+                continuation_offer(&state, &intent).err(),
+                Some(WorkError::Invalid)
+            );
+        }
+    }
+
+    #[test]
+    fn a_site_grant_refuses_other_origins_and_runs_and_expires_on_close_or_deadline() {
+        use std::time::{Duration, Instant};
+        let profile = ProfileId::from(1);
+        let work = zephium_core::work::WorkId::from(2);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let session = zephium_agentic::WorkBrowserSession::new(profile, work, deadline);
+        let execution = WorkExecutionId::from(3);
+        let url = "https://allegro.pl/listing?string=ssd";
+        let grant = SiteContinuation {
+            session: session.clone(),
+            execution,
+            origin: url::Url::parse(url).unwrap().origin(),
+            account: zephium_agentic::AgentAccountId::generate(),
+        };
+        assert!(grant.admits(&session, execution, url));
+        assert!(!grant.admits(&session, execution, "https://konto.allegro.pl/"));
+        assert!(!grant.admits(&session, execution, "https://allegro.pl:8443/"));
+        assert!(!grant.admits(&session, WorkExecutionId::from(4), url));
+        let next = zephium_agentic::WorkBrowserSession::new(profile, work, deadline);
+        assert!(!grant.admits(&next, execution, url));
+        session.close();
+        assert!(!grant.admits(&session, execution, url));
+        let expired = zephium_agentic::WorkBrowserSession::new(profile, work, Instant::now());
+        let grant = SiteContinuation {
+            session: expired.clone(),
+            ..grant
+        };
+        assert!(!grant.admits(&expired, execution, url));
+    }
 
     #[test]
     fn public_reads_need_current_site_intent_to_use_standing_access() {

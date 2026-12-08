@@ -102,7 +102,7 @@ test("all open tabs is consent for one request, shown in the desk Agent field", 
     ]);
   await expect.element(consent).not.toBeInTheDocument();
   await expect.element(field).toHaveValue("");
-  await expect.element(field).toHaveAttribute("placeholder", "Ask an agent");
+  await expect.element(field).toHaveAttribute("placeholder", "Ask Zephium…");
   await field.fill("Summarize the notes");
   await userEvent.keyboard("{Enter}");
   await expect.element(screen.getByText("Summarize the notes", { exact: true })).toBeVisible();

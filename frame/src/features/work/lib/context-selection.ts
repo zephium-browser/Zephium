@@ -75,11 +75,6 @@ export function contextSelection(
   };
 }
 
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
-}
-
 /** Concrete references only. Rust independently checks the request and kind. */
 export function referencesCanvasBlock(request: string): boolean {
   const kinds = new Set(

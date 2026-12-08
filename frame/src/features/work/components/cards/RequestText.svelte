@@ -1,6 +1,8 @@
 <script lang="ts">
   import { getContext, untrack } from "svelte";
   import Icon from "$shared/ui/Icon";
+  import Button from "$shared/ui/Button";
+  import ListRow from "$shared/ui/ListRow";
   import type { CanvasItem } from "../../lib/canvas-model";
   import { canvasBoard, type BoardActions } from "../../lib/canvas-context";
   import { RUN } from "../../lib/run/layout";
@@ -12,6 +14,7 @@
     Search01Icon,
   } from "../../lib/icons";
   import Remembered from "../asks/Remembered.svelte";
+  import HostGlyph from "./HostGlyph.svelte";
   import { Character } from "$shared/ui/presence";
   import * as m from "$shared/i18n/messages";
 
@@ -55,6 +58,9 @@
     change: FileEditIcon,
   } as const;
   const local = $derived(item.turns?.local ?? []);
+  /** Pasted links stand under the words as the listings they are, never as raw addresses. */
+  const links = $derived(item.pasted?.links ?? []);
+  const said = $derived(item.pasted ? item.pasted.words : item.title);
   const exchange = $derived(item.turns?.exchange ?? []);
   // The run lays its request out at the height its words and turns really take.
   const board = getContext<BoardActions | undefined>(canvasBoard);
@@ -92,35 +98,64 @@
       <span>{m.work_request_you()}</span>{#if item.when}<span class="dot" aria-hidden="true">·</span
         ><time>{item.when}</time>{/if}
     </p>
-    <p class="words" class:open={item.expanded} bind:this={words}>{item.title}</p>
+    {#if said}<p class="words" class:open={item.expanded} bind:this={words}>{said}</p>{/if}
+    {#if links.length}<ul class="links">
+        {#each links as link (link.url)}<li class="listing nodrag nopan">
+            <ListRow
+              title={link.title}
+              onclick={(event) => {
+                event.stopPropagation();
+                board?.page(link.url);
+              }}
+            >
+              <span class="shown"
+                >{#if link.picture}<img
+                    class="thumb"
+                    src={link.picture}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    draggable="false"
+                  />{/if}<span class="about">
+                  <span class="title">{link.title}</span>
+                  <span class="where"
+                    >{#if link.price}<span class="price">{link.price}</span>{/if}<span class="site"
+                      ><HostGlyph host={link.host} size={12} />{link.host}</span
+                    ></span
+                  >
+                </span></span
+              >
+            </ListRow>
+          </li>{/each}
+      </ul>{/if}
     {#if clipped || item.expanded || (item.actionLabel && onaction) || (item.foldable && onfold)}<p
         class="actions"
       >
-        {#if clipped || item.expanded}<button
-            type="button"
+        {#if clipped || item.expanded}<Button
+            variant="link"
             class="more nodrag nopan"
             aria-expanded={!!item.expanded}
             onclick={(event) => {
               event.stopPropagation();
               ontoggle();
-            }}>{item.expanded ? m.work_request_less() : m.work_request_more()}</button
+            }}>{item.expanded ? m.work_request_less() : m.work_request_more()}</Button
           >{/if}
-        {#if item.actionLabel && onaction}<button
-            type="button"
+        {#if item.actionLabel && onaction}<Button
+            variant="link"
             class="more nodrag nopan"
             onclick={(event) => {
               event.stopPropagation();
               onaction();
-            }}>{item.actionLabel}</button
+            }}>{item.actionLabel}</Button
           >{/if}
-        {#if item.foldable && onfold}<button
-            type="button"
+        {#if item.foldable && onfold}<Button
+            variant="link"
             class="more nodrag nopan"
             aria-expanded="true"
             onclick={(event) => {
               event.stopPropagation();
               onfold();
-            }}>{m.work_run_fold()}</button
+            }}>{m.work_run_fold()}</Button
           >{/if}
       </p>{/if}
     {#if item.light}<!-- A folded run: its answer in a line, one picture, what it read. -->
@@ -131,14 +166,14 @@
             {#if item.light.sources}<span
                 >{m.work_env_sources_count({ count: item.light.sources })}</span
               >{/if}
-            {#if onfold}<button
-                type="button"
+            {#if onfold}<Button
+                variant="link"
                 class="more nodrag nopan"
                 aria-expanded="false"
                 onclick={(event) => {
                   event.stopPropagation();
                   onfold();
-                }}>{m.work_run_unfold()}</button
+                }}>{m.work_run_unfold()}</Button
               >{/if}
           </p>
         </div>
@@ -235,6 +270,77 @@
     overflow-wrap: anywhere;
   }
 
+  .links {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  /* A pasted link as its listing: the page's picture, its title, its price and site. */
+  .listing {
+    border-radius: var(--radius-row);
+    background: var(--color-fill);
+  }
+
+  .shown {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-inline-size: 0;
+  }
+
+  .thumb {
+    flex: none;
+    inline-size: 44px;
+    block-size: 44px;
+    border-radius: var(--radius-inset);
+    background: var(--color-surface);
+    object-fit: cover;
+    object-position: top;
+  }
+
+  .about {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-inline-size: 0;
+  }
+
+  .title {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    color: var(--color-text);
+    font-size: var(--text-label);
+    font-weight: 550;
+    line-height: 16px;
+  }
+
+  .where {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--color-muted);
+    font-size: var(--text-caption);
+  }
+
+  .price {
+    color: var(--color-text);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .site {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
   .words.open {
     display: block;
     overflow: visible;
@@ -246,20 +352,17 @@
     display: flex;
     gap: 14px;
     margin: 4px 0 0;
-  }
-
-  .more {
-    padding: 0;
-    border: 0;
-    background: transparent;
     color: var(--color-muted);
-    font: inherit;
     font-size: var(--text-label);
     font-weight: 500;
-    cursor: default;
   }
 
-  .more:hover {
+  .foot :global(.more) {
+    color: var(--color-muted);
+  }
+
+  .actions :global(.more:hover),
+  .foot :global(.more:hover) {
     color: var(--color-text);
   }
 
@@ -435,11 +538,5 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
-  }
-
-  .more:focus-visible {
-    border-radius: var(--radius-inset);
-    outline: 2px solid var(--color-ring);
-    outline-offset: 2px;
   }
 </style>

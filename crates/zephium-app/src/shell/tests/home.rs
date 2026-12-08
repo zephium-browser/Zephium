@@ -1372,42 +1372,62 @@ fn a_results_tab_showing_another_page_is_never_read() {
 }
 
 #[test]
-fn a_second_results_page_must_return_the_requested_continuation() {
+fn a_map_can_only_reread_results_the_person_opened() {
+    let (_directory, mut shell, engine, _maps, _seen) =
+        durable_home_shell(Ok(MapKind::Destinations));
+    run_from_home(&mut shell, "coffee near shibuya", "search", false);
+    let map = only_search(&shell).map.unwrap();
+    let unopened = read(&mut shell, |done| HomeCommand::ReadOpenedResults {
+        map,
+        done,
+    });
+    assert_eq!(
+        unopened.try_recv().unwrap(),
+        Err(ResultsRefusal::Unavailable)
+    );
+    assert!(only_search(&shell).results.is_none());
+    assert!(reads(&engine).is_empty());
+}
+
+#[test]
+fn a_rejected_top_up_leaves_the_first_results_tab_intact() {
     let (_directory, mut shell, engine, _maps, _seen) =
         durable_home_shell(Ok(MapKind::Destinations));
     let query = "coffee near shibuya";
     run_from_home(&mut shell, query, "search", false);
     let search = only_search(&shell);
     let map = search.map.unwrap();
-    let next = search.engine.next_results(query, Some(10)).unwrap();
-    let answers = |shell: &mut Shell| {
-        read(shell, |done| HomeCommand::ReadResults {
-            map,
-            ready: Reply::new(|_| {}),
-            url: next.clone(),
-            done,
-        })
-    };
-    let refused = answers(&mut shell);
+    let first = engine_url(query);
+    let initial = read(&mut shell, |done| HomeCommand::ReadResults {
+        map,
+        ready: Reply::new(|_| {}),
+        url: first.clone(),
+        done,
+    });
     let tab = only_search(&shell).results.unwrap();
-    loaded(&mut shell, tab, next.as_str());
+    loaded(&mut shell, tab, first.as_str());
     answered(
         &mut shell,
         tab,
         read_id(&engine, 0),
-        engine_url(query).as_str(),
+        first.as_str(),
         "<main>one</main>",
     );
-    assert_eq!(refused.try_recv().unwrap(), Err(ResultsRefusal::Redirected));
-    let accepted = answers(&mut shell);
-    answered(
-        &mut shell,
-        tab,
-        read_id(&engine, 1),
-        next.as_str(),
-        "<main>two</main>",
-    );
-    assert_eq!(accepted.try_recv().unwrap().unwrap().url, next);
+    assert_eq!(initial.try_recv().unwrap().unwrap().url, first);
+    let mut next = url::Url::parse("https://html.duckduckgo.com/html/").unwrap();
+    next.query_pairs_mut()
+        .append_pair("q", query)
+        .append_pair("s", "10");
+    let refused = read(&mut shell, |done| HomeCommand::ReadResults {
+        map,
+        ready: Reply::new(|_| {}),
+        url: next.clone(),
+        done,
+    });
+    assert_eq!(refused.try_recv().unwrap(), Err(ResultsRefusal::Unknown));
+    assert_eq!(only_search(&shell).results, Some(tab));
+    assert_eq!(shell.items.tab(tab).unwrap().url.as_ref(), Some(&first));
+    assert_eq!(reads(&engine).len(), 1);
 }
 
 #[test]
@@ -6816,8 +6836,8 @@ fn only_plain_panel_capture_can_reach_the_previous_persistent_profile() {
 }
 
 #[test]
-fn only_unseen_finished_results_release_the_view_and_a_wall_retries_in_its_own_tab() {
-    for seen in [false, true] {
+fn a_challenged_background_view_is_released_and_open_results_starts_at_the_normal_url() {
+    for open_results in [false, true] {
         let (_dir, mut shell, engine, maps, _) = durable_home_shell(Ok(MapKind::Destinations));
         shell.search.engine = SearchEngine::Brave;
         let query = "rust async runtime";
@@ -6831,36 +6851,47 @@ fn only_unseen_finished_results_release_the_view_and_a_wall_retries_in_its_own_t
             ready: Reply::new(|_| {}),
             done,
         });
-        let tab = only_search(&shell).results.unwrap();
-        loaded(&mut shell, tab, "https://search.brave.com/captcha");
+        let hidden = only_search(&shell).results.unwrap();
+        loaded(&mut shell, hidden, "https://search.brave.com/captcha");
         assert_eq!(read.try_recv().unwrap(), Err(ResultsRefusal::Challenge));
         assert!(reads(&engine).is_empty());
         *maps.results.lock().unwrap() = Some(ResultsState::NeedsPerson);
+        assert_eq!(
+            shell
+                .home_intent(HomeCommand::RetryResults { search })
+                .outcome,
+            OperationOutcome::Rejected
+        );
         shell.handle(Command::Home(Box::new(HomeCommand::ResultsFinished {
             map,
         })));
-        assert!(shell.items.tab(tab).is_some());
-        if seen {
+        assert!(shell.items.tab(hidden).is_none());
+        assert!(only_search(&shell).results.is_none());
+        let opened = open_results.then(|| {
             shell.handle(Command::Home(Box::new(HomeCommand::OpenResults { search })));
+            let tab = only_search(&shell).results.unwrap();
+            assert_ne!(tab, hidden);
             assert_eq!(front(&shell), tab);
             assert_eq!(
-                shell
-                    .home_intent(HomeCommand::RetryResults { search })
-                    .outcome,
-                OperationOutcome::Rejected
+                only_search(&shell).results_url.as_deref(),
+                Some(url.as_str()),
             );
             assert_eq!(only_search(&shell).map, Some(map));
             loaded(&mut shell, tab, url.as_str());
             assert_ne!(only_search(&shell).map, Some(map));
             assert_eq!(only_search(&shell).results, Some(tab));
             assert!(maps.forgotten.lock().unwrap().contains(&map));
-        }
+            tab
+        });
         let current = only_search(&shell).map.unwrap();
         *maps.results.lock().unwrap() = Some(ResultsState::Finished);
         shell.handle(Command::Home(Box::new(HomeCommand::ResultsFinished {
             map: current,
         })));
-        assert_eq!(shell.items.tab(tab).is_some(), seen);
+        assert_eq!(only_search(&shell).results, opened);
+        if let Some(tab) = opened {
+            assert!(shell.items.tab(tab).is_some());
+        }
     }
 }
 

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 800" width="1280" height="800"><rect width="1280" height="800" fill="#121212"/><rect width="1280" height="64" fill="#000"/>
+<text x="40" y="42" font-family="Helvetica,Arial,sans-serif" font-weight="700" font-size="26" fill="#fff">AMD</text>
+<text x="80" y="220" font-family="Helvetica,Arial,sans-serif" font-weight="700" font-size="52" fill="#fff">AMD Radeon™ RX 7900 XTX</text>
+<text x="80" y="270" font-family="Helvetica,Arial,sans-serif" font-size="22" fill="#c9c9c9">Next-generation performance at 4K and beyond.</text>
+<rect x="700" y="300" width="500" height="230" rx="14" fill="#202124" stroke="#ed1c24" stroke-width="3"/>
+<circle cx="800" cy="415" r="70" fill="#111"/><circle cx="950" cy="415" r="70" fill="#111"/><circle cx="1100" cy="415" r="70" fill="#111"/></svg>

@@ -1,6 +1,7 @@
 import "$styles/global.css";
 import { expect } from "vitest";
 import { render } from "vitest-browser-svelte";
+import { page, userEvent } from "vitest/browser";
 import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
 import { uiCommands } from "$domain/ui-commands";
@@ -101,18 +102,28 @@ export async function mountDesk(snapshot: WorkEnvironmentSnapshot, openTabs: Tab
 type DeskScreen = Awaited<ReturnType<typeof mountDesk>>;
 
 export function agentField(screen: DeskScreen) {
-  return screen.getByRole("combobox", { name: "Ask the agent", exact: true });
+  return screen.getByRole("combobox", { name: "Ask Zephium", exact: true });
 }
 
+/** The field's slab in Agent mode: the +, the context chips, the model and the voice. */
 export async function agentTools(screen: DeskScreen) {
+  const slab = '.dock[data-docked="true"] .bar';
   await expect
-    .poll(() => screen.container.querySelector('.strip[data-open="true"] .agent-tools'))
+    .poll(() => screen.container.querySelector(`${slab} .side .agent-tools`))
     .not.toBeNull();
-  return screen.getByRole("group", { name: "Request options", exact: true });
+  return page.elementLocator(screen.container.querySelector<HTMLElement>(slab)!);
 }
 
+/** Turns the field to Agent with Tab from an empty field; a field already asking stays so. */
 export async function switchToAgent(screen: DeskScreen) {
-  await screen.getByRole("radio", { name: "Agent", exact: true }).click();
+  const asking = screen.container.querySelector('.field[data-mode="agent"]');
+  if (asking) await agentField(screen).click();
+  else {
+    await screen
+      .getByRole("combobox", { name: "Search the web or enter an address", exact: true })
+      .click();
+    await userEvent.keyboard("{Tab}");
+  }
   const field = agentField(screen);
   await expect.element(field).not.toHaveAttribute("readonly");
   await expect.element(field).toBeVisible();

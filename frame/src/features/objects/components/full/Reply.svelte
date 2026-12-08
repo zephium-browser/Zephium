@@ -1,17 +1,22 @@
 <script lang="ts">
-  import type { ReplyView } from "../../lib/types";
+  import type { ObjectActions, ReplyView } from "../../lib/types";
   import DocumentView from "$shared/ui/data/Artifact/DocumentView.svelte";
   import Inline from "./Inline.svelte";
   import Shimmer from "$shared/ui/presence/Shimmer.svelte";
+  import Button from "$shared/ui/Button";
   /** The answer, set on the canvas like a caption: a headline, a few lines, the figures. */
   let {
     object,
+    actions = {},
     centre = false,
   }: {
     object: ReplyView;
+    actions?: ObjectActions;
     /** Opened in the centre: an older answer's remaining paragraphs read on below. */
     centre?: boolean;
   } = $props();
+  /** A figure too long to stand whole sets every figure a size down: they wrap whole, never cut, and keep one size. */
+  const long = $derived(object.figures.some((figure) => figure.value.length > 12));
 </script>
 
 <article class="reply" class:waiting={object.state === "pending"} aria-label={object.headline}>
@@ -20,15 +25,24 @@
     <p class="pending" role="status"><Shimmer text={object.headline} /></p>
   {:else}
     <h2>{object.headline}</h2>
-    {#if object.text}<p class="text"><Inline text={object.text} /></p>{/if}
+    {#if object.ending}<p class="text">{object.ending.said}</p>
+      {#if object.ending.offer}{@const offer = object.ending.offer}
+        <p class="offer">
+          <Button
+            variant="quiet"
+            class="nodrag nopan"
+            onclick={() => offer.url && actions.link?.(offer.url)}>{offer.label}</Button
+          >
+        </p>{/if}
+    {:else if object.text}<p class="text"><Inline text={object.text} /></p>{/if}
     {#if object.figures.length}
       <dl class="figures">
         {#each object.figures as figure, n (n)}
           <div>
             <dt>{figure.label}</dt>
             <dd>
-              <span class="value">{figure.value}</span>{#if figure.note}<span class="note"
-                  >{figure.note}</span
+              <span class="value" class:long>{figure.value}</span>{#if figure.note}<span
+                  class="note">{figure.note}</span
                 >{/if}
             </dd>
           </div>
@@ -99,11 +113,23 @@
 
   .value {
     order: 1;
+    max-inline-size: 20ch;
     font-size: var(--text-headline);
     font-weight: 650;
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.02em;
     line-height: 1.1;
+    overflow-wrap: break-word;
+    text-wrap: balance;
+  }
+
+  .value.long {
+    font-size: var(--text-page-title);
+    line-height: 1.25;
+  }
+
+  .offer {
+    margin: 2px 0 0;
   }
 
   .note {

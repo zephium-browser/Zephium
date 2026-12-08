@@ -50,6 +50,9 @@ const FAILURES: ReadonlySet<string> = new Set([
   "blocked",
   "challenge",
   "consent",
+  "login_required",
+  "rate_limited",
+  "denied",
   "no_results",
   "unreadable",
   "unavailable",
@@ -63,7 +66,7 @@ const failureOf = (value: unknown): Refusal =>
 
 /** Why native would not read a destination, as the quick look says it. */
 const readRefusal = (refusal: MapFailure | null): Refusal =>
-  refusal === "missing" ? "gone" : refusal === "limit" ? "busy" : "unavailable";
+  refusal === "missing" ? "gone" : refusal === "limit" ? "busy" : (refusal ?? "unavailable");
 
 const glances = new SvelteMap<string, MapGlance>();
 const pendingGlances = new SvelteSet<string>();

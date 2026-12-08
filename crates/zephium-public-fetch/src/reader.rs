@@ -11,7 +11,7 @@ use std::{
 };
 
 use reqwest::header::{
-    HeaderMap, ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, LOCATION,
+    HeaderMap, ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, LOCATION, RETRY_AFTER,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -22,6 +22,7 @@ use crate::limits::{
     ReaderLimits, MAX_LOCATION_BYTES, MAX_RASTER_BYTES, MAX_REDIRECTS, RESOLVER_SLOTS_PER_READ,
     SESSION_IDLE_PER_HOST, SESSION_IDLE_TIMEOUT, SNIFF_BYTES,
 };
+use crate::pacing::Pacing;
 use crate::probe::{ConnectTiming, ReadProbe};
 use crate::route::Route;
 use crate::source::RouteSource;
@@ -104,6 +105,7 @@ struct Inner {
     policy: Policy,
     global: Arc<Semaphore>,
     hosts: Mutex<HashMap<String, Arc<Semaphore>>>,
+    pacing: Pacing,
     resolver_slots: Arc<ResolverSlots>,
     counters: Counters,
     routes: RouteSource,
@@ -155,6 +157,7 @@ impl PublicReader {
                 policy,
                 global: Arc::new(Semaphore::new(limits.max_concurrent)),
                 hosts: Mutex::new(HashMap::new()),
+                pacing: Pacing::default(),
                 resolver_slots: Arc::new(ResolverSlots::new(
                     limits.max_concurrent * RESOLVER_SLOTS_PER_READ,
                 )),
@@ -165,12 +168,20 @@ impl PublicReader {
         }
     }
 
+    pub async fn admit_render(&self, url: &url::Url, search: bool) -> Result<(), ReadRefusal> {
+        self.inner.pacing.admit(url, search).await
+    }
+
+    pub fn defer_origin(&self, url: &url::Url) {
+        self.inner.pacing.back_off(url, None);
+    }
+
     pub fn limits(&self) -> ReaderLimits {
         self.inner.limits
     }
 
     /// A short-lived session that may reuse connections between its own
-    /// reads; nothing is shared with any other session.
+    /// reads. Limits and origin pacing are shared by all sessions.
     pub fn session(&self) -> ReadSession {
         ReadSession {
             reader: self.clone(),
@@ -219,7 +230,6 @@ struct SessionClient {
 
 struct MapBudget {
     remaining: AtomicU64,
-    stopped: Mutex<std::collections::BTreeSet<String>>,
 }
 pub struct ReadSession {
     observer: Option<Box<ContactObserver>>,
@@ -409,10 +419,21 @@ fn challenged(headers: &HeaderMap) -> bool {
         || marked("x-amzn-waf-action", &[b"challenge", b"captcha"])
 }
 
+fn back_off_response(pacing: &Pacing, url: &url::Url, status: u16, headers: &HeaderMap) {
+    if matches!(status, 429 | 503) {
+        let retry = single(headers, RETRY_AFTER)
+            .ok()
+            .flatten()
+            .and_then(|value| std::str::from_utf8(value).ok());
+        pacing.back_off(url, retry);
+    }
+}
+
 fn status_refusal(status: u16) -> StatusRefusal {
     match status {
-        401 | 403 => StatusRefusal::Denied,
-        429 => StatusRefusal::RateLimited,
+        401 => StatusRefusal::LoginRequired,
+        403 | 451 => StatusRefusal::Denied,
+        429 | 503 => StatusRefusal::RateLimited,
         400..=499 => StatusRefusal::Client,
         500..=599 => StatusRefusal::Server,
         _ => StatusRefusal::Unexpected,
@@ -458,7 +479,6 @@ impl ReadSession {
     pub fn with_map_budget(mut self, bytes: u64) -> Self {
         self.budget = Some(MapBudget {
             remaining: AtomicU64::new(bytes),
-            stopped: Mutex::default(),
         });
         self
     }
@@ -718,18 +738,14 @@ impl ReadSession {
         let queued = started.elapsed();
         let mut visited = vec![current.clone()];
         let (response, first_byte) = loop {
-            if let Some(budget) = &self.budget {
-                if budget.remaining.load(Ordering::Acquire) == 0 {
-                    return Err(ReadRefusal::TooLarge(SizeLimit::Wire));
-                }
-                let stopped = budget
-                    .stopped
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                if stopped.len() >= 64 || stopped.contains(&host_key(&current)) {
-                    return Err(ReadRefusal::Status(StatusRefusal::RateLimited));
-                }
+            if self
+                .budget
+                .as_ref()
+                .is_some_and(|budget| budget.remaining.load(Ordering::Acquire) == 0)
+            {
+                return Err(ReadRefusal::TooLarge(SizeLimit::Wire));
             }
+            inner.pacing.admit(&current, false).await?;
             probe.first_byte();
             let outgoing = client
                 .get(current.clone())
@@ -770,22 +786,11 @@ impl ReadSession {
             let headers = response.headers();
             let size = header_bytes(headers);
             probe.add_wire(size as u64);
-            self.charge(size as u64)?;
             if size > limits.max_header_bytes {
                 return Err(ReadRefusal::TooLarge(SizeLimit::Headers));
             }
-            if let Some(budget) = &self.budget {
-                if matches!(response.status().as_u16(), 429 | 503) {
-                    let mut stopped = budget
-                        .stopped
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    if stopped.len() < 64 {
-                        stopped.insert(host_key(&current));
-                    }
-                    return Err(ReadRefusal::Status(StatusRefusal::RateLimited));
-                }
-            }
+            back_off_response(&inner.pacing, &current, response.status().as_u16(), headers);
+            self.charge(size as u64)?;
             if challenged(headers) {
                 return Err(ReadRefusal::Status(StatusRefusal::Challenge));
             }
@@ -1038,6 +1043,39 @@ mod direct_tests {
 mod tests {
     use super::*;
     use reqwest::dns::Resolve;
+
+    #[tokio::test]
+    async fn a_retry_after_fixture_is_shared_before_any_new_connection() {
+        let reader = PublicReader::fixture(
+            ReaderLimits::default(),
+            Arc::new(crate::fixture::Fixture::default()),
+        );
+        let refusal = ReadRefusal::Status(StatusRefusal::RateLimited);
+        let mut headers = HeaderMap::new();
+        headers.insert(RETRY_AFTER, "120".parse().unwrap());
+        for (port, status) in [(81, 429), (82, 503)] {
+            let url = url::Url::parse(&format!("http://127.0.0.1:{port}/read")).unwrap();
+            back_off_response(&reader.inner.pacing, &url, status, &headers);
+            let map = reader.session().with_map_budget(1024);
+            let work = reader.clone().session().with_map_budget(1024);
+            let spread = reader.session();
+            for session in [map, work, spread] {
+                let session =
+                    session.observe_contacts(|_, _| panic!("a cooled-down origin was contacted"));
+                let result = session
+                    .read(ReadRequest {
+                        url: url.clone(),
+                        expect: Expect::Html,
+                        max_bytes: 4096,
+                        deadline: Instant::now() + std::time::Duration::from_secs(2),
+                    })
+                    .await;
+                assert_eq!(result, Err(refusal));
+            }
+            assert_eq!(reader.admit_render(&url, false).await, Err(refusal));
+        }
+        assert_eq!(reader.counters().connections, 0);
+    }
 
     #[test]
     fn equivalent_dns_names_share_one_host_key() {

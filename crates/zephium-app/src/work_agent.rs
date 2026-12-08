@@ -21,10 +21,18 @@ pub(crate) use reads::names_site;
 #[path = "work_agent_walls.rs"]
 pub(crate) mod walls;
 
+/// A share of the lead's research budget for this native page and its retained continuations.
+#[derive(Clone, Copy)]
+pub struct WorkResearchPageBudget {
+    pub actions: u8,
+    pub deadline: Instant,
+}
+
 /// A page read or page task the loop admitted for one step. The host opens
 /// it in the session the run decided for its site.
 #[derive(Clone)]
 pub struct WorkAgentBrowseRequest {
+    pub research_budget: Option<WorkResearchPageBudget>,
     /// Removal-only entry refusal. It never grants screenshot permission.
     pub image_entry_blocked: bool,
     pub construction_attempt: zephium_agentic::WorkBrowserConstructionAttempt,
@@ -493,6 +501,7 @@ impl WorkAgentService {
             stopped: std::sync::Mutex::new(None),
             waiting: false,
             files: None,
+            purposes: Vec::new(),
             previews: Vec::new(),
             used: WorkUsage::default(),
             steps: 0,
@@ -608,6 +617,10 @@ struct Driver {
     /// Folders the person granted, once admitted by policy.
     files: Option<crate::work_files::WorkFileGrant>,
     private: Vec<String>,
+    purposes: Vec<(
+        WorkStepKindV1,
+        zephium_core::work::comparison::WorkReadPurposeV1,
+    )>,
     previews: Vec<WorkEvidencePreviewV1>,
     used: WorkUsage,
     steps: u32,
@@ -666,6 +679,7 @@ struct WorkSearchOutcomeOwned {
     record: Option<WorkProviderSearchRecordV1>,
     /// Why the search could not be run at all, for the diagnostic.
     error: Option<WorkError>,
+    wall: Option<WorkReadFailure>,
 }
 
 impl Driver {
@@ -748,6 +762,16 @@ impl Driver {
             && (self.grant.no_usage_charge || self.remaining().cost_micro_usd > 1)
     }
     fn step(&self, kind: WorkStepKindV1, status: WorkStepStatus) -> WorkStepFact {
+        let local = self
+            .purposes
+            .iter()
+            .find(|(k, _)| k == &kind)
+            .map(|(_, purpose)| {
+                Box::new(WorkLocalStepV1 {
+                    purpose: Some(purpose.clone()),
+                    ..Default::default()
+                })
+            });
         WorkStepFact {
             model_fault: None,
             part: self.part,
@@ -760,7 +784,7 @@ impl Driver {
             evidence: None,
             note: None,
             measurements: None,
-            local: None,
+            local,
             account: None,
         }
     }
@@ -1300,13 +1324,17 @@ impl Driver {
             if !turn.fetch.is_empty() {
                 let leaked = turn.fetch.iter().any(|kind| match kind {
                     WorkStepKindV1::Search { query } | WorkStepKindV1::Discover { query, .. } => {
-                        query_discloses(query, &self.private)
+                        !public_query_allowed(
+                            query,
+                            &attempt.node().objective,
+                            !self.private.is_empty() || self.grant.private,
+                        )
                     }
                     _ => false,
                 });
                 if leaked {
                     self.failed_turns += 1;
-                    self.notice("A search query repeated private context and was not sent. Rephrase the query without that text.");
+                    self.notice("Search using a phrase from the person's request. Private context cannot supply a public query.");
                     if self.failed_turns >= MAX_FAILED_TURNS {
                         return self.fail_turn(PRIVATE_QUERY).await;
                     }
@@ -1460,6 +1488,10 @@ impl Driver {
                 .map(|((id, scope, limits), opened)| {
                     let probe = self.probe.clone();
                     Box::pin(async move {
+                        let wall = match &opened {
+                            Some((Some(WorkSearchPage::Wall(wall)), _)) => Some(wall.reason()),
+                            _ => None,
+                        };
                         let (outcome, page_usage) = match opened {
                             Some((page, usage)) => (
                                 probe.run_search_on_page(search, &scope, page, limits).await,
@@ -1484,6 +1516,7 @@ impl Driver {
                                     note: outcome.note,
                                     record: outcome.record,
                                     error: None,
+                                    wall,
                                 },
                                 // Nothing was sent: a failed step, not a lost one.
                                 Err(error) => {
@@ -1496,6 +1529,7 @@ impl Driver {
                                         note: Some("The search could not be run"),
                                         record: None,
                                         error: Some(error),
+                                        wall,
                                     }
                                 }
                             },
@@ -1561,6 +1595,7 @@ impl Driver {
                 continue;
             }
             let request = WorkAgentBrowseRequest {
+                research_budget: None,
                 image_entry_blocked: false,
                 construction_attempt: Default::default(),
                 id: *id,
@@ -1632,6 +1667,7 @@ impl Driver {
                     Some(WorkSearchPage::Wall(WorkSearchWall::Consent)) => "consent",
                     Some(WorkSearchPage::Wall(WorkSearchWall::NoResults)) => "no_results",
                     Some(WorkSearchPage::Wall(WorkSearchWall::Unreadable)) => "unreadable",
+                    Some(WorkSearchPage::Wall(WorkSearchWall::Blocked(_))) => "blocked",
                     None => "unopened",
                 }
             ));
@@ -1963,7 +1999,8 @@ impl Driver {
                                     "A search failed: {note}. Try one differently worded search or read a listed page."
                                 ));
                             }
-                            let note = match outcome.note {
+                            let note = outcome.wall.map(WorkReadFailure::note).or(outcome.note);
+                            let note = match note {
                                 Some(note) => note,
                                 None => self.why_stopped().await.unwrap_or(INTERRUPTED),
                             };
@@ -1974,7 +2011,10 @@ impl Driver {
                                 vec![],
                                 None,
                                 Some(note.into()),
-                                None,
+                                outcome.wall.map(|reason| WorkStepMeasurementsV1 {
+                                    outcome: Some(WorkPageOutcomeV1::ReadBlocked { reason }),
+                                    ..Default::default()
+                                }),
                             )
                             .await?;
                         }
@@ -1995,7 +2035,38 @@ impl Driver {
                             self.report(WorkAgentDiagnostic::HeldBack);
                             self.notice(HELD_BACK);
                         }
-                        let measurements = outcome.measurements;
+                        let mut measurements = outcome.measurements;
+                        if self.lead
+                            && !self.grant.private
+                            && !signed_in
+                            && outcome.status == WorkStepStatus::Failed
+                        {
+                            if let Some(measured) = measurements.as_mut().filter(|m| {
+                                m.outcome
+                                    .is_some_and(WorkPageOutcomeV1::allows_site_continuation)
+                            }) {
+                                let state = self.probe.runtime_projection().await?;
+                                measured.site_session_offer = state.work.objective_author
+                                    == zephium_core::work::WorkAuthor::User
+                                    && state
+                                        .executions
+                                        .iter()
+                                        .find(|execution| execution.id == self.probe.execution())
+                                        .and_then(|execution| {
+                                            execution.steps.iter().find(|step| step.id == id)
+                                        })
+                                        .and_then(|step| match &step.kind {
+                                            WorkStepKindV1::Read { url, .. } => {
+                                                crate::work_sites::continuation_target(
+                                                    &state.work.objective,
+                                                    url,
+                                                )
+                                            }
+                                            _ => None,
+                                        })
+                                        .is_some();
+                            }
+                        }
                         let usage = if outcome.status == WorkStepStatus::OutcomeUnknown {
                             None
                         } else {
@@ -2560,6 +2631,7 @@ impl WorkPartDriver {
             unreadable_polls: std::sync::atomic::AtomicU8::new(0),
             stopped: std::sync::Mutex::new(None),
             waiting: false,
+            purposes: Vec::new(),
             previews: Vec::new(),
             used: WorkUsage::default(),
             steps: 0,
@@ -2622,6 +2694,10 @@ impl WorkPartDriver {
     /// The sites among this driver's page tasks whose entry the run has not
     /// decided and that would ask the person first; the rest are decided now
     /// exactly as a page task would decide them.
+    pub(crate) fn set_site_continuation(&mut self, grant: crate::work_sites::SiteContinuation) {
+        self.0.sites.set_continuation(grant);
+    }
+
     pub(crate) async fn undecided_entries(&mut self, sites: Vec<String>) -> Vec<String> {
         let present = crate::work_context::sessions_present(self.0.profile, sites.clone()).await;
         sites
@@ -2657,6 +2733,15 @@ impl WorkPartDriver {
         }
     }
     /// Page tasks on these start pages only read what the app's view lists.
+    pub(crate) fn purposes(
+        &mut self,
+        purposes: Vec<(
+            WorkStepKindV1,
+            zephium_core::work::comparison::WorkReadPurposeV1,
+        )>,
+    ) {
+        self.0.purposes = purposes;
+    }
     pub(crate) fn view_pages(&mut self, pages: Vec<String>) {
         self.0.views = pages;
     }
@@ -2982,6 +3067,7 @@ fn page_failure_notice(note: &str, outcome: Option<WorkPageOutcomeV1>) -> String
     let recovery = match outcome {
         Some(WorkPageOutcomeV1::NeedsSignIn) => "The person needs to sign in on the requested site. Keep the sign-in need visible and wait for that handoff; do not retry blindly.",
         Some(WorkPageOutcomeV1::NeedsCheck) => "The person needs to pass the check on the requested site. Keep that need visible and wait for the handoff; do not try other URLs on the site.",
+        Some(WorkPageOutcomeV1::ReadBlocked { .. }) => "Keep the site’s reason visible and continue with other evidence when possible. Do not retry the same blocked page.",
         Some(WorkPageOutcomeV1::NeedsInteraction) => "The page task needs manual interaction. State what could not be completed automatically; this outcome does not establish a sign-in or human-check wall.",
         Some(WorkPageOutcomeV1::Refused { .. }) => "Work could not execute this page step. Report the recorded failure accurately; do not blame the site or claim the task completed.",
         _ => "Keep the unfinished assignment explicit. Continue independent work where possible, without claiming this task completed.",
@@ -3266,6 +3352,30 @@ pub(crate) fn read_handoff_resolves(
             .measurements
             .and_then(|m| m.resolved_handoff)
             .is_some_and(|receipt| receipt.includes(kind))
+}
+
+/// Once the model has seen private inputs, the exported phrase must have
+/// independent provenance in the person's own request.
+pub(crate) fn public_query_allowed(query: &str, request: &str, private_context: bool) -> bool {
+    if query.is_empty() || zephium_agentic::contains_recognized_secret(query) {
+        return false;
+    }
+    if !private_context {
+        return true;
+    }
+    let phrase = query.trim().to_lowercase();
+    let request = request.to_lowercase();
+    !phrase.is_empty()
+        && request.match_indices(&phrase).any(|(start, _)| {
+            !request[..start]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+                && !request[start + phrase.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_alphanumeric)
+        })
 }
 
 /// Search text may not repeat private context. Short names, diagnoses and
@@ -3733,6 +3843,24 @@ mod tests {
         for title in ["Result 2.1", "Result 16.1", "Result 17.4"] {
             assert!(context.artifacts.iter().any(|a| a.title == title));
         }
+    }
+
+    #[test]
+    fn search_export_uses_request_provenance_after_private_input() {
+        let request = "Compare Mac mini M4 ports and storage";
+        assert!(public_query_allowed("Mac mini M4 ports", request, true));
+        assert!(public_query_allowed(
+            "Thunderbolt bandwidth",
+            request,
+            false
+        ));
+        assert!(!public_query_allowed(
+            "confidential acquisition",
+            request,
+            true
+        ));
+        assert!(!public_query_allowed("ini M4", request, true));
+        assert!(!public_query_allowed("storage Mac", request, true));
     }
 
     #[test]

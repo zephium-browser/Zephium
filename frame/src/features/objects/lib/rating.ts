@@ -4,7 +4,7 @@ export type Rating = NonNullable<PickView["rating"]>;
 type Fact = PickView["facts"][number];
 
 const LABEL =
-  /^(rating|ratings|ocena|oceny|opinie|reviews?|review score|stars?|score|bewertung|avis|note)\b/iu;
+  /(?<![\p{L}])(rating|ratings|ocena|oceny|opinie|reviews?|review score|stars?|score|bewertung|avis|note)(?![\p{L}])/iu;
 
 /** "4,5", "1 234" and "1,234" as numbers: a lone separator before 1-2 digits is a decimal. */
 function figure(text: string): number | null {
@@ -58,10 +58,23 @@ export function pickDetails(pick: Pick<PickView, "name" | "rating" | "facts">): 
   facts: readonly Fact[];
 } {
   const source = pick.facts.find(
-    (fact) => LABEL.test(fact.label.trim()) && parseRating(fact.value),
+    (fact) => (fact.kind === "rating" || LABEL.test(fact.label.trim())) && parseRating(fact.value),
   );
   return {
     rating: pick.rating ?? (source ? parseRating(source.value) : null),
     facts: pick.facts.filter((fact) => fact !== source && !repeatsName(pick.name, fact.value)),
+  };
+}
+
+/** A rating as people read it: "4.9", its scale when it is not five, its count. */
+export function ratingParts(rating: Rating): { value: string; scale: string; count: string } {
+  const value = new Intl.NumberFormat(undefined, {
+    minimumFractionDigits: rating.value % 1 ? 1 : 0,
+    maximumFractionDigits: 2,
+  }).format(rating.value);
+  return {
+    value,
+    scale: rating.max === 5 ? "" : `/${rating.max}`,
+    count: rating.count ? new Intl.NumberFormat(undefined).format(rating.count) : "",
   };
 }

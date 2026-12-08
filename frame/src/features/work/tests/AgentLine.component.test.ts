@@ -200,7 +200,7 @@ test("follow-ups wait behind Follow up and open as rows, one whole request each"
   session.dispose();
 });
 
-test("a clipped headline shows a chevron and its words open the whole line", async () => {
+test("a clipped headline ends in an ellipsis and reads whole in its tooltip, never growing the line", async () => {
   const session = new WorkSession("profile");
   session.selected = "objective";
   const done = agentRun("completed");
@@ -216,15 +216,20 @@ test("a clipped headline shows a chevron and its words open the whole line", asy
     },
   ];
   session.projection = { ...structuredClone(projection), executions: [done] };
-  const screen = await render(AgentLine, { session });
+  const onshowanswer = vi.fn();
+  const screen = await render(AgentLine, { session, onshowanswer });
   const words = screen.getByRole("button", { name: closing, exact: true });
   await expect.element(words).toBeVisible();
-  expect(words.element().querySelector("svg")).not.toBeNull();
+  await expect.element(words).toHaveAttribute("title", closing);
+  const text = words.element().querySelector<HTMLElement>(".text")!;
+  expect(text.scrollWidth).toBeGreaterThan(text.clientWidth);
+  expect(getComputedStyle(text).textOverflow).toBe("ellipsis");
+  expect(words.element().hasAttribute("aria-expanded")).toBe(false);
+  const height = words.element().getBoundingClientRect().height;
+  // The finished words open the answer; the line itself never grows to hold them.
   await words.click();
-  await expect.element(words).toHaveAttribute("aria-expanded", "true");
-  // The line itself opens: the words wrap in place, never repeated in a second panel.
-  expect(words.element().classList.contains("whole")).toBe(true);
-  expect(screen.container.querySelector(".expand.shown")).toBeNull();
+  expect(onshowanswer).toHaveBeenCalledTimes(1);
+  expect(words.element().getBoundingClientRect().height).toBe(height);
   expect(screen.container.textContent?.split(closing).length).toBe(2);
   await screen.unmount();
   session.dispose();

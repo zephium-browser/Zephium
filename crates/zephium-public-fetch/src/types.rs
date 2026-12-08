@@ -62,9 +62,11 @@ pub enum TimeoutPhase {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StatusRefusal {
-    /// 401 or 403.
+    /// 401.
+    LoginRequired,
+    /// 403 or 451.
     Denied,
-    /// 429.
+    /// 429 or 503, or an active origin cooldown.
     RateLimited,
     /// A response marked by a well-known bot-challenge header, whatever its status.
     Challenge,
@@ -101,7 +103,7 @@ pub enum ReadRefusal {
 }
 
 impl ReadRefusal {
-    pub const ALL: [ReadRefusal; 21] = [
+    pub const ALL: [ReadRefusal; 22] = [
         ReadRefusal::NotPublicHttps,
         ReadRefusal::RedirectRefused,
         ReadRefusal::TooManyRedirects,
@@ -123,6 +125,7 @@ impl ReadRefusal {
         ReadRefusal::TooLarge(SizeLimit::Wire),
         ReadRefusal::Encoding,
         ReadRefusal::Transport,
+        ReadRefusal::Status(StatusRefusal::LoginRequired),
     ];
 
     pub(crate) fn index(self) -> usize {
@@ -148,6 +151,7 @@ impl ReadRefusal {
             ReadRefusal::TooLarge(SizeLimit::Wire) => 18,
             ReadRefusal::Encoding => 19,
             ReadRefusal::Transport => 20,
+            ReadRefusal::Status(StatusRefusal::LoginRequired) => 21,
         }
     }
 }

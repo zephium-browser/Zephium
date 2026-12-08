@@ -6,9 +6,10 @@
   import YesNo from "./YesNo.svelte";
   import { Tick02Icon } from "../../lib/icons";
   import Star from "./Star.svelte";
-  import Stars from "./Stars.svelte";
-  import { pickDetails } from "../../lib/rating";
-  import { unrepeated } from "../../lib/text";
+  import Rating from "./Rating.svelte";
+  import { parseRating, pickDetails } from "../../lib/rating";
+  import { priceText } from "../../lib/price";
+  import { knownMaker } from "../../lib/vendors";
   import PlayMark from "./PlayMark.svelte";
   import { youtubeId } from "../../lib/media";
   import { thumbnail } from "$shared/canvas";
@@ -23,6 +24,7 @@
     added = false,
     video = false,
     product = false,
+    well = false,
     actions = {},
     onopen,
   }: {
@@ -32,12 +34,14 @@
     video?: boolean;
     /** A product: its photo is shown whole on a plate, never cropped. */
     product?: boolean;
+    /** Its neighbours stand on pictures: without one of its own it keeps the well, never a borrowed photo. */
+    well?: boolean;
     actions?: ObjectActions;
     onopen?: () => void;
   } = $props();
   const tube = $derived(video && !!pick.url && !!youtubeId(pick.url));
   const figureOf = (text: string) => Number(text.replace(/[^\d.]/gu, "")) || 0;
-  const display = $derived(unrepeated(pick.price?.display ?? ""));
+  const display = $derived(pick.price ? priceText(pick.price) : "");
   /**
    * The price before a discount: the price's own, else a fact that says what
    * it was ("Original monthly $2,632") when it is higher than the price now.
@@ -70,7 +74,14 @@
   const photoWidth = $derived(scale?.far ? 240 : 640);
   const failed = $derived(!!pick.picture && broken === pick.picture.src);
   const picture = $derived(pick.picture && !failed ? pick.picture : null);
-  const logo = $derived(!picture && pick.logo && hasMark(pick.logo) ? pick.logo : null);
+  /** An empty well where the cards beside it show photos, so the row keeps one shape. */
+  const empty = $derived(!picture && well && !video);
+  /** A product wears its maker's real logo or none: a shop's or a CMS's icon is not its mark. */
+  const logo = $derived(
+    !picture && pick.logo && hasMark(pick.logo) && (!product || knownMaker(pick.logo))
+      ? pick.logo
+      : null,
+  );
   /** "$4,350 / month": the figure loud, its period quiet. */
   const price = $derived.by(() => {
     const at = display.search(/\s*(\/|per\b)/u);
@@ -98,7 +109,7 @@
   class="pick"
   class:recommended={pick.recommended}
   class:chosen={pick.chosen}
-  class:pictured={!!picture}
+  class:pictured={!!picture || empty}
 >
   {#if picture}
     <div class="photo" class:video class:product>
@@ -116,12 +127,18 @@
         >{#if pick.duration}<span class="length">{pick.duration}</span>{/if}{/if}
       {#if pick.recommended}<span class="badge"><Star size={11} />{m.work_pick_top()}</span>{/if}
     </div>
+  {:else if empty}
+    <div class="photo well" class:product>
+      {#if logo}<Mark address={logo} size={32} />{/if}
+      {#if pick.recommended}<span class="badge"><Star size={11} />{m.work_pick_top()}</span>{/if}
+    </div>
   {/if}
   <div class="body">
-    {#if !picture && pick.recommended}<span class="flag"><Star size={11} />{m.work_pick_top()}</span
+    {#if !picture && !empty && pick.recommended}<span class="flag"
+        ><Star size={11} />{m.work_pick_top()}</span
       >{/if}
     <header>
-      {#if logo}<Mark address={logo} size={20} />{/if}
+      {#if logo && !empty}<Mark address={logo} size={20} />{/if}
       <div class="names" bind:clientWidth={room}>
         <h4 class:added style:--longest={longest} class:hyphenate title={pick.name}>
           {#if pick.url}<a
@@ -141,20 +158,23 @@
     </header>
     {#if details.rating || (video && pick.duration && !picture)}
       <p class="meta">
-        {#if details.rating}<Stars rating={details.rating} />{/if}
+        {#if details.rating}<Rating rating={details.rating} />{/if}
         {#if video && pick.duration && !picture}<span>{pick.duration}</span>{/if}
       </p>
     {/if}
     {#if facts.length}
       <dl class="facts">
         {#each facts as fact (fact.label)}
+          {@const scored = fact.kind === "rating" ? parseRating(fact.value) : null}
           <div>
             <dt>{fact.label}</dt>
             <dd>
-              {#if fact.kind === "yes" || fact.kind === "no" || fact.kind === "partial"}<YesNo
+              {#if scored}<Rating
+                  rating={scored}
+                />{:else if fact.kind === "yes" || fact.kind === "no" || fact.kind === "partial"}<YesNo
                   value={fact.kind}
                   size={14}
-                />{/if}{#if !/^(yes|no)$/iu.test(fact.value.trim())}<span
+                />{/if}{#if !scored && !/^(yes|no)$/iu.test(fact.value.trim())}<span
                   class="value"
                   class:quiet={fact.kind === "no"}
                   title={fact.value}>{fact.value}</span
@@ -239,6 +259,12 @@
 
   .photo.video {
     aspect-ratio: 16 / 9;
+  }
+
+  /* No photo of its own: the well stays, its maker's mark small at its centre. */
+  .photo.well {
+    display: grid;
+    place-items: center;
   }
 
   .photo canvas {
@@ -401,13 +427,14 @@
     text-align: end;
   }
 
+  /* A value wraps between its words; only a long note is cut, its whole text on hover. */
   dd .value {
     display: -webkit-box;
     overflow: hidden;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    overflow-wrap: anywhere;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow-wrap: break-word;
   }
 
   dd :global(.mark) {

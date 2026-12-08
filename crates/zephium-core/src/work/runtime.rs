@@ -556,6 +556,8 @@ pub fn path_class(url: &str) -> WorkPathClass {
 pub struct WorkPageAccountV1 {
     pub host: String,
     pub badge: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub task_only: bool,
 }
 /// One granted origin as the request uses it: "Using your session on host".
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
@@ -1152,6 +1154,9 @@ pub struct WorkStepMeasurementsV1 {
     /// Closed page outcome, independent of explanatory text. Absent on older steps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<WorkPageOutcomeV1>,
+    /// A required public source can be retried using an explicit site-session grant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub site_session_offer: bool,
     /// A wall verified clear before the same retained task resumed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_handoff: Option<WorkPageHandoffKindV1>,
@@ -1187,6 +1192,8 @@ impl<'de> Deserialize<'de> for WorkStepMeasurementsV1 {
             #[serde(default)]
             outcome: Option<WorkPageOutcomeV1>,
             #[serde(default)]
+            site_session_offer: bool,
+            #[serde(default)]
             resolved_handoff: Option<WorkPageHandoffKindV1>,
             #[serde(default)]
             image_disclosure: Option<WorkPageImageDisclosureV1>,
@@ -1206,6 +1213,7 @@ impl<'de> Deserialize<'de> for WorkStepMeasurementsV1 {
         Ok(Self {
             settled_revision: wire.settled_revision,
             outcome: wire.outcome,
+            site_session_offer: wire.site_session_offer,
             resolved_handoff: wire.resolved_handoff,
             image_disclosure: wire.image_disclosure,
             wall_millis: wire.wall_millis,
@@ -1240,6 +1248,51 @@ impl WorkPageHandoffKindV1 {
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkReadFailure {
+    LoginRequired,
+    Consent,
+    Challenge,
+    RateLimited,
+    Denied,
+    Unreadable,
+    ContentType,
+    NoResults,
+    Robots,
+    OutsideScope,
+    NotFound,
+    Unavailable,
+    Timeout,
+    ResourceLimit,
+    Cancelled,
+    InvalidQuery,
+}
+
+impl WorkReadFailure {
+    pub const fn note(self) -> &'static str {
+        match self {
+            Self::LoginRequired => "This site requires sign-in.",
+            Self::Consent => "This site asks for a privacy choice before showing the page.",
+            Self::Challenge => "This site requires a person to pass a check.",
+            Self::RateLimited => "This site is temporarily limiting requests. Try again later.",
+            Self::Denied => "This site denied access to the page.",
+            Self::Unreadable => "The page did not provide readable content.",
+            Self::ContentType => "The site did not return a readable page.",
+            Self::NoResults => "The search engine found no results.",
+            Self::Robots => "The site restricts automated reading of this page.",
+            Self::OutsideScope => "The page is outside the permitted browsing scope.",
+            Self::NotFound => "The site could not find this page.",
+            Self::Unavailable => "The page is unavailable. Try again later.",
+            Self::Timeout => "The page took too long to respond. Try again later.",
+            Self::ResourceLimit => "The page exceeded the reading limits.",
+            Self::Cancelled => "The read was stopped.",
+            Self::InvalidQuery => "The search terms could not be used.",
+        }
+    }
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkPageOutcomeV1 {
     Completed,
@@ -1251,9 +1304,25 @@ pub enum WorkPageOutcomeV1 {
     TooManySteps,
     Redirected,
     Refused { stage: WorkPageFailureStageV1 },
+    ReadBlocked { reason: WorkReadFailure },
     SiteError,
     Cancelled,
     OutcomeUnknown,
+}
+
+impl WorkPageOutcomeV1 {
+    pub const fn allows_site_continuation(self) -> bool {
+        matches!(
+            self,
+            Self::NeedsSignIn
+                | Self::NeedsCheck
+                | Self::ReadBlocked {
+                    reason: WorkReadFailure::LoginRequired
+                        | WorkReadFailure::Challenge
+                        | WorkReadFailure::Denied
+                }
+        )
+    }
 }
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]

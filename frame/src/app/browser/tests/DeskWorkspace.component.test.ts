@@ -328,7 +328,8 @@ test("desk single keys stay with the field until the desk itself is pressed", as
   projectDesk(812, "desk", profile, space);
   const screen = await render(Shell);
   await expect.element(screen.getByText("Keyed desk card", { exact: true }).first()).toBeVisible();
-  const attach = () => document.querySelector('.work-popover[data-state="open"]');
+  // A opens the island's Add menu.
+  const attach = () => document.querySelector('[role="menu"][data-state="open"]');
   const search = screen.getByRole("combobox", {
     name: "Search the web or enter an address",
     exact: true,
@@ -409,9 +410,7 @@ test("a new desk opens straight to rest, and a desk with work never rests while 
   await expect.poll(rest, { timeout: 5000 }).not.toBeNull();
   expect(failed()).toBeNull();
   await expect.poll(() => screen.container.querySelector("[data-island]")).not.toBeNull();
-  await expect
-    .poll(() => screen.container.querySelector('.strip[data-open="true"] .engine-chip'))
-    .not.toBeNull();
+  await expect.poll(() => screen.container.querySelector(".field .side")).not.toBeNull();
 
   current = "held";
   native.searches = fixture.todayWire();

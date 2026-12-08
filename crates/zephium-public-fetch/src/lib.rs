@@ -10,6 +10,7 @@ mod fixture;
 pub mod guard;
 mod limits;
 mod markdown;
+mod pacing;
 mod platform;
 mod probe;
 mod reader;

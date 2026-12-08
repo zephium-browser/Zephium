@@ -64,6 +64,10 @@ struct LeadState {
     /// How many times this request revised each object, by its newest version.
     revisions: std::collections::HashMap<WorkArtifactId, u8>,
     final_records: Option<Value>,
+    comparison_finish: Option<(
+        Option<String>,
+        Option<zephium_core::work::comparison::WorkContinuationV1>,
+    )>,
     records_turn: Option<u8>,
     failed_finish: bool,
     extended: bool,
@@ -238,11 +242,12 @@ where
     }
     /// Whether a browser part may start on `site` now, given the parts this
     /// run already ran there; a part that may is counted as running there.
-    pub(crate) fn claim_site(&self, site: &str, title: &str) -> parts::SiteTurn {
+    pub(crate) fn claim_site(&self, site: &str, title: &str, purpose: &str) -> parts::SiteTurn {
         let mut state = self.state();
-        let turn = parts::site_turn(&state.sites, site);
+        let turn = parts::site_turn(&state.sites, site, purpose);
         if !matches!(turn, parts::SiteTurn::Refuse(_)) {
             state.sites.push(parts::SitePart {
+                purpose: purpose.to_owned(),
                 site: site.to_owned(),
                 title: title.to_owned(),
                 ended: None,
@@ -251,13 +256,13 @@ where
         turn
     }
     /// How the part that claimed `site` under `title` ended.
-    pub(crate) fn end_site(&self, site: &str, title: &str, ended: parts::SiteEnd) {
+    pub(crate) fn end_site(&self, site: &str, purpose: &str, ended: parts::SiteEnd) {
         let mut state = self.state();
         if let Some(part) = state
             .sites
             .iter_mut()
             .rev()
-            .find(|p| p.site == site && p.title == title && p.ended.is_none())
+            .find(|p| p.site == site && p.purpose == purpose && p.ended.is_none())
         {
             part.ended = Some(ended);
         }
@@ -350,6 +355,9 @@ where
         loop {
             if self.run.cancelled().await {
                 return Ok(WorkAttemptStatus::Cancelled);
+            }
+            if self.run.task().timed_out() {
+                return self.close(Stall::Budget).await;
             }
             if self.run.turn() >= super::run::MAX_TURNS || self.run.calls_exhausted() {
                 if let Some(held) = held_finish {
@@ -567,7 +575,7 @@ where
             held_finish = calls
                 .iter()
                 .rev()
-                .find(|call| call.name == "finish")
+                .find(|call| call.name == "finish" && !self.run.task().comparison)
                 .map(|call| {
                     let title = finish_title(call.arguments.get("title"));
                     HeldFinish {
@@ -617,8 +625,17 @@ where
         let (send, mut receive) = tokio::sync::mpsc::channel(1);
         let offered = std::sync::atomic::AtomicBool::new(false);
         let completed = |tool: WorkModelToolCall| {
-            if !(tool.name == "finish" && self.state().reply.is_some())
-                && early_reply_args(&tool).is_some()
+            if tool.name == "plan_comparison"
+                || (tool.name == "load_skill" && tool.arguments["name"] == "compare-and-choose")
+            {
+                offered.store(true, std::sync::atomic::Ordering::Relaxed);
+                return;
+            }
+            if self.run.task().comparison || (tool.name == "finish" && self.state().reply.is_some())
+            {
+                return;
+            }
+            if early_reply_args(&tool).is_some()
                 && !offered.swap(true, std::sync::atomic::Ordering::Relaxed)
             {
                 let _ = send.try_send(tool);
@@ -840,6 +857,24 @@ where
             }
             let args = &tool_call.arguments;
             match tool_call.name.as_str() {
+                "plan_comparison" => {
+                    let result = if self.state().reply.is_some() {
+                        Err("A reply is already published for this request.".to_owned())
+                    } else {
+                        serde_json::from_value(args.clone())
+                            .map_err(|_| "Invalid comparison criteria.".to_owned())
+                            .and_then(|plan| {
+                                let mut task = self.run.task();
+                                task.plan(plan)?;
+                                Ok(task.language())
+                            })
+                    };
+                    answers[index] = Some(result.map_or_else(|e| (e, true), |s| (s, false)));
+                }
+                "record_candidate" => {
+                    let result = super::comparison::record(self.run, args);
+                    answers[index] = Some(result.map_or_else(|e| (e, true), |s| (s, false)));
+                }
                 "web_search" => {
                     let mut args = args.clone();
                     if let (Some(query), Some(fresh)) = (
@@ -865,6 +900,7 @@ where
                             index,
                             Request {
                                 call: tool_call.id.clone(),
+                                purpose: super::task::intent(&args),
                                 kind,
                                 mine: false,
                                 view: false,
@@ -884,6 +920,7 @@ where
                         index,
                         Request {
                             call: tool_call.id.clone(),
+                            purpose: super::task::intent(args),
                             kind,
                             mine: false,
                             view: false,
@@ -1063,6 +1100,9 @@ where
         helper: bool,
     ) -> (String, bool) {
         let _publication = self.publication.lock().await;
+        if self.run.task().comparison {
+            return ("Record the observed candidates. Finish publishes the verdict and the comparison together.".into(),true);
+        }
         let Some(kind) = args.get("kind").and_then(Value::as_str) else {
             return ("kind is required".into(), true);
         };
@@ -1304,6 +1344,9 @@ where
     }
 
     async fn revise(&self, args: &Value) -> (String, bool) {
+        if self.run.task().comparison {
+            return ("Update the candidate evidence before finish.".into(), true);
+        }
         let _publication = self.publication.lock().await;
         let Some(id) = args
             .get("id")
@@ -1580,6 +1623,9 @@ where
             first
         };
         if first {
+            if name == "compare-and-choose" {
+                self.run.task().comparison = true;
+            }
             self.run
                 .input(WorkInputFactV1 {
                     kind: WorkInputKindV1::Skill,
@@ -1627,6 +1673,9 @@ where
     }
 
     async fn finish(&self, args: &Value, held: Option<&HeldFinish>) -> (String, bool) {
+        if self.run.task().comparison {
+            return self.finish_comparison(args).await;
+        }
         let mut hold = None;
         let result = self.finish_held(args, &mut hold, held).await;
         if let Some(hold) = hold.filter(|_| result.1 && held.is_none()) {
@@ -1634,6 +1683,46 @@ where
                 .report(super::WorkLeadDiagnostic::FinishHeld { hold });
         }
         result
+    }
+
+    async fn finish_comparison(&self, args: &Value) -> (String, bool) {
+        let Some(fields) = args.as_object() else {
+            return ("Invalid finish arguments.".into(), true);
+        };
+        if fields
+            .keys()
+            .any(|k| !matches!(k.as_str(), "winner" | "title" | "followups" | "say"))
+            || fields.get("winner").is_some_and(|v| !v.is_string())
+        {
+            return ("Comparison finish takes one winner id, title and followups. The cited candidate values supply every answer object.".into(),true);
+        }
+        let title = match self.title(args.get("title")) {
+            Ok(t) => t,
+            Err(e) => return (e, true),
+        };
+        if self.state().comparison_finish.is_none() {
+            let result = match super::comparison::build(
+                &self.run.task(),
+                args.get("winner").and_then(Value::as_str),
+            ) {
+                Ok(result) => result,
+                Err(e) => return (e, true),
+            };
+            let reply = match super::comparison::publish(self.run, &result).await {
+                Ok(id) => id,
+                Err(_) => return ("The comparison could not be saved.".into(), true),
+            };
+            let mut state = self.state();
+            state.reply = Some(reply);
+            state.comparison_finish = Some((result.ending, result.continuation));
+        }
+        match self
+            .record_finish(title, finish_followups(args), false, false)
+            .await
+        {
+            Ok(_) => ("Finished".into(), false),
+            Err(_) => ("Retry finish to save the ending.".into(), true),
+        }
     }
 
     async fn finish_held(
@@ -1778,8 +1867,12 @@ where
                 || (!published.iter().any(|o| {
                     o.artifact.data.kind_name() == "reply" && !o.artifact.evidence.is_empty()
                 }) && super::continuation::depth_fault(execution).is_some()));
-        let incomplete = source_missing || missing_part || partial || missing_result;
-        let failure = (source_missing || missing_part) && !useful;
+        let verified = self.state().comparison_finish.clone();
+        let incomplete = verified.as_ref().map_or(
+            source_missing || missing_part || partial || missing_result,
+            |(ending, _)| ending.is_some(),
+        );
+        let failure = verified.is_none() && (source_missing || missing_part) && !useful;
         let mut step = self.run.step(
             WorkStepKindV1::Finish {
                 answered: !incomplete,
@@ -1790,7 +1883,16 @@ where
             WorkStepStatus::Succeeded,
             None,
         );
-        step.note = Some(if failure {
+        let (ending, continuation) = verified.unwrap_or_default();
+        if let Some(offer) = continuation {
+            step.local = Some(Box::new(WorkLocalStepV1 {
+                continuation: Some(offer),
+                ..Default::default()
+            }));
+        }
+        step.note = Some(if let Some(ending) = ending {
+            ending
+        } else if failure {
             "The requested information was unavailable.".into()
         } else if incomplete {
             "Partial result · Some details are still open.".into()
@@ -1937,6 +2039,14 @@ where
         let mut step = self
             .run
             .step(WorkStepKindV1::Turn, WorkStepStatus::Succeeded, part);
+        if part.is_none() {
+            step.local = self.run.task().take_snapshot().map(|research| {
+                Box::new(WorkLocalStepV1 {
+                    research: Some(research),
+                    ..Default::default()
+                })
+            });
+        }
         step.usage = Some(usage);
         step.note = note;
         let _ = self.run.begin(step, vec![]).await;
@@ -2024,6 +2134,78 @@ where
     /// part that could not do its job needs and why the run stopped, and
     /// the run finishes. A run never dies with nothing to show.
     async fn close(&self, stall: Stall) -> Result<WorkAttemptStatus, WorkError> {
+        if self.run.task().comparison {
+            if self.state().comparison_finish.is_some() {
+                return self.record_finish(None, vec![], false, false).await;
+            }
+            let partial = {
+                let mut task = self.run.task();
+                let reason = match stall {
+                    Stall::Budget | Stall::Turns => "The research budget was spent.",
+                    Stall::Model(_) | Stall::OutputLimit => {
+                        "The final comparison could not be completed."
+                    }
+                    _ => "The sources did not verify the remaining details.",
+                };
+                task.stopped.get_or_insert(reason);
+                super::comparison::partial(&task).ok()
+            };
+            if let Some(result) = partial {
+                let id = super::comparison::publish(self.run, &result).await?;
+                {
+                    let mut state = self.state();
+                    state.reply = Some(id);
+                    state.comparison_finish = Some((result.ending, result.continuation));
+                }
+                return self.record_finish(None, vec![], true, false).await;
+            }
+            let gaps = self.run.task().missing();
+            let offer = self.run.task().continuation();
+            let mut step = self.run.step(
+                WorkStepKindV1::Finish {
+                    answered: false,
+                    budget_ended: matches!(stall, Stall::Budget | Stall::Turns),
+                    followups: vec![],
+                    title: None,
+                },
+                WorkStepStatus::Succeeded,
+                None,
+            );
+            let issue = if gaps.is_empty() {
+                "a verified recommendation".into()
+            } else {
+                gaps.join(", ")
+            };
+            step.note = Some(
+                if let Some(zephium_core::work::comparison::WorkContinuationV1::OpenSite {
+                    site,
+                    reason,
+                }) = &offer
+                {
+                    format!(
+                        "Still missing {issue}. {} Open {site} to check.",
+                        reason.note()
+                    )
+                } else {
+                    format!(
+                        "Still missing {issue}. {} Check the product page.",
+                        self.run
+                            .task()
+                            .stopped
+                            .unwrap_or("The sources could not verify the choice.")
+                    )
+                },
+            );
+            step.local = offer.map(|offer| {
+                Box::new(WorkLocalStepV1 {
+                    continuation: Some(offer),
+                    ..Default::default()
+                })
+            });
+            self.run.begin(step, vec![]).await?;
+            return Ok(WorkAttemptStatus::Succeeded);
+        }
+
         self.run.report(super::WorkLeadDiagnostic::Closed { stall });
         let execution = self.run.probe.execution();
         let mut projection = self.run.probe.runtime_projection().await.ok();
