@@ -7,6 +7,7 @@
   import { hostOf, matchRange, timeLabel, toRows, visitedAt } from "../lib/history-model";
   import { createVirtualWindow } from "$shared/lib/virtual-window.svelte";
   import { everyWhileVisible } from "$shared/lib/visible-interval";
+  import { isComposing } from "$shared/lib/keyboard";
   import type { HistorySession } from "../lib/history-session.svelte";
 
   let {
@@ -74,6 +75,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || isComposing(event)) return;
     if (event.target instanceof Element && event.target.closest("button")) return;
     const jumps: Record<string, () => void> = {
       ArrowDown: () => move(1),
@@ -141,7 +143,12 @@
         onpointermove={() => (selected = row.id)}
         onclick={(event) => onopen(row.visit.url, event.metaKey || event.ctrlKey)}
         onkeydown={(event) => {
-          if (event.target === event.currentTarget && event.key === " ") {
+          if (
+            !event.defaultPrevented &&
+            !isComposing(event) &&
+            event.target === event.currentTarget &&
+            event.key === " "
+          ) {
             event.preventDefault();
             onopen(row.visit.url, false);
           }

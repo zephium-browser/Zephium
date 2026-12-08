@@ -74,6 +74,27 @@ test.each(["page", "error"])(
   },
 );
 
+test("changing the range runs the pending search only once", async () => {
+  vi.useFakeTimers();
+  native.call.mockResolvedValue({ kind: "page", visits: [], next: null });
+  const session = new HistorySession("profile");
+  await session.start();
+
+  session.search("rust");
+  session.scope("week");
+  expect(native.call).toHaveBeenLastCalledWith("profile", {
+    kind: "page",
+    query: "rust",
+    range: "week",
+    before: null,
+    limit: 100,
+  });
+
+  await vi.advanceTimersByTimeAsync(180);
+  expect(native.call).toHaveBeenCalledTimes(2);
+  session.stop();
+});
+
 test("a listing begun before Forget cannot bring deleted visits back", async () => {
   const visit: HistoryVisitView = {
     id: "1",
