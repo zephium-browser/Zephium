@@ -271,6 +271,13 @@ pub enum SemanticRole {
     FrameBoundary,
 }
 
+impl SemanticRole {
+    /// Stable role label used by the semantic wire projections.
+    pub fn label(self) -> &'static str {
+        crate::semantic_model::role_label(self)
+    }
+}
+
 /// Valid HTML/ARIA heading level.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SemanticHeadingLevel(u8);
@@ -1280,6 +1287,7 @@ pub struct SemanticSnapshot {
     pub(crate) media: Vec<crate::SemanticMediaEvidence>,
     pub(crate) scroll_sample: Option<crate::semantic_wire::ScrollSample>,
     pub(crate) page_dialog_sample: Option<crate::semantic_wire::PageDialogSample>,
+    pub(crate) response_status: Option<u16>,
     invocation: SemanticInvocationId,
     frame: SemanticFrameJoin,
     generation: SemanticSnapshotGeneration,
@@ -1354,6 +1362,11 @@ impl SemanticSnapshot {
     /// Truthful complete/truncated state.
     pub const fn completeness(&self) -> SemanticCompleteness {
         self.completeness
+    }
+
+    /// HTTP status reported by this document's isolated navigation timing.
+    pub const fn response_status(&self) -> Option<u16> {
+        self.response_status
     }
 
     /// Complete bounded node cohort in deterministic preorder.
@@ -1551,6 +1564,7 @@ impl SemanticSnapshot {
             completeness,
             media: Vec::new(),
             page_dialog_sample: None,
+            response_status: None,
             scroll_sample: None,
             nodes,
             references,

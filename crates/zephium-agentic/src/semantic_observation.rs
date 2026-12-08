@@ -1067,6 +1067,25 @@ impl SemanticObservation {
         frame.resolve_node(reference, current_frame, frame.generation())
     }
 
+    /// Finds the same native node in a fresh observation of the exact document.
+    /// The new snapshot still has to authorize a requested operation.
+    pub fn corresponding_node(
+        &self,
+        previous: &Self,
+        reference: SemanticReferenceId,
+    ) -> Option<&crate::SemanticNode> {
+        let (source, index) = previous.reference_location(reference).ok()?;
+        let before = source.nodes().get(index)?;
+        let current = self
+            .frames
+            .iter()
+            .find(|frame| frame.frame() == source.frame())?;
+        current
+            .nodes()
+            .iter()
+            .find(|node| node.key() == before.key() && node.role() == before.role())
+    }
+
     /// Resolves an allowed operation against exact current frame authority.
     pub fn resolve(
         &self,

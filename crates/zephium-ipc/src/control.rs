@@ -96,8 +96,35 @@ pub struct ControlCliStatusV1 {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+pub struct ControlBrowserTabV1 {
+    pub id: String,
+    pub host: Option<String>,
+    pub personal: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct ControlBrowserSessionV1 {
+    pub id: String,
+    pub client: String,
+    pub stopping: bool,
+    pub paused: bool,
+    pub signed_in: Option<ControlBrowserSpaceV1>,
+    pub tabs: Vec<ControlBrowserTabV1>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct ControlBrowserSpaceV1 {
+    pub name: String,
+    pub origin: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
 pub struct ControlSettingsV1 {
     pub cli_command: String,
+    pub browser: Option<ControlBrowserSessionV1>,
     pub cli: ControlCliStatusV1,
     pub clients: Vec<ControlClientV1>,
     pub recent_actions: Vec<ControlAuditV1>,

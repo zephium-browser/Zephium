@@ -748,6 +748,16 @@ export const commands = {
 	controlCliRemove: () => typedError<CliPathStatus, CliPathError>(__TAURI_INVOKE("control_cli_remove")),
 	controlDeskVisits: (expectedProfile: string, visits: ControlDeskVisitsV1) => typedError<null, ControlUiErrorV1>(__TAURI_INVOKE("control_desk_visits", { expectedProfile, visits })),
 	controlSettings: (expectedProfile: string) => typedError<ControlSettingsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_settings", { expectedProfile })),
+	controlStopBrowser: (expectedProfile: string, session: string) => typedError<ControlSettingsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_stop_browser", { expectedProfile, session })),
+	controlBrowserView: (expectedProfile: string) => typedError<{
+	id: string,
+	client: string,
+	stopping: boolean,
+	paused: boolean,
+	signed_in: ControlBrowserSpaceV1 | null,
+	tabs: ControlBrowserTabV1[],
+} | null, ControlUiErrorV1>(__TAURI_INVOKE("control_browser_view", { expectedProfile })),
+	controlTakeOverTab: (expectedProfile: string, session: string, tab: string) => typedError<null, ControlUiErrorV1>(__TAURI_INVOKE("control_take_over_tab", { expectedProfile, session, tab })),
 	controlSetCliBrowserAccess: (expectedProfile: string, on: boolean) => typedError<ControlSettingsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_set_cli_browser_access", { expectedProfile, on })),
 	controlRevoke: (expectedProfile: string, id: string) => typedError<ControlSettingsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_revoke", { expectedProfile, id })),
 	controlNeeds: (expectedProfile: string) => typedError<ControlNeedsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_needs", { expectedProfile })),
@@ -2214,6 +2224,26 @@ export type ControlAuditV1 = {
 	ms: number,
 };
 
+export type ControlBrowserSessionV1 = {
+	id: string,
+	client: string,
+	stopping: boolean,
+	paused: boolean,
+	signed_in: ControlBrowserSpaceV1 | null,
+	tabs: ControlBrowserTabV1[],
+};
+
+export type ControlBrowserSpaceV1 = {
+	name: string,
+	origin: string,
+};
+
+export type ControlBrowserTabV1 = {
+	id: string,
+	host: string | null,
+	personal: boolean,
+};
+
 export type ControlClassV1 = "read" | "write" | "act";
 
 export type ControlCliStatusV1 = {
@@ -2269,6 +2299,7 @@ export type ControlPresetV1 = "command_line" | "read" | "read_and_change";
 
 export type ControlSettingsV1 = {
 	cli_command: string,
+	browser: ControlBrowserSessionV1 | null,
 	cli: ControlCliStatusV1,
 	clients: ControlClientV1[],
 	recent_actions: ControlAuditV1[],

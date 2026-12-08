@@ -17,6 +17,8 @@
   import AudioControl from "$shared/ui/AudioControl";
   import { tabs } from "$domain/tabs";
   import { deskAgents } from "$domain/desk-agents";
+  import { controlledTabs } from "$domain/control";
+  import Button from "$shared/ui/Button";
   import { closeOnMiddleClick } from "../lib/middle-click";
   import type { Snippet } from "svelte";
   import type { Branch } from "../lib/desk-tree";
@@ -90,6 +92,9 @@
   let indent = $derived(branch ? branch.to + 3 : grouped ? 8 : 8 + Math.min(depth, 8) * 13);
   // A page the agent is using now carries its mark until it lets go.
   let driven = $derived(!home && !!deskAgents.current?.driving.includes(tab.id));
+  const client = $derived(home ? null : controlledTabs.client(tab.id));
+  const controlled = $derived(client ? m.control_browser_controlled_by({ client }) : null);
+  let openButton: HTMLButtonElement;
   // The mark is fetched the first time a page is the agent's, so startup never pays for it.
   const loadBadge = () => import("./AgentBadge.svelte");
 </script>
@@ -104,6 +109,7 @@
   data-desk-drop={drop}
   class={["browse-tab", grouped && "browse-tab-grouped", className]}
   data-selected={active}
+  data-controlled={!!controlled || undefined}
   data-multi-selected={selected || undefined}
   data-split-candidate={splitCandidate}
   data-cascade={cascade < CASCADE_ROWS || undefined}
@@ -111,6 +117,7 @@
 >
   {#if branch}<BranchLines {branch} />{/if}
   <button
+    bind:this={openButton}
     type="button"
     class="tab-open"
     style:padding-inline-start={`${indent}px`}
@@ -118,7 +125,9 @@
     aria-pressed={multiSelecting ? selected : undefined}
     aria-label={home
       ? (name ?? m.desk_name())
-      : `${tab.title || m.untitled_tab()}${driven ? `. ${m.agent_driving()}` : ""}`}
+      : [tab.title || m.untitled_tab(), controlled ?? (driven ? m.agent_driving() : null)]
+          .filter(Boolean)
+          .join(". ")}
     oncontextmenu={(event) => onContextMenu(event, tab)}
     onpointerdown={(event) => onPointerDown(event, tab)}
     onpointermove={onPointerMove}
@@ -143,8 +152,35 @@
               title={m.agent_driving()}
             />{/await}{/if}</span
       >{/if}
-    <span data-zephium-tab-label class="tab-label" class:sr-only={home}>{tab.title}</span>
+    {#if controlled}
+      <span class="tab-copy">
+        <span data-zephium-tab-label class="tab-label">{tab.title}</span>
+        <span class="tab-control-label" title={controlled}>{controlled}</span>
+      </span>
+    {:else}
+      <span data-zephium-tab-label class="tab-label" class:sr-only={home}>{tab.title}</span>
+    {/if}
   </button>
+  {#if controlled}
+    <div class="tab-takeover">
+      <Button
+        variant="ghost"
+        size="compact"
+        disabled={controlledTabs.pending === tab.id}
+        onclick={(event) => {
+          void controlledTabs.takeOver(tab.id).then((applied) => {
+            if (applied) {
+              onSelect(tab.id, event);
+              openButton?.focus();
+            }
+          });
+        }}>{m.control_browser_take_over()}</Button
+      >
+      {#if controlledTabs.failed === tab.id}
+        <span class="sr-only" role="alert">{m.control_browser_take_over_failed()}</span>
+      {/if}
+    </div>
+  {/if}
   {@render trailing?.()}
   {#if tab.audio}
     <AudioControl
@@ -200,6 +236,10 @@
 
   .browse-tab-grouped {
     border-radius: 0;
+  }
+
+  .browse-tab[data-controlled] {
+    height: calc(var(--row-sidebar) + 10px);
   }
 
   .browse-tab:not([data-selected="true"]):hover {
@@ -265,6 +305,31 @@
     white-space: nowrap;
     mask-image: var(--mask-fade-end);
     transition: margin-inline-end var(--motion-fast) var(--ease-out);
+  }
+
+  .tab-copy {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .tab-control-label {
+    overflow: hidden;
+    color: var(--color-label-secondary);
+    font-size: var(--text-caption);
+    font-weight: normal;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tab-takeover {
+    flex: none;
+    margin-inline-end: 4px;
+  }
+
+  .browse-tab:has(.tab-close) .tab-takeover {
+    margin-inline-end: 28px;
   }
 
   .icon {

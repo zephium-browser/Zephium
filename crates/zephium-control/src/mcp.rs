@@ -151,6 +151,12 @@ fn tools(access: &HelloResult) -> Vec<Tool> {
     tools
 }
 fn summary<'a>(name: Name, value: &'a Value, compact: &'a str) -> Cow<'a, str> {
+    if name == Name::BrowserScreenshot {
+        return value["action"].to_string().into();
+    }
+    if name.is_browser() {
+        return compact.into();
+    }
     if name == Name::PagesRead {
         return value["text"].as_str().unwrap_or_default().into();
     }
@@ -208,7 +214,19 @@ fn summary<'a>(name: Name, value: &'a Value, compact: &'a str) -> Cow<'a, str> {
 }
 fn render(name: Option<Name>, value: Value) -> Result<CallToolResult, Error> {
     let bytes = wire::encode(&value, MCP_STRUCTURED)?;
-    let untrusted = matches!(name, Some(Name::PagesRead | Name::SearchWeb));
+    let untrusted = matches!(
+        name,
+        Some(
+            Name::PagesRead
+                | Name::SearchWeb
+                | Name::BrowserRead
+                | Name::BrowserAct
+                | Name::BrowserSnapshot
+                | Name::BrowserWait
+                | Name::BrowserNavigate
+                | Name::BrowserScreenshot
+        )
+    );
     let mut text = String::new();
     if untrusted {
         let host = value["host"]
@@ -241,6 +259,11 @@ fn render(name: Option<Name>, value: Value) -> Result<CallToolResult, Error> {
         text.push_str(&suffix)
     }
     let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+    if name == Some(Name::BrowserScreenshot) {
+        if let Some(png) = value["png_base64"].as_str() {
+            result.content.push(ContentBlock::image(png, "image/png"));
+        }
+    }
     result.structured_content = Some(value);
     if untrusted {
         let mut meta = MetaObject::default();
@@ -319,9 +342,16 @@ impl ServerHandler for Handler {
         req: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        let browser = req.name.starts_with("browser_");
         let result = tokio::select! {r=self.invoke(req)=>r,_=ctx.ct.cancelled()=>Err(Error::ConfirmDeclined)};
         Ok(result
-            .unwrap_or_else(|e| CallToolResult::error(vec![ContentBlock::text(e.message())]))
+            .unwrap_or_else(|e| {
+                let mut result = CallToolResult::error(vec![ContentBlock::text(e.message())]);
+                if browser {
+                    result.structured_content = Some(e.reply(None)["error"]["data"].clone());
+                }
+                result
+            })
             .into())
     }
 }

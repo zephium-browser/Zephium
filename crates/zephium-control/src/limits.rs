@@ -131,7 +131,13 @@ impl Capacity {
         }
         let special = match name {
             Some(Name::SearchWeb) => Some(&mut c.web),
-            Some(Name::PagesRead) => Some(&mut c.pages),
+            Some(
+                Name::PagesRead
+                | Name::BrowserRead
+                | Name::BrowserSnapshot
+                | Name::BrowserWait
+                | Name::BrowserScreenshot,
+            ) => Some(&mut c.pages),
             _ => None,
         };
         if let Some(bucket) = special {

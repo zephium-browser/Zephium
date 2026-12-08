@@ -15,6 +15,7 @@
   import LazyView from "$shared/ui/LazyView";
   import { commands, type OperationDisposition, type TabView } from "$shared/ipc/bindings";
   import { controlTarget } from "$session/control-reveal.svelte";
+  import { controlledTabs } from "$domain/control";
   import { settle } from "$domain/operations";
   import RenderBoundary from "$shared/ui/RenderBoundary";
   import { loadClearSiteData, loadSettings } from "$features/settings";
@@ -248,6 +249,7 @@
     homeOn && tabs.profile()?.kind !== "incognito" ? tabs.activeSpaceId() : null,
   );
   const deskProfile = $derived(tabs.profile()?.id ?? null);
+  $effect(() => controlledTabs.follow(tabs.profile()?.kind === "incognito" ? null : deskProfile));
   const deskScope = $derived(
     deskSpace && deskProfile ? JSON.stringify([deskProfile, deskSpace]) : null,
   );

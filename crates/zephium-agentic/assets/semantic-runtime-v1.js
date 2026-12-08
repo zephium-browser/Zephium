@@ -3241,7 +3241,7 @@
     for (const record of records) encodedNodes.push(apply(jsonStringify, JSON, [record.wire]));
 
     const compose = (status) => {
-      const header = `{"v":${WIRE_VERSION},"i":${request.i},"g":${request.g},"c":"${status}"${dialogSample}${scrollSample}${approvalNonce === null ? "" : `,"ap":"${approvalNonce}"`},"n":[`;
+      const header = `{"v":${WIRE_VERSION},"i":${request.i},"g":${request.g},"c":"${status}"${dialogSample}${scrollSample}${globalThis.__zephiumRecordMediaV1?.navigationStatus?.() ?? ""}${approvalNonce === null ? "" : `,"ap":"${approvalNonce}"`},"n":[`;
       const parts = [];
       let bytes = utf8Length(header, request.b.w + 1) + 2;
       let truncated = false;

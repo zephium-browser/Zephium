@@ -454,7 +454,13 @@ impl Server {
             Ok(value)
         }
         .await;
-        audit.outcome = result.as_ref().map(|_| ()).map_err(Error::message);
+        audit.outcome = result.as_ref().map_err(Error::message).and_then(|value| {
+            if name.is_browser() {
+                browser_audit(value)
+            } else {
+                Ok(())
+            }
+        });
         result
     }
     async fn prepare(
@@ -464,7 +470,7 @@ impl Server {
         action: &Action,
     ) -> Result<Target, Error> {
         let target = self.resolve(caller, action).await?;
-        if action.name().class() == Class::Act {
+        if action.requires_confirmation() {
             let _permit = self.capacity.confirm(&caller.client)?;
             timeout(DECISION, self.host.confirm(caller, action, &target))
                 .await
@@ -538,6 +544,24 @@ impl Server {
         a.authorize(c, target.task.as_deref(), target.session.as_deref())?;
         Ok(target)
     }
+}
+fn browser_audit(value: &Value) -> Result<(), &'static str> {
+    let verdicts = value["action"].as_object().into_iter().chain(
+        value["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object),
+    );
+    for action in verdicts {
+        match action.get("verdict").and_then(Value::as_str) {
+            Some("verified") => {}
+            Some("blocked") => return Err("Blocked"),
+            Some("not_dispatched") => return Err("Not dispatched"),
+            _ => return Err("Effect unconfirmed"),
+        }
+    }
+    Ok(())
 }
 fn current(access: &Access) -> Result<Caller, Error> {
     access.borrow().clone().ok_or(Error::Unauthorized)

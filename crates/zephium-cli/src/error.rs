@@ -4,6 +4,7 @@ use std::io::{self, Write};
 #[derive(Debug)]
 pub struct Failure {
     pub code: u8,
+    pub wire: Option<zephium_control::wire::Error>,
     message: String,
     candidates: Vec<String>,
 }
@@ -12,6 +13,7 @@ impl Failure {
     pub fn new(code: u8, message: impl Into<String>) -> Self {
         Self {
             code,
+            wire: None,
             message: message.into(),
             candidates: Vec::new(),
         }
@@ -39,6 +41,7 @@ impl Failure {
             "ambiguous" => (2, "More than one item matches. Use a longer ID or the full name."),
             "invalid" => (2, "Zephium couldn't use that input. Check the command's --help and try again."),
             "conflict" => (1, "The item changed. Read it again before retrying."),
+            "taken_over" => (4, "The person took over this tab."),
             "rate_limited" => {
                 let message = data["retry_ms"].as_u64().map_or_else(
                     || "Too many requests. Wait a moment and try again.".into(),

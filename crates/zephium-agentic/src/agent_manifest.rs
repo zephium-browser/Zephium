@@ -1227,6 +1227,7 @@ fn manifest_guard(
                     crate::WorkBrowserDocumentPolicy::SiteSession => 5,
                     crate::WorkBrowserDocumentPolicy::PublicResultsPage => 6,
                     crate::WorkBrowserDocumentPolicy::OriginSession => 7,
+                    crate::WorkBrowserDocumentPolicy::PublicOriginPage => 8,
                 }]);
                 for value in [
                     discovery.departure().as_url().as_str(),

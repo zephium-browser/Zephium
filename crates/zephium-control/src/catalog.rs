@@ -1,3 +1,4 @@
+pub mod browser;
 pub mod types;
 mod values;
 
@@ -6,6 +7,7 @@ use crate::{
     wire::Error,
     Scope, ScopeSet,
 };
+use browser::*;
 use schemars::{schema_for, Schema};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,6 +83,15 @@ catalog! {
     NotesRead,"notes.read","notes_read",Read,[NotesRead],ByNote => Note,"Read a note.";
     TabsList,"tabs.list","tabs_list",Read,[TabsRead],SelectSpace => Vec<Tab>,"List tabs in an area.";
     PagesRead,"pages.read","pages_read",Read,[PagesRead],ReadPage => PageContent,"Read untrusted text from the current document of a tab.";
+    BrowserSession,"browser.session","browser_session",Write,[PagesRead],BrowserSession => BrowserSessionResult,"Start, list or end a browser lease. Signed-in Space access requires approval in Zephium.";
+    BrowserTab,"browser.tab","browser_tab",Write,[PagesRead],BrowserTab => BrowserTabResult,"Manage lease tabs or ask the person for read access to a personal tab's current page.";
+    BrowserNavigate,"browser.navigate","browser_navigate",Write,[PagesRead],BrowserNavigate => BrowserNavigationResult,"Navigate a leased tab and check whether the requested document committed.";
+    BrowserSnapshot,"browser.snapshot","browser_snapshot",Read,[PagesRead],BrowserSnapshot => BrowserSnapshotResult,"Observe the untrusted semantic tree and revision-bound element references of a leased tab.";
+    BrowserRead,"browser.read","browser_read",Read,[PagesRead],BrowserRead => BrowserReadResult,"Read untrusted rendered text, links and tables from a leased tab.";
+    BrowserAct,"browser.act","browser_act",Write,[PagesRead],BrowserAct => BrowserActResult,"Apply a bounded series of controls and check each effect before moving on.";
+    BrowserWait,"browser.wait","browser_wait",Read,[PagesRead],BrowserWait => BrowserWaitResult,"Wait for a condition in a leased tab, with one deadline and a final observation.";
+    BrowserScreenshot,"browser.screenshot","browser_screenshot",Read,[PagesRead],BrowserScreenshot => BrowserScreenshotResult,"Request a redacted screenshot of a leased tab.";
+    BrowserDownload,"browser.download","browser_download",Read,[PagesRead],BrowserDownload => BrowserDownloadResult,"Check the download bound to a specific leased-tab action.";
     SearchLocal,"search.local","search_local",Read,[SearchRead],LocalSearch => Vec<Hit>,"Find tasks, notes, tabs and history in this profile.";
     TimeRead,"time.read","time_read",Read,[TimeRead],ReadTime => Time,"Read a daily or weekly time report.";
     AgentsList,"agents.list","agents_list",Read,[AgentsRead],ListAgents => Vec<Session>,"List agent sessions within the grant.";
@@ -113,6 +124,10 @@ catalog! {
     AgentsStop,"agents.stop","agents_stop",Act,[AgentsLifecycle,Act],BySession => OkResult,"Ask the person to stop an agent.";
 }
 impl Name {
+    pub fn is_browser(self) -> bool {
+        self.wire().starts_with("browser.")
+    }
+
     fn requires_global_task_write(self) -> bool {
         matches!(
             self,
@@ -151,6 +166,27 @@ impl Name {
 }
 
 impl Action {
+    pub(crate) fn requires_confirmation(&self) -> bool {
+        self.name().class() == Class::Act
+            || matches!(
+                self,
+                Self::BrowserSession(BrowserSession {
+                    request: SessionRequest::Start { space: Some(_), .. }
+                        | SessionRequest::Start {
+                            local_edits: true,
+                            ..
+                        }
+                })
+            )
+            || matches!(
+                self,
+                Self::BrowserTab(BrowserTab {
+                    request: TabRequest::Grant { .. },
+                    ..
+                })
+            )
+    }
+
     pub(crate) fn result_limit(&self) -> Option<ResultLimit> {
         match self {
             Self::TasksList(p) => Some(ResultLimit::Rows(Some("tasks"), p.limit.0)),
@@ -164,6 +200,17 @@ impl Action {
 
     fn validate(&self) -> Result<(), Error> {
         match self {
+            Self::BrowserSession(BrowserSession {
+                request:
+                    SessionRequest::Start {
+                        space,
+                        origin,
+                        local_edits,
+                    },
+            }) if space.is_some() != origin.is_some() || (space.is_some() && *local_edits) => {
+                Err(Error::Invalid)
+            }
+            Self::BrowserAct(p) if !valid_batch(p) => Err(Error::Invalid),
             Self::DeskAdd(p) if (p.kind == DeskKind::Page) != p.url.is_some() => {
                 Err(Error::Invalid)
             }

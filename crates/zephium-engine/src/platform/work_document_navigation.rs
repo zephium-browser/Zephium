@@ -2502,6 +2502,27 @@ mod tests {
         assert!(gate.ready(Some(&last)));
     }
     #[test]
+    fn public_control_redirects_commit_on_the_same_origin_only() {
+        let policy = zephium_agentic::WorkBrowserDocumentPolicy::PublicOriginPage;
+        let start = "https://docs.example.com/start";
+        let final_url = "https://docs.example.com/releases";
+        let gate = public_gate(start, policy);
+        gate.observe(event(1, E::Started, start)).unwrap();
+        assert!(gate.allows(final_url));
+        gate.observe(event(1, E::Redirected, start)).unwrap();
+        gate.observe(event(1, E::Committed, final_url)).unwrap();
+        gate.observe(event(1, E::Finished, final_url)).unwrap();
+        settle(&gate, final_url);
+        assert!(gate.ready(Some(final_url)));
+        assert!(!gate.allows(start));
+
+        let gate = public_gate(start, policy);
+        gate.observe(event(1, E::Started, start)).unwrap();
+        assert!(!gate.allows("https://example.com/releases"));
+        assert!(gate.failed());
+    }
+
+    #[test]
     fn site_session_routes_in_place_and_cancels_page_loads_without_losing_the_page() {
         let start = "https://app.slack.com/client";
         let gate = site_gate(start);

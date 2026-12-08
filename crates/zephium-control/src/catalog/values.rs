@@ -84,6 +84,17 @@ fn trimmed_line(s: &str) -> bool {
     s.trim() == s && !s.chars().any(char::is_control)
 }
 string_type!(Cursor, 1, 1024, "^[\\s\\S]*$", any);
+string_type!(PageText, 1, 4096, "^[^\\u0000]+$", |s: &str| s.len()
+    <= 4096
+    && !s.contains('\0'));
+string_type!(FillText, 0, 4096, "^[^\\u0000]*$", |s: &str| s.len()
+    <= 4096
+    && !s.contains('\0'));
+string_type!(ElementRef, 3, 7, "^@e[1-9][0-9]{0,4}$", |s: &str| {
+    s.strip_prefix("@e").is_some_and(|id| {
+        !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u16>().is_ok()
+    })
+});
 string_type!(NoteText, 0, 65536, "^[\\s\\S]*$", |s: &str| s.len()
     <= 65536);
 string_type!(Message, 0, 16384, "^[\\s\\S]*$", |s: &str| s.len() <= 16384);

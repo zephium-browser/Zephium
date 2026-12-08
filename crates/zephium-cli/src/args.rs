@@ -87,6 +87,92 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<TabCommand>,
     },
+    /// Manage signed-out browser leases
+    Session {
+        #[command(flatten)]
+        params: crate::browser::Params,
+        #[command(subcommand)]
+        command: Option<crate::browser::SessionCommand>,
+    },
+    /// Manage tabs inside a browser lease
+    Tab {
+        #[command(flatten)]
+        params: crate::browser::Params,
+        #[arg(long, required_unless_present = "stdin")]
+        session: Option<String>,
+        #[command(subcommand)]
+        command: Option<crate::browser::TabCommand>,
+    },
+    /// Navigate a leased tab and check its result
+    Go {
+        #[command(flatten)]
+        target: crate::browser::Target,
+        #[arg(required_unless_present = "stdin")]
+        url: Option<String>,
+    },
+    /// Observe the semantic tree of a leased tab
+    Snapshot {
+        #[command(flatten)]
+        target: crate::browser::Target,
+        #[command(flatten)]
+        scope: crate::browser::Scope,
+        /// Return the changes since this revision
+        #[arg(long = "delta")]
+        since: Option<String>,
+    },
+    /// Read rendered content in a leased tab
+    Read {
+        #[command(flatten)]
+        target: crate::browser::Target,
+        #[command(flatten)]
+        scope: crate::browser::Scope,
+    },
+    /// Interact with a leased tab
+    Act {
+        #[command(flatten)]
+        target: crate::browser::Target,
+        #[arg(long, required_unless_present = "stdin")]
+        revision: Option<String>,
+        #[command(subcommand)]
+        command: Option<crate::browser::ActCommand>,
+    },
+    /// Wait for evidence in a leased tab
+    Wait {
+        #[command(flatten)]
+        target: crate::browser::Target,
+        #[arg(long, conflicts_with_all = ["url", "reference"])]
+        text: Option<String>,
+        #[arg(long, conflicts_with = "reference")]
+        url: Option<String>,
+        #[arg(long, requires_all = ["revision", "ref_state"])]
+        reference: Option<String>,
+        #[arg(long, requires = "reference")]
+        revision: Option<String>,
+        #[arg(long, value_enum, requires = "reference")]
+        ref_state: Option<crate::browser::RefState>,
+        #[arg(long, default_value_t = 3000)]
+        timeout_ms: u32,
+    },
+    /// Capture a redacted image of a leased tab
+    Shot {
+        #[command(flatten)]
+        target: crate::browser::Target,
+        #[arg(long)]
+        marks: bool,
+    },
+    /// Check the download associated with a browser action
+    Download {
+        #[command(flatten)]
+        target: crate::browser::Target,
+        #[arg(required_unless_present = "stdin")]
+        action: Option<String>,
+    },
+    /// Print the browser skill for MCP and CLI clients
+    Skill {
+        /// Install the skill in the current project
+        #[arg(long, value_enum)]
+        install: Option<crate::browser::SkillClient>,
+    },
     /// Find items in Zephium or search the web
     Search {
         query: String,
@@ -161,6 +247,23 @@ pub enum Command {
         #[arg(value_enum)]
         shell: CompletionShell,
     },
+}
+
+impl Command {
+    pub fn is_browser(&self) -> bool {
+        matches!(
+            self,
+            Self::Session { .. }
+                | Self::Tab { .. }
+                | Self::Go { .. }
+                | Self::Snapshot { .. }
+                | Self::Read { .. }
+                | Self::Act { .. }
+                | Self::Wait { .. }
+                | Self::Shot { .. }
+                | Self::Download { .. }
+        )
+    }
 }
 
 #[derive(Args, Default)]

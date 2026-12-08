@@ -6,6 +6,7 @@ use crate::args::{
     self, AgentCommand, AreaCommand, ClientCommand, Command, DeskCommand, DeskThing, NoteCommand,
     OpenTarget, ProjectCommand, TabCommand, TaskCommand, TaskFields, TaskFilters, Topic,
 };
+use crate::browser::Input;
 use crate::error::Failure;
 
 const NOTE_LIMIT: usize = 64 * 1024;
@@ -26,15 +27,18 @@ pub struct Call {
 
 impl Call {
     pub fn needs_confirmation(&self) -> bool {
-        matches!(
-            self.action,
-            "tasks.delete"
-                | "notes.delete"
-                | "tabs.close"
-                | "tabs.navigate"
-                | "agents.start"
-                | "agents.stop"
-        )
+        (self.action == "browser.session"
+            && self.params["request"]["op"] == "start"
+            && self.params["request"]["local_edits"] == true)
+            || matches!(
+                self.action,
+                "tasks.delete"
+                    | "notes.delete"
+                    | "tabs.close"
+                    | "tabs.navigate"
+                    | "agents.start"
+                    | "agents.stop"
+            )
     }
 }
 
@@ -148,6 +152,44 @@ pub fn prepare(
                 )
             }
         },
+        Some(Command::Session { params, command }) => {
+            return Input::Session(params, command).request(stdin)
+        }
+        Some(Command::Tab {
+            params,
+            session,
+            command,
+        }) => return Input::Tab(params, session, command).request(stdin),
+        Some(Command::Go { target, url }) => return Input::Go(target, url).request(stdin),
+        Some(Command::Snapshot {
+            target,
+            scope,
+            since,
+        }) => return Input::Snapshot(target, scope, since).request(stdin),
+        Some(Command::Read { target, scope }) => return Input::Read(target, scope).request(stdin),
+        Some(Command::Act {
+            target,
+            revision,
+            command,
+        }) => return Input::Act(target, revision, command).request(stdin),
+        Some(Command::Wait {
+            target,
+            text,
+            url,
+            reference,
+            revision,
+            ref_state,
+            timeout_ms,
+        }) => {
+            return Input::Wait(
+                target, text, url, reference, revision, ref_state, timeout_ms,
+            )
+            .request(stdin)
+        }
+        Some(Command::Shot { target, marks }) => return Input::Shot(target, marks).request(stdin),
+        Some(Command::Download { target, action }) => {
+            return Input::Download(target, action).request(stdin)
+        }
         Some(Command::Tabs { command }) => match command {
             None | Some(TabCommand::List) => call("tabs.list", json!({ "space": area })),
             Some(TabCommand::Open { url, front, filter }) => call(
@@ -291,7 +333,9 @@ pub fn prepare(
                 call("clients.revoke", json!({ "client": client }))
             }
         },
-        Some(Command::Mcp { .. } | Command::Completions { .. }) => unreachable!(),
+        Some(Command::Mcp { .. } | Command::Completions { .. } | Command::Skill { .. }) => {
+            unreachable!()
+        }
     };
     Ok(request)
 }

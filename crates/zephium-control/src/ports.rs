@@ -91,6 +91,7 @@ pub trait Pairing: Send + Sync + 'static {
 pub struct Target {
     pub label: Option<String>,
     pub document: Option<String>,
+    pub document_epoch: Option<u64>,
     pub space: Option<String>,
     pub desk: Option<String>,
     pub task: Option<String>,
@@ -162,6 +163,9 @@ impl Execution {
     pub fn caller(&self) -> Result<Caller, Error> {
         self.access.borrow().clone().ok_or(Error::Unauthorized)
     }
+    pub fn access(&self) -> Access {
+        self.access.clone()
+    }
     pub(crate) fn new(access: Access) -> Self {
         Self {
             access,
@@ -188,6 +192,22 @@ impl Execution {
         apply: impl FnOnce(&Caller) -> Result<T, Error>,
     ) -> Result<T, Error> {
         self.authorized(action, target, false, apply)
+    }
+    /// Recheck authority before dispatching another native step from this call.
+    pub fn checkpoint<T>(
+        &self,
+        action: &Action,
+        target: &Target,
+        apply: impl FnOnce(&Caller) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let state = self.state.lock().unwrap();
+        if *state != ExecutionState::Started {
+            return Err(Error::Unavailable);
+        }
+        let access = self.access.borrow();
+        let caller = access.as_ref().ok_or(Error::Unauthorized)?;
+        action.authorize(caller, target.task.as_deref(), target.session.as_deref())?;
+        apply(caller)
     }
     fn authorized<T>(
         &self,
