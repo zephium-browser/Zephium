@@ -21,17 +21,61 @@ const finish = (
 });
 
 describe("partialEnding", () => {
-  it("names the site that walled the run off, in its own name, with one way on", () => {
+  it("carries the run's own gap sentence and adds one way on to the site it named", () => {
     const ending = partialEnding(runOf(ssdPartialScene()));
+    expect(ending).toEqual({
+      said: "Still missing rating. This site requires a person to pass a check. Open allegro.pl to check.",
+      site: "Allegro",
+      offer: {
+        label: "Open on Allegro",
+        url: "https://allegro.pl/kategoria/dyski-zewnetrzne-ssd-257398",
+        host: "allegro.pl",
+      },
+    });
+  });
+
+  it("words an older run's ending from its failed reads, in the site's own name", () => {
+    const run = runOf(ssdPartialScene());
+    const older = {
+      ...run,
+      steps: (run.steps ?? []).map((step) =>
+        step.kind.kind === "finish" ? { ...step, note: null, local: null } : step,
+      ),
+    } as WorkExecutionFact;
+    const ending = partialEnding(older);
+    expect(ending?.replace).toBe(true);
+    expect(ending?.site).toBe("Allegro");
     expect(ending?.said).toBe(
       "Allegro blocks automated reading, so I couldn't check everything there. What's here is what I could verify.",
     );
     expect(ending?.offer).toEqual({
-      kind: "open",
       label: "Open on Allegro",
       url: "https://allegro.pl",
       host: "allegro.pl",
     });
+  });
+
+  it("offers nothing when the named site is not one the run could open", () => {
+    const run = runOf(ssdPartialScene());
+    const named = {
+      ...run,
+      steps: (run.steps ?? [])
+        .filter((step) => step.kind.kind !== "read")
+        .map((step) =>
+          step.kind.kind === "finish"
+            ? {
+                ...step,
+                local: {
+                  continuation: { kind: "open_site", site: "Allegro", reason: "challenge" },
+                },
+              }
+            : step,
+        ),
+    } as WorkExecutionFact;
+    const ending = partialEnding(named);
+    expect(ending?.site).toBe("Allegro");
+    expect(ending?.offer).toBeUndefined();
+    expect(ending?.said).toMatch(/^Still missing rating/u);
   });
 
   it("says nothing for a run that answered", () => {

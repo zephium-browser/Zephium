@@ -4,6 +4,7 @@
   import Inline from "./Inline.svelte";
   import Shimmer from "$shared/ui/presence/Shimmer.svelte";
   import Button from "$shared/ui/Button";
+  import * as m from "$shared/i18n/messages";
   /** The answer, set on the canvas like a caption: a headline, a few lines, the figures. */
   let {
     object,
@@ -17,6 +18,23 @@
   } = $props();
   /** A figure too long to stand whole sets every figure a size down: they wrap whole, never cut, and keep one size. */
   const long = $derived(object.figures.some((figure) => figure.value.length > 12));
+  const ending = $derived(object.ending);
+  /** The session offer is one tap at a time; a refusal says so beside it. */
+  let pending = $state(false);
+  let refused = $state(false);
+  async function carryOn(event: MouseEvent) {
+    event.stopPropagation();
+    if (pending || !actions.session) return;
+    pending = true;
+    refused = false;
+    try {
+      refused = !(await actions.session(object.id));
+    } catch {
+      refused = true;
+    } finally {
+      pending = false;
+    }
+  }
 </script>
 
 <article class="reply" class:waiting={object.state === "pending"} aria-label={object.headline}>
@@ -25,16 +43,29 @@
     <p class="pending" role="status"><Shimmer text={object.headline} /></p>
   {:else}
     <h2>{object.headline}</h2>
-    {#if object.ending}<p class="text">{object.ending.said}</p>
-      {#if object.ending.offer}{@const offer = object.ending.offer}
-        <p class="offer">
-          <Button
-            variant="quiet"
-            class="nodrag nopan"
-            onclick={() => offer.url && actions.link?.(offer.url)}>{offer.label}</Button
-          >
-        </p>{/if}
+    {#if ending?.said && ending.replace}<p class="text">{ending.said}</p>
     {:else if object.text}<p class="text"><Inline text={object.text} /></p>{/if}
+    {#if ending?.said && !ending.replace}<p class="text">{ending.said}</p>{/if}
+    {#if ending?.session || ending?.offer}
+      <!-- One way on from a partial answer: carry on with the session, else open the site. -->
+      <p class="offer nodrag nopan">
+        {#if ending.session && actions.session}<Button
+            variant="primary"
+            size="compact"
+            {pending}
+            onclick={carryOn}>{ending.session.label}</Button
+          >{/if}
+        {#if ending.offer}{@const offer = ending.offer}<Button
+            variant={ending.session && actions.session ? "ghost" : "quiet"}
+            size="compact"
+            onclick={(event: MouseEvent) => {
+              event.stopPropagation();
+              actions.link?.(offer.url);
+            }}>{offer.label}</Button
+          >{/if}
+      </p>
+      {#if refused}<p class="refused" role="status">{m.work_session_unavailable()}</p>{/if}
+    {/if}
     {#if object.figures.length}
       <dl class="figures">
         {#each object.figures as figure, n (n)}
@@ -129,7 +160,16 @@
   }
 
   .offer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 8px;
     margin: 2px 0 0;
+  }
+
+  .refused {
+    margin: 0;
+    color: var(--color-muted);
+    font-size: var(--text-label);
   }
 
   .note {

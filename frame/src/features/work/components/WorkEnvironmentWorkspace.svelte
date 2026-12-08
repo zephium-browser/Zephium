@@ -2335,7 +2335,7 @@
           desk: session.desk,
           signedIn: { kind: "continue_site", execution: execution.id, step: step.id },
         }),
-      openSite: () => openCitation(url),
+      url,
     };
   }
   const boardActions: BoardActions = {

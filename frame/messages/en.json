@@ -1375,7 +1375,6 @@
   "work_ending_sign_in": "{site} needs you signed in, so I couldn't check everything there. What's here is what I could verify.",
   "work_ending_budget": "I ran out of room for this run before checking everything. What's here is what I could verify.",
   "work_ending_short": "I stopped before checking everything. What's here is what I could verify.",
-  "work_ending_open": "Open on {site}",
   "work_pick_rated": "Rated {value} out of {max}",
   "work_pick_rated_count": "Rated {value} out of {max}, {count} reviews",
   "work_part_opened_count": "{count} opened as pages",

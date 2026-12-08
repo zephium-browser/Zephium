@@ -18,7 +18,7 @@
     environmentView,
   } from "../lib/project-environment";
   import { environmentRequests, requestDress, runFolders } from "../lib/project-environment-thread";
-  import type { BoardActions } from "../lib/canvas-context";
+  import type { BoardActions, SiteContinuationAction } from "../lib/canvas-context";
   import { defaultSize } from "../lib/canvas-model";
   import { exchangeOf } from "../components/asks/asks";
   import type { PartAsk } from "../lib/run/parts";
@@ -30,7 +30,10 @@
     asked = [],
     asks,
     notes = [],
+    continuation,
   }: {
+    /** A blocked site the scene's answer can carry on at with the person's session. */
+    continuation?: SiteContinuationAction;
     scene: BoardScene;
     /** The person's notes the scene's resources may be. */
     notes?: NoteSummary[];
@@ -99,6 +102,7 @@
     command: () => {},
     page: () => {},
     note: () => undefined,
+    siteContinuation: () => continuation,
   };
 </script>
 

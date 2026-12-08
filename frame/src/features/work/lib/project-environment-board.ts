@@ -28,7 +28,7 @@ import { partColumns } from "./run/columns";
 import { RUN, placeRun, type RunInputs } from "./run/layout";
 import { runLight } from "./run/light";
 import { localReads, runParts, type PartAsk, type RunInputView, type RunPart } from "./run/parts";
-import { PART, partSize, rowKey, type PartShape } from "./run/part-size";
+import { PART, framedPages, partSize, rowKey, type PartShape } from "./run/part-size";
 import { runSources } from "./run/sources";
 import { siteName } from "./run/site";
 import { computerRows, computerView } from "./parts/computer";
@@ -374,7 +374,15 @@ export function partShape(part: RunPart, projection?: WorkRuntimeProjection): Pa
     };
   }
   if (!part.pages.length) return { kind: "label" };
-  return { kind: "pages", count: part.pages.length };
+  return {
+    kind: "pages",
+    count: part.pages.length,
+    framed: framedPages(
+      part.pages.map((page) => ({ frame: page.page?.frame })),
+      part.helper,
+      part.state === "running",
+    ),
+  };
 }
 
 /**

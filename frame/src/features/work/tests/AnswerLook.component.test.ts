@@ -1,5 +1,5 @@
 import "$styles/global.css";
-import { test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import BoardCanvas from "./BoardCanvas.svelte";
@@ -84,12 +84,39 @@ test.each(
   if (only && !only.includes(name)) return;
   const scene = SCENES[name as keyof typeof SCENES]();
   await page.viewport(width, height);
-  const screen = await render(BoardCanvas, { scene });
+  // The partial run's blocked read carries a session offer; the board answers for it.
+  const continuation =
+    name === "ssd-partial"
+      ? {
+          site: "allegro.pl",
+          reason: "challenge" as const,
+          useSession: async () => true,
+          url: "https://allegro.pl/kategoria/dyski-zewnetrzne-ssd-257398",
+        }
+      : undefined;
+  const screen = await render(BoardCanvas, { scene, ...(continuation ? { continuation } : {}) });
   screen.container.style.width = `${width}px`;
   screen.container.style.height = `${height}px`;
+  // A settled stack fronts a page it captured; pages with no frame at all stand compact.
+  await new Promise((done) => setTimeout(done, 300));
+  const windows = [...screen.container.querySelectorAll(".window")];
+  if (name === "rtx") expect(windows[0]?.querySelector("canvas.thumb")).not.toBeNull();
+  if (name === "ssd-partial") {
+    expect(windows.length).toBeGreaterThan(0);
+    expect(windows.every((window) => window.classList.contains("compact"))).toBe(true);
+  }
   for (const theme of ["light", "dark"]) {
     document.documentElement.dataset.theme = theme;
     await new Promise((done) => setTimeout(done, 1200));
+    if (continuation) {
+      const labels = [...screen.container.querySelectorAll("button")].map((button) =>
+        button.textContent?.trim(),
+      );
+      expect(labels.filter((label) => label?.startsWith("Continue on"))).toEqual([
+        "Continue on Allegro with your session",
+      ]);
+      expect(labels.filter((label) => label?.startsWith("Open on"))).toEqual(["Open on Allegro"]);
+    }
     await page.screenshot({ path: `${shots}/${name}-${width}-${theme}.png` });
   }
   document.documentElement.dataset.theme = "dark";

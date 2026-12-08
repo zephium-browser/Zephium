@@ -72,7 +72,11 @@ test("Sources lead with what the objects cite, then what was read, each page onc
 test("a part's pages stand as one stack of windows, the same while it works and once it is done", () => {
   const stack = stackSize(3);
   expect(stack).toEqual({ width: PART.window + 2 * PART.behindX, height: 238 + 2 * PART.behindY });
-  expect(partSize({ kind: "pages", count: 3 }).height).toBe(stack.height);
+  expect(partSize({ kind: "pages", count: 3, framed: true }).height).toBe(stack.height);
+  expect(partSize({ kind: "pages", count: 3, framed: false }).height).toBe(
+    stackSize(3, false).height,
+  );
+  expect(stackSize(3, false).height).toBe(PART.compact + 2 * PART.behindY);
   // A name that runs to more lines than its row makes the row taller, never overlapping the next.
   expect(partSize({ kind: "label" }, 120).height).toBe(120);
 });

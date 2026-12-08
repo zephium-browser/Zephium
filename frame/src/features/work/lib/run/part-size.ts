@@ -11,6 +11,8 @@ export const PART = {
   window: 336,
   bar: 28,
   frame: 210,
+  /** A page with no frame to show: one line of its mark, title and site. */
+  compact: 56,
   /** Each window behind the front one sits this far right and down. */
   behindX: 14,
   behindY: 10,
@@ -36,7 +38,7 @@ export const PART = {
 export const rowKey = (part: string) => `${part}:row`;
 
 export type PartShape =
-  | { kind: "pages"; count: number }
+  | { kind: "pages"; count: number; framed: boolean }
   | { kind: "sources"; rows: number; more: boolean }
   | { kind: "helper"; rows: number }
   | { kind: "ask"; confirm: boolean }
@@ -45,12 +47,26 @@ export type PartShape =
 /** Where the part's work starts, right of its name. */
 export const partLead = PART.label + PART.gap;
 
+/**
+ * Whether a part's pages stand as windows over frames: some page has one, or a
+ * browser part is still at work and its frame is on the way. A part that read
+ * without frames stands as compact pages, never as empty windows.
+ */
+export const framedPages = (
+  pages: readonly { frame?: unknown }[],
+  helper: string,
+  running: boolean,
+) => pages.some((page) => !!page.frame) || (helper === "browser" && running);
+
+/** One page's window: a bar over its frame, or a compact line without one. */
+export const windowHeight = (framed: boolean) => (framed ? PART.bar + PART.frame : PART.compact);
+
 /** The windows of a part's pages: the front one and up to two behind it. */
-export function stackSize(count: number) {
+export function stackSize(count: number, framed = true) {
   const behind = Math.min(PART.shown, Math.max(1, count)) - 1;
   return {
     width: PART.window + behind * PART.behindX,
-    height: PART.bar + PART.frame + behind * PART.behindY,
+    height: windowHeight(framed) + behind * PART.behindY,
   };
 }
 
@@ -63,7 +79,7 @@ export function partSize(shape: PartShape, measured?: number): { width: number; 
   const tall = (estimate: number) => Math.max(PART.labelHeight, measured ?? estimate);
   switch (shape.kind) {
     case "pages": {
-      const stack = stackSize(shape.count);
+      const stack = stackSize(shape.count, shape.framed);
       return {
         width: lead + stack.width + PART.badge,
         height: Math.max(stack.height, measured ?? 0),

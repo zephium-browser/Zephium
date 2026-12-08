@@ -11,7 +11,7 @@ import { siteKey, siteName } from "../run/site";
 import { leadRun } from "../agent-steps";
 import { pickCandidates } from "../link-media";
 import { partialEnding } from "../run/ending";
-import { composeAnswer, ownPicture, sharedPictures } from "$features/objects";
+import { composeAnswer, ownPicture, sharedPictures, type AnswerContract } from "$features/objects";
 import type {
   Block,
   Board,
@@ -1028,6 +1028,31 @@ function withoutEchoes(objects: RunObject[]): RunObject[] {
   );
 }
 
+/**
+ * The comparison the newest run recorded with what it published: its
+ * candidates by id and the one it recommends. An older run recorded none.
+ */
+function comparisonOf(
+  executions: readonly (WorkExecutionFact | undefined)[],
+): AnswerContract | undefined {
+  for (const execution of [...new Set(executions)].reverse()) {
+    const step = (execution?.steps ?? []).findLast(
+      (entry) => entry.kind.kind === "publish" && entry.local?.comparison,
+    );
+    const comparison = step?.local?.comparison;
+    if (comparison)
+      return {
+        recommended: comparison.recommended,
+        candidates: comparison.candidates.map((candidate) => ({
+          id: candidate.id,
+          name: candidate.name,
+          url: candidate.url,
+        })),
+      };
+  }
+  return undefined;
+}
+
 export function runObjects(input: ObjectsInput): { reply?: RunObject; objects: RunObject[] } {
   const objects: RunObject[] = [];
   let reply: RunObject | undefined;
@@ -1045,7 +1070,12 @@ export function runObjects(input: ObjectsInput): { reply?: RunObject; objects: R
       : view;
     // The reply stands as its own element, so opening it opens what the agent wrote.
     if (shown.kind === "reply" && !reply) {
-      const ending = partialEnding(entry.execution);
+      let ending = partialEnding(entry.execution);
+      // A reply that already closes with the run's own sentence keeps it once.
+      if (ending?.said && !ending.replace && shown.text.includes(ending.said)) {
+        const { said: _said, ...rest } = ending;
+        ending = rest;
+      }
       reply = {
         id: entry.element,
         view: ending ? { ...shown, ending } : shown,
@@ -1081,6 +1111,10 @@ export function runObjects(input: ObjectsInput): { reply?: RunObject; objects: R
     const { title, ...view } = object.view;
     return { ...object, view: view as ObjectView, name: title };
   });
-  const composed = composeAnswer(reply?.view.kind === "reply" ? reply.view : undefined, named);
+  const composed = composeAnswer(
+    reply?.view.kind === "reply" ? reply.view : undefined,
+    named,
+    comparisonOf(input.lead.map((entry) => entry.execution)),
+  );
   return { ...(reply ? { reply } : {}), objects: composed };
 }

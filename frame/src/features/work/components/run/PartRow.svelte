@@ -1,7 +1,14 @@
 <script lang="ts">
   import Icon from "$shared/ui/Icon";
   import type { CanvasItem, PartPage } from "../../lib/canvas-model";
-  import { PART, partLead, rowKey, stackSize } from "../../lib/run/part-size";
+  import {
+    PART,
+    framedPages,
+    partLead,
+    rowKey,
+    stackSize,
+    windowHeight,
+  } from "../../lib/run/part-size";
   import {
     ArrowUpRight01Icon,
     CommandLineIcon,
@@ -44,11 +51,16 @@
   const part = $derived(item.part!);
   const shape = $derived(part.shape);
   const waits = (page: PartPage) => page.human?.phase === "waiting_for_human";
-  /** A page waiting on the person leads, then the page it is on now, then the newest. */
+  /** A page waiting on the person leads, then the page it is on now, then the newest with a frame. */
   const ordered = $derived(
     [...part.pages]
       .reverse()
-      .sort((a, b) => Number(waits(b)) - Number(waits(a)) || Number(b.live) - Number(a.live)),
+      .sort(
+        (a, b) =>
+          Number(waits(b)) - Number(waits(a)) ||
+          Number(b.live) - Number(a.live) ||
+          Number(!!b.frame) - Number(!!a.frame),
+      ),
   );
   /** The front window, when the run waits on the person there. */
   const waiting = $derived(ordered[0] && waits(ordered[0]) ? ordered[0] : null);
@@ -62,7 +74,9 @@
     }
   };
   const shown = $derived(ordered.slice(0, PART.shown));
-  const stack = $derived(stackSize(part.pages.length));
+  /** Pages read without frames stand compact: their mark, title and site, never empty windows. */
+  const framed = $derived(framedPages(part.pages, part.helper, part.state === "running"));
+  const stack = $derived(stackSize(part.pages.length, framed));
   const working = $derived(part.state === "running" || part.state === "waiting");
   const cited = $derived(part.cited ?? []);
   const more = $derived(Math.max(0, (part.citedCount ?? 0) - cited.length));
@@ -302,7 +316,7 @@
     style:--fan={fanOf(index)}
     style:z-index={PART.shown - index}
     style:inline-size="{PART.window}px"
-    style:block-size="{PART.bar + PART.frame}px"
+    style:block-size="{windowHeight(framed)}px"
     title={page.title || page.url}
     aria-label={page.title || page.url}
     onclick={(event) => {
@@ -317,6 +331,7 @@
       host={part.host ?? ""}
       live={page.live}
       still={waits(page)}
+      compact={!framed}
     />
   </button>
 {/snippet}

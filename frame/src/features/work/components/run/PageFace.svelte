@@ -20,6 +20,7 @@
     host = "",
     live = false,
     still = false,
+    compact = false,
   }: {
     url: string;
     title: string;
@@ -29,6 +30,8 @@
     live?: boolean;
     /** The run waits on the person here: the window holds perfectly still, frames drawn in place. */
     still?: boolean;
+    /** No frame to show: one line of the site's mark, the page's title and its site. */
+    compact?: boolean;
   } = $props();
 
   /** The frame on screen: a live page's newest, paced; any other's at once. */
@@ -63,29 +66,39 @@
   });
 </script>
 
-<span class="window" class:live class:still>
-  <span class="bar">
-    <span class="mark"><HostGlyph {host} {url} size={14} initial={false} /></span>
-    <span class="host">{site}</span>
-    <span class="heading">{heading}</span>
-    {#if live && !still}{#key seen}<span class="arrived" aria-hidden="true"></span>{/key}{/if}
+{#if compact}
+  <span class="window compact" class:live class:still>
+    <span class="sign"><HostGlyph {host} {url} size={20} initial={false} /></span>
+    <span class="lines">
+      <span class="words">{heading || site}</span>
+      <span class="host">{site}</span>
+    </span>
   </span>
-  <span class="view">
-    <!-- Every frame, the live one too, is drawn into a canvas at the size it is seen:
+{:else}
+  <span class="window" class:live class:still>
+    <span class="bar">
+      <span class="mark"><HostGlyph {host} {url} size={14} initial={false} /></span>
+      <span class="host">{site}</span>
+      <span class="heading">{heading}</span>
+      {#if live && !still}{#key seen}<span class="arrived" aria-hidden="true"></span>{/key}{/if}
+    </span>
+    <span class="view">
+      <!-- Every frame, the live one too, is drawn into a canvas at the size it is seen:
          an image element held its decoded pixels long after the work was left. -->
-    {#if shown}
-      <canvas
-        class="thumb"
-        use:thumbnail={{ url: seen!, width: 360, onmissing: () => (failed = seen) }}
-      ></canvas>
-    {:else}
-      <span class="face">
-        <span class="sign"><HostGlyph {host} {url} size={28} initial={false} /></span>
-        <span class="words">{heading || site}</span>
-      </span>
-    {/if}
+      {#if shown}
+        <canvas
+          class="thumb"
+          use:thumbnail={{ url: seen!, width: 360, onmissing: () => (failed = seen) }}
+        ></canvas>
+      {:else}
+        <span class="face">
+          <span class="sign"><HostGlyph {host} {url} size={28} initial={false} /></span>
+          <span class="words">{heading || site}</span>
+        </span>
+      {/if}
+    </span>
   </span>
-</span>
+{/if}
 
 <style>
   .window {
@@ -229,5 +242,45 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
     line-clamp: 3;
+  }
+
+  /* A page read without a frame: a compact line, its mark beside its title and site. */
+  .window.compact {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    padding: 0 12px;
+  }
+
+  .compact .sign {
+    display: inline-flex;
+    flex: none;
+    inline-size: 20px;
+    block-size: 20px;
+  }
+
+  .lines {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-inline-size: 0;
+  }
+
+  .compact .words {
+    display: block;
+    overflow: hidden;
+    color: var(--color-text);
+    font-size: var(--text-label);
+    font-weight: 550;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .compact .host {
+    color: var(--color-muted);
+    font-weight: 400;
+    font-size: var(--text-caption);
+    line-height: 14px;
   }
 </style>

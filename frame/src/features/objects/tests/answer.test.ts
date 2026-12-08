@@ -84,6 +84,56 @@ describe("the answer's one winner", () => {
 });
 
 describe("composeAnswer", () => {
+  const CONTRACT = {
+    recommended: "c-5090",
+    candidates: gpuRows.map(([name]) => ({
+      id: `c-${name!.split(" ").at(-1)!.toLowerCase()}`,
+      name: name!,
+    })),
+  };
+
+  it("takes the winner the run recorded over the one its headline names", () => {
+    const [shown] = composeAnswer(
+      reply("RTX 4090 is the best value"),
+      [{ view: sheet(gpuRows, GPUS) }],
+      CONTRACT,
+    );
+    const view = shown!.view as SheetView;
+    expect(view.rows[0]!.cells[0]).toBe("RTX 5090");
+    expect(view.rows[0]!.candidate).toBe("c-5090");
+    expect(view.pick).toBe(0);
+  });
+
+  it("marks nothing when the recorded comparison recommends nothing", () => {
+    const [shown] = composeAnswer(
+      reply("RTX 5090 is the strongest single-GPU choice"),
+      [{ view: sheet(gpuRows, GPUS) }],
+      { ...CONTRACT, recommended: null },
+    );
+    expect((shown!.view as SheetView).pick).toBeUndefined();
+    expect((shown!.view as SheetView).rows[0]!.cells[0]).toBe("RTX 4090");
+  });
+
+  it("knows a pick as its recorded candidate by its page before its name", () => {
+    const view = picks([
+      pick("SC610 500GB", { url: "https://www.ceneo.pl/112530671?ref=x" }),
+      pick("WD My Passport", { url: "https://ceneo.pl/130948270", recommended: true }),
+    ]);
+    const [shown] = composeAnswer(undefined, [{ view }], {
+      recommended: "sc610",
+      candidates: [
+        { id: "wd", name: "WD My Passport SSD 500GB", url: "https://www.ceneo.pl/130948270" },
+        { id: "sc610", name: "ADATA SC610 500GB", url: "https://www.ceneo.pl/112530671" },
+      ],
+    });
+    expect(
+      (shown!.view as PicksView).items.map((item) => [item.candidate, item.recommended]),
+    ).toEqual([
+      ["sc610", true],
+      ["wd", false],
+    ]);
+  });
+
   it("puts the winner first and marks it the same in every object", () => {
     const [shown] = composeAnswer(reply("RTX 5090 is the strongest single-GPU choice"), [
       { view: sheet(gpuRows, GPUS) },

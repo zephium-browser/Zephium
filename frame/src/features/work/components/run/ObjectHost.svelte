@@ -1,11 +1,11 @@
 <script lang="ts">
   import { getContext, untrack } from "svelte";
-  import SiteContinuation from "./SiteContinuation.svelte";
   import ObjectView from "../objects/ObjectView.svelte";
   import { canvasBoard, canvasOpen, type BoardActions } from "../../lib/canvas-context";
   import type { CanvasItem } from "../../lib/canvas-model";
   import type { ObjectActions, ObjectView as View } from "../../lib/board/types";
   import { workTasksKey, type WorkTasks } from "../../lib/work-tasks.svelte";
+  import * as m from "$shared/i18n/messages";
 
   let {
     id,
@@ -45,6 +45,35 @@
       };
     return base;
   });
+  /** A blocked site the person can carry the run on at with their session. */
+  const continuation = $derived(
+    view.kind === "reply" && view.state !== "pending" ? board?.siteContinuation?.(id) : undefined,
+  );
+  /**
+   * The answer's one ending: its sentence, Continue with the session and Open
+   * on the site, in one block; the session offer joins the run's own ending.
+   */
+  const shown = $derived.by((): View => {
+    if (!continuation || view.kind !== "reply") return view;
+    const site = view.ending?.site ?? continuation.site;
+    const said = {
+      sign_in: m.work_session_sign_in,
+      challenge: m.work_session_check,
+      denied: m.work_session_denied,
+    }[continuation.reason]({ site });
+    return {
+      ...view,
+      ending: {
+        ...(view.ending ?? { said }),
+        site,
+        offer: view.ending?.offer ?? {
+          label: m.work_session_open_site({ site }),
+          url: continuation.url,
+        },
+        session: { label: m.work_session_continue({ site }) },
+      },
+    };
+  });
   const width = $derived(item.size?.width ?? 0);
   /** What has no surface of its own stands on a card; sets, pages and pictures are their own. */
   const plated = $derived(
@@ -72,13 +101,11 @@
     },
   };
   /** What the person owns is changed in place; what the agent made is not. */
-  const actions = $derived<ObjectActions>(
-    item.owned ? { ...shared, edit: (target, change) => board?.edit?.(target, change) } : shared,
-  );
-
-  const continuation = $derived(
-    view.kind === "reply" && view.state !== "pending" ? board?.siteContinuation?.(id) : undefined,
-  );
+  const actions = $derived<ObjectActions>({
+    ...shared,
+    ...(item.owned ? { edit: (target, change) => board?.edit?.(target, change) } : {}),
+    ...(continuation ? { session: continuation.useSession } : {}),
+  });
 
   let body = $state<HTMLElement>();
   // The object's height at its width, so its run makes the room it takes.
@@ -116,8 +143,7 @@
   data-card-id={id}
 >
   <div class="body" bind:this={body}>
-    <ObjectView object={view} {actions} />
-    {#if continuation}<SiteContinuation action={continuation} />{/if}
+    <ObjectView object={shown} {actions} />
   </div>
 </div>
 
