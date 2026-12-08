@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { IconSvgElement } from "@hugeicons/svelte";
+  import type { Snippet } from "svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
   import Icon from "../Icon/Icon.svelte";
   import Tooltip from "../Tooltip/Tooltip.svelte";
@@ -24,9 +25,17 @@
     shortcut,
     title,
     tooltipSide,
+    mark,
+    text,
+    onpointerdown,
+    onpointermove,
+    onpointerup,
+    onpointercancel,
+    oncontextmenu,
     ...rest
-  }: Omit<HTMLButtonAttributes, "onclick" | "class" | "title"> & {
-    icon: IconSvgElement;
+  }: Omit<HTMLButtonAttributes, "onclick" | "class" | "title" | "children"> & {
+    /** Its name written beside the icon, for a control that reads better named. */
+    text?: string;
     shape?: "rounded" | "circle";
     /** Solid is the one filled action at the end of a composer, such as Send. */
     variant?: "ghost" | "glass" | "solid";
@@ -51,7 +60,14 @@
     title?: string;
     /** Where the tooltip opens: beside a vertical column, below a row. */
     tooltipSide?: TooltipSide;
-  } = $props();
+  } & (
+      | { icon: IconSvgElement; mark?: never }
+      | {
+          icon?: never;
+          /** A mark of its own drawn in place of the icon, such as an agent's. */
+          mark: Snippet;
+        }
+    ) = $props();
 
   const HOLD_MS = 450;
   const SLOP = 6;
@@ -59,7 +75,13 @@
   let held = false;
   let origin = { x: 0, y: 0 };
 
-  function press(event: PointerEvent) {
+  type Pointer = PointerEvent & { currentTarget: EventTarget & HTMLButtonElement };
+  type Mouse = MouseEvent & { currentTarget: EventTarget & HTMLButtonElement };
+
+  // A trigger's own handlers, such as a menu's, come in through the props and
+  // run before the button's.
+  function press(event: Pointer) {
+    onpointerdown?.(event);
     // A held press may have opened a menu that swallowed its release, so the
     // next press is what says the last one is over.
     held = false;
@@ -73,15 +95,18 @@
     }, HOLD_MS);
   }
 
-  function drift(event: PointerEvent) {
+  function drift(event: Pointer) {
+    onpointermove?.(event);
     if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > SLOP) clearTimeout(hold);
   }
 
-  function release() {
+  function release(event: Pointer) {
+    (event.type === "pointerup" ? onpointerup : onpointercancel)?.(event);
     clearTimeout(hold);
   }
 
-  function menu(event: MouseEvent) {
+  function menu(event: Mouse) {
+    oncontextmenu?.(event);
     if (!onmenu) return;
     event.preventDefault();
     clearTimeout(hold);
@@ -98,7 +123,7 @@
 </script>
 
 <Tooltip
-  label={title ?? label}
+  label={text && title === undefined && !shortcut ? "" : (title ?? label)}
   {shortcut}
   side={tooltipSide}
   describes={title !== undefined && title !== label}
@@ -112,26 +137,49 @@
   oncontextmenu={menu}
 >
   {#snippet child({ props })}
+    <!-- What a trigger's own props say about its popup stands over these. -->
     <button
+      aria-haspopup={haspopup === true ? "menu" : haspopup || undefined}
+      aria-expanded={expanded}
+      aria-controls={controls}
       {...props}
       type="button"
       data-shape={shape}
       data-variant={variant}
       aria-label={label}
       aria-pressed={active || undefined}
-      aria-haspopup={haspopup === true ? "menu" : haspopup || undefined}
-      aria-expanded={expanded}
-      aria-controls={controls}
       aria-busy={pending || undefined}
+      data-named={text ? "" : undefined}
       class={["icon-button", active && "icon-button-active", className]}
       style:--icon-button-size={`${buttonSize}px`}
     >
-      <Icon {icon} {size} />
+      {#if mark}{@render mark()}{:else if icon}<Icon {icon} {size} />{/if}
+      {#if text}<span class="text">{text}</span>{/if}
     </button>
   {/snippet}
 </Tooltip>
 
 <style>
+  /* Named: the icon and its word, as wide as they are. */
+  .icon-button[data-named] {
+    gap: 6px;
+    width: auto;
+    padding-inline: 10px 12px;
+    font: inherit;
+    font-size: var(--text-label);
+    font-weight: 500;
+  }
+
+  .text {
+    white-space: nowrap;
+  }
+
+  /* The menu or panel it opens is up: it stays lit until that closes. */
+  .icon-button[data-state="open"][data-variant="ghost"] {
+    background: var(--color-fill-hover);
+    color: var(--color-text);
+  }
+
   /* The raised sibling of the flat chrome button: same footprint, the shared
      control fill on top, and the same plate as every other active thing when
      it is the one that is on. */

@@ -662,6 +662,16 @@ test("the field is one slab: its engine or model inside it, and nothing opens be
   await expect.element(agentInput()).toHaveFocus();
   expect(side().querySelector(".engine-chip")).toBeNull();
 
+  // The glass stays where Search had it: in Agent it is the way back, and the words keep focus.
+  const glass = screen.getByRole("button", { name: "Switch to Search", exact: true });
+  await expect.element(glass).toBeVisible();
+  expect(glass.element().dataset.tipKeys).toBe('["Tab"]');
+  await glass.click();
+  expect(set).toHaveBeenLastCalledWith("search");
+  await expect.element(page.getByRole("combobox")).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Switch to Search", exact: true }).query()).toBeNull();
+  await screen.getByRole("button", { name: "Switch to Agent" }).click();
+
   await userEvent.keyboard("{Escape}");
   await expect.element(agentInput()).not.toHaveFocus();
 });

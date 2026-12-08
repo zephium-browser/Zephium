@@ -145,11 +145,6 @@
     animation: island-in var(--motion-base) var(--ease-out);
   }
 
-  /* Each tool's plate is round, set concentric in the island's own curve. */
-  .tools :global(.bar-tool:not(.small)) {
-    border-radius: var(--radius-capsule);
-  }
-
   .tools :global(.segmented) {
     --seg-radius: var(--radius-capsule);
   }
