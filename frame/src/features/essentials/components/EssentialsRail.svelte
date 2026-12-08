@@ -147,6 +147,17 @@
     gap: var(--sidebar-row-gap);
   }
 
+  /* The kept apps stand apart from the pages above them by one hairline. */
+  .rail-sites::before {
+    flex: none;
+    inline-size: 20px;
+    block-size: 1px;
+    margin-block: 4px 2px;
+    border-radius: var(--radius-capsule);
+    background: var(--color-border);
+    content: "";
+  }
+
   /* Kept sites are the rail's one round thing: a disc on the kept-site
      ground, so at rail width they read as their own kind — places you keep —
      rather than as more tabs. Marks stay in full colour, as on the dock. */

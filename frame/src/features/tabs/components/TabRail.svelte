@@ -164,9 +164,11 @@
 {#snippet row(tab: TabView)}
   {@const active = tab.id === tabs.activeId()}
   {@const home = homed && !!tab.home}
-  <!-- Each search's pages start under a hairline, as their title does in the list. -->
+  <!-- Each search's pages start under a hairline, as their title does in the list;
+       beside a tool the pages stand as one run, between the way back and the apps. -->
   {@const at = shown.indexOf(tab)}
-  {@const opens = homed && !!tab.search && shown[at - 1]?.search?.id !== tab.search.id && at > 0}
+  {@const opens =
+    homed && !folded && !!tab.search && shown[at - 1]?.search?.id !== tab.search.id && at > 0}
   <li
     class:rail-group={opens}
     data-cascade
