@@ -138,7 +138,13 @@ impl Shell {
         Some(zephium_ipc::TabSearchView {
             id: search.id.to_string(),
             text: search.text.clone(),
-            results: search.results == Some(id),
+            // A results tab that went on to a site is that site's page, not the results.
+            results: search.results == Some(id)
+                && self
+                    .items
+                    .tab(id)
+                    .and_then(|tab| tab.url.as_ref())
+                    .is_none_or(|url| self.home_shows_results(search.id, url)),
             engine: Some(search.engine),
         })
     }

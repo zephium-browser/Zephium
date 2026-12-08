@@ -386,6 +386,27 @@ fn a_search_opens_its_results_page_unless_the_map_is_turned_on() {
 }
 
 #[test]
+fn a_results_tab_that_goes_on_to_a_site_is_listed_as_that_page() {
+    let (mut shell, _engine, _maps, _seen) = home_shell(Err(MapRefusal::NotAMap));
+    let home = front(&shell);
+    run_from_home(&mut shell, "mechanical keyboards", "search", false);
+    let search = only_search(&shell);
+    let results = search
+        .engine
+        .configured_search(&search.text, &shell.search.custom_url)
+        .unwrap();
+    loaded(&mut shell, home, results.as_str());
+    assert!(shell.home_tab_search(home).unwrap().results);
+    loaded(&mut shell, home, "https://example.com/keyboards");
+    let view = shell.home_tab_search(home).unwrap();
+    assert!(
+        !view.results,
+        "the site is a page of the search, not its results"
+    );
+    assert_eq!(view.id, search.id.to_string());
+}
+
+#[test]
 fn a_search_that_is_no_map_loads_its_results_as_before_and_is_recorded() {
     let (mut shell, _engine, _maps, _seen) = home_shell(Err(MapRefusal::NotAMap));
     let home = front(&shell);
