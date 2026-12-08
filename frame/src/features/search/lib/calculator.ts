@@ -61,29 +61,34 @@ function tokenize(input: string): Token[] | null {
   return tokens;
 }
 
+function wrapsOperand(tokens: Token[], start: number, end: number): boolean {
+  if (tokens[start]?.kind !== "(" || tokens[end - 1]?.kind !== ")") return false;
+
+  let depth = 1;
+  for (let at = start + 1; at < end; at++) {
+    if (tokens[at]?.kind === "(") depth++;
+    else if (tokens[at]?.kind === ")") depth--;
+    if (depth === 0) return at === end - 1;
+  }
+  return false;
+}
+
 function relativePercent(tokens: Token[], start: number, end: number): boolean {
+  if (tokens[end - 1]?.kind === "%") return true;
+
   for (;;) {
     while (tokens[start]?.kind === "+" || tokens[start]?.kind === "-") start++;
-    if (tokens[start]?.kind !== "(" || tokens[end - 1]?.kind !== ")") break;
-
-    // Remove only parentheses that wrap this whole operand. Grouping a
-    // percentage does not change "80 + 15%", but "80 + (15%) * 2" keeps
-    // its existing ordinary multiplication behavior.
-    let depth = 0;
-    let wraps = true;
-    for (let at = start; at < end; at++) {
-      if (tokens[at]?.kind === "(") depth++;
-      else if (tokens[at]?.kind === ")") depth--;
-      if (depth === 0 && at + 1 < end) {
-        wraps = false;
-        break;
-      }
-    }
-    if (!wraps) break;
+    if (!wrapsOperand(tokens, start, end)) break;
     start++;
     end--;
   }
-  return tokens[end - 1]?.kind === "%";
+
+  if (tokens[end - 1]?.kind !== "%") return false;
+  // The grouped percentage must apply to a single primary.
+  if (end - start === 2) return true;
+  const token = tokens[start];
+  if (token?.kind === "word" && FUNCTIONS[(token as { value: string }).value]) start++;
+  return wrapsOperand(tokens, start, end - 1);
 }
 
 function parse(tokens: Token[]): number | null {
