@@ -4354,21 +4354,10 @@ fn execute_command_or(
     // Capture belongs to the frame, which decides where the new note opens;
     // the clipboard write stays in privileged chrome, which holds the
     // authoritative URL of the page it shows.
-    if matches!(
-        id,
-        "note.new"
-            | "page.copyLink"
-            | "find.show"
-            | "find.next"
-            | "find.previous"
-            | "work.dictate"
-            | "bookmark.allTabs"
-    ) {
-        return if try_emit_to_privileged(app, MAIN_LABEL, EVENT_UI, &id) {
-            accepted_ui_operation()
-        } else {
-            rejected_operation()
-        };
+    if let Some(admission) = route_frame_ui_command(id, || {
+        try_emit_to_privileged(app, MAIN_LABEL, EVENT_UI, &id)
+    }) {
+        return admission;
     }
     if matches!(
         id,
@@ -4476,6 +4465,29 @@ fn execute_command_or(
         return shell();
     }
     rejected_operation()
+}
+
+fn route_frame_ui_command(
+    id: &str,
+    deliver: impl FnOnce() -> bool,
+) -> Option<zephium_ipc::OperationAdmission> {
+    if !matches!(
+        id,
+        "note.new"
+            | "page.copyLink"
+            | "find.show"
+            | "find.next"
+            | "find.previous"
+            | "work.dictate"
+            | "bookmark.allTabs"
+    ) {
+        return None;
+    }
+    Some(if deliver() {
+        accepted_ui_operation()
+    } else {
+        rejected_operation()
+    })
 }
 
 /// Applies one tab context-menu action to the exact tab the menu was armed
@@ -9392,6 +9404,38 @@ mod tests {
         ] {
             assert_eq!(menu.matches(&format!("item(\"{id}\")")).count(), 1, "{id}");
         }
+    }
+
+    #[test]
+    fn bookmark_all_tabs_routes_to_the_frame_and_rejects_failed_delivery() {
+        let mut delivered = false;
+        let admission = super::route_frame_ui_command("bookmark.allTabs", || {
+            delivered = true;
+            false
+        })
+        .expect("Bookmark All Tabs is routed to the frame");
+        assert!(delivered);
+        assert!(!admission.accepted);
+        assert!(
+            super::route_frame_ui_command("bookmark.missing", || panic!("not routed")).is_none()
+        );
+    }
+
+    #[test]
+    fn bookmark_all_tabs_is_present_in_both_native_menus() {
+        let source = include_str!("lib.rs");
+        let menu = source
+            .split("fn build_menu(")
+            .nth(1)
+            .and_then(|rest| rest.split("fn install_menu_bar").next())
+            .expect("menu builder");
+        let tools = source
+            .split("fn build_tools_menu(")
+            .nth(1)
+            .and_then(|rest| rest.split("fn build_profile_menu").next())
+            .expect("tools menu builder");
+        assert!(menu.contains("item(\"bookmark.allTabs\")"));
+        assert!(tools.contains("item(\"bookmark.allTabs\")"));
     }
 
     #[test]
