@@ -43,6 +43,8 @@ type MomentView = {
   pages: readonly OpenedPageView[];
   /** The engine's results page, as the map's root shows it. */
   results: Picture | null;
+  /** Where its first results are, best first: what its stack shows without a picture. */
+  hits: readonly { host: string; icon: IconRef | null }[];
   /** How many hosts it contacted, all without cookies. */
   contacted: number;
 };
@@ -62,6 +64,7 @@ type DeskThreads = { threads: readonly ThreadView[] };
 export type LedgerEntry = { host: string; kind: ContactKind };
 
 const MAX_PAGES = 24;
+const MAX_HITS = 3;
 
 function findingOf(search: Search): string | null {
   if (search.kind === "map") {
@@ -73,6 +76,29 @@ function findingOf(search: Search): string | null {
   const place =
     search.kind === "place" ? search.place : search.kind === "compare" ? search.places[0] : null;
   return place?.title || search.also[0]?.title || null;
+}
+
+function hitsOf(search: Search): MomentView["hits"] {
+  const all =
+    search.kind === "map"
+      ? [...search.destinations].sort((a, b) => a.rank - b.rank)
+      : [
+          ...(search.kind === "place"
+            ? [search.place]
+            : search.kind === "compare"
+              ? search.places
+              : []),
+          ...search.also,
+        ];
+  const seen = new Set<string>();
+  const hits: { host: string; icon: IconRef | null }[] = [];
+  for (const one of all) {
+    if (!one.host || seen.has(one.host)) continue;
+    seen.add(one.host);
+    hits.push({ host: one.host, icon: one.icon ?? null });
+    if (hits.length === MAX_HITS) break;
+  }
+  return hits;
 }
 
 function stateOf(search: Search): MomentView["state"] {
@@ -163,6 +189,7 @@ function momentOf(
     finding: findingOf(search),
     pages: pagesOf(search, held),
     results: search.results.picture,
+    hits: hitsOf(search),
     contacted: held && finite(held.contacted_hosts) ? held.contacted_hosts : 0,
   };
 }

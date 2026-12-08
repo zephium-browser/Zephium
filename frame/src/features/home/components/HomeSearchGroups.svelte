@@ -79,6 +79,7 @@
                 finding: run.headline,
                 pages: [],
                 results: run.picture,
+                hits: [],
                 contacted: 0,
               },
             ],

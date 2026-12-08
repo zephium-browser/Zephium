@@ -2,7 +2,7 @@ import type { Destination, MapSearch } from "$domain/home";
 import type { MapNetwork } from "$shared/ipc/bindings";
 import { gather, type BranchKind } from "./branches";
 import { handleBox, handleStop, layPath, pathOf, type Handle, type PathPiece } from "./path";
-import { needsPerson, pictured, restKey } from "./root";
+import { needsPerson, restKey, rootFace } from "./root";
 import { subsOf, type SubItem } from "./subs";
 import { fork as forkLines, route, TURN } from "./route";
 import {
@@ -280,13 +280,13 @@ export function mapLayout(
 /** The fewest branches a map keeps before its pages wait behind More. */
 const JOINED = 3;
 
-/** The search's own height: a picture of its results page over its words, or a plate. */
+/** The search's own height, as `MapRoot` draws its face. */
 const rootHeightOf = (search: MapSearch) =>
   search.state === "failed"
     ? MAP.root.failed
-    : pictured(search)
-      ? MAP.root.picture + MAP.root.words
-      : MAP.root.minHeight;
+    : rootFace(search) === "plate"
+      ? MAP.root.minHeight
+      : MAP.root.picture + MAP.root.words;
 
 /** The handle on the search for a map whose results a path stands in front of. */
 function handleOf(search: MapSearch, root: Box, shown: boolean): Handle | null {

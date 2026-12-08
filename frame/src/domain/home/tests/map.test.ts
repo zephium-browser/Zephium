@@ -151,6 +151,17 @@ describe("map search admission", () => {
     expect(search.pages.some((one) => one.from?.kind === "destination")).toBe(false);
   });
 
+  it("gives a closed page the icon native holds for the result it was opened from", () => {
+    const icon = { origin: "https://noaa.gov", revision: "r1" };
+    const marks = { noaa: { icon }, ["__proto__"]: { icon: { origin: "x", revision: "y" } } };
+    const pages = [
+      opened("noaa", "NOAA", "noaa.gov", null),
+      opened("britannica", "Tide", "britannica.com", null),
+    ];
+    const search = drawn(mapSearchWire({ list: TIDES, pages, marks }));
+    expect(search.pages.map((one) => one.icon)).toEqual([icon, null]);
+  });
+
   it("takes marks by destination id and only well-formed colours", () => {
     const marks = {
       britannica: { colour: "red" },

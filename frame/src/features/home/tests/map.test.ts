@@ -9,7 +9,7 @@ import { MapHost } from "../lib/map/host.svelte";
 import { mapKeys } from "../lib/map/keys";
 import { mapKey } from "../lib/map/keyboard";
 import { mapLayout, type MapLaid } from "../lib/map/layout";
-import { restKey } from "../lib/map/root";
+import { restKey, rootFace } from "../lib/map/root";
 import { EXTENDS_TO, LEAD_SUBS, MAP, PITCH, WIDE } from "../lib/map/size";
 import { layout } from "../lib/layout";
 import { Births, branchOf, gather } from "../lib/map/branches";
@@ -268,6 +268,25 @@ describe("map layout", () => {
     expect(born.root.y).toBe(first.root.y);
     expect(born.trunk).toBe(first.trunk);
     expect(new Births().of(map(SHOPPING)).trunk).toBe(0);
+  });
+
+  it("stands as its first results where it has no picture, and as a plate once it found nothing", () => {
+    const words = MAP.root.picture + MAP.root.words;
+    const height = (search: MapSearch) => {
+      const laid = mapLayout(search, BORN, NONE);
+      return [rootFace(search), laid.root.height];
+    };
+    const found = map(SHOPPING);
+    expect(height(found)).toEqual(["results", words]);
+    expect(height({ ...found, results: { ...found.results, picture: PICTURE } })).toEqual([
+      "picture",
+      words,
+    ]);
+    // While its results are on their way it keeps their place, so nothing moves as they arrive.
+    expect(height(map([], { reading: true, live: true }))).toEqual(["results", words]);
+    expect(height(map([]))).toEqual(["plate", MAP.root.failed]);
+    expect(height(map([], { failure: "no_results" }))).toEqual(["plate", MAP.root.failed]);
+    expect(height({ ...found, spread: true })).toEqual(["plate", MAP.root.minHeight]);
   });
 
   it("opens a well for the engine's own page where the engine asks the person first", () => {

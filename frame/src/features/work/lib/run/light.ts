@@ -7,7 +7,7 @@ export type RunLight = {
   request: string;
   /** The answer's headline; null while there is none. */
   headline: string | null;
-  /** One display-size picture: a compared thing's own, else a page the run read. */
+  /** One display-size picture: the recommended thing's own, a compared thing's, else a page the run read. */
   picture: string | null;
   /** Pages the run read and citations its objects rest on, each once. */
   sources: number;
@@ -32,19 +32,25 @@ function headlineOf(run: WorkExecutionFact): string | null {
   return named && run.artifacts.length ? clip(named) : null;
 }
 
+/** The recommended thing's own picture, else the first compared thing's that has one. */
 function thingPicture(run: WorkExecutionFact): string | null {
+  let first: string | null = null;
   for (const artifact of run.artifacts) {
     const data = artifact.data;
-    const media =
+    const things =
       data.kind === "picks"
-        ? data.items.find((item) => item.record_media)?.record_media
+        ? data.items.map((item) => ({ media: item.record_media, best: !!item.recommended }))
         : data.kind === "sheet"
-          ? data.rows.find((row) => row.entity?.record_media)?.entity?.record_media
-          : null;
-    const url = media ? recordMediaUrl(media) : null;
-    if (url) return url;
+          ? data.rows.map((row) => ({ media: row.entity?.record_media, best: false }))
+          : [];
+    for (const thing of things) {
+      const url = thing.media ? recordMediaUrl(thing.media) : null;
+      if (!url) continue;
+      if (thing.best) return url;
+      first ??= url;
+    }
   }
-  return null;
+  return first;
 }
 
 function pageOf(url: string): string {
@@ -69,9 +75,8 @@ export function runLight(run: WorkExecutionFact, pages: readonly WorkPageV1[] = 
       seen.add(url ? pageOf(url) : `${link.extraction_id}:${link.source_id}`);
     }
   const ids = new Set(read.map((step) => step.id));
-  const framed = pages.find(
-    (page) => page.execution === run.id && ids.has(page.step) && page.frame,
-  );
+  const own = pages.filter((page) => page.execution === run.id && page.frame);
+  const framed = own.find((page) => ids.has(page.step)) ?? own[0];
   return {
     request: clip(run.spec.request?.trim() || run.title?.trim() || ""),
     headline: headlineOf(run),

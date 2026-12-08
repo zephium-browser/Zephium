@@ -33,6 +33,8 @@ const rasters = new SvelteMap<string, Entry>();
  *  no reference of their own. Lookups use the profile the surface is showing. */
 const sites = new SvelteMap<string, string>();
 let owner = $state<string | null>(null);
+/** Each raster's tone, by its pixels, for marks drawn from pixels alone. */
+const tones = new WeakMap<ImageData, IconTone>();
 const lifecycle = createLifecycle();
 let initializing: Promise<void> | null = null;
 let unlisten: Unlisten | null = null;
@@ -95,7 +97,9 @@ function accept(profile: string, entries: readonly FaviconEntry[]) {
     const image = held ? held.image : decode(entry.rgba);
     if (!image) continue;
     rasters.delete(key);
-    rasters.set(key, held ?? { image, tone: toneOf(image) });
+    const raster = held ?? { image, tone: toneOf(image) };
+    tones.set(raster.image, raster.tone);
+    rasters.set(key, raster);
     sites.delete(siteKey(profile, entry.origin));
     sites.set(siteKey(profile, entry.origin), key);
   }
@@ -134,6 +138,10 @@ export function mark(
   if (held) return { image: held, tone: tone(ref) };
   return url ? forPage(url) : null;
 }
+
+/** The tone of pixels this surface was sent; "mid" for any it was not. */
+export const imageTone = (image: ImageData | null | undefined): IconTone =>
+  (image && tones.get(image)) || "mid";
 
 export function tone(ref: IconRef | null | undefined): IconTone {
   if (!ref) return "mid";

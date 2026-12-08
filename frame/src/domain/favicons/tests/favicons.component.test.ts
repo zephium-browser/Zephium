@@ -139,6 +139,16 @@ describe("icon tone", () => {
     expect(favicons.tone({ origin: "https://sparse.example", revision: "a" })).toBe("dark");
   });
 
+  it("tells a mark drawn from pixels alone the tone they were sent with", async () => {
+    await favicons.init();
+    const ref = { origin: "https://neutral-dark.example", revision: "a" };
+    deliver([{ ...ref, rgba: solid(20, 21, 22) }]);
+    expect(favicons.imageTone(favicons.image(ref))).toBe("dark");
+    // Pixels this surface was never sent, and none at all, have no tone of their own.
+    expect(favicons.imageTone(new ImageData(32, 32))).toBe("mid");
+    expect(favicons.imageTone(null)).toBe("mid");
+  });
+
   it("has no opinion about an origin whose pixels have not arrived", async () => {
     await favicons.init();
     expect(favicons.tone({ origin: "https://unknown.example", revision: "a" })).toBe("mid");
