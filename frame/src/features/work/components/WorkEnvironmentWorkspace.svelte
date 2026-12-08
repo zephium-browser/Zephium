@@ -2129,6 +2129,7 @@
   let startAsk = $state.raw<SessionStartAsk>({});
   let startMode = $state<"new" | "continue">("new");
   const loadSessionStart = () => sessions.source!.loadStart();
+  const loadSessionContinue = () => sessions.source!.loadContinue();
   /** The other coding agent reviews a session's work, in its folder, joined to it by a line. */
   function startReview(session: string, agent: SessionAgent) {
     if (!aiEnabled || !sessions.source) return;
@@ -3831,9 +3832,9 @@
         </div>{/if}
     </div>
   </div>
-  {#if agentSheet === "start" && sessions.source}
+  {#if agentSheet === "start" && startMode === "continue" && sessions.source}
     <LazyView
-      loader={loadSessionStart}
+      loader={loadSessionContinue}
       loadingLabel={m.surface_loading()}
       failureLabel={m.surface_render_failed()}
       retryLabel={m.surface_retry()}
@@ -3856,14 +3857,14 @@
           }}
         />{/snippet}
     </LazyView>
-  {:else if agentSheet && agentSheet !== "start" && sessions.source && cardBounds}
-    {@const id = agentSheet.session}
+  {:else if agentSheet && sessions.source && cardBounds}
+    {@const id = agentSheet === "start" ? null : agentSheet.session}
     <FocusView
       bind:this={liftRef}
       bounds={cardBounds}
       behind={cardHost}
       kind="agent-session"
-      source={shownAgents.has(id) ? agentCardId(id) : null}
+      source={id && shownAgents.has(id) ? agentCardId(id) : null}
       preferred={{ width: cardBounds.width, height: cardBounds.height }}
       size="large"
       hug={false}
@@ -3871,6 +3872,7 @@
       title={m.agent_working_title()}
       onclose={() => {
         agentSheet = null;
+        if (!id) return;
         // Back on the desk, the keys stand on the card the view folded into.
         void tick().then(() =>
           cardHost
@@ -3879,20 +3881,43 @@
         );
       }}
     >
-      <LazyView
-        loader={loadSessionView}
-        loadingLabel={m.surface_loading()}
-        failureLabel={m.surface_render_failed()}
-        retryLabel={m.surface_retry()}
-      >
-        {#snippet children(View)}<View
-            profile={session.profile}
-            session={id}
-            insetTop={0}
-            onclose={() => liftRef?.close()}
-            onreview={(agent) => startReview(id, agent)}
-          />{/snippet}
-      </LazyView>
+      {#if !id}<LazyView
+          loader={loadSessionStart}
+          loadingLabel={m.surface_loading()}
+          failureLabel={m.surface_render_failed()}
+          retryLabel={m.surface_retry()}
+        >
+          {#snippet children(Start)}<Start
+              profile={session.profile}
+              space={session.space}
+              area={null}
+              agent={startAsk.agent}
+              text={startAsk.text}
+              review={startAsk.review}
+              mode="new"
+              desk={session.desk}
+              spot={agentSpot}
+              onclose={() => liftRef?.close()}
+              onstarted={(started, at) => {
+                if (at) landed.set(started, at);
+                arriving = started;
+                agentSheet = { session: started };
+              }}
+            />{/snippet}
+        </LazyView>{:else}<LazyView
+          loader={loadSessionView}
+          loadingLabel={m.surface_loading()}
+          failureLabel={m.surface_render_failed()}
+          retryLabel={m.surface_retry()}
+        >
+          {#snippet children(View)}<View
+              profile={session.profile}
+              session={id}
+              insetTop={0}
+              onclose={() => liftRef?.close()}
+              onreview={(agent) => startReview(id, agent)}
+            />{/snippet}
+        </LazyView>{/if}
     </FocusView>
   {:else if reviewed && cardBounds && !pane && !takeover}
     <FocusView

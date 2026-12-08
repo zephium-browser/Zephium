@@ -195,3 +195,16 @@ export function whenSaid(at: string, now = Date.now()) {
     if (Math.abs(seconds) >= size) return format.format(Math.round(seconds / size), unit);
   return format.format(0, "minute");
 }
+
+const CLAUDE_MODEL =
+  /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:\[1m\])?$/u;
+
+/** The model as people say it: the agent's own label when it lists one, else its id made readable. */
+export function modelLabel(model: string, choices: readonly { id: string; label: string }[] = []) {
+  const listed = choices.find((choice) => choice.id === model || choice.label === model);
+  if (listed && listed.label !== listed.id) return listed.label;
+  const claude = CLAUDE_MODEL.exec(model);
+  if (!claude) return listed?.label ?? model;
+  const [, family, major, minor] = claude;
+  return `${family![0]!.toUpperCase()}${family!.slice(1)} ${major}${minor ? `.${minor}` : ""}`;
+}

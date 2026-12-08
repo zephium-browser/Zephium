@@ -33,6 +33,7 @@ test("registrations forward the exact scope and a stale cleanup cannot remove a 
     handoff: vi.fn(),
     loadView: vi.fn(),
     loadStart: vi.fn(),
+    loadContinue: vi.fn(),
   } satisfies SessionSource;
   const first = provideSessionSource(source);
   const second = provideSessionSource(source);

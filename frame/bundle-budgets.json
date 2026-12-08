@@ -62,9 +62,13 @@
       "js": 15983,
       "css": 0
     },
+    "lazy:features/agents/components/SessionStart.svelte": {
+      "js": 171676,
+      "css": 23669
+    },
     "lazy:features/agents/components/StartSheet.svelte": {
-      "js": 173358,
-      "css": 18352
+      "js": 34567,
+      "css": 4568
     },
     "lazy:features/agents/components/Transcript.svelte": {
       "js": 35720,

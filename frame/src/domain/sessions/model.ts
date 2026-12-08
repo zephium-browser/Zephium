@@ -57,7 +57,6 @@ export type SessionInstalled = { agent: SessionAgent; label: string };
 export type SessionViewProps = {
   profile: string;
   session: string;
-  taskTitle?: string;
   insetTop: number;
   onclose: () => void;
   /** Starts the other coding agent on a review of this session's work. */
@@ -94,7 +93,10 @@ export interface SessionSource {
   stop(session: string): Promise<boolean>;
   seen(session: string): void;
   loadView(): Promise<{ default: Component<SessionViewProps> }>;
+  /** Starts the agent at once; its first screen is the running session. */
   loadStart(): Promise<{ default: Component<SessionStartProps> }>;
+  /** Picks up a session the agent ran outside Zephium. */
+  loadContinue(): Promise<{ default: Component<SessionStartProps> }>;
   handoff(
     target: string,
     payload: { kind: "session"; session: string } | { kind: "text"; text: string },

@@ -5584,5 +5584,14 @@
   "agent_work_read_one": "read a file",
   "agent_work_searched": "searched the web {count} times",
   "agent_work_searched_one": "searched the web",
-  "agent_work_thought": "thought it through"
+  "agent_work_thought": "thought it through",
+  "agent_start_none": "No coding agent is installed on this computer.",
+  "agent_start_missing": "{agent} isn't installed on this computer.",
+  "agent_start_update": "This version of {agent} is too old to start a session. Update it, then try again.",
+  "agent_start_signed_out": "{agent} is signed out. Sign in to it, then try again.",
+  "agent_starting": "Starting",
+  "agent_open_settings": "Open Settings",
+  "agent_try_again": "Try again",
+  "agent_other_folder": "Choose another folder",
+  "agent_use_new_folder": "Use a new folder"
 }

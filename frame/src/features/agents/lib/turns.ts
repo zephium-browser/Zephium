@@ -128,7 +128,7 @@ export function toolSubject(input: string): string {
 }
 
 export function fileName(path: string) {
-  const at = path.lastIndexOf("/");
+  const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   return at === -1 ? path : path.slice(at + 1);
 }
 

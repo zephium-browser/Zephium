@@ -34,7 +34,7 @@ export async function handResult(target: string, from: AgentResultRef) {
   return finish(result.kind === "settled" ? { kind: "result", chip: result.value } : undefined);
 }
 
-type SessionViews = Pick<SessionSource, "loadView" | "loadStart">;
+type SessionViews = Pick<SessionSource, "loadView" | "loadStart" | "loadContinue">;
 
 function linkOf(id: string) {
   const space = tabs.activeSpaceId();

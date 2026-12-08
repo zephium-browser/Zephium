@@ -29,34 +29,29 @@
   } from "$shared/ipc/bindings";
   import { isComposing } from "$shared/lib/keyboard";
   import Button from "$shared/ui/Button";
-  import Icon from "$shared/ui/Icon";
+  import IconButton from "$shared/ui/IconButton";
   import LazyView from "$shared/ui/LazyView";
   import Menu, { type MenuEntry } from "$shared/ui/Menu";
   import ProviderMark from "$shared/ui/ProviderMark";
-  import { Shimmer } from "$shared/ui/presence";
   import { acceptsResult, resultDrop } from "../lib/handoff";
   import { fromNeed } from "../lib/request";
-  import {
-    agentKind,
-    failureLabel,
-    fullAccess,
-    providerMark,
-    refusalLabel,
-    reviewerFor,
-    stateLabel,
-  } from "../lib/words";
+  import { agentKind, failureLabel, fullAccess, refusalLabel, reviewerFor } from "../lib/words";
   import { handResult } from "../lib/source";
+  import { takeDraft } from "../lib/start-draft";
   import Composer from "./Composer.svelte";
   import FullAccess from "./FullAccess.svelte";
+  import SessionHeader from "./SessionHeader.svelte";
   import SessionOptions from "./SessionOptions.svelte";
   import FolderTrust from "./FolderTrust.svelte";
   const loadTranscript = () => import("./Transcript.svelte");
   const loadRequestCard = () => import("./RequestCard.svelte");
 
   let props: SessionViewProps = $props();
+  /** Words written while the session started, carried into its composer. */
+  const draft = untrack(() => takeDraft(props.session));
   let replacement = $state<string | null>(null);
   const session = $derived(replacement ?? props.session);
-  const { profile, taskTitle, insetTop, onclose, onreview } = $derived(props);
+  const { profile, insetTop, onclose, onreview } = $derived(props);
   const row = $derived(agentSessions.matches(profile) ? agentSessions.session(session) : undefined);
   const present = $derived(!!row);
   let focus = $state.raw<ReturnType<typeof openAgentTranscript> | null>(null);
@@ -100,7 +95,6 @@
   let editTitle = $state(false);
   let titleEditor = $state<HTMLInputElement>();
   let confirmMode = $state<string | null>(null);
-  let chosenEffort = $state<string | null>(null);
   let repick = $state.raw<AgentFolderV1 | null>(null);
   let retry = $state(0);
   const targets = $derived(
@@ -109,6 +103,15 @@
       .filter((target) => target.session !== session),
   );
   const ended = $derived(sessionState?.kind === "stopped" || sessionState?.kind === "failed");
+  /** Nothing has been asked yet, so its folder can still change without losing work. */
+  const untouched = $derived(
+    !!row &&
+      row.origin === "new" &&
+      !row.request?.trim() &&
+      !lastAsk &&
+      !focus?.transcript.ids.length &&
+      !working,
+  );
   const menu = $derived.by((): MenuEntry[] => {
     if (!row) return [];
     const entries: MenuEntry[] = [
@@ -244,8 +247,7 @@
         session,
       ),
     );
-    if (result?.kind === "settled" && key === "effort") chosenEffort = value;
-    else if (
+    if (
       key === "mode" &&
       !confirmed &&
       result?.kind === "refused" &&
@@ -275,13 +277,28 @@
   }
 
   async function recoverFolder(folder: AgentFolderV1) {
+    const id = session;
     const result = await act(() =>
       agentIntent(async (client) => {
         if (!folder.trusted) await client.trustFolder(folder.grant);
-        await client.restartInFolder(session, folder.grant);
-      }, session),
+        if (!ended) {
+          await client.stop(id);
+          if (!(await stopped(id))) throw "busy";
+        }
+        await client.restartInFolder(id, folder.grant);
+      }, id),
     );
     if (result?.kind === "settled") repick = null;
+  }
+
+  /** Resolves once the native side says the session stopped; a restart waits for that. */
+  async function stopped(id: string) {
+    for (let tries = 0; tries < 50; tries++) {
+      const kind = agentSessions.session(id)?.state.kind;
+      if (kind === "stopped" || kind === "failed") return true;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return false;
   }
 
   async function copySession() {
@@ -318,7 +335,11 @@
   }
 </script>
 
-{#snippet moreTrigger()}<Icon icon={MoreHorizontalIcon} size={16} />{/snippet}
+{#snippet more({ props }: { props: Record<string, unknown> })}<IconButton
+    {...props}
+    icon={MoreHorizontalIcon}
+    label={m.agent_more()}
+  />{/snippet}
 
 <div
   class="working"
@@ -349,65 +370,50 @@
     else handoffError = true;
   }}
 >
-  <header>
-    <div class="identity">
-      {#if row}<span class="mark"
-          ><ProviderMark provider={providerMark(row.provider)} size={20} /></span
-        >{/if}
-      <div class="titles">
-        {#if editTitle}
-          <form class="rename" onsubmit={(event) => void rename(event)}>
-            <input
-              aria-label={m.agent_title()}
-              bind:this={titleEditor}
-              bind:value={title}
-              maxlength="160"
-            />
-            <Button type="submit" size="compact" disabled={!title.trim() || pending}
-              >{m.agent_save()}</Button
-            >
-          </form>
-        {:else}
-          <h1 ondblclick={edit}>{row?.title || m.agent_working_title()}</h1>
-        {/if}
-        {#if row}
-          <p class="meta">
-            <span>{row.provider.label}</span>
-            {#if taskTitle && taskTitle !== row.folder_name}<span>{taskTitle}</span>{/if}
-            <span title={row.folder_display}>{row.folder_name || row.folder_display}</span>
-            {#if sessionState}<span class="state" data-state={sessionState.kind}
-                >{#if working}<Shimmer text={stateLabel(sessionState)} />{:else}{stateLabel(
-                    sessionState,
-                  )}{/if}</span
-              >{/if}
-          </p>
-        {/if}
-      </div>
-    </div>
-    {#if row}
-      <div class="tools">
-        {#if onreview && reviewer && agentKind(row.provider) !== reviewer.agent}
-          <Button
-            variant="secondary"
-            size="compact"
-            disabled={working || pending}
-            onclick={() => onreview(reviewer.agent)}
-            ><ProviderMark provider={reviewer.mark} size={14} />{m.agent_review_with({
-              agent: reviewer.label,
-            })}</Button
-          >
-        {/if}
-        <Menu
-          label={m.agent_more()}
-          trigger={moreTrigger}
-          triggerClass="session-more"
-          align="end"
-          entries={menu}
-          onselect={choose}
-        />
-      </div>
-    {/if}
-  </header>
+  <SessionHeader
+    provider={row?.provider ?? null}
+    title={row?.title || m.agent_working_title()}
+    state={sessionState}
+    ontitle={edit}
+    editing={editTitle ? renaming : undefined}
+    facts={row ? facts : undefined}
+    tools={row ? tools : undefined}
+  />
+  {#snippet renaming()}<form class="rename" onsubmit={(event) => void rename(event)}>
+      <input
+        aria-label={m.agent_title()}
+        bind:this={titleEditor}
+        bind:value={title}
+        maxlength="160"
+      />
+      <Button type="submit" size="compact" disabled={!title.trim() || pending}
+        >{m.agent_save()}</Button
+      >
+    </form>{/snippet}
+  {#snippet facts()}{#if row}<SessionOptions
+        capabilities={row.capabilities}
+        model={row.model_label || null}
+        mode={row.mode}
+        effort={row.effort}
+        folder={{ name: row.folder_name, path: row.folder_display }}
+        onfolder={untouched ? () => void chooseFolder() : undefined}
+        disabled={pending}
+        onchange={(key, value) => void configure(key, value)}
+      />{/if}{/snippet}
+  {#snippet tools()}{#if row}
+      {#if onreview && reviewer && agentKind(row.provider) !== reviewer.agent}
+        <Button
+          variant="secondary"
+          size="compact"
+          disabled={working || pending}
+          onclick={() => onreview(reviewer.agent)}
+          ><ProviderMark provider={reviewer.mark} size={14} />{m.agent_review_with({
+            agent: reviewer.label,
+          })}</Button
+        >
+      {/if}
+      <Menu label={m.agent_more()} control={more} align="end" entries={menu} onselect={choose} />
+    {/if}{/snippet}
 
   {#if row && focus}
     {@const connection = focus}
@@ -501,14 +507,6 @@
           }[sent]()}
         </p>
       {/if}
-      {#snippet options()}<SessionOptions
-          capabilities={row.capabilities}
-          model={row.model_label || null}
-          mode={row.mode}
-          effort={chosenEffort}
-          disabled={pending}
-          onchange={(key, value) => void configure(key, value)}
-        />{/snippet}
       <Composer
         provider={row.provider.label}
         folder={row.folder_display}
@@ -519,7 +517,7 @@
         canSend={sendable && !pending}
         images={row.capabilities.images}
         bind:focusEditor={editor}
-        settings={options}
+        initial={draft}
         sendLabel={working
           ? row.capabilities.steer
             ? m.agent_steer()
@@ -546,113 +544,6 @@
   .dropping {
     outline: 2px solid var(--color-ring);
     outline-offset: -2px;
-  }
-
-  header {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 16px;
-    min-block-size: 76px;
-    padding: 19px 100px 19px 24px;
-    border-block-end: 1px solid var(--color-border);
-  }
-
-  .identity {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    gap: 12px;
-    min-inline-size: 0;
-  }
-
-  .mark {
-    display: grid;
-    flex: none;
-    inline-size: 36px;
-    block-size: 36px;
-    border-radius: var(--radius-control-compact);
-    background: var(--color-fill);
-    place-items: center;
-  }
-
-  .titles {
-    display: grid;
-    gap: 2px;
-    min-inline-size: 0;
-  }
-
-  h1 {
-    min-inline-size: 0;
-    margin: 0;
-    overflow: hidden;
-    font-size: var(--text-reading);
-    font-weight: 650;
-    line-height: 20px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .meta {
-    display: flex;
-    min-inline-size: 0;
-    margin: 0;
-    overflow: hidden;
-    color: var(--color-muted);
-    font-size: var(--text-label);
-    line-height: 16px;
-    white-space: nowrap;
-  }
-
-  .meta > span {
-    min-inline-size: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .meta > span + span::before {
-    content: "·";
-    padding-inline: 6px;
-    color: var(--color-faint);
-  }
-
-  .state[data-state="needs_you"] {
-    color: var(--color-accent);
-    font-weight: 600;
-  }
-
-  .state[data-state="failed"] {
-    color: var(--color-danger);
-  }
-
-  .tools {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .tools :global(.session-more) {
-    display: grid;
-    inline-size: 30px;
-    block-size: 30px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: transparent;
-    color: var(--color-muted);
-    place-items: center;
-  }
-
-  .tools :global(.session-more:hover),
-  .tools :global(.session-more[data-state="open"]) {
-    background: var(--color-fill-hover);
-    color: var(--color-text);
-  }
-
-  .tools :global(.session-more:focus-visible) {
-    outline: 2px solid var(--color-ring);
-    outline-offset: 0;
   }
 
   .rename {
