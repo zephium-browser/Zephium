@@ -395,11 +395,11 @@
           value={find.text()}
           oninput={(event) => find.setText(event.currentTarget.value)}
           onkeydown={(event) => {
-            if (event.isComposing) return;
+            if (isComposing(event)) return;
             if (event.key === "Enter") {
               event.preventDefault();
               find.step(!event.shiftKey, tabs.activeId());
-            } else if (event.key === "Escape" && !isComposing(event)) {
+            } else if (event.key === "Escape") {
               event.preventDefault();
               find.hide();
             }
