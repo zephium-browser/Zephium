@@ -1,9 +1,8 @@
 import { expect, test } from "vitest";
 import type { WorkEnvironmentSnapshot, WorkRuntimeProjection } from "$shared/ipc/bindings";
 import { environmentStages } from "../lib/project-environment-board";
-import { environmentBoards } from "../lib/project-environment";
-import { requestDress } from "../lib/project-environment-thread";
-import { deskFolds } from "../lib/run/fold";
+import { environmentRequests } from "../lib/project-environment-thread";
+import { deskRuns } from "../lib/run/fold";
 import { projection, snapshot } from "./environment-fixtures";
 
 /** A ULID asked `minutes` after the hour the desk was drawn in. */
@@ -54,54 +53,50 @@ function thread(status: WorkRuntimeProjection["executions"][number]["status"] = 
 const SECOND = `request:objective-card:${B}`;
 const LAST = `request:objective-card:${C}`;
 
-test("a desk folds every finished run but the newest, unless opened again", () => {
+test("a desk lists every request of its works as a run, oldest first, by when it was asked", () => {
   const { scene, objectives } = thread();
-  expect([...deskFolds(scene, objectives)]).toEqual(["objective-card", SECOND]);
-  expect([...deskFolds(scene, objectives, new Set(["objective-card"]))]).toEqual([SECOND]);
-  // The newest request still running folds the ones under it and stays open itself.
+  const runs = deskRuns(scene, objectives);
+  expect(runs.map((run) => run.card)).toEqual(["objective-card", SECOND, LAST]);
+  expect(runs.map((run) => run.request)).toEqual([
+    "Compare quiet keyboards",
+    "Show me the quietest one",
+    "And the wireless ones",
+  ]);
+  expect(runs[0]!.at).toBeLessThan(runs[1]!.at);
+  expect(runs.every((run) => run.work === "objective" && !run.live)).toBe(true);
+  // The one still running says so; the others stay settled.
   const running = thread("running");
-  expect([...deskFolds(running.scene, running.objectives)]).toEqual(["objective-card", SECOND]);
-});
-
-test("runs whose ids tell no time fold in the order they were asked", () => {
-  const { scene, objectives } = thread();
-  const state = objectives.get("objective")!;
-  for (const [index, run] of state.executions.entries()) run.id = `run-${index}`;
-  const plain: WorkEnvironmentSnapshot = {
-    ...scene,
-    elements: scene.elements.map((element) =>
-      "execution" in element.reference && element.reference.execution === A
-        ? { ...element, reference: { ...element.reference, execution: "run-0" } }
-        : element,
-    ),
-  };
-  expect([...deskFolds(plain, objectives)]).toEqual([
-    "objective-card",
-    "request:objective-card:run-1",
+  expect(deskRuns(running.scene, running.objectives).map((run) => run.live)).toEqual([
+    false,
+    false,
+    true,
   ]);
 });
 
-test("a folded request keeps only its light form, and opening it draws the run again", () => {
+test("runs whose ids tell no time keep the order they were asked in", () => {
   const { scene, objectives } = thread();
-  const open = environmentStages(scene, objectives);
-  const folded = environmentStages(scene, objectives, { folded: new Set(["objective-card"]) });
-  const [whole, light] = [open[0]!, folded[0]!];
-  expect(whole.light).toBeUndefined();
-  expect(Object.keys(whole.lane.rects).length).toBeGreaterThan(1);
-  expect(light.light).toMatchObject({ request: "Compare quiet keyboards", settled: true });
-  expect(Object.keys(light.lane.rects)).toEqual(["objective-card"]);
-  expect([light.objects, light.parts, light.inputs, light.board.blocks]).toEqual([[], [], [], []]);
-  expect(light.reply).toBeUndefined();
-  expect(light.sources).toBeUndefined();
-  // Nothing of the run is drawn, and its request carries the light form.
-  expect(environmentBoards(folded).filter((item) => item.id.startsWith("result"))).toEqual([]);
-  expect(requestDress(folded).get("objective-card")?.light).toBe(light.light);
-  // The folded lane is shorter, so the requests under it rise.
-  expect(folded[1]!.place.y).toBeLessThan(open[1]!.place.y);
+  const state = objectives.get("objective")!;
+  for (const [index, run] of state.executions.entries()) run.id = `run-${index}`;
+  expect(deskRuns(scene, objectives).map((run) => run.card)).toEqual([
+    "objective-card",
+    "request:objective-card:run-1",
+    "request:objective-card:run-2",
+  ]);
 });
 
-test("a request whose run still goes never folds, whatever it is asked", () => {
-  const { scene, objectives } = thread("running");
-  const stages = environmentStages(scene, objectives, { folded: new Set([LAST]) });
-  expect(stages.at(-1)!.light).toBeUndefined();
+test("a desk's flow draws only its open request, from where the flow starts it", () => {
+  const { scene, objectives } = thread();
+  const at = { x: 400, y: 1200 };
+  const stages = environmentStages(scene, objectives, { flow: { card: SECOND, at } });
+  expect(stages.map((stage) => stage.card)).toEqual([SECOND]);
+  expect(stages[0]!.place).toMatchObject(at);
+  // The follow-up drawn alone still has its own request card.
+  expect(environmentRequests(stages).items.map((item) => item.id)).toEqual([SECOND]);
+  // A search open draws no request at all.
+  expect(environmentStages(scene, objectives, { flow: { card: null, at } })).toEqual([]);
+});
+
+test("a malformed desk with no works lists no runs", () => {
+  const { scene } = thread();
+  expect(deskRuns(scene, new Map())).toEqual([]);
 });

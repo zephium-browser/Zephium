@@ -1,21 +1,33 @@
 <script lang="ts">
+  import type { CanvasSearchGroup, DeskFlow } from "$shared/canvas";
+  import type { CanvasKeyboard } from "$shared/canvas/host";
   import type { HomeModel, ThreadView } from "$domain/home";
   import HomeSearchGroups from "../components/HomeSearchGroups.svelte";
 
   let {
     home,
     threads,
-    onstep,
+    onflow,
     onoverview,
   }: {
     home: HomeModel;
     threads: readonly ThreadView[];
-    onstep: (step: -1 | 1) => void;
+    onflow: (open: string | null) => void;
     onoverview: (overview: boolean) => void;
   } = $props();
+  const seen = (flow: DeskFlow) => {
+    onflow(flow.open);
+    return "";
+  };
 </script>
 
-{#snippet none()}{/snippet}
+{#snippet drawn(
+  _groups: readonly CanvasSearchGroup[],
+  _keyboard: CanvasKeyboard,
+  _first: string | null,
+  _open: boolean,
+  flow: DeskFlow,
+)}{seen(flow)}{/snippet}
 
 <div class="stage">
   <HomeSearchGroups
@@ -32,18 +44,17 @@
       mark: () => null,
       saved: () => null,
       threads,
-      current: threads.at(-1)?.id ?? null,
       overview: false,
       fit: 0,
       onoverview,
-      onstep,
       ledger: async () => null,
     }}
+    work={{ boxes: [], runs: [], open: null }}
     onfield={() => {}}
     focus={() => {}}
     top={0}
     bottom={0}
-    children={none}
+    children={drawn}
   />
 </div>
 

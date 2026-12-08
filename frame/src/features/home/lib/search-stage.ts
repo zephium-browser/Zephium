@@ -17,16 +17,13 @@ export type HomeSearchStage = {
   onintent: (intent: HomeIntent) => void;
   mark: (place: Place) => ImageData | null;
   saved: (search: string) => SearchMark | null;
-  /** The desk's threads, oldest first, and the one drawn open. */
+  /** The desk's threads, oldest first. */
   threads: readonly ThreadView[];
-  current: string | null;
   /** Every thread stands as its card; the camera takes them all in. */
   overview: boolean;
   /** Counted each time the whole desk should be framed. */
   fit: number;
   onoverview: (overview: boolean) => void;
-  /** Goes to the moment before or after the one in front, along the spine. */
-  onstep: (step: -1 | 1) => void;
   ledger: (moment: string) => Promise<readonly LedgerEntry[] | null>;
   /** Lays an engine's own page inside its moment while the engine asks the person to choose. */
   well?: EngineWell | null;

@@ -27,13 +27,14 @@ import storedDesk from "./fixtures/legacy-desk.json";
 const desk = storedDesk as WorkEnvironmentSnapshot;
 const { profile } = desk;
 const search = "sample-search";
-const searchNode = `desk-search:${search}`;
 const earlier = "01M00000000000000000000001";
 const earlierRequest = "List the supplies for the sample desk";
 const schedule = "01M00000000000000000000002";
 const scheduleRequest = "Compare the afternoon hours for the two sample rooms";
 const savedAnswer = "Schedule hours";
 const newestAnswer = "Earlier reply";
+const followUp = "Find an alternate time";
+const reopen = (request: string) => `${request}. Reopen this thread here.`;
 const foldedRun = new Set(["schedule-answer", "schedule-plan", "schedule-checklist"]);
 const answer = "Both sample rooms are available.";
 const checklistItem = "Review the sample checklist";
@@ -186,7 +187,7 @@ async function setup(initial = desk) {
         ]),
         spec: {
           ...execution(scheduleSecond, "completed").spec,
-          request: "Find an alternate time",
+          request: followUp,
         },
       },
     ],
@@ -222,7 +223,8 @@ async function setup(initial = desk) {
         ...wireSearch({
           id: search,
           text: "Sample references",
-          at: Date.now(),
+          // Asked before the desk's agent runs: the newest run is the agent's follow-up.
+          at: Date.UTC(2026, 0, 5),
           changes: [
             first(1, null, [
               also("Sample A", "a.example.test"),
@@ -355,6 +357,11 @@ async function setup(initial = desk) {
   return { screen: await mountDesk(initial), reads, additions };
 }
 
+/** Opens a folded run from its stack, wherever it stands on the canvas. */
+function reopenRun(screen: { getByRole: typeof page.getByRole }, name: string) {
+  (screen.getByRole("button", { name, exact: true }).element() as HTMLElement).click();
+}
+
 function card(container: HTMLElement, id: string) {
   return container.querySelector<HTMLElement>(
     `.work-canvas .svelte-flow__node[data-id="${CSS.escape(id)}"]`,
@@ -467,12 +474,13 @@ test("selecting a request or answer deliberately targets its objective", async (
     return true;
   });
   const create = vi.spyOn(session, "create").mockResolvedValue(false);
-  // A reopened desk keeps its newest run open and folds the one before it.
+  // A reopened desk keeps its newest run open and folds every other to its stack.
   await expect
     .element(screen.getByRole("heading", { name: newestAnswer, exact: true }))
     .toBeVisible();
   expect(screen.getByRole("heading", { name: savedAnswer, exact: true }).query()).toBeNull();
-  emitNativeEvent("uiCommand", "desk.fit");
+  // An earlier request opens from its stack, wherever it stands; picked, it is the one the field asks.
+  reopenRun(screen, reopen(earlierRequest));
   await screen.getByText(earlierRequest, { exact: true }).click();
   const field = await switchToAgent(screen);
   await expect.element(field).toHaveAttribute("placeholder", "Message Zephium…");
@@ -483,6 +491,7 @@ test("selecting a request or answer deliberately targets its objective", async (
   await expect.poll(() => continued.mock.calls).toEqual([[earlier, words]]);
   await expect.element(field).toHaveValue("");
 
+  reopenRun(screen, reopen(followUp));
   await screen.getByRole("heading", { name: newestAnswer, exact: true }).click();
   await expect.element(field).toHaveAttribute("placeholder", "Message Zephium…");
   const next = "Show the schedule for both rooms.";
@@ -497,23 +506,25 @@ test("selecting a request or answer deliberately targets its objective", async (
   await screen.unmount();
 });
 
-test("legacy desks open on their moment in front, not the far camera they saved, and Fit keeps every card in view", async () => {
+test("legacy desks open on their newest run, not the far camera they saved, and Fit keeps every card in view", async () => {
   await page.viewport(1440, 900);
   const { screen } = await setup();
   const level = () => screen.container.querySelector("[data-work-zoom-slot] button")?.textContent;
   expect(desk.view.zoom_milli).toBeLessThan(600);
-  await expect.poll(() => parseInt(level() ?? "0", 10)).toBeGreaterThanOrEqual(60);
+  await expect.poll(() => parseInt(level() ?? "0", 10)).toBeGreaterThanOrEqual(80);
   await expect.element(screen.getByText(noteTitle, { exact: true })).toBeVisible();
-  await expect.element(screen.getByText("Sample references", { exact: true })).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: "Sample A", exact: true })).toBeVisible();
-  // Reopened, the newest run stays open and the run before it folds to its words.
+  // Reopened, the newest run stays open; the search and the earlier runs stand as their stacks.
   await expect
     .element(screen.getByRole("heading", { name: newestAnswer, exact: true }))
     .toBeVisible();
   expect(screen.getByRole("heading", { name: savedAnswer, exact: true }).query()).toBeNull();
-  const drawn = desk.elements
-    .filter(({ id }) => !foldedRun.has(id))
-    .map(({ id }) => (id === "saved-search" ? searchNode : id));
+  for (const request of ["Sample references", earlierRequest, scheduleRequest])
+    await expect
+      .element(screen.getByRole("button", { name: reopen(request), exact: true }))
+      .toBeVisible();
+  expect(screen.getByRole("button", { name: "Sample A", exact: true }).query()).toBeNull();
+  const folded = new Set([...foldedRun, "saved-search", "old-request", "schedule-request"]);
+  const drawn = desk.elements.filter(({ id }) => !folded.has(id)).map(({ id }) => id);
   await expect
     .poll(() => {
       const boxes = drawn.map((id) => card(screen.container, id)?.getBoundingClientRect());
@@ -539,15 +550,14 @@ test("legacy desks open on their moment in front, not the far camera they saved,
           .at(-1)?.placements;
         return (
           !!saved &&
-          drawn.length === saved.length &&
-          // The spine owns the search's place; what it saves is the drawn map, not the legacy box.
-          saved.some(
-            (place) => place.element === "saved-search" && place.width > 280 && place.height > 160,
-          ) &&
+          drawn.every((id) => saved.some((place) => place.element === id)) &&
           saved.some((place) => place.element === "sample-checklist" && place.width >= 320) &&
-          saved.every((place, index) =>
-            saved.slice(0, index).every((other) => !overlaps(place, other, -1)),
-          )
+          // Folded runs keep the places they had; only what is drawn must stand apart.
+          saved
+            .filter((place) => drawn.includes(place.element))
+            .every((place, index, shown) =>
+              shown.slice(0, index).every((other) => !overlaps(place, other, -1)),
+            )
         );
       },
       { timeout: 5000 },
@@ -612,8 +622,10 @@ test("blocks from the island land in free room beside an answer, never on it", a
     },
   };
   const { screen } = await setup(answerDesk);
-  // The run before the newest opens folded; opened, its answer draws again.
-  await screen.getByRole("button", { name: "Show the run" }).click();
+  // The run before the newest stands as its stack; reopened, its answer draws again.
+  const earlierRun = screen.getByRole("button", { name: reopen(scheduleRequest), exact: true });
+  await expect.element(earlierRun, { timeout: 10_000 }).toBeInTheDocument();
+  (earlierRun.element() as HTMLElement).click();
   await expect
     .element(screen.getByRole("heading", { name: savedAnswer, exact: true }))
     .toBeVisible();

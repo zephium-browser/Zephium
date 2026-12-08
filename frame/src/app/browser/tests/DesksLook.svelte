@@ -1,10 +1,9 @@
 <script lang="ts">
   import "$styles/global.css";
-  import { loadNewTabSearch } from "$features/search";
-  import { DeskToast, loadDesksOverview, loadMovePicker, loadSuggestChip } from "$features/desks";
+  import { DeskToast, loadDesksOverview, loadMovePicker } from "$features/desks";
   import LazyView from "$shared/ui/LazyView";
 
-  let { scene }: { scene: "overview" | "picker" | "suggest" } = $props();
+  let { scene }: { scene: "overview" | "picker" } = $props();
   const rows = ["Lisbon in March", "standing desk under 400", "Kitchen", "Taxes 2026"];
   let stage = $state<HTMLElement>();
   const cards = [
@@ -19,23 +18,7 @@
     {#each rows as row (row)}<p>{row}</p>{/each}
   </aside>
   <div class="stage" bind:this={stage}>
-    {#if scene === "suggest"}
-      <div class="field">
-        <LazyView loader={loadNewTabSearch} loadingLabel="" failureLabel="failed" retryLabel="retry"
-          >{#snippet children(Search)}<Search
-              tabId="tab"
-              loadMenu={() => import("$shared/ui/Menu")}
-            >
-              {#snippet below()}<LazyView
-                  loader={loadSuggestChip}
-                  loadingLabel=""
-                  failureLabel="failed"
-                  retryLabel="retry">{#snippet children(Chip)}<Chip />{/snippet}</LazyView
-                >{/snippet}
-            </Search>{/snippet}</LazyView
-        >
-      </div>
-    {:else if scene === "picker"}
+    {#if scene === "picker"}
       {#each cards as card (card.title)}
         <div
           class="card"
@@ -94,19 +77,6 @@
     background-color: var(--color-canvas);
     background-image: radial-gradient(var(--ground-dot) 1px, transparent 1.2px);
     background-size: 22px 22px;
-  }
-
-  .field {
-    position: absolute;
-    inset-block-start: 96px;
-    inset-inline: 0;
-    display: flex;
-    justify-content: center;
-  }
-
-  .field > :global(*) {
-    inline-size: 560px;
-    block-size: 50px;
   }
 
   .card {

@@ -192,10 +192,12 @@
         const from = deskFollow.recent();
         if (from && from.moment !== arrived) nodes.set(arrived, from.node);
         const joined = from && threadOf.get(from.moment);
-        host.foldUnder(arrived, front, (search) => !!joined && threadOf.get(search) === joined);
+        // On a desk the flow folds every run but the open one; Home folds by its own rule.
+        if (!integrated)
+          host.foldUnder(arrived, front, (search) => !!joined && threadOf.get(search) === joined);
         overview = false;
       }
-      host.sweep((entry) => arrivals.get(entry.id) ?? 0, front, inOpenThread);
+      if (!integrated) host.sweep((entry) => arrivals.get(entry.id) ?? 0, front);
     });
   });
   let days = $derived(deskDays(model));
@@ -231,27 +233,6 @@
       spine.threads.flatMap((thread) => thread.moments.map((one) => [one.id, thread.id] as const)),
     ),
   );
-  const current = $derived(
-    (front.lead && threadOf.get(front.lead)) || spine.threads.at(-1)?.id || null,
-  );
-  // On the desk the thread drawn open shows its maps whole; only threads on the spine fold.
-  const inOpenThread = (search: string) => !!integrated && threadOf.get(search) === current;
-  const openMoments = $derived(
-    integrated
-      ? (spine.threads
-          .find((thread) => thread.id === current)
-          ?.moments.map((one) => one.id)
-          .join(" ") ?? "")
-      : "",
-  );
-  $effect(() => {
-    const host = maps;
-    const moments = openMoments;
-    if (!host || !moments) return;
-    untrack(() => {
-      for (const id of moments.split(" ")) host.unfold(id);
-    });
-  });
   let overview = $state(false);
   let fit = $state(0);
   // An engine's own page shows inside its moment only on a desk native keeps.
@@ -273,12 +254,6 @@
         if (one.id === id) maps?.unfold(search);
         else if (!maps?.held(search, tabs.activeId())) maps?.fold(search);
     front.show(moment ?? thread.moments.at(-1)!.id);
-  }
-  function step(by: -1 | 1) {
-    const order = spine.threads.flatMap((thread) => thread.moments).toSorted((a, b) => a.at - b.at);
-    const at = order.findIndex((one) => one.id === front.lead);
-    const next = order[at < 0 ? order.length - 1 : at + by];
-    if (next) openThread(next.thread, next.id);
   }
   $effect(() => {
     if (home.ready())
@@ -747,15 +722,12 @@
         mark,
         saved: home.searchMark,
         threads: spine.threads,
-        current,
         overview,
         fit,
         onoverview: (next) => {
           overview = next;
           if (next) fit++;
-          else if (current) openThread(current, front.lead ?? undefined);
         },
-        onstep: step,
         well,
         ledger: async (moment) => {
           if (!desk) return null;

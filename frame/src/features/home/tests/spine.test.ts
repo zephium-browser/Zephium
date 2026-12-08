@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { MomentView, ThreadView } from "$shared/ipc/bindings";
-import { overlaps } from "$shared/canvas";
-import { loadMaps, threads, type HomeModel, type MapSearch } from "$domain/home";
+import { FLOW, foldedOrder, openRun, overlaps } from "$shared/canvas";
+import {
+  loadMaps,
+  threads,
+  type HomeModel,
+  type MapSearch,
+  type ThreadView as DeskThread,
+} from "$domain/home";
 import { wireSearch } from "$shared/testing/home-wire";
 import { mapSearchWire, TIDES } from "$shared/testing/map-wire";
-import { FOLLOW, spine, trailStop, type SpineView } from "../lib/spine";
+import { AGENT_RUN, spine, trailStop, type SpineView } from "../lib/spine";
 import type { HomeNode } from "../lib/layout";
 import { mapKeys } from "../lib/map/keys";
 import { mapLayout } from "../lib/map/layout";
@@ -21,7 +27,7 @@ function joined(ids: readonly string[]) {
     query: id,
     engine: null,
     agent: null,
-    at: index + 1,
+    at: fixture.NOW - (ids.length - index) * 60_000,
     map_ref: null,
     result_ref: null,
     source_moment: index ? ids[index - 1]! : null,
@@ -39,12 +45,17 @@ function joined(ids: readonly string[]) {
   return { native: [thread], nodes };
 }
 
+/** The desk as the flow draws it: the run picked open, else the newest; every other folded. */
 function desk(
   model: HomeModel,
-  view: Partial<SpineView> = {},
+  view: Partial<SpineView> & { picked?: string | null } = {},
   held: ReturnType<typeof joined> | null = null,
 ) {
   const { threads: all } = threads.deskThreads(model, held?.native ?? null, held?.nodes);
+  const runs = all.flatMap((thread) =>
+    thread.moments.map((moment) => ({ key: moment.id, at: moment.at })),
+  );
+  const run = view.overview ? null : openRun(runs, view.picked ?? null);
   const laid = spine([model.today, ...model.earlier], {
     expanded: new Set(),
     shown: new Set(),
@@ -52,15 +63,16 @@ function desk(
     lead: null,
     marked: null,
     threads: all,
-    current: null,
+    run,
+    folded: foldedOrder(runs, run),
     overview: false,
     ...view,
   });
-  return { threads: all, laid };
+  return { threads: all, runs, run, laid };
 }
 const trails = (nodes: readonly HomeNode[]) =>
   nodes.filter((node): node is Extract<HomeNode, { kind: "trail" }> => node.kind === "trail");
-/** Where the column of stacks ends on the right: its widest thread or kept page. */
+/** Where the column of stacks ends on the right. */
 const columnEnd = (nodes: readonly HomeNode[]) =>
   Math.max(
     ...nodes
@@ -68,179 +80,141 @@ const columnEnd = (nodes: readonly HomeNode[]) =>
       .map((node) => node.box.x + node.box.width),
   );
 
-describe("the desk's time spine", () => {
-  it("folds every earlier thread into a stack, one column left of the open thread, newest at the top", () => {
-    const { threads: all, laid } = desk(fixture.today());
+describe("the desk's one run open", () => {
+  it("opens the newest run and folds every other into one column of stacks, newest at the top", () => {
+    const { runs, run, laid } = desk(fixture.today());
     const cards = trails(laid.nodes);
-    const newest = all.at(-1)!;
-    expect(cards.map((card) => card.thread.id)).toEqual(
-      all
-        .slice(0, -1)
-        .map((thread) => thread.id)
-        .toReversed(),
+    expect(run).toBe(runs.toSorted((a, b) => b.at - a.at)[0]!.key);
+    expect(cards.map((card) => card.thread.moments[0]!.id)).toEqual(
+      foldedOrder(runs, run).filter((key) => cards.some((card) => card.thread.id === key)),
     );
-    expect(cards.some((card) => card.current)).toBe(false);
+    expect(cards.length).toBeGreaterThan(1);
+    expect(new Set(cards.map((card) => card.box.width))).toEqual(new Set([FLOW.stack.width]));
+    expect(new Set(cards.map((card) => card.box.height))).toEqual(new Set([FLOW.stack.height]));
     expect(new Set(cards.map((card) => card.box.x)).size).toBe(1);
     for (let index = 1; index < cards.length; index++)
       expect(cards[index]!.box.y).toBeGreaterThan(
         cards[index - 1]!.box.y + cards[index - 1]!.box.height,
       );
-    const root = laid.lanes[newest.moments[0]!.id]!.head;
-    expect(columnEnd(laid.nodes)).toBeLessThan(root.x);
-    expect(cards[0]!.box.y).toBe(root.y);
-    expect(laid.nodes.some((node) => node.kind === "chip" || node.kind === "folded")).toBe(false);
+    expect(columnEnd(laid.nodes)).toBe(laid.anchor.x - FLOW.aside);
+    expect(laid.nodes.some((node) => node.id === `f:${run}` && node.kind === "lines")).toBe(true);
   });
 
-  it("stacks the other threads beside the thread opened instead", () => {
+  it("opens the run picked by hand instead, folding the newest with the rest", () => {
     const model = fixture.today();
     const before = desk(model);
-    const opened = before.threads[0]!;
-    const after = desk(model, { current: opened.id });
-    const cards = trails(after.laid.nodes);
-    expect(cards.map((card) => card.thread.id)).toEqual(
-      before.threads
-        .slice(1)
-        .map((thread) => thread.id)
-        .toReversed(),
+    const picked = before.runs.find((one) => one.key !== before.run)!.key;
+    const after = desk(model, { picked });
+    expect(after.run).toBe(picked);
+    expect(trails(after.laid.nodes).map((card) => card.thread.moments[0]!.id)).toContain(
+      before.run,
     );
-    const root = after.laid.lanes[opened.moments[0]!.id]!.head;
-    expect(columnEnd(after.laid.nodes)).toBeLessThan(root.x);
-    expect(after.laid.lanes[opened.moments[0]!.id]).toBeDefined();
-    expect(after.laid.lanes[before.threads.at(-1)!.moments[0]!.id]).toBeUndefined();
+    expect(after.laid.lanes[picked]).toBeDefined();
+    expect(after.laid.lanes[before.run!]).toBeUndefined();
   });
 
-  it("never lays two things over each other, whichever thread is open", () => {
+  it("never lays two things over each other, whichever run is open", () => {
     const model = fixture.today();
-    for (const thread of desk(model).threads) {
-      const { laid } = desk(model, { current: thread.id });
+    for (const { key } of desk(model).runs) {
+      const { laid } = desk(model, { picked: key });
       const cards = trails(laid.nodes).map((card) => card.box);
       const placed = laid.stops
         .filter((stop) => !stop.id.startsWith("tr:"))
         .map((stop) => stop.rect);
       for (const card of cards)
         for (const rect of placed)
-          expect(overlaps(card, rect), `${thread.id} card over a place`).toBe(false);
+          expect(overlaps(card, rect), `${key} stack over a place`).toBe(false);
     }
   });
 
-  it("keeps a moment the person moved by hand exactly where they put it, the stacks beside it", () => {
+  it("keeps a run the person moved by hand where they put it, the stacks beside it", () => {
     const model = fixture.today();
-    const { threads: all } = desk(model);
-    const moment = all.at(-1)!.moments[0]!.id;
-    const free = desk(model).laid;
+    const { run } = desk(model);
     const put = { x: 4000, y: 900 };
     const { laid } = desk(model, {
-      pinned: (thing) => (thing.search === moment ? put : undefined),
+      pinned: (thing) => (thing.search === run ? put : undefined),
     });
-    expect(laid.nodes.find((node) => node.id === `s:${moment}`)?.box).toMatchObject(put);
-    const head = laid.lanes[moment]!.head;
-    const first = trails(laid.nodes)[0]!;
-    expect(columnEnd(laid.nodes)).toBeLessThan(head.x);
-    expect(trails(laid.nodes).map((one) => one.box.y - first.box.y)).toEqual(
-      trails(free.nodes).map((one) => one.box.y - trails(free.nodes)[0]!.box.y),
-    );
+    expect(laid.nodes.find((node) => node.id === `s:${run}`)?.box).toMatchObject(put);
+    expect(columnEnd(laid.nodes)).toBeLessThan(laid.lanes[run!]!.head.x);
   });
 
-  it("grows a follow-up right of everything before it, level with the node it was asked from", () => {
+  it("opens a follow-up where the run before it stood, that one the top stack", () => {
     const model = fixture.home([fixture.raycast(), fixture.stripe()]);
     const [older, newer] = threads
       .deskThreads(model, null)
       .threads.map((thread) => thread.moments[0]!.id);
-    const { threads: all, laid } = desk(model, {}, joined([older!, newer!]));
-    expect(all).toHaveLength(1);
-    expect(all[0]!.moments.map((one) => one.from?.moment ?? null)).toEqual([null, older]);
-    expect(trails(laid.nodes)).toEqual([]);
-    const first = laid.lanes[older!]!;
-    const source = laid.stops.find((stop) => stop.id === `s:${older}`)!.rect;
-    const head = laid.nodes.find((node) => node.id === `s:${newer}`)!.box;
-    expect(head.x).toBeGreaterThan(first.box.x + first.box.width);
-    expect(Math.abs(head.y + head.height / 2 - (source.y + source.height / 2))).toBeLessThanOrEqual(
-      8,
-    );
-    expect(laid.nodes.some((node) => node.id === `f:${newer}` && node.kind === "lines")).toBe(true);
+    const { run, laid } = desk(model, {}, joined([older!, newer!]));
+    expect(run).toBe(newer);
+    expect(trails(laid.nodes).map((card) => card.thread.moments[0]!.id)).toEqual([older]);
+    expect(laid.lanes[older!]).toBeUndefined();
+    expect(laid.anchor).toEqual({ x: 0, y: 0 });
   });
 
-  it("stands every thread as its card in the overview, the current one marked", () => {
-    const { threads: all, laid } = desk(fixture.today(), { overview: true });
-    const cards = trails(laid.nodes);
-    expect(cards).toHaveLength(all.length);
-    expect(laid.nodes.some((node) => node.kind === "request")).toBe(false);
-    const marked = desk(fixture.today(), { overview: true, current: all[1]!.id }).laid;
-    expect(
-      trails(marked.nodes)
-        .filter((card) => card.current)
-        .map((card) => card.thread.id),
-    ).toEqual([all[1]!.id]);
-    expect(laid.first).toBe(trailStop(all.at(-1)!.id));
-  });
-
-  it("wraps a long overview into rows that read oldest first, with arrows across them", () => {
-    const { threads: all, laid } = desk(fixture.busy(), { overview: true });
+  it("stands every run as its stack in the overview, as a page read along its rows", () => {
+    const { laid } = desk(fixture.busy(), { overview: true });
     const cards = trails(laid.nodes);
     expect(cards.length).toBeGreaterThan(12);
-    const rows = [...new Set(cards.map((card) => card.box.y))].sort((a, b) => a - b);
-    expect(rows.length).toBeGreaterThan(1);
-    const xs = laid.nodes.map((node) => node.box.x + node.box.width);
-    const ys = laid.nodes.map((node) => node.box.y + node.box.height);
-    const span = Math.max(...xs) - Math.min(...laid.nodes.map((node) => node.box.x));
-    const tall = Math.max(...ys) - Math.min(...laid.nodes.map((node) => node.box.y));
-    expect(span / tall).toBeLessThan(4);
+    expect(laid.nodes.some((node) => node.kind === "request" || node.kind === "map")).toBe(false);
+    expect(new Set(cards.map((card) => card.box.y)).size).toBeGreaterThan(1);
     for (const [index, card] of cards.entries())
       for (const other of cards.slice(index + 1)) expect(overlaps(card.box, other.box)).toBe(false);
-    expect(cards[0]!.thread.id).toBe(all[0]!.id);
-    const first = laid.stops.find((stop) => stop.id === trailStop(all[0]!.id))!;
-    expect(first.moves.down).toBeDefined();
-    // Without the overview the stacks stay one column.
-    const plain = trails(desk(fixture.busy()).laid.nodes);
-    expect(new Set(plain.map((card) => card.box.x)).size).toBe(1);
+    expect(laid.stops.find((stop) => stop.id === cards[0]!.id)!.moves.down).toBeDefined();
   });
 
-  it("draws one search alone with no spine at all", () => {
+  it("draws one search alone with no stacks at the origin", () => {
     const { laid } = desk(fixture.home([fixture.raycast()]));
     expect(trails(laid.nodes)).toEqual([]);
-    expect(laid.lanes["q-raycast"]!.box.y).toBe(0);
+    expect(laid.anchor).toEqual({ x: 0, y: 0 });
+    expect(laid.lanes["q-raycast"]).toBeDefined();
   });
 
-  it("walks the stacks with the arrows and steps right into the thread open beside them", () => {
-    const { threads: all, laid } = desk(fixture.today());
+  it("walks the stacks with the arrows and steps right into the open run", () => {
+    const { run, laid } = desk(fixture.today());
+    const cards = trails(laid.nodes).map((card) => card.id);
     const stop = (id: string) => laid.stops.find((one) => one.id === id)!;
-    const newest = trailStop(all.at(-2)!.id);
-    const root = `s:${all.at(-1)!.moments[0]!.id}`;
-    expect(laid.stops.some((one) => one.id === trailStop(all.at(-1)!.id))).toBe(false);
-    expect(stop(newest).moves).toMatchObject({ right: root, down: trailStop(all.at(-3)!.id) });
-    expect(stop(newest).moves.up).toBeUndefined();
-    expect(stop(trailStop(all[0]!.id)).moves.down).toBeUndefined();
-    expect(stop(trailStop(all[0]!.id)).moves.up).toBeDefined();
-    expect(stop(root).moves.left).toBe(newest);
+    const root = `s:${run}`;
+    expect(stop(cards[0]!).moves).toMatchObject({ right: root, down: cards[1] });
+    expect(stop(cards[0]!).moves.up).toBeUndefined();
+    expect(stop(cards.at(-1)!).moves.down).toBeUndefined();
+    expect(stop(root).moves.left).toBe(cards[0]);
+    expect(stop(cards[0]!).activate).toMatchObject({ kind: "run" });
   });
 
-  it("folds every thread to its card when an agent request is the newest work, even a lone search", () => {
-    const { threads: all, laid } = desk(fixture.today(), { settled: true });
-    expect(trails(laid.nodes).map((card) => card.thread.id)).toEqual(
-      all.map((one) => one.id).toReversed(),
-    );
-    expect(trails(laid.nodes).some((card) => card.current)).toBe(false);
+  it("folds every search when an agent request is open, keeping its room at the anchor", () => {
+    const model = fixture.today();
+    const key = `${AGENT_RUN}card`;
+    const { runs } = desk(model);
+    const agent: DeskThread = {
+      id: key,
+      title: "Compare quiet keyboards",
+      created: fixture.NOW,
+      updated: fixture.NOW,
+      moments: [],
+    };
+    const all = [...runs, { key, at: fixture.NOW + 1 }];
+    const { laid } = desk(model, {
+      run: key,
+      folded: foldedOrder(all, key),
+      agents: new Map([[key, agent]]),
+      agentSize: { width: 1200, height: 640 },
+    });
+    const searches = trails(laid.nodes);
+    expect(searches.length).toBeGreaterThan(1);
     expect(laid.nodes.some((node) => node.kind === "map" || node.kind === "request")).toBe(false);
-    // The newer work stands from the origin rightwards; the stacks keep to its left.
-    expect(columnEnd(laid.nodes)).toBeLessThanOrEqual(0);
-    const lone = desk(fixture.home([fixture.raycast()]), { settled: true }).laid;
-    expect(trails(lone.nodes)).toHaveLength(1);
+    expect(laid.anchor).toEqual({ x: 0, y: 0 });
+    expect(columnEnd(laid.nodes)).toBe(-FLOW.aside);
+    expect(laid.stops.some((stop) => stop.id === trailStop(key))).toBe(false);
   });
 
-  it("lays the thread open below the agents' work, its stacks beside it", () => {
-    const work = [
+  it("stands the open run clear below the person's own things, its stacks beside it", () => {
+    const things = [
       { x: 0, y: 0, width: 1400, height: 620 },
       { x: 0, y: 700, width: 1100, height: 480 },
     ];
-    const { threads: all, laid } = desk(fixture.today(), { around: work });
-    const open = laid.lanes[all.at(-1)!.moments[0]!.id]!;
-    const cards = trails(laid.nodes);
-    for (const box of work) {
-      expect(overlaps(open.box, box)).toBe(false);
-      for (const card of cards) expect(overlaps(card.box, box)).toBe(false);
-    }
-    expect(open.box.y).toBeGreaterThanOrEqual(1180);
-    expect(cards[0]!.box.y).toBe(open.head.y);
+    const { run, laid } = desk(fixture.today(), { around: things });
+    const open = laid.lanes[run!]!;
+    for (const box of things) expect(overlaps(open.box, box)).toBe(false);
+    expect(laid.anchor.y).toBeGreaterThanOrEqual(700 + 480 + FLOW.below);
     expect(columnEnd(laid.nodes)).toBeLessThan(open.box.x);
   });
 
@@ -255,7 +229,7 @@ describe("the desk's time spine", () => {
   });
 });
 
-describe("a desk reopened on a thread of a map and its follow-up", () => {
+describe("a desk reopened on a map and its follow-up", () => {
   const map = {
     lay: (search: MapSearch) => {
       const laid = mapLayout(search, { trunk: 0 }, new Set());
@@ -284,35 +258,26 @@ describe("a desk reopened on a thread of a map and its follow-up", () => {
       at: fixture.NOW - 3_600_000,
     }),
   };
-  const reopened = (follow: keyof typeof followUps, view: Partial<SpineView>) =>
-    desk(
-      fixture.home([followUps[follow], apple]),
-      { map, ...view },
+
+  for (const follow of ["results", "reading"] as const)
+    it(`opens the ${follow} follow-up with the map before it as its stack`, () => {
+      const { run, laid } = desk(
+        fixture.home([followUps[follow], apple]),
+        { map },
+        joined(["q-apple", "q-zephium"]),
+      );
+      expect(run).toBe("q-zephium");
+      expect(laid.nodes.find((node) => node.id === "m:q-apple")).toBeUndefined();
+      expect(trails(laid.nodes).map((card) => card.thread.moments[0]!.id)).toEqual(["q-apple"]);
+    });
+
+  it("draws the map open when it is picked, the follow-up folded", () => {
+    const { laid } = desk(
+      fixture.home([followUps.results, apple]),
+      { map, picked: "q-apple" },
       joined(["q-apple", "q-zephium"]),
-    ).laid;
-  const node = (laid: ReturnType<typeof reopened>, id: string) =>
-    laid.nodes.find((one) => one.id === id);
-
-  for (const follow of ["results", "reading"] as const)
-    it(`grows the ${follow} follow-up FOLLOW right of what the map before it draws`, () => {
-      const open = reopened(follow, {});
-      const drawn = node(open, "m:q-apple");
-      expect(drawn?.kind).toBe("map");
-      if (drawn?.kind !== "map") return;
-      const { content } = drawn.laid;
-      const edge = drawn.box.x + content.x + content.width;
-      expect(open.lanes["q-zephium"]!.head.x - edge).toBe(FOLLOW);
-    });
-
-  for (const follow of ["results", "reading"] as const)
-    it(`stands a map its host folded as its chip, the ${follow} follow-up FOLLOW right of it`, () => {
-      const laid = reopened(follow, { folded: (search) => search === "q-apple" });
-      expect(node(laid, "m:q-apple")).toBeUndefined();
-      const chip = node(laid, "c:q-apple");
-      expect(chip?.kind).toBe("chip");
-      const head = laid.lanes["q-zephium"]!.head;
-      expect(head.x - (chip!.box.x + chip!.box.width)).toBe(FOLLOW);
-      const line = node(laid, "f:q-zephium")!.box;
-      expect(line.width).toBe(FOLLOW);
-    });
+    );
+    expect(laid.nodes.find((node) => node.id === "m:q-apple")?.kind).toBe("map");
+    expect(trails(laid.nodes).map((card) => card.thread.moments[0]!.id)).toEqual(["q-zephium"]);
+  });
 });

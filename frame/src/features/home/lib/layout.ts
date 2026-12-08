@@ -113,6 +113,7 @@ type Activate =
   | { kind: "menu"; search: string; row: string }
   | { kind: "menuAll"; search: string; row: string }
   | { kind: "edit"; element: string }
+  | { kind: "run"; run: string }
   | null;
 
 /** What a stop is, for the keyboard: what Enter does, and where each arrow goes along the tree. */

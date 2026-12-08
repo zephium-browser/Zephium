@@ -173,9 +173,10 @@ async function openDesk(wires: Wire[], pieces = 4) {
   hold(wires);
   projectDesk(++projected, desk.id, profile, space);
   const screen = render(Shell);
+  // One run stands open; every other folds to its stack.
   await expect
     .poll(() => document.querySelectorAll(".work-canvas .search-node").length, { timeout: 10_000 })
-    .toBeGreaterThanOrEqual(2);
+    .toBeGreaterThanOrEqual(1);
   await expect
     .poll(() => document.querySelectorAll(".work-canvas .map-piece").length, { timeout: 10_000 })
     .toBeGreaterThan(pieces);
@@ -574,12 +575,16 @@ test("a WebKit pinch, a drag and the zoom keys each leave the camera where the p
   screen.unmount();
 }, 60_000);
 
-test("a glide to the next moment that the person interrupts stops at once", async () => {
+test("a glide back to the open run that the person interrupts stops at once", async () => {
   await page.viewport(1280, 803);
   const screen = await openDesk(searches());
-  const opened = view();
-  emitNativeEvent("uiCommand", "desk.previousMoment");
-  await expect.poll(() => view().y !== opened.y || view().x !== opened.x).toBe(true);
+  await scroll(0, 2400);
+  await settle(600);
+  const away = view();
+  const back = screen.getByRole("button", { name: "Back to now", exact: true });
+  await expect.element(back).toBeVisible();
+  await back.click();
+  await expect.poll(() => view().y !== away.y || view().x !== away.x).toBe(true);
   const box = canvas().getBoundingClientRect();
   await pinch({ x: box.left + box.width * 0.5, y: box.top + box.height * 0.5 }, 4, -4);
   const caught = view();
@@ -613,6 +618,21 @@ test("the engine's page well opening under a camera the person moved leaves it t
   screen.unmount();
 }, 60_000);
 
+/** The open run reads whole between the field and the island, its folded runs as stacks at its left. */
+function expectReadWhole(open: string, folded: readonly string[]) {
+  const box = canvas().getBoundingClientRect();
+  const run = document.querySelector(`[data-canvas-stop="s:${open}"]`)!.getBoundingClientRect();
+  expect(view().zoom).toBeGreaterThanOrEqual(0.8);
+  expect(run.left).toBeGreaterThanOrEqual(box.left);
+  expect(run.right).toBeLessThanOrEqual(box.right);
+  expect(run.top).toBeGreaterThanOrEqual(box.top);
+  for (const id of folded) {
+    const stack = document.querySelector(`[data-canvas-stop="tr:${id}"]`);
+    expect(stack, `${id} folded to its stack`).not.toBeNull();
+    expect(stack!.getBoundingClientRect().right).toBeLessThan(run.left);
+  }
+}
+
 /** One native thread of searches, each after the first asked from the one before it. */
 function thread(id: string, moments: readonly { id: string; text: string; at: number }[]) {
   const views = moments.map((one, index): MomentView => ({
@@ -637,7 +657,7 @@ function thread(id: string, moments: readonly { id: string; text: string; at: nu
   };
 }
 
-test("a desk reopened hours later opens on its map and the follow-up beside it, both whole", async () => {
+test("a desk reopened hours later opens on its newest run read whole, the map before it folded to its stack", async () => {
   await page.viewport(1280, 803);
   const hour = 60 * minute;
   const asked = { notion: Date.now() - 5 * hour, apple: Date.now() - 3 * hour };
@@ -666,49 +686,15 @@ test("a desk reopened hours later opens on its map and the follow-up beside it, 
         list: [dest("n0", 0), dest("n1", 1)],
       }),
     ],
-    4,
+    -1,
   );
-  const map = () =>
-    document.querySelector<HTMLElement>('.work-canvas [aria-label="Map for apple"]');
-  await expect.poll(() => map()?.querySelectorAll(".map-piece").length ?? 0).toBeGreaterThan(4);
-  const pieces = () => [...map()!.querySelectorAll<HTMLElement>(".map-piece")];
-  await expect
-    .poll(() => pieces().every((piece) => Number(getComputedStyle(piece).opacity) > 0.99))
-    .toBe(true);
-  expect(
-    document.querySelector('.work-canvas [data-canvas-stop="s:q-apple"][aria-expanded]'),
-  ).toBeNull();
-
-  const { zoom } = view();
-  expect(zoom).toBeGreaterThanOrEqual(0.6);
-  const rect = (element: Element) => element.getBoundingClientRect();
-  const drawn = Math.max(...pieces().map((piece) => rect(piece).right));
-  const follow = rect(document.querySelector('[data-canvas-stop="s:q-zephium"]')!);
-  expect(Math.abs(follow.left - drawn - 96 * zoom)).toBeLessThan(3);
-
-  // The thread open on the desk has no folded line of its own; only earlier ones fold.
-  expect(document.querySelector('[data-canvas-stop="tr:t-apple"]')).toBeNull();
-  const root = rect(document.querySelector('[data-canvas-stop="s:q-apple"]')!);
-  const moment = {
-    left: Math.min(root.left, ...pieces().map((piece) => rect(piece).left)),
-    right: rect(document.querySelector('[data-canvas-stop="r:q-zephium"]')!).right,
-    top: Math.min(root.top, ...pieces().map((piece) => rect(piece).top), follow.top),
-    bottom: Math.max(root.bottom, ...pieces().map((piece) => rect(piece).bottom), follow.bottom),
-  };
-  const box = canvas().getBoundingClientRect();
-  // A map showing its dozen pages may reach past the window with its follow-up:
-  // the map stands whole and the follow-up starts in view, the rest a pan away.
-  expect(moment.left).toBeGreaterThanOrEqual(box.left);
-  expect(moment.top).toBeGreaterThanOrEqual(box.top);
-  expect(moment.bottom).toBeLessThanOrEqual(box.bottom);
-  expect(drawn).toBeLessThanOrEqual(box.right);
-  expect(follow.left).toBeLessThan(box.right - 48);
-  if (moment.right <= box.right)
-    expect(Math.abs(moment.left - box.left - (box.right - moment.right))).toBeLessThan(2);
+  // The follow-up is the newest run: it stands open; the map and the earlier search fold.
+  expect(document.querySelector('.work-canvas [aria-label="Map for apple"]')).toBeNull();
+  expectReadWhole("q-zephium", ["q-apple", "q-notion"]);
   screen.unmount();
 }, 60_000);
 
-test("a follow-up native joins to a map's thread leaves that map whole, the follow-up beside it", async () => {
+test("a follow-up native joins to a map's thread opens where the map stood, the map folded to its stack", async () => {
   await page.viewport(1280, 803);
   const asked = Date.now() - 20 * minute;
   const apple = mapSearchWire({ id: "q-apple", text: "apple", list: TIDES, at: asked });
@@ -728,6 +714,7 @@ test("a follow-up native joins to a map's thread leaves that map whole, the foll
     document.querySelector<HTMLElement>('.work-canvas [aria-label="Map for apple"]');
   await expect.poll(() => map()?.querySelectorAll(".map-piece").length ?? 0).toBeGreaterThan(4);
 
+  const { zoom } = view();
   const at = Date.now();
   native.threads = [
     native.threads[0]!,
@@ -743,17 +730,10 @@ test("a follow-up native joins to a map's thread leaves that map whole, the foll
     .poll(() => document.querySelector('[data-canvas-stop="s:q-zephium"]'), { timeout: 10_000 })
     .not.toBeNull();
   await settle(2500);
-  const pieces = () => [...(map()?.querySelectorAll<HTMLElement>(".map-piece") ?? [])];
-  expect(pieces().length).toBeGreaterThan(4);
-  await expect
-    .poll(() => pieces().every((piece) => Number(getComputedStyle(piece).opacity) > 0.99))
-    .toBe(true);
-  const { zoom } = view();
-  const drawn = Math.max(...pieces().map((piece) => piece.getBoundingClientRect().right));
-  const follow = document
-    .querySelector('[data-canvas-stop="s:q-zephium"]')!
-    .getBoundingClientRect();
-  expect(Math.abs(follow.left - drawn - 96 * zoom)).toBeLessThan(3);
+  expect(map()).toBeNull();
+  expectReadWhole("q-zephium", ["q-apple", "q-notion"]);
+  // The camera panned to it at the zoom it read the map at: never a zoom of its own.
+  expect(view().zoom).toBeCloseTo(zoom, 3);
   screen.unmount();
 }, 60_000);
 

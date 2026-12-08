@@ -5,10 +5,10 @@
   import { preferences } from "$domain/preferences";
   import type { SessionStartAsk } from "$domain/sessions";
   import { environmentSession, type DeskComposer } from "$domain/work-environment";
-  import { loadWorkEnvironmentWorkspace, type DeskCamera } from "$features/work";
+  import { loadWorkEnvironmentWorkspace } from "$features/work";
   import { loadHomeSearchGroups, type HomeSearchStage } from "$features/home";
   import type { DeskStage } from "$features/newtab";
-  import type { CanvasSearchGroup, DeskWork, Viewport } from "$shared/canvas";
+  import type { DeskWork, Viewport } from "$shared/canvas";
   import LazyView from "$shared/ui/LazyView";
   import * as m from "$shared/i18n/messages";
 
@@ -64,16 +64,8 @@
     };
   });
   let focus = $state<(id: string) => void>();
-  let deskCamera = $state.raw<DeskCamera | null>(null);
-  let camera = $state.raw<Viewport | null>(null);
-  let moving = $state(false);
-  let agents = $state.raw<readonly CanvasSearchGroup[]>([]);
   let work = $state.raw<DeskWork | null>(null);
   let leaving: Viewport | null = null;
-  function rested(view: Viewport) {
-    moving = false;
-    if (camera?.x !== view.x || camera.y !== view.y || camera.zoom !== view.zoom) camera = view;
-  }
 </script>
 
 <LazyView
@@ -89,13 +81,9 @@
       onfield={() => onfield()}
       top={stage.top}
       bottom={stage.foot}
-      {camera}
-      {moving}
-      {deskCamera}
-      extra={agents}
       {work}
     >
-      {#snippet children(groups, keyboard, firstSearch, searchOpen)}
+      {#snippet children(groups, keyboard, firstSearch, searchOpen, flow)}
         {#if session}
           <LazyView
             loader={loadWorkEnvironmentWorkspace}
@@ -119,15 +107,11 @@
                 {searchOpen}
                 {keyboard}
                 {firstSearch}
-                revealSearch={search.centre}
+                {flow}
                 fitRequest={search.fit}
                 insetTop={stage.top}
-                onviewrest={rested}
                 onviewport={(view, local) => {
                   leaving = local ? view : null;
-                  if (local) moving = true;
-                  // The desk's own moves (opening, gliding to a moment) rest nowhere else.
-                  if (!local) rested(view);
                   stage.onviewport(view);
                 }}
                 onwork={stage.onwork}
@@ -136,8 +120,6 @@
                 {oncanvasready}
                 {onread}
                 onfocusstop={(next) => (focus = next)}
-                oncamera={(next) => (deskCamera = next)}
-                onagents={(next) => (agents = next)}
                 ondeskwork={(next) => (work = next)}
                 onnewtab={tabs.open}
               />{/snippet}

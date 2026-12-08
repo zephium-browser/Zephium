@@ -190,13 +190,22 @@
         />
       {:else if type === "note"}<NoteCard item={data} {selected} />
       {:else if type === "media"}<MediaCard item={data} {selected} />
-      {:else if type === "objective" || type === "request"}<RequestText
-          item={data}
-          {selected}
-          ontoggle={() => action(id, "expand-request")}
-          onaction={() => action(id)}
-          onfold={() => action(id, "fold-run")}
-        />
+      {:else if type === "objective" || type === "request"}<!-- A request's menu moves its run, whole, to another desk. -->
+        <div
+          class="request-menu"
+          role="presentation"
+          oncontextmenu={(event) => {
+            event.preventDefault();
+            action(id, "move");
+          }}
+        >
+          <RequestText
+            item={data}
+            {selected}
+            ontoggle={() => action(id, "expand-request")}
+            onaction={() => action(id)}
+          />
+        </div>
       {:else if type === "object" && data.object}<ObjectHost {id} item={data} {selected} />
       {:else if type === "input"}<InputMark item={data} />
       {:else if type === "sources"}<SourcesCard item={data} {selected} />
@@ -332,5 +341,9 @@
     border-radius: 50% !important;
     border: 1px solid var(--color-border-strong) !important;
     background: var(--color-surface) !important;
+  }
+
+  .request-menu {
+    display: contents;
   }
 </style>

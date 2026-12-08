@@ -76,9 +76,7 @@ const SIX = [
 
 let projection = 900;
 let scene: DeskScene;
-let stop = () => {};
-
-async function mount(seeds: typeof SIX, look: "overview" | "picker" | "suggest") {
+async function mount(seeds: typeof SIX, look: "overview" | "picker") {
   scene = deskScene(seeds, [], { space: "space-a", threads: true });
   const roster = await scene.call({ kind: "list", after: null, limit: 8 });
   if (roster.kind !== "listed") throw new Error("no desks");
@@ -109,7 +107,6 @@ const shot = (name: string) =>
 const settle = () => new Promise((resolve) => setTimeout(resolve, 600));
 
 afterEach(() => {
-  stop();
   threads.follow(null);
   desks.moving = null;
   desks.follow(null);
@@ -169,25 +166,5 @@ for (const theme of ["light", "dark"] as const) {
     await userEvent.keyboard("{ArrowDown}");
     await settle();
     await shot(`move-picker-${theme}`);
-  });
-
-  test(`the suggest chip under the field, ${theme}`, async () => {
-    document.documentElement.dataset.theme = theme;
-    await mount(
-      [
-        {
-          title: "Kitchen",
-          requests: ["cheap flights lisbon march", "induction hob 60cm"],
-          hosts: [],
-          ago: 0,
-        },
-        ...SIX.filter((one) => one.title !== "Kitchen"),
-      ],
-      "suggest",
-    );
-    stop = threads.follow(desks.current!.id);
-    await expect.element(page.getByText("Belongs to Lisbon in March?")).toBeVisible();
-    await settle();
-    await shot(`suggest-chip-${theme}`);
   });
 }

@@ -13,6 +13,7 @@
     onalign,
     onarea,
     onask,
+    onmove,
     onremove,
   }: {
     count: number;
@@ -22,6 +23,8 @@
     onalign: (how: Alignment) => void;
     onarea: () => void;
     onask: () => void;
+    /** On a desk: the selection goes to another desk, each run whole. */
+    onmove?: () => void;
     onremove: () => void;
   } = $props();
   type Choice = { id: string; label: string };
@@ -122,6 +125,7 @@
     <Icon icon={LayoutGridIcon} size={14} />{m.work_select_area()}
   </button>
   <button type="button" onclick={onask}>{m.work_select_ask()}</button>
+  {#if onmove}<button type="button" onclick={onmove}>{m.desks_move_title()}…</button>{/if}
   <span class="separator"></span>
   <button type="button" class="danger" disabled={!owned} onclick={onremove}>
     <Icon icon={MinusSignIcon} size={14} />{m.work_select_remove()}

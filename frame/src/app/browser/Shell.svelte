@@ -79,7 +79,7 @@
   import { installChromeMenu } from "$shared/lib/chrome-menu";
   import { tabs } from "$domain/tabs";
   import { desks, deskLabel, deskRefusalText } from "$domain/desks";
-  import { DeskToast, loadDesksOverview, loadMovePicker, loadSuggestChip } from "$features/desks";
+  import { DeskToast, loadDesksOverview, loadMovePicker } from "$features/desks";
   import { overviewAsked } from "$session/desks-overview.svelte";
   import { automationWatch } from "$session/automation-watch.svelte";
   import { deskAgents } from "$domain/desk-agents";
@@ -477,11 +477,6 @@
   let desksOverview = $state.raw<DOMRect | null>(null);
   let DesksOverview = $state.raw<Component<{ bounds: DOMRect; onclose: () => void }> | null>(null);
   let MovePicker = $state.raw<Component | null>(null);
-  let SuggestChip = $state.raw<Component | null>(null);
-  $effect(() => {
-    if (homeShown && !incognito && !untrack(() => SuggestChip))
-      void loadSuggestChip().then((module) => (SuggestChip = module.default));
-  });
   function openDesksOverview() {
     if (!deskSpace || !desks.available || desksOverview || !stageColumn) return;
     const bounds = stageColumn.getBoundingClientRect();
@@ -686,9 +681,13 @@
         dictation++;
       });
     }
+    // ⌘T opened a desk tab: it starts a new desk, unless the desk in front is still empty.
     if (command.id === "desk.focus-field")
       untrack(() => {
-        if (deskShown) homeField?.focus();
+        if (!deskShown) return;
+        if (deskScope && desks.available && desks.current && !desks.current.empty)
+          void desks.create("").then(() => homeField?.focus());
+        else homeField?.focus();
       });
   });
 
@@ -1306,7 +1305,6 @@
                 {agentFocus}
                 {dictation}
                 task={fieldTask}
-                below={homeShown && !incognito ? deskSuggestion : undefined}
               />{/snippet}</LazyView
           >{/key}{/snippet}
       <main class="min-w-0 flex-1 ps-2" data-zephium-new-tab data-desk={homeShown || undefined}>
@@ -1447,7 +1445,6 @@
   </div>
 </div>
 {#if ClearSiteData}<ClearSiteData />{/if}
-{#snippet deskSuggestion()}{#if SuggestChip}<SuggestChip />{/if}{/snippet}
 {#if desksOverview && DesksOverview}<DesksOverview
     bounds={desksOverview}
     onclose={() => (desksOverview = null)}

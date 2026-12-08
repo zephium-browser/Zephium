@@ -142,7 +142,11 @@ const field = () => document.querySelector<HTMLElement>("[data-desk-field]")!;
 const deskField = () => document.querySelector<HTMLElement>('[data-desk-field] [role="combobox"]')!;
 const current = () => document.querySelector('.work-canvas .open[aria-current="true"]');
 
-/** The thread in front stands whole between the field and the island, the earlier threads' line over it. */
+/**
+ * The run in front reads from its top under the field at 80% or more, whole
+ * where it fits; the earlier runs stand as stacks at its left, never cut at
+ * the edge.
+ */
 function expectFramed() {
   const under = boxOf(field()).bottom;
   const island = boxOf(document.querySelector("[data-desk-foot]")!).top;
@@ -150,20 +154,28 @@ function expectFramed() {
     ".work-canvas .map-piece, .work-canvas .map .root, .work-canvas .map .well",
   ).map(boxOf);
   expect(pieces.length).toBeGreaterThan(0);
-  for (const piece of pieces) {
-    expect(piece.top).toBeGreaterThanOrEqual(under);
-    expect(piece.bottom).toBeLessThanOrEqual(island);
-  }
   expect(current()).toBeNull();
-  const folds = all(".work-canvas .open").map(boxOf);
-  for (const fold of folds) for (const piece of pieces) expect(meets(fold, piece)).toBe(false);
-  for (const root of all(".work-canvas .map .root").map(boxOf))
-    for (const fold of folds) expect(fold.bottom).toBeLessThanOrEqual(root.top);
   const canvas = boxOf(document.querySelector(".work-canvas")!);
   const left = Math.min(...pieces.map((piece) => piece.left));
   const right = Math.max(...pieces.map((piece) => piece.right));
-  const width = canvas.right - canvas.left;
-  expect(Math.abs((left + right) / 2 - (canvas.left + canvas.right) / 2)).toBeLessThan(width * 0.1);
+  const top = Math.min(...pieces.map((piece) => piece.top));
+  const bottom = Math.max(...pieces.map((piece) => piece.bottom));
+  expect(top).toBeGreaterThanOrEqual(under);
+  expect(left).toBeGreaterThanOrEqual(canvas.left);
+  if (right - left <= canvas.right - canvas.left - 96)
+    expect(right).toBeLessThanOrEqual(canvas.right);
+  if (bottom - top <= island - under - 96) expect(bottom).toBeLessThanOrEqual(island);
+  for (const fold of all(".work-canvas .open").map(boxOf)) {
+    expect(fold.right).toBeLessThan(left);
+    expect(fold.right <= canvas.left || fold.left >= canvas.left, "a stack cut at the edge").toBe(
+      true,
+    );
+  }
+  const zoom = /scale\(([\d.]+)\)/u.exec(
+    document.querySelector<HTMLElement>(".work-canvas .svelte-flow__viewport")?.style.transform ??
+      "",
+  );
+  expect(Number(zoom?.[1] ?? 1)).toBeGreaterThanOrEqual(0.8);
 }
 
 /** No edge pill stands over a card or a piece of a map. */

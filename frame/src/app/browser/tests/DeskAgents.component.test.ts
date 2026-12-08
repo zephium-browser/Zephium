@@ -61,10 +61,11 @@ const settle = (ms = 900) => new Promise((done) => setTimeout(done, ms));
 const nodeOf = (session: string) =>
   document.querySelector<HTMLElement>(`.svelte-flow__node[data-id="desk-agent:${session}"]`);
 const at = (session: string) => {
-  const match = /translate\(([-\d.]+)px, ?([-\d.]+)px\)/u.exec(
+  // A zero y is written as `translate(Xpx)`.
+  const match = /translate\(([-\d.]+)px(?:, ?([-\d.]+)px)?\)/u.exec(
     nodeOf(session)?.style.transform ?? "",
   );
-  return match ? { x: Number(match[1]), y: Number(match[2]) } : null;
+  return match ? { x: Number(match[1]), y: Number(match[2] ?? 0) } : null;
 };
 const centre = (element: Element) => {
   const box = element.getBoundingClientRect();
