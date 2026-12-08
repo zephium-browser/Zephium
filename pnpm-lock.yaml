@@ -19,6 +19,7 @@ overrides:
   postcss: 8.5.28
 
 patchedDependencies:
+  '@inlang/paraglide-js@2.25.0': 51c400c932bb2299cc6dba88bccbc25e9f2364e51659507ae0caf39ea5d47a67
   braces@3.0.3: 518305616a592326e998dca85afb0435b24cd5b51e8292d0de8b0140ddb75e42
 
 importers:
@@ -114,7 +115,7 @@ importers:
         version: 4.4.0
       '@inlang/paraglide-js':
         specifier: ^2.25.0
-        version: 2.25.0(@typescript/typescript6@6.0.2)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))
+        version: 2.25.0(patch_hash=51c400c932bb2299cc6dba88bccbc25e9f2364e51659507ae0caf39ea5d47a67)(@typescript/typescript6@6.0.2)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))
       '@inlang/plugin-message-format':
         specifier: 4.6.0
         version: 4.6.0
@@ -3418,7 +3419,7 @@ snapshots:
 
   '@humanwhocodes/retry@0.4.3': {}
 
-  '@inlang/paraglide-js@2.25.0(@typescript/typescript6@6.0.2)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))':
+  '@inlang/paraglide-js@2.25.0(patch_hash=51c400c932bb2299cc6dba88bccbc25e9f2364e51659507ae0caf39ea5d47a67)(@typescript/typescript6@6.0.2)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0)(yaml@2.9.1))':
     dependencies:
       '@inlang/recommend-sherlock': 0.2.1
       '@inlang/sdk': 3.0.3

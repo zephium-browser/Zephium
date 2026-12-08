@@ -1,0 +1,36 @@
+diff --git a/dist/services/file-handling/write-output.js b/dist/services/file-handling/write-output.js
+index 84fe9fe2a9763d66ccf72e3197f1a9feab79e35a..f672d4fa6eb767190e7611af992cc85d0bec0a3a 100644
+--- a/dist/services/file-handling/write-output.js
++++ b/dist/services/file-handling/write-output.js
+@@ -42,14 +42,25 @@ export async function writeOutput(args) {
+         directoriesToCreate.add(path.dirname(path.resolve(args.directory, filePath)));
+     }
+     await Promise.allSettled(Array.from(directoriesToCreate, (directory) => args.fs.mkdir(directory, { recursive: true })));
+-    //Write files
+-    await Promise.allSettled(Object.entries(args.output).map(async ([filePath, fileContent]) => {
+-        if (!changedFiles.has(filePath)) {
+-            return;
++    // Write files a bounded number at a time: Windows caps open descriptors at
++    // 8192 and a refused open still truncates the file, leaving it empty.
++    const pending = Object.entries(args.output).filter(([filePath]) => changedFiles.has(filePath));
++    const failures = [];
++    let next = 0;
++    await Promise.all(Array.from({ length: Math.min(256, pending.length) }, async () => {
++        while (next < pending.length) {
++            const [filePath, fileContent] = pending[next++];
++            try {
++                await args.fs.writeFile(path.resolve(args.directory, filePath), fileContent);
++            }
++            catch (error) {
++                failures.push(error);
++            }
+         }
+-        const fullPath = path.resolve(args.directory, filePath);
+-        await args.fs.writeFile(fullPath, fileContent);
+     }));
++    if (failures.length > 0) {
++        throw new AggregateError(failures, `Failed to write ${failures.length} compiled files`);
++    }
+     //Only update the previousOutputHashes if the write was successful
+     return currentOutputHashes;
+ }
