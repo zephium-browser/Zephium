@@ -51,6 +51,7 @@
   });
 
   async function start() {
+    if (saving) return;
     const generation = ++folderLoadGeneration;
     const owner = browserTabs.profile()?.id;
     const snapshot = bookmarkableTabs(browserTabs.tabs());

@@ -115,3 +115,50 @@ test("ignores a failed folder load after cancel and a newer request", async () =
   await expect.element(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   expect(screen.container.querySelector('[role="alert"]')).toBeNull();
 });
+
+test("keeps an in-flight save visible when a newer request has no eligible tabs", async () => {
+  let finishLink!: (response: BookmarkResponse) => void;
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => {
+    if (call.kind === "list") return listing();
+    if (call.kind === "add_folder") return { kind: "saved", id: "folder" };
+    return new Promise<BookmarkResponse>((resolve) => {
+      finishLink = resolve;
+    });
+  });
+
+  await tabs.init();
+  const page = tabFixture({ id: "page" });
+  const blank = tabFixture({ id: "blank", url: null });
+  emitNativeEvent("itemsChanged", {
+    projection_revision: revision(1),
+    profile: { id: "profile-a", name: "Personal", kind: "default" },
+    spaces: [],
+    active_space_id: null,
+    nodes: [],
+    tabs: [page, blank],
+    active: page.id,
+    split_group: null,
+  });
+  const screen = await render(BookmarkAllTabs, { request: 1 });
+  await screen.getByRole("button", { name: "Save" }).click();
+  await expect
+    .poll(() => native.call.mock.calls.some(([, call]) => call.kind === "add_link"))
+    .toBe(true);
+
+  emitNativeEvent("itemsChanged", {
+    projection_revision: revision(2),
+    profile: { id: "profile-a", name: "Personal", kind: "default" },
+    spaces: [],
+    active_space_id: null,
+    nodes: [],
+    tabs: [blank],
+    active: blank.id,
+    split_group: null,
+  });
+  await screen.rerender({ request: 2 });
+  await expect.element(screen.getByRole("dialog")).toBeVisible();
+
+  finishLink({ kind: "error", error: "capacity" });
+  await expect.element(screen.getByRole("alert")).toHaveTextContent(/folder may be incomplete/u);
+  await expect.element(screen.getByRole("dialog")).toBeVisible();
+});
