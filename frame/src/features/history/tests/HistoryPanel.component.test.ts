@@ -94,6 +94,20 @@ test("opens a page in the window the panel belongs to, not a tab it names", asyn
   await vi.waitFor(() => expect(native.open).toHaveBeenCalledWith(only.url, false));
 });
 
+test.each(["Control", "Meta"] as const)(
+  "opens a history visit in a new tab with %s-click",
+  async (modifier) => {
+    const only = visit("Rust Book", 60);
+    serve([only]);
+    render(HistoryPanel, { profile: "profile", query: "" });
+    await expect.element(page.getByText("Rust Book")).toBeVisible();
+
+    await page.getByText("Rust Book").click({ modifiers: [modifier] });
+
+    expect(native.open).toHaveBeenCalledExactlyOnceWith(only.url, true);
+  },
+);
+
 test("says so when a profile has nothing recorded", async () => {
   serve([]);
 
