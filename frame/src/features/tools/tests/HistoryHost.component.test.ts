@@ -80,10 +80,8 @@ test("the history search parks an idle caret and takes the next key", async () =
   document.head.append(style);
   native.history.mockImplementation(async () => ({ kind: "page", visits: visits(3), next: null }));
   const screen = await render(HistoryHost, { profile: "profile" });
-  await expect
-    .poll(() => screen.container.querySelector(".shared-tool-search input"))
-    .not.toBeNull();
-  const search = screen.container.querySelector<HTMLInputElement>(".shared-tool-search input")!;
+  await expect.poll(() => screen.container.querySelector("input[type=search]")).not.toBeNull();
+  const search = screen.container.querySelector<HTMLInputElement>("input[type=search]")!;
   await expect.poll(() => document.activeElement).toBe(search);
   await expect.poll(() => search.dataset.caretParked, { timeout: 6000 }).toBe("");
   expect(document.activeElement).not.toBe(search);

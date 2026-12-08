@@ -12,7 +12,7 @@ vi.mock("$shared/ipc/bindings", async () => {
 
 const PROFILE = "00000000000000000000000001";
 
-test("clearing asks first, then clears only Work's data for the profile", async () => {
+test("clearing asks first, then clears only the agent's data for the profile", async () => {
   await page.viewport(1200, 800);
   native.clear.mockResolvedValue(true);
   const screen = await render(WorkWebsiteData, { profile: PROFILE });
@@ -24,7 +24,7 @@ test("clearing asks first, then clears only Work's data for the profile", async 
   await screen.getByRole("button", { name: "Clear data" }).click();
 
   expect(native.clear).toHaveBeenCalledWith(PROFILE);
-  await expect.element(screen.getByText("Work's website data cleared.")).toBeVisible();
+  await expect.element(screen.getByText("Agent website data cleared.")).toBeVisible();
 });
 
 test("a refused clear keeps the confirmation and says so", async () => {

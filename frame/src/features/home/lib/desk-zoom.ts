@@ -1,3 +1,4 @@
+import { isComposing } from "$shared/lib/keyboard";
 import { stepZoom, zoomAt, zoomGestures, zoomKeyDirection, type Viewport } from "$shared/canvas";
 import { keymap } from "$domain/keymap";
 import { acceleratorFrom } from "$shared/lib/accelerator";
@@ -28,7 +29,7 @@ export function deskZoom(element: HTMLElement, ports: DeskZoomPorts): () => void
     apply: ports.apply,
   });
   const keys = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing || !(event.metaKey || event.ctrlKey)) return;
+    if (event.defaultPrevented || isComposing(event) || !(event.metaKey || event.ctrlKey)) return;
     const room = ports.room();
     if (!element.isConnected || !(element.checkVisibility?.() ?? true) || room.width <= 0) return;
     const active = document.activeElement;

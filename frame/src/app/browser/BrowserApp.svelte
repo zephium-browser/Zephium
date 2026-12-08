@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import * as homeShow from "$session/home-show.svelte";
   import { installCloseService } from "$shared/lib/close";
   import "$styles/global.css";
@@ -36,6 +37,7 @@
   import { applySpaceTheme, spaceThemeValues } from "$features/tabs";
   import * as m from "$shared/i18n/messages";
   import Shell from "./Shell.svelte";
+  import { TooltipLayer } from "$shared/ui/Tooltip";
   import { installNativeAgentSessions } from "$features/agents";
 
   // Follows the stored preference and nothing else. Adopting reads the
@@ -106,7 +108,7 @@
   function handleKeydown(event: KeyboardEvent) {
     // The native content stage is suppressed while this browser-owned modal
     // is active. Keep chrome shortcuts from mutating tabs behind it as well.
-    if (consentActive || event.defaultPrevented || event.isComposing) return;
+    if (consentActive || event.defaultPrevented || isComposing(event)) return;
     const pressed = acceleratorFrom(event, IS_MAC);
     if (pressed === null) return;
     const command = keymap.commandFor(event, IS_MAC, pressed);
@@ -259,20 +261,22 @@
   });
 </script>
 
-<div class="contents" inert={consentActive}>
-  <Shell />
-  {#if !IS_MAC}
-    <Dividers />
+<TooltipLayer>
+  <div class="contents" inert={consentActive}>
+    <Shell />
+    {#if !IS_MAC}
+      <Dividers />
+    {/if}
+  </div>
+  {#if webext.review() !== null}
+    <WebExtensionReview review={webext.review()!} />
+  {:else if webext.accessRequest() !== null}
+    {#key webext.accessRequest()!.request}
+      <WebExtensionAccessPrompt request={webext.accessRequest()!} />
+    {/key}
+  {:else if pagePermissionSheet !== null}
+    {#key `${pagePermissionSheet.profile_id}:${pagePermissionSheet.item_id}:${pagePermissionSheet.request_id}`}
+      <PagePermissionPrompt prompt={pagePermissionSheet} />
+    {/key}
   {/if}
-</div>
-{#if webext.review() !== null}
-  <WebExtensionReview review={webext.review()!} />
-{:else if webext.accessRequest() !== null}
-  {#key webext.accessRequest()!.request}
-    <WebExtensionAccessPrompt request={webext.accessRequest()!} />
-  {/key}
-{:else if pagePermissionSheet !== null}
-  {#key `${pagePermissionSheet.profile_id}:${pagePermissionSheet.item_id}:${pagePermissionSheet.request_id}`}
-    <PagePermissionPrompt prompt={pagePermissionSheet} />
-  {/key}
-{/if}
+</TooltipLayer>

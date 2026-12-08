@@ -13,6 +13,7 @@
 </script>
 
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { onMount, tick, untrack } from "svelte";
   import { Globe02Icon, Search01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
@@ -357,8 +358,7 @@
     commandHeld = IS_MAC ? event.metaKey : event.ctrlKey;
     // WebKit ends a composition before the keydown that committed it, with
     // isComposing already false; that key still reports the IME's 229.
-    if (event.defaultPrevented || surface.composing || event.isComposing || event.keyCode === 229)
-      return;
+    if (event.defaultPrevented || surface.composing || isComposing(event)) return;
     // Task's line owns its keys; Tab from it reaches the mode switch.
     if (taskMode) {
       if (

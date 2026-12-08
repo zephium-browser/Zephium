@@ -360,13 +360,15 @@ test("handoff: the hero card in each of its states", async () => {
       820,
     );
     if (name === "offered")
-      await expect.element(screen.getByRole("button", { name: "Continue in Work" })).toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Continue on a desk" }))
+        .toBeVisible();
     if (name === "starting")
-      await expect.element(screen.getByText("Starting Work…").first()).toBeVisible();
+      await expect.element(screen.getByText("Starting the agent…").first()).toBeVisible();
     if (name === "started")
-      await expect.element(screen.getByRole("button", { name: "Open in Work" })).toBeVisible();
+      await expect.element(screen.getByRole("button", { name: "Open on a desk" })).toBeVisible();
     if (name === "dismissed")
-      await expect.element(screen.getByText(/Not handed to Work/u)).toBeVisible();
+      await expect.element(screen.getByText(/Not handed to the agent/u)).toBeVisible();
     await capture(screen.container, `handoff-${name}`);
     screen.unmount();
   }

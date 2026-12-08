@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { tick } from "svelte";
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
@@ -98,7 +99,7 @@
   }
   const keys =
     (commit: (field: HTMLInputElement) => void, cancel: () => void) => (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (isComposing(event)) return;
       const field = event.currentTarget as HTMLInputElement;
       if (event.key === "Enter") {
         event.preventDefault();

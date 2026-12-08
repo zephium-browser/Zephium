@@ -31,6 +31,22 @@ vi.mock("$shared/ipc/bindings", async () => {
       readCapture(input.text, input.today) as never,
     keymapEntries: async () => [],
     settingGet: async () => null,
+    timeCall: async (_profile: string, call: { kind: string; bucket_hours?: number }) =>
+      (call.kind === "focus_days"
+        ? { kind: "focus_days", days: [] }
+        : {
+            kind: "report",
+            buckets: Array.from({ length: call.bucket_hours === 1 ? 24 : 7 }, (_, hour) => ({
+              browse: hour > 8 && hour < 18 ? 1800 : 0,
+              work: hour > 9 && hour < 12 ? 600 : 0,
+            })),
+            previous: { browse: 20_000, work: 1200 },
+            sites: [
+              { site: "github.com", icon: null, seconds: 9000, opens: 12, series: [] },
+              { site: "linear.app", icon: null, seconds: 5400, opens: 8, series: [] },
+            ],
+          }) as never,
+    focusControl: async () => ({ accepted: true, operation_id: null }) as never,
   });
 });
 
@@ -84,6 +100,27 @@ test("tasks panel", async () => {
   await expect.element(screen.getByText("Run 5 km")).toBeVisible();
   await settle();
   await shoot("tasks-panel");
+});
+
+test("the tasks header names its actions and opens its places", async () => {
+  await page.viewport(380, 760);
+  const screen = await render(SystemStage, { tool: "tasks" });
+  await expect.element(screen.getByText("Run 5 km")).toBeVisible();
+  await screen.getByRole("button", { name: "New task" }).first().hover();
+  await expect.poll(() => document.querySelector(".ui-tooltip:popover-open")).not.toBeNull();
+  await settle(300);
+  await shoot("tasks-panel-tooltip");
+  await screen.getByRole("button", { name: "Places" }).click();
+  await settle();
+  await shoot("tasks-panel-views");
+});
+
+test("time panel", async () => {
+  await page.viewport(380, 760);
+  const screen = await render(SystemStage, { tool: "time" });
+  await expect.element(screen.getByText("github.com")).toBeVisible();
+  await settle();
+  await shoot("time-panel");
 });
 
 test("needs you panel", async () => {

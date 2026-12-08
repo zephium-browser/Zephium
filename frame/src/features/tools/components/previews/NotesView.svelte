@@ -6,9 +6,9 @@
   import { tabs } from "$domain/tabs";
   import { IS_MAC, IS_WINDOWS } from "$shared/platform";
   import LazyView from "$shared/ui/LazyView";
-  import Icon from "$shared/ui/Icon";
   import type { MenuEntry } from "$shared/ui/Menu";
-  import { Delete02Icon, Globe02Icon, PinIcon } from "@hugeicons/core-free-icons";
+  import type { PanelAction } from "$shared/ui/PanelHeader";
+  import { Delete02Icon, FullScreenIcon, Globe02Icon, PinIcon } from "@hugeicons/core-free-icons";
   import ArrowLeft01Icon from "@hugeicons/core-free-icons/ArrowLeft01Icon";
   import Copy01Icon from "@hugeicons/core-free-icons/Copy01Icon";
   import DeletePutBackIcon from "@hugeicons/core-free-icons/DeletePutBackIcon";
@@ -65,11 +65,13 @@
       icon: session?.trash ? ArrowLeft01Icon : Delete02Icon,
     },
     { kind: "item", id: "folder", label: m.note_reveal_folder(), icon: FolderOpenIcon },
+    { kind: "separator" },
+    { kind: "item", id: "frame:expand", label: m.tool_open_full(), icon: FullScreenIcon },
   ]);
 
   let noteEntries: MenuEntry[] = $derived(
     note?.trashed
-      ? [{ kind: "item", id: "restore", label: m.note_restore(), icon: DeletePutBackIcon }]
+      ? []
       : [
           { kind: "item", id: "copy", label: m.note_copy_markdown(), icon: Copy01Icon },
           ...(note?.id
@@ -85,8 +87,29 @@
                 },
               ]
             : []),
+          { kind: "separator" },
+          { kind: "item", id: "frame:expand", label: m.tool_open_full(), icon: FullScreenIcon },
         ],
   );
+
+  // An open note's one action: pin it, or bring it back out of the Trash.
+  let primary: PanelAction | undefined = $derived.by(() => {
+    if (!note) return undefined;
+    if (note.trashed)
+      return {
+        icon: DeletePutBackIcon,
+        label: m.note_restore(),
+        onclick: () => void act("restore"),
+      };
+    if (!note.id) return undefined;
+    const pinned = note.summary?.pinned ?? false;
+    return {
+      icon: pinned ? PinOffIcon : PinIcon,
+      label: pinned ? m.note_unpin() : m.note_pin(),
+      pressed: pinned,
+      onclick: () => note.id && void session?.setPinned(note.id, !pinned),
+    };
+  });
 
   async function expand() {
     const current = session;
@@ -103,6 +126,7 @@
     const current = session;
     if (!current) return;
     const id = current.note?.id ?? null;
+    if (action === "frame:expand") return void expand();
     if (action === "capture" && capturable) {
       const title = capturable.title?.trim() || capturable.url!;
       // Page titles are text, not Markdown.
@@ -122,42 +146,19 @@
     {...props}
     caption={false}
     scrolls={false}
-    onexpand={() => void expand()}
+    title={session?.trash ? m.note_trash() : undefined}
+    {primary}
     more={note ? noteEntries : listEntries}
     moreLabel={note ? m.note_more() : m.note_list_more()}
     onmore={(action) => void act(action)}
-    searchLabel={m.note_search()}
-    searchOpen={!note}
+    onback={note || session?.trash
+      ? () => void (note ? session?.close() : session?.showTrash(false))
+      : undefined}
+    backLabel={note ? m.note_back() : m.note_all()}
+    searchLabel={note ? undefined : m.note_search()}
     searchFocus={false}
     onsearchdismiss={() => props.edit({ query: "" })}
   >
-    {#snippet heading()}
-      {#if note || session?.trash}
-        <button
-          type="button"
-          class="notes-back"
-          onclick={() => void (note ? session?.close() : session?.showTrash(false))}
-          ><Icon icon={ArrowLeft01Icon} size={15} /><span
-            >{note && session?.trash ? m.note_trash() : note ? m.note_back() : m.note_trash()}</span
-          ></button
-        >
-      {:else}
-        <h2 class="notes-title">{m.tool_notes()}</h2>
-      {/if}
-    {/snippet}
-    {#snippet actions()}
-      {#if note?.id && !note.trashed}
-        <button
-          type="button"
-          class="notes-action"
-          aria-label={note.summary?.pinned ? m.note_unpin() : m.note_pin()}
-          title={note.summary?.pinned ? m.note_unpin() : m.note_pin()}
-          aria-pressed={note.summary?.pinned ?? false}
-          onclick={() => note.id && void session?.setPinned(note.id, !note.summary?.pinned)}
-          ><Icon icon={note.summary?.pinned ? PinOffIcon : PinIcon} size={15} /></button
-        >
-      {/if}
-    {/snippet}
     <LazyView
       loader={loadNotes}
       loadingLabel={m.panel_loading()}
@@ -167,98 +168,3 @@
     >
   </ToolFrame>
 {:else}<p role="alert">{m.note_unavailable()}</p>{/if}
-
-<style>
-  :global(.shared-tool[data-tool="notes"] .shared-tool-header) {
-    gap: 4px;
-    padding-inline: 18px 12px;
-  }
-
-  :global(.shared-tool[data-tool="notes"] .shared-tool-controls) {
-    padding: 0 8px 6px;
-  }
-
-  :global(.shared-tool[data-tool="notes"] .shared-tool-search) {
-    gap: 12px;
-    height: 32px;
-    box-sizing: border-box;
-    padding: 0 10px 0 11px;
-  }
-
-  .notes-title {
-    flex: 1;
-    min-width: 0;
-    margin: 0;
-    color: var(--color-text);
-    font-size: 14px;
-    font-weight: 550;
-    letter-spacing: -0.015em;
-  }
-
-  /* Back is where the title was, so the header keeps one shape. */
-  .notes-back {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    min-width: 0;
-    height: 26px;
-    margin-inline: -8px auto;
-    padding-inline: 4px 8px;
-    border: 0;
-    border-radius: var(--radius-inset);
-    background: transparent;
-    color: var(--color-text);
-    font: inherit;
-    font-size: 14px;
-    font-weight: 550;
-    letter-spacing: -0.015em;
-    cursor: default;
-    outline: none;
-    transition: background-color var(--motion-instant) var(--ease-smooth);
-  }
-
-  .notes-back span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .notes-back :global(svg) {
-    flex: none;
-    color: var(--color-muted);
-  }
-
-  .notes-back:hover {
-    background: var(--color-fill-hover);
-  }
-
-  .notes-back:focus-visible,
-  :global(.notes-action:focus-visible) {
-    outline: 2px solid var(--color-ring);
-    outline-offset: -2px;
-  }
-
-  :global(.notes-action) {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 28px;
-    height: 28px;
-    border: 0;
-    border-radius: var(--radius-row);
-    background: transparent;
-    color: var(--color-muted);
-    cursor: default;
-    outline: none;
-    transition:
-      background-color var(--motion-instant) var(--ease-smooth),
-      color var(--motion-instant) var(--ease-smooth);
-  }
-
-  :global(.notes-action:hover),
-  :global(.notes-action[data-state="open"]),
-  :global(.notes-action[aria-pressed="true"]) {
-    background: var(--color-fill-hover);
-    color: var(--color-text);
-  }
-</style>

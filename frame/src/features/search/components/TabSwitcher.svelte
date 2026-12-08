@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import * as m from "$shared/i18n/messages";
@@ -177,7 +178,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (frozen || event.isComposing) return;
+    if (frozen || isComposing(event)) return;
     const choices = snapshot.keyboard ? snapshot.entries.length : count;
     let intent: TabSwitcherAction | undefined;
     if (event.key === "Tab") intent = { type: "step", reverse: event.shiftKey };

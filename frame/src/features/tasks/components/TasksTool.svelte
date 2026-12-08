@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { untrack, type Snippet } from "svelte";
   import Button from "$shared/ui/Button";
   import LazyView from "$shared/ui/LazyView";
@@ -223,7 +224,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing) return;
+    if (event.defaultPrevented || isComposing(event)) return;
     if (event.key === "Escape") {
       if (typing(event.target)) return;
       if (escape()) event.preventDefault();

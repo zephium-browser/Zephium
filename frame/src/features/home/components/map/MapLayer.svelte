@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { untrack } from "svelte";
   import type { IconRef } from "$shared/ipc/bindings";
   import type { MapHost } from "../../lib/map/host.svelte";
@@ -111,7 +112,7 @@
   // The card's keys reach the destination the pointer rests on: Enter opens it, Space looks at
   // it and Esc lets the card go. A focused node takes its own keys first.
   function keys(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.repeat || event.isComposing || host.look) return;
+    if (event.defaultPrevented || event.repeat || isComposing(event) || host.look) return;
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     if (event.key !== " " && event.key !== "Enter" && event.key !== "Escape") return;
     const target = event.target instanceof Element ? event.target : null;

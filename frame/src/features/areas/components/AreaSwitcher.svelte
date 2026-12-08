@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import * as m from "$shared/i18n/messages";
   import "$shared/ui/Shine/shine.css";
   import { Add01Icon, Globe02Icon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
@@ -170,7 +171,7 @@
       event.preventDefault();
       event.stopPropagation();
       focusItem(step ? at + step : event.key === "Home" ? 0 : all.length - 1);
-    } else if (event.key.length === 1 && event.key !== " " && !event.isComposing) {
+    } else if (event.key.length === 1 && event.key !== " " && !isComposing(event)) {
       event.preventDefault();
       typeAhead(event.key, Math.min(at, spaces.length - 1));
     }

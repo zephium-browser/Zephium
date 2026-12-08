@@ -357,7 +357,7 @@
           if (
             event.key === "Backspace" &&
             !composing &&
-            !event.isComposing &&
+            !isComposing(event) &&
             event.keyCode !== 229 &&
             emptyShortcutBackspace(draft, preferences.searchShortcuts()) !== null
           ) {

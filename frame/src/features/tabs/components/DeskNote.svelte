@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { on } from "svelte/events";
   import * as m from "$shared/i18n/messages";
   import { deskRefusalText, type DeskCard } from "$domain/desks";
@@ -26,7 +27,7 @@
   const said = $derived(shelf.trouble?.at === at ? shelf.trouble : null);
 
   function escape(event: KeyboardEvent) {
-    if (event.key !== "Escape" || event.isComposing) return;
+    if (event.key !== "Escape" || isComposing(event)) return;
     event.preventDefault();
     event.stopPropagation();
     if (shelf.asking) shelf.keep();

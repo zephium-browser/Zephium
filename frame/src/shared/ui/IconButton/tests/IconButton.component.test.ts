@@ -4,6 +4,7 @@ import { render } from "vitest-browser-svelte";
 import { userEvent } from "vitest/browser";
 import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
 import IconButton from "../IconButton.svelte";
+import LayeredIconButton from "./LayeredIconButton.svelte";
 
 const props = (extra: object) => ({ icon: ArrowLeft02Icon, label: "Back", ...extra });
 
@@ -79,10 +80,10 @@ test("without a menu the button is only a button", async () => {
   expect(onclick).toHaveBeenCalledTimes(1);
 });
 
-test("attributes and attachments pass through, the shortcut joins the tooltip and expanded stands alone", async () => {
+test("attributes and attachments pass through, and an expanded button stands alone", async () => {
   const attached = vi.fn();
   const screen = await render(
-    IconButton,
+    LayeredIconButton,
     props({
       tabindex: -1,
       shortcut: "Esc",
@@ -93,16 +94,37 @@ test("attributes and attachments pass through, the shortcut joins the tooltip an
   );
   const button = screen.getByRole("button", { name: "Back" }).element() as HTMLButtonElement;
   expect(button.tabIndex).toBe(-1);
-  expect(button.title).toBe("Back (Esc)");
+  expect(button.hasAttribute("title")).toBe(false);
   expect(button.getAttribute("aria-expanded")).toBe("true");
   expect(button.hasAttribute("aria-haspopup")).toBe(false);
   expect(button.dataset.probe).toBe("yes");
   expect(attached).toHaveBeenCalledWith(button);
+  expect(button.dataset.tip).toBe("Back");
+  expect(button.dataset.tipKeys).toBe('["Esc"]');
+  // An open menu under the button is what it shows; the tooltip waits for it to close.
+  await userEvent.hover(button);
+  await new Promise((done) => setTimeout(done, 700));
+  expect(document.querySelector(".ui-tooltip:popover-open")).toBeNull();
 });
 
-test("an explicit title says more than the name", async () => {
-  const screen = await render(IconButton, props({ title: "Five at most" }));
-  expect(screen.getByRole("button", { name: "Back" }).element().getAttribute("title")).toBe(
-    "Five at most",
-  );
+test("the shortcut joins the name in the tooltip", async () => {
+  const screen = await render(LayeredIconButton, props({ shortcut: "Esc" }));
+  await screen.getByRole("button", { name: "Back" }).hover();
+  await expect
+    .poll(() =>
+      document.querySelector(".ui-tooltip:popover-open")?.textContent?.replace(/\s+/gu, " ").trim(),
+    )
+    .toBe("Back Esc");
+});
+
+test("an explicit title says more than the name, as a description", async () => {
+  const screen = await render(LayeredIconButton, props({ title: "Five at most" }));
+  const button = screen.getByRole("button", { name: "Back" });
+  expect(button.element().hasAttribute("title")).toBe(false);
+  await button.hover();
+  await expect
+    .poll(() => document.querySelector(".ui-tooltip:popover-open")?.textContent)
+    .toContain("Five at most");
+  const id = button.element().getAttribute("aria-describedby");
+  expect(id && document.getElementById(id)?.textContent).toContain("Five at most");
 });

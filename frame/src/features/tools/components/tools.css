@@ -8,111 +8,6 @@
   color: var(--color-text);
 }
 
-/* Icon, title, then the tool's own controls and Close at the trailing edge.
-   A hairline appears under it only once the body has scrolled beneath. */
-.shared-tool-header {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 52px;
-  padding-block: 6px;
-  padding-inline: 16px 10px;
-  flex: none;
-  user-select: none;
-  box-shadow: inset 0 -1px 0 transparent;
-  transition: box-shadow var(--motion-fast) var(--ease-out);
-}
-
-.shared-tool-header[data-scrolled] {
-  box-shadow: inset 0 -1px 0 var(--color-border);
-}
-
-.shared-tool-header h2 {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  overflow: hidden;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.shared-tool-controls {
-  display: grid;
-  gap: 10px;
-  padding: 0 12px 10px;
-}
-
-/* The field of the kit at the size of the column's rows: a search field as
-   the system draws one, short and rounded, so the list under it is the
-   thing to read. */
-.shared-tool-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  box-sizing: border-box;
-  height: var(--search-height);
-  padding-inline: 12px 6px;
-  border-radius: var(--radius-field);
-  background: var(--color-field);
-  color: var(--color-faint);
-  transition:
-    background-color var(--motion-instant) var(--ease-smooth),
-    box-shadow var(--motion-instant) var(--ease-smooth);
-}
-
-.shared-tool-search:hover {
-  background: var(--color-field-hover);
-}
-
-.shared-tool-search:focus-within,
-.shared-tool-search:has(input[data-caret-parked]) {
-  background: var(--color-field-hover);
-  box-shadow: var(--shadow-field-focus);
-  color: var(--color-muted);
-}
-
-.shared-tool-search input {
-  min-width: 0;
-  width: 100%;
-  height: 100%;
-  background: none;
-  border: 0;
-  outline: none;
-  color: var(--color-text);
-  font: inherit;
-  font-size: var(--text-body);
-}
-
-.shared-tool-search input::placeholder {
-  color: var(--color-faint);
-}
-
-.shared-tool-search input::-webkit-search-decoration,
-.shared-tool-search input::-webkit-search-cancel-button {
-  appearance: none;
-}
-
-.shared-tool-clear {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: var(--color-fill-hover);
-  color: var(--color-muted);
-  cursor: default;
-}
-
-.shared-tool-clear:hover {
-  color: var(--color-text);
-}
-
 .shared-tool-content {
   flex: 1;
   min-height: 0;
@@ -196,50 +91,29 @@
   text-align: center;
 }
 
-.shared-tool-icon {
-  display: grid;
-  place-items: center;
+/* The loading header stands where PanelHeader's title row will. */
+.shared-tool-header {
+  display: flex;
   flex: none;
-  margin-inline-end: 6px;
-  color: var(--color-muted);
-}
-
-/* A tool's one header control: everything else it offers sits in this menu. */
-.tool-overflow {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: var(--radius-row);
-  background: transparent;
-  color: var(--color-muted);
-  cursor: default;
-  outline: none;
-  transition:
-    background-color var(--motion-instant) var(--ease-smooth),
-    color var(--motion-instant) var(--ease-smooth);
-}
-
-.tool-overflow:focus-visible {
-  outline: 2px solid var(--color-ring);
-  outline-offset: -2px;
-}
-
-.tool-overflow:hover,
-.tool-overflow[data-state="open"] {
-  background: var(--color-fill-hover);
+  align-items: center;
+  min-block-size: 44px;
+  padding-inline: 16px 10px;
   color: var(--color-text);
 }
 
-/* The tool's More menu: its own actions, then the page and closing. */
-.ui-disclosure-panel.tool-more[data-align] {
-  min-width: 208px;
+.shared-tool-header h2 {
+  flex: 1;
+  min-inline-size: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.tool-more-rule {
-  height: 1px;
-  margin: 4px var(--menu-item-inset);
-  background: var(--color-border);
+.shared-tool-header :where(.icon-button) {
+  color: var(--color-muted);
 }

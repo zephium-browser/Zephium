@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { Popover } from "bits-ui";
   import { untrack, type Snippet } from "svelte";
   import Icon from "$shared/ui/Icon";
   import {
@@ -13,8 +12,7 @@
   } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import "$shared/ui/Menu/popover.css";
-  import { menuMaterialFor } from "$shared/ui/Menu/material";
-  import { layoutAnchor } from "$shared/ui/Menu/anchor";
+  import Popover from "$shared/ui/Popover";
   import {
     addDays,
     dayName,
@@ -56,8 +54,6 @@
     open?: boolean;
   } = $props();
 
-  let triggerElement = $state<HTMLButtonElement | null>(null);
-  let material = $state<"opaque" | undefined>();
   const starts = weekStart();
   // The month the panel is looking at, which the reader can move away from the
   // one holding the current date. Seeded once here and reset on each open.
@@ -130,10 +126,7 @@
   }
 
   function openChange(next: boolean) {
-    if (next) {
-      material = menuMaterialFor(triggerElement);
-      return;
-    }
+    if (next) return;
     const shown = time === null ? "" : timeLabel(time);
     if (clock.trim() !== shown) setTime(clock);
   }
@@ -166,114 +159,98 @@
   }
 </script>
 
-<Popover.Root bind:open onOpenChange={openChange}>
-  <Popover.Trigger bind:ref={triggerElement}>
-    {#snippet child({ props })}{@render trigger({ props })}{/snippet}
-  </Popover.Trigger>
-  <Popover.Portal>
-    <Popover.Content
-      data-menu-material={material}
-      class="ui-menu ui-popover due-menu"
-      sideOffset={6}
-      align="end"
-      customAnchor={layoutAnchor(triggerElement)}
-      aria-label={label}
+<Popover bind:open onopenchange={openChange} {label} {trigger} contentClass="due-menu" align="end">
+  <div class="due-quick">
+    {#each quick as option (option.label)}
+      <button type="button" class="due-option" onclick={() => choose(option.id)}>
+        <Icon icon={option.icon} size={15} /><span>{option.label}</span><small>{option.hint}</small>
+      </button>
+    {/each}
+  </div>
+  <div class="due-month">
+    <button
+      type="button"
+      class="due-step"
+      aria-label={m.task_due_previous_month()}
+      onclick={() => step(-1)}
     >
-      <div class="due-quick">
-        {#each quick as option (option.label)}
-          <button type="button" class="due-option" onclick={() => choose(option.id)}>
-            <Icon icon={option.icon} size={15} /><span>{option.label}</span><small
-              >{option.hint}</small
-            >
-          </button>
-        {/each}
-      </div>
-      <div class="due-month">
-        <button
-          type="button"
-          class="due-step"
-          aria-label={m.task_due_previous_month()}
-          onclick={() => step(-1)}
-        >
-          <Icon icon={ArrowLeft02Icon} size={14} />
-        </button>
-        <span aria-live="polite">{monthLabel(viewing.year, viewing.month)}</span>
-        <button
-          type="button"
-          class="due-step"
-          aria-label={m.task_due_next_month()}
-          onclick={() => step(1)}
-        >
-          <Icon icon={ArrowRight01Icon} size={14} />
-        </button>
-      </div>
-      <div
-        class="due-grid"
-        role="grid"
-        tabindex={-1}
-        aria-label={monthLabel(viewing.year, viewing.month)}
-        onkeydown={keydown}
-      >
-        <div class="due-headings" role="row">
-          {#each headings as heading, index (index)}<span role="columnheader" title={heading}
-              >{heading.slice(0, 2)}</span
-            >{/each}
-        </div>
-        {#each grid as week, row (week[0])}
-          <div class="due-week" role="row">
-            {#each week as day, column (day)}
-              <span role="gridcell">
-                <button
-                  bind:this={cells[row * 7 + column]}
-                  type="button"
-                  class="due-day"
-                  data-day={day}
-                  data-outside={!inMonth(day, viewing.year, viewing.month)}
-                  data-today={day === today}
-                  aria-label={fullDayName(day)}
-                  aria-pressed={day === due}
-                  tabindex={day === focused ? 0 : -1}
-                  onclick={() => choose(day)}>{dayNumber(day)}</button
-                >
-              </span>
-            {/each}
-          </div>
-        {/each}
-      </div>
-      {#if !timeless}<div class="due-time">
-          <Icon icon={Clock01Icon} size={15} /><input
-            type="text"
-            aria-label={m.task_due_time()}
-            placeholder={m.task_due_time_hint()}
-            maxlength="16"
-            value={clock}
-            oninput={(event) => (clock = event.currentTarget.value)}
-            onkeydown={(event) => {
-              if (event.key !== "Enter") return;
-              event.preventDefault();
-              open = false;
-              setTime(clock);
-            }}
-          />{#if reading}<span class="due-time-reading" aria-live="polite">{reading}</span
-            >{/if}{#if time !== null}<button
+      <Icon icon={ArrowLeft02Icon} size={14} />
+    </button>
+    <span aria-live="polite">{monthLabel(viewing.year, viewing.month)}</span>
+    <button
+      type="button"
+      class="due-step"
+      aria-label={m.task_due_next_month()}
+      onclick={() => step(1)}
+    >
+      <Icon icon={ArrowRight01Icon} size={14} />
+    </button>
+  </div>
+  <div
+    class="due-grid"
+    role="grid"
+    tabindex={-1}
+    aria-label={monthLabel(viewing.year, viewing.month)}
+    onkeydown={keydown}
+  >
+    <div class="due-headings" role="row">
+      {#each headings as heading, index (index)}<span role="columnheader" title={heading}
+          >{heading.slice(0, 2)}</span
+        >{/each}
+    </div>
+    {#each grid as week, row (week[0])}
+      <div class="due-week" role="row">
+        {#each week as day, column (day)}
+          <span role="gridcell">
+            <button
+              bind:this={cells[row * 7 + column]}
               type="button"
-              class="due-step"
-              aria-label={m.task_due_clear_time()}
-              onclick={() => {
-                clock = "";
-                open = false;
-                onselect(due ?? today, null);
-              }}><Icon icon={Cancel01Icon} size={13} /></button
-            >{/if}
-        </div>{/if}
-      {#if due}
-        <button type="button" class="due-option due-clear" onclick={() => choose(null)}>
-          <Icon icon={Cancel01Icon} size={15} /><span>{clearLabel}</span>
-        </button>
-      {/if}
-    </Popover.Content>
-  </Popover.Portal>
-</Popover.Root>
+              class="due-day"
+              data-day={day}
+              data-outside={!inMonth(day, viewing.year, viewing.month)}
+              data-today={day === today}
+              aria-label={fullDayName(day)}
+              aria-pressed={day === due}
+              tabindex={day === focused ? 0 : -1}
+              onclick={() => choose(day)}>{dayNumber(day)}</button
+            >
+          </span>
+        {/each}
+      </div>
+    {/each}
+  </div>
+  {#if !timeless}<div class="due-time">
+      <Icon icon={Clock01Icon} size={15} /><input
+        type="text"
+        aria-label={m.task_due_time()}
+        placeholder={m.task_due_time_hint()}
+        maxlength="16"
+        value={clock}
+        oninput={(event) => (clock = event.currentTarget.value)}
+        onkeydown={(event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          open = false;
+          setTime(clock);
+        }}
+      />{#if reading}<span class="due-time-reading" aria-live="polite">{reading}</span
+        >{/if}{#if time !== null}<button
+          type="button"
+          class="due-step"
+          aria-label={m.task_due_clear_time()}
+          onclick={() => {
+            clock = "";
+            open = false;
+            onselect(due ?? today, null);
+          }}><Icon icon={Cancel01Icon} size={13} /></button
+        >{/if}
+    </div>{/if}
+  {#if due}
+    <button type="button" class="due-option due-clear" onclick={() => choose(null)}>
+      <Icon icon={Cancel01Icon} size={15} /><span>{clearLabel}</span>
+    </button>
+  {/if}
+</Popover>
 
 <style>
   :global(.due-menu) {

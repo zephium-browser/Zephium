@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { Globe02Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import { preferences } from "$domain/preferences";
@@ -18,7 +19,7 @@
   ] as const;
 
   function keydown(event: KeyboardEvent) {
-    if (event.key !== "Enter" || event.isComposing) return;
+    if (event.key !== "Enter" || isComposing(event)) return;
     event.preventDefault();
     onsubmit();
   }

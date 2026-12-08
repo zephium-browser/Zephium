@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { untrack } from "svelte";
   import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
   import Button from "$shared/ui/Button";
@@ -127,7 +128,7 @@
   }
 
   function submitOnEnter(event: KeyboardEvent) {
-    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    if (event.key !== "Enter" || event.shiftKey || isComposing(event)) return;
     event.preventDefault();
     field?.requestSubmit();
   }

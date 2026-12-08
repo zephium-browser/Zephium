@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { onMount, tick } from "svelte";
   import * as m from "$shared/i18n/messages";
   import { raiseChrome } from "$session/chrome-raise";
@@ -62,7 +63,7 @@
   }
 
   function keys(event: KeyboardEvent) {
-    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+    if (event.key !== "Escape" || event.defaultPrevented || isComposing(event)) return;
     event.preventDefault();
     close();
   }

@@ -36,6 +36,7 @@
   import FavIcon from "../FavIcon/FavIcon.svelte";
   import Mark from "./Mark.svelte";
   import MenuStep from "./MenuStep.svelte";
+  import Tooltip from "../Tooltip/Tooltip.svelte";
   import "./popover.css";
   import { menuMaterialFor } from "./material";
   import { layoutAnchor } from "./anchor";
@@ -52,6 +53,7 @@
     onopenchange,
     open = $bindable(false),
     disabled = false,
+    tooltip,
   }: {
     label: string;
     entries: MenuEntry[];
@@ -68,6 +70,8 @@
     onopenchange?: (open: boolean) => void;
     open?: boolean;
     disabled?: boolean;
+    /** Names a trigger that shows only an icon, as its tooltip. */
+    tooltip?: string;
   } = $props();
   let triggerElement = $state<HTMLButtonElement | null>(null);
   let contentElement = $state<HTMLElement | null>(null);
@@ -174,14 +178,24 @@
     onopenchange?.(open);
   }}
 >
-  <DropdownMenu.Trigger
-    bind:ref={triggerElement}
-    class={triggerClass}
-    aria-label={label}
-    {disabled}
-  >
-    {@render trigger()}
-  </DropdownMenu.Trigger>
+  {#if tooltip}<Tooltip label={tooltip} {disabled}>
+      {#snippet child({ props })}<DropdownMenu.Trigger
+          {...props}
+          bind:ref={triggerElement}
+          class={triggerClass}
+          aria-label={label}
+          {disabled}
+        >
+          {@render trigger()}
+        </DropdownMenu.Trigger>{/snippet}
+    </Tooltip>{:else}<DropdownMenu.Trigger
+      bind:ref={triggerElement}
+      class={triggerClass}
+      aria-label={label}
+      {disabled}
+    >
+      {@render trigger()}
+    </DropdownMenu.Trigger>{/if}
   <DropdownMenu.Portal to={layer}>
     <DropdownMenu.Content
       bind:ref={contentElement}

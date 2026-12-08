@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { Popover } from "bits-ui";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { accountSession, planName } from "$domain/account";
@@ -455,7 +456,7 @@
   }
 
   function keys(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing) return;
+    if (event.defaultPrevented || isComposing(event)) return;
     const target = event.target as HTMLElement;
     const inField = target === field;
     const onButton = target instanceof HTMLButtonElement;

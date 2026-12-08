@@ -1,10 +1,9 @@
 <script lang="ts">
   import { untrack, type Component } from "svelte";
-  import { Cancel01Icon } from "@hugeicons/core-free-icons";
   import type { ToolKind } from "$session/tools.svelte";
   import { tools, type PanelHostProps } from "../components/tool-views";
   import { toolSession, editTool, type ToolViewState } from "$session/tool-drafts.svelte";
-  import Icon from "$shared/ui/Icon";
+  import { Cancel01Icon } from "@hugeicons/core-free-icons";
   import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
   import "./tools.css";
@@ -72,9 +71,9 @@
     }}
   />
 {:else}<section class="shared-tool" data-tool={tool} aria-label={meta.title()} aria-busy={!failed}>
-    <!-- The header is there at once; the body waits at its final height. -->
+    <!-- The header is there at once, drawn as the tool's own will be; the body
+         waits at its final height. Its menus load with the tool. -->
     <header class="shared-tool-header">
-      <span class="shared-tool-icon"><Icon icon={meta.icon} size={16} /></span>
       <h2>{meta.title()}</h2>
       <IconButton icon={Cancel01Icon} label={m.tool_close()} onclick={onclose} />
     </header>

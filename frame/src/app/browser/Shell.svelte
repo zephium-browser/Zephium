@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { loadDeskElement } from "$features/objects/desk";
   const previewElement = import.meta.env.DEV ? loadDeskElement : null;
   const loadDeskWorkspace = () => import("./DeskWorkspace.svelte");
@@ -212,7 +213,7 @@
       (!splitting && pendingSplit === null) ||
       event.key !== "Escape" ||
       event.defaultPrevented ||
-      event.isComposing ||
+      isComposing(event) ||
       event.keyCode === 229
     )
       return;

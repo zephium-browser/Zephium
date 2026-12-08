@@ -349,17 +349,17 @@ test("a typing confirm shows the full value and sites read before approval", asy
   await expect.poll(() => native.decide.mock.calls.at(-1)).toEqual([CONVERSATION, 2, 0, "approve"]);
 });
 
-test("Continue in Work starts it; once started, Open in Work goes to Work", async () => {
+test("Continue on a desk starts it; once started, Open on a desk goes there", async () => {
   const { screen } = await open(
     status([person(1, "Set up the status page"), reply(2, [text("Work fits."), HANDOFF()])]),
   );
-  await screen.getByRole("button", { name: "Continue in Work" }).click();
+  await screen.getByRole("button", { name: "Continue on a desk" }).click();
   await expect.poll(() => native.continueWork.mock.calls.at(-1)).toEqual([CONVERSATION, 2, 1]);
   emitNativeEvent(
     "pageAssistChanged",
     event(2, { type: "block", block: 1, value: HANDOFF({ state: "started", work: "w1" }) }),
   );
-  await screen.getByRole("button", { name: "Open in Work" }).click();
+  await screen.getByRole("button", { name: "Open on a desk" }).click();
   await expect.poll(() => native.surface.mock.calls.at(-1)).toEqual(["work"]);
 });
 

@@ -68,7 +68,7 @@ test("what needs you is a count on Tasks, said in words, and Tasks stays lit ove
   await render(ToolStrip);
   const tasks = page.getByRole("button", { name: "Tasks, 2 things need you" });
   await expect.element(tasks).toBeVisible();
-  await expect.element(tasks).toHaveAttribute("title", "Tasks · 2 things need you");
+  await expect.element(tasks).toHaveAttribute("data-tip", "Tasks, 2 things need you");
   expect(document.querySelector(".tool-strip .count")?.textContent).toBe("2");
   tools.open("inbox");
   await expect.element(tasks).toHaveAttribute("aria-pressed", "true");

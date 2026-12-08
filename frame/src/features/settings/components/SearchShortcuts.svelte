@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import * as m from "$shared/i18n/messages";
   import { preferences } from "$domain/preferences";
   import { favicons } from "$domain/favicons";
@@ -92,7 +93,7 @@
         autocomplete="off"
         disabled={preferences.saving()}
         onkeydown={(event) => {
-          if (event.isComposing || event.keyCode === 229) return;
+          if (isComposing(event)) return;
           if (event.key === "Enter") event.currentTarget.blur();
           else if (event.key === "Escape") {
             event.currentTarget.value = entry.keywords.join(" ");

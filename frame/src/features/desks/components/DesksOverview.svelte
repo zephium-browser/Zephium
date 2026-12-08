@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { onDestroy, onMount, tick } from "svelte";
   import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
@@ -98,7 +99,7 @@
     );
   }
   function keys(event: KeyboardEvent) {
-    if (event.isComposing) return;
+    if (isComposing(event)) return;
     const rtl = getComputedStyle(event.currentTarget as Element).direction === "rtl";
     const inGrid = overview.shown.some((one) => one.id === overview.active);
     const across = inGrid ? 1 : 0;
@@ -131,7 +132,7 @@
     }
   }
   function renameKeys(event: KeyboardEvent, desk: DeskCard) {
-    if (event.isComposing) return;
+    if (isComposing(event)) return;
     if (event.key === "Enter") {
       event.preventDefault();
       void overview.rename(desk, (event.currentTarget as HTMLInputElement).value);

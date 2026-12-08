@@ -98,34 +98,26 @@ test("the tasks panel opens search when asked and puts it away again", async () 
   });
   await expect.element(screen.getByRole("region", { name: "Tasks", exact: true })).toBeVisible();
 
-  // The place is the title; More holds the tool's own places, and growing into
-  // the sheet and closing are the header's last buttons.
-  await expect.element(screen.getByRole("button", { name: "View as" })).toBeVisible();
-  const header = screen.container.querySelector(".shared-tool-header")!;
+  // The place is the title and opens the places, Done and Trash among them;
+  // the header holds New task and Close, and the search is a real field.
+  await expect.element(screen.getByRole("button", { name: "Places" })).toBeVisible();
+  const header = screen.container.querySelector(".ui-panel-header")!;
   expect(
-    [...header.querySelectorAll('button:not([role="menuitem"])')].map((button) => button.ariaLabel),
-  ).toEqual(["View as", "Search tasks", "New task", "More actions", "Expand", "Close tool"]);
-  expect(header.querySelector(".shared-tool-icon")).not.toBeNull();
-  await screen.getByRole("button", { name: "More actions", exact: true }).click();
-  await expect.element(screen.getByRole("menuitem", { name: "Trash" })).toBeVisible();
-  await expect.element(screen.getByRole("menuitem", { name: "Done" })).toBeVisible();
-  expect(screen.getByRole("menuitem", { name: "Close tool" }).query()).toBeNull();
+    [...header.querySelectorAll(".ui-panel-actions button")].map((button) => button.ariaLabel),
+  ).toEqual(["New task", "Close tool"]);
+  await screen.getByRole("button", { name: "Places" }).click();
+  await expect.element(screen.getByRole("menuitemcheckbox", { name: "Trash" })).toBeVisible();
+  await expect.element(screen.getByRole("menuitemcheckbox", { name: "Done" })).toBeVisible();
+  await expect.element(screen.getByRole("menuitem", { name: /Full mode/u })).toBeVisible();
   await userEvent.keyboard("{Escape}");
 
-  // The panel opens on its list: no search band until one is asked for.
+  // Escape on a field with words in it clears them and keeps the field.
   const field = screen.getByRole("searchbox", { name: "Search tasks", exact: true });
-  expect(field.query()).toBeNull();
-  await screen.getByRole("button", { name: "Search tasks", exact: true }).click();
-  await expect.element(field).toHaveFocus();
-  expect(screen.getByRole("button", { name: "Search tasks", exact: true }).query()).toBeNull();
-
-  // Escape clears the query and puts the field away.
+  await expect.element(field).toBeVisible();
   await field.fill("vendor");
   await userEvent.keyboard("{Escape}");
-  await expect.element(field).not.toBeInTheDocument();
-  await expect
-    .element(screen.getByRole("button", { name: "Search tasks", exact: true }))
-    .toBeVisible();
+  await expect.element(field).toHaveValue("");
+  await expect.element(field).toBeVisible();
 });
 
 test("the place menu changes what the panel is showing", async () => {
@@ -139,11 +131,11 @@ test("the place menu changes what the panel is showing", async () => {
     tool: "tasks",
   });
 
-  const scope = screen.getByRole("button", { name: "View as" });
+  const scope = screen.getByRole("button", { name: "Places" });
   await expect.element(scope).toHaveTextContent("Today");
   await scope.click();
   await screen.getByRole("menuitemcheckbox", { name: "Upcoming", exact: true }).click();
   await expect
-    .element(screen.getByRole("button", { name: "View as" }))
+    .element(screen.getByRole("button", { name: "Places" }))
     .toHaveTextContent("Upcoming");
 });

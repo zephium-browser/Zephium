@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import "$shared/ui/Menu/surface.css";
   import * as m from "$shared/i18n/messages";
   import { Add01Icon, ArrowDown01Icon } from "@hugeicons/core-free-icons";
@@ -63,7 +64,7 @@
     const escape = (event: KeyboardEvent) => {
       if (
         event.key !== "Escape" ||
-        event.isComposing ||
+        isComposing(event) ||
         event.keyCode === 229 ||
         event.defaultPrevented
       )

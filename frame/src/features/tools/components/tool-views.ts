@@ -1,17 +1,13 @@
 import type { ToolKind } from "$session/tools.svelte";
 import type { ToolHostProps } from "$session/tool-drafts.svelte";
 import * as m from "$shared/i18n/messages";
+import { toolGlyphs } from "$shared/ui/ToolGlyphs";
 import {
   InboxIcon,
   UserCircleIcon,
-  Note01Icon,
-  CheckListIcon,
-  HourglassIcon,
   HistoryIcon,
-  Download01Icon,
   Bookmark02Icon,
   BubbleChatIcon,
-  ZapIcon,
 } from "@hugeicons/core-free-icons";
 
 /** What a view in the panel is given; Account and Inbox keep no drafts of their own. */
@@ -22,21 +18,21 @@ export const tools = {
     title: m.tool_notes,
     description: m.tool_notes_help,
     empty: m.tool_notes_empty,
-    icon: Note01Icon,
+    icon: toolGlyphs.notes,
     load: () => import("./previews/NotesView.svelte"),
   },
   tasks: {
     title: m.tool_tasks,
     description: m.tool_tasks_help,
     empty: m.tool_tasks_empty,
-    icon: CheckListIcon,
+    icon: toolGlyphs.tasks,
     load: () => import("./previews/TasksView.svelte"),
   },
   automations: {
     title: m.left_automations,
     description: m.automations_lede,
     empty: m.automations_none,
-    icon: ZapIcon,
+    icon: toolGlyphs.automations,
     load: () => import("./previews/AutomationsView.svelte"),
   },
   ai: {
@@ -57,7 +53,7 @@ export const tools = {
     title: m.browser_downloads_title,
     description: m.browser_downloads_description,
     empty: m.browser_downloads_empty,
-    icon: Download01Icon,
+    icon: toolGlyphs.downloads,
     load: () => import("./previews/DownloadsView.svelte"),
   },
   bookmarks: {
@@ -71,7 +67,7 @@ export const tools = {
     title: m.tool_time,
     description: m.tool_time_help,
     empty: m.tool_time_empty,
-    icon: HourglassIcon,
+    icon: toolGlyphs.time,
     load: () => import("./previews/TimeView.svelte"),
   },
   account: {

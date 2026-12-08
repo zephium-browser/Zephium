@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { onMount, untrack } from "svelte";
   import Icon from "$shared/ui/Icon";
   import { VoiceTake, engineName } from "$domain/voice";
@@ -115,7 +116,7 @@
 
 <svelte:window
   onkeydown={(event) => {
-    if (event.key !== "Escape" || event.isComposing || take.phase === "idle") return;
+    if (event.key !== "Escape" || isComposing(event) || take.phase === "idle") return;
     event.preventDefault();
     event.stopPropagation();
     cancel();
