@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import { Clock01Icon } from "@hugeicons/core-free-icons";
   import { commands } from "$shared/ipc/bindings";
+  import Button from "$shared/ui/Button";
   import EmptyState from "$shared/ui/EmptyState";
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
@@ -43,10 +44,15 @@
   const open = (url: string, newTab: boolean) => commands.browserOpenUrl(url, newTab);
 </script>
 
-{#if !query.trim()}<ClosedTabs {profile} />{/if}
+{#if !query.trim()}
+  {#key profile}<ClosedTabs {profile} />{/key}
+{/if}
 {#if session.error}
-  <EmptyState title={m.history_unavailable()} description={m.surface_retry()}>
+  <EmptyState title={m.history_unavailable()} description={m.history_unavailable_help()}>
     {#snippet icon()}<Icon icon={Clock01Icon} size={22} />{/snippet}
+    {#snippet action()}
+      <Button size="compact" onclick={() => session.retry()}>{m.surface_retry()}</Button>
+    {/snippet}
   </EmptyState>
 {:else if session.empty}
   <EmptyState
