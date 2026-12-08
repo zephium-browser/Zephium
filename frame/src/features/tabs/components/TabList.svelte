@@ -417,8 +417,13 @@
     flex-wrap: wrap;
   }
 
+  /* A caller may give the tiles one fixed width instead of sharing the row. */
   .dock-stack > :global(li) {
-    flex: 0 0 calc((100% - (var(--dock-columns) - 1) * var(--dock-gap)) / var(--dock-columns));
+    flex: 0 0
+      var(
+        --dock-tile-width,
+        calc((100% - (var(--dock-columns) - 1) * var(--dock-gap)) / var(--dock-columns))
+      );
   }
 
   /* A search's pages hang from it on one quiet thread, under its glyph. */

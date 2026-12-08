@@ -51,14 +51,10 @@ export const AREA_COLORS = 10;
 /** The mark a person gave an area: one of the symbols, or an emoji. */
 export type AreaIcon = { kind: "symbol"; index: number } | { kind: "emoji"; text: string };
 
-/** A desk in the column's own ink: a quiet frame with the field across its
- *  top, the shape every desk has before anything is on it. */
+/** A desk in the column's own ink: two cards on it joined by a straight cable,
+ *  what a desk holds, drawn without a frame so it stays clear at 16px. */
 export const DESK_MARK = [
-  [
-    "path",
-    {
-      d: "M3 12c0-4.24 0-6.36 1.32-7.68S7.76 3 12 3s6.36 0 7.68 1.32S21 7.76 21 12s0 6.36-1.32 7.68S16.24 21 12 21s-6.36 0-7.68-1.32S3 16.24 3 12Z",
-    },
-  ],
-  ["path", { d: "M8.5 8H15.5", strokeLinecap: "round" }],
+  ["rect", { x: "3", y: "3.5", width: "9", height: "7", rx: "2" }],
+  ["rect", { x: "12", y: "13.5", width: "9", height: "7", rx: "2" }],
+  ["path", { d: "M7.5 10.5V17H12", strokeLinecap: "round", strokeLinejoin: "round" }],
 ] as unknown as IconSvgElement;

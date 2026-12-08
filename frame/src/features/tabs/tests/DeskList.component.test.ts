@@ -51,7 +51,8 @@ async function mount(seeds?: Parameters<typeof deskScene>[0]) {
   const screen = render(DeskList, { target: column, props: { onSelect, onclose } });
   // Until the list is read the desk in front is untitled, never its Space's name.
   expect(rows()).not.toContain("Personal");
-  await expect.poll(() => desks.ready && rows().length).toBe(Math.min(seeds?.length ?? 6, 7));
+  // The default scene's sixth desk is empty and unnamed: not listed while another is in front.
+  await expect.poll(() => desks.ready && rows().length).toBe(Math.min(seeds?.length ?? 5, 7));
   return { screen, onSelect, onclose };
 }
 
@@ -68,7 +69,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-test("the current desk leads, every desk shows while few, and a desk opens in place", async () => {
+test("the current desk leads, every desk with something on it shows while few, and a desk opens in place", async () => {
   const { onSelect } = await mount();
   await expect
     .element(page.getByRole("button", { name: "standing desk under 400", exact: true }))
@@ -79,7 +80,6 @@ test("the current desk leads, every desk shows while few, and a desk opens in pl
     "Kitchen",
     "typescript satisfies operator",
     "Taxes 2026",
-    "Untitled desk",
   ]);
 
   await page.getByRole("button", { name: "Lisbon in March", exact: true }).click();

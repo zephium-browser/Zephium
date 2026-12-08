@@ -43,7 +43,11 @@ async function mount(seeds: Parameters<typeof deskScene>[0] = SIX) {
     selected_desk_id: roster.kind === "listed" ? roster.selected : null,
   });
   desks.follow(JSON.stringify(["profile-a", "space-a"]), "space-a");
-  await expect.poll(() => desks.ready && desks.listed.length).toBe(seeds.length);
+  // A desk left empty and unnamed is not saved work: it is not listed.
+  const saved = seeds.filter(
+    (seed) => seed.title || seed.searches || seed.pages || seed.requests?.length,
+  );
+  await expect.poll(() => desks.ready && desks.listed.length).toBe(saved.length);
   await page.viewport(1200, 800);
   const onclose = vi.fn();
   const screen = render(DesksOverview, { bounds: new DOMRect(0, 0, 1200, 800), onclose });
@@ -75,13 +79,12 @@ test("every desk stands as a card drawn from its own threads, the one in front f
     "Kitchen",
     "typescript satisfies operator",
     "Taxes 2026",
-    "Desk",
   ]);
-  await expect.element(page.getByText("6 desks")).toBeVisible();
+  await expect.element(page.getByText("5 desks")).toBeVisible();
   await expect.element(field()).toHaveFocus();
   await expect.poll(() => document.querySelectorAll(".grid .card.lead").length).toBe(5);
-  expect(document.querySelectorAll(".grid .field")).toHaveLength(1);
-  expect(calls.filter((intent) => intent.kind === "desk_threads")).toHaveLength(6);
+  expect(document.querySelectorAll(".grid .field")).toHaveLength(0);
+  expect(calls.filter((intent) => intent.kind === "desk_threads")).toHaveLength(5);
   expect(document.querySelector(".grid .tile")?.textContent).toContain("Open now");
 });
 
@@ -132,7 +135,7 @@ test("typing filters, Escape clears before it closes, and words no desk has offe
   await expect.poll(names).toEqual(["Kitchen"]);
   expect(selected()).toBe("Kitchen");
   await userEvent.keyboard("{Escape}");
-  await expect.poll(names).toHaveLength(6);
+  await expect.poll(names).toHaveLength(5);
   expect(onclose).not.toHaveBeenCalled();
 
   await userEvent.keyboard("Garden shed");
@@ -152,7 +155,7 @@ test("arrows walk the grid by rows and columns, Return opens the desk and closes
   const columns = getComputedStyle(document.querySelector(".grid")!)
     .gridTemplateColumns.split(" ")
     .filter(Boolean).length;
-  expect(selected()).toBe(names()[Math.min(1 + columns, 5)]);
+  expect(selected()).toBe(names()[Math.min(1 + columns, names().length - 1)]);
   await userEvent.keyboard("{ArrowUp}{ArrowLeft}{ArrowLeft}");
   expect(selected()).toBe("Lisbon in March");
   await userEvent.keyboard("{ArrowRight}{ArrowRight}{Enter}");

@@ -99,9 +99,17 @@ export class Desks {
   all: DeskCard[] = $derived(cards(this.list, this.selected));
   current: DeskCard | null = $derived(this.all.find((one) => one.front) ?? null);
   private order = $state.raw<string[]>([]);
-  /** Desks in the left side, in the order they keep there; Control Option 1–9 counts them. */
+  /**
+   * Desks in the left side, in the order they keep there; Control Option 1–9 counts them.
+   * A desk is saved work: one left empty and unnamed is listed only while it is in front.
+   */
   listed: DeskCard[] = $derived(
-    this.order.flatMap((id) => this.all.find((one) => one.id === id && !one.archived) ?? []),
+    this.order.flatMap(
+      (id) =>
+        this.all.find(
+          (one) => one.id === id && !one.archived && (one.front || one.titled || !one.empty),
+        ) ?? [],
+    ),
   );
   archived: DeskCard[] = $derived(this.all.filter((one) => one.archived));
   moving = $state.raw<DeskMoveAsk | null>(null);

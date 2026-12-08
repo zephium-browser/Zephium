@@ -45,10 +45,8 @@
 </script>
 
 <!--
-  Essentials share the row's width evenly, so one kept site fills the row and
-  four divide it. The tile is wide rather than square: a wide plate leaves the
-  mark plenty of quiet ground around it, which is what keeps a handful of
-  unrelated brand colours from reading as a block of noise.
+  A kept site's plate: quiet ground around its mark, so a handful of unrelated
+  brand colours never reads as a block of noise. Its list sets its size.
 -->
 <!--
   The presentation sentinels belong to the row, not to the tile's styling.

@@ -32,6 +32,13 @@ it("lists the desk in front first, then the rest by when they were used", () => 
   expect(desks.held).toBe(2);
 });
 
+it("lists a desk left empty and unnamed only while it is in front", () => {
+  const blank = desks.all.find((one) => one.name === null)!;
+  expect(blank.empty).toBe(true);
+  expect(desks.listed.map((one) => one.id)).not.toContain(blank.id);
+  expect(desks.listed.map((one) => one.name)).toContain("Taxes 2026");
+});
+
 it("loads the shown desk and refreshes it only for its scope while it is shown", async () => {
   const call = vi.fn(scene.call);
   desks.connect({ call });

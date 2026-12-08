@@ -716,7 +716,7 @@ test("native menu intents show every desk and create a desk once", async () => {
   const overview = page.getByRole("dialog", { name: "Desks" });
   await expect.element(overview).toBeVisible();
   await expect.element(overview.getByRole("combobox", { name: "Find a desk" })).toHaveFocus();
-  await expect.poll(() => overview.getByRole("option").elements().length).toBe(6);
+  await expect.poll(() => overview.getByRole("option").elements().length).toBe(5);
   await userEvent.keyboard("{Escape}");
   await expect.element(overview).not.toBeInTheDocument();
 

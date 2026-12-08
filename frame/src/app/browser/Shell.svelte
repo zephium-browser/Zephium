@@ -693,19 +693,15 @@
       });
   });
 
-  // Kept apps head the column under Search, in even rows: as many to a row as
-  // keeps the rows balanced, never narrower than the floor and never fewer
-  // than three, so one or two kept apps stay tiles rather than bars.
-  const TILE_FLOOR = 44;
+  // Kept apps sit at the column's foot as icons the profile button's size, on its
+  // line, as many to a row as fit; they never stretch to fill the row.
+  const TILE = 32;
   const TILE_GAP = 6;
   let keptWidth = $state(0);
   // Until the grid has been measured, the column's own width stands in for it.
   let keptRoom = $derived(keptWidth || Math.max(0, sidebarWidth()));
   let keptColumns = $derived.by(() => {
-    const most = Math.max(1, Math.floor((keptRoom + TILE_GAP) / (TILE_FLOOR + TILE_GAP)));
-    const count = Math.max(1, favorites.length);
-    const balanced = Math.ceil(count / Math.ceil(count / most));
-    return Math.min(most, Math.max(balanced, 3));
+    return Math.max(1, Math.floor((keptRoom + TILE_GAP) / (TILE + TILE_GAP)));
   });
 
   // The current tab's plate travels to the next current tab. Measured before
@@ -1498,8 +1494,10 @@
   }
 
   .kept-apps {
+    --dock-tile: 32px;
+    --dock-tile-width: 32px;
+
     flex: none;
-    padding-block-end: 10px;
   }
 
   .kept-apps[hidden] {
