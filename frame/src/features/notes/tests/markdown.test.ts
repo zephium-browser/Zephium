@@ -200,6 +200,15 @@ describe("a rewritten block", () => {
     );
   });
 
+  test("a code block keeps a blank line at its end", () => {
+    // The closing fence already sits on its own line; a second newline would
+    // be read as part of the code and grow the block on every edit.
+    const markdown = "```js\na\n\n```\n";
+    const { document, doc } = load(markdown);
+    const touched = replaceBlock(doc, 0, doc.child(0).toJSON() as JSONContent);
+    expect(document.serialize(touched)).toBe(markdown);
+  });
+
   test("keeps the spelling it was read with", () => {
     const markdown = "* a\n* b\n\n3) c\n\n__bold__ and _italic_ and ~strike~\n";
     const { document, doc } = load(markdown);

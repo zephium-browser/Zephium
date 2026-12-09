@@ -391,7 +391,10 @@ function codeBlock(node: Node): string {
       ? backtickRun(text)
       : Math.max(0, ...[...text.matchAll(/~+/gu)].map((m) => m[0].length));
   const fence = character.repeat(Math.max(3, run + 1, String(node.attrs.fence || "").length));
-  return `${fence}${node.attrs.language ?? ""}\n${text}${text ? "\n" : ""}${fence}`;
+  // A closing fence sits on its own line, so a body that already ends with one
+  // needs no second newline: the lexer would read it as part of the text.
+  const end = text && !text.endsWith("\n") ? "\n" : "";
+  return `${fence}${node.attrs.language ?? ""}\n${text}${end}${fence}`;
 }
 
 /** The list written immediately before a block, if any: two lists of one
