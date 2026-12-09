@@ -142,7 +142,9 @@ pub(super) fn call(
             let id = match known {
                 Some(known) => {
                     tx.execute(
-                        "UPDATE work_memories SET kind = ?2, used_ms = ?3 WHERE id = ?1",
+                        "UPDATE work_memories
+                         SET kind = ?2, used_ms = max(coalesce(used_ms, created_ms), ?3)
+                         WHERE id = ?1",
                         params![known, kind.name(), now],
                     )
                     .map_err(|_| WorkError::Unavailable)?;
@@ -213,7 +215,9 @@ pub(super) fn call(
             let tx = conn.transaction().map_err(|_| WorkError::Unavailable)?;
             for id in ids {
                 tx.execute(
-                    "UPDATE work_memories SET used_ms = ?2 WHERE id = ?1",
+                    "UPDATE work_memories
+                     SET used_ms = max(coalesce(used_ms, created_ms), ?2)
+                     WHERE id = ?1",
                     params![id, now],
                 )
                 .map_err(|_| WorkError::Unavailable)?;

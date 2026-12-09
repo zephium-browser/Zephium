@@ -237,3 +237,34 @@ fn recent_history_lists_each_page_of_the_day_once_newest_first() {
     .validate()
     .is_err());
 }
+
+#[test]
+fn a_use_never_moves_a_fact_behind_one_used_later() {
+    let mut hub = Hub::in_memory().unwrap();
+    hub.save(&session()).unwrap();
+    let aisle = remember(&mut hub, "Prefers aisle seats", None, 10);
+    remember(&mut hub, "Anna prefers design", None, 60);
+    call(
+        &mut hub,
+        WorkPersonalRequest::Used {
+            ids: vec![aisle.id.clone()],
+            now_ms: 100,
+        },
+    )
+    .unwrap();
+    // A use stamped before the last one - a call queued behind a newer one, or
+    // a clock step back - must not undo the later use.
+    call(
+        &mut hub,
+        WorkPersonalRequest::Used {
+            ids: vec![aisle.id],
+            now_ms: 50,
+        },
+    )
+    .unwrap();
+    // Both facts match the word; the one used at 100 stays before the one from 60.
+    assert_eq!(
+        list(&mut hub, Some("prefers"), None),
+        ["Prefers aisle seats", "Anna prefers design"]
+    );
+}
