@@ -5,6 +5,7 @@ import type {
   WorkSiteRowV1,
 } from "$shared/ipc/bindings";
 import { observe } from "$shared/lib/observe";
+import { registrableSite } from "$shared/lib/site";
 
 const TIMEOUT = 9000;
 
@@ -65,8 +66,6 @@ export class WorkSitesSession {
   }
 }
 
-const NESTED = new Set(["co", "com", "org", "net", "gov", "ac", "edu", "ne", "or"]);
-
 /** The registrable site a person typed, as Rust keys it: `https://app.slack.com/x` → `slack.com`. */
 export function siteOf(text: string): string | null {
   const value = text.trim().toLowerCase();
@@ -75,8 +74,12 @@ export function siteOf(text: string): string | null {
   const host = URL.canParse(address) ? URL.parse(address)!.hostname : null;
   if (!host) return null;
   const labels = host.replace(/\.$/u, "").split(".").filter(Boolean);
-  if (labels.length < 2 || !labels.every((label) => /^[a-z0-9-]+$/u.test(label))) return null;
-  if (/^\d+$/u.test(labels.at(-1)!)) return labels.join(".");
-  const nested = labels.length > 2 && labels.at(-1)!.length === 2 && NESTED.has(labels.at(-2)!);
-  return labels.slice(nested ? -3 : -2).join(".");
+  // The bare host characters Rust admits, so a typed address is never sent as
+  // a site the native side would refuse.
+  if (
+    labels.length === 0 ||
+    !labels.every((label) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u.test(label))
+  )
+    return null;
+  return registrableSite(labels.join("."));
 }
