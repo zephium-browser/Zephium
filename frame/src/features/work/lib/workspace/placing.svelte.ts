@@ -3,12 +3,15 @@ import type { WorkEnvironmentSession } from "$domain/work-environment";
 import { defaultSize, type CanvasItem, type CanvasPosition } from "../canvas-model";
 import { elementFor } from "../organize";
 
+/** A scheme never runs into a number: `example.com:8080` names a host and a port. */
+const SCHEME = /^[a-z][a-z0-9+.-]*:(?!\d)/iu;
+
 /** Only an explicit https or http address; anything else is not a link. */
 function linkUrl(raw: string): string | null {
   const text = raw.trim();
   if (!text) return null;
   try {
-    const url = new URL(/^[a-z][a-z0-9+.-]*:/iu.test(text) ? text : `https://${text}`);
+    const url = new URL(SCHEME.test(text) ? text : `https://${text}`);
     return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
   } catch {
     return null;
