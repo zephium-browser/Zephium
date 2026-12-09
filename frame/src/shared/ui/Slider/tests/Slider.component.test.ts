@@ -69,3 +69,28 @@ test("clearing the typed value does not reset the slider to zero", async () => {
     .toHaveAttribute("aria-valuenow", "40");
   expect(oncommit).not.toHaveBeenCalled();
 });
+
+test.each([
+  { key: "Enter", isComposing: true },
+  { key: "Escape", isComposing: true },
+  { key: "Enter", isComposing: false, keyCode: 229 },
+  { key: "Escape", isComposing: false, keyCode: 229 },
+])("an input method's $key leaves the typed value alone", async (event) => {
+  const oncommit = vi.fn();
+  const screen = await render(Slider, {
+    label: "Delay",
+    value: 275,
+    min: 0,
+    max: 1000,
+    step: 5,
+    oncommit,
+  });
+  await screen.getByRole("button", { name: "275" }).click();
+  const input = screen.getByRole("textbox", { name: "Delay" });
+  await userEvent.fill(input, "500");
+  input
+    .element()
+    .dispatchEvent(new KeyboardEvent("keydown", { ...event, bubbles: true, cancelable: true }));
+  await expect.element(input).toHaveValue("500");
+  expect(oncommit).not.toHaveBeenCalled();
+});
