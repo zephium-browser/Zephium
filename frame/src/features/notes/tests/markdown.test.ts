@@ -209,6 +209,31 @@ describe("a rewritten block", () => {
     );
     expect(document.serialize(touched)).toBe(markdown);
   });
+
+  test.each(["backslash", "spaces"] as const)(
+    "a heading keeps its words across a %s hard break",
+    (style) => {
+      const node = schema.nodeFromJSON({
+        type: "heading",
+        attrs: { level: 1 },
+        content: [
+          { type: "text", text: "a" },
+          { type: "hardBreak", attrs: { style } },
+          { type: "text", text: "b" },
+        ],
+      });
+      const written = writeBlock(node);
+      expect(written).toBe("# a b");
+      expect(meaning(written)).toEqual(
+        semantic({
+          type: "doc",
+          content: [
+            { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: "a b" }] },
+          ],
+        }),
+      );
+    },
+  );
 });
 
 describe("text that looks like syntax", () => {

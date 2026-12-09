@@ -411,7 +411,13 @@ function block(node: Node, strict: boolean, previous: Previous = null): string {
     case "paragraph":
       return inlineContent(node, strict);
     case "heading": {
-      const text = inlineContent(node, strict).replace(/\n/gu, " ");
+      // A heading is written on one line: a hard break in it reads as a space,
+      // never as the backslash ATX would otherwise leave behind.
+      const children: Node[] = [];
+      node.forEach((child) =>
+        children.push(child.type.name === "hardBreak" ? node.type.schema.text(" ") : child),
+      );
+      const text = inlineContent(node.copy(Fragment.from(children)), strict).replace(/\n/gu, " ");
       return "#".repeat(Number(node.attrs.level)) + (text ? ` ${text}` : "");
     }
     case "blockquote":
