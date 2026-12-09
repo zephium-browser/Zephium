@@ -135,3 +135,17 @@ test("the card leaves keys and focus with whatever else has them", async () => {
   expect(native.respond).not.toHaveBeenCalled();
   field.remove();
 });
+
+test("the card leaves a focused select and its keys where they are", async () => {
+  const select = document.createElement("select");
+  select.append(new Option("one"));
+  document.body.append(select);
+  select.focus();
+  const screen = await render(PagePermissionPrompt, { prompt: prompt(true, true) });
+  await expect.element(screen.getByRole("alertdialog")).toBeVisible();
+  expect(document.activeElement).toBe(select);
+  await settle();
+  await userEvent.keyboard(" ");
+  expect(native.respond).not.toHaveBeenCalled();
+  select.remove();
+});
