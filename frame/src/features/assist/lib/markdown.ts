@@ -101,6 +101,9 @@ function blocks(tokens: readonly Token[]): Block[] {
     switch (token.type) {
       case "space":
         break;
+      // A link definition names a link; it is not words to show.
+      case "def":
+        break;
       case "paragraph":
         out.push({ kind: "paragraph", children: inline((token as Tokens.Paragraph).tokens) });
         break;
