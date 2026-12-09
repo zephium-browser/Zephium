@@ -85,3 +85,13 @@ test("deleting a space or a profile lets its drafts go and tells live owners", (
     ["profile", undefined],
   ]);
 });
+
+test("a scope entry holding the key separator is still its own", () => {
+  writeDraft("work-composer", ["work.profile", "home"], "Mine");
+  writeDraft("work-composer", ["work", "home"], "Theirs");
+  forgetDrafts("work");
+  expect(readDraft("work-composer", ["work.profile", "home"])).toBe("Mine");
+  expect(readDraft("work-composer", ["work", "home"])).toBeNull();
+  forgetDrafts("work.profile");
+  expect(readDraft("work-composer", ["work.profile", "home"])).toBeNull();
+});

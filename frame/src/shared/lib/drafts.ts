@@ -8,7 +8,14 @@ const ROOT = "zephium.draft.";
 const MAX_CHARS = 64 * 1024;
 const LIFETIME_MS = 90 * 24 * 60 * 60 * 1000;
 
-const keyOf = (kind: string, scope: readonly string[]) => [ROOT + kind, ...scope].join(".");
+/** A dot joins the parts of a key, so a part that holds one is escaped: a
+ *  scope entry always reads back as exactly the entry it was written as. */
+const encode = (part: string) => part.replaceAll("%", "%25").replaceAll(".", "%2E");
+const decode = (part: string) =>
+  part.replace(/%(?:25|2E)/gu, (code) => (code === "%2E" ? "." : "%"));
+
+const keyOf = (kind: string, scope: readonly string[]) =>
+  [ROOT + encode(kind), ...scope.map(encode)].join(".");
 
 function storage(): Storage | null {
   try {
@@ -77,7 +84,7 @@ export function forgetDrafts(profile: string, space?: string): void {
     for (let index = 0; index < store.length; index += 1) {
       const key = store.key(index);
       if (!key?.startsWith(ROOT)) continue;
-      const [, owner, within] = key.slice(ROOT.length).split(".");
+      const [, owner, within] = key.slice(ROOT.length).split(".").map(decode);
       if (owner === profile && (space === undefined || within === space)) doomed.push(key);
     }
     for (const key of doomed) store.removeItem(key);
