@@ -110,6 +110,13 @@ type Job = {
   hide?: boolean;
 };
 type Body = { description: string; createdAt: string; revision: string; steps: TaskStep[] };
+type Creation = {
+  command: ResourceCommand;
+  input: TaskInput;
+  /** The capture field as it read when this was submitted. */
+  draft: string;
+  error: string | null;
+};
 type TaskContentOf = Extract<ResourceDraft["content"], { kind: "task" }>;
 
 const emptyCounts = (): TaskCounts => ({
@@ -315,14 +322,11 @@ export class TaskSession {
   #commit = new SvelteMap<string, (settle: boolean) => void>();
   #undo = $state.raw<Undoable[]>([]);
   #serial = 0;
-  #creation = $state.raw<{
-    command: ResourceCommand;
-    input: TaskInput;
-    /** The capture field as it read when this was submitted. */
-    draft: string;
-    error: string | null;
-  } | null>(null);
+  #creation = $state.raw<Creation | null>(null);
   #creating: Promise<string | null> | null = null;
+  /** The creation the unanswered save belongs to; a discard can drop it
+   *  while its write is still out. */
+  #creatingFor: Creation | null = null;
   #active = false;
   #epoch = 0;
   #listing = 0;
@@ -677,18 +681,25 @@ export class TaskSession {
   }
 
   #saveCreation(): Promise<string | null> {
-    if (this.#creating) return this.#creating;
     const creation = this.#creation;
     if (!creation) return Promise.resolve(null);
+    if (this.#creating) {
+      // A creation discarded while unanswered still owns its write until the
+      // reply lands. This one queues behind it rather than being folded in:
+      // that reply would clear a creation it never sent.
+      if (this.#creatingFor === creation) return this.#creating;
+      return this.#creating.then(() => this.#saveCreation());
+    }
+    this.#creatingFor = creation;
     this.#creating = (async () => {
       const response = await this.#mutate(creation.command);
       if (response.kind !== "applied" || response.request_id !== creation.command.request_id) {
         const error = response.kind === "error" ? response.error : "outcome_unknown";
-        this.#creation = { ...creation, error };
+        if (this.#creation === creation) this.#creation = { ...creation, error };
         return null;
       }
       this.#ack(creation.command.request_id);
-      this.#creation = null;
+      if (this.#creation === creation) this.#creation = null;
       // Settled from anywhere, a retry included, the capture is spent; words
       // typed since are a different task and stay.
       if (this.captureDraft === creation.draft) {
@@ -706,6 +717,7 @@ export class TaskSession {
       return response.record.id;
     })().finally(() => {
       this.#creating = null;
+      this.#creatingFor = null;
     });
     return this.#creating;
   }
