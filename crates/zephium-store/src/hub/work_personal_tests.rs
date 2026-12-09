@@ -52,6 +52,28 @@ fn list(
 }
 
 #[test]
+fn a_list_read_puts_the_most_recently_used_fact_before_a_newer_one() {
+    let mut hub = Hub::in_memory().unwrap();
+    hub.save(&session()).unwrap();
+    let aisle = remember(&mut hub, "Prefers aisle seats", None, 10);
+    remember(&mut hub, "Anna leads design", None, 20);
+    call(
+        &mut hub,
+        WorkPersonalRequest::Used {
+            ids: vec![aisle.id],
+            now_ms: 30,
+        },
+    )
+    .unwrap();
+    // The digest is the facts used or kept most recently, so a fact a run drew
+    // on comes before one that is merely newer.
+    assert_eq!(
+        list(&mut hub, None, None),
+        ["Prefers aisle seats", "Anna leads design"]
+    );
+}
+
+#[test]
 fn memories_are_kept_once_found_by_their_words_and_edited_or_forgotten() {
     let mut hub = Hub::in_memory().unwrap();
     hub.save(&session()).unwrap();

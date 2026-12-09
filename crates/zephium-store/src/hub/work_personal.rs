@@ -66,7 +66,7 @@ fn memories(
             let mut stmt = conn
                 .prepare_cached(&format!(
                     "SELECT {COLUMNS} FROM {FROM} WHERE (?1 IS NULL OR m.work = ?1)
-                     ORDER BY m.created_ms DESC, m.id DESC LIMIT ?2"
+                     ORDER BY coalesce(m.used_ms, m.created_ms) DESC, m.id DESC LIMIT ?2"
                 ))
                 .map_err(|_| WorkError::Unavailable)?;
             let rows = stmt
