@@ -990,6 +990,10 @@ export class TaskSession {
           job.command = { version: 1, request_id: crypto.randomUUID(), intent };
         }
         const response = await this.#mutate(job.command);
+        // A discard may have dropped this job while its write was unanswered.
+        // Its reply still describes what native holds, but it no longer owns
+        // the queue: read as the head, it would delete the edit queued behind it.
+        if (this.#jobs.get(id)?.[0] !== job) return false;
         if (response.kind !== "applied" || response.request_id !== job.command.request_id) {
           this.#fail(id, job, response.kind === "error" ? response.error : "outcome_unknown");
           return false;
@@ -1005,7 +1009,12 @@ export class TaskSession {
       // Totals only move with what places a task; typing a title moves none.
       if (counted) this.#scheduleOverview();
       return true;
-    })().finally(() => this.#chain.delete(id));
+    })().finally(() => {
+      this.#chain.delete(id);
+      // A discarded head can leave a newer edit queued with no chain to carry it.
+      const head = this.#jobs.get(id)?.[0];
+      if (head && !head.error) void this.#drain(id);
+    });
     this.#chain.set(id, run);
     return run;
   }
