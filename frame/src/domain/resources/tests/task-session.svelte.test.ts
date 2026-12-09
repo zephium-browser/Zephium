@@ -535,3 +535,33 @@ test("a short pause mid-sentence is not yet a save", async () => {
   expect(sent).toEqual(["update_task"]);
   session.stop();
 });
+
+test("an older totals answer cannot replace newer counts", async () => {
+  const { server, session, id } = await editingSession("Counted twice");
+  // The creation's own totals refresh is not this test's.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let answered!: () => void;
+  const landed = new Promise<void>((resolve) => (answered = resolve));
+  let overviews = 0;
+  host.call.mockImplementation(async (owner, call) => {
+    const reply = await server.call(owner, call);
+    if (call.kind === "task_overview" && ++overviews === 1) {
+      await held;
+      answered();
+    }
+    return reply;
+  });
+  await session.setStatus(id, "done");
+  await vi.waitFor(() => expect(overviews).toBe(1));
+  await session.setStatus(id, "open");
+  await vi.waitFor(() => expect(overviews).toBe(2));
+  await vi.waitFor(() => expect(session.counts.completed).toBe(0));
+  // The first, older answer lands after the second, newer one.
+  release();
+  await landed;
+  await settled();
+  expect(session.counts.completed).toBe(0);
+  session.stop();
+});
