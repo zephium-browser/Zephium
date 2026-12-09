@@ -535,3 +535,43 @@ test("a short pause mid-sentence is not yet a save", async () => {
   expect(sent).toEqual(["update_task"]);
   session.stop();
 });
+
+/** Retry must leave a write that is already on its way alone: that write still
+ *  owns its request, and clearing it left its own reply reading nothing. */
+test("retrying a failed edit leaves a write that is already on its way alone", async () => {
+  const { server, session, id } = await editingSession("Held");
+  const other = (await session.create({ title: "Broken" }))!;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let sent!: () => void;
+  const writeSent = new Promise<void>((resolve) => (sent = resolve));
+  let broken = true;
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate" && call.command.intent.kind === "update_task") {
+      if (call.command.intent.id === id) {
+        sent();
+        await held;
+      } else if (broken) {
+        broken = false;
+        return { profile, response: { kind: "error", error: "unavailable" } };
+      }
+    }
+    return server.call(owner, call);
+  });
+  const saving = session.setStatus(id, "done");
+  await writeSent;
+  expect(await session.setStatus(other, "done")).toBe(false);
+  expect(session.failure).toBe("unavailable");
+  const retried = session.retry();
+  release();
+  await Promise.all([saving, retried]);
+  expect(await session.flush()).toBe(true);
+  const status = (task: string) => {
+    const content = server.records.get(task)?.draft.content;
+    return content?.kind === "task" ? content.status : null;
+  };
+  expect(status(id)).toBe("done");
+  expect(status(other)).toBe("done");
+  expect(session.failure).toBeNull();
+  session.stop();
+});
