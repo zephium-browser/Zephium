@@ -1,5 +1,7 @@
 /** Display helpers for granted folders and the files a run touched. */
 const SEPARATOR = /[/\\]/u;
+/** Windows' verbatim prefix, which canonical paths and long-path APIs carry. */
+const VERBATIM = /^\\\\\?\\/u;
 const HOME = /^(?:\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=[/\\]|$)/u;
 
 /** The last segment of a path: what a person calls the file or the folder. */
@@ -16,5 +18,8 @@ export function fileFolder(path: string): string {
 
 /** The path as a person reads it: their home folder is `~`. */
 export function homePath(path: string): string {
-  return path.replace(HOME, "~");
+  // A canonical Windows path keeps the verbatim prefix; read past it to find home.
+  const plain = path.replace(VERBATIM, "");
+  const short = plain.replace(HOME, "~");
+  return short === plain ? path : short;
 }
