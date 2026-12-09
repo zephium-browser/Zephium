@@ -11,7 +11,6 @@ import { surface } from "$domain/surface";
 import * as notices from "$session/notice.svelte";
 import { uiCommands as ui } from "$domain/ui-commands";
 import Shell from "../Shell.svelte";
-import BookmarkAllTabs from "$features/bookmarks/components/BookmarkAllTabs.svelte";
 
 const native = vi.hoisted(() => ({
   activate: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
@@ -248,7 +247,11 @@ test("a failed lazy bookmark dialog import shows a notice and retries on the nex
   });
   native.loadBookmarkAllTabs
     .mockRejectedValueOnce(new Error("chunk unavailable"))
-    .mockResolvedValueOnce({ default: BookmarkAllTabs });
+    .mockImplementationOnce(async () => {
+      const actual =
+        await vi.importActual<typeof import("$features/bookmarks")>("$features/bookmarks");
+      return actual.loadBookmarkAllTabs();
+    });
   const screen = await render(Shell);
 
   emitNativeEvent("uiCommand", "bookmark.allTabs");
