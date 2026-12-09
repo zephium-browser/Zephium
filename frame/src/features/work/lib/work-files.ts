@@ -13,7 +13,9 @@ export function fileName(path: string): string {
 export function fileFolder(path: string): string {
   const parts = path.split(SEPARATOR);
   parts.pop();
-  return homePath(parts.join("/"));
+  // A verbatim path keeps its own separators when joined back, so its prefix
+  // still reads as one and homePath can look past it.
+  return homePath(parts.join(VERBATIM.test(path) ? "\\" : "/"));
 }
 
 /** The path as a person reads it: their home folder is `~`. */

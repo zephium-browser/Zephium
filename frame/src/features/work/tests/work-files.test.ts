@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { homePath } from "../lib/work-files";
+import { fileFolder, homePath } from "../lib/work-files";
 
 describe("work file paths", () => {
   test("keeps a Windows home folder short in its verbatim form", () => {
@@ -17,5 +17,11 @@ describe("work file paths", () => {
   test("leaves a path outside home alone", () => {
     expect(homePath("/tmp/notes")).toBe("/tmp/notes");
     expect(homePath("D:\\Builds\\out")).toBe("D:\\Builds\\out");
+  });
+
+  test("a verbatim file's folder keeps the home shortcut", () => {
+    expect(fileFolder("\\\\?\\C:\\Users\\ann\\Notes\\todo.md")).toBe("~\\Notes");
+    // Outside home, the prefix and separators are left as they were written.
+    expect(fileFolder("\\\\?\\D:\\Builds\\out\\app.exe")).toBe("\\\\?\\D:\\Builds\\out");
   });
 });
