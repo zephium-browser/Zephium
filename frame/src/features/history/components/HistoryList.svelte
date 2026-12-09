@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { Delete02Icon, Globe02Icon } from "@hugeicons/core-free-icons";
   import FavIcon from "$shared/ui/FavIcon";
   import IconButton from "$shared/ui/IconButton";
@@ -24,6 +25,16 @@
 
   let scroller: HTMLElement | undefined = $state();
   let selected = $state<string | null>(null);
+
+  // A visit id is a row id of one profile's database. Pointing the list at
+  // another profile's session makes the same id name a different visit, so a
+  // selection from the old list must not survive and act on the new one.
+  let listed = untrack(() => session);
+  $effect(() => {
+    if (listed === session) return;
+    listed = session;
+    selected = null;
+  });
 
   let today = $state(new Date());
   let rows = $derived(

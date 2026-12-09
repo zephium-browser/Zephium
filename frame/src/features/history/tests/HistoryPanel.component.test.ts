@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import "$styles/global.css";
 import type {
   ClosedTabView,
@@ -177,6 +177,52 @@ test("shows a few closed tabs and the rest on request", async () => {
   await expect.element(page.getByRole("button", { name: "G", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Show fewer" }).click();
   expect(page.getByRole("button", { name: "G", exact: true }).elements()).toHaveLength(0);
+});
+
+test("a row selected in one profile is not acted on in another", async () => {
+  // Visit ids are per-profile SQLite row ids, so two profiles routinely name
+  // different visits with the same id. A selection made before the switch
+  // must not survive it and target the other profile's row.
+  const first: HistoryVisitView = {
+    id: "1",
+    url: "https://first.example/",
+    title: "First profile",
+    visited_at: "1700000000",
+    icon: null,
+  };
+  const second: HistoryVisitView = {
+    ...first,
+    url: "https://second.example/",
+    title: "Second profile",
+  };
+  native.history.mockImplementation(async (profile: string, call: HistoryCall) => {
+    if (call.kind !== "page") return { kind: "removed", count: 0 } satisfies HistoryResponse;
+    return {
+      kind: "page",
+      visits: profile === "first" ? [first] : [second],
+      next: null,
+    } satisfies HistoryResponse;
+  });
+  const screen = await render(HistoryPanel, { profile: "first", query: "" });
+  await expect.element(screen.getByText("First profile")).toBeVisible();
+  const list = screen.getByRole("listbox").element() as HTMLElement;
+  list.focus();
+  await userEvent.keyboard("{Home}");
+  expect(screen.container.querySelectorAll('[role="option"][aria-selected="true"]')).toHaveLength(
+    1,
+  );
+
+  await screen.rerender({ profile: "second", query: "" });
+  await expect.element(screen.getByText("Second profile")).toBeVisible();
+
+  expect(screen.container.querySelectorAll('[role="option"][aria-selected="true"]')).toHaveLength(
+    0,
+  );
+  const next = screen.getByRole("listbox").element() as HTMLElement;
+  expect(next.getAttribute("aria-activedescendant")).toBeNull();
+  next.focus();
+  await userEvent.keyboard("{Delete}");
+  expect(native.history.mock.calls.some(([, call]) => call.kind === "forget")).toBe(false);
 });
 
 test("the recently closed list starts collapsed for each profile", async () => {
