@@ -39,7 +39,10 @@ for (const [kind, extensions] of [
 /** What sort of file a name suggests, for its glyph. */
 export function downloadKind(filename: string): DownloadKind {
   const dot = filename.lastIndexOf(".");
-  return (dot > 0 && KINDS[filename.slice(dot + 1).toLowerCase()]) || "file";
+  const extension = dot > 0 ? filename.slice(dot + 1).toLowerCase() : "";
+  // A name like "build.constructor" must not read an inherited Object.prototype member.
+  const kind = Object.hasOwn(KINDS, extension) ? KINDS[extension] : undefined;
+  return kind ?? "file";
 }
 
 /** A name split so the extension stays readable when the stem is truncated. */
