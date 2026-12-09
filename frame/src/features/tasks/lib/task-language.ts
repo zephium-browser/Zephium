@@ -160,8 +160,11 @@ function matchDate(input: string, today: string): DateHit | null {
     const origin = parseDay(today);
     if (origin) {
       // A bare "3 Sep" means the next one: this year if it is still ahead, the
-      // next otherwise. Nobody writes a task for a date that has passed.
-      for (const year of [origin.getUTCFullYear(), origin.getUTCFullYear() + 1]) {
+      // next otherwise. Nobody writes a task for a date that has passed. A leap
+      // day can be eight years out, because a skipped century leap year (2096
+      // to 2104) leaves no February 29 in between.
+      const first = origin.getUTCFullYear();
+      for (let year = first; year <= first + 8; year += 1) {
         const value = `${year}-${String(calendar.month).padStart(2, "0")}-${String(calendar.day).padStart(2, "0")}`;
         if (parseDay(value) && value >= today) return hit(value, input, calendar.match);
       }
