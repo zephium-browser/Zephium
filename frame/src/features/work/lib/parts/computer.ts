@@ -135,6 +135,7 @@ export function firstFailure(text: string): string | null {
     /^test (\S+) \.\.\. FAILED$/mu,
     /^FAILED (\S+?)(?: - .*)?$/mu,
     /^\s*[✕×] (.+?)(?: \(\d+ ?m?s\))?$/mu,
+    /^\s*● (?!Test suite\b)(.+)$/mu,
     /^\s*--- FAIL: (\S+)/mu,
     /^\s+1\) (.+)$/mu,
   ];
