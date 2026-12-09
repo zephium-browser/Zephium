@@ -202,14 +202,21 @@ function lastLine(text: string): string | null {
   return line ? line.trim().slice(0, 160) : null;
 }
 
+/** A path's parts, whichever separator Windows or Unix wrote between them. */
+function pathParts(path: string): string[] {
+  return path.split(/[/\\]/u).filter(Boolean);
+}
+
 /** A path within the part's folder, as it reads best: `…/parser/lex.rs`. */
 function shortFolder(path: string, root: string | null): string {
-  const relative = root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
-  const parts = relative.split("/");
-  parts.pop();
-  if (!parts.length) return "";
-  if (parts.length <= 2) return parts.join("/");
-  return `…/${parts.slice(-2).join("/")}`;
+  const parts = pathParts(path);
+  const base = root ? pathParts(root) : [];
+  const shared = base.every((part, index) => parts[index] === part) ? base.length : 0;
+  const relative = parts.slice(shared);
+  relative.pop();
+  if (!relative.length) return "";
+  if (relative.length <= 2) return relative.join("/");
+  return `…/${relative.slice(-2).join("/")}`;
 }
 
 function grantFolder(run: Run): string | null {

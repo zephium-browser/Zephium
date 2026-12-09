@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import type { WorkRuntimeProjection } from "$shared/ipc/bindings";
 import {
   agentOf,
   changeCounts,
@@ -59,6 +60,33 @@ describe("a computer part's view", () => {
     expect(handoff.live).toBe("✎ duration.rs");
     expect(agentOf("claude -p --output-format stream-json -- 'x'")).toBe("claude");
     expect(agentOf("cargo test")).toBeNull();
+  });
+
+  test("a Windows path keeps its folder", () => {
+    const root = "C:\\Users\\ada\\Code\\zephium";
+    const run = {
+      id: "run-windows",
+      spec: { nodes: [{ capability: { kind: "agent", grant: { folders: [root] } } }] },
+      steps: [
+        {
+          id: "win-1",
+          turn: 1,
+          part: "code",
+          status: "succeeded",
+          kind: {
+            kind: "write_file",
+            path: `${root}\\crates\\zephium-core\\src\\work\\duration.rs`,
+            content: "fn main() {}\n",
+            decision: true,
+          },
+          local: { proposal: "@@ -1,1 +1,2 @@\n-a\n+b\n+c\n" },
+        },
+      ],
+    };
+    const view = computerView({ executions: [run] } as unknown as WorkRuntimeProjection, ["win-1"]);
+    expect(view.files.map((file) => [file.name, file.folder])).toEqual([
+      ["duration.rs", "…/src/work"],
+    ]);
   });
 
   test("diff counts and test summaries", () => {
