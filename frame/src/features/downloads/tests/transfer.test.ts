@@ -46,6 +46,11 @@ test("the line says how far along and how long is left once it knows", () => {
   expect(formatTimeLeft(7200)).toMatch(/^2 hr/u);
 });
 
+test("a time that rounds up to the next unit is written in that unit", () => {
+  expect(formatTimeLeft(59.6)).toMatch(/^1 min/u);
+  expect(formatTimeLeft(3599)).toMatch(/^1 hr/u);
+});
+
 test.each([
   [1024, "1 KB of 1 KB"],
   [2048, "2 KB of 1 KB"],

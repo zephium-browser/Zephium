@@ -43,9 +43,13 @@ const durations = {
 };
 
 export function formatTimeLeft(seconds: number): string {
-  if (seconds < 60) return durations.second.format(Math.max(1, Math.ceil(seconds)));
-  if (seconds < 3600) return durations.minute.format(Math.ceil(seconds / 60));
-  return durations.hour.format(seconds / 3600);
+  // Round first, then pick the unit, so a time that reaches the next one reads
+  // "1 min" or "1 hr" instead of "60 sec" or "60 min".
+  const whole = Math.max(1, Math.ceil(seconds));
+  if (whole < 60) return durations.second.format(whole);
+  const minutes = Math.ceil(whole / 60);
+  if (minutes < 60) return durations.minute.format(minutes);
+  return durations.hour.format(whole / 3600);
 }
 
 /** The line under a download's name: how far along, and how long to go. */
