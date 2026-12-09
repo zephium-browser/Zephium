@@ -607,7 +607,16 @@ export class TaskSession {
         (this.#jobs.has(item.id) || this.#drafts.has(item.id)) &&
         !page.items.some((next) => next.id === item.id),
     );
-    this.items = more ? mergePage(this.items, page.items) : mergePage(page.items, retained);
+    // A listing and a write or an observed change can overlap: keep the newer
+    // revision of a row both know, so an older page cannot undo it.
+    const held = this.#index;
+    const merged = more ? mergePage(this.items, page.items) : mergePage(page.items, retained);
+    this.items = merged.map((item) => {
+      const current = held.get(item.id);
+      return current !== undefined && newerRevision(current.revision, item.revision)
+        ? current
+        : item;
+    });
     this.next = page.next;
     if (!more) this.#prune();
     const selected = this.items.find((item) => item.id === this.selectedId);

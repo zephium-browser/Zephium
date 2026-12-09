@@ -535,3 +535,29 @@ test("a short pause mid-sentence is not yet a save", async () => {
   expect(sent).toEqual(["update_task"]);
   session.stop();
 });
+
+/** A listing and a write can overlap: the page was read before the write
+ *  settled, so its row is older than what the session already holds. */
+test("a slow listing cannot replace a write that settled after it was asked", async () => {
+  const { server, session, id } = await editingSession("Original");
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let listed!: () => void;
+  const asked = new Promise<void>((resolve) => (listed = resolve));
+  host.call.mockImplementation(async (owner, call) => {
+    const reply = await server.call(owner, call);
+    if (call.kind === "list_tasks") {
+      listed();
+      await held;
+    }
+    return reply;
+  });
+  const reloading = session.reload();
+  await asked;
+  session.rename(id, "Saved while listing");
+  expect(await session.flush()).toBe(true);
+  release();
+  await reloading;
+  expect(session.rows.find((row) => row.id === id)?.title).toBe("Saved while listing");
+  session.stop();
+});
