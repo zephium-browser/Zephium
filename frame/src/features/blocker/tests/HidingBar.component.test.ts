@@ -27,6 +27,23 @@ test("the bar sits flush with the column's edges, which the window already inset
   expect(edges.right).toBe(column.right);
 });
 
+test("Escape an input method is composing stays with it", async () => {
+  const finish = vi.mocked(hiding.finish);
+  finish.mockClear();
+  const screen = await render(HidingBar);
+  const press = (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+    screen.container.dispatchEvent(event);
+    return event;
+  };
+
+  expect(press({ key: "Escape", isComposing: true }).defaultPrevented).toBe(false);
+  expect(finish).not.toHaveBeenCalled();
+
+  expect(press({ key: "Escape" }).defaultPrevented).toBe(true);
+  expect(finish).toHaveBeenCalledOnce();
+});
+
 test("Undo leaves native text-field editing shortcuts alone", async () => {
   const undo = vi.mocked(hiding.undo);
   undo.mockClear();
