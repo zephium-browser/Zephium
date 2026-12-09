@@ -100,6 +100,16 @@ export function resultHost(result: SearchResult): string {
   return result.action.type === "OpenUrl" ? hostOf(result.action.url) : "";
 }
 
+/** Native completes a host name only: `url.host_str()` drops a port, and
+ *  "www." comes back only when the typed prefix already carried it. A row's
+ *  host is read the same way so the two spellings meet. */
+function comparableHost(host: string): string {
+  return host
+    .toLowerCase()
+    .replace(/^www\./u, "")
+    .replace(/:\d+$/u, "");
+}
+
 /** The row a visible completion stands for. Once the field reads "notion.so",
  *  that is the destination the user is looking at, so it is what Enter must
  *  open — searching the fragment they typed instead is the wrong answer. */
@@ -108,7 +118,10 @@ export function completionTarget<T extends { result: SearchResult | null }>(
   completion: string | null,
 ): T | null {
   if (!completion) return null;
-  return rows.find((row) => !!row.result && resultHost(row.result) === completion) ?? null;
+  const wanted = comparableHost(completion);
+  return (
+    rows.find((row) => !!row.result && comparableHost(resultHost(row.result)) === wanted) ?? null
+  );
 }
 
 /** Inline completion the field may apply. Native offers a host; the field only
