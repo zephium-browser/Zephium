@@ -106,7 +106,9 @@
   // the hour with it, because a time with no date is not a moment.
   function choose(day: string | null) {
     open = false;
-    onselect(day, day === null ? null : time);
+    // A time just typed into the field is as much the reader's as one already
+    // on the row; choosing a day keeps it rather than dropping it on the way out.
+    onselect(day, day === null ? null : (parseTime(clock) ?? time));
   }
 
   // What the typed words will become, shown while typing so the field answers.
