@@ -501,3 +501,35 @@ test("deleting a held download sends the discard and no keep", async () => {
   await expect.element(page.getByText("Cancelled · example.com")).toBeVisible();
   await screen.unmount();
 });
+
+test("day headings follow the clock while the list stays open", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 9, 10, 0));
+  serving(
+    {
+      ...base,
+      revision: "00000002",
+      state: "completed",
+      received: "100",
+      created_at: String(Math.floor(Date.now() / 1000)),
+    },
+    () => null,
+  );
+  const screen = await render(DownloadsList, { profile: "00000000000000000000000001" });
+
+  await expect.element(page.getByText("Today", { exact: true })).toBeVisible();
+
+  vi.setSystemTime(new Date(2026, 11, 10, 10, 0));
+  document.dispatchEvent(new Event("visibilitychange"));
+  await expect.element(page.getByText("Yesterday", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Today", { exact: true })).not.toBeInTheDocument();
+
+  // A month later with the same day of the month is still a different day.
+  vi.setSystemTime(new Date(2027, 0, 9, 10, 0));
+  document.dispatchEvent(new Event("visibilitychange"));
+  await expect.element(page.getByText("Dec 9, 2026", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Yesterday", { exact: true })).not.toBeInTheDocument();
+
+  vi.useRealTimers();
+  await screen.unmount();
+});
