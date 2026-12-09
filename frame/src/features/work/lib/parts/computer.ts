@@ -96,9 +96,10 @@ export function testsIn(text: string): Tests | null {
       Number(new RegExp(`(\\d+) ${word}`, "u").exec(pytest[1] ?? "")?.[1] ?? 0);
     return { passed: count("passed"), failed: count("failed") + count("errors?") };
   }
-  const jest = /^Tests:\s+(?:(\d+) failed, )?(?:\d+ skipped, )?(?:(\d+) passed, )?\d+ total/mu.exec(
-    text,
-  );
+  const jest =
+    /^Tests:\s+(?:(\d+) failed, )?(?:\d+ skipped, )?(?:\d+ todo, )?(?:(\d+) passed, )?\d+ total/mu.exec(
+      text,
+    );
   if (jest) return { passed: Number(jest[2] ?? 0), failed: Number(jest[1] ?? 0) };
   const vitest = /^\s*Tests\s+(?:(\d+) failed)?(?:\s*\|\s*)?(?:(\d+) passed)?/mu.exec(text);
   if (vitest && (vitest[1] || vitest[2]))
