@@ -101,3 +101,12 @@ test("a bare date is the local day, not UTC's", () => {
   expect(new Date(parseTime("2026-09-01")).getDate()).toBe(1);
   expect(parseTime("2026-09-01T10:00:00Z")).toBe(Date.UTC(2026, 8, 1, 10));
 });
+
+test("a day that does not exist is no time, not another day", () => {
+  expect(parseTime("2026-02-30")).toBeNaN();
+  expect(parseTime("2026-13-01")).toBeNaN();
+  expect(parseTime("2026-00-10")).toBeNaN();
+  expect(parseTime("2026-04-31")).toBeNaN();
+  expect(parseTime("2026-02-29")).toBeNaN();
+  expect(parseTime("2028-02-29")).toBe(new Date(2028, 1, 29).getTime());
+});
