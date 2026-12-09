@@ -95,8 +95,12 @@ export class SpaceFlow {
     if (this.making) return;
     this.open = true;
     this.makeFailed = false;
-    this.making = this.spaces.map((space) => space.id);
+    const making = this.spaces.map((space) => space.id);
+    this.making = making;
     const result = await tabs.createSpace("", FRESH_LOOK);
+    // The flow was put away while native was making it: the answer belongs to
+    // the request that was abandoned, not to whatever is open now.
+    if (this.making !== making) return;
     if (result.outcome === "failed" || result.outcome === "rejected") {
       this.making = null;
       this.makeFailed = true;
