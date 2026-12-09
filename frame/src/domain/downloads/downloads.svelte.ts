@@ -12,6 +12,11 @@ import { events } from "$shared/ipc/native-events";
 const TERMINAL = new Set(["completed", "cancelled", "interrupted", "failed"]);
 const MAX_HISTORY_ENTRIES = 2000;
 
+/** Ids are opaque ULIDs: order them as the native store does, by code unit.
+ *  A locale collation reorders some letters (Lithuanian puts Y before J), which
+ *  would both misorder the list and move the load-more cursor off its rows. */
+const compareIds = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 /** Whether a download has stopped for good, so it may be forgotten. */
 export function finished(entry: DownloadView): boolean {
   return TERMINAL.has(entry.state);
@@ -129,7 +134,7 @@ export class DownloadSession {
           if (this.loading) this.removedDuringLoad.add(id);
         }
         this.entries = [...records.values()]
-          .sort((a, b) => b.id.localeCompare(a.id))
+          .sort((a, b) => compareIds(b.id, a.id))
           .slice(0, MAX_HISTORY_ENTRIES);
         this.updateError = null;
       } else if (response.kind === "error") {
@@ -199,7 +204,7 @@ export class DownloadSession {
         if (read ? entry.revision > read.revision : added) records.set(entry.id, entry);
       }
       for (const id of this.removedDuringLoad) records.delete(id);
-      const merged = [...records.values()].sort((a, b) => b.id.localeCompare(a.id));
+      const merged = [...records.values()].sort((a, b) => compareIds(b.id, a.id));
       this.entries = merged.slice(0, MAX_HISTORY_ENTRIES);
       const oldestRetained = this.entries.at(-1)?.id;
       this.next =
@@ -256,13 +261,13 @@ export class DownloadSession {
                   !entries.some((old) => old.id === entry.id),
               ),
             ];
-        merged.sort((a, b) => b.id.localeCompare(a.id));
+        merged.sort((a, b) => compareIds(b.id, a.id));
         this.entries = merged.slice(0, MAX_HISTORY_ENTRIES);
         this.next = response.next;
         if (merged.length > MAX_HISTORY_ENTRIES) {
           const oldestRetained = this.entries.at(-1)?.id;
           // The native cursor is exclusive. Resume before the retained boundary if the page was trimmed.
-          if (oldestRetained && (!this.next || oldestRetained.localeCompare(this.next) > 0)) {
+          if (oldestRetained && (!this.next || compareIds(oldestRetained, this.next) > 0)) {
             this.next = oldestRetained;
           }
         }
