@@ -23,6 +23,7 @@ export class WorkMemorySession {
   refused = $state<WorkMemoryRefusalV1 | null>(null);
   private query: WorkMemoryQueryV1;
   private generation = 0;
+  private reads = 0;
   private lifetime = new AbortController();
   constructor(
     readonly profile: string,
@@ -34,12 +35,12 @@ export class WorkMemorySession {
   async start() {
     const generation = ++this.generation;
     this.lifetime = new AbortController();
-    await this.settle(generation, () => commands.workMemories(this.profile, this.query));
+    await this.read(generation);
   }
 
   /** Reads again, keeping what is shown until the answer comes. */
   refresh() {
-    return this.settle(this.generation, () => commands.workMemories(this.profile, this.query));
+    return this.read();
   }
 
   search(text: string) {
@@ -50,6 +51,8 @@ export class WorkMemorySession {
   async change(change: WorkMemoryChangeV1) {
     if (this.busy) return false;
     this.busy = true;
+    // A read asked before this change answers with the list it had then.
+    this.reads++;
     const generation = this.generation;
     const ok = await this.settle(generation, () =>
       commands.workChangeMemory(this.profile, this.query, change),
@@ -58,9 +61,24 @@ export class WorkMemorySession {
     return ok && !this.refused;
   }
 
-  private async settle(generation: number, request: () => Promise<WorkMemoryResponseV1>) {
+  /** One read of the list; only the newest read may show its answer. */
+  private read(generation = this.generation) {
+    const query = this.query;
+    const read = ++this.reads;
+    return this.settle(
+      generation,
+      () => commands.workMemories(this.profile, query),
+      () => read === this.reads,
+    );
+  }
+
+  private async settle(
+    generation: number,
+    request: () => Promise<WorkMemoryResponseV1>,
+    current: () => boolean = () => true,
+  ) {
     const response = await observe(Promise.resolve().then(request), TIMEOUT, this.lifetime.signal);
-    if (generation !== this.generation) return false;
+    if (generation !== this.generation || !current()) return false;
     if (
       response.state !== "received" ||
       response.value.version !== 1 ||
