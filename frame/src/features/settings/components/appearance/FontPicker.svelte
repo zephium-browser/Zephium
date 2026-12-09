@@ -14,7 +14,10 @@
     const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
     if (step === undefined) return;
     event.preventDefault();
-    const rtl = getComputedStyle(group).direction === "rtl" && event.key.startsWith("Arrow");
+    // Sideways arrows follow the reading direction; up and down do not.
+    const rtl =
+      getComputedStyle(group).direction === "rtl" &&
+      (event.key === "ArrowLeft" || event.key === "ArrowRight");
     const index = faces.findIndex((face) => face.value === preferences.value("ui.font"));
     const next = faces[(index + (rtl ? -step : step) + faces.length) % faces.length]!;
     void preferences.set("ui.font", next.value);
