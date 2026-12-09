@@ -113,3 +113,32 @@ test("a refused save clears the draft and preserves the last confirmed mode", as
   await expect.element(screen.getByText("Active: Standard")).toBeVisible();
   await expect.element(screen.getByText("Key saved", { exact: true })).not.toBeInTheDocument();
 });
+
+test("Escape that belongs to the input method keeps the key draft", async () => {
+  native.read.mockResolvedValue(preference("recommended", false));
+  const screen = await render(WorkDecisions, { profile: PROFILE });
+  await screen.getByRole("button", { name: "Add Jev key" }).click();
+  const input = screen.getByLabelText("Jev (TypeSafe) API key");
+  await input.fill("draft-not-a-secret");
+
+  // WebKit marks a key the input method owns with isComposing, and some
+  // browsers only with the legacy 229 code.
+  for (const event of [
+    { key: "Escape", isComposing: true },
+    { key: "Escape", keyCode: 229 },
+  ]) {
+    input
+      .element()
+      .dispatchEvent(new KeyboardEvent("keydown", { ...event, bubbles: true, cancelable: true }));
+    await expect.element(input).toHaveValue("draft-not-a-secret");
+    await expect.element(input).toBeInTheDocument();
+  }
+
+  // A plain Escape still closes the editor.
+  input
+    .element()
+    .dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  await expect.element(screen.getByLabelText("Jev (TypeSafe) API key")).not.toBeInTheDocument();
+});
