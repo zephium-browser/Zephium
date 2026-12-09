@@ -126,14 +126,17 @@ export function testsIn(text: string): Tests | null {
 
 /**
  * The first failing test a runner names: cargo's `---- name stdout ----` or
- * `test name ... FAILED`, pytest's `FAILED path::name`, jest's and vitest's
- * `✕`/`×` lines, go's `--- FAIL: Name`, mocha's `1) name`.
+ * `test name ... FAILED`, pytest's `FAILED`/`ERROR path::name`, python
+ * unittest's `FAIL:`/`ERROR: name`, jest's and vitest's `✕`/`×` lines, go's
+ * `--- FAIL: Name`, mocha's `1) name`.
  */
 export function firstFailure(text: string): string | null {
   const patterns = [
     /^---- (\S+) stdout ----$/mu,
     /^test (\S+) \.\.\. FAILED$/mu,
     /^FAILED (\S+?)(?: - .*)?$/mu,
+    /^ERROR (\S+?)(?: - .*)?$/mu,
+    /^(?:FAIL|ERROR): (\S+) \(\S+\)/mu,
     /^\s*[✕×] (.+?)(?: \(\d+ ?m?s\))?$/mu,
     /^\s*--- FAIL: (\S+)/mu,
     /^\s+1\) (.+)$/mu,
