@@ -101,16 +101,19 @@ export function testsIn(text: string): Tests | null {
   // A run can print one summary per project or test binary: every summary
   // counts, as the helper sums them in Rust. Read a line at a time so each
   // one is seen.
-  let js: Tests | null = null;
+  const js: Tests = { passed: 0, failed: 0 };
+  let counted = false;
   for (const line of text.split("\n")) {
     const match = jest.exec(line) ?? vitest.exec(line);
     if (!match) continue;
     const passed = Number(match[2] ?? 0);
     const failed = Number(match[1] ?? 0);
     if (!passed && !failed) continue;
-    js = { passed: (js?.passed ?? 0) + passed, failed: (js?.failed ?? 0) + failed };
+    counted = true;
+    js.passed += passed;
+    js.failed += failed;
   }
-  if (js) return js;
+  if (counted) return js;
   const go = [...text.matchAll(/^\s*--- (PASS|FAIL):/gmu)];
   if (go.length)
     return {
