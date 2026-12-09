@@ -258,6 +258,9 @@ export function createSearchSurface(options: {
     // A mini window's launcher opens only in the foreground, as native does.
     background = background && !anchored && !options.sitesOnly?.() && !!addressOf(row);
     const startedIn = presentation;
+    // The words this action belongs to. Editing the line keeps the
+    // presentation but replaces the question it asked.
+    const asked = query;
     running = true;
     failed = false;
     try {
@@ -265,11 +268,15 @@ export function createSearchSurface(options: {
         ? await settle(commands.newtabRun(row.result.action, expected))
         : await commands.launcherRun(row.result.action, expected, background);
       if (disposed || startedIn !== presentation) return;
+      running = false;
+      // Editing the line keeps the presentation but replaces its question.
+      // The outcome belongs to words that are gone, so neither its success
+      // nor its failure may settle into what replaced them.
+      if (query !== asked) return;
       const rejected =
         "accepted" in admission
           ? !admission.accepted
           : admission.outcome === "failed" || admission.outcome === "rejected";
-      running = false;
       if (rejected) failed = true;
       else if (anchored) open = false;
       else if (background) announce("opened");
@@ -277,7 +284,7 @@ export function createSearchSurface(options: {
     } catch {
       if (!disposed && startedIn === presentation) {
         running = false;
-        failed = true;
+        if (query === asked) failed = true;
       }
     }
   }
