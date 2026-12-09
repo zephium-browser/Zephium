@@ -356,6 +356,8 @@
   {/if}
 
   {#if adding && !session.searching}
+    <!-- Escape leaves the form from any of its controls, before the panel. -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <form
       class="add"
       aria-label={m.bookmarks_add()}
@@ -363,6 +365,7 @@
         event.preventDefault();
         void submitAdd();
       }}
+      onkeydown={leaveAdd}
     >
       <input
         class="field"
@@ -376,7 +379,6 @@
         oninput={() => {
           if (adding) adding.problem = null;
         }}
-        onkeydown={leaveAdd}
         use:focusAndSelect
       />
       <input
@@ -386,7 +388,6 @@
         maxlength={512}
         bind:value={adding.name}
         readonly={adding.pending}
-        onkeydown={leaveAdd}
       />
       {#if adding.problem}<p class="add-problem" role="alert">
           {adding.problem === "invalid" ? m.bookmarks_add_invalid() : m.bookmarks_add_failed()}

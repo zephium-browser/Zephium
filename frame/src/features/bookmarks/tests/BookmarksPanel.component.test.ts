@@ -398,3 +398,25 @@ test("dragging a bookmark reorders it, and onto a folder files it there", async 
     }),
   );
 });
+
+test("Escape from the add form consumes the key wherever focus sits in it", async () => {
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
+  const reachedWindow = vi.fn();
+  const listener = (event: KeyboardEvent) => {
+    if (event.key === "Escape") reachedWindow();
+  };
+  window.addEventListener("keydown", listener);
+  try {
+    const screen = await render(BookmarksPanel, { profile: "p", query: "" });
+    await expect.element(screen.getByRole("button", { name: /Zephium/u })).toBeVisible();
+    compose.request("link");
+    const address = screen.getByRole("textbox", { name: "Address" });
+    await userEvent.type(address, "example.com");
+    screen.getByRole("button", { name: "Cancel", exact: true }).element().focus();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(address).not.toBeInTheDocument();
+    expect(reachedWindow).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", listener);
+  }
+});
