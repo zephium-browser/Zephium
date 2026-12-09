@@ -63,6 +63,15 @@
     action.onclick();
     if (action.dismisses) leave();
   }
+
+  // The draining hairline is also the card's clock, and reduced motion does
+  // not draw it. Time the passing notice out here so it still leaves (and is
+  // still acknowledged) for someone who asked for less motion.
+  $effect(() => {
+    if (!(expires > 0) || !ondismiss || !reducedMotion()) return;
+    const timer = setTimeout(leave, expires);
+    return () => clearTimeout(timer);
+  });
 </script>
 
 {#if variant === "pill"}
