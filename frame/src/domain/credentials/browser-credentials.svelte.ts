@@ -5,6 +5,7 @@ import { events } from "$shared/ipc/native-events";
 let capability = $state.raw<BrowserCredentialCapabilityView | null>(null);
 let requestBusy = $state(false);
 let activation = 0;
+let request = 0;
 let stop: (() => void) | null = null;
 
 export function current(): BrowserCredentialCapabilityView | null {
@@ -50,13 +51,14 @@ export function deactivate(): void {
 
 export async function requestPasskeyAuthorization(): Promise<void> {
   if (requestBusy || capability?.can_request_passkey_authorization !== true) return;
+  const token = ++request;
   requestBusy = true;
   try {
     if (!(await commands.browserPasskeyAuthorizationRequest())) {
-      requestBusy = false;
+      if (token === request) requestBusy = false;
       capability = await commands.browserCredentialCapability();
     }
   } catch {
-    requestBusy = false;
+    if (token === request) requestBusy = false;
   }
 }
