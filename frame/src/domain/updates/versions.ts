@@ -9,6 +9,15 @@ const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$
 export const releaseNotesUrl = (version: string) =>
   `${CHANGELOG}${(version.split("+")[0] ?? "").replace(/[^0-9A-Za-z]+/gu, "-")}`;
 
+/** Compare decimal identifiers exactly, including those too large for Number. */
+function compareNumeric(a: string, b: string): number {
+  const left = a.replace(/^0+(?=\d)/u, "");
+  const right = b.replace(/^0+(?=\d)/u, "");
+  if (left.length !== right.length) return left.length < right.length ? -1 : 1;
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
 function comparePrerelease(a: string | undefined, b: string | undefined): number {
   if (a === b) return 0;
   // A release outranks every prerelease of the same version.
@@ -24,8 +33,8 @@ function comparePrerelease(a: string | undefined, b: string | undefined): number
     const xNumeric = /^\d+$/u.test(x);
     const yNumeric = /^\d+$/u.test(y);
     if (xNumeric && yNumeric) {
-      const difference = Number(x) - Number(y);
-      if (difference !== 0) return Math.sign(difference);
+      const order = compareNumeric(x, y);
+      if (order !== 0) return order;
     } else if (xNumeric !== yNumeric) {
       return xNumeric ? -1 : 1;
     } else if (x !== y) {
@@ -41,8 +50,8 @@ export function compareVersions(a: string, b: string): number | null {
   const right = SEMVER.exec(b);
   if (!left || !right) return null;
   for (let part = 1; part <= 3; part += 1) {
-    const difference = Number(left[part]) - Number(right[part]);
-    if (difference !== 0) return Math.sign(difference);
+    const order = compareNumeric(left[part]!, right[part]!);
+    if (order !== 0) return order;
   }
   return comparePrerelease(left[4], right[4]);
 }

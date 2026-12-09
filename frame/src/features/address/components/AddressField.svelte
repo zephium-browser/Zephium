@@ -24,6 +24,7 @@
   import * as find from "../lib/find.svelte";
   import { flushSync, untrack, type Snippet } from "svelte";
   import { duration, easing, reducedMotion } from "$shared/lib/motion";
+  import { isComposing } from "$shared/lib/keyboard";
   import {
     addressSecurity,
     editingAddress,
@@ -399,7 +400,7 @@
             event.preventDefault();
             draft = "";
           }
-          if (event.key === "Escape" && !event.isComposing) {
+          if (event.key === "Escape" && !isComposing(event)) {
             event.preventDefault();
             failed = false;
             input.blur();
@@ -428,7 +429,7 @@
           value={find.text()}
           oninput={(event) => find.setText(event.currentTarget.value)}
           onkeydown={(event) => {
-            if (event.isComposing) return;
+            if (isComposing(event)) return;
             if (event.key === "Enter") {
               event.preventDefault();
               find.step(!event.shiftKey, tabs.activeId());
