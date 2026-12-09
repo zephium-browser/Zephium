@@ -347,7 +347,9 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
                 while let Some(node) = remaining.pop() {
                     match node {
                         ImportNode::Link { url, .. } => {
-                            if navigation::is_allowed_str(url) {
+                            if url.len() <= zephium_core::bookmarks::MAX_URL_BYTES
+                                && navigation::is_allowed_str(url)
+                            {
                                 partial = true;
                                 break;
                             }
@@ -1643,6 +1645,43 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_full_profile_does_not_count_a_link_past_the_url_bound_as_partial() {
+        let (mut hub, profile) = hub();
+        hub.profile_conn(profile)
+            .unwrap()
+            .execute(
+                "WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM rows WHERE n < ?1)
+             INSERT INTO bookmarks(parent_id, position, title, url, added_at)
+             SELECT NULL, n, ?2, ?3 || n, 0 FROM rows",
+                params![MAX_BOOKMARKS, "Kept", "https://kept.example/"],
+            )
+            .unwrap();
+        // The navigation layer opens it, but a bookmarks row cannot keep it,
+        // so a full profile did not stop this import.
+        let long = format!(
+            "https://example.com/{}",
+            "a".repeat(zephium_core::bookmarks::MAX_URL_BYTES)
+        );
+        assert!(zephium_core::navigation::is_allowed_str(&long));
+        assert_eq!(
+            hub.bookmarks(
+                profile,
+                BookmarkRequest::Import {
+                    folder: "Absent".into(),
+                    nodes: vec![ImportNode::Link {
+                        title: "Long".into(),
+                        url: long,
+                    }],
+                }
+            ),
+            BookmarkReply::Imported {
+                added: 0,
+                partial: false
+            }
+        );
     }
 
     #[test]
