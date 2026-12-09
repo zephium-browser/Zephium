@@ -392,6 +392,9 @@ export function createSearchSurface(options: {
     if (!input || deleting || composing || !completion) return;
     const suffix = completionSuffix(query, completion);
     if (!suffix) return;
+    // A row the list shows has to stand for the completion: the field must
+    // never read a destination Enter would not open.
+    if (!completionTarget(rows, completion)) return;
     if (input.value !== query) return;
     if (input.selectionStart !== query.length || input.selectionEnd !== query.length) return;
     input.value = query + suffix;
