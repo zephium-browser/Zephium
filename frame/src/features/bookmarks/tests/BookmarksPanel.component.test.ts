@@ -398,3 +398,48 @@ test("dragging a bookmark reorders it, and onto a folder files it there", async 
     }),
   );
 });
+
+test("a profile switch drops a pending folder removal and undo", async () => {
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
+  const screen = await render(BookmarksPanel, { profile: "p", query: "" });
+  await expect.element(screen.getByRole("button", { name: /Zephium/u })).toBeVisible();
+
+  // A deleted link waits to be put back, and a folder removal waits for its
+  // second press.
+  await screen.getByRole("button", { name: "Delete", exact: true }).nth(1).click();
+  await expect.element(screen.getByRole("status")).toHaveTextContent("Deleted Rust docs");
+  await screen.getByRole("button", { name: "Delete this folder and its 2 items" }).click();
+  await expect
+    .element(screen.getByRole("group", { name: "Delete this folder and its 2 items" }))
+    .toBeVisible();
+
+  await screen.rerender({ profile: "other", query: "" });
+  // Both belong to the profile that is gone, not the one now shown.
+  expect(screen.getByRole("status").query()).toBeNull();
+  expect(screen.getByRole("group").query()).toBeNull();
+  await expect.element(screen.getByRole("button", { name: /Zephium/u })).toBeVisible();
+  expect(native.call).not.toHaveBeenCalledWith(
+    "other",
+    expect.objectContaining({ kind: "add_link" }),
+  );
+});
+
+test("a rename in progress does not carry into another profile", async () => {
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
+  const screen = await render(BookmarksPanel, { profile: "p", query: "" });
+  await expect.element(screen.getByRole("button", { name: /Zephium/u })).toBeVisible();
+
+  await screen.getByRole("button", { name: "Rename" }).nth(1).click();
+  const field = screen.getByRole("textbox", { name: "Rename" });
+  await expect.element(field).toBeVisible();
+  await userEvent.clear(field);
+  await userEvent.type(field, "Other name");
+
+  await screen.rerender({ profile: "other", query: "" });
+  await expect.element(screen.getByRole("button", { name: /Zephium/u })).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Rename" }).query()).toBeNull();
+  expect(native.call).not.toHaveBeenCalledWith(
+    "other",
+    expect.objectContaining({ kind: "rename" }),
+  );
+});
