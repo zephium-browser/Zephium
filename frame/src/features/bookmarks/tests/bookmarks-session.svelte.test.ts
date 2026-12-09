@@ -155,4 +155,18 @@ describe("bookmarks session", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "list", folder: null });
   });
+
+  it("falls back to the top level when a revealed bookmark is gone", async () => {
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    native.call
+      .mockResolvedValueOnce({ kind: "error", error: "missing" })
+      .mockResolvedValueOnce(listing(null, [view("1", "Top")]));
+    await session.reveal("9");
+    await vi.waitFor(() => expect(session.items.map((item) => item.id)).toEqual(["1"]));
+    expect(session.folder).toBeNull();
+    expect(session.error).toBeNull();
+    expect(session.highlighted).toBeNull();
+    expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "list", folder: null });
+  });
 });
