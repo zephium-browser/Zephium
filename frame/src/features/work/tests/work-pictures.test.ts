@@ -68,4 +68,26 @@ describe("PictureQueue", () => {
       relation: "uses",
     });
   });
+
+  it("a product view opened before its run is known admits the gallery once it arrives", async () => {
+    const snapshot = {
+      id: "env",
+      elements: [subject("s1", 0)],
+      relations: [] as { from: string; to: string; kind: string }[],
+    };
+    const objectives = new Map<string, unknown>();
+    const queue = new PictureQueue({
+      session: () => ({ profile: "p", snapshot }) as never,
+      media: () => new Map(),
+      objectives: () => objectives as never,
+    });
+    admit.mockResolvedValue({ status: "ok", data: { kind: "admitted", element: "m1" } });
+    // The run's projection has not arrived: there is nothing to admit yet.
+    await queue.gallery("s1", []);
+    expect(admit).not.toHaveBeenCalled();
+    // The same view opened again once the run is known still admits its pictures.
+    objectives.set("o", { executions: [{ id: "x", artifacts: [{ id: "a", data: {} }] }] });
+    await queue.gallery("s1", []);
+    expect(admit).toHaveBeenCalledTimes(1);
+  });
 });
