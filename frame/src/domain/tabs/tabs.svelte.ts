@@ -116,11 +116,23 @@ export const open = () => void commands.tabsOpen();
 export const activate = (id: string) => void commands.tabsActivate(id);
 export const close = (id: string) => void commands.tabsClose(id);
 /** The window's one tab, with nothing open in it yet. Closing it would only
- *  put another empty tab in its place, so it offers no close. */
+ *  put another empty tab in its place, so it offers no close. Mirrors native
+ *  `is_lone_new_tab`: only Today tabs stand in for the window, a private window
+ *  closes with its last tab, and a page on its way in is not untouched. */
 export const loneNewTab = (id: string) => {
-  const all = state.tabs;
-  const tab = all.length === 1 ? all[0] : undefined;
-  return tab?.id === id && !tab.url && !tab.failure && (tab.content ?? "web") === "web";
+  if (state.active !== id || state.profile?.kind === "incognito") return false;
+  const today = state.nodes.flatMap((node) =>
+    node.section === "today" && node.kind.type === "tab" ? [node.kind.tab_id] : [],
+  );
+  if (today.length !== 1 || today[0] !== id) return false;
+  const tab = state.tabs.find((candidate) => candidate.id === id);
+  return (
+    tab !== undefined &&
+    !tab.url &&
+    !tab.failure &&
+    !tab.loading &&
+    (tab.content ?? "web") === "web"
+  );
 };
 export const navigate = (id: string, input: string) => void commands.tabsNavigate(id, input);
 
