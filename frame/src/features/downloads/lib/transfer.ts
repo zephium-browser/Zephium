@@ -14,6 +14,9 @@ export class TransferRate {
       this.#samples.set(id, { at: now, bytes, rate: null });
       return null;
     }
+    // A repeated reading carries no progress (the card re-renders for another
+    // download too); it is not a measurement of zero speed.
+    if (bytes === last.bytes) return last.rate;
     const elapsed = (now - last.at) / 1000;
     if (elapsed < 0.25) return last.rate;
     const instant = (bytes - last.bytes) / elapsed;
