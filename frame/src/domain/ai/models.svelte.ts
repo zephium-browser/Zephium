@@ -94,7 +94,10 @@ export class ModelsSession {
     this.unavailable = false;
     const previousBase = this.models?.providers.find((row) => row.provider === "compatible")?.base;
     const nextBase = response.providers.find((row) => row.provider === "compatible")?.base;
-    if (previousBase !== nextBase) this.endpoint = [];
+    if (previousBase !== nextBase) {
+      this.endpoint = [];
+      this.listed = null;
+    }
     // An identical answer is not a change: dependants would ask again for nothing.
     if (this.models && JSON.stringify(this.models) === JSON.stringify(response)) return;
     this.models = response;
