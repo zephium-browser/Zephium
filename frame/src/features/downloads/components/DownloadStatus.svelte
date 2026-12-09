@@ -16,6 +16,7 @@
   let dismissed = $state<string | null>(null);
   let leaving = $state(false);
   let hovered = $state(false);
+  let focused = $state(false);
   const rates = new TransferRate();
   $effect(() => {
     const next = new DownloadSession(profile);
@@ -105,16 +106,21 @@
     setTimeout(() => {
       dismissed = key;
       leaving = false;
+      if (finishedKey === key) focused = false;
     }, EXIT);
   }
 
   /** The finished card the pointer rested on; it then leaves sooner once let go. */
   let rested = $state<string | null>(null);
 
-  // A finished card leaves on its own; resting the pointer on it holds it.
+  // A finished card leaves on its own; hovering or focusing it holds it.
   $effect(() => {
     const key = finishedKey;
-    if (!key || key === dismissed || hovered) return;
+    if (!key) {
+      focused = false;
+      return;
+    }
+    if (key === dismissed || hovered || focused) return;
     const state = current?.state;
     const wait = rested === key ? LINGER_AFTER_HOVER : ((state && LINGER[state]) ?? 4000);
     const timer = setTimeout(dismiss, wait);
@@ -136,6 +142,10 @@
     data-state={current.state}
     onpointerenter={enter}
     onpointerleave={() => (hovered = false)}
+    onfocusin={() => (focused = true)}
+    onfocusout={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focused = false;
+    }}
   >
     <button class="body" type="button" onclick={onopen} aria-label={m.download_show_status()}>
       <FileGlyph filename={current.filename} size={30} alert={problem} />

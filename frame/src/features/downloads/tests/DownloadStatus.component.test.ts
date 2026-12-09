@@ -98,3 +98,20 @@ test("the card sits flush with the column's edges, which the window already inse
   expect(card.left).toBe(column.left);
   expect(card.right).toBe(column.right);
 });
+
+test("a finished card stays while its action has focus", async () => {
+  serving({ ...entry, revision: "00000002", state: "completed", received: "100" }, () => null);
+  const screen = await render(DownloadStatus, { props: { profile, onopen: () => {} } });
+  const reveal = await vi.waitFor(() => {
+    const button = screen.container.querySelector<HTMLButtonElement>(
+      `button[aria-label="Show in folder"]`,
+    );
+    if (!button) throw new Error("reveal is not shown yet");
+    return button;
+  });
+  reveal.focus();
+  expect(document.activeElement).toBe(reveal);
+  await new Promise((resolve) => setTimeout(resolve, 4300));
+  expect(screen.container.querySelector(".download-card")).not.toBeNull();
+  await screen.unmount();
+});
