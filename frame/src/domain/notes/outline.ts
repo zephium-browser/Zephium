@@ -4,8 +4,15 @@
 const PREVIEW_CHARS = 180;
 const FRONT_MATTER = /^---\r?\n(?:[\s\S]*?\r?\n)??(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u;
 
+/** A paired emphasis marker goes and its text stays. An underscore inside
+ *  a word is never emphasis (`user_id`), so it needs a word boundary. */
+const STRONG = /(?<!\w)__(\S(?:.*?\S)?)__(?!\w)/gu;
+const EMPHASIS = /(?<!\w)_(\S(?:.*?\S)?)_(?!\w)/gu;
+
 function plain(line: string): string {
+  // A single enormous line needs no more than a preview's worth of cleaning.
   return line
+    .slice(0, 4 * PREVIEW_CHARS)
     .replace(
       /!?\[\[([^\]|]*)\|?([^\]]*)\]\]/gu,
       (_all, target: string, alias: string) => alias || target,
@@ -13,7 +20,9 @@ function plain(line: string): string {
     .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
     .replace(/^\s{0,3}(?:[-+*]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?/u, "")
     .replace(/^\s{0,3}>\s?/u, "")
-    .replace(/[*_~`]+/gu, "")
+    .replace(STRONG, "$1")
+    .replace(EMPHASIS, "$1")
+    .replace(/[*~`]+/gu, "")
     .replace(/\\(.)/gu, "$1")
     .trim();
 }
@@ -47,8 +56,7 @@ export function outline(markdown: string): { heading: string | null; preview: st
       }
     }
     if (/^\s*(?:```|~~~|---\s*$)/u.test(line)) continue;
-    // A single enormous line needs no more than a preview's worth of cleaning.
-    const text = plain(line.slice(0, 4 * PREVIEW_CHARS).replace(/^\s{0,3}#{1,6}\s+/u, ""));
+    const text = plain(line.replace(/^\s{0,3}#{1,6}\s+/u, ""));
     if (text) preview += (preview ? " " : "") + text;
     if (preview.length > PREVIEW_CHARS) break;
   }

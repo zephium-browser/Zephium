@@ -38,3 +38,8 @@ test("a title with nothing under it is still blank", () => {
   expect(blank("#\n\n  ")).toBe(true);
   expect(blank("# A")).toBe(false);
 });
+
+test("an underscore inside a word stays text", () => {
+  expect(outline("# user_id and MAX_SIZE").heading).toBe("user_id and MAX_SIZE");
+  expect(outline("# _emphasis_ and __strong__").heading).toBe("emphasis and strong");
+});
