@@ -27,3 +27,14 @@ it("names the listed extension", () => {
   );
   expect(chromeStoreListingId("https://chromewebstore.google.com/")).toBeNull();
 });
+
+it("names the extension from a listing sub-page or a trailing slash", () => {
+  expect(chromeStoreListingId(`https://chromewebstore.google.com/detail/name/${id}/reviews`)).toBe(
+    id,
+  );
+  expect(chromeStoreListingId(`https://chrome.google.com/webstore/detail/${id}/`)).toBe(id);
+  expect(chromeStoreListingId(`https://chromewebstore.google.com/detail/a/b/${id}`)).toBeNull();
+  expect(
+    chromeStoreListingId(`https://chromewebstore.google.com/detail/name/not-an-id`),
+  ).toBeNull();
+});
