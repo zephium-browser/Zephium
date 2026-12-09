@@ -707,6 +707,31 @@ test("anything typed can be kept as a task, by its row or by Option+Enter", asyn
   await expect.element(screen.getByText("Added “Call the dentist” to Tasks")).toBeVisible();
 });
 
+test("a capture that settles after the line changed leaves the new line alone", async () => {
+  let finishCapture!: (title: string) => void;
+  const capture = new Promise<string>((resolve) => {
+    finishCapture = resolve;
+  });
+  const onCapture = vi.fn((_text: string) => capture);
+  const screen = await render(LauncherPanel, { props: { context, destinations, onCapture } });
+  const input = screen.getByRole("combobox");
+  await input.fill("call anna");
+  await reply("call anna", [search("call anna")]);
+  await userEvent.keyboard("{Alt>}{Enter}{/Alt}");
+  expect(onCapture).toHaveBeenCalledExactlyOnceWith("call anna");
+
+  // The line moves on while the first task is still being saved.
+  await input.fill("buy milk");
+  await reply("buy milk", [search("buy milk")]);
+
+  finishCapture("Call Anna");
+  await capture;
+  await tick();
+  // The saved task must not confirm itself over the new line, or mark this
+  // presentation finished and throw the new line away when it is dismissed.
+  await expect.element(screen.getByText("Added “Call Anna” to Tasks")).not.toBeInTheDocument();
+});
+
 test("typing through a selected completion keeps offering it, while Backspace rejects it", async () => {
   const screen = await render(LauncherPanel, { props: { context, destinations } });
   const input = screen.getByRole("combobox");

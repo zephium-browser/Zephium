@@ -212,14 +212,17 @@ export function createSearchSurface(options: {
     failed = false;
     try {
       const title = await options.onCapture(text);
-      if (disposed || startedIn !== presentation) return;
+      // Editing the line abandons the capture: its confirmation belongs to
+      // words that are no longer there, and marking it finished would throw
+      // away what replaced them when the launcher is dismissed.
+      if (disposed || startedIn !== presentation || query.trim() !== text) return;
       running = false;
       if (title) {
         captured = title;
         fulfilled = true;
       } else failed = true;
     } catch {
-      if (!disposed && startedIn === presentation) {
+      if (!disposed && startedIn === presentation && query.trim() === text) {
         running = false;
         failed = true;
       }
