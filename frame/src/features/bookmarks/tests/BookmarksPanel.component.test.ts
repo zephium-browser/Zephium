@@ -398,3 +398,33 @@ test("dragging a bookmark reorders it, and onto a folder files it there", async 
     }),
   );
 });
+
+test.each(["Enter", "Escape"] as const)(
+  "the rename field gives the keyboard back to its row after %s",
+  async (key) => {
+    native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
+    const screen = await render(BookmarksPanel, { profile: "p", query: "" });
+    const row = screen.getByRole("button", { name: /Zephium/u });
+    await expect.element(row).toBeVisible();
+    await screen.getByRole("button", { name: "Rename" }).nth(1).click();
+    const field = screen.getByRole("textbox", { name: "Rename" });
+    await userEvent.clear(field);
+    await userEvent.type(field, "Zephium docs");
+    await userEvent.keyboard(`{${key}}`);
+    await expect.element(field).not.toBeInTheDocument();
+    await expect.element(row).toHaveFocus();
+    if (key === "Enter")
+      await vi.waitFor(() =>
+        expect(native.call).toHaveBeenCalledWith("p", {
+          kind: "rename",
+          id: "2",
+          title: "Zephium docs",
+        }),
+      );
+    else
+      expect(native.call).not.toHaveBeenCalledWith(
+        "p",
+        expect.objectContaining({ kind: "rename" }),
+      );
+  },
+);
