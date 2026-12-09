@@ -50,11 +50,13 @@ export function deactivate(): void {
 
 export async function requestPasskeyAuthorization(): Promise<void> {
   if (requestBusy || capability?.can_request_passkey_authorization !== true) return;
+  const token = activation;
   requestBusy = true;
   try {
     if (!(await commands.browserPasskeyAuthorizationRequest())) {
       requestBusy = false;
-      capability = await commands.browserCredentialCapability();
+      const next = await commands.browserCredentialCapability();
+      if (token === activation) capability = next;
     }
   } catch {
     requestBusy = false;
