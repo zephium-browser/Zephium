@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
+
   let {
     label,
     hexLabel,
@@ -36,6 +38,9 @@
   }
 
   function key(event: KeyboardEvent) {
+    // A composing key belongs to the input method: Enter commits its candidate
+    // and Escape cancels it, never the field's own draft.
+    if (isComposing(event)) return;
     if (event.key === "Enter") {
       event.preventDefault();
       commit();
