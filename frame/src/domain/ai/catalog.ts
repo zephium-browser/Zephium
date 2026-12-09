@@ -155,10 +155,22 @@ export function priceTier(price: WorkModelPrice | null | undefined): 1 | 2 | 3 |
 export function dollars(micros: number): string {
   const value = micros / 1_000_000;
   const digits = value >= 1 ? (Number.isInteger(value) ? 0 : 2) : value >= 0.1 ? 2 : 3;
-  return `$${value
-    .toFixed(digits)
-    .replace(/(\.\d*?)0+$/u, "$1")
-    .replace(/\.$/u, "")}`;
+  return `$${fixed(micros, digits)}`;
+}
+
+/**
+ * `micros` in dollars at `digits` decimals, rounded half up from the exact
+ * integer: the reading native's cost line gives, where a binary float rounds
+ * some exact halves down.
+ */
+function fixed(micros: number, digits: number): string {
+  const scale = 10 ** digits;
+  const rounded = Math.floor((micros * scale + 500_000) / 1_000_000);
+  const whole = Math.floor(rounded / scale);
+  const fraction = String(rounded % scale)
+    .padStart(digits, "0")
+    .replace(/0+$/u, "");
+  return fraction ? `${whole}.${fraction}` : String(whole);
 }
 
 /** The picker's matches for `query` across every ready provider, in the rail's order. */
