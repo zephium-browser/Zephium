@@ -12,16 +12,22 @@
   let session = $state.raw(untrack(() => new DownloadSession(profile)));
   /** Downloads already announced, by id and whether they had finished. */
   let seen: Map<string, boolean> | null = null;
+  /** The session has answered once; until then its entries are not news. */
+  let answered = $state(false);
 
   $effect(() => {
     const next = new DownloadSession(profile);
     session = next;
     seen = null;
-    void next.start(false);
+    answered = false;
+    void next.start(false).then(() => {
+      if (session === next) answered = true;
+    });
     return () => next.stop();
   });
 
   $effect(() => {
+    if (!answered) return;
     const entries = session.entries;
     untrack(() => {
       const known = seen;
