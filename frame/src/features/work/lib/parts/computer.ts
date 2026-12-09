@@ -96,13 +96,21 @@ export function testsIn(text: string): Tests | null {
       Number(new RegExp(`(\\d+) ${word}`, "u").exec(pytest[1] ?? "")?.[1] ?? 0);
     return { passed: count("passed"), failed: count("failed") + count("errors?") };
   }
-  const jest = /^Tests:\s+(?:(\d+) failed, )?(?:\d+ skipped, )?(?:(\d+) passed, )?\d+ total/mu.exec(
-    text,
-  );
-  if (jest) return { passed: Number(jest[2] ?? 0), failed: Number(jest[1] ?? 0) };
-  const vitest = /^\s*Tests\s+(?:(\d+) failed)?(?:\s*\|\s*)?(?:(\d+) passed)?/mu.exec(text);
-  if (vitest && (vitest[1] || vitest[2]))
-    return { passed: Number(vitest[2] ?? 0), failed: Number(vitest[1] ?? 0) };
+  const jest = /^Tests:\s+(?:(\d+) failed, )?(?:\d+ skipped, )?(?:(\d+) passed, )?\d+ total/mu;
+  const vitest = /^\s*Tests\s+(?:(\d+) failed)?(?:\s*\|\s*)?(?:(\d+) passed)?/mu;
+  // A run can print one summary per project or test binary: every summary
+  // counts, as the helper sums them in Rust. Read a line at a time so each
+  // one is seen.
+  let js: Tests | null = null;
+  for (const line of text.split("\n")) {
+    const match = jest.exec(line) ?? vitest.exec(line);
+    if (!match) continue;
+    const passed = Number(match[2] ?? 0);
+    const failed = Number(match[1] ?? 0);
+    if (!passed && !failed) continue;
+    js = { passed: (js?.passed ?? 0) + passed, failed: (js?.failed ?? 0) + failed };
+  }
+  if (js) return js;
   const go = [...text.matchAll(/^\s*--- (PASS|FAIL):/gmu)];
   if (go.length)
     return {

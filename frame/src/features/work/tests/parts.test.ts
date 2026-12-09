@@ -66,6 +66,12 @@ describe("a computer part's view", () => {
     expect(testsIn("=== 2 failed, 10 passed in 1.2s ===")).toEqual({ passed: 10, failed: 2 });
     expect(testsIn("Tests:       1 failed, 7 passed, 8 total")).toEqual({ passed: 7, failed: 1 });
     expect(testsIn("      Tests  40 passed (40)")).toEqual({ passed: 40, failed: 0 });
+    // A workspace run prints one summary per project: every summary counts,
+    // as the helper sums them in Rust.
+    expect(testsIn("      Tests  2 failed | 40 passed (42)\n\n      Tests  3 passed (3)")).toEqual({
+      passed: 43,
+      failed: 2,
+    });
     expect(testsIn("--- PASS: TestA\n--- FAIL: TestB")).toEqual({ passed: 1, failed: 1 });
     expect(testsIn("Ran 2 tests in 0.001s\n\nFAILED (failures=1)\n")).toEqual({
       passed: 1,
