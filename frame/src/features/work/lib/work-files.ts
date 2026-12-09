@@ -1,6 +1,6 @@
 /** Display helpers for granted folders and the files a run touched. */
 const SEPARATOR = /[/\\]/u;
-const HOME = /^(?:\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=[/\\]|$)/u;
+const HOME = /^(?:\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:[\\/]Users[\\/][^\\/]+)(?=[\\/]|$)/u;
 
 /** The last segment of a path: what a person calls the file or the folder. */
 export function fileName(path: string): string {
