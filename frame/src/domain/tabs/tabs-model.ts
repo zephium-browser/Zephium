@@ -66,6 +66,40 @@ export class TabProjectionModel {
     return true;
   }
 
+  /**
+   * Admits the browser-return snapshot, which native delivers outside the
+   * ordinary projection and checks against the window before reattaching
+   * content. A tab delta that arrived after it was taken must not drop it:
+   * admission compares with the structure chrome holds, and a tab view newer
+   * than the snapshot's is kept rather than taken back.
+   */
+  applyRestore(candidate: ItemsState): boolean {
+    // #state keeps the last snapshot's revision; a tab delta advances only
+    // the global floor, so it cannot make a return stale.
+    if (candidate.projection_revision <= this.#state.projection_revision) return false;
+
+    for (const tab of candidate.tabs) {
+      const previous = this.#appliedTabRevisions.get(tab.id);
+      if (previous === undefined || tab.projection_revision > previous) {
+        this.#appliedTabRevisions.set(tab.id, tab.projection_revision);
+      }
+    }
+    // The return may be older than a delta already applied to one tab; its
+    // structure is still what chrome goes back to, but no tab goes backwards.
+    const kept = new Map(this.#state.tabs.map((tab) => [tab.id, tab]));
+    const tabs = candidate.tabs.map((tab) => {
+      const previous = kept.get(tab.id);
+      return previous !== undefined && previous.projection_revision >= tab.projection_revision
+        ? previous
+        : tab;
+    });
+    if (candidate.projection_revision > this.#appliedGlobalRevision) {
+      this.#appliedGlobalRevision = candidate.projection_revision;
+    }
+    this.#state = { ...candidate, tabs };
+    return true;
+  }
+
   applyTab(tab: TabView): boolean {
     if (!this.#admitTabRevision(tab)) return false;
 
