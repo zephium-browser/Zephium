@@ -52,12 +52,16 @@ export function splitCommand(line: string): string[] | null {
   for (let index = 0; index < line.length; index++) {
     const c = line.charAt(index);
     if (!word) windowsPath ||= /^(?:[A-Za-z]:\\|\\\\)/u.test(line.slice(index));
-    if (
-      c === "\\" &&
-      (!windowsPath || (!quote && line.charAt(index + 1) === "'")) &&
-      quote !== "'" &&
-      index + 1 < line.length
-    ) {
+    const next = line.charAt(index + 1);
+    // Inside double quotes a backslash only escapes the closing quote or
+    // another backslash: no shell reads `\s` there as an escape, and a
+    // Windows path must keep its separators. Outside them it still escapes,
+    // except where a Windows path is already being kept whole.
+    const escapes =
+      quote === '"'
+        ? !windowsPath && (next === '"' || next === "\\")
+        : !windowsPath || (!quote && next === "'");
+    if (c === "\\" && escapes && quote !== "'" && index + 1 < line.length) {
       word += line.charAt(++index);
       started = true;
     } else if (quote) {
