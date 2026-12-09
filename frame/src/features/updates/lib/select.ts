@@ -70,7 +70,9 @@ export function selectNotices(facts: NoticeFacts): Notices {
   // A build that cannot update (development, unsupported) shows none of the rest.
   if (facts.status.state === "unavailable") return { pill: restart, card: first };
   // A waiting update's relaunch restarts the runtime too, so it comes first.
-  const pill = pillFor(facts.status, facts.relaunching) ?? restart;
+  // A manual install only opens a page, so a due restart still outranks it.
+  const waiting = pillFor(facts.status, facts.relaunching);
+  const pill = waiting === null || waiting.kind === "manual" ? (restart ?? waiting) : waiting;
   if (first) return { pill, card: first };
   const { version, seen, securityDismissed } = facts;
   if (version === null) return { pill, card: null };

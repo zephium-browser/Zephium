@@ -40,6 +40,17 @@ describe("update notices", () => {
     ).toEqual({ kind: "ready", version: "1.0.2" });
   });
 
+  it("keeps the restart the runtime waits on ahead of a manual install", () => {
+    expect(
+      selectNotices(
+        facts({ restart: "runtime_update", status: { state: "manualInstall", version: "1.0.2" } }),
+      ).pill,
+    ).toEqual({ kind: "restart", reason: "runtime_update", pending: false });
+    expect(
+      selectNotices(facts({ status: { state: "manualInstall", version: "1.0.2" } })).pill,
+    ).toEqual({ kind: "manual", version: "1.0.2" });
+  });
+
   it("is quiet when there is nothing to say", () => {
     expect(selectNotices(facts())).toEqual({ pill: null, card: null });
   });
