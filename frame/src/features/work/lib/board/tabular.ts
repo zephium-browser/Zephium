@@ -23,9 +23,10 @@ export function columnTypes(columns: readonly string[], rows: readonly (readonly
     const cells = rows.map((row) => row[index]?.trim() ?? "").filter(Boolean);
     let type: ColumnType = "text";
     if (cells.length && cells.every((cell) => LINK.test(cell))) type = "link";
+    // A month and a day is a date before it is an amount: "May 5" is no $5.
+    else if (cells.length && cells.every(dated)) type = "date";
     else if (cells.length && cells.every((cell) => FIGURE.test(cell)))
       type = PRICE.test(label) || cells.every((cell) => CURRENCY.test(cell)) ? "money" : "number";
-    else if (cells.length && cells.every(dated)) type = "date";
     else {
       const mean = cells.reduce((sum, cell) => sum + cell.length, 0) / Math.max(1, cells.length);
       if (mean > 36) type = "long";
