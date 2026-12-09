@@ -236,6 +236,11 @@ function commandState(step: Step, decision: boolean | null | undefined, tests: T
   return "failed";
 }
 
+/** One file's identity: a Windows path names the same file with either separator. */
+function pathKey(path: string): string {
+  return /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(path) ? path.replace(/\\/gu, "/") : path;
+}
+
 /** The computer part's view of its steps. */
 export function computerView(
   projection: WorkRuntimeProjection | undefined,
@@ -261,7 +266,7 @@ export function computerView(
     switch (kind.kind) {
       case "read_file":
       case "list":
-        read.add(kind.path);
+        read.add(pathKey(kind.path));
         break;
       case "search_files":
         view.searches++;
@@ -270,7 +275,8 @@ export function computerView(
       case "edit_file":
       case "delete_file": {
         const [added, removed] = changeCounts(step.local?.proposal);
-        const known = byPath.get(kind.path);
+        const key = pathKey(kind.path);
+        const known = byPath.get(key);
         const next: ComputerFile = {
           key: step.id,
           path: kind.path,
@@ -283,7 +289,7 @@ export function computerView(
         // A declined or failed retry doesn't hide a change that landed.
         if (!known || known.state !== "done" || next.state === "done" || next.state === "waiting")
           byPath.set(
-            kind.path,
+            key,
             known?.state === "done" && next.state !== "done"
               ? { ...next, added: known.added + added, removed: known.removed + removed }
               : next,

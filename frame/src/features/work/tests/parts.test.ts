@@ -52,6 +52,55 @@ describe("a computer part's view", () => {
     expect(view.working).toBe(true);
   });
 
+  test("a Windows file named two ways is one row", () => {
+    const root = "C:\\Users\\ada\\Code\\zephium";
+    const windows = "crates\\zephium-core\\src\\work\\duration.rs";
+    const posix = "crates/zephium-core/src/work/duration.rs";
+    const step = (id: string, kind: object, local: object = {}) => ({
+      id,
+      turn: 1,
+      part: "code",
+      status: "succeeded",
+      kind,
+      local,
+    });
+    const run = {
+      id: "run-two-names",
+      spec: {
+        nodes: [
+          {
+            node: "agent",
+            parent: null,
+            capability: { kind: "agent", grant: { folders: [root] } },
+            limits: {},
+          },
+        ],
+      },
+      steps: [
+        step(
+          "two-1",
+          { kind: "write_file", path: `${root}\\${windows}`, content: "a", decision: true },
+          { proposal: "@@ -1 +1 @@\n-a\n+b\n" },
+        ),
+        step(
+          "two-2",
+          { kind: "write_file", path: `${root}/${posix}`, content: "b", decision: true },
+          { proposal: "@@ -1 +1 @@\n-a\n+c\n" },
+        ),
+        step("two-3", { kind: "read_file", path: `${root}\\src\\a.rs` }),
+        step("two-4", { kind: "read_file", path: `${root}/src/a.rs` }),
+      ],
+    };
+    const view = computerView(
+      { executions: [run] } as unknown as Parameters<typeof computerView>[0],
+      ["two-1", "two-2", "two-3", "two-4"],
+    );
+    expect(view.files.map((file) => [file.name, file.added, file.removed, file.state])).toEqual([
+      ["duration.rs", 2, 2, "done"],
+    ]);
+    expect(view.reads).toBe(1);
+  });
+
   test("a hand-off names its agent and what it is editing", () => {
     const view = computerView(projection("handoff"), ids("handoff", "code"));
     const handoff = view.commands.at(-1)!;
