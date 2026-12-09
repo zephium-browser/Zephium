@@ -19,19 +19,28 @@ export class WorkSitesSession {
   /** The site whose change is in flight. */
   busy = $state<string | null>(null);
   private generation = 0;
+  /** The newest list request: an older answer must not replace a newer one. */
+  private reads = 0;
   private lifetime = new AbortController();
   constructor(readonly profile: string) {}
 
   async start() {
     const generation = ++this.generation;
     this.lifetime = new AbortController();
-    await this.settle(generation, () => commands.workSites(this.profile));
+    const read = ++this.reads;
+    await this.settle(
+      generation,
+      () => commands.workSites(this.profile),
+      () => read === this.reads,
+    );
   }
 
   /** Always, Ask or Never for a site; `null` forgets it, so the agent asks each run. */
   async set(site: string, access: WorkSiteAccessV1 | null) {
     if (this.busy) return false;
     this.busy = site;
+    // A list read asked before this change answers with the list it had then.
+    this.reads++;
     const generation = this.generation;
     const ok = await this.settle(generation, () =>
       commands.workSetSite(this.profile, { site, access }),
@@ -40,9 +49,13 @@ export class WorkSitesSession {
     return ok;
   }
 
-  private async settle(generation: number, request: () => Promise<WorkSiteAccessResponseV1>) {
+  private async settle(
+    generation: number,
+    request: () => Promise<WorkSiteAccessResponseV1>,
+    current: () => boolean = () => true,
+  ) {
     const response = await observe(Promise.resolve().then(request), TIMEOUT, this.lifetime.signal);
-    if (generation !== this.generation) return false;
+    if (generation !== this.generation || !current()) return false;
     if (
       response.state !== "received" ||
       response.value.version !== 1 ||
