@@ -1480,6 +1480,7 @@ impl EngineHost {
             let popup_app_link = app_link.clone();
             let popup_policy = popup_policy.clone();
             builder = builder.with_new_window_req_handler(move |url, mut features| {
+                let url = super::popup_sites::new_window_target(url);
                 let clicked = popup_policy.clicked(features.user_initiated);
                 features.user_initiated = popup_policy.admits(
                     features.user_initiated,

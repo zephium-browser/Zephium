@@ -38,6 +38,34 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 
+test.each([{ isComposing: true }, { keyCode: 229 }])(
+  "Escape during IME composition keeps the edited memory draft (%o)",
+  async (composition) => {
+    await page.viewport(1000, 900);
+    native.memory.mockClear();
+    const screen = await render(MemoryPage);
+    await screen.getByRole("button", { name: /Prefers aisle seats/u }).click();
+    const field = screen.getByRole("textbox", { name: "Edit" });
+    const draft = "Prefers window seats on long flights";
+    await field.fill(draft);
+    field.element().dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+        ...composition,
+      }),
+    );
+    await expect.element(field).toBeVisible();
+    await expect.element(field).toHaveValue(draft);
+    expect(native.memory).not.toHaveBeenCalled();
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(field).not.toBeInTheDocument();
+    expect(native.memory).not.toHaveBeenCalled();
+  },
+);
+
 test("a fact is edited in place, added, forgotten, and everything can be forgotten after a confirm", async () => {
   await page.viewport(1000, 900);
   const screen = await render(MemoryPage);

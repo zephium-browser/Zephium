@@ -28,7 +28,13 @@ async function turn<T>(read: () => Promise<T>): Promise<T> {
 function cut(text: string): string | null {
   const line = text.replace(/\s+/gu, " ").trim();
   if (!line) return null;
-  return line.length > MAX_CHARS ? `${line.slice(0, MAX_CHARS - 1).trimEnd()}…` : line;
+  const characters = Array.from(line);
+  return characters.length > MAX_CHARS
+    ? `${characters
+        .slice(0, MAX_CHARS - 1)
+        .join("")
+        .trimEnd()}…`
+    : line;
 }
 
 async function read(profile: string, work: string): Promise<string | null> {

@@ -10,6 +10,7 @@ import type {
 import { events } from "$shared/ipc/native-events";
 
 const TERMINAL = new Set(["completed", "cancelled", "interrupted", "failed"]);
+const MAX_HISTORY_ENTRIES = 2000;
 
 /** Whether a download has stopped for good, so it may be forgotten. */
 export function finished(entry: DownloadView): boolean {
@@ -21,17 +22,19 @@ export class DownloadSession {
   readonly profile: string;
   entries = $state.raw<DownloadView[]>([]);
   preferences = $state.raw<DownloadPreferences | null>(null);
-  error = $state<DownloadError | null>(null);
   supported = $state(true);
   cleanup = $state.raw<DownloadCleanup>({ running: false, error: null });
   siteDownloadsRequireConfirmation = $state(false);
   loading = $state(false);
   busy = $state(false);
   next = $state<string | null>(null);
+  private requestError = $state<DownloadError | null>(null);
+  private updateError = $state<DownloadError | null>(null);
   private generation = 0;
   private active = false;
   private stopListening: (() => void) | null = null;
   private refreshAgain = false;
+  private reconcileAgain = false;
   private updating = false;
   private updateAgain = false;
   private removedDuringLoad = new SvelteSet<string>();
@@ -40,6 +43,14 @@ export class DownloadSession {
 
   constructor(profile: string) {
     this.profile = profile;
+  }
+
+  get error() {
+    return this.requestError ?? this.updateError;
+  }
+
+  get canLoadMore() {
+    return Boolean(this.next) && this.entries.length < MAX_HISTORY_ENTRIES;
   }
 
   async start(initial = true) {
@@ -62,13 +73,14 @@ export class DownloadSession {
     } catch {
       if (generation === this.generation) {
         this.active = false;
-        this.error = "unavailable";
+        this.requestError = "unavailable";
       }
     }
   }
 
   async retry() {
     if (!this.active) await this.start();
+    else if (!this.requestError && this.updateError) await this.reconcileHistory();
     else await this.reload();
   }
 
@@ -78,6 +90,8 @@ export class DownloadSession {
     this.stopListening?.();
     this.stopListening = null;
     this.entries = [];
+    this.requestError = null;
+    this.updateError = null;
     this.cleanup = { running: false, error: null };
     this.cleanupUpdatedDuringLoad = false;
     this.removedDuringLoad.clear();
@@ -85,6 +99,7 @@ export class DownloadSession {
     this.next = null;
     this.loading = false;
     this.refreshAgain = false;
+    this.reconcileAgain = false;
     this.updating = false;
     this.updateAgain = false;
     this.busy = false;
@@ -115,12 +130,13 @@ export class DownloadSession {
         }
         this.entries = [...records.values()]
           .sort((a, b) => b.id.localeCompare(a.id))
-          .slice(0, 2000);
+          .slice(0, MAX_HISTORY_ENTRIES);
+        this.updateError = null;
       } else if (response.kind === "error") {
-        this.error = response.error;
+        this.updateError = response.error;
       }
     } catch {
-      if (generation === this.generation) this.error = "unavailable";
+      if (generation === this.generation) this.updateError = "unavailable";
     } finally {
       if (generation === this.generation) {
         this.updating = false;
@@ -132,12 +148,80 @@ export class DownloadSession {
     }
   }
 
+  private finishHistoryLoad() {
+    this.loading = false;
+    this.removedDuringLoad.clear();
+    this.updatedDuringLoad.clear();
+    this.cleanupUpdatedDuringLoad = false;
+    if (!this.active) return;
+    if (this.refreshAgain) {
+      this.refreshAgain = false;
+      void this.reload();
+    } else if (this.reconcileAgain) {
+      this.reconcileAgain = false;
+      void this.reconcileHistory();
+    }
+  }
+
+  private async reconcileHistory() {
+    if (this.loading) {
+      this.reconcileAgain = true;
+      return;
+    }
+    const generation = this.generation;
+    const oldest = this.entries.at(-1)?.id;
+    const loaded = new SvelteSet(this.entries.map((entry) => entry.id));
+    const records = new SvelteMap<string, DownloadView>();
+    let before: string | null = null;
+    this.loading = true;
+    try {
+      // Live removals are bounded. Re-read through the oldest loaded row to find missed deletions.
+      do {
+        const response = await commands.downloadCall(this.profile, {
+          kind: "list",
+          before,
+          limit: 50,
+        });
+        if (generation !== this.generation) return;
+        if (response.kind !== "page") {
+          this.updateError = response.kind === "error" ? response.error : "unavailable";
+          return;
+        }
+        this.supported = response.supported;
+        if (!this.cleanupUpdatedDuringLoad) this.cleanup = response.cleanup;
+        for (const entry of response.entries) records.set(entry.id, entry);
+        before = response.next;
+      } while (before && oldest && before > oldest && records.size < MAX_HISTORY_ENTRIES);
+
+      for (const entry of this.entries) {
+        const read = records.get(entry.id);
+        const added = !loaded.has(entry.id) && this.updatedDuringLoad.has(entry.id);
+        if (read ? entry.revision > read.revision : added) records.set(entry.id, entry);
+      }
+      for (const id of this.removedDuringLoad) records.delete(id);
+      const merged = [...records.values()].sort((a, b) => b.id.localeCompare(a.id));
+      this.entries = merged.slice(0, MAX_HISTORY_ENTRIES);
+      const oldestRetained = this.entries.at(-1)?.id;
+      this.next =
+        merged.length > MAX_HISTORY_ENTRIES &&
+        oldestRetained &&
+        (!before || oldestRetained > before)
+          ? oldestRetained
+          : before;
+      await this.refresh();
+    } catch {
+      if (generation === this.generation) this.updateError = "unavailable";
+    } finally {
+      if (generation === this.generation) this.finishHistoryLoad();
+    }
+  }
+
   async reload(more = false) {
     if (this.loading) {
       this.refreshAgain = true;
       return;
     }
-    if (more && (!this.next || this.entries.length >= 2000)) return;
+    if (more && !this.canLoadMore) return;
     const generation = this.generation;
     this.loading = true;
     try {
@@ -156,7 +240,7 @@ export class DownloadSession {
             const current = this.entries.find((old) => old.id === entry.id);
             return current && current.revision > entry.revision ? current : entry;
           });
-        this.entries = more
+        const merged = more
           ? [
               ...this.entries.map(
                 (current) => entries.find((entry) => entry.id === current.id) ?? current,
@@ -171,27 +255,25 @@ export class DownloadSession {
                   !this.removedDuringLoad.has(entry.id) &&
                   !entries.some((old) => old.id === entry.id),
               ),
-            ]
-              .sort((a, b) => b.id.localeCompare(a.id))
-              .slice(0, 2000);
+            ];
+        merged.sort((a, b) => b.id.localeCompare(a.id));
+        this.entries = merged.slice(0, MAX_HISTORY_ENTRIES);
         this.next = response.next;
-        this.error = null;
+        if (merged.length > MAX_HISTORY_ENTRIES) {
+          const oldestRetained = this.entries.at(-1)?.id;
+          // The native cursor is exclusive. Resume before the retained boundary if the page was trimmed.
+          if (oldestRetained && (!this.next || oldestRetained.localeCompare(this.next) > 0)) {
+            this.next = oldestRetained;
+          }
+        }
+        this.requestError = null;
       } else if (response.kind === "error") {
-        this.error = response.error;
+        this.requestError = response.error;
       }
     } catch {
-      if (generation === this.generation) this.error = "unavailable";
+      if (generation === this.generation) this.requestError = "unavailable";
     } finally {
-      if (generation === this.generation) {
-        this.loading = false;
-        this.removedDuringLoad.clear();
-        this.updatedDuringLoad.clear();
-        this.cleanupUpdatedDuringLoad = false;
-        if (this.refreshAgain && this.active) {
-          this.refreshAgain = false;
-          void this.reload();
-        }
-      }
+      if (generation === this.generation) this.finishHistoryLoad();
     }
   }
 
@@ -204,12 +286,12 @@ export class DownloadSession {
     if (this.busy) return;
     const generation = this.generation;
     this.busy = true;
-    this.error = null;
+    this.requestError = null;
     try {
       const response = await commands.downloadCall(this.profile, call);
       if (generation !== this.generation) return;
       if (response.kind === "error") {
-        if (response.error !== "cancelled") this.error = response.error;
+        if (response.error !== "cancelled") this.requestError = response.error;
       } else if (response.kind === "preferences") {
         this.preferences = response.preferences;
         this.siteDownloadsRequireConfirmation = response.site_downloads_require_confirmation;
@@ -230,7 +312,7 @@ export class DownloadSession {
         await this.reload();
       }
     } catch {
-      if (generation === this.generation) this.error = "unavailable";
+      if (generation === this.generation) this.requestError = "unavailable";
     } finally {
       if (generation === this.generation) this.busy = false;
     }

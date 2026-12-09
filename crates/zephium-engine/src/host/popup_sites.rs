@@ -108,6 +108,17 @@ fn clicked(user_initiated: bool, automatic: bool) -> bool {
     user_initiated && !automatic
 }
 
+/// WebKit reports `window.open()` and `window.open('')` with an empty URL.
+/// That is the blank document a page opens before filling it in, so it is
+/// admitted as `about:blank` rather than refused as an unparsable target.
+pub(super) fn new_window_target(url: String) -> String {
+    if url.is_empty() {
+        "about:blank".to_owned()
+    } else {
+        url
+    }
+}
+
 impl EngineHost {
     pub(crate) fn set_popup_sites(&mut self, profile: ProfileId, origins: Vec<PageOrigin>) {
         if self.erasure_tombstones.contains(&profile) {
@@ -205,6 +216,22 @@ mod tests {
         assert!(admits(false, true, false) && !clicked(false, false));
         assert!(admits(true, true, true) && !clicked(true, true));
         assert!(clicked(true, false));
+    }
+
+    #[test]
+    fn an_empty_new_window_target_is_the_blank_page() {
+        assert_eq!(new_window_target(String::new()), "about:blank");
+        assert!(zephium_core::navigation::is_allowed_str(
+            &new_window_target(String::new())
+        ));
+        assert_eq!(
+            new_window_target("https://mail.example/a".to_owned()),
+            "https://mail.example/a"
+        );
+        assert_eq!(new_window_target(" ".to_owned()), " ");
+        assert!(!zephium_core::navigation::is_allowed_str(
+            &new_window_target("javascript:alert(1)".to_owned())
+        ));
     }
 
     #[test]
