@@ -930,6 +930,10 @@ fn extension_history(
             end,
             limit,
         } => {
+            // Chrome reads a zero time as absent: `history.search` with
+            // `endTime: 0` has no upper bound, not an empty range before the
+            // epoch. `startTime: 0` is already the beginning of time.
+            let end = if end == 0 { i64::MAX } else { end };
             let fts = if text.trim().is_empty() {
                 None
             } else {
@@ -1253,6 +1257,54 @@ mod extension_tests {
                     visited_at: 300
                 },
             ])
+        );
+    }
+
+    #[test]
+    fn a_zero_end_time_is_no_upper_bound_as_chrome_reads_it() {
+        let mut conn = connection(&[
+            ("https://a.example/", "A", 100),
+            ("https://b.example/", "B", 200),
+        ]);
+        // Chrome treats `endTime` 0 as unset, so the range is open-ended.
+        let found = entries(
+            extension_history(
+                &mut conn,
+                HistoryRequest::Search {
+                    text: String::new(),
+                    start: 0,
+                    end: 0,
+                    limit: 10,
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            found
+                .iter()
+                .map(|entry| (entry.url.as_str(), entry.last_visit))
+                .collect::<Vec<_>>(),
+            vec![("https://b.example/", 200), ("https://a.example/", 100)]
+        );
+        // A real end still bounds the range.
+        let bounded = entries(
+            extension_history(
+                &mut conn,
+                HistoryRequest::Search {
+                    text: String::new(),
+                    start: 0,
+                    end: 150,
+                    limit: 10,
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            bounded
+                .iter()
+                .map(|entry| entry.url.as_str())
+                .collect::<Vec<_>>(),
+            vec!["https://a.example/"]
         );
     }
 
