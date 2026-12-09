@@ -310,10 +310,14 @@ export async function discardAvatar(token: string) {
 /** Goes back to entering an address; nothing is sent. */
 export async function cancelCode() {
   lastFault = null;
+  // A deliberate ask joins the read order: a read that started before it
+  // must not settle over its answer, and it must not land over a later one.
+  const sequence = ++reads;
   const response = await observe(
     Promise.resolve().then(() => commands.accountCancelCode()),
     TIMEOUT,
   );
+  if (sequence !== reads) return;
   if (response.state === "received") adopt(response.value);
 }
 
