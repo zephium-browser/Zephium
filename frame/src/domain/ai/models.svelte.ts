@@ -185,6 +185,7 @@ export class ModelsSession {
   async listMore(providers: readonly WorkModelProvider[]) {
     if (this.listingMore) return;
     this.listingMore = true;
+    this.fault = null;
     const generation = this.generation;
     const results = await Promise.all(
       providers.map((provider) =>
