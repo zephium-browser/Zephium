@@ -64,6 +64,8 @@ describe("a computer part's view", () => {
   test("diff counts and test summaries", () => {
     expect(changeCounts("@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d\n")).toEqual([2, 1]);
     expect(testsIn("=== 2 failed, 10 passed in 1.2s ===")).toEqual({ passed: 10, failed: 2 });
+    // A collection error alone still names a failing test run.
+    expect(testsIn("=== 1 error in 0.34s ===")).toEqual({ passed: 0, failed: 1 });
     expect(testsIn("Tests:       1 failed, 7 passed, 8 total")).toEqual({ passed: 7, failed: 1 });
     expect(testsIn("      Tests  40 passed (40)")).toEqual({ passed: 40, failed: 0 });
     expect(testsIn("--- PASS: TestA\n--- FAIL: TestB")).toEqual({ passed: 1, failed: 1 });
