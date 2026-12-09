@@ -109,6 +109,7 @@ impl Shell {
                     crate::diagnostic!(
                         "bootstrap: ancillary-profile degradation report is invalid; refusing initialization"
                     );
+                    self.report_terminal_failure(ShellTerminalFailure::SessionUnavailable);
                     return;
                 }
                 let mut labels: Vec<_> = degraded.iter().map(ToString::to_string).collect();
@@ -184,6 +185,7 @@ impl Shell {
             crate::diagnostic!(
                 "bootstrap: profile deletion journal conflicts with the authoritative session"
             );
+            self.report_terminal_failure(ShellTerminalFailure::SessionUnavailable);
             return;
         }
         if let Some(configs) = blocker_configs {

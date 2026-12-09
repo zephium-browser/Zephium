@@ -749,13 +749,55 @@ fn forged_degraded_profile_report_cannot_bootstrap_an_unrelated_session() {
         .lock()
         .unwrap()
         .push(ProfileId::from(99_999));
-    let (mut shell, engine, _screen) = setup_with(store);
+    let failures = Arc::new(Mutex::new(Vec::new()));
+    let (mut shell, engine, _screen, _operations) = setup_with_operation_log_and_failure(store, {
+        let failures = Arc::clone(&failures);
+        Box::new(move |failure| failures.lock().unwrap().push(failure))
+    });
 
     shell.handle(Command::Bootstrap);
 
     assert!(!shell.bootstrapped);
     assert!(shell.degraded_storage_profiles.is_empty());
     assert!(engine.calls().is_empty());
+    assert_eq!(
+        failures.lock().unwrap().as_slice(),
+        &[ShellTerminalFailure::SessionUnavailable]
+    );
+}
+
+#[test]
+fn a_deletion_journal_naming_a_session_profile_reports_an_unopenable_session() {
+    let store = Arc::new(FakeStore::default());
+    let (mut initial, _, _) = setup_with(store.clone());
+    initial.handle(Command::Bootstrap);
+    initial.persist();
+    let profile = initial.windows.focused().unwrap().profile;
+    drop(initial);
+    store
+        .pending_deletions
+        .lock()
+        .unwrap()
+        .push(PendingProfileDeletion {
+            profile,
+            native_erasure_verified: false,
+        });
+    let failures = Arc::new(Mutex::new(Vec::new()));
+    let (mut shell, engine, screen, _operations) = setup_with_operation_log_and_failure(store, {
+        let failures = Arc::clone(&failures);
+        Box::new(move |failure| failures.lock().unwrap().push(failure))
+    });
+
+    shell.handle(Command::Bootstrap);
+
+    assert!(!shell.bootstrapped);
+    assert!(shell.windows.focused().is_none());
+    assert!(last(&screen).tabs.is_empty());
+    assert!(engine.calls().is_empty());
+    assert_eq!(
+        failures.lock().unwrap().as_slice(),
+        &[ShellTerminalFailure::SessionUnavailable]
+    );
 }
 
 #[test]
