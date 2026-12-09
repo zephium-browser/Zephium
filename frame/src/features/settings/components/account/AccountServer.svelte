@@ -1,5 +1,6 @@
 <script lang="ts">
   import { accountSession as session } from "$domain/account";
+  import { isComposing } from "$shared/lib/keyboard";
   import * as m from "$shared/i18n/messages";
   import Button from "$shared/ui/Button";
   import Field from "$shared/ui/Field";
@@ -67,7 +68,7 @@
           spellcheck="false"
           bind:value={address}
           onkeydown={(event) => {
-            if (event.key === "Escape") editing = false;
+            if (event.key === "Escape" && !isComposing(event)) editing = false;
           }}
         />
         <Button size="compact" variant="ghost" onclick={() => (editing = false)}

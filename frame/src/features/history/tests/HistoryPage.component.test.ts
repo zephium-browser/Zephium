@@ -11,6 +11,7 @@ import HistoryPage from "./PageHost.svelte";
 const native = vi.hoisted(() => ({
   history: vi.fn(),
   open: vi.fn(async () => ({ accepted: true, operation_id: null })),
+  setProfile: vi.fn<(id: string) => void>(),
 }));
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -21,9 +22,13 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 
-vi.mock("$domain/tabs", () => ({
-  tabs: { profile: () => ({ id: "profile", name: "Personal", kind: "default" }) },
-}));
+vi.mock("$domain/tabs", async () => {
+  const { fromStore, writable } = await import("svelte/store");
+  const profile = writable("profile");
+  const current = fromStore(profile);
+  native.setProfile.mockImplementation(profile.set);
+  return { tabs: { profile: () => ({ id: current.current, name: "Personal", kind: "default" }) } };
+});
 
 vi.mock("$domain/surface", () => ({
   surface: { open: vi.fn(async () => {}) },
@@ -34,6 +39,7 @@ style.textContent = primitives + tokens.replace("@theme static", ":root") + brow
 document.head.append(style);
 
 afterEach(() => {
+  native.setProfile("profile");
   vi.useRealTimers();
   vi.clearAllMocks();
   delete document.documentElement.dataset.theme;
@@ -110,6 +116,41 @@ test("narrows the list to what the reader typed", async () => {
 
   await expect.element(page.getByText("Rust Book")).toBeVisible();
   await vi.waitFor(() => expect(page.getByText("Release Notes").elements()).toHaveLength(0));
+});
+
+test("keeps the visible search applied when switching profiles", async () => {
+  serve([visit("Rust Book", 60), visit("Release Notes", 120)]);
+  render(HistoryPage);
+  await expect.element(page.getByText("Release Notes")).toBeVisible();
+  await userEvent.fill(page.getByRole("searchbox"), "rust");
+  await vi.waitFor(() => expect(page.getByText("Release Notes").elements()).toHaveLength(0));
+
+  native.setProfile("other-profile");
+
+  await vi.waitFor(() =>
+    expect(native.history).toHaveBeenCalledWith(
+      "other-profile",
+      expect.objectContaining({ kind: "page", query: "rust" }),
+    ),
+  );
+  await expect.element(page.getByRole("searchbox")).toHaveValue("rust");
+  await expect.element(page.getByText("Rust Book")).toBeVisible();
+  expect(page.getByText("Release Notes").elements()).toHaveLength(0);
+});
+
+test("requires a new clear confirmation when switching profiles", async () => {
+  serve([visit("Rust Book", 60)]);
+  render(HistoryPage);
+  await expect.element(page.getByText("Rust Book")).toBeVisible();
+  await page.getByRole("button", { name: "Clear" }).click();
+  await expect.element(page.getByRole("button", { name: "Clear all history?" })).toBeVisible();
+
+  native.setProfile("other-profile");
+
+  await expect.element(page.getByRole("button", { name: "Clear", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "Clear all history?" })).toBeVisible();
+  expect(native.history.mock.calls.some(([, call]) => call.kind === "clear")).toBe(false);
 });
 
 test("a forgotten address leaves and does not come back with the next page", async () => {
@@ -260,6 +301,45 @@ test("the keyboard reaches rows the window has not drawn", async () => {
   await userEvent.keyboard("{Home}");
   await vi.waitFor(() => expect(scroller.scrollTop).toBe(0));
   await expect.element(page.getByText("Page 0")).toBeVisible();
+});
+
+test("history navigation leaves composing keys to the input method", async () => {
+  const only = visit("Rust Book", 60);
+  serve([only]);
+  render(HistoryPage);
+  await expect.element(page.getByText("Rust Book")).toBeVisible();
+  const listbox = page.getByRole("listbox");
+  const list = listbox.element() as HTMLElement;
+  list.focus();
+  await userEvent.keyboard("{Home}");
+
+  const row = listbox.getByRole("option").element() as HTMLElement;
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    for (const [target, key] of [
+      [list, "Enter"],
+      [list, "Delete"],
+      [row, " "],
+    ] as const) {
+      const event = new KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+        ...composition,
+      });
+      expect(target.dispatchEvent(event)).toBe(true);
+    }
+  }
+  expect(native.history.mock.calls.some((call) => call[1].kind === "forget")).toBe(false);
+  expect(native.open).not.toHaveBeenCalled();
+
+  await userEvent.keyboard("{Enter}");
+  expect(native.open).toHaveBeenCalledWith(only.url, false);
+  expect(native.open).toHaveBeenCalledTimes(1);
+
+  row.focus();
+  await userEvent.keyboard(" ");
+  expect(native.open).toHaveBeenCalledTimes(2);
+  expect(native.open).toHaveBeenLastCalledWith(only.url, false);
 });
 
 test("renders in both themes", async () => {

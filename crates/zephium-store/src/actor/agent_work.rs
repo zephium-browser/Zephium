@@ -90,7 +90,12 @@ impl AgentWorkJournalPort for SqliteStore {
         let lifecycle = match self.lifecycle.try_read() {
             Ok(value) => value,
             Err(TryLockError::Poisoned(value)) => value.into_inner(),
-            Err(TryLockError::WouldBlock) => return refuse(Error::Unavailable, completion),
+            Err(TryLockError::WouldBlock) => {
+                return refuse(
+                    classify_unavailable(request, Error::Unavailable),
+                    completion,
+                )
+            }
         };
         if lifecycle.terminal_admitted || self.shutdown_clean.load(Ordering::Acquire) {
             return refuse(Error::Shutdown, completion);
@@ -123,6 +128,22 @@ fn refuse(error: Error, completion: AgentWorkJournalCompletion) -> Result<(), Er
     Err(error)
 }
 
+// On these journal paths Unavailable comes from opening storage or beginning
+// the operation. Commit and post-operation verification report Uncertain.
+fn classify_unavailable(request: AgentWorkJournalRequest, error: Error) -> Error {
+    if error == Error::Unavailable
+        && match request {
+            AgentWorkJournalRequest::Claim => true,
+            AgentWorkJournalRequest::CompareAndSet(mutation) => mutation.expected().is_none(),
+            AgentWorkJournalRequest::Read { .. } => false,
+        }
+    {
+        Error::PreAdmissionRefused
+    } else {
+        error
+    }
+}
+
 fn refuse_artifact(
     error: Error,
     completion: zephium_agentic::AgentWorkArtifactCompletion,
@@ -152,7 +173,9 @@ pub(super) fn settle(
     request: AgentWorkJournalRequest,
     completion: AgentWorkJournalCompletion,
 ) {
-    let result = hub.agent_work(request);
+    let result = hub
+        .agent_work(request)
+        .map_err(|error| classify_unavailable(request, error));
     let settled = matches!(
         &result,
         Ok(zephium_agentic::AgentWorkJournalReply::Record(Some(record))) if record.is_clean_terminal()

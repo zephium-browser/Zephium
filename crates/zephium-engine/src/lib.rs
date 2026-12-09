@@ -57,7 +57,11 @@ pub use platform::windows::{
 };
 #[cfg(all(feature = "agentic-browser", any(target_os = "windows", test)))]
 mod work_site_session;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "macos",
+    test,
+    all(target_os = "windows", feature = "agentic-browser")
+))]
 mod work_website_data;
 
 pub use haptics::{haptic, Haptic};
