@@ -98,3 +98,45 @@ test("the card sits flush with the column's edges, which the window already inse
   expect(card.left).toBe(column.left);
   expect(card.right).toBe(column.right);
 });
+
+test("a held decision stays in the card while a newer download runs", async () => {
+  const held: DownloadView = {
+    ...entry,
+    id: "00000000000000000000000002",
+    revision: "00000002",
+    state: "held",
+    received: "100",
+  };
+  const newer: DownloadView = {
+    ...entry,
+    id: "00000000000000000000000003",
+    revision: "00000003",
+    filename: "later.zip",
+  };
+  native.call.mockReset();
+  native.call.mockImplementation(async (_profile: string, call: DownloadCall) => {
+    if (call.kind === "updates")
+      return {
+        kind: "updates",
+        cleanup: { running: false, error: null },
+        entries: [newer, held],
+        removed: [],
+      };
+    if (call.kind === "list")
+      return {
+        kind: "page",
+        cleanup: { running: false, error: null },
+        entries: [newer, held],
+        next: null,
+        supported: true,
+      };
+    return { kind: "accepted" };
+  });
+  await render(DownloadStatus, { props: { profile, onopen: () => {} } });
+
+  await expect
+    .element(page.getByText("This type of file can harm your computer. Keep it?"))
+    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Keep", exact: true })).toBeVisible();
+  await expect.element(page.getByText("+1 more", { exact: true })).toBeVisible();
+});
