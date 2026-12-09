@@ -41,6 +41,10 @@ export class TimeSession {
 
   private request = 0;
   private stopTimer: (() => void) | undefined;
+  /** What the held figures were read for. A new period or site must not show
+   *  them while its read runs, nor keep them if it fails. */
+  private readPeriod = "";
+  private readSite: string | null = null;
 
   constructor(profile: string, span: Span = "day") {
     this.profile = profile;
@@ -102,6 +106,18 @@ export class TimeSession {
     const request = ++this.request;
     const period = this.period;
     const site = this.site;
+    const periodKey = `${period.span}:${period.start}`;
+    if (this.readPeriod !== periodKey) {
+      this.readPeriod = periodKey;
+      this.readSite = site;
+      this.overview = null;
+      this.report = null;
+      this.focus = [];
+      this.failed = false;
+    } else if (this.readSite !== site) {
+      this.readSite = site;
+      this.report = null;
+    }
     this.loading = true;
     const days = period.span === "day" ? 1 : 7;
     const [overview, focused, narrowed] = await Promise.all([

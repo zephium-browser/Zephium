@@ -1,0 +1,71 @@
+import { afterEach, expect, test, vi } from "vitest";
+import type { TimeCall, TimeResponse } from "$shared/ipc/bindings";
+import { TimeSession } from "../report.svelte";
+
+const native = vi.hoisted(() => ({
+  fail: false,
+  calls: [] as TimeCall[],
+}));
+
+vi.mock("$shared/ipc/bindings", () => ({
+  commands: {
+    timeCall: async (_profile: string, call: TimeCall): Promise<TimeResponse> => {
+      native.calls.push(call);
+      if (native.fail) return { kind: "error", error: "unavailable" };
+      if (call.kind === "focus_days") return { kind: "focus_days", days: [] };
+      return {
+        kind: "report",
+        buckets: Array.from({ length: call.buckets }, () => ({ browse: 60, work: 0 })),
+        previous: { browse: 60, work: 0 },
+        sites: [],
+      };
+    },
+  },
+}));
+
+async function flush() {
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+}
+
+afterEach(() => {
+  native.fail = false;
+  native.calls.length = 0;
+});
+
+test("a changed period drops the last period's figures before its read", async () => {
+  const session = new TimeSession("profile", "day");
+  await session.refresh();
+  expect(session.overview).not.toBeNull();
+  expect(session.report).not.toBeNull();
+
+  native.fail = true;
+  session.shift(-1);
+  expect(session.overview).toBeNull();
+  expect(session.report).toBeNull();
+  expect(session.focus).toEqual([]);
+  await flush();
+  expect(session.overview).toBeNull();
+  expect(session.failed).toBe(true);
+});
+
+test("a failed refresh of the same period keeps its figures", async () => {
+  const session = new TimeSession("profile", "day");
+  await session.refresh();
+  const overview = session.overview;
+  native.fail = true;
+  await session.refresh();
+  expect(session.overview).toBe(overview);
+  expect(session.failed).toBe(true);
+});
+
+test("choosing a site drops only the report it replaces", async () => {
+  const session = new TimeSession("profile", "day");
+  await session.refresh();
+  const overview = session.overview;
+  native.fail = true;
+  session.select("x.com");
+  expect(session.report).toBeNull();
+  expect(session.overview).toBe(overview);
+  await flush();
+  expect(session.report).toBeNull();
+});
