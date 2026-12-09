@@ -354,7 +354,10 @@ export function createSearchSurface(options: {
     if (composing) return;
     background = foregroundOnly(background);
     const row = rows.find((candidate) => candidate.id === selectedId);
-    if (row && (settled || row.id === CALCULATION_ID || (moved && local(row)))) {
+    // A local row does not depend on native, so Enter on the row the list shows
+    // runs it now, as a click on it already does. Only a row left from the
+    // previous answer has to wait for the one being asked for.
+    if (row && (settled || local(row))) {
       void run(row, background);
       return;
     }
