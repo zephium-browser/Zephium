@@ -67,14 +67,18 @@ export class TabProjectionModel {
   }
 
   applyTab(tab: TabView): boolean {
-    if (!this.#admitTabRevision(tab)) return false;
-
     const index = this.#state.tabs.findIndex((candidate) => candidate.id === tab.id);
-    if (index !== -1) {
-      const tabs = this.#state.tabs.slice();
-      tabs[index] = tab;
-      this.#state = { ...this.#state, tabs };
-    }
+    // A delta for a tab this projection does not hold changes nothing chrome
+    // shows. Its own revision is still recorded so a duplicate cannot apply
+    // later, but it must not advance the whole projection floor: that floor
+    // admits snapshots, and one made before a background tab's delta still
+    // carries this window's structure.
+    if (!this.#admitTabRevision(tab, index !== -1)) return false;
+    if (index === -1) return false;
+
+    const tabs = this.#state.tabs.slice();
+    tabs[index] = tab;
+    this.#state = { ...this.#state, tabs };
     return true;
   }
 
@@ -93,12 +97,12 @@ export class TabProjectionModel {
     return true;
   }
 
-  #admitTabRevision(tab: TabView): boolean {
+  #admitTabRevision(tab: TabView, advancesProjection = true): boolean {
     const previous = this.#appliedTabRevisions.get(tab.id) ?? ZERO_PROJECTION_REVISION;
     if (tab.projection_revision <= previous) return false;
 
     this.#appliedTabRevisions.set(tab.id, tab.projection_revision);
-    if (tab.projection_revision > this.#appliedGlobalRevision) {
+    if (advancesProjection && tab.projection_revision > this.#appliedGlobalRevision) {
       this.#appliedGlobalRevision = tab.projection_revision;
     }
     return true;
