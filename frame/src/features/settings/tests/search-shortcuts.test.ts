@@ -29,3 +29,34 @@ it.each([
 ])("refuses %s", (url) => {
   expect(customShortcut("Example", "ex", url, [], "custom:example")).toBeNull();
 });
+
+it.each([
+  {
+    why: "a name past core's 80-byte bound (41 code units, 123 bytes)",
+    name: "界".repeat(41),
+    url: "https://example.com/?q={query}",
+  },
+  {
+    why: "a template past core's 2048-byte bound (1050 code units, 2070 bytes)",
+    name: "Example",
+    url: `https://example.com/${"é".repeat(1020)}?q={query}`,
+  },
+  {
+    why: "a template that is not one line",
+    name: "Example",
+    url: "https://example.com/?q={query}\n",
+  },
+  {
+    why: "a template on an internal host",
+    name: "Example",
+    url: "https://tauri.localhost./?q={query}",
+  },
+])("refuses $why, as core does", ({ name, url }) => {
+  expect(customShortcut(name, "ex", url, [], "custom:example")).toBeNull();
+});
+
+it("admits a name of exactly core's byte bound and one byte more is refused", () => {
+  const url = "https://example.com/?q={query}";
+  expect(customShortcut("a".repeat(80), "ex", url, [], "custom:example")).not.toBeNull();
+  expect(customShortcut("a".repeat(81), "ex", url, [], "custom:example")).toBeNull();
+});
