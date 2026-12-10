@@ -95,6 +95,20 @@ function glue(nodes: Inline[]): Inline[] {
   return nodes.filter((node) => node.kind !== "text" || node.text !== "");
 }
 
+/** A table's rows as lines of their cells: the words keep their marks, the
+ *  pipes and the delimiter row do not. */
+function tableLines(table: Tokens.Table): Block[] {
+  const lines: Block[] = [];
+  for (const cells of [table.header, ...table.rows]) {
+    const children = cells
+      .map((cell) => inline(cell.tokens))
+      .filter((cell) => cell.length > 0)
+      .flatMap((cell, at): Inline[] => (at ? [{ kind: "text", text: " · " }, ...cell] : cell));
+    if (children.length) lines.push({ kind: "paragraph", children });
+  }
+  return lines;
+}
+
 function blocks(tokens: readonly Token[]): Block[] {
   const out: Block[] = [];
   for (const token of tokens) {
@@ -127,6 +141,9 @@ function blocks(tokens: readonly Token[]): Block[] {
       }
       case "code":
         out.push({ kind: "code", text: (token as Tokens.Code).text });
+        break;
+      case "table":
+        out.push(...tableLines(token as Tokens.Table));
         break;
       case "blockquote":
         out.push({ kind: "quote", children: blocks((token as Tokens.Blockquote).tokens) });
