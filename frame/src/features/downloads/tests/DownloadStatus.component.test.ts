@@ -111,7 +111,10 @@ test("a finished card stays while its action has focus", async () => {
   });
   reveal.focus();
   expect(document.activeElement).toBe(reveal);
-  await new Promise((resolve) => setTimeout(resolve, 4300));
+  // An unfocused finished card leaves at LINGER (4000 ms) + EXIT (140 ms).
+  // Wait well past that deadline so a removal, if it were coming, has
+  // certainly happened before the assertion reads the DOM.
+  await new Promise((resolve) => setTimeout(resolve, 6000));
   expect(screen.container.querySelector(".download-card")).not.toBeNull();
   await screen.unmount();
 });
