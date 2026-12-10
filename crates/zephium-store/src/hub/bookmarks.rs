@@ -514,13 +514,10 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
             {
                 return Ok(Err(Refused(BookmarkFailure::Invalid)));
             }
-            let title = match (clean_title(&title), &url) {
-                (empty, Some(url)) if empty.is_empty() => clean_title(url),
-                (empty, None) if empty.is_empty() => {
-                    return Ok(Err(Refused(BookmarkFailure::Invalid)))
-                }
-                (title, _) => title,
-            };
+            // Chrome keeps the title exactly as given, even empty: a bookmark
+            // without one stays untitled instead of borrowing its address,
+            // and a folder may be unnamed.
+            let title = clean_title(&title);
             let tx = conn.transaction()?;
             let id = match insert(&tx, parent, &title, url.as_deref())? {
                 Ok(id) => id,
@@ -1857,6 +1854,35 @@ mod tests {
                 (None, "Top"),
                 (Some(folder), "Inside"),
                 (Some(folder), "Second"),
+            ]
+        );
+    }
+
+    #[test]
+    fn extension_created_bookmarks_keep_an_empty_title_as_chrome_does() {
+        let (mut hub, profile) = hub();
+        // Chrome's bookmarks.create keeps the title it was given, even an
+        // empty one: it never substitutes the address, and a folder may be
+        // unnamed.
+        let link = made(hub.bookmarks(
+            profile,
+            create(None, None, "", Some("https://untitled.example/")),
+        ));
+        assert_eq!(
+            entries(hub.bookmarks(profile, BookmarkRequest::Entries { ids: vec![link] })),
+            vec![(link, None, 0, String::new())]
+        );
+        let folder = made(hub.bookmarks(profile, create(None, None, "", None)));
+        assert_eq!(
+            entries(hub.bookmarks(
+                profile,
+                BookmarkRequest::Entries {
+                    ids: vec![link, folder]
+                }
+            )),
+            vec![
+                (link, None, 0, String::new()),
+                (folder, None, 1, String::new()),
             ]
         );
     }
