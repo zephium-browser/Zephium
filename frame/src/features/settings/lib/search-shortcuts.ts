@@ -36,11 +36,12 @@ export function customShortcut(
   entries: readonly SearchShortcut[],
   id: string,
 ): SearchShortcut | null {
+  const named = name.trim();
   const keywords = shortcutKeywords(keyword, id, entries);
   if (
-    !name.trim() ||
-    bytes(name) > 80 ||
-    Array.from(name).some((character) => {
+    !named ||
+    bytes(named) > 80 ||
+    Array.from(named).some((character) => {
       const code = character.charCodeAt(0);
       return code < 32 || (code >= 127 && code <= 159);
     }) ||
@@ -64,7 +65,7 @@ export function customShortcut(
       return null;
     return {
       id,
-      name: name.trim(),
+      name: named,
       keywords,
       search_url: template,
       home_url: `${url.origin}/`,

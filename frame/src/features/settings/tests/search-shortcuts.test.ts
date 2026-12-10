@@ -57,6 +57,7 @@ it.each([
 
 it("admits a name of exactly core's byte bound and one byte more is refused", () => {
   const url = "https://example.com/?q={query}";
-  expect(customShortcut("a".repeat(80), "ex", url, [], "custom:example")).not.toBeNull();
+  // The stored name is trimmed, and core bounds what is stored.
+  expect(customShortcut(`  ${"a".repeat(80)}  `, "ex", url, [], "custom:example")).not.toBeNull();
   expect(customShortcut("a".repeat(81), "ex", url, [], "custom:example")).toBeNull();
 });
