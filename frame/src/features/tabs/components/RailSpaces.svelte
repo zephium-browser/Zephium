@@ -214,4 +214,9 @@
       animation: none;
     }
   }
+
+  /* The in-app switch asks for the same on a system that leaves motion on. */
+  :global(:root[data-reduce-motion="true"] .rail-space-stack[data-open="true"]) .rail-space {
+    animation: none;
+  }
 </style>
