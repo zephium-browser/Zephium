@@ -347,7 +347,13 @@ impl Hub {
                      )",
                 )?;
                 for visit in visits.iter().take(MAX_IMPORTED_VISITS) {
-                    if visit.visited_at <= 0 || !navigation::is_allowed_str(&visit.url) {
+                    // Every reader hides a row past the address bound, so an
+                    // imported one could never be listed or exported while it
+                    // still counted against the history byte budget.
+                    if visit.visited_at <= 0
+                        || visit.url.len() > MAX_URL_BYTES
+                        || !navigation::is_allowed_str(&visit.url)
+                    {
                         continue;
                     }
                     added += insert.execute(params![
@@ -1344,6 +1350,42 @@ mod extension_tests {
                 urls: vec![],
                 all: true
             }
+        );
+    }
+}
+
+#[cfg(test)]
+mod import_bound_tests {
+    use super::*;
+
+    #[test]
+    fn importing_a_visit_keeps_only_addresses_history_can_read_back() {
+        let mut hub = Hub::in_memory().unwrap();
+        let profile = ProfileId::from(1);
+        hub.registry.insert(profile);
+        let too_long = format!("https://example.test/{}", "a".repeat(MAX_URL_BYTES));
+        assert!(too_long.len() > MAX_URL_BYTES);
+        assert!(navigation::is_allowed_str(&too_long));
+        let visits = [
+            ImportedVisit {
+                url: too_long,
+                title: "Unreadable".into(),
+                visited_at: 1,
+            },
+            ImportedVisit {
+                url: "https://kept.example/".into(),
+                title: "Kept".into(),
+                visited_at: 2,
+            },
+        ];
+        assert_eq!(hub.import_history(profile, &visits), Some(1));
+        assert_eq!(hub.history_count(profile), 1);
+        assert_eq!(
+            hub.history_page(profile, "", None, None, 10)
+                .into_iter()
+                .map(|visit| visit.url)
+                .collect::<Vec<_>>(),
+            ["https://kept.example/"]
         );
     }
 }
