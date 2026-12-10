@@ -396,4 +396,17 @@
       transition: none;
     }
   }
+
+  :global(:root[data-reduce-motion="true"]) .track i {
+    transition: none;
+  }
+
+  :global(:root[data-reduce-motion="true"]) .download-card,
+  :global(:root[data-reduce-motion="true"]) .track[data-indeterminate="true"] i {
+    animation: none;
+  }
+
+  :global(:root[data-reduce-motion="true"]) .download-card.leaving {
+    transition: none;
+  }
 </style>
