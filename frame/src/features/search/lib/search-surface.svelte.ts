@@ -307,6 +307,10 @@ export function createSearchSurface(options: {
 
   async function move(offset: number) {
     if (!rows.length) return;
+    // The list can be put away while the field keeps its text. An arrow is a
+    // request to move through it, so bring it back rather than moving a
+    // selection nobody can see.
+    if (!open) open = true;
     const at = rows.findIndex((row) => row.id === selectedId);
     let next = at + offset;
     // Up from the first row reaches the last; Down still stops at the end.
