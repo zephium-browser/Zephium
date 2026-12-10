@@ -29,6 +29,7 @@ pub(super) struct SseDecoder {
     data: String,
     has_data: bool,
     skip_lf: bool,
+    started: bool,
     events: u32,
     max_events: u32,
     wire_bytes: u32,
@@ -54,6 +55,7 @@ impl SseDecoder {
             data: String::with_capacity(4_096),
             has_data: false,
             skip_lf: false,
+            started: false,
             events: 0,
             max_events,
             wire_bytes: 0,
@@ -138,11 +140,19 @@ impl SseDecoder {
         &mut self,
         output: &mut Vec<SseEvent>,
     ) -> Result<(), AgentProviderProtocolError> {
+        let first = !std::mem::replace(&mut self.started, true);
         if self.line.is_empty() {
             return self.dispatch(output);
         }
         let line =
             std::str::from_utf8(&self.line).map_err(|_| AgentProviderProtocolError::Framing)?;
+        // A byte order mark opens a UTF-8 stream, not its first field name:
+        // kept, it would hide the first `event`, `data` or comment line.
+        let line = if first {
+            line.strip_prefix('\u{feff}').unwrap_or(line)
+        } else {
+            line
+        };
         if line.starts_with(':') {
             self.line.clear();
             return Ok(());
@@ -294,6 +304,22 @@ mod tests {
             decoder.push(b"data:\n", &mut events),
             Err(AgentProviderProtocolError::Limit)
         );
+    }
+
+    #[test]
+    fn a_leading_utf8_bom_is_not_part_of_the_first_field_name() {
+        // The stream is UTF-8 and the SSE grammar ignores one leading BOM.
+        // Read as the first field name's prefix it hides the first data line.
+        let mut decoder = SseDecoder::new(2, 1_024).expect("decoder");
+        let mut events = Vec::new();
+        decoder
+            .push(b"\xEF\xBB\xBFdata: first\n\ndata: second\n\n", &mut events)
+            .expect("bom-prefixed stream");
+        assert_eq!(
+            events.iter().map(SseEvent::data).collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        decoder.finish().expect("complete stream framing");
     }
 
     #[test]
