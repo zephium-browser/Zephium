@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   let {
     label,
     hexLabel,
@@ -36,6 +37,7 @@
   }
 
   function key(event: KeyboardEvent) {
+    if (isComposing(event)) return;
     if (event.key === "Enter") {
       event.preventDefault();
       commit();
