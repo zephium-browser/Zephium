@@ -76,3 +76,44 @@ it("keeps the newest capability when an older read settles late", async () => {
   await reading;
   expect(credentials.current()?.can_request_passkey_authorization).toBe(false);
 });
+
+it("keeps the newest capability when two requests overlap in one activation", async () => {
+  const credentials = await import("../browser-credentials.svelte");
+  native.capability.mockResolvedValueOnce(view(true));
+  await credentials.activate();
+
+  native.request.mockResolvedValueOnce(false);
+  let older!: (value: BrowserCredentialCapabilityView) => void;
+  native.capability.mockReturnValueOnce(new Promise((resolve) => (older = resolve)));
+  const first = credentials.requestPasskeyAuthorization();
+  await vi.waitFor(() => expect(native.capability).toHaveBeenCalledTimes(2));
+
+  native.request.mockResolvedValueOnce(false);
+  let newer!: (value: BrowserCredentialCapabilityView) => void;
+  native.capability.mockReturnValueOnce(new Promise((resolve) => (newer = resolve)));
+  const second = credentials.requestPasskeyAuthorization();
+  await vi.waitFor(() => expect(native.capability).toHaveBeenCalledTimes(3));
+
+  newer(view(false));
+  await second;
+  expect(credentials.current()?.can_request_passkey_authorization).toBe(false);
+
+  older(view(true));
+  await first;
+  expect(credentials.current()?.can_request_passkey_authorization).toBe(false);
+});
+
+it("keeps an event that arrives while the first read is in flight", async () => {
+  const credentials = await import("../browser-credentials.svelte");
+  let first!: (value: BrowserCredentialCapabilityView) => void;
+  native.capability.mockReturnValueOnce(new Promise((resolve) => (first = resolve)));
+  const activating = credentials.activate();
+  await vi.waitFor(() => expect(native.capability).toHaveBeenCalledTimes(1));
+
+  native.listener?.({ payload: view(true) });
+  expect(credentials.current()?.can_request_passkey_authorization).toBe(true);
+
+  first(view(false));
+  await activating;
+  expect(credentials.current()?.can_request_passkey_authorization).toBe(true);
+});

@@ -5,6 +5,7 @@ import { events } from "$shared/ipc/native-events";
 let capability = $state.raw<BrowserCredentialCapabilityView | null>(null);
 let requestBusy = $state(false);
 let activation = 0;
+let reads = 0;
 let stop: (() => void) | null = null;
 
 export function current(): BrowserCredentialCapabilityView | null {
@@ -24,6 +25,7 @@ export async function activate(): Promise<void> {
 
   const unsubscribe = await events.browserCredentialCapabilityChanged.listen((event) => {
     if (token !== activation) return;
+    reads += 1;
     capability = event.payload;
     requestBusy = false;
   });
@@ -32,11 +34,12 @@ export async function activate(): Promise<void> {
     return;
   }
   stop = unsubscribe;
+  const read = ++reads;
   try {
     const next = await commands.browserCredentialCapability();
-    if (token === activation) capability = next;
+    if (token === activation && read === reads) capability = next;
   } catch {
-    if (token === activation) capability = null;
+    if (token === activation && read === reads) capability = null;
   }
 }
 
@@ -51,12 +54,13 @@ export function deactivate(): void {
 export async function requestPasskeyAuthorization(): Promise<void> {
   if (requestBusy || capability?.can_request_passkey_authorization !== true) return;
   const token = activation;
+  const read = ++reads;
   requestBusy = true;
   try {
     if (!(await commands.browserPasskeyAuthorizationRequest())) {
       requestBusy = false;
       const next = await commands.browserCredentialCapability();
-      if (token === activation) capability = next;
+      if (token === activation && read === reads) capability = next;
     }
   } catch {
     requestBusy = false;
