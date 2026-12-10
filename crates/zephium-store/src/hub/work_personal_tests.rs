@@ -237,3 +237,49 @@ fn recent_history_lists_each_page_of_the_day_once_newest_first() {
     .validate()
     .is_err());
 }
+
+#[test]
+fn recent_history_reads_a_past_window_behind_many_newer_visits() {
+    let mut hub = Hub::in_memory().unwrap();
+    hub.save(&session()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let (since, until) = (now - 2 * 86_400, now - 86_400);
+    {
+        let conn = hub.profile_conn(1.into()).unwrap();
+        conn.execute(
+            "INSERT INTO history(url, title, visited_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["https://wanted.example/", "Wanted", since + 60],
+        )
+        .unwrap();
+        let mut insert = conn
+            .prepare("INSERT INTO history(url, title, visited_at) VALUES (?1, ?2, ?3)")
+            .unwrap();
+        for index in 0..300 {
+            insert
+                .execute(rusqlite::params![
+                    format!("https://newer{index}.example/"),
+                    "Newer",
+                    until + 10 + index
+                ])
+                .unwrap();
+        }
+    }
+    let WorkPersonalReply::History(hits) = call(
+        &mut hub,
+        WorkPersonalRequest::RecentHistory {
+            since,
+            until,
+            limit: 10,
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        hits.iter().map(|hit| hit.url.as_str()).collect::<Vec<_>>(),
+        ["https://wanted.example/"]
+    );
+}
