@@ -188,9 +188,11 @@ export function calculate(query: string, locale?: string): Calculation | null {
   if (raw === null || !Number.isFinite(raw)) return null;
   // Twelve significant digits hide binary noise: 0.1 + 0.2 is 0.3.
   const value = Number(raw.toPrecision(12));
-  return {
-    expression,
-    value,
-    text: new Intl.NumberFormat(locale, { maximumFractionDigits: 10 }).format(value),
-  };
+  // Ten fraction places answer a tiny sum with "0"; below that, show the
+  // significant digits it carries instead.
+  const text =
+    value !== 0 && Math.abs(value) < 1e-10
+      ? new Intl.NumberFormat(locale, { maximumSignificantDigits: 12 }).format(value)
+      : new Intl.NumberFormat(locale, { maximumFractionDigits: 10 }).format(value);
+  return { expression, value, text };
 }
