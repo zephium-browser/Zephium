@@ -56,7 +56,8 @@ export async function requestPasskeyAuthorization(): Promise<void> {
   try {
     if (!(await commands.browserPasskeyAuthorizationRequest())) {
       if (token === request) requestBusy = false;
-      capability = await commands.browserCredentialCapability();
+      const next = await commands.browserCredentialCapability();
+      if (token === request) capability = next;
     }
   } catch {
     if (token === request) requestBusy = false;
