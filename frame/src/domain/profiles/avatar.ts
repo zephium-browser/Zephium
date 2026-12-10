@@ -18,7 +18,9 @@ export function initialsOf(name: string): string {
   const first = (word: string | undefined) =>
     [...(word ?? "")].find((c) => /\p{L}|\p{N}/u.test(c)) ?? "";
   const letters = words.length >= 2 ? first(words[0]) + first(words.at(-1)) : first(words[0]);
-  return letters.toLocaleUpperCase();
+  // Uppercasing can grow one letter into several ("ß" is "SS", "ﬃ" is "FFI"),
+  // which would spill out of the avatar: keep one letter of each.
+  return [...letters].map((letter) => [...letter.toLocaleUpperCase()][0] ?? "").join("");
 }
 
 type AvatarStyle = ProfileEntryView["avatar"]["style"];
