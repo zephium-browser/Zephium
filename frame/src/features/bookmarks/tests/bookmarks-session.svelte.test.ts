@@ -155,4 +155,23 @@ describe("bookmarks session", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "list", folder: null });
   });
+
+  it("starts on a search already in the field", async () => {
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    native.call.mockResolvedValueOnce({
+      kind: "results",
+      items: [view("1", "Docs", "https://d/")],
+    });
+    await session.start("do");
+    expect(native.call).toHaveBeenCalledExactlyOnceWith("profile", {
+      kind: "search",
+      query: "do",
+    });
+    expect(session.items.map((item) => item.id)).toEqual(["1"]);
+    native.call.mockResolvedValueOnce(listing(null, [view("2", "Top")]));
+    await session.start("  ");
+    expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "list", folder: null });
+    expect(session.query).toBe("");
+  });
 });

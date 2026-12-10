@@ -78,6 +78,15 @@ export class BookmarksSession {
     }
   }
 
+  /** The first view: a search already in the field seeds its request, so the
+   *  panel never shows the unfiltered list first. */
+  start(query: string) {
+    if (!query.trim()) return this.open(null);
+    clearTimeout(this.searchTimer);
+    this.query = query.slice(0, 512);
+    return this.read({ kind: "search", query: this.query });
+  }
+
   open(folder: string | null) {
     clearTimeout(this.searchTimer);
     this.query = "";

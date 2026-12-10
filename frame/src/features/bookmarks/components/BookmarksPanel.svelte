@@ -138,7 +138,7 @@
       session = current;
       adding = null;
       const wanted = reveal.take();
-      void (wanted ? current.reveal(wanted) : current.open(null));
+      void (wanted ? current.reveal(wanted) : current.start(query));
       return () => current.stop();
     });
   });
