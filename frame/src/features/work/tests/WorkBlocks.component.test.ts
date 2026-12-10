@@ -43,6 +43,42 @@ test("a checklist of one's own is ticked, renamed and grown in place", async () 
   expect(made.data()).toMatchObject({ items: [{ title: "Passport" }, { title: "Adapter" }] });
 });
 
+test("a composing Enter in a checklist item does not split it", async () => {
+  await page.viewport(1200, 800);
+  const list: ListView = {
+    id: "list",
+    kind: "list",
+    style: "todo",
+    title: "Trip",
+    items: [{ title: "日本語" }],
+  };
+  const made = recorder({ kind: "list", style: "todo", items: [{ title: "日本語" }] });
+  const screen = await render(ObjectsSheet, {
+    rows: [{ object: list, width: 400 }],
+    actions: { edit: made.edit },
+  });
+  const field = screen.getByRole("textbox", { name: "日本語" }).first();
+  await field.click();
+  // The input method owns Enter until it accepts a candidate: WebKit flags it
+  // with isComposing, and every engine reports the legacy keyCode 229.
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    field.element().dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        ...composition,
+      }),
+    );
+  }
+  await expect.poll(() => made.edit.mock.calls.length).toBe(0);
+  await expect.element(field).toHaveValue("日本語");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(() => made.data())
+    .toMatchObject({ items: [{ title: "日本語" }, { title: "" }] });
+});
+
 test("a table of one's own takes cells, rows and columns", async () => {
   await page.viewport(1200, 800);
   const sheet: SheetView = {
