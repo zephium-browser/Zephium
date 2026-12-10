@@ -23,7 +23,7 @@
   import { createPointerDrag } from "$shared/lib/pointer-drag.svelte";
   import { compareRows, dueLabel, dueTone, durationLabel, hostOf } from "../lib/task-sections";
   import { today as currentDay, watchToday } from "../lib/today.svelte";
-  import { orderBetween, placement } from "../lib/task-order";
+  import { reorderKeys } from "../lib/task-order";
   import { PRIORITY_ICON } from "../lib/priority";
   import { DUE_LABELS, DURATION_LABELS } from "../lib/labels";
   import TaskCheck from "./TaskCheck.svelte";
@@ -34,6 +34,7 @@
     selectedId = null,
     announce,
     onmove,
+    onposition,
     onselect,
     onopenpage,
   }: {
@@ -42,6 +43,8 @@
     announce?: (message: string) => void;
     /** State and position settle together; a column change is one write. */
     onmove: (id: string, status: TaskStatus, sortKey: string | null) => Promise<boolean>;
+    /** A position alone, for the rows a drop has to reposition around it. */
+    onposition: (id: string, sortKey: string) => void;
     onselect: (id: string) => void;
     onopenpage: (url: string) => void;
   } = $props();
@@ -72,25 +75,29 @@
       const landing = resolve(target);
       marker = null;
       if (!landing) return;
-      const { status, over, after } = landing;
-      const ids = columns.find((column) => column.id === status)!.rows.map((row) => row.id);
-      const edges = placement(ids, task.id, over, after);
-      const key = orderBetween(
-        edges.before === null ? null : keyOf(edges.before),
-        edges.after === null ? null : keyOf(edges.after),
-      );
-      if (key === null) {
-        orderError = m.task_order_unavailable();
-        return;
-      }
-      void commitMove(task, status, key);
+      place(task, landing.status, landing.over, landing.after);
     },
   });
 
-  const keyOf = (id: string) => rows.find((row) => row.id === id)?.sortKey ?? null;
-  let orderError = $state("");
+  /** Puts `task` at the place `over`/`after` describes and writes every key the
+   *  column needs. A task with no position sorts after every positioned one, so
+   *  landing beside one is not always a single midpoint: then the column is
+   *  positioned once, in the order it is drawn, exactly as the list does. */
+  function place(task: TaskRow, status: TaskStatus, over: string | null, after: boolean) {
+    const column = columns.find((entry) => entry.id === status)!;
+    const without = column.rows.filter((row) => row.id !== task.id);
+    const found = over === null ? -1 : without.findIndex((row) => row.id === over);
+    const at = found < 0 ? without.length : found + (after ? 1 : 0);
+    const ordered = [...without.slice(0, at), task, ...without.slice(at)];
+    const keys = reorderKeys(
+      ordered.map((row) => ({ id: row.id, sortKey: row.sortKey })),
+      task.id,
+    );
+    for (const [id, key] of Object.entries(keys)) if (id !== task.id) onposition(id, key);
+    void commitMove(task, status, keys[task.id] ?? task.sortKey);
+  }
+
   async function commitMove(task: TaskRow, status: TaskStatus, key: string | null) {
-    orderError = "";
     if (await onmove(task.id, status, key))
       announce?.(
         m.task_announce_moved({
@@ -104,21 +111,7 @@
     const at = column.rows.findIndex((row) => row.id === task.id);
     const over = column.rows[at + offset];
     if (!over) return;
-    const edges = placement(
-      column.rows.map((row) => row.id),
-      task.id,
-      over.id,
-      offset > 0,
-    );
-    const key = orderBetween(
-      edges.before ? keyOf(edges.before) : null,
-      edges.after ? keyOf(edges.after) : null,
-    );
-    if (key === null) {
-      orderError = m.task_order_unavailable();
-      return;
-    }
-    void commitMove(task, task.status, key);
+    place(task, task.status, over.id, offset > 0);
   }
 
   /** Reads the element under the pointer as a column, and where within it. */
@@ -157,7 +150,6 @@
   }
 </script>
 
-{#if orderError}<p class="board-error" role="alert">{orderError}</p>{/if}
 <div class="board" role="group" aria-label={m.task_board()} data-dragging={drag.item !== null}>
   {#each columns as column (column.id)}
     <section
@@ -323,11 +315,6 @@
 {/if}
 
 <style>
-  .board-error {
-    color: var(--color-danger);
-    font-size: var(--text-label);
-  }
-
   .board {
     display: grid;
     grid-auto-columns: minmax(208px, 1fr);
