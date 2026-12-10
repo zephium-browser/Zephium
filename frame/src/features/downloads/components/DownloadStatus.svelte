@@ -12,7 +12,7 @@
 
   let { profile, onopen }: { profile: string; onopen: () => void } = $props();
   let session = $state.raw(untrack(() => new DownloadSession(profile)));
-  /** The finished download whose card has gone, by id and state. */
+  /** The finished download whose card has gone, by id, state and revision. */
   let dismissed = $state<string | null>(null);
   let leaving = $state(false);
   let hovered = $state(false);
@@ -92,8 +92,10 @@
         return downloadReason(current.error, false);
     }
   });
+  // The revision keeps a retry that ends the same way from matching the card
+  // already dismissed: each terminal event is announced once.
   let finishedKey = $derived(
-    active.length === 0 && current ? `${current.id}:${current.state}` : "",
+    active.length === 0 && current ? `${current.id}:${current.state}:${current.revision}` : "",
   );
   let shown = $derived(
     Boolean(current) && (active.length > 0 || (finishedKey !== "" && finishedKey !== dismissed)),
