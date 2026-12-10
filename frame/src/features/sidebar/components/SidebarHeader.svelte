@@ -13,6 +13,7 @@
   import { extensions } from "$domain/extensions";
   import { webext } from "$domain/webext";
   import { uiCommands as ui } from "$domain/ui-commands";
+  import { holdWhilePopupOpen } from "$session/popup-hold";
   import { untrack } from "svelte";
   import { commands } from "$shared/ipc/bindings";
   import { IS_MAC, IS_WINDOWS } from "$shared/platform";
@@ -97,6 +98,7 @@
         .activeActions(profile, tab)
         .find((candidate) => candidate.runtime.install_id === id);
       if (profile === null || tab === null || !action || !menuAnchor) return;
+      if (action.presents_popup) holdWhilePopupOpen();
       void extensions.invoke(profile, tab, action, menuAnchor);
     });
   });
