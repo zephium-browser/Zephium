@@ -298,7 +298,9 @@ impl McpSession {
             .into_iter()
             .take(MAX_TOOLS)
             .map(|tool| McpTool {
-                name: clip(&tool.name, 64),
+                // The name is the identity a call must use, so it is never shortened:
+                // the transport already bounds every message.
+                name: tool.name.into_owned(),
                 title: tool
                     .title
                     .as_deref()

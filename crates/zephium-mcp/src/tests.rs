@@ -226,3 +226,63 @@ async fn listings_stop_at_item_cursor_and_page_bounds() {
         task.await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn a_long_tool_name_is_listed_intact_and_remains_callable() {
+    use rmcp::model::*;
+    use rmcp::service::RequestContext;
+    use rmcp::{ErrorData, RoleServer, ServerHandler};
+    use std::sync::Arc;
+
+    const LONG: &str =
+        "a_tool_with_a_name_that_is_longer_than_sixty_four_characters_for_the_provider_limit";
+
+    #[derive(Clone)]
+    struct LongName;
+    impl ServerHandler for LongName {
+        fn get_info(&self) -> ServerConfig {
+            fixture::Fixture.get_info()
+        }
+        async fn list_tools(
+            &self,
+            _: Option<PaginatedRequestParams>,
+            _: RequestContext<RoleServer>,
+        ) -> Result<ListToolsResult, ErrorData> {
+            Ok(ListToolsResult::with_all_items(vec![Tool::new(
+                LONG,
+                "long",
+                Arc::new(Map::new()),
+            )]))
+        }
+        async fn call_tool(
+            &self,
+            request: CallToolRequestParams,
+            _: RequestContext<RoleServer>,
+        ) -> Result<CallToolResponse, ErrorData> {
+            if &*request.name != LONG {
+                return Err(ErrorData::invalid_params("unknown tool", None));
+            }
+            Ok(CallToolResult::success(vec![ContentBlock::text("long ok")]).into())
+        }
+    }
+
+    let (client, server) = tokio::io::duplex(1 << 20);
+    let task = tokio::spawn(async move {
+        let service = LongName.serve(server).await.unwrap();
+        let _ = service.waiting().await;
+    });
+    let service = client_config()
+        .serve_with_lifecycle(client, lifecycle())
+        .await
+        .unwrap();
+    let session = McpSession::adopt(service, None);
+    let tools = session.tools().await.unwrap();
+    assert_eq!(tools[0].name, LONG, "the listed name is the callable name");
+    let result = session
+        .call(&tools[0].name, Map::new(), CALL)
+        .await
+        .expect("a listed tool can be called");
+    assert_eq!(result.text, "long ok");
+    session.close().await;
+    task.await.unwrap();
+}
