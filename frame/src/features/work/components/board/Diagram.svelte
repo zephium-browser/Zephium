@@ -63,6 +63,8 @@
   /** The part looked at: under the pointer, holding the keyboard, or open. */
   let hovered = $state<string | null>(null);
   let opened = $state<string | null>(null);
+  /** The face that opened the details, so a press on it is not an outside press. */
+  let opener = $state<HTMLElement | null>(null);
   const focus = $derived(opened ?? hovered);
   const lit = (flow: { from: string; to: string }) =>
     !!focus && (flow.from === focus || flow.to === focus);
@@ -201,7 +203,10 @@
           onfocus={() => (hovered = node.id)}
           onblur={() => hovered === node.id && (hovered = null)}
           onkeydown={(event) => keys(event, node.id)}
-          onclick={() => (opened = opened === node.id ? null : node.id)}
+          onclick={(event) => {
+            opener = event.currentTarget;
+            opened = opened === node.id ? null : node.id;
+          }}
         >
           <span class="mark" class:logo={!!logo}
             >{#if logo}<FavIcon image={logo.image} tone={logo.tone} size={18} />{:else}<Icon
@@ -215,7 +220,7 @@
           </span>
         </button>
         {#if opened === node.id}
-          <Popover label={node.name} onclose={() => (opened = null)}>
+          <Popover label={node.name} anchor={opener} onclose={() => (opened = null)}>
             <p class="pop-kind">
               {diagramKindLabel(node.kind)}{#if node.vendor}<span> · {node.vendor}</span>{/if}
             </p>
