@@ -31,6 +31,8 @@ export class WorkHumanSession {
   private lifetime = new AbortController();
   private reading = new SvelteSet<string>();
   private again = new SvelteSet<string>();
+  /** Works whose last read left no trustworthy list: the beat asks again. */
+  private failed = new SvelteSet<string>();
   private beat: ReturnType<typeof setInterval> | undefined;
   private checks = new SvelteMap<string, Promise<WorkHumanCheckOutcomeV1>>();
   constructor(readonly profile: string) {}
@@ -58,6 +60,7 @@ export class WorkHumanSession {
     const added = wanted.filter((work) => !this.works.includes(work));
     this.works = wanted;
     for (const work of [...this.pages.keys()]) if (!wanted.includes(work)) this.pages.delete(work);
+    for (const work of [...this.failed]) if (!wanted.includes(work)) this.failed.delete(work);
     this.pace();
     if (this.active) for (const work of added) this.refresh(work);
   }
@@ -80,8 +83,17 @@ export class WorkHumanSession {
       9000,
       this.lifetime.signal,
     );
-    if (response.state !== "received") return;
+    if (response.state !== "received") {
+      this.missed(work, generation);
+      return;
+    }
     this.adopt(work, generation, response.value);
+  }
+  /** Keeps the beat asking while the work stays: a failed read is not an empty list. */
+  private missed(work: string, generation: number) {
+    if (!this.active || generation !== this.generation || !this.works.includes(work)) return;
+    this.failed.add(work);
+    this.pace();
   }
   private adopt(work: string, generation: number, response: WorkHumanResponseV1) {
     if (!this.active || generation !== this.generation || !this.works.includes(work)) return;
@@ -90,19 +102,24 @@ export class WorkHumanSession {
       response.profile !== this.profile ||
       response.work !== work ||
       response.error
-    )
+    ) {
+      this.missed(work, generation);
       return;
+    }
+    this.failed.delete(work);
     this.pages.set(work, response.pages ?? []);
     this.pace();
   }
-  /** The beat runs only while a page is held: at rest nothing ticks. */
+  /** Whether a work needs the beat: a held page, or a read worth asking again. */
+  private asks(work: string) {
+    return this.failed.has(work) || (this.pages.get(work) ?? []).some(held);
+  }
+  /** The beat runs only while a work asks: at rest nothing ticks. */
   private pace() {
-    const holding =
-      this.active && this.works.some((work) => (this.pages.get(work) ?? []).some(held));
+    const holding = this.active && this.works.some((work) => this.asks(work));
     if (holding && !this.beat)
       this.beat = setInterval(() => {
-        for (const work of this.works)
-          if ((this.pages.get(work) ?? []).some(held)) this.refresh(work);
+        for (const work of this.works) if (this.asks(work)) this.refresh(work);
       }, BEAT);
     else if (!holding && this.beat) {
       clearInterval(this.beat);
@@ -183,6 +200,7 @@ export class WorkHumanSession {
     this.checks.clear();
     this.reading.clear();
     this.again.clear();
+    this.failed.clear();
     this.pages.clear();
     this.works = [];
   }
