@@ -127,6 +127,22 @@ export function resolveTheme(id: string, custom: string): Resolved {
   return { id: entry.id, spec: specOf(entry), custom: false };
 }
 
+/** Whether the stored selection leaves the interface as graphite, as
+ *  `zephium_core::theme::is_default` resolves it: the default preset at the
+ *  default contrast, or a selection that does not resolve at all. */
+export function isDefaultTheme(
+  id: string,
+  custom: string,
+  contrast: number,
+  raised: boolean,
+): boolean {
+  if (id === CUSTOM_THEME) return parseTheme(custom) === null;
+  const entry = preset(id);
+  return (
+    entry === undefined || (entry.id === DEFAULT_THEME && contrast === DEFAULT_CONTRAST && !raised)
+  );
+}
+
 export const forkOf = (entry: Preset): ThemeSpec => specOf(entry);
 
 function channels(hex: string): [number, number, number] {
