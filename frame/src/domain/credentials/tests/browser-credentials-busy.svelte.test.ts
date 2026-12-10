@@ -91,3 +91,21 @@ it("keeps a newer request busy when an older request rejects", async () => {
   acceptNewer(true);
   await newer;
 });
+
+it("does not restore a capability after the group was left", async () => {
+  const credentials = await import("../browser-credentials.svelte");
+  native.capability.mockResolvedValueOnce(view(true));
+  await credentials.activate();
+
+  native.request.mockResolvedValueOnce(false);
+  let answer!: (value: BrowserCredentialCapabilityView) => void;
+  native.capability.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  const reading = credentials.requestPasskeyAuthorization();
+  await vi.waitFor(() => expect(native.capability).toHaveBeenCalledTimes(2));
+
+  credentials.deactivate();
+  expect(credentials.current()).toBeNull();
+  answer(view(false));
+  await reading;
+  expect(credentials.current()).toBeNull();
+});

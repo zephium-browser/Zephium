@@ -43,6 +43,7 @@ export async function activate(): Promise<void> {
 
 export function deactivate(): void {
   activation += 1;
+  request += 1;
   stop?.();
   stop = null;
   capability = null;
