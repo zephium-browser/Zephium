@@ -3,6 +3,7 @@ import { history, redo, undo } from "@tiptap/pm/history";
 import { Fragment, Slice, type Node, type Schema } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection, type EditorState } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
+import { isComposing } from "$shared/lib/keyboard";
 import { MarkdownDocument } from "../markdown/document";
 import { codeHighlighting } from "./highlight";
 
@@ -57,6 +58,9 @@ function triggers(keydown: { current: ((event: KeyboardEvent) => boolean) | null
     props: {
       handleKeyDown(view, event) {
         if (!triggerKey.getState(view.state)?.trigger) return false;
+        // A key an input method is composing belongs to it: Escape there
+        // cancels the composition, not the list.
+        if (isComposing(event)) return false;
         if (event.key === "Escape") {
           view.dispatch(view.state.tr.setMeta(triggerKey, "dismiss"));
           return true;
