@@ -604,6 +604,88 @@ fn new_tab_offers_places_to_go_and_leaves_commands_to_the_launcher() {
         && matches!(&result.action, SearchAction::RunCommand { id } if id == "nav.reload")));
 }
 
+#[test]
+fn new_tab_limits_site_shortcuts_to_matching_tabs_saved_pages_and_visits() {
+    let (seen, emit) = search_sink();
+    let mut saved = vec![("Book report", "https://news.example/"); 10];
+    saved.push(("Book report", "https://docs.google.com/saved"));
+    saved.push(("Book report", "https://example.org/docs.google.com"));
+    let mut shell = shell_with_pages(
+        vec![
+            hit("https://docs.google.com/visited", "Book report"),
+            hit("https://notdocs.google.com/", "Book report"),
+            hit("https://docs.google.com.example/", "Book report"),
+        ],
+        saved,
+        emit,
+    );
+    shell.search.shortcuts = zephium_core::search::ShortcutRegistry::from_setting(
+        r#"[{"id":"custom:docs","name":"Documents","domain":"docs.google.com",
+            "keywords":["docs"],"search_url":"https://docs.google.com/search?q={query}",
+            "home_url":"https://docs.google.com/","enabled":true}]"#,
+    )
+    .unwrap();
+    for input in ["https://docs.google.com/open", "https://news.example/open"] {
+        let id = shell.windows.focused().unwrap().active.unwrap();
+        shell.handle(Command::Navigate {
+            id,
+            input: input.into(),
+        });
+        shell.handle(Command::Engine(EngineEvent::TitleChanged {
+            id,
+            title: "Book report".into(),
+        }));
+        shell.open_tab_with_id().unwrap();
+    }
+    let window = shell.windows.focused().unwrap();
+    let id = window.active.unwrap();
+    let context = zephium_ipc::SearchContext {
+        window_id: window.id.to_string(),
+        profile_id: window.profile.to_string(),
+        space_id: window.space.to_string(),
+        session_id: format!("newtab:{id}:1"),
+        request_id: "request-1".into(),
+    };
+    shell.handle(Command::SearchScoped {
+        mini: false,
+        query: "Docs Book report".into(),
+        context: Box::new(context.clone()),
+    });
+    let last = seen.lock().unwrap().last().unwrap().clone();
+    assert_eq!(last.query, "Docs Book report");
+    assert_eq!(last.shortcut.as_deref(), Some("custom:docs"));
+    assert_eq!(last.results[0].kind, "search");
+    assert_eq!(last.results[0].title, "Book report");
+    let tabs: Vec<_> = last
+        .results
+        .iter()
+        .filter(|row| row.kind == "tab")
+        .collect();
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0].detail, "docs.google.com");
+    assert_eq!(
+        kinds_and_urls(&last),
+        [
+            ("bookmark".into(), "https://docs.google.com/saved".into()),
+            ("history".into(), "https://docs.google.com/visited".into()),
+        ]
+    );
+
+    shell.handle(Command::SearchScoped {
+        mini: false,
+        query: "Docs Book report".into(),
+        context: Box::new(zephium_ipc::SearchContext {
+            session_id: "panel-session".into(),
+            ..context
+        }),
+    });
+    let panel = seen.lock().unwrap().last().unwrap().clone();
+    assert!(panel
+        .results
+        .iter()
+        .any(|row| row.kind == "tab" && row.detail == "news.example"));
+}
+
 /// Everything between the field and SQLite, with no doubles: a real profile
 /// database, the real read queue, and the real worker loop. The pieces each
 /// had coverage; the seam between them had none, and a history row has to

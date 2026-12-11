@@ -89,10 +89,11 @@ pub struct PageFavicon {
 }
 
 /// What a launcher read looks through.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sources {
     pub history: bool,
     pub bookmarks: bool,
+    pub site: Option<String>,
 }
 
 #[cfg(test)]
@@ -100,6 +101,7 @@ impl Sources {
     pub const HISTORY: Self = Self {
         history: true,
         bookmarks: false,
+        site: None,
     };
 }
 
@@ -800,6 +802,10 @@ pub(crate) fn read_suggestions(
     query: &str,
     sources: Sources,
 ) -> (Vec<HistoryHit>, Vec<BookmarkHit>) {
+    // Narrow the store query before the candidate limits. A domain can
+    // match a title or a path too, so the shell still checks the URL host.
+    let scoped = sources.site.map(|domain| format!("{domain} {query}"));
+    let query = scoped.as_deref().unwrap_or(query);
     let hits = if sources.history {
         store
             .search_history(profile, query, HISTORY_READ_LIMIT)

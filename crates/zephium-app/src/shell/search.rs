@@ -3,8 +3,8 @@
 use super::*;
 use crate::store_reads::{BookmarkHit, Sources};
 use zephium_core::search::{
-    capacity_group, interleave_bookmarks, kind_capacity, match_quality, result_section,
-    scoped_query, SearchScope, MAX_RESULTS,
+    capacity_group, interleave_bookmarks, kind_capacity, match_quality, on_shortcut_site,
+    result_section, scoped_query, SearchScope, MAX_RESULTS,
 };
 
 const MAX_ASYNC_SEARCH_QUERY_BYTES: usize = 4 * 1024;
@@ -13,6 +13,7 @@ pub(super) struct PendingSearch {
     pub(super) generation: u64,
     pub(super) profile: ProfileId,
     pub(super) lookup_query: String,
+    site: Option<String>,
     pub(super) display_query: String,
     pub(super) open_urls: std::collections::HashSet<String>,
     pub(super) base_results: Vec<SearchResult>,
@@ -375,6 +376,10 @@ impl Shell {
         } else {
             scoped
         };
+        let site = shortcut
+            .as_ref()
+            .filter(|_| self.search_is_newtab())
+            .and_then(|shortcut| shortcut.local_site());
         let needle = q.to_lowercase();
         let mut stack = Vec::new();
         for placement in [
@@ -437,6 +442,13 @@ impl Shell {
             let matched: Vec<(ItemId, &TabState)> = tabs
                 .iter()
                 .filter_map(|id| self.items.tab(*id).map(|t| (*id, t)))
+                .filter(|(_, t)| {
+                    site.is_none_or(|domain| {
+                        t.url
+                            .as_ref()
+                            .is_some_and(|url| on_shortcut_site(url, domain))
+                    })
+                })
                 .filter(|(_, t)| {
                     match_quality(q, &t.title, t.url.as_ref().map_or("", |url| url.as_str())) > 0
                 })
@@ -543,13 +555,14 @@ impl Shell {
             // whether or not visited pages are; `@history` looks at visits
             // alone.
             let sources = Sources {
+                site: site.map(str::to_owned),
                 history: scope == SearchScope::History || self.search.include_history,
                 bookmarks: scope == SearchScope::All
                     && self.profiles.get(profile).is_some_and(|profile| {
                         profile.kind != zephium_core::profiles::ProfileKind::Incognito
                     }),
             };
-            if q.len() > MAX_ASYNC_SEARCH_QUERY_BYTES
+            if q.len() + site.map_or(0, |domain| domain.len() + 1) > MAX_ASYNC_SEARCH_QUERY_BYTES
                 || !matches!(scope, SearchScope::All | SearchScope::History)
                 || !(sources.history || sources.bookmarks)
             {
@@ -559,6 +572,7 @@ impl Shell {
                 generation,
                 profile,
                 lookup_query: q.to_owned(),
+                site: sources.site.clone(),
                 display_query: query.to_owned(),
                 open_urls,
                 base_results: results,
@@ -641,16 +655,22 @@ impl Shell {
         // values reach privileged launcher markup.
         let mut results = pending.base_results;
         let mut seen = pending.open_urls;
+        let allowed = |address: &str| {
+            url::Url::parse(address).is_ok_and(|url| {
+                navigation::is_allowed(&url)
+                    && pending
+                        .site
+                        .as_deref()
+                        .is_none_or(|domain| on_shortcut_site(&url, domain))
+            })
+        };
         let rank = |title: &str, url: &str| match_quality(&pending.lookup_query, title, url);
         // A saved page is claimed before the visits, so the same address
         // shown as both appears once, as the bookmark.
         let mut saved = Vec::new();
         for hit in bookmarks.into_iter().take(10) {
             let quality = rank(&hit.title, &hit.url);
-            if quality == 0
-                || !navigation::is_allowed_str(&hit.url)
-                || !seen.insert(hit.url.clone())
-            {
+            if quality == 0 || !allowed(&hit.url) || !seen.insert(hit.url.clone()) {
                 continue;
             }
             saved.push((
@@ -670,7 +690,7 @@ impl Shell {
         }
         let mut visited = Vec::new();
         for hit in hits.into_iter().take(10) {
-            if !navigation::is_allowed_str(&hit.url) || !seen.insert(hit.url.clone()) {
+            if !allowed(&hit.url) || !seen.insert(hit.url.clone()) {
                 continue;
             }
             let title = zephium_core::item::sanitize_page_title(&hit.title);
