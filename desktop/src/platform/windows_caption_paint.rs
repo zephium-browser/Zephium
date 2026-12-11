@@ -10,6 +10,8 @@ pub const PADDING: f64 = 3.0;
 pub struct Appearance {
     pub dpi: u32,
     pub dark: bool,
+    /// Opaque menu color (COLORREF) when a web page stays under the controls.
+    pub backing: Option<u32>,
     pub active: bool,
     pub maximized: bool,
     pub hot: Option<usize>,
@@ -220,12 +222,17 @@ fn over(pixel: &mut [f64; 4], rgb: [f64; 3], alpha: f64) {
 fn raster(pixels: &mut [u32], appearance: Appearance) {
     let (width, height, button, padding) = dimensions(appearance.dpi);
     let scale = appearance.dpi.max(96) as f64 / 96.0;
+    let mut base = [0.0; 4];
+    if let Some(background) = appearance
+        .contrast
+        .map(|colors| colors[0])
+        .or(appearance.backing)
+    {
+        over(&mut base, color(background), 1.0);
+    }
     for row in 0..height {
         for column in 0..width {
-            let mut pixel = [0.0; 4];
-            if let Some(colors) = appearance.contrast {
-                over(&mut pixel, color(colors[0]), 1.0);
-            }
+            let mut pixel = base;
             let index = (column - padding).div_euclid(button);
             if (0..3).contains(&index) {
                 let index = index as usize;
@@ -333,6 +340,7 @@ mod tests {
             let appearance = Appearance {
                 dpi,
                 dark: true,
+                backing: None,
                 active: true,
                 maximized: false,
                 hot: Some(1),
@@ -354,6 +362,7 @@ mod tests {
             let appearance = Appearance {
                 dpi,
                 dark: true,
+                backing: None,
                 active: true,
                 maximized: false,
                 hot: Some(1),
@@ -376,10 +385,33 @@ mod tests {
         }
     }
     #[test]
+    fn controls_over_a_page_keep_their_own_background_beneath_the_ink() {
+        let appearance = Appearance {
+            dpi: 96,
+            dark: true,
+            backing: Some(0x2d2828),
+            active: true,
+            maximized: false,
+            hot: None,
+            pressed: None,
+            focused: None,
+            enabled: [true; 3],
+            contrast: None,
+        };
+        let (width, height, _, _) = dimensions(appearance.dpi);
+        let mut pixels = vec![0; (width * height) as usize];
+        raster(&mut pixels, appearance);
+        assert_eq!(pixels[0], 0xff28282d);
+        assert!(pixels.iter().all(|pixel| pixel >> 24 == 255));
+        assert!(pixels.iter().any(|pixel| *pixel != pixels[0]));
+    }
+
+    #[test]
     fn a_withdrawn_button_is_dim_and_never_lights() {
         let appearance = |hot, enabled| Appearance {
             dpi: 96,
             dark: true,
+            backing: None,
             active: true,
             maximized: false,
             hot,
@@ -415,6 +447,7 @@ mod tests {
         let appearance = Appearance {
             dpi: 192,
             dark: true,
+            backing: Some(0xffffff),
             active: true,
             maximized: true,
             hot: Some(2),
@@ -427,6 +460,7 @@ mod tests {
         let mut pixels = vec![0; (width * height) as usize];
         assert!(pixels.len() * size_of::<u32>() < 72 * 1024);
         raster(&mut pixels, appearance);
+        assert_eq!(pixels[0], 0xff000000);
         assert!(pixels.iter().all(|pixel| pixel >> 24 == 255));
     }
 }

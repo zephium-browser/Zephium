@@ -118,7 +118,7 @@ impl Drop for Menu {
 fn rgb(r: u32, g: u32, b: u32) -> COLORREF {
     COLORREF(r | g << 8 | b << 16)
 }
-fn background(dark: bool) -> COLORREF {
+pub(super) fn background(dark: bool) -> COLORREF {
     if dark {
         rgb(40, 40, 45)
     } else {
