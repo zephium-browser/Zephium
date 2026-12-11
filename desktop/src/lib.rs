@@ -5890,7 +5890,7 @@ fn extension_button_menu_popup(
 #[tauri::command]
 #[specta::specta]
 #[allow(clippy::too_many_arguments)]
-async fn sidebar_menu_popup(
+fn sidebar_menu_popup(
     caller: WebviewWindow,
     app: tauri::AppHandle,
     x: f64,
@@ -5921,31 +5921,18 @@ async fn sidebar_menu_popup(
     ) else {
         return false;
     };
-    let home = tauri::async_runtime::spawn_blocking(|| app_setting("tabs.home"))
-        .await
-        .ok()
-        .flatten();
-    let (send, receive) = tokio::sync::oneshot::channel();
-    let handle = app.clone();
-    if app
-        .run_on_main_thread(move || {
-            let shown = build_sidebar_menu(
-                &handle,
-                home.as_deref(),
-                site_protected,
-                can_hide,
-                can_clear_data,
-                &extensions,
-                manage_extensions,
-            )
-            .is_ok_and(|menu| caller.popup_menu_at(&menu, anchor).is_ok());
-            let _ = send.send(shown);
-        })
-        .is_err()
-    {
+    let Ok(menu) = build_sidebar_menu(
+        &app,
+        app_setting("tabs.home").as_deref(),
+        site_protected,
+        can_hide,
+        can_clear_data,
+        &extensions,
+        manage_extensions,
+    ) else {
         return false;
-    }
-    receive.await.unwrap_or(false)
+    };
+    caller.popup_menu_at(&menu, anchor).is_ok()
 }
 
 /// The menu for the browser's own interface, in place of the engine's menu
