@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, tick, type Snippet } from "svelte";
   import Icon from "$shared/ui/Icon";
-  import { duration, easing, reducedMotion } from "$shared/lib/motion";
+  import { cloneForMotion, duration, easing, reducedMotion } from "$shared/lib/motion";
+  import { IS_WINDOWS } from "$shared/platform";
   import { provideSiteMarks } from "$shared/ui/data/Artifact/site-marks";
   import { siteMark } from "./cards/HostGlyph.svelte";
   import { Cancel01Icon } from "../lib/icons";
@@ -100,14 +101,17 @@
     return best;
   }
 
-  const morphs = () => typeof document.startViewTransition === "function";
+  // Capturing the whole Work canvas can terminate Chromium on Windows.
+  // Keep the motion local to the card and the lift there, in both directions.
+  const morphs = () => !IS_WINDOWS && typeof document.startViewTransition === "function";
   /** A frame a lift's box takes to sit exactly on a rect. */
   const onto = (rect: DOMRect) =>
     `translate(${rect.left - left}px, ${rect.top - top}px) scale(${rect.width / width}, ${rect.height / height})`;
   /** A copy of the card at a rect, drawn at its own layout size and scaled there. */
   function copy(of: HTMLElement): HTMLElement {
-    const clone = of.cloneNode(true) as HTMLElement;
+    const clone = cloneForMotion(of);
     clone.removeAttribute("data-card-id");
+    clone.inert = true;
     clone.setAttribute("aria-hidden", "true");
     Object.assign(clone.style, {
       position: "fixed",
