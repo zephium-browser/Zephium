@@ -1,11 +1,14 @@
 import { commands } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
+import type { SwipeStep } from "./swipe-track";
 
 /** What the trackpad itself says about a swipe, in the order it happens. */
 export type SwipeSink = {
   began: (dx: number, dy: number, time: number) => void;
   moved: (dx: number, dy: number, time: number) => void;
   lifted: () => void;
+  /** A whole step no fingers traced: a mouse's back or forward over the column. */
+  stepped: (step: SwipeStep) => void;
 };
 
 type Owner = { sink: SwipeSink };
@@ -13,6 +16,7 @@ type Owner = { sink: SwipeSink };
 let owner: Owner | null = null;
 let live = false;
 let listening: Promise<() => void> | null = null;
+let nudging: Promise<() => void> | null = null;
 
 function listen() {
   listening ??= events.swipeScroll.listen(({ payload }) => {
@@ -22,6 +26,10 @@ function listen() {
     if (payload.phase === "began") sink.began(dx, dy, time);
     else if (payload.phase === "changed") sink.moved(dx, dy, time);
     else sink.lifted();
+  });
+  nudging ??= events.swipeNudge.listen(({ payload }) => {
+    const step = payload.step;
+    if (step === 1 || step === -1) owner?.sink.stepped(step);
   });
 }
 
