@@ -72,6 +72,7 @@ mod blocker_bench;
 mod blocker_service;
 mod browser_credentials;
 mod browser_import;
+mod containers;
 mod content_fullscreen;
 mod data_export;
 mod default_browser;
@@ -241,6 +242,7 @@ const APPEARANCE_LIGHT: u8 = 1;
 const APPEARANCE_DARK: u8 = 2;
 
 const EVENT_ITEMS: &str = "zephium:items";
+const EVENT_CONTAINERS: &str = "zephium:containers";
 const EVENT_TAB: &str = "zephium:tab";
 const EVENT_FAVICONS: &str = "zephium:favicons";
 const EVENT_EXTENSION_ACTIONS: &str = "zephium:extension-actions";
@@ -2156,6 +2158,10 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             spaces::spaces_step,
             spaces::spaces_move_tab,
             spaces::spaces_menu_popup,
+            containers::containers_create,
+            containers::containers_update,
+            containers::containers_remove_from_space,
+            containers::containers_assign_tab,
             operation_status,
             operations_reconcile,
             operation_acknowledge,
@@ -4518,6 +4524,30 @@ fn execute_tab_menu_action(
         before: None,
     };
     match action {
+        "container.default" => dispatch_operation(
+            app,
+            &shell,
+            Command::Container(Box::new(zephium_app::ContainerCommand::AssignTab {
+                tab: id,
+                container: None,
+            })),
+        ),
+        value if value.starts_with("container.") => {
+            let Some(container) = value
+                .strip_prefix("container.")
+                .and_then(zephium_core::ids::ContainerId::parse)
+            else {
+                return rejected_operation();
+            };
+            dispatch_operation(
+                app,
+                &shell,
+                Command::Container(Box::new(zephium_app::ContainerCommand::AssignTab {
+                    tab: id,
+                    container: Some(container),
+                })),
+            )
+        }
         "reload" => dispatch_operation(app, &shell, Command::Reload(id)),
         "close" => dispatch_operation(app, &shell, Command::Close(id)),
         "duplicate" => dispatch_operation(app, &shell, tab_action(TabAction::Duplicate)),
@@ -6775,6 +6805,13 @@ struct TabMenuContext {
     /// Only what acts on the page's camera, microphone and sound, for the
     /// in-use indicator.
     media_only: bool,
+    containers: Vec<TabMenuContainer>,
+}
+
+#[derive(Clone, Debug, Deserialize, specta::Type)]
+struct TabMenuContainer {
+    id: String,
+    name: String,
 }
 
 /// `site_protected` is the page's protection standing, absent where site
@@ -6928,7 +6965,7 @@ fn build_tab_menu(
     handle: &tauri::AppHandle,
     context: TabMenuContext,
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem};
+    use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
     let item = |index: usize, title: &str, enabled: bool| {
         MenuItemBuilder::with_id(TAB_MENU_ACTION_IDS[index], menu_text::label(title))
             .enabled(enabled)
@@ -6949,6 +6986,31 @@ fn build_tab_menu(
     } else {
         item(4, "Add to Essentials", context.page)?
     };
+    let default_browsing = MenuItemBuilder::with_id(
+        "tabmenu.container.default",
+        menu_text::label("Default Browsing"),
+    )
+    .build(handle)?;
+    let containers = context
+        .containers
+        .iter()
+        .map(|container| {
+            MenuItemBuilder::with_id(
+                format!("tabmenu.container.{}", container.id),
+                menu_text::label(&container.name),
+            )
+            .build(handle)
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let mut container_refs = vec![&default_browsing as &dyn tauri::menu::IsMenuItem<tauri::Wry>];
+    container_refs.extend(
+        containers
+            .iter()
+            .map(|item| item as &dyn tauri::menu::IsMenuItem<tauri::Wry>),
+    );
+    let add_to_container = SubmenuBuilder::new(handle, menu_text::label("Move to Container"))
+        .items(&container_refs)
+        .build()?;
     let split = item(6, "Open in Split View", context.can_split)?;
     let mute = if !zephium_engine::page_mute_supported() {
         None
@@ -6983,6 +7045,7 @@ fn build_tab_menu(
         &first,
         &keep,
         &split,
+        &add_to_container,
     ];
     if let Some(move_to) = &move_to {
         items.push(move_to);
@@ -7698,6 +7761,9 @@ fn finish_browser_setup(
             spaces::follow(&emit_handle, &state);
             page_assist::observe_items(&state);
             emit_to_privileged(&emit_handle, MAIN_LABEL, EVENT_ITEMS, &state)
+        }
+        Projection::Containers(containers) => {
+            emit_to_privileged(&emit_handle, MAIN_LABEL, EVENT_CONTAINERS, &containers)
         }
         Projection::Tab(tab) => {
             #[cfg(feature = "adblock-qa")]
