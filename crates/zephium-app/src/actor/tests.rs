@@ -314,6 +314,14 @@ fn divider_release_is_a_tracked_operation() {
 }
 
 #[test]
+fn mini_action_is_a_tracked_operation() {
+    assert!(tracked_operation_command(&Command::Mini {
+        window: 1,
+        action: crate::MiniAction::Close,
+    }));
+}
+
+#[test]
 fn extension_action_is_a_tracked_operation() {
     assert!(tracked_operation_command(&Command::InvokeExtensionAction {
         runtime: zephium_core::extensions::ExtensionRuntimeInstance::new(
