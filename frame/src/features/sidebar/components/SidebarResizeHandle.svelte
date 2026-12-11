@@ -21,18 +21,22 @@
   let { width, disabled = false }: { width: number; disabled?: boolean } = $props();
   let configuredRevision = claimSidebarResizeOwner();
   let nativeCapture = $state(false);
-  let resizing = $state(false);
+  type Drag = {
+    pointerId: number;
+    target: HTMLElement;
+    startX: number;
+    startWidth: number;
+    liveColumn: boolean;
+    previousCursor: string;
+  };
+  let drag = $state.raw<Drag | null>(null);
   let guide = $state<number | null>(null);
-  let startX = 0;
-  let startWidth = $state(0);
-  let liveColumn = $state(false);
   let frame = 0;
   let pending = 0;
   let generation = 0;
   let guideRequested = false;
   // Native draws the guide over pages; the renderer line is only a fallback.
   let nativeGuide = $state(false);
-  let previousCursor = "";
 
   type Configuration = { width: number; enabled: boolean; revision: number; generation: number };
   let pendingConfiguration: Configuration | null = null;
@@ -77,7 +81,12 @@
     });
   });
 
-  function clearGuide() {
+  function releaseDrag() {
+    if (!drag) return;
+    const { target, pointerId, previousCursor } = drag;
+    // Releasing capture may dispatch lostpointercapture synchronously.
+    drag = null;
+    if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
     if (frame !== 0) cancelAnimationFrame(frame);
     frame = 0;
     guide = null;
@@ -87,24 +96,33 @@
     document.body.style.cursor = previousCursor;
   }
   function handlePointerDown(event: PointerEvent) {
-    if (disabled || (nativeCapture && !isHidden()) || event.button !== 0) return;
+    if (drag || disabled || (nativeCapture && !isHidden()) || event.button !== 0) return;
     const target = event.currentTarget;
     if (!(target instanceof HTMLElement)) return;
     event.preventDefault();
-    resizing = true;
-    startX = event.clientX;
-    startWidth = width;
-    liveColumn = IS_MAC && !isHidden() && width >= MIN_EXPANDED_WIDTH;
-    pending = width;
     target.focus();
-    target.setPointerCapture(event.pointerId);
+    try {
+      target.setPointerCapture(event.pointerId);
+    } catch {
+      // The pointer can be gone by the time the handle takes focus.
+      return;
+    }
+    drag = {
+      pointerId: event.pointerId,
+      target,
+      startX: event.clientX,
+      startWidth: width,
+      liveColumn: IS_MAC && !isHidden() && width >= MIN_EXPANDED_WIDTH,
+      previousCursor: document.body.style.cursor,
+    };
     // Held for the whole drag, over tab rows and pages alike.
-    previousCursor = document.body.style.cursor;
     document.body.style.cursor = "col-resize";
-    beginSidebarResize(liveColumn);
+    beginSidebarResize(drag.liveColumn);
     updateGuide(width);
   }
   function updateGuide(value: number) {
+    const active = drag;
+    if (!active) return;
     if (isHidden()) {
       pending = Math.max(MIN_EXPANDED_WIDTH, Math.min(MAX_EXPANDED_WIDTH, value));
       if (IS_MAC) {
@@ -118,47 +136,39 @@
       // Preview where release lands, including the snap to the rail.
       const landing = resolveDragWidth(pending);
       pending = landing.mode === "hidden" ? COMPACT_WIDTH : landing.expanded;
-      if (liveColumn) previewDragWidth(value);
+      if (active.liveColumn) previewDragWidth(value);
     }
     guide = pending;
     if (frame !== 0) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      if (!resizing || !sidebarResizeActive()) return;
+      if (drag !== active || !sidebarResizeActive()) return;
       guideRequested = true;
       void commands.sidebarResizeGuide(pending).then(
         (drawn) => {
-          if (resizing) nativeGuide = drawn;
+          if (drag === active) nativeGuide = drawn;
         },
         () => {},
       );
     });
   }
   function handlePointerMove(event: PointerEvent) {
-    if (resizing && sidebarResizeActive()) updateGuide(startWidth + event.clientX - startX);
+    if (drag?.pointerId === event.pointerId && sidebarResizeActive())
+      updateGuide(drag.startWidth + event.clientX - drag.startX);
   }
   function endPointerResize(event: PointerEvent) {
-    if (!resizing) return;
-    resizing = false;
-    const target = event.currentTarget;
-    if (target instanceof HTMLElement && target.hasPointerCapture(event.pointerId))
-      target.releasePointerCapture(event.pointerId);
-    const requested = startWidth + event.clientX - startX;
-    const landing = liveColumn && Number.isFinite(requested) ? requested : pending;
-    clearGuide();
-    finishSidebarResize(landing);
+    if (drag?.pointerId !== event.pointerId) return;
+    const requested = drag.startWidth + event.clientX - drag.startX;
+    releaseDrag();
+    finishSidebarResize(requested);
   }
   function cancelPointerResize(event?: PointerEvent) {
-    if (!resizing) return;
-    resizing = false;
-    const target = event?.currentTarget;
-    if (target instanceof HTMLElement && event && target.hasPointerCapture(event.pointerId))
-      target.releasePointerCapture(event.pointerId);
-    clearGuide();
+    if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+    releaseDrag();
     cancelSidebarResize();
   }
   function handleKeydown(event: KeyboardEvent) {
-    if (event.key === "Escape" && resizing) {
+    if (event.key === "Escape" && drag) {
       event.preventDefault();
       cancelPointerResize();
       return;
@@ -181,8 +191,8 @@
   }
   onDestroy(() => {
     generation++;
-    clearGuide();
-    if (resizing || configuredRevision === sidebarResizeRevision()) cancelSidebarResize();
+    if (drag) cancelPointerResize();
+    else if (configuredRevision === sidebarResizeRevision()) cancelSidebarResize();
     // The latest revision, not the one this handle last configured: opening a
     // tool advances it as the handle leaves, and native refuses a stale one,
     // which left the guide live at the old edge, inside the tool's panel.
@@ -194,7 +204,7 @@
   onblur={() => cancelPointerResize()}
   onresize={() => {
     // Following the column changes the chrome WebView's own viewport.
-    if (!liveColumn) cancelPointerResize();
+    if (!drag?.liveColumn) cancelPointerResize();
   }}
 />
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -235,11 +245,11 @@
       ]}
     ></span>{/if}
 </div>
-{#if resizing && guide !== null && !nativeGuide}
+{#if drag && guide !== null && !nativeGuide}
   <!-- A renderer-only fallback stays inside chrome; page-overlapping guides are native. -->
   <span
     aria-hidden="true"
     class="pointer-events-none absolute inset-y-0 z-20 w-0.5 bg-accent"
-    style:left={`${(liveColumn ? guide : Math.min(startWidth, guide)) - 2}px`}
+    style:left={`${(drag.liveColumn ? guide : Math.min(drag.startWidth, guide)) - 2}px`}
   ></span>
 {/if}
