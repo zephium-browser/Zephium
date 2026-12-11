@@ -2,7 +2,7 @@
   import * as attention from "$session/attention.svelte";
   import * as m from "$shared/i18n/messages";
   import type { Snippet } from "svelte";
-  import { IS_WINDOWS } from "$shared/platform";
+  import { IS_MAC, IS_WINDOWS } from "$shared/platform";
   import { isComposing } from "$shared/lib/keyboard";
   import * as motion from "$session/motion.svelte";
   import { surface as browserPage } from "$domain/surface";
@@ -279,6 +279,8 @@
   }
   function endPeek() {
     peekGeneration++;
+    atEdge = false;
+    overCard = false;
     clearTimeout(linger);
     clearTimeout(lowered);
     lowered = undefined;
@@ -517,11 +519,12 @@
     else if (away) clearTimeout(linger);
   }
   $effect(() => {
-    // Leaving the window lets the card go too, wherever it was left from.
-    const out = () => {
+    const out = (event: Event) => {
       pointerIn = false;
       atEdge = false;
-      overCard = false;
+      // AppKit still tracks an inactive window and only reports changes.
+      // Keep its last hit on a visible card until the pointer leaves.
+      if (event.type !== "blur" || !IS_MAC || !peeking) overCard = false;
       if (away && (peeking || chromeRaised)) release();
     };
     document.documentElement.addEventListener("mouseleave", out);
