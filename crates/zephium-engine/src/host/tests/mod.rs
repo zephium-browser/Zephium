@@ -1036,7 +1036,11 @@ fn windows_raw_autofill_surfaces_are_mandatory_verified_postconditions() {
 #[test]
 fn windows_link_previews_are_local_to_browsing_tabs() {
     let enable = "SetIsStatusBarEnabled(true)";
-    assert!(raw_view_construction_policy().contains(enable));
+    let policy = raw_view_construction_policy();
+    assert_eq!(policy.matches(enable).count(), 1);
+    assert!(policy
+        .lines()
+        .any(|line| line.trim() == "let _ = settings.SetIsStatusBarEnabled(true);"));
     for source in [
         include_str!("../../platform/windows/mod.rs"),
         include_str!("../../platform/windows/agent_context.rs"),
