@@ -376,6 +376,9 @@ test("prompt submission keeps work on canvas and clarification choices above the
     .not.toBeInTheDocument();
   expect(screen.container.querySelector(".detail")).toBeNull();
   await screen.getByRole("button", { name: "Back to canvas", exact: true }).click();
+  // The dialog leaves the accessibility tree before its return animation finishes.
+  await expect.poll(() => screen.container.querySelector('.lift[role="dialog"]')).toBeNull();
+  expect(document.documentElement.classList.contains("work-lift-open")).toBe(false);
   await expect
     .poll(() => screen.container.querySelector(".agent-line.settled") !== null)
     .toBe(true);
