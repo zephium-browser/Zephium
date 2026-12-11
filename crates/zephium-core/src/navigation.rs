@@ -76,7 +76,11 @@ fn classify_input(s: &str) -> InputKind {
         return InputKind::Rejected;
     }
     if looks_like_host(s) || bare_host_with_port(s) {
-        return Url::parse(&format!("https://{s}"))
+        // A server on this computer usually speaks plain HTTP, and every
+        // browser opens bare loopback over it; elsewhere the web is HTTPS
+        // first. An address the person spells out keeps its own scheme.
+        let scheme = if loopback_address(s) { "http" } else { "https" };
+        return Url::parse(&format!("{scheme}://{s}"))
             .ok()
             .filter(is_allowed)
             .map_or(InputKind::Rejected, InputKind::Direct);
@@ -490,6 +494,30 @@ pub fn extension_document_id(url: &Url) -> Option<&str> {
         .then_some(id)
 }
 
+/// Whether a bare address names this computer, where a development server
+/// speaks plain HTTP: `localhost`, its subdomains, and loopback addresses.
+/// Only input the host checks already accepted reaches this.
+fn loopback_address(s: &str) -> bool {
+    let authority = s.split(['/', '?', '#']).next().unwrap_or(s);
+    let host = match authority.strip_prefix('[') {
+        Some(rest) => rest.split_once(']').map_or("", |(host, _)| host),
+        None => authority.split(':').next().unwrap_or(authority),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    if let Ok(address) = host.parse::<std::net::Ipv4Addr>() {
+        return address.is_loopback();
+    }
+    host.parse::<std::net::Ipv6Addr>().is_ok_and(|address| {
+        address.is_loopback()
+            || address
+                .to_ipv4_mapped()
+                .is_some_and(|mapped| mapped.is_loopback())
+    })
+}
+
 fn looks_like_host(s: &str) -> bool {
     if s.contains(char::is_whitespace) {
         return false;
@@ -657,7 +685,7 @@ mod tests {
     #[test]
     fn bracketed_ipv6_input_is_a_web_address_not_a_search() {
         for (input, expected) in [
-            ("[::1]:7474/path", "https://[::1]:7474/path"),
+            ("[::1]:7474/path", "http://[::1]:7474/path"),
             ("[2001:db8::1]", "https://[2001:db8::1]/"),
         ] {
             assert!(!super::is_query(input));
@@ -996,5 +1024,41 @@ mod tests {
         ] {
             assert!(web_address(refused).is_none(), "{refused}");
         }
+    }
+
+    #[test]
+    fn bare_loopback_addresses_default_to_http_where_servers_speak_it() {
+        for (input, expected) in [
+            ("localhost", "http://localhost/"),
+            ("localhost:8080", "http://localhost:8080/"),
+            ("localhost:8080/dev?q=1", "http://localhost:8080/dev?q=1"),
+            ("app.localhost:5173/x", "http://app.localhost:5173/x"),
+            ("127.0.0.1:8000", "http://127.0.0.1:8000/"),
+            ("127.8.9.10", "http://127.8.9.10/"),
+            ("[::1]:7474/path", "http://[::1]:7474/path"),
+        ] {
+            assert_eq!(
+                classify(input).map(|url| url.to_string()),
+                Some(expected.to_owned()),
+                "{input}"
+            );
+        }
+        // A name that only looks loopback keeps the HTTPS default.
+        for input in [
+            "localhost.example.com",
+            "notlocalhost",
+            "127.0.0.1.example.com",
+        ] {
+            assert_eq!(classify(input).unwrap().scheme(), "https", "{input}");
+        }
+        // An address the person spells out keeps its own scheme.
+        assert_eq!(
+            classify("https://localhost:8080").unwrap().to_string(),
+            "https://localhost:8080/"
+        );
+        assert_eq!(
+            classify("http://localhost:8080").unwrap().to_string(),
+            "http://localhost:8080/"
+        );
     }
 }
