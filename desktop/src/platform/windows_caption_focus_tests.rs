@@ -118,6 +118,7 @@ fn owner_captures_before_default_and_restores_only_a_surviving_child() {
                 edge: HWND::default(),
                 buttons: [HWND::default(); 3],
                 expanded: false,
+                corner_only: false,
                 suppressed: false,
                 suppressions: 0,
                 reveal_armed: false,
