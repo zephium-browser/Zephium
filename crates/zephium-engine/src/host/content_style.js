@@ -351,6 +351,9 @@
     clearTimeout(current.expiry);
     current.ui.close();
     clearStyle("preview");
+    // A hide made only for this session is not a saved rule: give the
+    // element back, as a saved personal sheet would.
+    restorePicked();
     enforceInline("personal");
     if (current.previousFocus instanceof HTMLElement && current.previousFocus.isConnected) {
       try { apply(focus, current.previousFocus, [{ preventScroll: true }]); } catch (_) {}
