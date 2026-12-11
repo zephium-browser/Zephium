@@ -3605,6 +3605,7 @@
   "native_show_all_history": "显示所有历史记录",
   "native_bookmark_this_page": "为此页面添加书签",
   "native_show_bookmarks": "显示书签",
+  "native_bookmark_all_tabs_more": "收藏所有标签页…",
   "native_next_tab": "下一个标签页",
   "native_previous_tab": "上一个标签页",
   "native_notes": "备忘录",
@@ -3923,5 +3924,16 @@
   "mini_open_in_main_hint": "将此页面作为标签页移入 Zephium",
   "mini_choose_space": "选择空间",
   "command_mini_open_in_main": "在 Zephium 中打开迷你窗口",
-  "command_mini_keep_on_top": "让迷你窗口保持在最前"
+  "command_mini_keep_on_top": "让迷你窗口保持在最前",
+  "bookmark_all_tabs_title": "收藏所有标签页",
+  "bookmark_all_tabs_description": "将 {count} 个标签页保存到新文件夹。",
+  "bookmark_all_tabs_folder_name": "文件夹名称",
+  "bookmark_all_tabs_location": "保存到",
+  "bookmark_all_tabs_top_level": "顶层",
+  "bookmark_all_tabs_default_name": "已保存的标签页",
+  "bookmark_all_tabs_loading": "正在加载书签文件夹…",
+  "bookmark_all_tabs_load_error": "无法加载书签文件夹。请取消后重试。",
+  "bookmark_all_tabs_save_error": "文件夹可能不完整。请检查书签后再重试。",
+  "bookmark_all_tabs_save": "保存",
+  "bookmark_all_tabs_import_error": "无法打开书签对话框，请重试。"
 }

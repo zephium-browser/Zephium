@@ -3605,6 +3605,7 @@
   "native_show_all_history": "모든 방문 기록 보기",
   "native_bookmark_this_page": "이 페이지를 북마크",
   "native_show_bookmarks": "북마크 보기",
+  "native_bookmark_all_tabs_more": "모든 탭 북마크…",
   "native_next_tab": "다음 탭",
   "native_previous_tab": "이전 탭",
   "native_notes": "메모",
@@ -3923,5 +3924,16 @@
   "mini_open_in_main_hint": "이 페이지를 Zephium의 탭으로 옮기기",
   "mini_choose_space": "스페이스 선택",
   "command_mini_open_in_main": "미니 창을 Zephium에서 열기",
-  "command_mini_keep_on_top": "미니 창을 항상 위에 표시"
+  "command_mini_keep_on_top": "미니 창을 항상 위에 표시",
+  "bookmark_all_tabs_title": "모든 탭 북마크",
+  "bookmark_all_tabs_description": "{count}개의 탭을 새 폴더에 저장합니다.",
+  "bookmark_all_tabs_folder_name": "폴더 이름",
+  "bookmark_all_tabs_location": "저장 위치",
+  "bookmark_all_tabs_top_level": "최상위",
+  "bookmark_all_tabs_default_name": "저장된 탭",
+  "bookmark_all_tabs_loading": "북마크 폴더를 불러오는 중…",
+  "bookmark_all_tabs_load_error": "북마크 폴더를 불러오지 못했습니다. 취소한 뒤 다시 시도하세요.",
+  "bookmark_all_tabs_save_error": "폴더가 일부만 저장되었을 수 있습니다. 다시 시도하기 전에 북마크를 확인하세요.",
+  "bookmark_all_tabs_save": "저장",
+  "bookmark_all_tabs_import_error": "북마크 대화상자를 열지 못했습니다. 다시 시도하세요."
 }

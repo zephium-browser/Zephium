@@ -3650,6 +3650,7 @@
   "native_show_all_history": "Show All History",
   "native_bookmark_this_page": "Bookmark This Page",
   "native_show_bookmarks": "Show Bookmarks",
+  "native_bookmark_all_tabs_more": "Bookmark All Tabs…",
   "native_next_tab": "Next Tab",
   "native_previous_tab": "Previous Tab",
   "native_next_recent_tab": "Next Recent Tab",
@@ -4016,5 +4017,16 @@
   "mini_open_in_main_hint": "Move this page into Zephium as a tab",
   "mini_choose_space": "Choose a space",
   "command_mini_open_in_main": "Open mini window in Zephium",
-  "command_mini_keep_on_top": "Keep mini window on top"
+  "command_mini_keep_on_top": "Keep mini window on top",
+  "bookmark_all_tabs_title": "Bookmark All Tabs",
+  "bookmark_all_tabs_description": "Save these tabs ({count}) in a new folder.",
+  "bookmark_all_tabs_folder_name": "Folder name",
+  "bookmark_all_tabs_location": "Save in",
+  "bookmark_all_tabs_top_level": "Top level",
+  "bookmark_all_tabs_default_name": "Saved Tabs",
+  "bookmark_all_tabs_loading": "Loading bookmark folders…",
+  "bookmark_all_tabs_load_error": "Couldn’t load bookmark folders. Cancel and try again.",
+  "bookmark_all_tabs_save_error": "The folder may be incomplete. Check your bookmarks before trying again.",
+  "bookmark_all_tabs_save": "Save",
+  "bookmark_all_tabs_import_error": "Could not open the bookmark dialog. Try again."
 }

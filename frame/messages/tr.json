@@ -3605,6 +3605,7 @@
   "native_show_all_history": "Tüm Geçmişi Göster",
   "native_bookmark_this_page": "Bu Sayfayı Yer İmlerine Ekle",
   "native_show_bookmarks": "Yer İmlerini Göster",
+  "native_bookmark_all_tabs_more": "Tüm sekmeleri yer imlerine ekle…",
   "native_next_tab": "Sonraki Sekme",
   "native_previous_tab": "Önceki Sekme",
   "native_notes": "Notlar",
@@ -3923,5 +3924,16 @@
   "mini_open_in_main_hint": "Bu sayfayı sekme olarak Zephium'a taşı",
   "mini_choose_space": "Alan seç",
   "command_mini_open_in_main": "Mini pencereyi Zephium'da aç",
-  "command_mini_keep_on_top": "Mini pencereyi üstte tut"
+  "command_mini_keep_on_top": "Mini pencereyi üstte tut",
+  "bookmark_all_tabs_title": "Tüm sekmeleri yer imlerine ekle",
+  "bookmark_all_tabs_description": "{count} sekmeyi yeni bir klasöre kaydet.",
+  "bookmark_all_tabs_folder_name": "Klasör adı",
+  "bookmark_all_tabs_location": "Şuraya kaydet",
+  "bookmark_all_tabs_top_level": "En üst düzey",
+  "bookmark_all_tabs_default_name": "Kaydedilen Sekmeler",
+  "bookmark_all_tabs_loading": "Yer imi klasörleri yükleniyor…",
+  "bookmark_all_tabs_load_error": "Yer imi klasörleri yüklenemedi. İptal edip yeniden deneyin.",
+  "bookmark_all_tabs_save_error": "Klasör eksik olabilir. Yeniden denemeden önce yer imlerinizi kontrol edin.",
+  "bookmark_all_tabs_save": "Kaydet",
+  "bookmark_all_tabs_import_error": "Yer imi penceresi açılamadı. Yeniden deneyin."
 }

@@ -3605,6 +3605,7 @@
   "native_show_all_history": "Показати всю історію",
   "native_bookmark_this_page": "Додати цю сторінку в закладки",
   "native_show_bookmarks": "Показати закладки",
+  "native_bookmark_all_tabs_more": "Додати всі вкладки в закладки…",
   "native_next_tab": "Наступна вкладка",
   "native_previous_tab": "Попередня вкладка",
   "native_notes": "Нотатки",
@@ -3923,5 +3924,16 @@
   "mini_open_in_main_hint": "Перенести цю сторінку в Zephium як вкладку",
   "mini_choose_space": "Вибрати простір",
   "command_mini_open_in_main": "Відкрити міні-вікно в Zephium",
-  "command_mini_keep_on_top": "Міні-вікно поверх інших вікон"
+  "command_mini_keep_on_top": "Міні-вікно поверх інших вікон",
+  "bookmark_all_tabs_title": "Додати всі вкладки в закладки",
+  "bookmark_all_tabs_description": "Збережіть вкладки ({count}) у новій папці.",
+  "bookmark_all_tabs_folder_name": "Назва папки",
+  "bookmark_all_tabs_location": "Зберегти в",
+  "bookmark_all_tabs_top_level": "Верхній рівень",
+  "bookmark_all_tabs_default_name": "Збережені вкладки",
+  "bookmark_all_tabs_loading": "Завантаження папок закладок…",
+  "bookmark_all_tabs_load_error": "Не вдалося завантажити папки закладок. Скасуйте дію й спробуйте ще раз.",
+  "bookmark_all_tabs_save_error": "Папка може бути збережена не повністю. Перевірте закладки перед повторною спробою.",
+  "bookmark_all_tabs_save": "Зберегти",
+  "bookmark_all_tabs_import_error": "Не вдалося відкрити вікно закладок. Спробуйте ще раз."
 }

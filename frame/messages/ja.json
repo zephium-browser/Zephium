@@ -3605,6 +3605,7 @@
   "native_show_all_history": "すべての履歴を表示",
   "native_bookmark_this_page": "このページをブックマーク",
   "native_show_bookmarks": "ブックマークを表示",
+  "native_bookmark_all_tabs_more": "すべてのタブをブックマーク…",
   "native_next_tab": "次のタブ",
   "native_previous_tab": "前のタブ",
   "native_notes": "メモ",
@@ -3923,5 +3924,16 @@
   "mini_open_in_main_hint": "このページをタブとして Zephium に移動",
   "mini_choose_space": "スペースを選択",
   "command_mini_open_in_main": "ミニウインドウを Zephium で開く",
-  "command_mini_keep_on_top": "ミニウインドウを常に手前に表示"
+  "command_mini_keep_on_top": "ミニウインドウを常に手前に表示",
+  "bookmark_all_tabs_title": "すべてのタブをブックマーク",
+  "bookmark_all_tabs_description": "{count} 個のタブを新しいフォルダーに保存します。",
+  "bookmark_all_tabs_folder_name": "フォルダー名",
+  "bookmark_all_tabs_location": "保存先",
+  "bookmark_all_tabs_top_level": "最上位",
+  "bookmark_all_tabs_default_name": "保存したタブ",
+  "bookmark_all_tabs_loading": "ブックマークフォルダーを読み込み中…",
+  "bookmark_all_tabs_load_error": "ブックマークフォルダーを読み込めませんでした。キャンセルしてもう一度お試しください。",
+  "bookmark_all_tabs_save_error": "フォルダーが不完全な可能性があります。再試行する前にブックマークを確認してください。",
+  "bookmark_all_tabs_save": "保存",
+  "bookmark_all_tabs_import_error": "ブックマークダイアログを開けませんでした。もう一度お試しください。"
 }

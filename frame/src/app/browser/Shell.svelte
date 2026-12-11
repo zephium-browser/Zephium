@@ -53,7 +53,7 @@
   import { loadLibraryPage } from "$features/library";
   import { loadHistoryPage } from "$features/history";
   import { loadSourcePage } from "$features/source";
-  import { bookmarkReveal } from "$features/bookmarks";
+  import { bookmarkReveal, loadBookmarkAllTabs } from "$features/bookmarks";
   import { loadTasksPage } from "$features/tasks";
   import { loadFocusCover, loadTimePage } from "$features/time";
   import { focus } from "$domain/time";
@@ -330,6 +330,8 @@
     if (clearRequest.pending() && !untrack(() => ClearSiteData))
       void loadClearSiteData().then((module) => (ClearSiteData = module.default));
   });
+  let BookmarkAllTabs = $state.raw<Component<{ request: number }> | null>(null);
+  let bookmarkAllTabsRequest = $state(0);
 
   let handledCommand = 0;
   $effect(() => {
@@ -342,6 +344,13 @@
       if (command.id === "page.copyLink") void tabs.copyActiveLink().then(linkCopied);
       if (command.id === "tab.clearSiteData") clearRequest.ask(tabs.takeMenuTargetUrl());
       if (command.id === "page.clearSiteData") clearRequest.ask(tabs.activeTab()?.url);
+      if (command.id === "bookmark.allTabs") {
+        bookmarkAllTabsRequest += 1;
+        if (!BookmarkAllTabs)
+          void loadBookmarkAllTabs()
+            .then((module) => (BookmarkAllTabs = module.default))
+            .catch(() => notices.show(m.bookmark_all_tabs_import_error(), "data"));
+      }
       if (command.id === "find.show") findInPage.show(tabs.activeId());
       if (command.id === "find.next") findInPage.step(true, tabs.activeId());
       if (command.id === "find.previous") findInPage.step(false, tabs.activeId());
@@ -795,6 +804,7 @@
   </div>
 </div>
 {#if ClearSiteData}<ClearSiteData />{/if}
+{#if BookmarkAllTabs}<BookmarkAllTabs request={bookmarkAllTabsRequest} />{/if}
 
 <style>
   .stage-column {

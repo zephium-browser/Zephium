@@ -3605,6 +3605,7 @@
   "native_show_all_history": "Mostrar Todo o Histórico",
   "native_bookmark_this_page": "Adicionar Página aos Favoritos",
   "native_show_bookmarks": "Mostrar Favoritos",
+  "native_bookmark_all_tabs_more": "Adicionar todas as abas aos favoritos…",
   "native_next_tab": "Próxima Aba",
   "native_previous_tab": "Aba Anterior",
   "native_notes": "Notas",
@@ -3923,5 +3924,16 @@
   "mini_open_in_main_hint": "Mover esta página para o Zephium como aba",
   "mini_choose_space": "Escolher um espaço",
   "command_mini_open_in_main": "Abrir a minijanela no Zephium",
-  "command_mini_keep_on_top": "Manter a minijanela na frente"
+  "command_mini_keep_on_top": "Manter a minijanela na frente",
+  "bookmark_all_tabs_title": "Adicionar todas as abas aos favoritos",
+  "bookmark_all_tabs_description": "Salve {count} abas em uma nova pasta.",
+  "bookmark_all_tabs_folder_name": "Nome da pasta",
+  "bookmark_all_tabs_location": "Salvar em",
+  "bookmark_all_tabs_top_level": "Nível superior",
+  "bookmark_all_tabs_default_name": "Abas salvas",
+  "bookmark_all_tabs_loading": "Carregando pastas de favoritos…",
+  "bookmark_all_tabs_load_error": "Não foi possível carregar as pastas de favoritos. Cancele e tente novamente.",
+  "bookmark_all_tabs_save_error": "A pasta pode estar incompleta. Confira seus favoritos antes de tentar novamente.",
+  "bookmark_all_tabs_save": "Salvar",
+  "bookmark_all_tabs_import_error": "Não foi possível abrir a janela de favoritos. Tente novamente."
 }

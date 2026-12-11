@@ -3605,6 +3605,7 @@
   "native_show_all_history": "顯示所有瀏覽記錄",
   "native_bookmark_this_page": "為此頁面加入書籤",
   "native_show_bookmarks": "顯示書籤",
+  "native_bookmark_all_tabs_more": "加入所有分頁至書籤…",
   "native_next_tab": "下一個分頁",
   "native_previous_tab": "上一個分頁",
   "native_notes": "備忘錄",
@@ -3923,5 +3924,16 @@
   "mini_open_in_main_hint": "將此頁面以分頁移入 Zephium",
   "mini_choose_space": "選擇空間",
   "command_mini_open_in_main": "在 Zephium 中開啟迷你視窗",
-  "command_mini_keep_on_top": "讓迷你視窗保持在最上層"
+  "command_mini_keep_on_top": "讓迷你視窗保持在最上層",
+  "bookmark_all_tabs_title": "加入所有分頁至書籤",
+  "bookmark_all_tabs_description": "將 {count} 個分頁儲存到新資料夾。",
+  "bookmark_all_tabs_folder_name": "資料夾名稱",
+  "bookmark_all_tabs_location": "儲存至",
+  "bookmark_all_tabs_top_level": "最上層",
+  "bookmark_all_tabs_default_name": "已儲存的分頁",
+  "bookmark_all_tabs_loading": "正在載入書籤資料夾…",
+  "bookmark_all_tabs_load_error": "無法載入書籤資料夾。請取消後再試一次。",
+  "bookmark_all_tabs_save_error": "資料夾可能不完整。請檢查書籤後再試一次。",
+  "bookmark_all_tabs_save": "儲存",
+  "bookmark_all_tabs_import_error": "無法開啟書籤對話框，請再試一次。"
 }
