@@ -42,6 +42,12 @@ test("channel and playlist embeds stay ordinary links even when their names look
   }
 });
 
+test("a video link keeps its start up to Work's playback limit", () => {
+  const url = "https://youtube.com/embed/dQw4w9WgXcQ";
+  expect(linkVideo("link", `${url}?start=86400`)).toMatchObject({ startSecs: 86_400 });
+  expect(linkVideo("link", `${url}?start=86401`)).not.toHaveProperty("startSecs");
+});
+
 test("a timestamp outside the integer range cannot become a playback position", () => {
   const url = `https://youtu.be/dQw4w9WgXcQ?start=${"9".repeat(340)}`;
   expect(linkVideo("link", url)).not.toHaveProperty("startSecs");
