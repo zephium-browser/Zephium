@@ -6712,13 +6712,8 @@ const SIDEBAR_COMPACT_COMMAND: &str = "sidebar.toggleCompact";
 
 /// The rail cannot show a navigation cluster, so the collapsed menu carries
 /// the whole one rather than a subset of it.
-const SIDEBAR_MENU_COMMAND_IDS: [&str; 5] = [
-    "nav.back",
-    "nav.forward",
-    "nav.reload",
-    "nav.home",
-    SIDEBAR_COMPACT_COMMAND,
-];
+const SIDEBAR_NAVIGATION_COMMAND_IDS: [&str; 4] =
+    ["nav.back", "nav.forward", "nav.reload", "nav.home"];
 
 const PROTECTION_SITE_COMMAND: &str = "protection.site";
 const PROTECTION_HIDE_COMMAND: &str = "protection.hide";
@@ -6796,11 +6791,11 @@ fn build_sidebar_menu(
     };
 
     let resolved = zephium_core::commands::resolve(overrides);
-    let back = build_command_menu_item(handle, &resolved, SIDEBAR_MENU_COMMAND_IDS[0])?;
-    let forward = build_command_menu_item(handle, &resolved, SIDEBAR_MENU_COMMAND_IDS[1])?;
-    let reload = build_command_menu_item(handle, &resolved, SIDEBAR_MENU_COMMAND_IDS[2])?;
-    let home = build_command_menu_item(handle, &resolved, SIDEBAR_MENU_COMMAND_IDS[3])?;
-    let compact = build_command_menu_item(handle, &resolved, SIDEBAR_MENU_COMMAND_IDS[4])?;
+    let navigation = SIDEBAR_NAVIGATION_COMMAND_IDS
+        .into_iter()
+        .map(|id| build_command_menu_item(handle, &resolved, id))
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let compact = build_command_menu_item(handle, &resolved, SIDEBAR_COMPACT_COMMAND)?;
     let separator = PredefinedMenuItem::separator(handle)?;
 
     let protection = match site_protected {
@@ -6845,7 +6840,10 @@ fn build_sidebar_menu(
     let manage =
         MenuItemBuilder::with_id("extensions.manage", menu_text::label("Manage Extensions…"))
             .build(handle)?;
-    let mut items: Vec<&dyn IsMenuItem<tauri::Wry>> = vec![&back, &forward, &reload, &home];
+    let mut items: Vec<_> = navigation
+        .iter()
+        .map(|item| item as &dyn IsMenuItem<tauri::Wry>)
+        .collect();
     if let Some((rule, site, hide)) = &protection {
         items.extend([rule as &dyn IsMenuItem<tauri::Wry>, site, hide]);
     }
@@ -9938,17 +9936,18 @@ mod tests {
         // Compact is a real sidebar width, so the native floor has to admit
         // the rail rather than reject it as out of bounds.
         assert!(super::sidebar_width_in_bounds(56.0));
+    }
+
+    #[test]
+    fn the_rail_menu_opens_with_the_full_navigation_cluster_in_order() {
         assert_eq!(
-            super::SIDEBAR_MENU_COMMAND_IDS,
-            [
-                "nav.back",
-                "nav.forward",
-                "nav.reload",
-                "nav.home",
-                super::SIDEBAR_COMPACT_COMMAND
-            ]
+            super::SIDEBAR_NAVIGATION_COMMAND_IDS,
+            ["nav.back", "nav.forward", "nav.reload", "nav.home"]
         );
-        for id in super::SIDEBAR_MENU_COMMAND_IDS {
+        for id in super::SIDEBAR_NAVIGATION_COMMAND_IDS
+            .into_iter()
+            .chain([super::SIDEBAR_COMPACT_COMMAND])
+        {
             assert!(
                 zephium_core::commands::get(id).is_some(),
                 "collapsed sidebar menu references an unregistered command: {id}"

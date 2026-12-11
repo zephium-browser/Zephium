@@ -105,3 +105,23 @@ test("a configured home page offers its native navigation command", async () => 
   await screen.rerender({ pageControls: false });
   await expect.element(home).not.toBeInTheDocument();
 });
+
+test("the header drops Home when the page is unset or the column gets too narrow", async () => {
+  native.home = "https://example.com/";
+  await preferences.init();
+  const screen = await render(SidebarHeader, { compact: false, ontoggle: () => {} });
+  const header = screen.container.querySelector("header")!;
+  const home = screen.getByRole("button", { name: "Home page", exact: true });
+
+  header.style.boxSizing = "border-box";
+  header.style.width = "220px";
+  await expect.element(home).toBeVisible();
+  header.style.width = "219px";
+  await expect.element(home).not.toBeInTheDocument();
+  header.style.width = "220px";
+  await expect.element(home).toBeVisible();
+
+  emitNativeEvent("uiCommand", "preference.tabs.home=");
+  await expect.element(home).not.toBeInTheDocument();
+  expect(native.run).not.toHaveBeenCalled();
+});
