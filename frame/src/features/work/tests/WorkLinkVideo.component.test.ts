@@ -165,6 +165,54 @@ async function workspace(pictured: boolean) {
 const posterOf = (container: HTMLElement) =>
   container.querySelector<HTMLImageElement>(".media.video img")?.getAttribute("src") ?? "";
 
+test("only a single link pasted onto the active canvas asks Work to add a card", async () => {
+  const { screen, environment } = await workspace(true);
+  try {
+    await expect.poll(() => posterOf(screen.container), { timeout: 5000 }).not.toBe("");
+    const canvas = screen.container.querySelector<HTMLElement>(".work-canvas")!;
+    vi.spyOn(environment, "flushView").mockResolvedValue(true);
+    const edit = vi.spyOn(environment, "edit").mockResolvedValue(false);
+    const paste = (target: HTMLElement, text: string) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const url = "https://youtu.be/FgzyLoSkL5k";
+    expect(paste(document.body, url)).toBe(false);
+    canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    const editor = document.createElement("textarea");
+    canvas.append(editor);
+    editor.focus();
+    expect(paste(editor, url)).toBe(false);
+    editor.remove();
+    for (const other of [
+      "plain text",
+      "file:///example",
+      "https://",
+      "https://user@example.com/",
+      `${url}#fragment`,
+      `${url}\n${url}`,
+      `${url}/${"a".repeat(4096)}`,
+    ]) {
+      expect(paste(document.body, other)).toBe(false);
+    }
+    expect(edit).not.toHaveBeenCalled();
+    expect(paste(document.body, ` ${url}\n`)).toBe(true);
+    await expect
+      .poll(() => edit.mock.calls)
+      .toEqual([
+        [{ kind: "add", area: null, reference: { kind: "link", url, title: "youtu.be" } }],
+      ]);
+    await expect.element(screen.getByText("That link could not be added.")).toBeVisible();
+    expect(screen.container.querySelectorAll(".media.video")).toHaveLength(1);
+  } finally {
+    await screen.unmount();
+    environment.dispose();
+  }
+});
+
 test("a video link draws its admitted thumbnail as its poster and opens its page", async () => {
   native.admit.mockClear();
   const { screen, environment } = await workspace(true);

@@ -2418,7 +2418,7 @@
   // Saving is silent; only a write that did not land says so.
   const troubled = $derived(
     !!session.failure ||
-      placing.folderRefused ||
+      placing.refused !== null ||
       session.delivery === "unknown" ||
       session.delivery === "conflict" ||
       session.delivery === "rejected",
@@ -2647,6 +2647,9 @@
               oninspect={(id: string) => (inspected = id)}
               onopen={openLift}
               onopenlink={openCitation}
+              onpaste={(event: ClipboardEvent) => {
+                if (!panel) void placing.pasteLink(event);
+              }}
               onselectionchange={(ids: string[]) => {
                 selectedIds = ids.filter((id) => authoritative.has(id));
                 if (!ids.length) inspected = null;
@@ -2759,9 +2762,11 @@
           <span
             >{session.failure
               ? m.work_request_failed()
-              : placing.folderRefused
+              : placing.refused === "folder"
                 ? m.work_env_folder_refused()
-                : m.work_env_view_unsaved()}</span
+                : placing.refused === "link"
+                  ? m.work_env_link_failed()
+                  : m.work_env_view_unsaved()}</span
           >{#if session.delivery === "unknown"}<Button
               size="compact"
               onclick={() => void session.retry()}>{m.work_reconcile()}</Button
