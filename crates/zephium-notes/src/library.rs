@@ -293,8 +293,12 @@ impl Library {
                         continue;
                     }
                     if let Ok(contents) = self.folder.read(&entry.path) {
-                        self.store(&row, &entry.path, &contents, trashed, now)?;
+                        let stored = self.store(&row, &entry.path, &contents, trashed, now)?;
                         changes.note(&row.id);
+                        // A retitled note is news for its links, as on a save.
+                        if stored.title != row.title {
+                            changes.relink(&[&row.title, &stored.title]);
+                        }
                     }
                 }
                 None => fresh.push((entry, trashed)),

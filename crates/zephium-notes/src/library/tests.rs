@@ -456,6 +456,20 @@ fn notes_that_cannot_be_edited_safely_are_read_only() {
 }
 
 #[test]
+fn an_external_retitle_is_news_for_its_links() {
+    let (_base, mut library) = library();
+    let note = create(&mut library, 1, "# Old name\n\nBody");
+    fs::write(
+        library.root().join(&note.path),
+        "# New name\n\nA longer body",
+    )
+    .unwrap();
+    let changes = library.reconcile(NOW).unwrap();
+    assert_eq!(changes.ids, std::slice::from_ref(&note.id));
+    assert_eq!(changes.links, ["old name", "new name"]);
+}
+
+#[test]
 fn wiki_links_resolve_and_report_backlinks() {
     let (_base, mut library) = library();
     let plans = create(&mut library, 1, "# Summer plans");
