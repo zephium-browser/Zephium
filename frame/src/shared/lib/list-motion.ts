@@ -1,4 +1,4 @@
-import { duration, easing, reducedMotion } from "./motion";
+import { cloneForMotion, duration, easing, reducedMotion } from "./motion";
 
 /**
  * Motion for a list whose items are added, removed and reordered by someone
@@ -124,20 +124,6 @@ function enter(arrival: Arrival) {
   );
 }
 
-/** A copy of a mark that keeps its pixels: cloning a canvas copies its
- *  element, never its bitmap. */
-function replica(icon: HTMLElement): HTMLElement {
-  const copy = icon.cloneNode(true) as HTMLElement;
-  const sources = icon.querySelectorAll("canvas");
-  copy.querySelectorAll("canvas").forEach((canvas, index) => {
-    const source = sources[index];
-    if (source) canvas.getContext("2d")?.drawImage(source, 0, 0);
-  });
-  copy.style.width = "100%";
-  copy.style.height = "100%";
-  return copy;
-}
-
 /** The same site leaving one list for another: its mark travels, its ground
  *  gives way at one end and forms at the other. */
 function fly(departure: Departure, arrival: Arrival) {
@@ -161,7 +147,9 @@ function fly(departure: Departure, arrival: Arrival) {
     pointerEvents: "none",
     transformOrigin: "top left",
   });
-  const mark = replica(icon);
+  const mark = cloneForMotion(icon);
+  mark.style.width = "100%";
+  mark.style.height = "100%";
   // In flight the mark is the one thing moving, so it travels lit and still.
   mark.querySelector(".favicon-plate")?.classList.add("favicon-plate-lit");
   mark.dataset.loading = "false";

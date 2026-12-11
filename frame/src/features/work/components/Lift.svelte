@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, type Snippet } from "svelte";
   import Icon from "$shared/ui/Icon";
-  import { duration, easing, reducedMotion } from "$shared/lib/motion";
+  import { cloneForMotion, duration, easing, reducedMotion } from "$shared/lib/motion";
   import { IS_WINDOWS } from "$shared/platform";
   import { provideSiteMarks } from "$shared/ui/data/Artifact/site-marks";
   import { siteMark } from "./cards/HostGlyph.svelte";
@@ -109,7 +109,7 @@
     `translate(${rect.left - left}px, ${rect.top - top}px) scale(${rect.width / width}, ${rect.height / height})`;
   /** A copy of the card at a rect, drawn at its own layout size and scaled there. */
   function copy(of: HTMLElement): HTMLElement {
-    const clone = of.cloneNode(true) as HTMLElement;
+    const clone = cloneForMotion(of);
     clone.removeAttribute("data-card-id");
     clone.inert = true;
     clone.setAttribute("aria-hidden", "true");
