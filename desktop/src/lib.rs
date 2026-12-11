@@ -5901,7 +5901,7 @@ fn sidebar_menu_popup(
     extensions: Vec<SidebarMenuExtension>,
     manage_extensions: bool,
 ) -> bool {
-    if !authorize(&caller, CallerPolicy::Main, "sidebar_menu_popup") {
+    if !authorize(&caller, SIDEBAR_MENU_CALLER, "sidebar_menu_popup") {
         return false;
     }
     let Ok(inner_size) = caller.inner_size() else {
@@ -6710,10 +6710,7 @@ const TAB_MENU_CLEAR_SITE_DATA_COMMAND: &str = "tab.clearSiteData";
 /// Registry command delivered to the frame, which owns sidebar presentation.
 const SIDEBAR_COMPACT_COMMAND: &str = "sidebar.toggleCompact";
 
-/// The rail cannot show a navigation cluster, so the collapsed menu carries
-/// the whole one rather than a subset of it.
-const SIDEBAR_NAVIGATION_COMMAND_IDS: [&str; 4] =
-    ["nav.back", "nav.forward", "nav.reload", "nav.home"];
+const SIDEBAR_MENU_CALLER: CallerPolicy = CallerPolicy::Main;
 
 const PROTECTION_SITE_COMMAND: &str = "protection.site";
 const PROTECTION_HIDE_COMMAND: &str = "protection.hide";
@@ -6773,6 +6770,16 @@ struct TabMenuContext {
     media_only: bool,
 }
 
+/// The collapsed rail puts the whole navigation cluster first in its menu.
+fn append_sidebar_navigation(
+    mut append: impl FnMut(&'static str) -> tauri::Result<()>,
+) -> tauri::Result<()> {
+    for id in ["nav.back", "nav.forward", "nav.reload", "nav.home"] {
+        append(id)?;
+    }
+    Ok(())
+}
+
 /// `site_protected` is the page's protection standing, absent where site
 /// controls do not apply; the frame owns both actions, and clearing the data
 /// of a page, offered where the page keeps any.
@@ -6791,10 +6798,8 @@ fn build_sidebar_menu(
     };
 
     let resolved = zephium_core::commands::resolve(overrides);
-    let navigation = SIDEBAR_NAVIGATION_COMMAND_IDS
-        .into_iter()
-        .map(|id| build_command_menu_item(handle, &resolved, id))
-        .collect::<tauri::Result<Vec<_>>>()?;
+    let menu = Menu::new(handle)?;
+    append_sidebar_navigation(|id| menu.append(&build_command_menu_item(handle, &resolved, id)?))?;
     let compact = build_command_menu_item(handle, &resolved, SIDEBAR_COMPACT_COMMAND)?;
     let separator = PredefinedMenuItem::separator(handle)?;
 
@@ -6840,10 +6845,7 @@ fn build_sidebar_menu(
     let manage =
         MenuItemBuilder::with_id("extensions.manage", menu_text::label("Manage Extensions…"))
             .build(handle)?;
-    let mut items: Vec<_> = navigation
-        .iter()
-        .map(|item| item as &dyn IsMenuItem<tauri::Wry>)
-        .collect();
+    let mut items: Vec<&dyn IsMenuItem<tauri::Wry>> = Vec::new();
     if let Some((rule, site, hide)) = &protection {
         items.extend([rule as &dyn IsMenuItem<tauri::Wry>, site, hide]);
     }
@@ -6865,9 +6867,7 @@ fn build_sidebar_menu(
     items.extend([&separator as &dyn IsMenuItem<tauri::Wry>, &compact]);
 
     #[cfg(target_os = "macos")]
-    {
-        Menu::with_items(handle, &items)
-    }
+    menu.append_items(&items)?;
     #[cfg(not(target_os = "macos"))]
     {
         let window_separator = PredefinedMenuItem::separator(handle)?;
@@ -6880,8 +6880,9 @@ fn build_sidebar_menu(
             &maximize,
             &close,
         ]);
-        Menu::with_items(handle, &items)
+        menu.append_items(&items)?;
     }
+    Ok(menu)
 }
 
 fn build_chrome_menu(
@@ -9940,18 +9941,27 @@ mod tests {
 
     #[test]
     fn the_rail_menu_opens_with_the_full_navigation_cluster_in_order() {
-        assert_eq!(
-            super::SIDEBAR_NAVIGATION_COMMAND_IDS,
-            ["nav.back", "nav.forward", "nav.reload", "nav.home"]
-        );
-        for id in super::SIDEBAR_NAVIGATION_COMMAND_IDS
-            .into_iter()
-            .chain([super::SIDEBAR_COMPACT_COMMAND])
-        {
+        let mut items = Vec::new();
+        super::append_sidebar_navigation(|id| {
+            items.push(id);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(items, ["nav.back", "nav.forward", "nav.reload", "nav.home"]);
+        for id in items.into_iter().chain([super::SIDEBAR_COMPACT_COMMAND]) {
             assert!(
                 zephium_core::commands::get(id).is_some(),
                 "collapsed sidebar menu references an unregistered command: {id}"
             );
+        }
+    }
+
+    #[test]
+    fn only_the_main_frame_may_open_the_rail_menu() {
+        let policy = super::SIDEBAR_MENU_CALLER;
+        assert!(super::caller_allowed(policy, super::MAIN_LABEL));
+        for caller in [super::overlay::PANEL_LABEL, "content", ""] {
+            assert!(!super::caller_allowed(policy, caller));
         }
     }
 
