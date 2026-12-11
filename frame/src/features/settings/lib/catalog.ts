@@ -315,6 +315,12 @@ export const fields = {
     description: m.pref_tabs_automatic_pip_help,
     initial: true,
   },
+  "tabs.spaces-across-profiles": {
+    section: "tabs",
+    label: m.pref_tabs_spaces_across_profiles,
+    description: m.pref_tabs_spaces_across_profiles_help,
+    initial: false,
+  },
   "tabs.external": {
     section: "tabs",
     label: m.tabs_external,

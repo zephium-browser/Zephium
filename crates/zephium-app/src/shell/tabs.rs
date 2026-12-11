@@ -84,6 +84,10 @@ pub(super) struct TabPreferences {
     /// Opening an address already open in this space goes to that tab.
     pub(super) switch_to_open: bool,
     pub(super) automatic_pip: bool,
+    /// Next and previous space carry on into the neighbouring profile's
+    /// spaces past either end of this one's, as one row in roster order
+    /// that ends with the first and last profile.
+    pub(super) spaces_across_profiles: bool,
     /// Launch puts a new tab in front instead of the one left there.
     pub(super) start_with_new_tab: bool,
     /// Launch opens these pages instead, when there are any.
@@ -105,6 +109,7 @@ impl Default for TabPreferences {
             after_close: AfterClose::default(),
             switch_to_open: true,
             automatic_pip: true,
+            spaces_across_profiles: false,
             start_with_new_tab: true,
             start_with_pages: false,
             startup_pages: Vec::new(),
@@ -127,6 +132,7 @@ impl TabPreferences {
             "tabs.after-close",
             "tabs.switch-to-open",
             "tabs.automatic-pip",
+            "tabs.spaces-across-profiles",
             "tabs.startup",
             "tabs.startup-pages",
             "tabs.home",
@@ -153,6 +159,7 @@ impl TabPreferences {
             ("tabs.after-close", "recent") => self.after_close = AfterClose::Recent,
             ("tabs.switch-to-open", value) => self.switch_to_open = value == "true",
             ("tabs.automatic-pip", value) => self.automatic_pip = value == "true",
+            ("tabs.spaces-across-profiles", value) => self.spaces_across_profiles = value == "true",
             ("tabs.startup", value) => {
                 self.start_with_new_tab = value == "new-tab";
                 self.start_with_pages = value == "pages";

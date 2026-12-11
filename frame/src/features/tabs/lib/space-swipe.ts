@@ -1,3 +1,5 @@
+import { preferences } from "$domain/preferences";
+import { profiles } from "$domain/profiles";
 import { tabs } from "$domain/tabs";
 import { haptic } from "$shared/lib/haptic";
 import { reducedMotion } from "$shared/lib/motion";
@@ -31,7 +33,7 @@ type Options = {
 
 type Wheel = WheelEvent & { webkitDirectionInvertedFromDevice?: boolean };
 
-type Control = { arrive: (side: SwipeStep) => void };
+type Control = { arrive: (side: SwipeStep) => void; landed: () => void };
 
 /** Native's answer to a step, as the list needs it: whether a space is coming. */
 export async function stepSpace(step: SwipeStep): Promise<boolean> {
@@ -40,6 +42,29 @@ export async function stepSpace(step: SwipeStep): Promise<boolean> {
 }
 
 const controls = new WeakMap<HTMLElement, Control>();
+
+const acrossProfiles = () => preferences.value("tabs.spaces-across-profiles") === "true";
+
+/** Whether a step from the space at `at` of `count` has somewhere to go: a
+ *  neighbour in this profile or, when every profile's spaces are one row,
+ *  past either end into the neighbouring profile. The row ends with the
+ *  first and last profile. Native has the last word. */
+export function stepAllowed(at: number, count: number, step: SwipeStep): boolean {
+  if (at === -1) return false;
+  if (at + step >= 0 && at + step < count) return true;
+  if (!acrossProfiles()) return false;
+  const roster = profiles.all();
+  const here = roster.findIndex((profile) => profile.id === profiles.current()?.id);
+  return here !== -1 && here + step >= 0 && here + step < roster.length;
+}
+
+/** Keeps the profile roster in view while steps may cross into it, for use
+ *  inside an effect; returns the way out. */
+export function watchProfiles(): (() => void) | undefined {
+  if (!acrossProfiles()) return undefined;
+  void profiles.retain();
+  return () => profiles.release();
+}
 
 /**
  * A two-finger sideways swipe over the column moves to the neighbouring space.
@@ -264,6 +289,9 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
   }
 
   controls.set(node, {
+    landed() {
+      if (held) controls.get(node)?.arrive(held.step);
+    },
     arrive(side) {
       clearTimeout(waiting);
       waiting = undefined;
@@ -307,6 +335,13 @@ export function spaceSwipe(node: HTMLElement, options: Options) {
       detach();
     },
   };
+}
+
+/** A step this sheet took has come in another profile's space, which has no
+ *  side among this profile's: carry the sheet home. Nothing moves otherwise. */
+export function landed(node: HTMLElement | undefined) {
+  if (!node) return;
+  controls.get(node)?.landed();
 }
 
 /** The list arriving from the side its space stands on, when something other
