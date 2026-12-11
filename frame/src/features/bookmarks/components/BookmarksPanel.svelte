@@ -137,9 +137,21 @@
       const current = new BookmarksSession(owner);
       session = current;
       adding = null;
+      pendingFolder = null;
+      renaming = null;
       const wanted = reveal.take();
       void (wanted ? current.reveal(wanted) : current.open(null));
       return () => current.stop();
+    });
+  });
+
+  // A rename belongs to the view that opened it. Searching while a folder
+  // creation or its refresh is pending must discard the deferred editor.
+  $effect(() => {
+    void query;
+    untrack(() => {
+      pendingFolder = null;
+      renaming = null;
     });
   });
 
@@ -283,6 +295,10 @@
     const command = uiCommands.uiCommand();
     if (command.seq === handledCommand) return;
     handledCommand = command.seq;
+    if (command.id === "bookmark.changed") {
+      untrack(() => void session.storeChanged());
+      return;
+    }
     if (command.id.startsWith("bookmark.menu."))
       untrack(() => runMenu(command.id.slice("bookmark.menu.".length)));
   });
