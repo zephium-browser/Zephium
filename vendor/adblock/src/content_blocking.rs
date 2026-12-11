@@ -379,10 +379,11 @@ fn raw_pattern_and_anchors(raw_line: &str) -> &str {
 
 fn raw_pattern_ends_with_separator(raw_line: &str) -> bool {
     let pattern_and_anchors = raw_pattern_and_anchors(raw_line);
-    pattern_and_anchors
+    let pattern = pattern_and_anchors
         .strip_suffix('|')
-        .unwrap_or(pattern_and_anchors)
-        .ends_with('^')
+        .unwrap_or(pattern_and_anchors);
+    // NetworkFilter::parse removes one trailing wildcard after peeling off the right anchor.
+    pattern.strip_suffix('*').unwrap_or(pattern).ends_with('^')
 }
 
 fn split_document_rule(rule: CbRule) -> (CbRule, Option<CbRule>) {
