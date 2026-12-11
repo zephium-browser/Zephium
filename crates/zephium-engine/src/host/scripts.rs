@@ -685,7 +685,7 @@ struct ProtectedScriptSpec {
 }
 
 const PROTECTED_SCRIPT_SPECS: [ProtectedScriptSpec;
-    3 + cfg!(not(target_os = "macos")) as usize + 2 * cfg!(target_os = "windows") as usize] = [
+    3 + cfg!(not(target_os = "macos")) as usize + 3 * cfg!(target_os = "windows") as usize] = [
     ProtectedScriptSpec {
         id: 6,
         source: CONTENT_STYLE_JS,
@@ -721,6 +721,13 @@ const PROTECTED_SCRIPT_SPECS: [ProtectedScriptSpec;
     ProtectedScriptSpec {
         id: 7,
         source: WINDOWS_PASSKEY_UPGRADE_GUARD_JS,
+        all_frames: true,
+    },
+    // Extension pages in tabs and frames, including the pop-outs they open.
+    #[cfg(target_os = "windows")]
+    ProtectedScriptSpec {
+        id: 8,
+        source: zephium_webext::windows::WINDOW_REMOVE_SCRIPT,
         all_frames: true,
     },
 ];
@@ -1184,6 +1191,24 @@ function fixture(capabilities = true) {
             .find(|script| script.source.as_ref() == WINDOWS_PASSKEY_UPGRADE_GUARD_JS);
         if cfg!(target_os = "windows") {
             let guard = guard.expect("Windows content installs the passkey guard");
+            assert_eq!(guard.run_at, RunAt::DocumentStart);
+            assert_eq!(guard.world, World::Page);
+            assert!(guard.all_frames);
+        } else {
+            assert!(guard.is_none());
+        }
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn extension_window_removal_guard_covers_every_windows_frame_at_document_start() {
+        let scripts =
+            UserContentRegistry::default().scripts_for(Partition::Persistent(ProfileId::from(17)));
+        let guard = scripts
+            .iter()
+            .find(|script| script.source.as_ref() == zephium_webext::windows::WINDOW_REMOVE_SCRIPT);
+        if cfg!(target_os = "windows") {
+            let guard = guard.expect("Windows content installs the window removal guard");
             assert_eq!(guard.run_at, RunAt::DocumentStart);
             assert_eq!(guard.world, World::Page);
             assert!(guard.all_frames);

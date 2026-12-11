@@ -11,6 +11,8 @@ const WORKER_COMPAT: &str = include_str!("windows/worker-compat.js");
 const HOST_SCRIPT: &str = include_str!("windows/action-host.js");
 pub const POPUP_TARGET_SCRIPT: &str = include_str!("windows/popup-target.js");
 pub const POPUP_SIZE_SCRIPT: &str = include_str!("windows/popup-size.js");
+/// Every extension context: worker, pages in tabs and the action popup.
+pub const WINDOW_REMOVE_SCRIPT: &str = include_str!("windows/window-remove.js");
 
 pub fn prepare(dir: &Path, sites: Option<&[String]>) -> Result<(), String> {
     let manifest = crate::manifest::Manifest::load(dir).map_err(|e| e.to_string())?;
@@ -25,7 +27,7 @@ pub fn prepare(dir: &Path, sites: Option<&[String]>) -> Result<(), String> {
     fs::create_dir(&owned).map_err(|e| e.to_string())?;
     fs::write(
         owned.join("observer.js"),
-        format!("{WORKER_COMPAT}\n{OBSERVER}"),
+        format!("{WORKER_COMPAT}\n{WINDOW_REMOVE_SCRIPT}\n{OBSERVER}"),
     )
     .map_err(|e| e.to_string())?;
     fs::write(owned.join("host.js"), HOST_SCRIPT).map_err(|e| e.to_string())?;
@@ -107,6 +109,7 @@ pub fn access_revision(sites: Option<&[String]>) -> String {
     hash.update(b"zephium-windows-manifest-v1");
     hash.update(OBSERVER);
     hash.update(WORKER_COMPAT);
+    hash.update(WINDOW_REMOVE_SCRIPT);
     hash.update(HOST_SCRIPT);
     hash.update(serde_json::to_vec(&sites).expect("string lists serialize"));
     format!("windows-{:x}", hash.finalize())[..40].to_owned()
@@ -315,6 +318,12 @@ mod tests {
         assert!(fs::read_to_string(dir.join("worker.js"))
             .unwrap()
             .contains("observer.js"));
+        // The worker must never reach WebView2's own windows.remove.
+        assert!(
+            fs::read_to_string(dir.join(HOST_DIRECTORY).join("observer.js"))
+                .unwrap()
+                .contains(WINDOW_REMOVE_SCRIPT)
+        );
     }
 }
 
