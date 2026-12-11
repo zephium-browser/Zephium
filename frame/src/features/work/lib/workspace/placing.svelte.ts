@@ -49,8 +49,9 @@ type Deps = {
  */
 export class CanvasPlacing {
   folderPending = $state(false);
-  folderRefused = $state(false);
+  refused = $state<"folder" | "link" | null>(null);
   #notice: ReturnType<typeof setTimeout> | undefined;
+  #paste = 0;
   readonly #deps: Deps;
 
   constructor(deps: Deps) {
@@ -92,10 +93,10 @@ export class CanvasPlacing {
   }
 
   /** One quiet line, and it goes away on its own. */
-  #refuse() {
-    this.folderRefused = true;
+  #refuse(kind: "folder" | "link") {
+    this.refused = kind;
     clearTimeout(this.#notice);
-    this.#notice = setTimeout(() => (this.folderRefused = false), 6000);
+    this.#notice = setTimeout(() => (this.refused = null), 6000);
   }
 
   /**
@@ -114,7 +115,7 @@ export class CanvasPlacing {
           admitted.data.kind === "refused" &&
           admitted.data.not_a_folder;
         if (dropped && file) this.#deps.file?.(path);
-        else this.#refuse();
+        else this.#refuse("folder");
         return false;
       }
       return await this.#placeFolder(admitted.data, at ?? null);
@@ -135,7 +136,7 @@ export class CanvasPlacing {
       const chosen = await commands.workPickFolder(this.#deps.session().profile).catch(() => null);
       if (chosen?.status !== "ok" || !chosen.data) return false;
       if (chosen.data.kind !== "admitted") {
-        this.#refuse();
+        this.#refuse("folder");
         return false;
       }
       return await this.#placeFolder(chosen.data, null);
@@ -154,6 +155,29 @@ export class CanvasPlacing {
     const url = linkUrl(raw);
     if (!url || this.#deps.busy()) return false;
     return this.place({ kind: "link", url, title: hostOf(url) }, "link", null);
+  }
+
+  /** Only claim a single explicit link. The edit still goes through Work's URL checks. */
+  async pasteLink(event: ClipboardEvent) {
+    const data = event.clipboardData;
+    if (!data || data.files.length || this.#deps.busy()) return;
+    const text = data.getData("text/plain").trim();
+    if (text.length > 4096 || !/^https:\/\/[^\s#]+$/iu.test(text)) return;
+    const url = URL.parse(text);
+    if (!url || url.username || url.password || url.href.length > 4096) return;
+    event.preventDefault();
+    const request = ++this.#paste;
+    const session = this.#deps.session();
+    const project = session.snapshot?.id;
+    const placed = await this.addLink(url.href).catch(() => false);
+    if (
+      request !== this.#paste ||
+      session !== this.#deps.session() ||
+      project !== session.snapshot?.id
+    )
+      return;
+    if (!placed) this.#refuse("link");
+    else if (this.refused === "link") this.refused = null;
   }
 
   /**
@@ -177,6 +201,7 @@ export class CanvasPlacing {
     window.addEventListener("zephium:work-paths-dropped", dropped);
     return () => {
       window.removeEventListener("zephium:work-paths-dropped", dropped);
+      this.#paste++;
       clearTimeout(this.#notice);
     };
   }

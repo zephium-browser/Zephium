@@ -98,6 +98,7 @@
     oninspect,
     onopen,
     onopenlink,
+    onpaste,
     onaction,
     onevidence,
     onviewchange,
@@ -132,6 +133,7 @@
     onopen?: (id: string) => void;
     /** A prose link inside a result; opens through a native intent. */
     onopenlink?: (href: string) => void;
+    onpaste?: (event: ClipboardEvent) => void;
     onaction?: (id: string, action?: string) => void;
     onevidence?: (id: string, reference: EvidenceReference) => void;
     onviewchange?: (view: CanvasView) => void;
@@ -856,14 +858,17 @@
       onareaedit?.(id.slice("area:".length), { kind: "rename", title }),
     remove: (id: string) => onareaedit?.(id.slice("area:".length), { kind: "remove" }),
   });
-  /** V and H pick the tool, Escape clears the selection, while the canvas holds the keyboard. */
-  function canvasKeys(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+  function canvasHasKeyboard(event: Event) {
     const active = document.activeElement;
     const inside = !!active && !!host?.contains(active);
-    if (!inside && !(engaged && (!active || active === document.body))) return;
+    if (!inside && !(engaged && (!active || active === document.body))) return false;
     const target = event.target instanceof HTMLElement ? event.target : null;
-    if (target?.closest("input, textarea, select, [contenteditable]")) return;
+    return !target?.closest("input, textarea, select, [contenteditable]");
+  }
+  /** V and H pick the tool, Escape clears the selection. */
+  function canvasKeys(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (!canvasHasKeyboard(event)) return;
     const key = event.key.toLowerCase();
     if (key === "v" || key === "h") {
       setPointerTool(key === "v" ? "select" : "hand");
@@ -875,6 +880,9 @@
 <svelte:window
   onpointerdowncapture={(event) => (engaged = !!host?.contains(event.target as Node))}
   onkeydown={canvasKeys}
+  onpaste={(event) => {
+    if (!event.defaultPrevented && !still && canvasHasKeyboard(event)) onpaste?.(event);
+  }}
 />
 
 <div
