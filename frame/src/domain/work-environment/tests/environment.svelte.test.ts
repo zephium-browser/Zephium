@@ -207,6 +207,25 @@ test("a launch onto a used work reuses the one empty draft instead of making ano
   session.dispose();
 });
 
+test.each(["switching projects", "leaving Work"])(
+  "%s while flushing the view cancels the unsent edit",
+  async (action) => {
+    const { WorkEnvironmentSession } = await import("../environment.svelte");
+    const session = new WorkEnvironmentSession(profile, space);
+    session.snapshot = snapshot();
+    session.selected = id;
+    const rename = session.edit({ kind: "rename", title: "First Work" });
+    if (action === "switching projects") {
+      session.snapshot = { ...snapshot(), id: "00000000000000000000000005" };
+      session.selected = session.snapshot.id;
+    } else session.stopObserving();
+    expect(await rename).toBe(false);
+    expect(native.call).not.toHaveBeenCalled();
+    expect(session.pending).toBeNull();
+    session.dispose();
+  },
+);
+
 test("keeps unknown mutation operands across hide/show and retries their exact command", async () => {
   const { WorkEnvironmentSession } = await import("../environment.svelte");
   let saved = snapshot("9007199254740993", "7");

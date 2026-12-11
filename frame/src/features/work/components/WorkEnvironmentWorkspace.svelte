@@ -2008,14 +2008,18 @@
     });
   });
   async function attach(ids: string[]) {
+    const current = session.captureWork();
     for (const tab of ids) {
+      if (!current()) return;
       if (!tabs.some((candidate) => candidate.id === tab)) continue;
       if (!(await session.edit({ kind: "add", reference: { kind: "browser", tab }, area: null })))
         break;
     }
   }
   async function attachResources(ids: string[]) {
+    const current = session.captureWork();
     for (const resource of ids) {
+      if (!current()) return;
       if (
         snapshot?.elements.some(
           (e) => e.reference.kind === "resource" && e.reference.resource === resource,
@@ -2031,7 +2035,7 @@
       )
         break;
     }
-    panel = null;
+    if (current()) panel = null;
   }
   /** A new note joins the canvas and opens over it, ready to write in. */
   async function createNote() {

@@ -379,8 +379,15 @@ export class WorkEnvironmentSession {
     if (this.snapshot?.id !== id && !(await this.open(id))) return false;
     return this.edit(edit);
   }
+  /** A delayed action belongs to this Work. A newer revision of it is still the same target. */
+  captureWork() {
+    const id = this.snapshot?.id;
+    const generation = this.generation;
+    return () => id !== undefined && generation === this.generation && this.snapshot?.id === id;
+  }
   async edit(edit: WorkEnvironmentEdit) {
-    if (!(await this.flushView()) || !this.snapshot) return false;
+    const current = this.captureWork();
+    if (!(await this.flushView()) || !current() || !this.snapshot) return false;
     return this.mutate({
       kind: "edit",
       id: this.snapshot.id,
