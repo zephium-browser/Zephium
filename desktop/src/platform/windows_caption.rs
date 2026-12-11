@@ -74,6 +74,34 @@ pub enum Suppression {
     /// The person made the window itself fullscreen.
     Window = 2,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CaptionMode {
+    Strip,
+    Corner,
+}
+
+impl CaptionMode {
+    // Choose once per reveal. Crossing the controls or reversing a fade
+    // must not move the page under the pointer.
+    fn hover(self, expanded: bool, opacity: u8, at_controls: impl FnOnce() -> bool) -> Self {
+        if expanded || opacity != 0 {
+            self
+        } else if at_controls() {
+            Self::Corner
+        } else {
+            Self::Strip
+        }
+    }
+
+    fn keyboard(self, opacity: u8) -> Self {
+        if opacity == 0 {
+            Self::Strip
+        } else {
+            self
+        }
+    }
+}
+
 struct State {
     // The chrome told when the caption comes and goes.
     window: Option<WebviewWindow>,
@@ -82,7 +110,7 @@ struct State {
     edge: HWND,
     buttons: [HWND; 3],
     expanded: bool,
-    corner_only: bool,
+    mode: CaptionMode,
     suppressed: bool,
     suppressions: u8,
     reveal_armed: bool,
@@ -203,7 +231,7 @@ pub fn install(window: &WebviewWindow) -> bool {
             edge,
             buttons,
             expanded: false,
-            corner_only: false,
+            mode: CaptionMode::Strip,
             suppressed: false,
             suppressions: 0,
             reveal_armed: false,
@@ -432,7 +460,7 @@ unsafe fn render(p: *mut State) -> bool {
     let appearance = paint::Appearance {
         dpi,
         dark: (*p).dark,
-        backing: ((*p).corner_only && (*p).page_left.is_some())
+        backing: ((*p).mode == CaptionMode::Corner && (*p).page_left.is_some())
             .then(|| super::menus::background((*p).dark).0),
         active: foreground == (*p).owner || foreground == (*p).edge,
         maximized: IsZoomed((*p).owner).as_bool(),
@@ -473,14 +501,14 @@ unsafe fn render(p: *mut State) -> bool {
 /// The left edge of the input region and the logical offset of the page, if it moves.
 fn caption_placement(
     page_left: Option<f64>,
-    corner_only: bool,
+    mode: CaptionMode,
     controls_left: i32,
     scale: f64,
     displacement: i32,
 ) -> (i32, Option<f64>) {
     let rightmost = controls_left.max(0);
     match page_left {
-        Some(left) if !corner_only => (
+        Some(left) if mode == CaptionMode::Strip => (
             ((left * scale).round() as i32).clamp(0, rightmost),
             Some(f64::from(displacement) / scale),
         ),
@@ -528,7 +556,7 @@ unsafe fn layout(p: *mut State) {
     let displacement = (height as f64 * progress).round() as i32;
     let (left, page_offset) = caption_placement(
         (*p).page_left,
-        (*p).corner_only,
+        (*p).mode,
         rect.right - controls_width,
         scale,
         displacement,
@@ -849,11 +877,9 @@ unsafe fn reveal(p: *mut State) {
     if (*p).suppressed || (*p).changing_state || (*p).sizing {
         return;
     }
-    // Keep the same footprint until the caption is fully hidden. Crossing
-    // the buttons or reversing a fade must not move the page under the pointer.
-    if !(*p).expanded && (*p).opacity == 0 {
-        (*p).corner_only = at_controls(p);
-    }
+    (*p).mode = (*p)
+        .mode
+        .hover((*p).expanded, (*p).opacity, || at_controls(p));
     let _ = KillTimer(Some((*p).strip), HIDE);
     transition(p, true);
 }
@@ -1460,9 +1486,7 @@ unsafe extern "system" fn owner_proc(
     {
         let _ = KillTimer(Some((*p).strip), HIDE);
         // Keyboard focus requires a fully visible native target immediately.
-        if (*p).opacity == 0 {
-            (*p).corner_only = false;
-        }
+        (*p).mode = (*p).mode.keyboard((*p).opacity);
         transition_in(p, true, false);
         let first = enabled_buttons(hwnd).iter().position(|enabled| *enabled);
         let _ = SetFocus(Some((*p).buttons[first.unwrap_or(2)]));
@@ -1898,6 +1922,30 @@ mod focus_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use CaptionMode::{Corner, Strip};
+
+    #[test]
+    fn a_reveal_keeps_its_mode_until_the_caption_disappears() {
+        let mode = Strip.hover(false, 0, || true);
+        assert_eq!(mode, Corner);
+        // A second hover before the first frame and a reversal during fade-out.
+        assert_eq!(mode.hover(true, 0, || false), Corner);
+        assert_eq!(mode.hover(false, 90, || false), Corner);
+        let next = mode.hover(false, 0, || false);
+        assert_eq!(next, Strip);
+        assert_eq!(next.hover(true, 255, || true), Strip);
+        assert_eq!(next.hover(false, 1, || true), Strip);
+        assert_eq!(next.hover(false, 0, || true), Corner);
+    }
+
+    #[test]
+    fn alt_f10_opens_the_strip_but_never_moves_visible_buttons() {
+        assert_eq!(Corner.keyboard(0), Strip);
+        assert_eq!(Corner.keyboard(1), Corner);
+        assert_eq!(Corner.keyboard(255), Corner);
+        assert_eq!(Strip.keyboard(255), Strip);
+    }
+
     #[test]
     fn corner_reveals_leave_the_page_and_its_input_region_in_place() {
         for dpi in [96, 120, 144, 192] {
@@ -1906,20 +1954,23 @@ mod tests {
             let left = 1600 - width;
             for shown in [0, height / 2, height] {
                 assert_eq!(
-                    caption_placement(Some(240.0), true, left, scale, shown),
+                    caption_placement(Some(240.0), Corner, left, scale, shown),
                     (left, None)
                 );
                 assert_eq!(
-                    caption_placement(None, false, left, scale, shown),
+                    caption_placement(None, Strip, left, scale, shown),
                     (left, None)
                 );
                 assert_eq!(
-                    caption_placement(Some(240.0), false, left, scale, shown),
+                    caption_placement(Some(240.0), Strip, left, scale, shown),
                     ((240.0 * scale) as i32, Some(f64::from(shown) / scale))
                 );
             }
         }
-        assert_eq!(caption_placement(Some(160.0), true, -2, 1.0, 32), (0, None));
+        assert_eq!(
+            caption_placement(Some(160.0), Corner, -2, 1.0, 32),
+            (0, None)
+        );
     }
 
     #[test]
