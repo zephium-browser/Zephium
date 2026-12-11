@@ -56,12 +56,61 @@ async function domDrag() {
   await expect.poll(() => native.resize.mock.calls.length).toBeGreaterThan(0);
   const handle = screen.getByRole("separator", { name: "Resize sidebar" }).element();
   vi.spyOn(handle, "setPointerCapture").mockImplementation(() => {});
-  const pointer = { bubbles: true, pointerId: 1, button: 0 };
-  const send = (type: string, clientX: number) =>
-    handle.dispatchEvent(new PointerEvent(type, { ...pointer, clientX }));
+  const send = (type: string, clientX: number, pointerId = 1) =>
+    handle.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId, button: 0, clientX }));
   send("pointerdown", width);
   return { handle, send, width };
 }
+
+test("a second pointer cannot move, cancel or finish the first pointer's drag", async () => {
+  const { handle, send, width } = await domDrag();
+  send("pointermove", width + 20);
+  send("pointerdown", width - 40, 2);
+  send("pointermove", width + 80, 2);
+  expect(handle.setPointerCapture).toHaveBeenCalledExactlyOnceWith(1);
+  expect(sidebar.expanded()).toBe(IS_MAC ? width + 20 : width);
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    send(type, width + 80, 2);
+    expect(sidebar.sidebarResizeActive()).toBe(true);
+    expect(native.set).not.toHaveBeenCalled();
+  }
+  send("pointerup", width + 20);
+  expect(native.set).toHaveBeenCalledExactlyOnceWith("sidebar.width", String(width + 20));
+  sidebar.applyDragWidth(width);
+});
+
+test.each(["default", "hidden"] as const)(
+  "release uses the final pointer position even when the guide lags behind (%s)",
+  async (mode) => {
+    sidebar.setMode(mode);
+    native.set.mockClear();
+    const { send, width } = await domDrag();
+    send("pointermove", width + 12);
+    send("pointerup", width + 30);
+    expect(sidebar.expanded()).toBe(width + 30);
+    expect(sidebar.sidebarMode()).toBe(mode);
+    expect(native.set).toHaveBeenCalledExactlyOnceWith("sidebar.width", String(width + 30));
+    sidebar.applyDragWidth(width);
+  },
+);
+
+test("lost or refused capture leaves no drag or resize cursor behind", async () => {
+  const cursor = document.body.style.cursor;
+  const { handle, send, width } = await domDrag();
+  send("pointermove", width + 40);
+  send("lostpointercapture", width + 40);
+  expect(sidebar.sidebarResizeActive()).toBe(false);
+  expect(sidebar.expanded()).toBe(width);
+
+  vi.mocked(handle.setPointerCapture).mockImplementationOnce(() => {
+    throw new DOMException("Pointer ended", "NotFoundError");
+  });
+  send("pointerdown", width, 2);
+  expect(handle.setPointerCapture).toHaveBeenLastCalledWith(2);
+  expect(sidebar.sidebarResizeActive()).toBe(false);
+  expect(document.body.style.cursor).toBe(cursor);
+  expect(native.set).not.toHaveBeenCalled();
+});
 
 test("the DOM resize guide hides below the threshold without replacing the expanded width", async () => {
   const { send, width } = await domDrag();
@@ -93,18 +142,49 @@ test("the expanded fallback moves live on macOS and waits for release on Windows
   sidebar.applyDragWidth(width);
 });
 
-test.skipIf(!IS_MAC).each(["Escape", "blur"])(
+test.each(["Escape", "blur"])(
   "%s restores the starting width of an expanded drag without saving",
   async (reason) => {
     const { handle, send, width } = await domDrag();
+    vi.spyOn(handle, "hasPointerCapture").mockReturnValue(true);
+    const release = vi.spyOn(handle, "releasePointerCapture").mockImplementation(() => {
+      send("lostpointercapture", width + 40);
+    });
     send("pointermove", width + 40);
-    expect(sidebar.expanded()).toBe(width + 40);
+    expect(sidebar.expanded()).toBe(IS_MAC ? width + 40 : width);
     if (reason === "blur") window.dispatchEvent(new Event("blur"));
     else handle.dispatchEvent(new KeyboardEvent("keydown", { key: reason, bubbles: true }));
     send("pointerup", width + 40);
+    expect(release).toHaveBeenCalledExactlyOnceWith(1);
     expect(sidebar.sidebarResizeActive()).toBe(false);
     expect(sidebar.expanded()).toBe(width);
-    expect(native.width).toHaveBeenLastCalledWith(width, false, expect.any(Number));
+    if (IS_MAC) expect(native.width).toHaveBeenLastCalledWith(width, false, expect.any(Number));
+    else expect(native.width).not.toHaveBeenCalled();
     expect(native.set).not.toHaveBeenCalled();
   },
 );
+
+test("an external resize cancellation releases the handle for the next pointer", async () => {
+  const cursor = document.body.style.cursor;
+  const { handle, send, width } = await domDrag();
+  vi.spyOn(handle, "hasPointerCapture").mockReturnValue(true);
+  const release = vi.spyOn(handle, "releasePointerCapture").mockImplementation((pointerId) => {
+    send("lostpointercapture", width + 40, pointerId);
+  });
+  send("pointermove", width + 40);
+  await expect.poll(() => native.guide.mock.calls.at(-1)).toEqual([width + 40]);
+
+  native.resize.mockResolvedValueOnce(false);
+  sidebar.expandBriefly();
+  expect(sidebar.sidebarResizeActive()).toBe(false);
+  await expect.poll(() => native.guide.mock.calls.at(-1)).toEqual([null]);
+  expect(release).toHaveBeenCalledExactlyOnceWith(1);
+  expect(document.body.style.cursor).toBe(cursor);
+  expect(sidebar.expanded()).toBe(width);
+  expect(native.set).not.toHaveBeenCalled();
+
+  send("pointerdown", width, 2);
+  expect(handle.setPointerCapture).toHaveBeenLastCalledWith(2);
+  expect(sidebar.sidebarResizeActive()).toBe(true);
+  send("pointercancel", width, 2);
+});
