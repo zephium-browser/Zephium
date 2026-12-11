@@ -5890,7 +5890,7 @@ fn extension_button_menu_popup(
 #[tauri::command]
 #[specta::specta]
 #[allow(clippy::too_many_arguments)]
-fn sidebar_menu_popup(
+async fn sidebar_menu_popup(
     caller: WebviewWindow,
     app: tauri::AppHandle,
     x: f64,
@@ -5921,19 +5921,31 @@ fn sidebar_menu_popup(
     ) else {
         return false;
     };
-    let keymap = keymap_overrides(&app);
-    let Ok(menu) = build_sidebar_menu(
-        &app,
-        &keymap,
-        site_protected,
-        can_hide,
-        can_clear_data,
-        &extensions,
-        manage_extensions,
-    ) else {
+    let home = tauri::async_runtime::spawn_blocking(|| app_setting("tabs.home"))
+        .await
+        .ok()
+        .flatten();
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let handle = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            let shown = build_sidebar_menu(
+                &handle,
+                home.as_deref(),
+                site_protected,
+                can_hide,
+                can_clear_data,
+                &extensions,
+                manage_extensions,
+            )
+            .is_ok_and(|menu| caller.popup_menu_at(&menu, anchor).is_ok());
+            let _ = send.send(shown);
+        })
+        .is_err()
+    {
         return false;
-    };
-    caller.popup_menu_at(&menu, anchor).is_ok()
+    }
+    receive.await.unwrap_or(false)
 }
 
 /// The menu for the browser's own interface, in place of the engine's menu
@@ -6770,12 +6782,16 @@ struct TabMenuContext {
     media_only: bool,
 }
 
-/// The collapsed rail puts the whole navigation cluster first in its menu.
+/// The collapsed rail puts navigation first, with Home when it has a page.
 fn append_sidebar_navigation(
+    home: Option<&str>,
     mut append: impl FnMut(&'static str) -> tauri::Result<()>,
 ) -> tauri::Result<()> {
-    for id in ["nav.back", "nav.forward", "nav.reload", "nav.home"] {
+    for id in ["nav.back", "nav.forward", "nav.reload"] {
         append(id)?;
+    }
+    if home.and_then(zephium_core::preferences::home_page).is_some() {
+        append("nav.home")?;
     }
     Ok(())
 }
@@ -6785,7 +6801,7 @@ fn append_sidebar_navigation(
 /// of a page, offered where the page keeps any.
 fn build_sidebar_menu(
     handle: &tauri::AppHandle,
-    overrides: &std::collections::HashMap<String, String>,
+    home: Option<&str>,
     site_protected: Option<bool>,
     can_hide: bool,
     can_clear_data: bool,
@@ -6797,9 +6813,11 @@ fn build_sidebar_menu(
         PredefinedMenuItem,
     };
 
-    let resolved = zephium_core::commands::resolve(overrides);
+    let resolved = zephium_core::commands::resolve(&keymap_overrides(handle));
     let menu = Menu::new(handle)?;
-    append_sidebar_navigation(|id| menu.append(&build_command_menu_item(handle, &resolved, id)?))?;
+    append_sidebar_navigation(home, |id| {
+        menu.append(&build_command_menu_item(handle, &resolved, id)?)
+    })?;
     let compact = build_command_menu_item(handle, &resolved, SIDEBAR_COMPACT_COMMAND)?;
     let separator = PredefinedMenuItem::separator(handle)?;
 
@@ -9940,9 +9958,9 @@ mod tests {
     }
 
     #[test]
-    fn the_rail_menu_opens_with_the_full_navigation_cluster_in_order() {
+    fn the_rail_menu_keeps_navigation_in_order_and_only_offers_home_when_configured() {
         let mut items = Vec::new();
-        super::append_sidebar_navigation(|id| {
+        super::append_sidebar_navigation(Some("https://example.com/"), |id| {
             items.push(id);
             Ok(())
         })
@@ -9953,6 +9971,15 @@ mod tests {
                 zephium_core::commands::get(id).is_some(),
                 "collapsed sidebar menu references an unregistered command: {id}"
             );
+        }
+        for home in [None, Some(""), Some("not a URL")] {
+            let mut items = Vec::new();
+            super::append_sidebar_navigation(home, |id| {
+                items.push(id);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(items, ["nav.back", "nav.forward", "nav.reload"]);
         }
     }
 
