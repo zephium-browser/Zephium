@@ -163,3 +163,28 @@ test.each(["Escape", "blur"])(
     expect(native.set).not.toHaveBeenCalled();
   },
 );
+
+test("an external resize cancellation releases the handle for the next pointer", async () => {
+  const cursor = document.body.style.cursor;
+  const { handle, send, width } = await domDrag();
+  vi.spyOn(handle, "hasPointerCapture").mockReturnValue(true);
+  const release = vi.spyOn(handle, "releasePointerCapture").mockImplementation((pointerId) => {
+    send("lostpointercapture", width + 40, pointerId);
+  });
+  send("pointermove", width + 40);
+  await expect.poll(() => native.guide.mock.calls.at(-1)).toEqual([width + 40]);
+
+  native.resize.mockResolvedValueOnce(false);
+  sidebar.expandBriefly();
+  expect(sidebar.sidebarResizeActive()).toBe(false);
+  await expect.poll(() => native.guide.mock.calls.at(-1)).toEqual([null]);
+  expect(release).toHaveBeenCalledExactlyOnceWith(1);
+  expect(document.body.style.cursor).toBe(cursor);
+  expect(sidebar.expanded()).toBe(width);
+  expect(native.set).not.toHaveBeenCalled();
+
+  send("pointerdown", width, 2);
+  expect(handle.setPointerCapture).toHaveBeenLastCalledWith(2);
+  expect(sidebar.sidebarResizeActive()).toBe(true);
+  send("pointercancel", width, 2);
+});

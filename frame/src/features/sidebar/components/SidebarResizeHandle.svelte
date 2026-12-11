@@ -16,7 +16,7 @@
   } from "$session/sidebar-mode.svelte";
   import { commands } from "$shared/ipc/bindings";
   import { IS_MAC } from "$shared/platform";
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
 
   let { width, disabled = false }: { width: number; disabled?: boolean } = $props();
   let configuredRevision = claimSidebarResizeOwner();
@@ -95,6 +95,9 @@
     nativeGuide = false;
     document.body.style.cursor = previousCursor;
   }
+  $effect(() => {
+    if (!sidebarResizeActive()) untrack(releaseDrag);
+  });
   function handlePointerDown(event: PointerEvent) {
     if (drag || disabled || (nativeCapture && !isHidden()) || event.button !== 0) return;
     const target = event.currentTarget;
