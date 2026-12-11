@@ -2,7 +2,7 @@ import type { MediaView } from "./board/types";
 
 const VIDEO_ID = /^[\w-]{11}$/u;
 
-/** The video a YouTube address plays: watch, youtu.be and shorts links. */
+/** The single video a YouTube link identifies. Keep in sync with youtube_oembed::video_id. */
 export function youtubeId(url: string): string | null {
   let parsed: URL;
   try {
@@ -13,14 +13,17 @@ export function youtubeId(url: string): string | null {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
   const host = parsed.hostname.toLowerCase().replace(/^(www|m)\./u, "");
   const path = parsed.pathname.split("/").filter(Boolean);
-  const id =
-    host === "youtu.be"
-      ? path[0]
-      : host === "youtube.com" && path[0] === "watch"
-        ? parsed.searchParams.get("v")
-        : host === "youtube.com" && path[0] === "shorts"
-          ? path[1]
-          : null;
+  const [route, video] = path;
+  let id: string | null | undefined;
+  if (host === "youtu.be") id = route;
+  else if (host !== "youtube.com") return null;
+  else if (route === "watch") id = parsed.searchParams.get("v");
+  else if (route === "shorts") id = video;
+  else if (route === "live" || route === "embed") {
+    if (path.length !== 2 || parsed.pathname.includes("//")) return null;
+    if (route === "embed" && (video === "videoseries" || video === "live_stream")) return null;
+    id = video;
+  } else return null;
   return id && VIDEO_ID.test(id) ? id : null;
 }
 
@@ -76,7 +79,7 @@ function startOf(url: string): number | undefined {
   const parts = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/u.exec(value);
   if (!parts) return undefined;
   const seconds = Number(parts[1] ?? 0) * 3600 + Number(parts[2] ?? 0) * 60 + Number(parts[3] ?? 0);
-  return seconds > 0 ? seconds : undefined;
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined;
 }
 
 /**

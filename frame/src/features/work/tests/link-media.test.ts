@@ -4,7 +4,7 @@ import { environmentItems } from "../lib/project-environment";
 import type { WorkEnvironmentSnapshot } from "$shared/ipc/bindings";
 import type { MediaAssetV1 } from "$domain/resources";
 
-test("a video id comes from watch, youtu.be and shorts addresses only", () => {
+test("a video id comes from YouTube watch, short and shortened addresses", () => {
   const id = "dQw4w9WgXcQ";
   expect(youtubeId(`https://www.youtube.com/watch?v=${id}&t=4`)).toBe(id);
   expect(youtubeId(`https://m.youtube.com/watch?v=${id}`)).toBe(id);
@@ -13,6 +13,38 @@ test("a video id comes from watch, youtu.be and shorts addresses only", () => {
   expect(youtubeId("https://www.youtube.com/@channel")).toBeNull();
   expect(youtubeId(`https://notyoutube.com/watch?v=${id}`)).toBeNull();
   expect(youtubeId("https://youtu.be/short")).toBeNull();
+});
+
+test("a shared live video and a single-video embed use the same poster and keep their start", () => {
+  const id = "dQw4w9WgXcQ";
+  for (const url of [
+    `https://www.youtube.com/live/${id}?si=share&t=1m30s`,
+    `https://youtube.com/embed/${id}?start=90`,
+  ]) {
+    expect(youtubeId(url)).toBe(id);
+    expect(youtubeThumbnail(url)).toBe(`https://i.ytimg.com/vi/${id}/hqdefault.jpg`);
+    expect(linkVideo("link", url)).toMatchObject({ url, provider: "youtube", startSecs: 90 });
+  }
+});
+
+test("channel and playlist embeds stay ordinary links even when their names look like video ids", () => {
+  for (const url of [
+    "https://www.youtube.com/embed/videoseries?list=PLabcdefghijk",
+    "https://www.youtube.com/embed/live_stream?channel=some-channel",
+    "https://www.youtube.com/live/",
+    "https://www.youtube.com/live//dQw4w9WgXcQ",
+    "https://www.youtube.com/live/dQw4w9WgXcQ/other",
+    "https://www.youtube.com/embed/short",
+    "https://youtube.com.example/embed/dQw4w9WgXcQ",
+  ]) {
+    expect(linkVideo("link", url)).toBeNull();
+    expect(youtubeThumbnail(url)).toBeNull();
+  }
+});
+
+test("a timestamp outside the integer range cannot become a playback position", () => {
+  const url = `https://youtu.be/dQw4w9WgXcQ?start=${"9".repeat(340)}`;
+  expect(linkVideo("link", url)).not.toHaveProperty("startSecs");
 });
 
 test("a link's admitted picture is its image, never a media card of its own", () => {
