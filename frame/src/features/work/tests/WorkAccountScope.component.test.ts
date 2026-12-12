@@ -15,6 +15,37 @@ vi.mock("$shared/ipc/bindings", async () => {
 const profile = "00000000000000000000000001";
 const tabElement = "00000000000000000000000004";
 
+test("Enter in tab search leaves the draft for the composer to send", async () => {
+  const { screen, composer, environment, create, run } = await mountCanvas();
+  try {
+    await composer.fill("Not ready to send");
+    await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
+    const search = screen.getByRole("searchbox", { name: "Search tabs" });
+    await search.fill("Sprint");
+    const composing = new KeyboardEvent("keydown", {
+      key: "Enter",
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    expect(search.element().dispatchEvent(composing)).toBe(true);
+    await userEvent.keyboard("{Enter}");
+    await environment.flushComposer();
+    expect(create).not.toHaveBeenCalled();
+    await expect.element(search).toHaveValue("Sprint");
+    await expect.element(composer).toHaveValue("Not ready to send");
+
+    await userEvent.keyboard("{Escape}");
+    await composer.click();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => run.mock.calls.length).toBe(1);
+    expect(create.mock.calls.map(([text]) => text)).toEqual(["Not ready to send"]);
+  } finally {
+    await screen.unmount();
+    environment.dispose();
+  }
+});
+
 async function mountCanvas() {
   await page.viewport(1200, 800);
   const { workSession } = await import("$domain/work");

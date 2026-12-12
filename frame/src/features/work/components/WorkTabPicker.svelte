@@ -82,7 +82,16 @@
       </span>
     </label>{/if}
   <label class="search" for={id}>{m.work_env_search_tabs()}</label>
-  <input {id} type="search" bind:value={query} placeholder={m.work_env_search_tabs()} />
+  <!-- This picker can be inside the ask bar's form. Searching must never submit its draft. -->
+  <input
+    {id}
+    type="search"
+    bind:value={query}
+    placeholder={m.work_env_search_tabs()}
+    onkeydown={(event) => {
+      if (event.key === "Enter" && !event.isComposing) event.preventDefault();
+    }}
+  />
   <ul>
     {#each visible as tab (tab.id)}
       {@const attached = attachedTabIds.includes(tab.id)}
