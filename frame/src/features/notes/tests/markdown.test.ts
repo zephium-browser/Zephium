@@ -224,6 +224,15 @@ describe("a rewritten block", () => {
       });
       const written = writeBlock(node);
       expect(written).toBe("# a b");
+      const trailing = schema.nodeFromJSON({
+        type: "heading",
+        attrs: { level: 1 },
+        content: [
+          { type: "text", text: "a" },
+          { type: "hardBreak", attrs: { style } },
+        ],
+      });
+      expect(writeBlock(trailing)).toBe("# a");
       expect(meaning(written)).toEqual(
         semantic({
           type: "doc",
