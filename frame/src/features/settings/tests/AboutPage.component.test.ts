@@ -45,6 +45,7 @@ vi.mock("$domain/preferences", () => ({
     value: (key: string) => ({ "updates.auto-check": "true" })[key],
     aiEnabled: () => true,
     enabled: () => true,
+    unread: () => false,
     saving: () => false,
     saveFailed: () => false,
     set: vi.fn().mockResolvedValue(undefined),

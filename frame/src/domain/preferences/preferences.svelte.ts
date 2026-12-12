@@ -82,10 +82,11 @@ let pending = $state<PreferenceKey | null>(null);
 let failed = $state(false);
 let epoch = 0;
 let stop: (() => void) | null = null;
-let initialized = false;
+let initialized = $state(false);
 let initializing: Promise<void> | null = null;
 let lifetime: AbortController | null = null;
-const versions: Partial<Record<PreferenceKey, number>> = {};
+const versions = $state<Partial<Record<PreferenceKey, number>>>({});
+const reading = $state<Partial<Record<PreferenceKey, true>>>({});
 const shortcuts = $derived.by(() => {
   const stored = values["search.shortcuts"];
   if (!stored) return shortcutDefaults;
@@ -99,6 +100,8 @@ export const searchShortcuts = () => shortcuts;
 export const value = (key: PreferenceKey) => values[key];
 export const saving = () => pending !== null;
 export const saveFailed = () => failed;
+export const unread = (key: PreferenceKey) => initialized && versions[key] === undefined;
+export const retrying = (key: PreferenceKey) => reading[key] === true;
 /** AI: models, agents and dictation. Off, no AI surface is shown. */
 export const aiEnabled = () => values["ai.enabled"] !== "false";
 export type Feature = "work" | "notes" | "tasks" | "time";
@@ -217,8 +220,25 @@ export function dispose() {
   for (const key of Object.keys(defaults) as PreferenceKey[]) {
     values[key] = defaults[key];
     delete versions[key];
+    delete reading[key];
   }
 }
+/** A startup fallback is not the stored choice. Retry only when a row needs it. */
+export async function retryRead(key: PreferenceKey) {
+  if (!unread(key) || retrying(key) || pending === key) return;
+  const generation = epoch;
+  reading[key] = true;
+  try {
+    const result = await observe(commands.settingGet(key), STARTUP_TIMEOUT_MS, lifetime?.signal);
+    if (generation === epoch && result.state === "received" && unread(key) && pending !== key)
+      apply(key, result.value ?? defaults[key]);
+  } catch {
+    // A synchronous transport failure leaves the row available for another try.
+  } finally {
+    if (generation === epoch) delete reading[key];
+  }
+}
+
 export async function set(key: PreferenceKey, next: string) {
   if (!initialized) {
     failed = true;

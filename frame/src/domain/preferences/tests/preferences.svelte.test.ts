@@ -187,6 +187,86 @@ describe("preference observation lifecycle", () => {
     expect(preferences.value("ui.accent")).toBe("sage");
     preferences.dispose();
   });
+  it("can retry a timed-out read without accepting an old answer or overwriting a live change", async () => {
+    platform.IS_WINDOWS = true;
+    const preferences = await import("../preferences.svelte");
+    const key = "tabs.new-position";
+    let startupReply!: (value: string) => void;
+    native.get.mockImplementation((name: string) =>
+      name === key
+        ? new Promise<string>((resolve) => {
+            startupReply = resolve;
+          })
+        : Promise.resolve(null),
+    );
+    const startup = preferences.init();
+    await vi.advanceTimersByTimeAsync(2000);
+    await startup;
+    expect(preferences.unread(key)).toBe(true);
+    expect(preferences.unread("tabs.automatic-pip")).toBe(false);
+    startupReply("after-current");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(preferences.unread(key)).toBe(true);
+
+    native.get.mockImplementationOnce(() => new Promise(() => {}));
+    const failed = preferences.retryRead(key);
+    expect(preferences.retrying(key)).toBe(true);
+    await preferences.retryRead(key);
+    expect(native.get.mock.calls.filter(([name]) => name === key)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    await failed;
+    expect(preferences.unread(key)).toBe(true);
+    let resolve!: (value: string) => void;
+    native.get.mockImplementationOnce(
+      () =>
+        new Promise<string>((done) => {
+          resolve = done;
+        }),
+    );
+    const retry = preferences.retryRead(key);
+    native.listener?.({ payload: "preference.tabs.new-position=after-current" });
+    resolve("end");
+    await retry;
+    expect(preferences.unread(key)).toBe(false);
+    expect(preferences.value(key)).toBe("after-current");
+    native.get.mockClear();
+    await preferences.retryRead(key);
+    expect(native.get).not.toHaveBeenCalled();
+    expect(native.set).not.toHaveBeenCalled();
+    preferences.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("retires a retry with its document", async () => {
+    const preferences = await import("../preferences.svelte");
+    const key = "tabs.automatic-pip";
+    native.get.mockImplementation(async (name: string) => {
+      if (name === key) throw new Error("transport");
+      return null;
+    });
+    await preferences.init();
+    expect(preferences.unread(key)).toBe(true);
+    let finish!: (value: string) => void;
+    native.get.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const retry = preferences.retryRead(key);
+    preferences.dispose();
+    await retry;
+    await preferences.init();
+    finish("false");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(preferences.unread(key)).toBe(true);
+    native.get.mockResolvedValueOnce(null);
+    await preferences.retryRead(key);
+    expect(preferences.unread(key)).toBe(false);
+    expect(preferences.value(key)).toBe("true");
+    preferences.dispose();
+  });
+
   it("cannot leave a hung readback pending forever", async () => {
     const preferences = await import("../preferences.svelte");
     await preferences.init();
