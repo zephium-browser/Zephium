@@ -104,6 +104,13 @@ describe("a computer part's view", () => {
     expect(errorLine("warming up\nerror[E0425]: cannot find value `x`\n")).toBe(
       "error[E0425]: cannot find value `x`",
     );
+    // Python names its failures too: unittest's section lines and pytest's
+    // ERROR line for a collection error.
+    expect(firstFailure("FAIL: test_b (test_p.T)")).toBe("test_b");
+    expect(firstFailure("ERROR: test_c (test_p.T)")).toBe("test_c");
+    expect(firstFailure("ERROR tests/test_api.py::test_login - ImportError")).toBe(
+      "tests/test_api.py::test_login",
+    );
   });
 });
 
