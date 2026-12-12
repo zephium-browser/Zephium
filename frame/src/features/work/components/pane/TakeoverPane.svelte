@@ -11,6 +11,7 @@
     bounds,
     page,
     error = null,
+    closing = false,
     onregion,
     oncontinue,
     onclose,
@@ -21,6 +22,7 @@
     bounds: DOMRect;
     page: HumanPage;
     error?: string | null;
+    closing?: boolean;
     /** The well in window logical points, or null while it is not stable. */
     onregion: (rect: PaneRect | null) => void;
     /** The page is the person's session either way; the value only closes the old contract. */
@@ -31,7 +33,6 @@
   let rect = $state.raw<PaneRect>(untrack(() => paneGeometry(bounds)));
   let heading = $state<HTMLElement>();
   let well = $state<HTMLElement>();
-  let closing = $state(false);
   const handingBack = $derived(page.phase === "continuing");
   const presented = $derived(page.phase === "presented");
   const countdown = $derived(countdownLabel(page.remaining));
@@ -92,9 +93,7 @@
     heading?.focus({ preventScroll: true });
   });
   function close() {
-    if (closing) return;
-    closing = true;
-    onclose();
+    if (!closing) onclose();
   }
   type Drag = {
     kind: "move" | "resize";
@@ -192,15 +191,16 @@
         <Button
           variant="primary"
           size="compact"
-          disabled={!page.canContinue}
+          disabled={closing || !page.canContinue}
           onclick={() => oncontinue("anonymous")}>{m.work_human_continue()}</Button
         >
-        <Button size="compact" onclick={close}>{m.work_human_release()}</Button>
-        <span class="skip">{m.work_human_release_help()}</span>
+        <Button size="compact" pending={closing} onclick={close}>{m.work_human_release()}</Button>
+        {#if error}<span class="failed" role="alert">{error}</span>
+        {:else}<span class="skip">{m.work_human_release_help()}</span>{/if}
       </div>
     {/if}
     {#if remembers(page) && !handingBack}<p class="kept">{m.work_human_remembers()}</p>{/if}
-    {#if error}<p class="failed" role="alert">{error}</p>{/if}
+    {#if handingBack && error}<p class="failed" role="alert">{error}</p>{/if}
   </div>
   <div
     bind:this={well}
@@ -330,10 +330,14 @@
     gap: 8px;
   }
 
-  .skip {
+  .skip,
+  .actions .failed {
     min-inline-size: 0;
-    color: var(--color-faint);
     font-size: var(--text-caption);
+  }
+
+  .skip {
+    color: var(--color-faint);
   }
 
   .well {
