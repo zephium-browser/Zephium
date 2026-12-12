@@ -21,7 +21,6 @@ import {
   admitProjection,
   commandId,
   sameProjection,
-  newerRevision,
   validRevision,
   AGENT_GRANT,
   AGENT_LIMITS,
@@ -444,34 +443,15 @@ export class WorkSession {
       failure === "conflict" ? "conflict" : failure === "outcome_unknown" ? "unknown" : "rejected";
   }
   /** Pending means queued. The native worker can still refuse before creating an execution. */
-  runStatus(work: string, operation: OperationObservation, objective: string): RunAdmission {
+  runStatus(work: string, operation: OperationObservation): RunAdmission {
     const { input, state } = operation;
     if (operation.profile !== this.profile || input.kind !== "run" || input.command.work !== work)
       return { kind: "unknown", operation };
-    if (state.kind === "pending" || runFailure(operation) === "outcome_unknown") {
-      if (state.kind === "pending" && state.work !== work) return { kind: "unknown", operation };
-      const projection = this.projection;
-      const plan = projection?.work.plan;
-      // Match the native plan's basis, the execution it authorized and the original words.
-      if (
-        projection?.work.profile === this.profile &&
-        projection.work.id === work &&
-        plan &&
-        plan.basis_revision === input.command.expected_revision &&
-        newerRevision(plan.revision, plan.basis_revision) &&
-        projection.executions.some(
-          (fact) =>
-            fact.authorization === "user_directed_agent" &&
-            fact.spec.request === objective &&
-            fact.spec.plan_revision === plan.revision &&
-            newerRevision(fact.approved_revision, plan.revision) &&
-            (fact.approved_revision === projection.work.revision ||
-              newerRevision(projection.work.revision, fact.approved_revision)),
-        )
-      )
-        return { kind: "accepted" };
-      return { kind: state.kind === "pending" ? "pending" : "unknown", operation };
-    }
+    // A different window can run the same revision and words with different context.
+    // Only the observation for this operation can confirm admission.
+    if (state.kind === "pending")
+      return { kind: state.work === work ? "pending" : "unknown", operation };
+    if (runFailure(operation) === "outcome_unknown") return { kind: "unknown", operation };
     return { kind: runAccepted(operation) ? "accepted" : "refused" };
   }
   async run(
@@ -480,10 +460,9 @@ export class WorkSession {
   ): Promise<RunAdmission> {
     const scope = this.continuationScope();
     if (!scope) return { kind: "refused" };
-    const objective = this.projection!.work.objective;
     const { operation } = await this.beginRun(scope, context, options);
     if (!operation) return { kind: "refused" };
-    const admission = this.runStatus(scope.work, operation, objective);
+    const admission = this.runStatus(scope.work, operation);
     if (admission.kind === "accepted" && this.sameContinuation(scope) && !this.pending) {
       this.delivery = "ready";
       this.failure = null;
@@ -491,8 +470,8 @@ export class WorkSession {
     return admission;
   }
   /** A background status update can resolve the same lost reply as a manual refresh. */
-  observeRun(work: string, operation: OperationObservation, objective: string): RunAdmission {
-    const admission = this.runStatus(work, operation, objective);
+  observeRun(work: string, operation: OperationObservation): RunAdmission {
+    const admission = this.runStatus(work, operation);
     if (
       this.unconfirmedRun === operation.id &&
       this.selected === work &&
@@ -508,16 +487,12 @@ export class WorkSession {
     }
     return admission;
   }
-  async reconcileRun(
-    work: string,
-    operation: OperationObservation,
-    objective: string,
-  ): Promise<RunAdmission> {
+  async reconcileRun(work: string, operation: OperationObservation): Promise<RunAdmission> {
     const scope = this.continuationScope();
     await this.operations.reconcile();
     return scope && this.sameContinuation(scope)
-      ? this.observeRun(work, operation, objective)
-      : this.runStatus(work, operation, objective);
+      ? this.observeRun(work, operation)
+      : this.runStatus(work, operation);
   }
   private async beginRun(
     scope: ContinuationScope,

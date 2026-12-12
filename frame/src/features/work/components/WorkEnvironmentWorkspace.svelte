@@ -2251,7 +2251,17 @@
     const steering = activeExecution;
     const includeTabs = openTabs;
     const selection = selectedIds;
+    const pages = selection.flatMap((id) => {
+      const ref = snapshot?.elements.find((item) => item.id === id)?.reference;
+      if (ref?.kind !== "browser") return [];
+      const url = tabs.find((tab) => tab.id === ref.tab)?.url;
+      return [{ id, tab: ref.tab, url }];
+    });
     const skill = startSkill;
+    const askAgain = () => {
+      const updated = owner.composer;
+      changedDraft = () => owner === session && here() && owner.composer === updated;
+    };
     const canSend = () => {
       if (owner !== session || !here() || !aiEnabled || busy || owner.objectiveSubmission)
         return false;
@@ -2262,8 +2272,7 @@
         selection.length !== selectedIds.length ||
         selection.some((id, index) => id !== selectedIds[index])
       ) {
-        const updated = owner.composer;
-        changedDraft = () => owner === session && here() && owner.composer === updated;
+        askAgain();
         return false;
       }
       return (
@@ -2283,6 +2292,19 @@
       if (!canSend() || !submitted || submitted.text !== draft) return;
       // Resolve revisions after saves, using only the cards selected at Send.
       const context = selectContext(selection, includeTabs, referencesCanvasBlock(draft));
+      if (
+        pages.some(({ id, tab, url }) => {
+          const ref = snapshot?.elements.find((item) => item.id === id)?.reference;
+          return (
+            !url ||
+            ref?.kind !== "browser" ||
+            ref.tab !== tab ||
+            tabs.find((item) => item.id === tab)?.url !== url ||
+            !context?.items.some((item) => item.element === id)
+          );
+        })
+      )
+        return askAgain();
       if (current) {
         openTabs = false;
         // Only native admission permits clearing these durable words.
@@ -2335,7 +2357,7 @@
     const work = owner.objectiveToAttach;
     if (objectivePending || !held?.operation || !work || draftSession.profile !== owner.profile)
       return;
-    const result = draftSession.observeRun(work, held.operation, held.objective);
+    const result = draftSession.observeRun(work, held.operation);
     if (result.kind === "accepted" || result.kind === "refused")
       untrack(() => void settleRequest(owner, held, result));
   });
@@ -2417,11 +2439,7 @@
       let admission;
       if (submission.operation) {
         if (!owner.objectiveToAttach) return;
-        admission = await current.reconcileRun(
-          owner.objectiveToAttach,
-          submission.operation,
-          submission.objective,
-        );
+        admission = await current.reconcileRun(owner.objectiveToAttach, submission.operation);
       } else {
         if (!owner.objectiveToAttach) {
           const created = await current.create(submission.objective, submission.command);

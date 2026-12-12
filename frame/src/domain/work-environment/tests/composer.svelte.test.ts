@@ -65,6 +65,25 @@ test("competing documents cannot replace newer durable words or clear a later re
   expect(first.text).toBe("first saved words");
 });
 
+test("a late start cannot cancel the next draft's scheduled save", async () => {
+  vi.useFakeTimers();
+  const native = store();
+  const composer = new WorkComposer(profile, space, native.call);
+  try {
+    composer.set("accepted request");
+    const submitted = (await composer.prepare())!;
+    composer.set("another draft");
+    await vi.advanceTimersByTimeAsync(450);
+    expect(await composer.clear(submitted)).toBe(true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(native.read().text).toBe("another draft");
+    expect(composer.disposable).toBe(true);
+  } finally {
+    composer.forget();
+    vi.useRealTimers();
+  }
+});
+
 test("submission flushes exact text and a late successful clear preserves new keystrokes", async () => {
   const native = store();
   const composer = new WorkComposer(profile, space, native.call);

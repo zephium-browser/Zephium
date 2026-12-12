@@ -545,20 +545,19 @@ test("a first run with a lost reply can only be confirmed by its own operation",
   await session.open(work);
   const admission = await session.run();
   const operation = session.operations.latest(work, "run")!;
-  const text = session.projection!.work.objective;
   expect(admission).toEqual({ kind: "unknown", operation });
-  expect(await session.reconcileRun(work, operation, text)).toEqual(admission);
+  expect(await session.reconcileRun(work, operation)).toEqual(admission);
   state = { kind: "pending", work };
-  expect(await session.reconcileRun(otherWork, operation, text)).toEqual(admission);
-  expect(await session.reconcileRun(work, operation, text)).toEqual({ kind: "pending", operation });
+  expect(await session.reconcileRun(otherWork, operation)).toEqual(admission);
+  expect(await session.reconcileRun(work, operation)).toEqual({ kind: "pending", operation });
   const foreign = { id: operation.id, input: operation.input, profile: "other", state };
-  expect(session.runStatus(work, foreign, text)).toEqual({ kind: "unknown", operation: foreign });
+  expect(session.runStatus(work, foreign)).toEqual({ kind: "unknown", operation: foreign });
   expect(session.delivery).toBe("unknown");
   state = {
     kind: "settled",
     response: response({ kind: "projection", projection: projection("3") }),
   };
-  expect(await session.reconcileRun(work, operation, text)).toEqual({ kind: "accepted" });
+  expect(await session.reconcileRun(work, operation)).toEqual({ kind: "accepted" });
   expect(session.delivery).toBe("ready");
   expect(session.failure).toBeNull();
   expect(native.begin).toHaveBeenCalledOnce();
@@ -579,9 +578,8 @@ test("a settled unknown outcome still holds the first run", async () => {
   await session.open(work);
   const admission = await session.run();
   const operation = session.operations.latest(work, "run")!;
-  const text = session.projection!.work.objective;
   expect(admission).toEqual({ kind: "unknown", operation });
-  expect(await session.reconcileRun(work, operation, text)).toEqual(admission);
+  expect(await session.reconcileRun(work, operation)).toEqual(admission);
   expect(native.begin).toHaveBeenCalledOnce();
   session.dispose();
 });

@@ -126,6 +126,8 @@ export class WorkComposer {
   }
   clear(submitted: ComposerSubmission): Promise<boolean> {
     if (this.retired) return Promise.resolve(false);
+    if (this.generation !== submitted.generation || this.text !== submitted.text)
+      return Promise.resolve(true);
     clearTimeout(this.timer);
     if (this.writing) return this.writing.then((okay) => okay && this.clear(submitted));
     const task = this.clearAcknowledged(submitted);
@@ -136,8 +138,6 @@ export class WorkComposer {
     return task;
   }
   private async clearAcknowledged(submitted: ComposerSubmission): Promise<boolean> {
-    if (this.retired) return false;
-    if (this.generation !== submitted.generation || this.text !== submitted.text) return true;
     if (this.revision !== submitted.revision) return false;
     this.attempt = {
       expected: submitted.revision,

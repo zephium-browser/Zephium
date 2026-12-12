@@ -228,6 +228,53 @@ async function selectTab(container: Element) {
   await expect.element(card()!).toHaveClass("selected");
 }
 
+test.each(["navigation", "closed tab", "title change"] as const)(
+  "a selected page keeps its address during a save (%s)",
+  async (change) => {
+    const { screen, composer, environment, snapshot, create, run } = await mountCanvas();
+    const prepare = environment.prepareComposer.bind(environment);
+    let finish!: () => void;
+    const wait = new Promise<void>((resolve) => (finish = resolve));
+    const save = vi.spyOn(environment, "prepareComposer").mockImplementationOnce(async () => {
+      const draft = await prepare();
+      await wait;
+      return draft;
+    });
+    try {
+      await selectTab(screen.container);
+      await composer.fill("Use the selected page");
+      const send = screen.getByRole("button", { name: "Send", exact: true });
+      await send.click();
+      await expect.poll(() => save.mock.calls.length).toBe(1);
+      const page = tabFixture({
+        id: "tab-1",
+        title: "Renamed",
+        url:
+          change === "navigation"
+            ? "https://example.com/other"
+            : "https://app.notion.com/p/Sprint-42",
+      });
+      await screen.rerender({ tabs: change === "closed tab" ? [] : [page] });
+      finish();
+      if (change === "title change") {
+        await expect.poll(() => run.mock.calls.length).toBe(1);
+        expect(run.mock.calls[0]![0]).toMatchObject({ environment: snapshot.id, items: [tabItem] });
+        return;
+      }
+      await environment.flushComposer();
+      await new Promise(requestAnimationFrame);
+      expect(create).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+      await expect.element(composer).toHaveValue("Use the selected page");
+      await expect.element(screen.getByText("Draft changed. Send again when ready.")).toBeVisible();
+    } finally {
+      finish();
+      await screen.unmount();
+      environment.dispose();
+    }
+  },
+);
+
 test("a card selected during a save needs a new Send", async () => {
   const { screen, composer, environment, snapshot, create, run } = await mountCanvas();
   const prepare = environment.prepareComposer.bind(environment);
@@ -476,7 +523,7 @@ test.each(["edited", "started"] as const)(
 );
 
 test.each(["pending", "unknown"] as const)(
-  "a run with %s status releases the composer only when the matching request is on the canvas",
+  "a %s start needs its own reply even when another run used the same words",
   async (kind) => {
     const { screen, composer, environment, objective, operation } = await mountCanvas();
     operation.mockImplementationOnce(async (input) => ({
@@ -486,6 +533,7 @@ test.each(["pending", "unknown"] as const)(
       state: kind === "pending" ? { kind, work: "objective" } : { kind },
     }));
     try {
+      await selectTab(screen.container);
       await composer.fill("Run these words");
       const field = composer.element();
       await screen.getByRole("button", { name: "Send", exact: true }).click();
@@ -511,7 +559,24 @@ test.each(["pending", "unknown"] as const)(
       };
       await new Promise(requestAnimationFrame);
       expect(environment.composer).toBe("Run these words");
+      // The projection has matching words and revision but no identity for our submission.
       objective.projection = { ...current, work, executions: [matching] };
+      await new Promise(requestAnimationFrame);
+      const held = environment.objectiveSubmission;
+      expect(held?.context?.items).toEqual([tabItem]);
+      expect(held?.operation?.id).toBe("waiting");
+      await expect.element(field).toHaveValue("Run these words");
+      vi.spyOn(objective.operations, "reconcile").mockImplementationOnce(async () => {
+        held!.operation!.state = {
+          kind: "settled",
+          response: {
+            version: 1,
+            profile,
+            reply: { kind: "projection", projection: objective.projection! },
+          },
+        };
+      });
+      await screen.getByRole("button", { name: "Refresh current state" }).click();
       await expect.poll(() => environment.objectiveSubmission).toBeNull();
       await expect.element(field).toBeEnabled();
       await expect.element(field).toHaveValue("");
