@@ -303,23 +303,29 @@ const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Returning to 
 /// Reads a request head, however the browser splits it across writes, and
 /// returns the target path on its request line.
 async fn read_request_target(socket: &mut tokio::net::TcpStream) -> Option<String> {
-    let mut head = Vec::new();
+    let mut head = [0u8; 8192];
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    let mut chunk = [0u8; 1024];
-    while head.len() < 8192 && !head.windows(4).any(|window| window == b"\r\n\r\n") {
-        let read = match tokio::time::timeout_at(deadline, socket.read(&mut chunk)).await {
-            Ok(Ok(read)) if read > 0 => read,
-            // A silent or stalled client is answered from what already arrived.
-            _ => break,
-        };
-        head.extend_from_slice(&chunk[..read]);
+    let mut used = 0;
+    while used < head.len() {
+        let read = tokio::time::timeout_at(deadline, socket.read(&mut head[used..]))
+            .await
+            .ok()?
+            .ok()?;
+        if read == 0 {
+            return None;
+        }
+        let start = used.saturating_sub(1);
+        used += read;
+        if let Some(end) = head[start..used]
+            .windows(2)
+            .position(|pair| pair == b"\r\n")
+        {
+            let line = std::str::from_utf8(&head[..start + end]).ok()?;
+            let (target, version) = line.strip_prefix("GET ")?.split_once(' ')?;
+            return matches!(version, "HTTP/1.0" | "HTTP/1.1").then(|| target.to_owned());
+        }
     }
-    let head = String::from_utf8_lossy(&head);
-    head.lines()
-        .next()
-        .and_then(|line| line.strip_prefix("GET "))
-        .and_then(|rest| rest.split(' ').next())
-        .map(str::to_owned)
+    None
 }
 
 /// Waits for the one redirect to `/callback` and answers it with a short page.
@@ -428,6 +434,21 @@ mod tests {
             "not a url",
         ] {
             assert!(!valid_url(bad), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn incomplete_and_overlong_request_lines_are_rejected() {
+        for suffix in [String::new(), "a".repeat(8192) + " HTTP/1.1\r\n"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let line = format!("GET /callback?state=xyz&code=abc{suffix}");
+            client.write_all(line.as_bytes()).await.unwrap();
+            client.shutdown().await.unwrap();
+            assert!(read_request_target(&mut socket).await.is_none());
         }
     }
 
