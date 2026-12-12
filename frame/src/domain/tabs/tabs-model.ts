@@ -31,11 +31,15 @@ export function initialItemsState(): ItemsState {
 export class TabProjectionModel {
   #state: ItemsState;
   #appliedGlobalRevision: string;
+  /** The newest snapshot or presentation, the projections that name the
+   *  active tab; tab deltas do not. */
+  #activeRevision: string;
   readonly #appliedTabRevisions = new Map<string, string>();
 
   constructor(initial: ItemsState = initialItemsState()) {
     this.#state = initial;
     this.#appliedGlobalRevision = initial.projection_revision;
+    this.#activeRevision = initial.projection_revision;
     for (const tab of initial.tabs) {
       this.#appliedTabRevisions.set(tab.id, tab.projection_revision);
     }
@@ -49,6 +53,7 @@ export class TabProjectionModel {
     if (candidate.projection_revision <= this.#appliedGlobalRevision) return false;
 
     this.#appliedGlobalRevision = candidate.projection_revision;
+    this.#activeRevision = candidate.projection_revision;
     for (const tab of candidate.tabs) {
       const previous = this.#appliedTabRevisions.get(tab.id);
       if (previous === undefined || tab.projection_revision > previous) {
@@ -82,9 +87,11 @@ export class TabProjectionModel {
     // A presentation carries the active tab as it was when it was sent. One
     // that arrives after a newer snapshot (a page restored on the way out of
     // Settings, then a new tab opened) still brings its tab up to date, but
-    // the snapshot's choice of tab stands.
-    const current = tab.projection_revision > this.#appliedGlobalRevision;
+    // the newer choice of tab stands. Only a snapshot or another presentation
+    // chooses a tab, so a tab delta in between does not make this one stale.
+    const current = tab.projection_revision > this.#activeRevision;
     if (!this.#admitTabRevision(tab)) return false;
+    if (current) this.#activeRevision = tab.projection_revision;
 
     const index = this.#state.tabs.findIndex((candidate) => candidate.id === tab.id);
     const tabs = this.#state.tabs.slice();

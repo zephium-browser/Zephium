@@ -207,6 +207,27 @@ describe("tab projection admission", () => {
     expect(model.value.tabs[0]).toBe(newest);
   });
 
+  it("keeps a presentation's active tab when only a tab delta is newer", () => {
+    const model = new TabProjectionModel(snapshot(3, [tab("a", 1), tab("b", 2), tab("c", 1)], "a"));
+    // A tab delta advances the global projection floor, but it says nothing
+    // about which tab is active.
+    expect(model.applyTab(tab("b", 8, { title: "Changed" }))).toBe(true);
+
+    const presented = tab("a", 6, { title: "Presented" });
+    // Sent after the snapshot the frame holds, so its active tab is still the
+    // newest one said, though older than the delta.
+    expect(model.applyPresentation({ tab: presented, active: "b" })).toBe(true);
+    expect(model.value.active).toBe("b");
+    expect(model.value.tabs.find((candidate) => candidate.id === "a")).toBe(presented);
+    expect(model.value.tabs.find((candidate) => candidate.id === "b")?.title).toBe("Changed");
+
+    const older = tab("c", 5, { title: "Older" });
+    // An older presentation still updates its tab, but takes back no active tab.
+    expect(model.applyPresentation({ tab: older, active: "c" })).toBe(true);
+    expect(model.value.active).toBe("b");
+    expect(model.value.tabs.find((candidate) => candidate.id === "c")).toBe(older);
+  });
+
   it("rejects an older snapshot after a newer tab delta advances the global floor", () => {
     const model = new TabProjectionModel(snapshot(3, [tab("a", 1)], "a"));
     expect(model.applyTab(tab("a", 8))).toBe(true);
