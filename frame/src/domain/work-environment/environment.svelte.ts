@@ -22,7 +22,7 @@ import { onDraftsForgotten } from "$shared/lib/drafts";
 import { WorkComposer, type ComposerSubmission } from "./composer.svelte";
 import { SvelteMap } from "svelte/reactivity";
 
-type Applied = (snapshot: WorkEnvironmentSnapshot) => void;
+type Applied = (snapshot: WorkEnvironmentSnapshot, appliedRevision: string) => void;
 type Pending = Extract<WorkEnvironmentCall, { kind: "command" | "checkpoint" }>;
 /** Profile/Space-scoped native projections plus document-lifetime unresolved operands. */
 export class WorkEnvironmentSession {
@@ -541,6 +541,9 @@ export class WorkEnvironmentSession {
       reply.reply.kind === "applied" &&
       reply.reply.command === pending.command &&
       validRevision(reply.reply.applied_revision) &&
+      (pending.intent.kind !== "edit" ||
+        (validRevision(pending.intent.expected) &&
+          BigInt(reply.reply.applied_revision) === BigInt(pending.intent.expected) + 1n)) &&
       validRevision(reply.reply.applied_view_revision) &&
       validRevision(reply.reply.snapshot.revision) &&
       validRevision(reply.reply.snapshot.view.revision) &&
@@ -554,9 +557,8 @@ export class WorkEnvironmentSession {
       const applied = this.applied;
       this.applied = undefined;
       this.pending = null;
-      // A replay may include later edits. Only the exact receipt identifies what we added.
-      if (reply.reply.snapshot.revision === reply.reply.applied_revision)
-        applied?.(reply.reply.snapshot);
+      // A replay returns the current snapshot and the original command's revision.
+      applied?.(reply.reply.snapshot, reply.reply.applied_revision);
       if (this.viewDraft && this.viewDraft.expected !== reply.reply.snapshot.view.revision) {
         this.delivery = "conflict";
         this.failure = "conflict";

@@ -1902,6 +1902,7 @@
   "work_request_waiting": "Aguardando confirmação. Você pode editar o rascunho ou trabalhar em outra tela.",
   "work_request_changed": "O rascunho mudou. Envie de novo quando estiver pronto.",
   "work_request_items_missing": "Alguns itens selecionados mudaram ou estão indisponíveis.",
+  "work_request_links_kept": "Algumas conexões podem ter sido alteradas em outro lugar. Elas permanecerão na tela.",
   "work_request_remove_missing": "Remover itens afetados",
   "work_continue_sending": "Continuar o envio",
   "work_return_to_request": "Voltar à solicitação",

@@ -1902,6 +1902,7 @@
   "work_request_waiting": "仍在等待确认。你可以编辑草稿或在其他画布上工作。",
   "work_request_changed": "草稿已更改。准备好后请重新发送。",
   "work_request_items_missing": "部分所选项目已更改或不可用。",
+  "work_request_links_kept": "某些连接可能已在别处更改。这些连接将保留在画布上。",
   "work_request_remove_missing": "移除受影响的项目",
   "work_continue_sending": "继续发送",
   "work_return_to_request": "返回请求",

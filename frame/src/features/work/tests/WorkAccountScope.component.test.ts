@@ -150,7 +150,7 @@ async function mountCanvas() {
         relations: current.relations?.filter((link) => link.id !== edit.relation),
       };
     }
-    applied?.(environment.snapshot!);
+    applied?.(environment.snapshot!, environment.snapshot!.revision);
     return true;
   });
   const screen = await render(WorkEnvironmentWorkspace, {
@@ -357,6 +357,83 @@ test("a removed request card and its links are restored before resuming", async 
   await screen.unmount();
   environment.dispose();
 });
+
+test.each(["rename", "replacement"] as const)(
+  "a link receipt replayed after a %s only removes a connection it can identify",
+  async (change) => {
+    const { screen, composer, environment, operation } = await mountCanvas();
+    const edit = vi.mocked(environment.edit);
+    const apply = edit.getMockImplementation()!;
+    edit.mockImplementation((mutation, applied) =>
+      mutation.kind === "relate"
+        ? WorkEnvironmentSession.prototype.edit.call(environment, mutation, applied)
+        : apply(mutation, applied),
+    );
+    const call = native.call.getMockImplementation()!;
+    const commands: string[] = [];
+    native.call.mockImplementation(async (owner: string, input: WorkCallV1) => {
+      if (input.kind !== "environment" || input.request.kind !== "command")
+        return call(owner, input);
+      commands.push(input.request.command);
+      if (commands.length === 1) throw new Error("lost receipt");
+      const current = environment.snapshot!;
+      const issued = BigInt(current.revision) + 1n;
+      return {
+        version: 1,
+        profile,
+        reply: {
+          kind: "environment",
+          reply: {
+            kind: "applied",
+            command: input.request.command,
+            applied_revision: String(issued),
+            applied_view_revision: current.view.revision,
+            replayed: true,
+            snapshot: {
+              ...current,
+              title: change === "rename" ? "Renamed" : current.title,
+              revision: String(issued + (change === "rename" ? 1n : 2n)),
+              relations: [
+                {
+                  id: "observed-link",
+                  from: "request-card",
+                  to: tabElement,
+                  kind: "uses",
+                  origin: { kind: "user" },
+                },
+              ],
+            },
+          },
+        },
+      };
+    });
+    try {
+      await selectTab(screen.container);
+      await composer.fill("Look at this tab");
+      await screen.getByRole("button", { name: "Send", exact: true }).click();
+      await expect.poll(() => environment.delivery).toBe("unknown");
+      expect(await environment.retry()).toBe(true);
+      expect(commands).toEqual([commands[0], commands[0]]);
+      await screen.rerender({
+        tabs: [tabFixture({ id: "tab-1", url: "https://example.test/other" })],
+      });
+      const remove = screen.getByRole("button", { name: "Remove affected items" });
+      await expect.element(remove).toBeEnabled();
+      const warning = screen.getByText("Some connections may have changed elsewhere.");
+      if (change === "replacement") await expect.element(warning).toBeVisible();
+      else expect(warning.query()).toBeNull();
+      await remove.click();
+      await expect.element(screen.getByRole("button", { name: "Continue sending" })).toBeEnabled();
+      expect(environment.snapshot?.relations?.map((link) => link.id)).toEqual(
+        change === "rename" ? [] : ["observed-link"],
+      );
+      expect(operation).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+      environment.dispose();
+    }
+  },
+);
 
 test("removing a changed tab drops only this request's link before retry", async () => {
   const { screen, composer, environment, objective, operation } = await mountCanvas();

@@ -1902,6 +1902,7 @@
   "work_request_waiting": "確認を待っています。下書きを編集したり、別のキャンバスで作業したりできます。",
   "work_request_changed": "下書きが変更されました。準備ができたらもう一度送信してください。",
   "work_request_items_missing": "選択した項目の一部が変更されたか、利用できなくなりました。",
+  "work_request_links_kept": "一部の接続は別の場所で変更された可能性があるため、キャンバスに残ります。",
   "work_request_remove_missing": "該当する項目を除外",
   "work_continue_sending": "送信を再開",
   "work_return_to_request": "リクエストに戻る",

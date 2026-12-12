@@ -1902,6 +1902,7 @@
   "work_request_waiting": "En attente de confirmation. Vous pouvez modifier le brouillon ou travailler sur un autre canevas.",
   "work_request_changed": "Le brouillon a changé. Renvoyez-le quand il sera prêt.",
   "work_request_items_missing": "Certains éléments sélectionnés ont changé ou sont indisponibles.",
+  "work_request_links_kept": "Certaines connexions ont pu être modifiées ailleurs. Elles resteront sur le canevas.",
   "work_request_remove_missing": "Retirer les éléments concernés",
   "work_continue_sending": "Reprendre l’envoi",
   "work_return_to_request": "Revenir à la demande",

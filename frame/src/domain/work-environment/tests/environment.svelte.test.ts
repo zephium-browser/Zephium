@@ -277,7 +277,7 @@ test("keeps unknown mutation operands across hide/show and retries their exact c
   session.stopObserving();
   await session.start("Untitled");
   expect(mutations[0]).toEqual(mutations[1]);
-  expect(applied).toHaveBeenCalledExactlyOnceWith(saved);
+  expect(applied).toHaveBeenCalledExactlyOnceWith(saved, saved.revision);
   expect(pending?.kind === "command" ? pending.intent : null).toMatchObject({
     expected: "9007199254740993",
   });
@@ -315,6 +315,42 @@ test("checkpoints use view revision and retain local arrangement on conflict", a
   expect(session.delivery).toBe("conflict");
   session.dispose();
 });
+
+test.each(["1", "3"])(
+  "an edit cannot claim a different revision (%s) on replay",
+  async (revision) => {
+    const { WorkEnvironmentSession } = await import("../environment.svelte");
+    native.call.mockImplementation((_profile: string, call: WorkCallV1) => {
+      if (call.kind !== "environment") throw new Error("Unexpected call");
+      if (call.request.kind === "list") return page();
+      if (call.request.kind !== "command")
+        return response({ kind: "environment", reply: { kind: "snapshot", snapshot: snapshot() } });
+      return response({
+        kind: "environment",
+        reply: {
+          kind: "applied",
+          command: call.request.command,
+          applied_revision: revision,
+          applied_view_revision: "1",
+          replayed: true,
+          snapshot: { ...snapshot("3"), title: "Later revision" },
+        },
+      });
+    });
+    const session = new WorkEnvironmentSession(profile, space);
+    try {
+      await session.start("Untitled");
+      const applied = vi.fn();
+      expect(await session.edit({ kind: "rename", title: "Changed" }, applied)).toBe(false);
+      expect(applied).not.toHaveBeenCalled();
+      expect(session.delivery).toBe("unknown");
+      expect(session.pending?.kind).toBe("command");
+      expect(session.snapshot?.revision).toBe("1");
+    } finally {
+      session.dispose();
+    }
+  },
+);
 
 test("rejects a cross-Space or wrong-command reply without claiming mutation completion", async () => {
   const { WorkEnvironmentSession } = await import("../environment.svelte");

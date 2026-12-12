@@ -1902,6 +1902,7 @@
   "work_request_waiting": "In attesa di conferma. Puoi modificare la bozza o lavorare su un’altra area di lavoro.",
   "work_request_changed": "La bozza è cambiata. Inviala di nuovo quando è pronta.",
   "work_request_items_missing": "Alcuni elementi selezionati sono cambiati o non sono disponibili.",
+  "work_request_links_kept": "Alcuni collegamenti potrebbero essere stati modificati altrove. Resteranno sull’area di lavoro.",
   "work_request_remove_missing": "Rimuovi gli elementi interessati",
   "work_continue_sending": "Riprendi l’invio",
   "work_return_to_request": "Torna alla richiesta",

@@ -84,11 +84,14 @@ export async function connectRequest(
           to: item.element,
           relation: "uses",
         },
-        (saved) => {
+        (saved, appliedRevision) => {
+          // A matching relation can only be replaced by two separate edits
+          // (unrelate, then relate). One later edit may just be a rename.
+          if (BigInt(saved.revision) - BigInt(appliedRevision) > 1n) return;
           const link = saved.relations?.find(
             (entry) => entry.kind === "uses" && entry.from === card && entry.to === item.element,
           );
-          if (link) links.add(link.id);
+          if (link?.origin.kind === "user") links.add(link.id);
         },
       ))
     )
@@ -96,6 +99,24 @@ export async function connectRequest(
     if (!current() || requestCard(session.snapshot, objective) !== card) return false;
   }
   return requestReady(session.snapshot, objective, context);
+}
+
+/** Removing an item must leave existing or possibly replaced connections intact. */
+export function keepsOtherLinks(
+  session: Pick<WorkEnvironmentSession, "snapshot" | "objectiveToAttach" | "objectiveSubmission">,
+  keep: WorkContextSelectionV1 | null,
+) {
+  const { snapshot, objectiveToAttach, objectiveSubmission: held } = session;
+  const card = objectiveToAttach && requestCard(snapshot, objectiveToAttach);
+  if (!card || !held?.context) return false;
+  return snapshot?.relations?.some(
+    (link) =>
+      link.from === card &&
+      link.kind === "uses" &&
+      !held.links.has(link.id) &&
+      held.context?.items.some((item) => item.element === link.to) &&
+      !keep?.items.some((item) => item.element === link.to),
+  );
 }
 
 /** Only undo links whose native IDs were confirmed for this request. */

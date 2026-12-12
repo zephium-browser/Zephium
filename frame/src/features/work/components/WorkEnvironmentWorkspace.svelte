@@ -67,6 +67,7 @@
   import { contextSelection, referencesCanvasBlock } from "../lib/context-selection";
   import {
     connectRequest,
+    keepsOtherLinks,
     remainingContext,
     removeRequestLinks,
     requestReady,
@@ -2467,7 +2468,7 @@
       command: commandId(),
       operation: null,
       refused: false,
-      links: new Set<string>(),
+      links: new SvelteSet<string>(),
       context,
     };
     if (environment !== submission.environment) return;
@@ -2867,7 +2868,10 @@
           {m.work_reconcile()}
         </Button>
       {:else if here && session.objectiveSubmission.context !== barContext}
-        <span>{m.work_request_items_missing()}</span>
+        <span
+          >{m.work_request_items_missing()}
+          {#if keepsOtherLinks(session, barContext)}{m.work_request_links_kept()}{/if}</span
+        >
         <Button size="compact" disabled={busy || !!session.pending} onclick={removeMissingItems}>
           {m.work_request_remove_missing()}
         </Button>

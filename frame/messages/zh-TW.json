@@ -1902,6 +1902,7 @@
   "work_request_waiting": "仍在等待確認。你可以編輯草稿或在其他畫布上工作。",
   "work_request_changed": "草稿已變更。準備好後請重新傳送。",
   "work_request_items_missing": "部分所選項目已變更或無法使用。",
+  "work_request_links_kept": "部分連線可能已在其他地方變更。這些連線將保留在畫布上。",
   "work_request_remove_missing": "移除受影響的項目",
   "work_continue_sending": "繼續傳送",
   "work_return_to_request": "返回請求",

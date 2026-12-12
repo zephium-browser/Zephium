@@ -1902,6 +1902,7 @@
   "work_request_waiting": "Hâlâ onay bekleniyor. Taslağı düzenleyebilir veya başka bir tuvalde çalışabilirsiniz.",
   "work_request_changed": "Taslak değişti. Hazır olduğunuzda tekrar gönderin.",
   "work_request_items_missing": "Seçili öğelerden bazıları değişti veya artık kullanılamıyor.",
+  "work_request_links_kept": "Bazı bağlantılar başka bir yerde değiştirilmiş olabilir. Bu bağlantılar tuvalde kalacak.",
   "work_request_remove_missing": "Etkilenen öğeleri kaldır",
   "work_continue_sending": "Göndermeye devam et",
   "work_return_to_request": "İsteğe dön",
