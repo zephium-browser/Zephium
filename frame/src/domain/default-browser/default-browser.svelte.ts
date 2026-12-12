@@ -13,6 +13,9 @@ export const current = () => status;
 export const pending = () => asking;
 
 export async function refresh() {
+  // While the system is asking, a read could only see the answer from before
+  // it; the request reports the answer itself.
+  if (asking) return;
   const read = ++epoch;
   try {
     const next = await commands.defaultBrowserStatus();

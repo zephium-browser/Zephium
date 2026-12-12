@@ -16,6 +16,12 @@
   let dismissed = $state<string | null>(null);
   let leaving = $state(false);
   let hovered = $state(false);
+  let focused = $state(false);
+  let card = $state<HTMLDivElement>();
+  // The body button can survive a new transfer, but its actions may disappear.
+  $effect(() => {
+    if (current) focused = card?.contains(document.activeElement) ?? false;
+  });
   const rates = new TransferRate();
   $effect(() => {
     const next = new DownloadSession(profile);
@@ -107,23 +113,33 @@
   function dismiss() {
     const key = finishedKey;
     leaving = true;
-    setTimeout(() => {
+    return setTimeout(() => {
       dismissed = key;
       leaving = false;
+      if (finishedKey === key) focused = false;
     }, EXIT);
   }
 
   /** The finished card the pointer rested on; it then leaves sooner once let go. */
   let rested = $state<string | null>(null);
 
-  // A finished card leaves on its own; resting the pointer on it holds it.
+  // A finished card leaves on its own; hovering or focusing it holds it.
   $effect(() => {
     const key = finishedKey;
-    if (!key || key === dismissed || hovered) return;
+    if (!key || key === dismissed || hovered || focused) return;
     const state = current?.state;
     const wait = rested === key ? LINGER_AFTER_HOVER : ((state && LINGER[state]) ?? 4000);
-    const timer = setTimeout(dismiss, wait);
-    return () => clearTimeout(timer);
+    let exit: ReturnType<typeof setTimeout> | undefined;
+    const timer = setTimeout(() => {
+      exit = dismiss();
+    }, wait);
+    return () => {
+      clearTimeout(timer);
+      if (exit !== undefined) {
+        clearTimeout(exit);
+        leaving = false;
+      }
+    };
   });
 
   function enter() {
@@ -145,11 +161,16 @@
   <!-- Hover only pauses the auto-hide. -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
+    bind:this={card}
     class="download-card"
     class:leaving={leaving && active.length === 0}
     data-state={current.state}
     onpointerenter={enter}
     onpointerleave={() => (hovered = false)}
+    onfocusin={() => (focused = true)}
+    onfocusout={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focused = false;
+    }}
   >
     <button class="body" type="button" onclick={onopen} aria-label={m.download_show_status()}>
       <FileGlyph filename={current.filename} size={30} alert={problem} />
