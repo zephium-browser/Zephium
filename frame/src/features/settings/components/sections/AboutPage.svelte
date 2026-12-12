@@ -138,11 +138,10 @@
   async function reset() {
     resetting = true;
     outcome = null;
-    const settled = await preferences.resetAll();
-    const shortcuts = await keymap.reset(null);
+    const settled = (await preferences.resetAll()) && (await keymap.reset(null));
     resetting = false;
     confirming = false;
-    outcome = settled && shortcuts ? "done" : "failed";
+    outcome = settled ? "done" : "failed";
   }
 </script>
 

@@ -82,10 +82,11 @@ let pending = $state<PreferenceKey | null>(null);
 let failed = $state(false);
 let epoch = 0;
 let stop: (() => void) | null = null;
-let initialized = false;
+let initialized = $state(false);
 let initializing: Promise<void> | null = null;
 let lifetime: AbortController | null = null;
-const versions: Partial<Record<PreferenceKey, number>> = {};
+const versions = $state<Partial<Record<PreferenceKey, number>>>({});
+const reading = $state<Partial<Record<PreferenceKey, Promise<void>>>>({});
 const shortcuts = $derived.by(() => {
   const stored = values["search.shortcuts"];
   if (!stored) return shortcutDefaults;
@@ -99,6 +100,8 @@ export const searchShortcuts = () => shortcuts;
 export const value = (key: PreferenceKey) => values[key];
 export const saving = () => pending !== null;
 export const saveFailed = () => failed;
+export const unread = (key: PreferenceKey) => initialized && versions[key] === undefined;
+export const retrying = (key: PreferenceKey) => reading[key] !== undefined;
 /** AI: models, agents and dictation. Off, no AI surface is shown. */
 export const aiEnabled = () => values["ai.enabled"] !== "false";
 export type Feature = "work" | "notes" | "tasks" | "time";
@@ -217,8 +220,32 @@ export function dispose() {
   for (const key of Object.keys(defaults) as PreferenceKey[]) {
     values[key] = defaults[key];
     delete versions[key];
+    delete reading[key];
   }
 }
+/** A row and a reset can both need the same missing preference. */
+export function retryRead(key: PreferenceKey): Promise<void> {
+  const active = reading[key];
+  if (active) return active;
+  if (!unread(key) || pending === key) return Promise.resolve();
+  const generation = epoch;
+  const task = readMissing(key, generation).finally(() => {
+    if (generation === epoch) delete reading[key];
+  });
+  reading[key] = task;
+  return task;
+}
+
+async function readMissing(key: PreferenceKey, generation: number) {
+  try {
+    const result = await observe(commands.settingGet(key), STARTUP_TIMEOUT_MS, lifetime?.signal);
+    if (generation === epoch && result.state === "received" && unread(key) && pending !== key)
+      apply(key, result.value ?? defaults[key]);
+  } catch {
+    // A synchronous transport failure leaves the row available for another try.
+  }
+}
+
 export async function set(key: PreferenceKey, next: string) {
   if (!initialized) {
     failed = true;
@@ -259,24 +286,30 @@ export async function set(key: PreferenceKey, next: string) {
   }
 }
 
-/** Every preference back to how Zephium ships, one validated write at a
- *  time. False when any of them did not land. */
-export async function resetAll(): Promise<boolean> {
-  for (const key of Object.keys(defaults) as PreferenceKey[]) {
+/** Check for unread values before skipping defaults or starting any writes. */
+async function reset(keys: PreferenceKey[]): Promise<boolean> {
+  if (!initialized || saving()) return false;
+  const generation = epoch;
+  const missing = keys.filter(unread);
+  if (missing.length) {
+    await Promise.all(missing.map(retryRead));
+    if (generation !== epoch || saving() || missing.some(unread)) return false;
+  }
+  for (const key of keys) {
     if (values[key] === defaults[key]) continue;
     await set(key, defaults[key]);
-    if (failed || values[key] !== defaults[key]) return false;
+    if (generation !== epoch || failed || values[key] !== defaults[key]) return false;
   }
   return true;
 }
 
+/** Every preference back to how Zephium ships, one validated write at a time. */
+export function resetAll(): Promise<boolean> {
+  return reset(Object.keys(defaults) as PreferenceKey[]);
+}
+
 /** Reset just this page, including choices whose feature is currently off. */
-export async function resetNewTab(): Promise<boolean> {
-  for (const key of Object.keys(defaults) as PreferenceKey[]) {
-    if ((!key.startsWith("ui.newtab-") && key !== "tabs.new-page") || values[key] === defaults[key])
-      continue;
-    await set(key, defaults[key]);
-    if (failed || values[key] !== defaults[key]) return false;
-  }
-  return true;
+export function resetNewTab(): Promise<boolean> {
+  const keys = Object.keys(defaults) as PreferenceKey[];
+  return reset(keys.filter((key) => key.startsWith("ui.newtab-") || key === "tabs.new-page"));
 }

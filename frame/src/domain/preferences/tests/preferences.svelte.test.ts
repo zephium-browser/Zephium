@@ -187,6 +187,86 @@ describe("preference observation lifecycle", () => {
     expect(preferences.value("ui.accent")).toBe("sage");
     preferences.dispose();
   });
+  it("can retry a timed-out read without accepting an old answer or overwriting a live change", async () => {
+    platform.IS_WINDOWS = true;
+    const preferences = await import("../preferences.svelte");
+    const key = "tabs.new-position";
+    let startupReply!: (value: string) => void;
+    native.get.mockImplementation((name: string) =>
+      name === key
+        ? new Promise<string>((resolve) => {
+            startupReply = resolve;
+          })
+        : Promise.resolve(null),
+    );
+    const startup = preferences.init();
+    await vi.advanceTimersByTimeAsync(2000);
+    await startup;
+    expect(preferences.unread(key)).toBe(true);
+    expect(preferences.unread("tabs.automatic-pip")).toBe(false);
+    startupReply("after-current");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(preferences.unread(key)).toBe(true);
+
+    native.get.mockImplementationOnce(() => new Promise(() => {}));
+    const failed = preferences.retryRead(key);
+    expect(preferences.retrying(key)).toBe(true);
+    expect(preferences.retryRead(key)).toBe(failed);
+    expect(native.get.mock.calls.filter(([name]) => name === key)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    await failed;
+    expect(preferences.unread(key)).toBe(true);
+    let resolve!: (value: string) => void;
+    native.get.mockImplementationOnce(
+      () =>
+        new Promise<string>((done) => {
+          resolve = done;
+        }),
+    );
+    const retry = preferences.retryRead(key);
+    native.listener?.({ payload: "preference.tabs.new-position=after-current" });
+    resolve("end");
+    await retry;
+    expect(preferences.unread(key)).toBe(false);
+    expect(preferences.value(key)).toBe("after-current");
+    native.get.mockClear();
+    await preferences.retryRead(key);
+    expect(native.get).not.toHaveBeenCalled();
+    expect(native.set).not.toHaveBeenCalled();
+    preferences.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("retires a retry with its document", async () => {
+    const preferences = await import("../preferences.svelte");
+    const key = "tabs.automatic-pip";
+    native.get.mockImplementation(async (name: string) => {
+      if (name === key) throw new Error("transport");
+      return null;
+    });
+    await preferences.init();
+    expect(preferences.unread(key)).toBe(true);
+    let finish!: (value: string) => void;
+    native.get.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const retry = preferences.retryRead(key);
+    preferences.dispose();
+    await retry;
+    await preferences.init();
+    finish("false");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(preferences.unread(key)).toBe(true);
+    native.get.mockResolvedValueOnce(null);
+    await preferences.retryRead(key);
+    expect(preferences.unread(key)).toBe(false);
+    expect(preferences.value(key)).toBe("true");
+    preferences.dispose();
+  });
+
   it("cannot leave a hung readback pending forever", async () => {
     const preferences = await import("../preferences.svelte");
     await preferences.init();
@@ -273,6 +353,102 @@ it("persists shortcut settings and preserves equals signs in live URL templates"
 });
 
 describe("new-tab section reset", () => {
+  it.each(["resetNewTab", "resetAll"] as const)(
+    "%s checks an unread destination before treating the fallback as saved",
+    async (reset) => {
+      const storage = new Map([["tabs.new-page", "https://example.com/start"]]);
+      let offline = true;
+      native.get.mockImplementation(async (key: string) => {
+        if (key === "tabs.new-page" && offline) throw new Error("offline");
+        return storage.get(key) ?? null;
+      });
+      native.set.mockImplementation(async (key: string, value: string) => {
+        storage.set(key, value);
+        return { accepted: true, operation_id: "0000000000000001" };
+      });
+      const preferences = await import("../preferences.svelte");
+      await preferences.init();
+      native.get.mockClear();
+      expect(await preferences[reset]()).toBe(false);
+      expect(native.get).toHaveBeenCalledExactlyOnceWith("tabs.new-page");
+      expect(native.set).not.toHaveBeenCalled();
+      offline = false;
+      expect(await preferences[reset]()).toBe(true);
+      expect(native.set).toHaveBeenCalledExactlyOnceWith("tabs.new-page", "");
+      expect(storage.get("tabs.new-page")).toBe("");
+      preferences.dispose();
+    },
+  );
+
+  it("only checks settings in the requested section before starting writes", async () => {
+    let clock = "false";
+    native.set.mockImplementation(async (_key: string, value: string) => {
+      clock = value;
+      return { accepted: true, operation_id: "0000000000000001" };
+    });
+    native.get.mockImplementation(async (key: string) => {
+      if (key === "tabs.home") throw new Error("unavailable");
+      if (key === "ui.newtab-clock") return clock;
+      return null;
+    });
+    const preferences = await import("../preferences.svelte");
+    await preferences.init();
+    native.get.mockClear();
+    expect(await preferences.resetAll()).toBe(false);
+    expect(native.set).not.toHaveBeenCalled();
+    native.get.mockClear();
+    expect(await preferences.resetNewTab()).toBe(true);
+    expect(native.set).toHaveBeenCalledExactlyOnceWith("ui.newtab-clock", "true");
+    expect(native.get).toHaveBeenCalledExactlyOnceWith("ui.newtab-clock");
+    preferences.dispose();
+  });
+
+  it.each(["resetNewTab", "resetAll"] as const)(
+    "%s waits for the destination read already started by a row",
+    async (reset) => {
+      const key = "tabs.new-page";
+      native.get.mockImplementation(async (name: string) => {
+        if (name === key) throw new Error("offline");
+        return null;
+      });
+      const preferences = await import("../preferences.svelte");
+      await preferences.init();
+      let finish!: (value: string) => void;
+      const read = new Promise<string>((resolve) => {
+        finish = resolve;
+      });
+      native.get.mockClear().mockReturnValueOnce(read).mockResolvedValue("");
+      const row = preferences.retryRead(key);
+      const resetting = preferences[reset]();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(native.get).toHaveBeenCalledExactlyOnceWith(key);
+      expect(native.set).not.toHaveBeenCalled();
+
+      finish("https://example.com/start");
+      await row;
+      expect(await resetting).toBe(true);
+      expect(native.set).toHaveBeenCalledExactlyOnceWith(key, "");
+      expect(preferences.retrying(key)).toBe(false);
+      preferences.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("stops a reset if its document goes away during a read", async () => {
+    native.get.mockImplementation(async (key: string) => {
+      if (key === "tabs.new-page") throw new Error("unavailable");
+      return null;
+    });
+    const preferences = await import("../preferences.svelte");
+    await preferences.init();
+    native.get.mockImplementationOnce(() => new Promise(() => {}));
+    const reset = preferences.resetNewTab();
+    preferences.dispose();
+    expect(await reset).toBe(false);
+    expect(native.set).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("clears the destination and appearance settings through confirmed persistence", async () => {
     const stored: Record<string, string> = {
       "tabs.new-page": "https://example.com/start",
