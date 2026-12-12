@@ -16,6 +16,7 @@
   import AudioControl from "$shared/ui/AudioControl";
   import { tabs } from "$domain/tabs";
   import { closeOnMiddleClick } from "../lib/middle-click";
+  import { undoTabClose } from "../lib/tab-keys";
 
   let {
     cascade = 0,
@@ -84,6 +85,7 @@
   <button
     type="button"
     class="tab-open"
+    onkeydown={undoTabClose}
     style:padding-inline-start={`${indent}px`}
     aria-current={active ? "page" : undefined}
     aria-pressed={multiSelecting ? selected : undefined}
@@ -130,6 +132,7 @@
       aria-label={m.close_named_tab({ title: tab.title || m.untitled_tab() })}
       title={m.close_tab()}
       class="tab-close"
+      onkeydown={undoTabClose}
       onclick={closeTab}
     >
       <Icon icon={Cancel01Icon} size={12} />

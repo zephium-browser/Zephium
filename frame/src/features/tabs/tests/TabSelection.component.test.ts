@@ -14,6 +14,7 @@ import { sidebarTree } from "../lib/sidebar-model";
 const native = vi.hoisted(() => ({
   activate: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
   close: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
+  run: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
   essential: vi.fn(async (_id: string, _essential: boolean, _before: string | null) => ({
     accepted: true,
     operation_id: null,
@@ -29,6 +30,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     tabsBootstrap: async () => {},
     tabsActivate: native.activate,
     tabsClose: native.close,
+    runCommand: native.run,
     tabsSetEssential: native.essential,
     tabSetMuted: native.mute,
     spacesMoveTab: native.move,
@@ -128,8 +130,136 @@ async function list(
       }),
     );
   };
-  return { screen, row, button, click, selected, publish, snapshot };
+  const remove = async (id: string, overrides: Partial<ItemsState> = {}) => {
+    const remaining = snapshot.tabs.filter((tab) => tab.id !== id);
+    const nodes = snapshot.nodes.filter((node) => node.id !== id);
+    publish({ tabs: remaining, nodes, ...overrides });
+    await screen.rerender({ today: sidebarTree(nodes, remaining).today });
+  };
+  return { screen, row, button, click, selected, publish, snapshot, remove };
 }
+
+test.each([
+  ["b", "c"],
+  ["d", "c"],
+])("closing %s leaves Ctrl+Z on the nearest tab", async (id, next) => {
+  const { row, button, remove } = await list();
+  const close = row(id).querySelector<HTMLButtonElement>(".tab-close")!;
+  close.focus();
+  close.click();
+  expect(native.close).toHaveBeenCalledExactlyOnceWith(id);
+  expect(document.activeElement).toBe(close);
+
+  await remove(id);
+  await expect.element(button(next)).toHaveFocus();
+  const undo = new KeyboardEvent("keydown", {
+    key: "z",
+    code: "KeyY",
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  button(next).dispatchEvent(undo);
+  expect(undo.defaultPrevented).toBe(true);
+  expect(native.run).toHaveBeenCalledExactlyOnceWith("tab.reopen");
+  expect(row(id)).toBeNull();
+});
+
+test.each([{ split: ["a", "b"] }, { split: ["a", "b", "c"] }])(
+  "closing a member of $split returns focus in the order shown",
+  async ({ split }) => {
+    const { row, button, remove } = await list({ split });
+    const close = row("b").querySelector<HTMLButtonElement>(".tab-close")!;
+    close.focus();
+    close.click();
+    await remove("b", { split_group: split.length > 2 ? { members: ["a", "c"] } : null });
+    await expect.element(button("c")).toHaveFocus();
+  },
+);
+
+test("switching spaces does not transfer focus to a different space's rows", async () => {
+  const { row, remove } = await list();
+  row("b").querySelector<HTMLButtonElement>(".tab-close")!.focus();
+  await remove("b", { active_space_id: "work" });
+  expect(document.activeElement?.closest("[data-zephium-tab-id]")).toBeNull();
+});
+
+test("a stale focused row cannot take focus back from a native page", async () => {
+  const { row, remove } = await list();
+  row("b").querySelector<HTMLButtonElement>(".tab-close")!.focus();
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  try {
+    await remove("b");
+    expect(document.activeElement?.closest("[data-zephium-tab-id]")).toBeNull();
+  } finally {
+    focus.mockRestore();
+  }
+});
+
+function folderList() {
+  const nodes: SidebarNodeView[] = [
+    { id: "a", parent_id: null, section: "today", kind: { type: "tab", tab_id: "a" } },
+    { id: "folder", parent_id: null, section: "today", kind: { type: "folder", name: "Folder" } },
+    { id: "b", parent_id: "folder", section: "today", kind: { type: "tab", tab_id: "b" } },
+    { id: "c", parent_id: null, section: "today", kind: { type: "tab", tab_id: "c" } },
+  ];
+  return list({ nodes, all: open.slice(0, 3) });
+}
+
+test("closing before a folded folder skips its hidden rows", async () => {
+  const { screen, row, button, remove } = await folderList();
+  await screen.getByRole("button", { name: "Folder" }).click();
+  row("a").querySelector<HTMLButtonElement>(".tab-close")!.focus();
+  await remove("a", { active: "c" });
+  expect(document.activeElement).toBe(button("c"));
+});
+
+test("a delayed tab removal leaves the newly focused editor alone", async () => {
+  const { screen, row, remove } = await list();
+  const close = row("b").querySelector<HTMLButtonElement>(".tab-close")!;
+  close.focus();
+  close.click();
+  const editor = document.createElement("input");
+  screen.container.append(editor);
+  editor.focus();
+  await remove("b");
+  expect(document.activeElement).toBe(editor);
+});
+
+test("tab undo leaves editing, other modifiers, repeats and composition alone", async () => {
+  const { screen, button } = await list();
+  const key = (options: KeyboardEventInit) =>
+    new KeyboardEvent("keydown", {
+      key: "z",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+      ...options,
+    });
+  const tab = button("b");
+  tab.focus();
+  for (const other of [
+    { shiftKey: true },
+    { altKey: true },
+    { metaKey: true },
+    { repeat: true },
+    { isComposing: true },
+    { keyCode: 229 },
+    { ctrlKey: false },
+    { key: "y", code: "KeyZ" },
+  ]) {
+    expect(tab.dispatchEvent(key(other))).toBe(true);
+  }
+  const handled = key({});
+  handled.preventDefault();
+  tab.dispatchEvent(handled);
+  const editor = document.createElement("input");
+  screen.container.append(editor);
+  editor.focus();
+  expect(editor.dispatchEvent(key({}))).toBe(true);
+  expect(tab.dispatchEvent(key({}))).toBe(true);
+  expect(native.run).not.toHaveBeenCalled();
+});
 
 test("Ctrl-click includes the active tab, toggles, and never activates on Windows", async () => {
   const { click, selected, screen, button } = await list();
@@ -408,13 +538,7 @@ test("pinned rows and split members support selection in displayed order", async
 });
 
 test("collapsing a folder prunes its children from selection and bulk actions", async () => {
-  const nodes: SidebarNodeView[] = [
-    { id: "a", parent_id: null, section: "today", kind: { type: "tab", tab_id: "a" } },
-    { id: "folder", parent_id: null, section: "today", kind: { type: "folder", name: "Folder" } },
-    { id: "b", parent_id: "folder", section: "today", kind: { type: "tab", tab_id: "b" } },
-    { id: "c", parent_id: null, section: "today", kind: { type: "tab", tab_id: "c" } },
-  ];
-  const { click, selected, screen } = await list({ nodes, all: open.slice(0, 3) });
+  const { click, selected, screen } = await folderList();
   click("c", { shiftKey: true });
   expect(selected()).toEqual(["a", "b", "c"]);
   await screen.getByRole("button", { name: "Folder" }).click();

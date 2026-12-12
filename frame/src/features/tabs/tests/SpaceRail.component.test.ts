@@ -5,6 +5,7 @@ import "$styles/global.css";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
+import { IS_MAC } from "$shared/platform";
 import { uiCommands } from "$domain/ui-commands";
 import { surface } from "$domain/surface";
 import * as sidebar from "$session/sidebar-mode.svelte";
@@ -13,6 +14,7 @@ import * as requests from "../lib/space-requests.svelte";
 
 const switched = vi.hoisted((): string[] => []);
 const openTab = vi.hoisted(() => vi.fn());
+const runCommand = vi.hoisted(() => vi.fn());
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -20,6 +22,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockBindings({
     tabsBootstrap: async () => {},
     tabsOpen: openTab.mockImplementation(ok),
+    runCommand: runCommand.mockImplementation(ok),
     sidebarSetHidden: async () => {},
     sidebarPeek: async () => {},
     sidebarSetWidth: async () => {},
@@ -36,6 +39,7 @@ vi.mock("$shared/ipc/bindings", async () => {
 
 afterEach(() => {
   openTab.mockClear();
+  runCommand.mockClear();
   switched.length = 0;
   sidebar.setMode("default");
   tabs.dispose();
@@ -62,6 +66,28 @@ async function rail() {
   sidebar.setMode("compact");
   return render(TabRail, { entries: open, onSelect: () => {} });
 }
+
+test("Undo is local to tab controls in the rail and tolerates a failed request", async () => {
+  const screen = await rail();
+  const press = (selector: string) => {
+    const target = screen.container.querySelector<HTMLButtonElement>(selector)!;
+    target.focus();
+    return target.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "z",
+        metaKey: IS_MAC,
+        ctrlKey: !IS_MAC,
+        cancelable: true,
+        bubbles: true,
+      }),
+    );
+  };
+  runCommand.mockRejectedValueOnce(new Error("unavailable"));
+  expect(press(".rail-new")).toBe(true);
+  expect(press("[data-zephium-tab-id] .rail-item")).toBe(false);
+  expect(runCommand).toHaveBeenCalledExactlyOnceWith("tab.reopen");
+  expect(tabs.tabs().map((tab) => tab.id)).toEqual(["a"]);
+});
 
 test("the spaces button leads the rail and the new tab button follows the last tab", async () => {
   const screen = await rail();
