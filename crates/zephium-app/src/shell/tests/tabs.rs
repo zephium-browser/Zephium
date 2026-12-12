@@ -54,9 +54,13 @@ fn app_pip_is_opt_in_and_only_follows_changes_in_app_activity() {
     shell.handle(Command::SetAppActive(false));
     shell.handle(Command::SetAppActive(true));
     shell.handle(Command::SetWindowFocused(true));
+    shell.handle(Command::SetMainAttention(true));
+    // Switching to a mini window takes attention away from the main tab.
     shell.handle(Command::SetWindowFocused(false));
+    shell.handle(Command::SetMainAttention(false));
     assert!(engine.automatic_pip.lock().unwrap().is_empty());
 
+    // Leaving the app from that mini window still offers the video once.
     shell.handle(Command::SetAppActive(false));
     shell.handle(Command::SetAppActive(false));
     shell.handle(Command::SetAppActive(true));

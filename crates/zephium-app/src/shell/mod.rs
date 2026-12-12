@@ -1604,6 +1604,7 @@ impl Shell {
                 report,
                 done,
             } => self.on_time_report(profile, report, done),
+            Command::SetMainAttention(active) => self.time.main_attention = active,
             Command::SetAppActive(active) => self.set_app_active(active),
             Command::SetSystemAwake(awake) => self.set_system_awake(awake),
             Command::SetMemoryPressure(pressure) => self.on_memory_pressure(pressure),

@@ -25,6 +25,7 @@ const MAX_PENDING_FOCUS_RECORDS: usize = 8;
 pub(super) struct TimeState {
     tracker: Tracker,
     ledger: Ledger,
+    pub(super) main_attention: bool,
     app_active: bool,
     awake: bool,
     /// Recording on: Time & focus is on and `time.track` asks for it.
@@ -52,6 +53,7 @@ impl TimeState {
         let mut state = Self {
             tracker: Tracker::default(),
             ledger: Ledger::default(),
+            main_attention: false,
             app_active: false,
             awake: true,
             enabled: true,
@@ -151,7 +153,7 @@ fn phase_view(phase: FocusPhase) -> FocusPhaseView {
 impl Shell {
     fn time_attention(&self) -> Option<Attention> {
         let time = &self.time;
-        if !time.enabled || !time.app_active || !time.awake || !self.window_visible {
+        if !time.enabled || !time.main_attention || !time.awake || !self.window_visible {
             return None;
         }
         let window = self.windows.focused()?;
