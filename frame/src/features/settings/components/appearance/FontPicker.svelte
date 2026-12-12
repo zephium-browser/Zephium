@@ -9,6 +9,19 @@
     { value: "mono", label: m.look_font_mono },
   ] as const;
   let group: HTMLDivElement;
+  // The other faces are disabled while the choice saves, so focus is handed
+  // over once it settles rather than dropped to the page.
+  let seeking = $state<string | null>(null);
+  $effect(() => {
+    if (seeking === null || preferences.saving()) return;
+    const face = group?.querySelector<HTMLElement>(`[data-face="${preferences.value("ui.font")}"]`);
+    seeking = null;
+    // A click or Tab moved focus elsewhere while the choice saved: leave it.
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body && !group?.contains(active))
+      return;
+    face?.focus();
+  });
 
   function key(event: KeyboardEvent) {
     const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
@@ -18,7 +31,7 @@
     const index = faces.findIndex((face) => face.value === preferences.value("ui.font"));
     const next = faces[(index + (rtl ? -step : step) + faces.length) % faces.length]!;
     void preferences.set("ui.font", next.value);
-    group.querySelector<HTMLElement>(`[data-face="${next.value}"]`)?.focus();
+    seeking = next.value;
   }
 </script>
 
