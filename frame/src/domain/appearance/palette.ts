@@ -57,8 +57,10 @@ function specFrom(entries: Record<string, unknown>): ThemeSpec | null {
   const dark = seeds(entries.dark);
   const { from } = entries;
   if (!light || !dark) return null;
-  if (from !== undefined && (typeof from !== "string" || !preset(from))) return null;
-  return from === undefined ? { light, dark } : { light, dark, from };
+  // Core reads `from` as serde's `Option<String>`: an explicit null is no
+  // origin, and any other non-preset value is refused.
+  if (from != null && (typeof from !== "string" || !preset(from))) return null;
+  return typeof from === "string" ? { light, dark, from } : { light, dark };
 }
 
 function json(text: string): unknown {

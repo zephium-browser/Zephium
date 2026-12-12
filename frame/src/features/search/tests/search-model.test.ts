@@ -115,6 +115,15 @@ describe("inline completion", () => {
     // Once the field reads "notion.so" that is the destination on screen, so
     // Enter must open it rather than search the fragment that was typed.
     expect(completionTarget(rows, "notion.so")).toBe(rows[1]);
+    expect(completionTarget(rows, "www.notion.so")).toBe(rows[1]);
+    const visit = {
+      result: {
+        ...tab("c"),
+        kind: "history",
+        action: { type: "OpenUrl", url: "https://github.com:8443/" },
+      } as SearchResult,
+    };
+    expect(completionTarget([visit], "github.com")).toBe(visit);
     expect(completionTarget(rows, "example.com")).toBeNull();
     expect(completionTarget(rows, null)).toBeNull();
   });

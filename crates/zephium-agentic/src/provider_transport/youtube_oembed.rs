@@ -20,8 +20,7 @@ pub struct YoutubeDetails {
     pub channel: String,
 }
 
-/// The video a watch, youtu.be or shorts address plays: exactly 11 of
-/// `[A-Za-z0-9_-]`.
+/// The single video a YouTube link identifies. Keep in sync with the frame's `youtubeId`.
 pub fn video_id(raw: &str) -> Option<String> {
     let parsed = url::Url::parse(raw).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -40,6 +39,16 @@ pub fn video_id(raw: &str) -> Option<String> {
             .find(|(key, _)| key == "v")
             .map(|(_, value)| value.into_owned())?,
         ("youtube.com", Some("shorts")) => path.next()?.to_owned(),
+        ("youtube.com", Some(route @ ("live" | "embed"))) => {
+            let id = path.next()?;
+            if path.next().is_some() || parsed.path().contains("//") {
+                return None;
+            }
+            if route == "embed" && matches!(id, "videoseries" | "live_stream") {
+                return None;
+            }
+            id.to_owned()
+        }
         _ => return None,
     };
     (id.len() == 11
@@ -144,12 +153,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ids_come_from_watch_short_and_shortened_addresses_only() {
+    fn ids_come_from_single_video_addresses() {
         for raw in [
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=9",
             "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
             "http://youtube.com/shorts/dQw4w9WgXcQ?feature=share",
             "https://youtu.be/dQw4w9WgXcQ?si=abc",
+            "https://www.youtube.com/live/dQw4w9WgXcQ?si=share&t=1m30s",
+            "https://youtube.com/embed/dQw4w9WgXcQ?start=90",
         ] {
             assert_eq!(video_id(raw).as_deref(), Some("dQw4w9WgXcQ"), "{raw}");
         }
@@ -160,6 +171,13 @@ mod tests {
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ%00x",
             "https://www.youtube.com/watch?v=dQw4w9WgXc!",
             "https://www.youtube.com/playlist?list=PLabcdefghijk",
+            "https://www.youtube.com/embed/videoseries?list=PLabcdefghijk",
+            "https://www.youtube.com/embed/live_stream?channel=some-channel",
+            "https://www.youtube.com/live/",
+            "https://www.youtube.com/live//dQw4w9WgXcQ",
+            "https://www.youtube.com/live/dQw4w9WgXcQ/other",
+            "https://www.youtube.com/embed/short",
+            "https://youtube.com.example/embed/dQw4w9WgXcQ",
             "ftp://youtu.be/dQw4w9WgXcQ",
             "not a url",
         ] {

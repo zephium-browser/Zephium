@@ -86,10 +86,14 @@ export class BookmarksSession {
       this.error = null;
       this.items = response.items;
     } else if (response.kind === "error") {
-      // A folder removed elsewhere reads as missing; fall back to the top.
-      if (response.error === "missing" && call.kind === "list" && call.folder !== null) {
-        void this.open(null);
-        return;
+      if (response.error === "missing") {
+        // A folder removed elsewhere reads as missing, and so does a bookmark
+        // deleted before it could be revealed. Fall back to the top level.
+        if (call.kind === "reveal") this.highlighted = null;
+        if (call.kind === "reveal" || (call.kind === "list" && call.folder !== null)) {
+          void this.open(null);
+          return;
+        }
       }
       this.error = response.error;
     }
@@ -100,6 +104,16 @@ export class BookmarksSession {
       if ((response.kind === "listing" || response.kind === "results") && basis !== this.settled)
         await this.refresh();
     }
+  }
+
+  /** The first view: a search already in the field seeds its request, so the
+   *  panel never shows the unfiltered list first. */
+  start(query: string) {
+    const initial = clipQuery(query);
+    if (!initial.trim()) return this.open(null);
+    clearTimeout(this.searchTimer);
+    this.query = initial;
+    return this.read({ kind: "search", query: this.query });
   }
 
   open(folder: string | null) {

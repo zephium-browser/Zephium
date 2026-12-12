@@ -165,6 +165,46 @@ test("a lost create reply is replayed as the same request without being asked", 
   session.stop();
 });
 
+/** Retry must leave a write that is already on its way alone: that write still
+ *  owns its request, and clearing it left its own reply reading nothing. */
+test("retrying a failed edit leaves a write that is already on its way alone", async () => {
+  const { server, session, id } = await editingSession("Held");
+  const other = (await session.create({ title: "Broken" }))!;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let sent!: () => void;
+  const writeSent = new Promise<void>((resolve) => (sent = resolve));
+  let broken = true;
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate" && call.command.intent.kind === "update_task") {
+      if (call.command.intent.id === id) {
+        sent();
+        await held;
+      } else if (broken) {
+        broken = false;
+        return { profile, response: { kind: "error", error: "unavailable" } };
+      }
+    }
+    return server.call(owner, call);
+  });
+  const saving = session.setStatus(id, "done");
+  await writeSent;
+  expect(await session.setStatus(other, "done")).toBe(false);
+  expect(session.failure).toBe("unavailable");
+  const retried = session.retry();
+  release();
+  await Promise.all([saving, retried]);
+  expect(await session.flush()).toBe(true);
+  const status = (task: string) => {
+    const content = server.records.get(task)?.draft.content;
+    return content?.kind === "task" ? content.status : null;
+  };
+  expect(status(id)).toBe("done");
+  expect(status(other)).toBe("done");
+  expect(session.failure).toBeNull();
+  session.stop();
+});
+
 test("a write native never answers is kept, and retried as one request", async () => {
   const { resourceTestServer } = await import("$shared/testing/resources/server");
   const { TaskSession } = await import("../tasks.svelte");
@@ -234,6 +274,30 @@ test("typing into a task asks for no new totals", async () => {
   session.stop();
 });
 
+/** A discard drops queued work while a write is unanswered. Its reply must
+ *  then leave the queue alone, or it takes the next edit with it. */
+test("an edit queued while a discarded write is unanswered is still saved", async () => {
+  const { server, session, id } = await editingSession("Original");
+  let release!: () => void;
+  const unanswered = new Promise<void>((resolve) => (release = resolve));
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate" && call.command.intent.kind === "update_task") await unanswered;
+    return server.call(owner, call);
+  });
+  session.rename(id, "Discarded");
+  const write = session.flush();
+  await settled();
+  const discarded = session.discard();
+  const second = session.setStatus(id, "done");
+  release();
+  await Promise.allSettled([write, discarded, second]);
+  expect(await second).toBe(true);
+  expect(await session.flush()).toBe(true);
+  const content = server.records.get(id)!.draft.content;
+  expect(content.kind === "task" && content.status).toBe("done");
+  session.stop();
+});
+
 test("an earlier title save cannot replace newer typing", async () => {
   const { server, session, id } = await editingSession("Original");
   let release!: () => void;
@@ -274,6 +338,34 @@ test("failed edits remain visible across reload and host teardown", async () => 
   await session.retry();
   expect(server.records.get(id)?.draft.title).toBe("Retained edit");
   expect(session.failure).toBeNull();
+  session.stop();
+});
+
+/** A listing and a write can overlap: the page was read before the write
+ *  settled, so its row is older than what the session already holds. */
+test("a slow listing cannot replace a write that settled after it was asked", async () => {
+  const { server, session, id } = await editingSession("Original");
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let listed!: () => void;
+  const asked = new Promise<void>((resolve) => (listed = resolve));
+  host.call.mockImplementation(async (owner, call) => {
+    const reply = await server.call(owner, call);
+    if (call.kind === "list_tasks") {
+      listed();
+      await held;
+    }
+    return reply;
+  });
+  const reloading = session.reload();
+  await asked;
+  session.rename(id, "Saved while listing");
+  await session.prioritize(id, "high");
+  expect(await session.flush()).toBe(true);
+  release();
+  await reloading;
+  expect(session.rows.find((row) => row.id === id)?.priority).toBe("high");
+  expect(session.rows.find((row) => row.id === id)?.title).toBe("Saved while listing");
   session.stop();
 });
 
@@ -493,6 +585,41 @@ test("a task announced while its own creation is in flight is not read again", a
   await new Promise((resolve) => setTimeout(resolve, 150));
   expect(reads).toEqual([]);
   expect(session.items.map((item) => item.title)).toEqual(["Announced"]);
+  session.stop();
+});
+
+/** A create dropped by a discard is still unanswered. The capture made after
+ *  it must queue behind that reply, not be folded into it. */
+test("a capture made while a discarded create is unanswered is still saved", async () => {
+  const { resourceTestServer } = await import("$shared/testing/resources/server");
+  const { TaskSession } = await import("../tasks.svelte");
+  const server = resourceTestServer(profile);
+  let release!: () => void;
+  const unanswered = new Promise<void>((resolve) => (release = resolve));
+  let sent!: () => void;
+  const sentCreate = new Promise<void>((resolve) => (sent = resolve));
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate" && call.command.intent.kind === "create") {
+      sent();
+      await unanswered;
+    }
+    return server.call(owner, call);
+  });
+  const session = new TaskSession(profile);
+  await session.start();
+  const first = session.create({ title: "First" });
+  await sentCreate;
+  const discarded = session.discard();
+  const abandoned = session.create({ title: "Abandoned" });
+  const again = session.discard();
+  const second = session.create({ title: "Second" });
+  release();
+  await Promise.allSettled([first, discarded, again, second]);
+  expect(await abandoned).toBeNull();
+  expect(await second).not.toBeNull();
+  expect(await session.flush()).toBe(true);
+  const titles = [...server.records.values()].map((record) => record.draft.title).sort();
+  expect(titles).toEqual(["First", "Second"]);
   session.stop();
 });
 

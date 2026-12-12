@@ -55,7 +55,7 @@ impl Hub {
         }
         let result = self.profile_conn(profile).and_then(|conn| {
             let tx = conn.transaction()?;
-            match percent {
+            let stored = match percent {
                 Some(percent) => {
                     tx.prepare_cached(
                         "INSERT INTO site_zoom(site, percent, set_at) VALUES (?1, ?2, ?3)
@@ -70,19 +70,28 @@ impl Hub {
                          )",
                     )?
                     .execute([MAX_SITE_LEVELS as i64])?;
+                    // The prune can drop the level just written when it is
+                    // older than every kept one; say so instead of claiming
+                    // a save that is already gone.
+                    tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM site_zoom WHERE site = ?1)")?
+                        .query_row([site], |row| row.get::<_, bool>(0))?
                 }
                 None => {
                     tx.prepare_cached("DELETE FROM site_zoom WHERE site = ?1")?
                         .execute([site])?;
+                    true
                 }
-            }
-            tx.commit()
+            };
+            tx.commit()?;
+            Ok(stored)
         });
-        if let Err(e) = result {
-            eprintln!("store: save_zoom_level failed for profile {profile}: {e}");
-            return false;
+        match result {
+            Ok(stored) => stored,
+            Err(e) => {
+                eprintln!("store: save_zoom_level failed for profile {profile}: {e}");
+                false
+            }
         }
-        true
     }
 }
 
@@ -150,6 +159,24 @@ mod tests {
         hub.save_zoom_level(profile, "site1.example", Some(125), 9_999);
         assert_eq!(sites(&mut hub, profile).len(), MAX_SITE_LEVELS);
         assert_eq!(sites(&mut hub, profile)[0], ("site1.example".into(), 125));
+    }
+
+    #[test]
+    fn a_level_the_cap_drops_at_once_is_reported_as_not_stored() {
+        let (mut hub, profile) = registered_hub();
+        for n in 0..MAX_SITE_LEVELS {
+            assert!(hub.save_zoom_level(
+                profile,
+                &format!("site{n}.example"),
+                Some(110),
+                100 + n as i64
+            ));
+        }
+        // Older than every kept level, so the same write drops it again.
+        assert!(!hub.save_zoom_level(profile, "ancient.example", Some(110), 1));
+        assert!(!sites(&mut hub, profile)
+            .iter()
+            .any(|(site, _)| site == "ancient.example"));
     }
 
     #[test]

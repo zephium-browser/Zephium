@@ -113,3 +113,71 @@ test("an older page read cannot put back a page an action already settled", asyn
   expect(current.pages.get("work")).toEqual([]);
   current.dispose();
 });
+
+test("a failed page read is asked again while the work stays", async () => {
+  vi.useFakeTimers();
+  try {
+    native.read.mockReset();
+    native.read.mockRejectedValueOnce(new Error("fixture transport"));
+    native.read.mockResolvedValue({
+      version: 1,
+      profile: "profile",
+      work: "work",
+      accepted: false,
+      pages: [
+        {
+          id: { attempt: "attempt", step: "step", generation: 2 },
+          phase: "waiting_for_human",
+          reason: "sign_in",
+          remaining_millis: 60_000,
+          document_revision: "1",
+          can_continue: true,
+          can_extend: false,
+          work_memory: false,
+        },
+      ],
+      error: null,
+    });
+    const current = new WorkHumanSession("profile");
+    current.update(["work"]);
+    await current.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(native.read).toHaveBeenCalledTimes(1);
+    expect(current.pages.get("work")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(native.read).toHaveBeenCalledTimes(2);
+    expect(current.pages.get("work")).toHaveLength(1);
+    // A list that arrives stops the asking once nothing is held.
+    native.read.mockResolvedValue({
+      version: 1,
+      profile: "profile",
+      work: "work",
+      accepted: false,
+      pages: [],
+      error: null,
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(current.pages.get("work")).toEqual([]);
+    const settled = native.read.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(native.read).toHaveBeenCalledTimes(settled);
+    current.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a persistent read failure stops polling after three retries", async () => {
+  vi.useFakeTimers();
+  const current = new WorkHumanSession("profile");
+  try {
+    native.read.mockReset().mockRejectedValue(new Error("offline"));
+    current.update(["work"]);
+    await current.start();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(native.read).toHaveBeenCalledTimes(4);
+  } finally {
+    current.dispose();
+    vi.useRealTimers();
+  }
+});
