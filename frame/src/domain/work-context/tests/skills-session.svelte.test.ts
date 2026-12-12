@@ -91,3 +91,16 @@ test("a skill read asked during a change waits for it and reads what it left", a
   expect(session.skills.map((skill) => skill.enabled)).toEqual([true]);
   session.dispose();
 });
+
+test("a skill read superseded by a change returns no stale text", async () => {
+  const reading = deferred<WorkSkillsResponseV1>();
+  host.text = () => reading.promise;
+  host.change = async () => answer([row("alpha", true)]);
+  const session = new WorkSkillsSession(profile);
+  const opening = session.text("alpha");
+  await session.change({ kind: "set_enabled", name: "alpha", enabled: true });
+  reading.resolve(answer([row("alpha", false)], "old text"));
+  await expect(opening).resolves.toBeNull();
+  expect(session.skills[0]?.enabled).toBe(true);
+  session.dispose();
+});

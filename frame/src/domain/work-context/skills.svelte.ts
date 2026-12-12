@@ -33,12 +33,12 @@ export class WorkSkillsSession {
   async text(name: string): Promise<string | null> {
     const generation = this.generation;
     let text: string | null = null;
-    await this.read(generation, async () => {
+    const current = await this.read(generation, async () => {
       const response = await commands.workSkillText(this.profile, name);
       text = response.text;
       return response;
     });
-    return text;
+    return current ? text : null;
   }
 
   async change(change: WorkSkillChangeV1) {
@@ -50,7 +50,8 @@ export class WorkSkillsSession {
     const write = this.settle(generation, () => commands.workChangeSkill(this.profile, change));
     this.writing = write;
     const ok = await write.finally(() => {
-      if (this.writing === write) this.writing = null;
+      if (this.writing !== write) return;
+      this.writing = null;
       ++this.reads;
       if (generation === this.generation) this.busy = false;
     });
