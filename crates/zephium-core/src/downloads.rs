@@ -726,13 +726,15 @@ fn sanitize_filename(suggested: &str, limit: usize) -> String {
     let device_number = stem
         .strip_prefix("COM")
         .or_else(|| stem.strip_prefix("LPT"));
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$")
-        || device_number.is_some_and(|number| {
-            matches!(
-                number,
-                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        });
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) || device_number.is_some_and(|number| {
+        matches!(
+            number,
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        )
+    });
     if reserved {
         format!("_{name}")
     } else {
@@ -777,6 +779,25 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn console_device_names_are_reserved_like_the_other_windows_names() {
+        // The private filesystem, the extension manifest and WebView2 path
+        // checks all reserve these two; a saved download must not name one.
+        for (input, expected) in [
+            ("CONIN$.txt", "_CONIN$.txt"),
+            ("conin$", "_conin$"),
+            ("CONOUT$.log", "_CONOUT$.log"),
+            ("ConOut$ .json", "_ConOut$ .json"),
+        ] {
+            assert_eq!(safe_filename(input), expected, "{input}");
+        }
+        // Only the whole device stem is reserved, not a name that contains it.
+        for name in ["my-CONIN$.txt", "CONIN.txt", "CONINX"] {
+            assert_eq!(safe_filename(name), name, "{name}");
+        }
+        // A stored name is canonical only when it is not a device name.
+        assert!(!valid_filename("CONIN$.txt"));
     }
     #[test]
     fn terminal_progress_samples_cannot_invalidate_persistence_acknowledgements() {

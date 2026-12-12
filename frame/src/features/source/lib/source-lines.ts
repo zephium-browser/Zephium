@@ -15,7 +15,8 @@ export type SourceLines = {
 
 /** Splits source text on any line ending and groups what is drawn. */
 export function sourceLines(text: string): SourceLines {
-  const all = text.split(/\r\n|\r|\n/u);
+  // A final line ending closes the last line; it does not start an empty one.
+  const all = text.replace(/(?:\r\n|\r|\n)$/u, "").split(/\r\n|\r|\n/u);
   const shown = all.length > MAX_LINES ? all.slice(0, MAX_LINES) : all;
   const chunks: SourceLines["chunks"] = [];
   for (let start = 0; start < shown.length; start += CHUNK) {

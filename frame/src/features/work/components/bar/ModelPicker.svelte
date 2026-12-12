@@ -75,6 +75,12 @@
 
   let open = $state(false);
   let trigger = $state<HTMLElement | null>(null);
+  // The panel is portalled out of the trigger tree, so the direction it
+  // reads in has to travel with it: rows, marks and anchoring follow.
+  let dir = $state<"ltr" | "rtl">("ltr");
+  $effect(() => {
+    if (trigger) dir = getComputedStyle(trigger).direction === "rtl" ? "rtl" : "ltr";
+  });
   let material = $state<"opaque" | undefined>();
   let list = $state<HTMLElement>();
   let main = $state<HTMLElement>();
@@ -602,6 +608,7 @@
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Content
+        {dir}
         class="ui-menu model-menu ui-shine-sheet"
         data-menu-material={material}
         style={`--sheet: ${sheetHeight}px`}
