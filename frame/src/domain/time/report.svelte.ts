@@ -110,7 +110,13 @@ export class TimeSession {
     // Midnight (or a new week) while a current period is shown moves it on;
     // a period the reader chose is left where it was put.
     const current = currentPeriod(this.period.span);
-    if (this.following && this.period.start !== current.start) this.period = current;
+    if (this.following && this.period.start !== current.start) {
+      this.period = current;
+      this.overview = null;
+      this.report = null;
+      this.focus = [];
+      this.failed = false;
+    }
     const request = ++this.request;
     const period = this.period;
     const site = this.site;

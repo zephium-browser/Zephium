@@ -17,8 +17,9 @@ vi.mock("$shared/lib/visible-interval", () => ({
   },
 }));
 
-vi.mock("$shared/ipc/bindings", () => ({
-  commands: {
+vi.mock("$shared/ipc/bindings", async () => {
+  const { mockBindings } = await import("$shared/testing/bindings");
+  return mockBindings({
     timeCall: async (_profile: string, call: TimeCall): Promise<TimeResponse> => {
       clock.calls.push(call);
       if (call.kind === "focus_days") return { kind: "focus_days", days: [] };
@@ -29,8 +30,8 @@ vi.mock("$shared/ipc/bindings", () => ({
         sites: [],
       };
     },
-  },
-}));
+  });
+});
 
 async function flush() {
   for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
@@ -52,6 +53,9 @@ test("a day that is today follows the clock past midnight", async () => {
 
   vi.setSystemTime(new Date(2026, 9, 27, 0, 1));
   clock.tick?.();
+  expect(session.report).toBeNull();
+  expect(session.overview).toBeNull();
+  expect(session.focus).toEqual([]);
   await flush();
   expect(session.period.start).toBe(localDay(new Date(2026, 9, 27)));
   const reports = clock.calls.filter((call) => call.kind === "report");
