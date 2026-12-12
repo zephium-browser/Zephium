@@ -1633,15 +1633,15 @@ impl EngineHost {
                 let menu_save = resource_save.clone();
                 let menu_source = id.clone();
                 let menu_intent = download_surface_intent.clone();
-                let background = super::background_link::LinkMenu::default();
-                let label = self
-                    .background_tab_label
+                let menu = super::page_menu::PageMenu::default();
+                let labels = self
+                    .page_menu_labels
                     .filter(|_| !matches!(partition, Partition::Ephemeral(_)));
                 builder = builder.with_native_context_menu_handler(move |controller, args| {
-                    let link = background.begin(
+                    let offer = menu.begin(
                         args,
                         &menu_navigation,
-                        label.filter(|_| {
+                        labels.filter(|_| {
                             menu_intent.load(Ordering::Acquire)
                                 && crate::platform::imp::permission_window_is_foreground(
                                     permission_window,
@@ -1656,9 +1656,9 @@ impl EngineHost {
                         args,
                     );
                     menu_save.menu(&menu_navigation, args, admitted);
-                    if let Some(link) = link.filter(|_| admitted) {
-                        let _ = background.insert(
-                            link,
+                    if let Some(offer) = offer.filter(|_| admitted) {
+                        let _ = menu.insert(
+                            offer,
                             menu_source.get(),
                             &menu_permit,
                             &menu_navigation,

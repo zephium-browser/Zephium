@@ -1039,12 +1039,13 @@ impl Shell {
         self.commit(fx);
     }
 
-    pub(super) fn open_background_link(
+    pub(super) fn page_menu_action(
         &mut self,
         source: ItemId,
         navigation: NavigationPresentationId,
-        url: &str,
+        action: zephium_core::ports::engine::PageMenuAction,
     ) {
+        use zephium_core::ports::engine::{PageMenuAction, MAX_MENU_SELECTION_BYTES};
         let Some(window) = self.windows.focused() else {
             return;
         };
@@ -1072,7 +1073,25 @@ impl Shell {
         {
             return;
         }
-        let _ = self.open_background_tab(window.profile, window.space, Some(source), url);
+        let (profile, space) = (window.profile, window.space);
+        match action {
+            PageMenuAction::OpenLinkInBackground(url) => {
+                let _ = self.open_background_tab(profile, space, Some(source), &url);
+            }
+            PageMenuAction::SearchSelection(text) => {
+                if text.len() > MAX_MENU_SELECTION_BYTES {
+                    return;
+                }
+                // Do not interpret a site shortcut or a URL in highlighted text.
+                if let Some(url) = self
+                    .search
+                    .engine
+                    .configured_search(&text, &self.search.custom_url)
+                {
+                    let _ = self.open_page_tab(profile, space, Some(source), url.as_str(), true);
+                }
+            }
+        }
     }
 
     /// A new Today tab of `space` for an ordinary web page, right after

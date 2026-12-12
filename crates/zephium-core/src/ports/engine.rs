@@ -1589,6 +1589,26 @@ pub enum MediaAction {
     PictureInPicture,
 }
 
+/// A native page menu supplies either a link destination or literal text.
+/// A selection must go through the user's search engine, never URL dispatch.
+#[derive(Clone, PartialEq)]
+pub enum PageMenuAction {
+    OpenLinkInBackground(String),
+    SearchSelection(String),
+}
+
+impl std::fmt::Debug for PageMenuAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::OpenLinkInBackground(_) => "OpenLinkInBackground",
+            Self::SearchSelection(_) => "SearchSelection",
+        })
+    }
+}
+
+/// Bound selection capture before handing it to the shell.
+pub const MAX_MENU_SELECTION_BYTES: usize = 4 * 1024;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {
     /// A native browser environment reported that a newer runtime is
@@ -1969,12 +1989,11 @@ pub enum EngineEvent {
         id: ItemId,
         url: String,
     },
-    /// An explicit choice in a native link menu. Keep the source pane and
-    /// active tab in place, and reject a selection from a superseded page.
-    BackgroundTabRequested {
+    /// An explicit choice in a native page menu on one committed document.
+    PageMenuRequested {
         id: ItemId,
         navigation: NavigationPresentationId,
-        url: String,
+        action: PageMenuAction,
     },
     PermissionRequested {
         id: ItemId,

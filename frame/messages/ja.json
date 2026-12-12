@@ -3579,6 +3579,7 @@
   "native_delete_folder": "フォルダを削除",
   "native_open_in_new_tab": "新規タブで開く",
   "native_open_link_in_new_background_tab": "リンクをバックグラウンドの新しいタブで開く",
+  "native_search_the_web_for_selection": "選択したテキストをウェブで検索",
   "native_delete": "削除",
   "native_move_tab_to_space": "タブをスペースへ移動",
   "native_spaces": "スペース",

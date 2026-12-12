@@ -1217,7 +1217,7 @@ impl RetirementGate {
             | event @ EngineEvent::NativeTabOpened { id, .. }
             | event @ EngineEvent::LinkedDownloadStarted { id }
             | event @ EngineEvent::NewWindowRequested { id, .. }
-            | event @ EngineEvent::BackgroundTabRequested { id, .. }
+            | event @ EngineEvent::PageMenuRequested { id, .. }
             | event @ EngineEvent::DownloadRequested { id, .. }
             | event @ EngineEvent::Captured { id, .. }
             | event @ EngineEvent::HtmlExtracted { id, .. }
@@ -1930,11 +1930,13 @@ impl WebviewEngine {
         self.agent_context_port.take(Arc::new(sink))
     }
 
-    /// Resolve the label when the menu opens so existing tabs follow language changes.
+    /// Resolve labels when the menu opens so existing tabs follow language changes.
     #[cfg(target_os = "windows")]
-    pub fn set_background_tab_label(&self, label: fn() -> String) {
+    pub fn set_page_menu_labels(&self, background: fn() -> String, search: fn() -> String) {
         let _ = self.run(move || {
-            let _ = host::try_with(move |host| host.background_tab_label = Some(label));
+            let _ = host::try_with(move |host| {
+                host.page_menu_labels = Some(host::page_menu::Labels { background, search });
+            });
         });
     }
 
@@ -5140,10 +5142,19 @@ mod tests {
                 id,
                 url: "https://late.invalid/popup".into(),
             },
-            EngineEvent::BackgroundTabRequested {
+            EngineEvent::PageMenuRequested {
                 id,
                 navigation: zephium_core::ports::engine::NavigationPresentationId::from_raw(1),
-                url: "https://late.invalid/background".into(),
+                action: zephium_core::ports::engine::PageMenuAction::OpenLinkInBackground(
+                    "https://late.invalid/background".into(),
+                ),
+            },
+            EngineEvent::PageMenuRequested {
+                id,
+                navigation: zephium_core::ports::engine::NavigationPresentationId::from_raw(1),
+                action: zephium_core::ports::engine::PageMenuAction::SearchSelection(
+                    "old selection".into(),
+                ),
             },
             EngineEvent::PermissionRequested {
                 id,

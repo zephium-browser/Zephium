@@ -429,7 +429,7 @@ pub(crate) fn install(
             #[cfg(target_os = "windows")]
             private_runtime,
             #[cfg(target_os = "windows")]
-            background_tab_label: None,
+            page_menu_labels: None,
             views: HashMap::new(),
             #[cfg(all(
                 feature = "agentic-browser",
