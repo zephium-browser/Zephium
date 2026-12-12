@@ -6,6 +6,7 @@
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
+  import { isComposing } from "$shared/lib/keyboard";
 
   let { extension, onclose }: { extension: WebExtensionView; onclose: () => void } = $props();
   // svelte-ignore state_referenced_locally
@@ -66,10 +67,9 @@
       placeholder={m.webext_sites_placeholder()}
       aria-label={m.webext_sites_add()}
       onkeydown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onclose();
-        }
+        if (event.key !== "Escape" || isComposing(event)) return;
+        event.stopPropagation();
+        onclose();
       }}
     />
     <Button size="compact" variant="secondary" type="submit">{m.webext_sites_add()}</Button>

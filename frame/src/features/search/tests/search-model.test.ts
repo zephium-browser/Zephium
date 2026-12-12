@@ -38,6 +38,19 @@ describe("search identity", () => {
     expect(resultIdentity(tab("a"))).toBe(resultIdentity(tab("a", "Changed title")));
     expect(resultIdentity(tab("a"))).not.toBe(resultIdentity(tab("b")));
   });
+  it("keeps two rows that run one address apart, so the keyboard can reach both", () => {
+    // Typing a search the user has run before puts the typed action and the
+    // past visit of it in one list, and both open the same address. One shared
+    // identity made Down stay on the first row forever.
+    const address = "https://duckduckgo.com/?q=rust";
+    const typed: SearchResult = {
+      ...tab("a"),
+      kind: "search",
+      action: { type: "OpenUrl", url: address },
+    };
+    const past: SearchResult = { ...typed, kind: "search_history", title: "rust - DuckDuckGo" };
+    expect(resultIdentity(past)).not.toBe(resultIdentity(typed));
+  });
 });
 
 describe("result presentation", () => {
