@@ -3,6 +3,7 @@ import { render } from "vitest-browser-svelte";
 import { preferences } from "$domain/preferences";
 import { surface } from "$domain/surface";
 import { tabs } from "$domain/tabs";
+import * as notices from "$session/notice.svelte";
 import { revision, tabFixture } from "$shared/testing/fixtures";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import SidebarHeader from "../components/SidebarHeader.svelte";
@@ -42,6 +43,8 @@ afterEach(() => {
   native.menu.mockClear();
   native.switcher.mockClear();
   native.run.mockClear();
+  const notice = notices.notice();
+  if (notice) notices.dismiss(notice.id);
   native.home = "";
   native.kind = "default";
 });
@@ -104,6 +107,48 @@ test("a configured home page offers its native navigation command", async () => 
   expect(native.run).toHaveBeenCalledWith("nav.home");
   await screen.rerender({ pageControls: false });
   await expect.element(home).not.toBeInTheDocument();
+});
+
+test("Home waits for its command and lets the user retry a refusal", async () => {
+  native.home = "https://example.com/";
+  await preferences.init();
+  let refuse!: () => void;
+  native.run.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        refuse = () => resolve({ accepted: false, operation_id: null });
+      }),
+  );
+  const screen = await render(SidebarHeader, { compact: false, ontoggle: () => {} });
+  const home = screen.getByRole("button", { name: "Home page", exact: true });
+  await home.click();
+  const pending = home.element().getAttribute("aria-busy");
+  (home.element() as HTMLButtonElement).click();
+  refuse();
+  expect(native.run).toHaveBeenCalledOnce();
+  expect(pending).toBe("true");
+  await expect.element(home).toBeEnabled();
+  await expect.poll(() => notices.notice()?.text).toBe("Could not open this page. Try again.");
+  await home.click();
+  expect(native.run).toHaveBeenCalledTimes(2);
+});
+
+test("Home does not send a late failure to a different header", async () => {
+  native.home = "https://example.com/";
+  await preferences.init();
+  let fail!: () => void;
+  native.run.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        fail = () => reject(new Error("unavailable"));
+      }),
+  );
+  const screen = await render(SidebarHeader, { compact: false, ontoggle: () => {} });
+  await screen.getByRole("button", { name: "Home page", exact: true }).click();
+  await screen.unmount();
+  fail();
+  await new Promise((done) => requestAnimationFrame(done));
+  expect(notices.notice()).toBeNull();
 });
 
 test("the header drops Home when the page is unset or the column gets too narrow", async () => {

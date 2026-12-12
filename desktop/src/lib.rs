@@ -6777,7 +6777,10 @@ fn append_sidebar_navigation(
     for id in ["nav.back", "nav.forward", "nav.reload"] {
         append(id)?;
     }
-    if home.and_then(zephium_core::preferences::home_page).is_some() {
+    if home
+        .and_then(zephium_core::preferences::home_page)
+        .is_some()
+    {
         append("nav.home")?;
     }
     Ok(())
