@@ -11263,18 +11263,29 @@ mod tests {
 
     #[test]
     fn macos_bundle_ranks_web_url_handler_as_default_candidate() {
-        let plist = include_str!("../Info.plist");
-        let url_types = plist
-            .find("<key>CFBundleURLTypes</key>")
-            .expect("the bundle declares URL types");
-        let url_types = &plist[url_types..];
-        assert!(
-            url_types.contains("<key>LSHandlerRank</key>\n      <string>Default</string>"),
-            "a web browser must rank as a default candidate, not the scheme owner"
-        );
-        for scheme in ["<string>http</string>", "<string>https</string>"] {
-            assert!(url_types.contains(scheme), "{scheme}");
-        }
+        let bundle = plist::Value::from_reader_xml(include_bytes!("../Info.plist").as_slice())
+            .expect("valid bundle plist");
+        let types = bundle
+            .as_dictionary()
+            .and_then(|bundle| bundle.get("CFBundleURLTypes"))
+            .and_then(plist::Value::as_array)
+            .expect("URL types");
+        assert!(types
+            .iter()
+            .filter_map(plist::Value::as_dictionary)
+            .any(|entry| {
+                entry.get("LSHandlerRank").and_then(plist::Value::as_string) == Some("Default")
+                    && entry
+                        .get("CFBundleURLSchemes")
+                        .and_then(plist::Value::as_array)
+                        .is_some_and(|schemes| {
+                            ["http", "https"].iter().all(|scheme| {
+                                schemes
+                                    .iter()
+                                    .any(|value| value.as_string() == Some(*scheme))
+                            })
+                        })
+            }));
     }
 
     #[test]
