@@ -524,6 +524,41 @@ test("a task announced while its own creation is in flight is not read again", a
   session.stop();
 });
 
+/** A create dropped by a discard is still unanswered. The capture made after
+ *  it must queue behind that reply, not be folded into it. */
+test("a capture made while a discarded create is unanswered is still saved", async () => {
+  const { resourceTestServer } = await import("$shared/testing/resources/server");
+  const { TaskSession } = await import("../tasks.svelte");
+  const server = resourceTestServer(profile);
+  let release!: () => void;
+  const unanswered = new Promise<void>((resolve) => (release = resolve));
+  let sent!: () => void;
+  const sentCreate = new Promise<void>((resolve) => (sent = resolve));
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate" && call.command.intent.kind === "create") {
+      sent();
+      await unanswered;
+    }
+    return server.call(owner, call);
+  });
+  const session = new TaskSession(profile);
+  await session.start();
+  const first = session.create({ title: "First" });
+  await sentCreate;
+  const discarded = session.discard();
+  const abandoned = session.create({ title: "Abandoned" });
+  const again = session.discard();
+  const second = session.create({ title: "Second" });
+  release();
+  await Promise.allSettled([first, discarded, again, second]);
+  expect(await abandoned).toBeNull();
+  expect(await second).not.toBeNull();
+  expect(await session.flush()).toBe(true);
+  const titles = [...server.records.values()].map((record) => record.draft.title).sort();
+  expect(titles).toEqual(["First", "Second"]);
+  session.stop();
+});
+
 test("a capture that fails keeps the words it was sent with for its retry", async () => {
   const { resourceTestServer } = await import("$shared/testing/resources/server");
   const { TaskSession } = await import("../tasks.svelte");
