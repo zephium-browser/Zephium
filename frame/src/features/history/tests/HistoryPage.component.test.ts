@@ -302,6 +302,15 @@ test("the day heading stays over rows that leave the drawn window", async () => 
   expect(
     Math.abs(heading.getBoundingClientRect().top - scroller.getBoundingClientRect().top),
   ).toBeLessThanOrEqual(1);
+  scroller.focus();
+  await userEvent.keyboard("{End}{PageUp}{PageUp}");
+  await vi.waitFor(() => {
+    const row = scroller.querySelector(".visit.selected")!;
+    const day = scroller.querySelector(".day")!;
+    expect(row.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      day.getBoundingClientRect().bottom - 1,
+    );
+  });
 });
 
 test("the keyboard reaches rows the window has not drawn", async () => {

@@ -81,7 +81,7 @@
     // scrollIntoView to find. Carry the day heading with the row it opens, so
     // a jumped-to visit is never stranded under a heading left off-screen.
     const index = rows.indexOf(target);
-    virtual.scrollToIndex(rows[index - 1]?.kind === "day" ? index - 1 : index);
+    virtual.scrollToIndex(index, density === "page" ? heights.day : 0);
   }
 
   function move(offset: number) {
@@ -124,6 +124,7 @@
   class:scrolls={density === "page"}
   bind:this={scroller}
   data-density={density}
+  style:scroll-padding-block-start={density === "page" ? `${heights.day}px` : undefined}
   use:virtual.attach
   {onscroll}
   onkeydown={keydown}
