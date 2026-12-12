@@ -15,6 +15,32 @@ pub(super) struct GrabbedDivider {
 }
 
 impl Shell {
+    pub(super) fn apply_tab_layout(&mut self, horizontal: bool) {
+        self.tab_layout_pending = false;
+        let height = layout::tab_strip_height(horizontal);
+        if self.pending_metrics.caption == height {
+            return;
+        }
+        self.pending_metrics.caption = height;
+        if let Some(window) = self.windows.focused_mut() {
+            window.metrics.caption = height;
+            self.drop_divider();
+            let _ = self.relayout();
+        }
+    }
+
+    pub(super) fn project_tab_layout(&self) {
+        // Match the native page inset even if the frame's independent settings read times out.
+        let tab_layout = if self.pending_metrics.caption > 0.0 {
+            "horizontal"
+        } else {
+            "vertical"
+        };
+        (self.emit)(Projection::UiCommand(format!(
+            "preference.ui.tab-layout={tab_layout}"
+        )));
+    }
+
     pub(super) fn peek_sidebar(&mut self, peek: bool, slide: bool) {
         let Some(win) = self.windows.focused() else {
             return;
@@ -166,6 +192,16 @@ impl Shell {
         if !self.chrome.position(ChromeFrame {
             rect: chrome_layout.chrome,
             fill_width: chrome_layout.content.is_none(),
+            overlay_bands: (chrome_present
+                && win.metrics.sidebar_hidden
+                && win.metrics.caption > 0.0)
+                .then(|| {
+                    let card = layout::hidden_card(win.size, win.metrics);
+                    Size::new(
+                        card.x + card.width,
+                        win.metrics.padding + win.metrics.caption,
+                    )
+                }),
             travel,
         }) {
             return NativeDispatch::Rejected;

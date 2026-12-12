@@ -33,7 +33,8 @@
 
   // A new native selection or a narrower window can put the current tab offscreen.
   $effect(() => {
-    if (width > 0 && current >= 0)
+    // A close can select a different tab at the same index.
+    if (tabs.activeId() && width > 0 && current >= 0)
       list?.children[current]?.scrollIntoView({
         block: "nearest",
         inline: "nearest",

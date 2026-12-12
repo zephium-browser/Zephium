@@ -297,6 +297,7 @@ fn horizontal_tabs_keep_the_strip_clear_of_page_content_and_drop_targets() {
     let frame = chrome.last_frame().unwrap();
     assert!(frame.fill_width);
     assert_eq!(frame.rect, Rect::new(0.0, 0.0, 1200.0, 800.0));
+    assert_eq!(frame.overlay_bands, Some(Size::new(264.0, 48.0)));
     assert!(shell.resolve_drop(140.0, 22.0).is_none());
     assert!(shell.resolve_drop(140.0, 50.0).is_some());
 
@@ -323,24 +324,93 @@ fn horizontal_tabs_keep_the_strip_clear_of_page_content_and_drop_targets() {
     shell.handle(setting("vertical"));
     assert_eq!(last(), Rect::new(8.0, 8.0, 1184.0, 784.0));
     assert!(!chrome.last_frame().unwrap().fill_width);
+    assert_eq!(chrome.last_frame().unwrap().overlay_bands, None);
     shell.handle(setting("horizontal"));
     assert_eq!(last().y, 48.0);
     assert!(chrome.last_frame().unwrap().fill_width);
     assert_eq!(active_id(&screen), first);
+    shell.handle(Command::SetSidebarHidden(false));
+    assert_eq!(chrome.last_frame().unwrap().overlay_bands, None);
+    shell.handle(Command::SetSidebarHidden(true));
+    shell.handle(Command::Open);
+    assert_eq!(chrome.last_frame().unwrap().overlay_bands, None);
+}
+
+fn record_tab_layout(shell: &mut Shell) -> Arc<Mutex<Vec<String>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    shell.emit = Box::new(move |projection| {
+        if let Projection::UiCommand(command) = projection {
+            if let Some(value) = command.strip_prefix("preference.ui.tab-layout=") {
+                sink.lock().unwrap().push(value.to_owned());
+            }
+        }
+    });
+    seen
+}
+
+#[test]
+fn unavailable_tab_layout_retries_off_the_shell_and_refreshes_the_frame() {
+    let store = Arc::new(FakeStore::default());
+    store
+        .settings
+        .lock()
+        .unwrap()
+        .insert("ui.tab-layout".into(), "horizontal".into());
+    store
+        .tab_layout_unavailable
+        .store(true, std::sync::atomic::Ordering::Release);
+    let (mut shell, _, _) = setup_with(store.clone());
+    let reads = StoreReadQueue::new();
+    shell.store_reads = Some(reads.clone());
+    let seen = record_tab_layout(&mut shell);
+    shell.handle(Command::Bootstrap);
+    shell.handle(Command::Bootstrap);
+    assert_eq!(reads.pending_surface_calls_for_test(), 1);
+    assert_eq!(shell.windows.focused().unwrap().metrics.caption, 0.0);
+
+    store
+        .tab_layout_unavailable
+        .store(false, std::sync::atomic::Ordering::Release);
+    super::history::drain_reads(&mut shell, store, reads);
+    assert_eq!(shell.windows.focused().unwrap().metrics.caption, 40.0);
+    assert_eq!(shell.pending_metrics.caption, 40.0);
+    assert!(!shell.tab_layout_pending);
+    shell.handle(Command::Bootstrap);
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        ["vertical", "vertical", "horizontal", "horizontal"]
+    );
+}
+
+#[test]
+fn a_late_tab_layout_read_cannot_override_a_new_choice_even_if_the_inset_is_unchanged() {
+    let store = Arc::new(FakeStore::default());
+    store
+        .tab_layout_unavailable
+        .store(true, std::sync::atomic::Ordering::Release);
+    let (mut shell, _, _) = setup_with(store);
+    shell.handle(Command::Bootstrap);
+    shell.handle(Command::StoreRead(StoreReadResult::TabLayout {
+        horizontal: None,
+    }));
+    assert!(shell.tab_layout_pending);
+    shell.handle(Command::SetAppSetting {
+        key: "ui.tab-layout".into(),
+        value: "vertical".into(),
+    });
+    shell.handle(Command::StoreRead(StoreReadResult::TabLayout {
+        horizontal: Some(true),
+    }));
+    assert!(!shell.tab_layout_pending);
+    assert_eq!(shell.windows.focused().unwrap().metrics.caption, 0.0);
 }
 
 #[test]
 fn bootstrap_projects_the_effective_tab_layout_again_when_the_frame_reloads() {
     let (mut shell, _, _) = setup();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let sink = seen.clone();
-    shell.emit = Box::new(move |projection| {
-        if let Projection::UiCommand(command) = projection {
-            if let Some(layout) = command.strip_prefix("preference.ui.tab-layout=") {
-                sink.lock().unwrap().push(layout.to_owned());
-            }
-        }
-    });
+    assert!(!shell.tab_layout_pending);
+    let seen = record_tab_layout(&mut shell);
     shell.handle(Command::Bootstrap);
     shell.handle(Command::SetAppSetting {
         key: "ui.tab-layout".into(),

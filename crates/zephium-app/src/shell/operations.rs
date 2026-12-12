@@ -969,12 +969,7 @@ impl Shell {
         }
         self.tab_preferences.apply(&key, &value);
         if key == "ui.tab-layout" {
-            self.pending_metrics.caption = layout::tab_strip_height(&value);
-            if let Some(window) = self.windows.focused_mut() {
-                window.metrics.caption = self.pending_metrics.caption;
-                self.drop_divider();
-                let _ = self.relayout();
-            }
+            self.apply_tab_layout(value == "horizontal");
         }
         if self.proxy.apply(&key, &value) {
             let server = self.proxy.server();

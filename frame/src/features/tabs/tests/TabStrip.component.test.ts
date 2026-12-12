@@ -141,6 +141,19 @@ test("overflow keeps the current tab reachable and leaves zoom gestures alone", 
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
 });
 
+test("closing the active tab from the sidebar reveals its same-index successor", async () => {
+  const ids = Array.from({ length: 20 }, (_, i) => "Page " + (i + 1));
+  const { button, list } = await strip(ids);
+  await expect.poll(() => list.scrollWidth).toBeGreaterThan(list.clientWidth);
+  list.scrollLeft = list.scrollWidth;
+  const left = () => button("Page 2").element().getBoundingClientRect().left;
+  expect(left()).toBeLessThan(list.getBoundingClientRect().left);
+
+  project(ids.slice(1), "Page 2");
+  await expect.element(button("Page 2")).toHaveAttribute("aria-current", "page");
+  await expect.poll(left).toBeGreaterThanOrEqual(list.getBoundingClientRect().left - 1);
+});
+
 test("the strip clears the window controls and offers a switcher when space runs out", async () => {
   adoptMode("hidden");
   const { button, screen, switcher } = await strip(["Alpha", "Beta"]);
