@@ -385,6 +385,12 @@ fn switching_to_the_profile_behind_a_private_window_projects_the_regular_scope()
     assert!(shell.private_shown());
     assert_ne!(active_id(&screen), first);
 
+    let private_tab = active_id(&screen);
+    let refused = shell.handle_operation(Command::SwitchProfile(ProfileId::from(999_999)));
+    assert_eq!(refused.outcome, OperationOutcome::Rejected);
+    assert!(shell.private_shown());
+    assert_eq!(active_id(&screen), private_tab);
+
     let switched = shell.handle_operation(Command::SwitchProfile(personal));
 
     assert_ne!(switched.outcome, OperationOutcome::Rejected);
