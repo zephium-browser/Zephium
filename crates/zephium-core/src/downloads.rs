@@ -736,6 +736,13 @@ fn sanitize_filename(suggested: &str, limit: usize) -> String {
         )
     });
     if reserved {
+        // At the limit, replace the device stem's first ASCII letter
+        // instead of truncating the extension to fit the underscore.
+        let name = if name.len() == limit {
+            &name[1..]
+        } else {
+            name
+        };
         format!("_{name}")
     } else {
         name.into()
@@ -762,6 +769,23 @@ mod tests {
         let bounded = safe_filename(&"é".repeat(1000));
         assert!(bounded.len() <= 220);
         assert_eq!(safe_filename(&bounded), bounded);
+    }
+    #[test]
+    fn escaping_reserved_names_respects_the_suggestion_budget() {
+        for stem in ["CON", "COM¹", "conout$"] {
+            let suffix = "🙂.exe";
+            let padding = "a".repeat(220 - stem.len() - 1 - suffix.len());
+            let shorter = format!("{stem}.{}{suffix}", &padding[1..]);
+            assert_eq!(safe_filename(&shorter), format!("_{shorter}"));
+
+            let name = format!("{stem}.{padding}{suffix}");
+            let escaped = safe_filename(&name);
+            assert!(escaped.len() <= 220, "escaped length: {}", escaped.len());
+            assert!(valid_filename(&escaped));
+            assert_eq!(safe_filename(&escaped), escaped);
+            assert!(escaped.ends_with(suffix));
+            assert!(is_dangerous_file(&escaped));
+        }
     }
     #[test]
     fn collision_suffixes_fit_portable_names_without_splitting_unicode() {
