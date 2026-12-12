@@ -52,23 +52,33 @@ export function tabFocus() {
       return;
     const row = focused.closest<HTMLElement>(shownRows);
     if (!row || tabs.tabs().some((tab) => tab.id === row.dataset.zephiumTabId)) return;
-    // A folder can fold or a split can dissolve along with the closed row.
-    const rows = [...list.querySelectorAll<HTMLElement>(shownRows)];
-    const index = rows.indexOf(row);
-    const candidates = [...rows.slice(index + 1), ...rows.slice(0, index).reverse()].map(
+    // Pinned and Today are separate lists on the same sheet.
+    const region = list.closest<HTMLElement>("[data-tabs-drop]") ?? list;
+    const rows = [...region.querySelectorAll<HTMLElement>("[data-zephium-tab-id]")];
+    const visible = rows.filter((entry) => entry.matches(shownRows));
+    const index = visible.indexOf(row);
+    const candidates = [...visible.slice(index + 1), ...visible.slice(0, index).reverse()].map(
       (entry) => entry.dataset.zephiumTabId,
     );
+    // Activating a survivor can unfold its folder. Don't focus a new replacement tab.
+    const active = tabs.activeId();
+    if (
+      active &&
+      !candidates.includes(active) &&
+      rows.some((entry) => entry.dataset.zephiumTabId === active)
+    )
+      candidates.push(active);
     const previous = origin;
     void tick().then(() => {
       if (
         scope() !== previous ||
-        !list.isConnected ||
+        !region.isConnected ||
         !document.hasFocus() ||
         document.activeElement !== document.body
       )
         return;
       const remaining = new Map(
-        [...list.querySelectorAll<HTMLElement>(shownRows)].map((entry) => [
+        [...region.querySelectorAll<HTMLElement>(shownRows)].map((entry) => [
           entry.dataset.zephiumTabId,
           entry,
         ]),

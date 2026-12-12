@@ -1186,7 +1186,7 @@ impl Shell {
         &mut self,
         named: Option<zephium_core::ids::ClosedSessionId>,
     ) -> OperationDisposition {
-        if self.active_browser_page().is_some() {
+        if self.active_browser_page().is_some() && !self.browser_return_ready {
             let command =
                 named.map_or_else(|| "tab.reopen".into(), |id| format!("tab.reopen={id}"));
             self.browser_after_return = Some(Box::new(Command::Run(command)));

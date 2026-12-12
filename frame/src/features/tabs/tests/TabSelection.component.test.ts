@@ -131,8 +131,8 @@ async function list(
     );
   };
   const remove = async (id: string, overrides: Partial<ItemsState> = {}) => {
-    const remaining = snapshot.tabs.filter((tab) => tab.id !== id);
-    const nodes = snapshot.nodes.filter((node) => node.id !== id);
+    const remaining = overrides.tabs ?? snapshot.tabs.filter((tab) => tab.id !== id);
+    const nodes = overrides.nodes ?? snapshot.nodes.filter((node) => node.id !== id);
     publish({ tabs: remaining, nodes, ...overrides });
     await screen.rerender({ today: sidebarTree(nodes, remaining).today });
   };
@@ -176,6 +176,37 @@ test.each([{ split: ["a", "b"] }, { split: ["a", "b", "c"] }])(
     await expect.element(button("c")).toHaveFocus();
   },
 );
+
+test("closing the last Today tab moves Undo to a surviving pinned tab", async () => {
+  const { row, button, remove } = await list({
+    all: open.slice(0, 2),
+    nodes: [
+      { id: "a", parent_id: null, section: "pinned", kind: { type: "tab", tab_id: "a" } },
+      { id: "b", parent_id: null, section: "today", kind: { type: "tab", tab_id: "b" } },
+    ],
+  });
+  const close = row("b").querySelector<HTMLButtonElement>(".tab-close")!;
+  close.focus();
+  close.click();
+  await remove("b");
+  expect(document.activeElement).toBe(button("a"));
+  button("a").dispatchEvent(
+    new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }),
+  );
+  expect(native.run).toHaveBeenCalledExactlyOnceWith("tab.reopen");
+});
+
+test("closing the last tab leaves focus off the newly created replacement row", async () => {
+  const { row, remove } = await list({ all: open.slice(0, 1) });
+  row("a").querySelector<HTMLButtonElement>(".tab-close")!.focus();
+  await remove("a", {
+    active: "b",
+    tabs: [tabFixture({ id: "b", url: null })],
+    nodes: [{ id: "b", parent_id: null, section: "today", kind: { type: "tab", tab_id: "b" } }],
+  });
+  expect(row("b")).not.toBeNull();
+  expect(document.activeElement?.closest("[data-zephium-tab-id]")).toBeNull();
+});
 
 test("switching spaces does not transfer focus to a different space's rows", async () => {
   const { row, remove } = await list();
