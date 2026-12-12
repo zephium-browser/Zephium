@@ -239,7 +239,9 @@
     confirming = null;
     const at = session.items.findIndex((candidate) => candidate.id === item.id);
     const index = session.searching || at < 0 ? null : at;
-    const outcome = await session.remove(item.id);
+    const owner = session;
+    const outcome = await owner.remove(item.id);
+    if (session !== owner) return;
     if (outcome === false || item.url === null) return;
     deleted = { item: { title: item.title, url: item.url, parent: item.parent }, index };
   }

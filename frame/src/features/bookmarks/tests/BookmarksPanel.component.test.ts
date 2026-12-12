@@ -425,6 +425,22 @@ test("dragging a bookmark reorders it, and onto a folder files it there", async 
   );
 });
 
+test("a late deletion cannot offer Undo in the next profile", async () => {
+  let finish!: () => void;
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => {
+    if (call.kind === "remove") await new Promise<void>((done) => (finish = done));
+    return answer(call);
+  });
+  const screen = await render(BookmarksPanel, { profile: "p", query: "" });
+  await expect.element(screen.getByRole("button", { name: /Zephium/u })).toBeVisible();
+  await screen.getByRole("button", { name: "Delete", exact: true }).nth(1).click();
+  await expect.poll(() => typeof finish).toBe("function");
+  await screen.rerender({ profile: "other", query: "" });
+  finish();
+  await new Promise<void>((done) => requestAnimationFrame(() => done()));
+  expect(screen.getByRole("status").query()).toBeNull();
+});
+
 test("a profile switch drops a pending folder removal and undo", async () => {
   native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
   const screen = await render(BookmarksPanel, { profile: "p", query: "" });
