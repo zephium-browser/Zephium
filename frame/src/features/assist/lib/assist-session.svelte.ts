@@ -131,7 +131,6 @@ export class AssistSession {
       this.arrivals = {};
       this.picks = [];
       this.others = [];
-      this.styles = null;
       this.past = null;
       this.reset();
       this.queue = null;
@@ -145,7 +144,7 @@ export class AssistSession {
     this.tab = tab;
     this.pageOff = false;
     this.selectionOn = false;
-    this.styles = null;
+    this.clearStyles();
     if (tab && this.others.includes(tab))
       this.others = this.others.filter((other) => other !== tab);
     void this.read();
@@ -180,6 +179,9 @@ export class AssistSession {
     }
     if (generation !== this.generation) return;
     this.unavailable = !status.conversation.id && status.availability === "unavailable";
+    // A site may have saved styles even when none are enabled.
+    const refreshStyles = status.styled || this.styles !== null || this.styleRequest !== null;
+    if (status.page?.host !== this.status?.page?.host) this.clearStyles();
     this.status = status;
     if (status.conversation.id !== this.conversation.id) {
       this.pendingQuestion = null;
@@ -190,7 +192,7 @@ export class AssistSession {
     if (!status.selection) this.selectionOn = false;
     this.loading = false;
     this.flush();
-    if (status.styled && tab) void this.readStyles();
+    if (refreshStyles && tab) void this.readStyles();
   }
 
   private flush() {
@@ -469,28 +471,42 @@ export class AssistSession {
     if (this.conversation.messages.length) return this.deletePast(this.conversation.id);
   }
 
+  private styleRequest: symbol | null = null;
+
+  private clearStyles() {
+    this.styleRequest = null;
+    this.styles = null;
+  }
+
+  private async applyStyles(tab: string, reply: Promise<PageStylesV1>, changed = false) {
+    const request = Symbol();
+    this.styleRequest = request;
+    const view = await quietly(reply, null);
+    if (this.styleRequest !== request) {
+      // A late edit can have landed after a newer read. Ask the current page what it holds.
+      if (changed && this.tab === tab) await this.readStyles();
+      return;
+    }
+    this.styleRequest = null;
+    if (view?.tab === tab && this.tab === tab) this.styles = view;
+  }
+
   async readStyles() {
     const tab = this.tab;
-    if (!tab) return;
-    const view = await quietly(commands.pageStyles(tab), null);
-    if (view && tab === this.tab) this.styles = view;
+    if (tab) await this.applyStyles(tab, commands.pageStyles(tab));
   }
 
   async toggleStyle(id: string, enabled: boolean) {
     const tab = this.tab;
-    if (!tab) return;
-    const view = await quietly(commands.pageStyleToggle(tab, id, enabled), null);
-    if (view && tab === this.tab) this.styles = view;
+    if (tab) await this.applyStyles(tab, commands.pageStyleToggle(tab, id, enabled), true);
   }
 
   async removeStyle(id: string) {
     const tab = this.tab;
-    if (!tab) return;
-    const view = await quietly(commands.pageStyleRemove(tab, id), null);
-    if (view && tab === this.tab) this.styles = view;
+    if (tab) await this.applyStyles(tab, commands.pageStyleRemove(tab, id), true);
   }
-
   private leaveSpace() {
+    this.clearStyles();
     this.generation++;
     this.spaceVersion++;
     this.historyRead = null;

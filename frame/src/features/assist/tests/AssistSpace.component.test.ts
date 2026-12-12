@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { AssistSession } from "../lib/assist-session.svelte";
 import { CONVERSATION, SPACE, TAB, person, status } from "./fixtures";
-import type { PageAssistPickResponseV1 } from "$shared/ipc/bindings";
+import type { PageAssistPickResponseV1, PageStylesV1 } from "$shared/ipc/bindings";
 import { PROFILE } from "$shared/testing/work-models";
 
 const native = vi.hoisted(() => ({
   status: vi.fn(),
   pick: vi.fn(),
+  styles: vi.fn(),
+  toggle: vi.fn(),
+  remove: vi.fn(),
   cancel: vi.fn(async () => true),
   detach: vi.fn(async () => true),
   ask: vi.fn(),
@@ -20,6 +23,9 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockBindings({
     pageAssistStatus: native.status,
     pageAssistPick: native.pick,
+    pageStyles: native.styles,
+    pageStyleToggle: native.toggle,
+    pageStyleRemove: native.remove,
     pageAssistPickCancel: native.cancel,
     pageAssistDetach: native.detach,
     pageAssistClose: async () => true,
@@ -95,6 +101,78 @@ test.each(["cancel", "space", "chat", "tab", "navigation"] as const)(
     expect(session.picks.map((entry) => entry.pick)).toEqual(["12"]);
   },
 );
+
+const savedStyle: PageStylesV1 = {
+  version: 2,
+  tab: TAB,
+  site: "ycombinator.com",
+  styles: [{ id: "s1", summary: "Larger text", enabled: true }],
+};
+
+test("a styles reply for another tab cannot replace this site's disabled entries", async () => {
+  const view = { ...savedStyle, styles: [{ ...savedStyle.styles[0]!, enabled: false }] };
+  native.styles
+    .mockResolvedValueOnce(view)
+    .mockResolvedValueOnce({ ...savedStyle, tab: "elsewhere" });
+  await session.readStyles();
+  await session.readStyles();
+  expect(session.styles).toEqual(view);
+});
+
+test("a previous page cannot put its styles back after navigation within one tab", async () => {
+  const delayed = pause<PageStylesV1>();
+  const fresh = { ...savedStyle, site: "example.com", styles: [] };
+  native.styles
+    .mockResolvedValueOnce(savedStyle)
+    .mockReturnValueOnce(delayed.reply)
+    .mockResolvedValue(fresh);
+  await session.readStyles();
+  const old = session.readStyles();
+  native.status.mockResolvedValueOnce(
+    status([], {
+      page: { tab: TAB, host: "docs.example.com", title: "Guide" },
+      styled: false,
+    }),
+  );
+  session.refresh();
+  await expect.poll(() => session.status?.page?.host).toBe("docs.example.com");
+  delayed.resume(savedStyle);
+  await old;
+  expect(session.styles).toEqual(fresh);
+});
+
+test.each(["toggle", "remove"] as const)("a late styles read cannot undo a %s", async (action) => {
+  const delayed = pause<PageStylesV1>();
+  const updated = {
+    ...savedStyle,
+    styles: action === "remove" ? [] : [{ ...savedStyle.styles[0]!, enabled: false }],
+  };
+  native.styles.mockResolvedValueOnce(savedStyle).mockReturnValueOnce(delayed.reply);
+  native[action].mockResolvedValueOnce(updated);
+  await session.readStyles();
+  const old = session.readStyles();
+  if (action === "toggle") await session.toggleStyle("s1", false);
+  else await session.removeStyle("s1");
+  delayed.resume(savedStyle);
+  await old;
+  expect(session.styles).toEqual(updated);
+});
+
+test("a late style change on return reads the current page instead of restoring the old list", async () => {
+  const change = pause<PageStylesV1>();
+  const current = { ...savedStyle, site: "example.com", styles: [] };
+  native.styles.mockResolvedValueOnce(savedStyle).mockResolvedValue(current);
+  native.toggle.mockReturnValueOnce(change.reply);
+  await session.readStyles();
+  const old = session.toggleStyle("s1", false);
+  await follow("next");
+  await follow(SPACE);
+  await session.readStyles();
+  change.resume(savedStyle);
+  await old;
+  expect(session.styles).toEqual(current);
+  expect(native.styles).toHaveBeenCalledTimes(3);
+});
 
 test("a previous Space's question cannot block a new one or settle its send", async () => {
   const old = pause<{ reply: number; fault: null }>();
