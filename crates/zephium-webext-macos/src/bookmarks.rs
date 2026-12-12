@@ -172,8 +172,9 @@ fn failure(failure: BookmarkFailure, op: &str) -> String {
             "Only a bookmark's address can change, and only to a web address.".into()
         }
         (BookmarkFailure::Invalid, "create") => {
-            "A bookmark needs a web address, and a folder a title.".into()
+            "Invalid bookmark address or insertion index.".into()
         }
+        (BookmarkFailure::Invalid, "move") => "Invalid bookmark destination or index.".into(),
         (BookmarkFailure::Invalid, _) => "Invalid bookmark.".into(),
         (BookmarkFailure::Unavailable, _) => "Bookmarks could not be read or changed.".into(),
     }
@@ -397,6 +398,13 @@ pub(crate) fn call(op: &str, message: &Value) -> Result<Call, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_positions_are_reported_for_both_extension_writes() {
+        for op in ["create", "move"] {
+            assert!(failure(BookmarkFailure::Invalid, op).contains("index"));
+        }
+    }
 
     fn entry(id: i64, parent: Option<i64>, index: u32, url: Option<&str>) -> BookmarkEntry {
         BookmarkEntry {
