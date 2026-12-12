@@ -33,6 +33,7 @@ pub const KEYS: &[&str] = &[
     "search.history",
     "tabs.new-position",
     "tabs.after-close",
+    "tabs.settings-tab",
     "tabs.switch-to-open",
     "tabs.automatic-pip",
     "tabs.startup",
@@ -339,6 +340,7 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         | "work.screenshots"
         | "ui.contrast"
         | "search.history"
+        | "tabs.settings-tab"
         | "tabs.switch-to-open"
         | "tabs.automatic-pip"
         | "time.track"
@@ -387,6 +389,16 @@ mod tests {
             &"a".repeat(65),
         ] {
             assert!(!value_allowed("ui.newtab-image", value));
+        }
+    }
+
+    #[test]
+    fn settings_tab_accepts_only_an_explicit_boolean() {
+        let key = "tabs.settings-tab";
+        assert!(KEYS.contains(&key));
+        assert!(value_allowed(key, "true") && value_allowed(key, "false"));
+        for value in ["", "tab", "TRUE", "1", " true"] {
+            assert!(!value_allowed(key, value));
         }
     }
 

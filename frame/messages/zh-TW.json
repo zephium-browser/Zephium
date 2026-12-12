@@ -427,6 +427,8 @@
   "pref_tabs_close_option_0": "先前使用的分頁",
   "pref_tabs_close_option_1": "下一個分頁",
   "pref_tabs_close_option_2": "上一個分頁",
+  "pref_tabs_settings_tab": "在分頁中開啟設定",
+  "pref_tabs_settings_tab_help": "瀏覽時，每個空間都有自己的設定分頁。Work 和私密視窗的版面維持不變。",
   "pref_tabs_duplicates": "切換到已開啟的分頁",
   "pref_tabs_duplicates_help": "避免開啟同一網頁的另一份副本。",
   "pref_tabs_automatic_pip": "自動子母畫面",

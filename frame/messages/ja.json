@@ -427,6 +427,8 @@
   "pref_tabs_close_option_0": "直前に使っていたタブ",
   "pref_tabs_close_option_1": "次のタブ",
   "pref_tabs_close_option_2": "前のタブ",
+  "pref_tabs_settings_tab": "設定をタブで開く",
+  "pref_tabs_settings_tab_help": "ブラウズ中はスペースごとに 1 つの設定タブを再利用します。Work とプライベートウィンドウの表示は変わりません。",
   "pref_tabs_duplicates": "既存のタブに切り替える",
   "pref_tabs_duplicates_help": "同じページを重ねて開くのを避けます。",
   "pref_tabs_automatic_pip": "自動ピクチャインピクチャ",

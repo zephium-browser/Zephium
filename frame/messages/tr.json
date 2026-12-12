@@ -427,6 +427,8 @@
   "pref_tabs_close_option_0": "Önceki etkin sekme",
   "pref_tabs_close_option_1": "Sonraki sekme",
   "pref_tabs_close_option_2": "Önceki sekme",
+  "pref_tabs_settings_tab": "Ayarları sekmede aç",
+  "pref_tabs_settings_tab_help": "Her alan için ayrı bir ayarlar sekmesi kullan. Work ve gizli pencerelerin düzeni değişmez.",
   "pref_tabs_duplicates": "Mevcut bir sekmeye geç",
   "pref_tabs_duplicates_help": "Aynı sayfanın bir kopyasını yeniden açmaktan kaçının.",
   "pref_tabs_automatic_pip": "Otomatik pencere içinde pencere",

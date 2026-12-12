@@ -427,6 +427,8 @@
   "pref_tabs_close_option_0": "Onglet précédemment actif",
   "pref_tabs_close_option_1": "Onglet suivant",
   "pref_tabs_close_option_2": "Onglet précédent",
+  "pref_tabs_settings_tab": "Ouvrir les réglages dans un onglet",
+  "pref_tabs_settings_tab_help": "En navigation, réutilisez un onglet de réglages par espace. L’affichage reste inchangé dans Work et les fenêtres privées.",
   "pref_tabs_duplicates": "Basculer vers un onglet existant",
   "pref_tabs_duplicates_help": "Évitez d'ouvrir une autre copie de la même page.",
   "pref_tabs_automatic_pip": "Image dans l'image automatique",

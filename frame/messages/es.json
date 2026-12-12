@@ -427,6 +427,8 @@
   "pref_tabs_close_option_0": "Pestaña activa anteriormente",
   "pref_tabs_close_option_1": "Pestaña siguiente",
   "pref_tabs_close_option_2": "Pestaña anterior",
+  "pref_tabs_settings_tab": "Abrir Ajustes en una pestaña",
+  "pref_tabs_settings_tab_help": "Al navegar, se reutiliza una pestaña de ajustes por espacio. Work y las ventanas privadas conservan su diseño.",
   "pref_tabs_duplicates": "Cambiar a una pestaña existente",
   "pref_tabs_duplicates_help": "Evita abrir otra copia de la misma página.",
   "pref_tabs_automatic_pip": "Imagen en imagen automática",
