@@ -584,6 +584,48 @@ test("a settled unknown outcome still holds the first run", async () => {
   session.dispose();
 });
 
+test("a failed subscription can be retried before checking a held start", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  const { events } = await import("$shared/ipc/native-events");
+  const listen = vi.spyOn(events.workChanged, "listen").mockRejectedValueOnce(new Error("offline"));
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));
+  const session = new WorkSession(profile);
+  try {
+    await expect(session.start()).rejects.toThrow("offline");
+    await session.start();
+    expect(listen).toHaveBeenCalledTimes(2);
+    expect(native.call).toHaveBeenCalledOnce();
+    expect(native.begin).not.toHaveBeenCalled();
+  } finally {
+    session.dispose();
+    listen.mockRestore();
+  }
+});
+
+test("an unconfirmed run protects the objective and stays observable after leaving it", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));
+  native.begin.mockRejectedValue(new Error("lost admission response"));
+  native.status.mockImplementation((_profile: string, _work: string, id: string) =>
+    operationResponse(id, { kind: "unknown" }),
+  );
+  const session = new WorkSession(profile);
+  try {
+    await session.start();
+    await session.open(work);
+    const edit = vi.spyOn(session, "edit").mockResolvedValue(true);
+    expect((await session.run()).kind).toBe("unknown");
+    expect(await session.continueWith("Another request")).toBe(false);
+    expect(edit).not.toHaveBeenCalled();
+    expect(native.begin).toHaveBeenCalledOnce();
+    session.stopObserving();
+    session.selected = null;
+    expect(session.canRelease).toBe(false);
+  } finally {
+    session.dispose();
+  }
+});
+
 test("an unknown queued admission reconciles the original operation without dispatching again", async () => {
   const { WorkSession } = await import("../work.svelte");
   native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));

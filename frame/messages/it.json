@@ -1898,6 +1898,8 @@
   "work_bar_model": "Il modello usato dalle esecuzioni di questo progetto",
   "work_request_failed": "Il Lavoro non può confermarlo. Aggiorna per vedere a che punto si trova.",
   "work_request_paused": "Questa richiesta è in attesa.",
+  "work_request_set_aside": "Metti da parte",
+  "work_request_waiting": "In attesa di conferma. Puoi modificare la bozza o lavorare su un’altra area di lavoro.",
   "work_request_changed": "La bozza è cambiata. Inviala di nuovo quando è pronta.",
   "work_request_items_missing": "Alcuni elementi selezionati sono cambiati o non sono disponibili.",
   "work_request_remove_missing": "Rimuovi gli elementi interessati",

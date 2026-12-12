@@ -437,6 +437,54 @@ test.each(["missing", "changed"] as const)(
   },
 );
 
+test("a start set aside is confirmed in the background without another send", async () => {
+  const { screen, composer, environment, objective, operation } = await mountCanvas();
+  operation.mockRestore();
+  native.begin.mockReset().mockImplementation((_owner, id) => ({
+    version: 1,
+    profile,
+    operation: id,
+    state: { kind: "pending", work: "objective" },
+  }));
+  let finished = false;
+  native.status.mockReset().mockImplementation((_owner, work, id) => ({
+    version: 1,
+    profile,
+    operation: id,
+    state: finished
+      ? {
+          kind: "settled",
+          response: {
+            version: 1,
+            profile,
+            reply: { kind: "projection", projection: objective.projection! },
+          },
+        }
+      : { kind: "pending", work },
+  }));
+  objective.operations.start();
+  try {
+    await composer.fill("Run once");
+    await screen.getByRole("button", { name: "Send", exact: true }).click();
+    await screen.getByRole("button", { name: "Set aside" }).click();
+    await expect.element(composer).toBeEnabled();
+    await expect.element(composer).toHaveValue("Run once");
+    const check = screen.getByRole("button", { name: "Refresh current state" });
+    await expect.element(check).toBeEnabled();
+    finished = true;
+    await objective.operations.reconcile();
+    await expect.element(check).not.toBeInTheDocument();
+    await expect.element(composer).toHaveValue("");
+    expect(environment.objectiveSubmission).toBeNull();
+    expect(environment.objectiveToAttach).toBeNull();
+    expect(native.begin).toHaveBeenCalledOnce();
+  } finally {
+    objective.operations.stop();
+    await screen.unmount();
+    environment.dispose();
+  }
+});
+
 test("a refusal after queueing keeps the card and lets the user cancel without losing edits", async () => {
   const { screen, composer, environment, objective, operation, create } = await mountCanvas();
   operation.mockRestore();
@@ -583,6 +631,146 @@ test.each(["pending", "unknown"] as const)(
       expect(operation).toHaveBeenCalledOnce();
       expect(objective.delivery).toBe("ready");
       expect(objective.failure).toBeNull();
+    } finally {
+      await screen.unmount();
+      environment.dispose();
+    }
+  },
+);
+
+test("a failed subscription before sending leaves a draft that can be cancelled", async () => {
+  const { screen, composer, environment, objective, create, operation } = await mountCanvas();
+  vi.mocked(objective.start).mockRejectedValueOnce(new Error("offline"));
+  try {
+    await composer.fill("Stay here");
+    const send = screen.getByRole("button", { name: "Send", exact: true });
+    await send.click();
+    await screen.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(composer).toHaveValue("Stay here");
+    await expect.element(send).toBeEnabled();
+    expect(create).not.toHaveBeenCalled();
+    expect(operation).not.toHaveBeenCalled();
+    await send.click();
+    await expect.element(composer).toHaveValue("");
+    expect(operation).toHaveBeenCalledOnce();
+  } finally {
+    await screen.unmount();
+    environment.dispose();
+  }
+});
+
+test("setting aside a missing start lets another canvas send without repeating the request", async () => {
+  const { screen, composer, environment, snapshot, objective, create, operation } =
+    await mountCanvas();
+  operation.mockImplementationOnce(async (input) => ({
+    id: "missing",
+    profile,
+    input,
+    state: { kind: "unknown" },
+  }));
+  const refresh = vi.spyOn(objective.operations, "reconcile").mockResolvedValue().mockClear();
+  try {
+    await composer.fill("Run once");
+    const send = screen.getByRole("button", { name: "Send", exact: true });
+    await send.click();
+    const check = screen.getByRole("button", { name: "Refresh current state" });
+    await check.click();
+    const first = environment.objectiveSubmission!.operation!;
+    expect(await environment.flushView()).toBe(true);
+    const original = environment.snapshot!;
+    const projection = objective.projection!;
+    environment.snapshot = { ...snapshot, id: "00000000000000000000000006" };
+    environment.selected = environment.snapshot.id;
+    await screen.getByRole("button", { name: "Set aside" }).click();
+    await expect.element(composer).toBeEnabled();
+    await expect.element(composer).toHaveValue("Run once");
+    await expect.element(send).toBeDisabled();
+    await composer.fill("  Run once  ");
+    await userEvent.keyboard("{Enter}");
+    await environment.flushComposer();
+    expect(create).toHaveBeenCalledOnce();
+    expect(operation).toHaveBeenCalledOnce();
+    expect(environment.disposable).toBe(false);
+
+    create.mockImplementationOnce(async (text) => {
+      objective.selected = "another";
+      objective.projection = {
+        ...projection,
+        work: { ...projection.work, id: "another", objective: text },
+      };
+      return "another";
+    });
+    await composer.fill("A different request");
+    await expect.element(send).toBeEnabled();
+    await send.click();
+    await expect.element(composer).toHaveValue("");
+    expect(create.mock.calls.map(([text]) => text)).toEqual(["Run once", "A different request"]);
+    expect(operation).toHaveBeenCalledTimes(2);
+
+    expect(await environment.flushView()).toBe(true);
+    environment.snapshot = original;
+    environment.selected = original.id;
+    await composer.fill("Run once");
+    await expect.element(send).toBeDisabled();
+    refresh.mockImplementationOnce(async () => {
+      first.state = { kind: "refused", error: "conflict" };
+    });
+    await check.click();
+    await expect.element(send).toBeEnabled();
+    await expect.element(composer).toHaveValue("Run once");
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(operation).toHaveBeenCalledTimes(2);
+  } finally {
+    await screen.unmount();
+    environment.dispose();
+  }
+});
+
+test.each(["untouched", "edited"] as const)(
+  "a start set aside can still confirm its own %s draft",
+  async (draft) => {
+    const { screen, composer, environment, objective, create, operation } = await mountCanvas();
+    operation.mockImplementationOnce(async (input) => ({
+      id: "queued",
+      profile,
+      input,
+      state: { kind: "pending", work: "objective" },
+    }));
+    try {
+      await composer.fill("Still queued");
+      const send = screen.getByRole("button", { name: "Send", exact: true });
+      await send.click();
+      const aside = screen.getByRole("button", { name: "Set aside" });
+      await expect.element(aside).toBeEnabled();
+      const first = environment.objectiveSubmission!.operation!;
+      await aside.click();
+      if (draft === "edited") await composer.fill("Later words");
+      await expect.element(send).toBeDisabled();
+      vi.spyOn(objective.operations, "reconcile").mockImplementationOnce(async () => {
+        first.state = {
+          kind: "settled",
+          response: {
+            version: 1,
+            profile,
+            reply: { kind: "projection", projection: objective.projection! },
+          },
+        };
+      });
+      const check = screen.getByRole("button", { name: "Refresh current state" });
+      if (draft === "edited") {
+        vi.mocked(objective.start).mockRejectedValueOnce(new Error("offline"));
+        await check.click();
+        await expect
+          .element(screen.getByText("Work could not confirm this. Refresh to see where it stands."))
+          .toBeVisible();
+        await expect.element(send).toBeDisabled();
+        await expect.element(composer).toHaveValue("Later words");
+      }
+      await check.click();
+      await expect.element(check).not.toBeInTheDocument();
+      await expect.element(composer).toHaveValue(draft === "edited" ? "Later words" : "");
+      expect(operation).toHaveBeenCalledOnce();
+      expect(create).toHaveBeenCalledOnce();
     } finally {
       await screen.unmount();
       environment.dispose();

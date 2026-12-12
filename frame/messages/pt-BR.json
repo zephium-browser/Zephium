@@ -1898,6 +1898,8 @@
   "work_bar_model": "O modelo usado pelas execuções deste projeto",
   "work_request_failed": "O Trabalho não conseguiu confirmar isto. Atualize para ver em que pé está.",
   "work_request_paused": "Esta solicitação está em espera.",
+  "work_request_set_aside": "Deixar de lado",
+  "work_request_waiting": "Aguardando confirmação. Você pode editar o rascunho ou trabalhar em outra tela.",
   "work_request_changed": "O rascunho mudou. Envie de novo quando estiver pronto.",
   "work_request_items_missing": "Alguns itens selecionados mudaram ou estão indisponíveis.",
   "work_request_remove_missing": "Remover itens afetados",

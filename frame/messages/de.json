@@ -1898,6 +1898,8 @@
   "work_bar_model": "Das Modell, mit dem die Läufe dieses Projekts arbeiten",
   "work_request_failed": "Die Arbeit konnte das nicht bestätigen. Aktualisiere, um den Stand zu sehen.",
   "work_request_paused": "Diese Anfrage wartet auf Fortsetzung.",
+  "work_request_set_aside": "Zurückstellen",
+  "work_request_waiting": "Die Bestätigung steht noch aus. Du kannst den Entwurf bearbeiten oder auf einer anderen Arbeitsfläche weiterarbeiten.",
   "work_request_changed": "Der Entwurf wurde geändert. Wenn er fertig ist, sende ihn erneut.",
   "work_request_items_missing": "Einige ausgewählte Elemente wurden geändert oder sind nicht verfügbar.",
   "work_request_remove_missing": "Betroffene Elemente entfernen",

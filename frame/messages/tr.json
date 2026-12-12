@@ -1898,6 +1898,8 @@
   "work_bar_model": "Bu projenin çalıştırmalarında kullanılan model",
   "work_request_failed": "Çalışma bunu onaylayamadı. Durumunu görmek için yenileyin.",
   "work_request_paused": "Bu istek beklemede.",
+  "work_request_set_aside": "Bir kenara bırak",
+  "work_request_waiting": "Hâlâ onay bekleniyor. Taslağı düzenleyebilir veya başka bir tuvalde çalışabilirsiniz.",
   "work_request_changed": "Taslak değişti. Hazır olduğunuzda tekrar gönderin.",
   "work_request_items_missing": "Seçili öğelerden bazıları değişti veya artık kullanılamıyor.",
   "work_request_remove_missing": "Etkilenen öğeleri kaldır",

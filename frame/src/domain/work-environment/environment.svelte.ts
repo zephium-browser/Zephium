@@ -9,7 +9,12 @@ import type {
   WorkEnvironmentView,
   WorkReplyV1,
 } from "$shared/ipc/bindings";
-import { commandId, validRevision, type OperationObservation } from "$domain/work";
+import {
+  commandId,
+  validRevision,
+  type OperationObservation,
+  type RunAdmission,
+} from "$domain/work";
 import { events } from "$shared/ipc/native-events";
 import { observe } from "$shared/lib/observe";
 import { registerCloseTask } from "$shared/lib/close";
@@ -49,6 +54,16 @@ export class WorkEnvironmentSession {
     composer: ComposerSubmission;
   } | null>(null);
   objectiveToAttach = $state<string | null>(null);
+  /** A set-aside start still owns its operation, never permission to repeat it. */
+  readonly waitingStarts = new SvelteMap<
+    string,
+    {
+      work: string;
+      environment: string;
+      operation: OperationObservation;
+      composer: ComposerSubmission;
+    }
+  >();
   viewDraft = $state.raw<{ id: string; expected: string; view: WorkEnvironmentView } | null>(null);
   /** Where the person is looking, kept here until the next write or until the Work is left. */
   private camera: { id: string; x: number; y: number; zoom_milli: number } | null = null;
@@ -99,6 +114,33 @@ export class WorkEnvironmentSession {
   clearComposer(submitted: ComposerSubmission) {
     return this.words.clear(submitted);
   }
+  get canSetAside() {
+    return (
+      !!this.objectiveSubmission?.operation &&
+      !!this.objectiveToAttach &&
+      this.waitingStarts.size < 16
+    );
+  }
+  setAside() {
+    const held = this.objectiveSubmission;
+    const work = this.objectiveToAttach;
+    if (!work || !held?.operation || this.pending || !this.canSetAside) return;
+    this.waitingStarts.set(held.operation.id, {
+      work,
+      environment: held.environment,
+      operation: held.operation,
+      composer: held.composer,
+    });
+    this.objectiveToAttach = null;
+    this.objectiveSubmission = null;
+  }
+  finishStart(operation: OperationObservation, result: RunAdmission) {
+    if (result.kind !== "accepted" && result.kind !== "refused") return;
+    const waiting = this.waitingStarts.get(operation.id);
+    if (waiting?.operation !== operation) return;
+    this.waitingStarts.delete(operation.id);
+    if (result.kind === "accepted") void this.clearComposer(waiting.composer);
+  }
   /** A confirmed scope deletion retires every document-owned draft and listener. */
   retire() {
     if (this.retired) return;
@@ -111,6 +153,7 @@ export class WorkEnvironmentSession {
     this.camera = null;
     this.objectiveSubmission = null;
     this.objectiveToAttach = null;
+    this.waitingStarts.clear();
     this.snapshot = null;
     this.works = [];
     this.selected = null;
@@ -133,7 +176,8 @@ export class WorkEnvironmentSession {
         !this.viewDraft &&
         !this.writing &&
         !this.objectiveSubmission &&
-        !this.objectiveToAttach)
+        !this.objectiveToAttach &&
+        this.waitingStarts.size === 0)
     );
   }
   async start(defaultTitle: string) {

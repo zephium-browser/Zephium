@@ -52,10 +52,11 @@ export class WorkOperations {
       (job) => operationBasis(job.input).work === work && kinds.includes(job.input.kind),
     );
   }
-  busy(work: string) {
+  busy(work?: string) {
     return [...this.jobs.values()].some(
       (job) =>
-        operationBasis(job.input).work === work && ["pending", "unknown"].includes(job.state.kind),
+        (work === undefined || operationBasis(job.input).work === work) &&
+        ["pending", "unknown"].includes(job.state.kind),
     );
   }
   async begin(input: WorkOperationV1): Promise<OperationObservation | null> {

@@ -125,14 +125,20 @@ export class WorkSession {
     this.active = true;
     const generation = ++this.generation;
     this.lifetime = new AbortController();
-    const stop = await events.workChanged.listen(({ payload }) => {
-      if (generation !== this.generation || payload.profile !== this.profile) return;
-      clearTimeout(this.refresh);
-      this.refresh = setTimeout(() => {
-        void this.reload();
-        if (this.selected) void this.open(this.selected);
-      }, 100);
-    });
+    let stop: () => void;
+    try {
+      stop = await events.workChanged.listen(({ payload }) => {
+        if (generation !== this.generation || payload.profile !== this.profile) return;
+        clearTimeout(this.refresh);
+        this.refresh = setTimeout(() => {
+          void this.reload();
+          if (this.selected) void this.open(this.selected);
+        }, 100);
+      });
+    } catch (error) {
+      if (generation === this.generation) this.active = false;
+      throw error;
+    }
     if (!this.active || generation !== this.generation) {
       stop();
       return;
@@ -355,7 +361,13 @@ export class WorkSession {
     return created && this.creation?.command === command ? this.creation.work : null;
   }
   get canRelease() {
-    return !this.pending && !this.selected && this.artifacts.size === 0 && this.queues.size === 0;
+    return (
+      !this.pending &&
+      !this.selected &&
+      this.artifacts.size === 0 &&
+      this.queues.size === 0 &&
+      !this.operations.busy()
+    );
   }
   artifactDraft(artifact: string, work = this.selected) {
     return this.artifacts.get(`${work}:${artifact}`);
@@ -560,7 +572,8 @@ export class WorkSession {
       operation: null,
       failure: this.sameContinuation(scope) ? (this.failure ?? "unavailable") : "unavailable",
     });
-    if (!message || !this.sameContinuation(scope)) return notStarted();
+    if (!message || !this.sameContinuation(scope) || this.operations.busy(scope.work))
+      return notStarted();
     if (!(await this.edit({ kind: "set_objective", objective: message }))) return notStarted();
     if (!this.sameContinuation(scope)) return notStarted();
     return this.beginRun(scope, context, options);

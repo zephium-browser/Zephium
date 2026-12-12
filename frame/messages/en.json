@@ -1929,6 +1929,8 @@
   "work_bar_model": "The model this project's runs use",
   "work_request_failed": "Work could not confirm this. Refresh to see where it stands.",
   "work_request_paused": "This request is on hold.",
+  "work_request_set_aside": "Set aside",
+  "work_request_waiting": "Still waiting for confirmation. You can edit the draft or work on another canvas.",
   "work_request_changed": "Draft changed. Send again when ready.",
   "work_request_items_missing": "Some selected items changed or are unavailable.",
   "work_request_remove_missing": "Remove affected items",

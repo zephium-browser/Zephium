@@ -2244,7 +2244,7 @@
     const owner = session;
     const draft = owner.composer;
     const text = draft.trim();
-    if (!text || busy || preparing || owner.objectiveSubmission) return;
+    if (!text || busy || preparing || owner.objectiveSubmission || waitingStart) return;
     const here = owner.captureWork();
     const current = runningObjective ? objectiveSession : null;
     const objective = current?.selected;
@@ -2263,7 +2263,14 @@
       changedDraft = () => owner === session && here() && owner.composer === updated;
     };
     const canSend = () => {
-      if (owner !== session || !here() || !aiEnabled || busy || owner.objectiveSubmission)
+      if (
+        owner !== session ||
+        !here() ||
+        !aiEnabled ||
+        busy ||
+        owner.objectiveSubmission ||
+        waitingStart
+      )
         return false;
       if (
         draft !== owner.composer ||
@@ -2362,6 +2369,47 @@
       untrack(() => void settleRequest(owner, held, result));
   });
 
+  // Keep the draft editable, but don't repeat the same request or overwrite an
+  // objective while its first run might still be about to start.
+  const waitingStart = $derived.by(() => {
+    const starts = [...session.waitingStarts.values()];
+    return (
+      starts.find((entry) => entry.composer.text.trim() === session.composer.trim()) ??
+      starts.find((entry) =>
+        runningObjective
+          ? entry.work === objectiveSession?.selected && !activeExecution
+          : entry.environment === snapshot?.id,
+      )
+    );
+  });
+  $effect(() => {
+    const owner = session;
+    if (draftSession.profile !== owner.profile) return;
+    for (const { work, operation } of owner.waitingStarts.values()) {
+      const result = draftSession.observeRun(work, operation);
+      untrack(() => owner.finishStart(operation, result));
+    }
+  });
+  let checkingStart = $state(false);
+  let failedCheck = $state<string | null>(null);
+  async function checkWaitingStart() {
+    const owner = session;
+    const entry = waitingStart;
+    if (!entry || checkingStart || busy || draftSession.profile !== owner.profile) return;
+    checkingStart = true;
+    failedCheck = null;
+    try {
+      objectiveSession = draftSession;
+      await draftSession.start();
+      const result = await draftSession.reconcileRun(entry.work, entry.operation);
+      owner.finishStart(entry.operation, result);
+    } catch {
+      failedCheck = entry.operation.id;
+    } finally {
+      checkingStart = false;
+    }
+  }
+
   function cancelRequest() {
     const held = session.objectiveSubmission;
     if (!held?.refused || held.operation || busy || session.pending) return;
@@ -2434,7 +2482,13 @@
     objectivePending = true;
     objectiveSession = current;
     try {
-      await current.start();
+      try {
+        await current.start();
+      } catch {
+        if (owner.objectiveSubmission === submission && !submission.operation && !current.pending)
+          owner.objectiveSubmission = { ...submission, refused: true };
+        return;
+      }
       if (!active()) return;
       let admission;
       if (submission.operation) {
@@ -2756,7 +2810,7 @@
         agents={agents.items}
         working={workingParts}
         ended={runEnded}
-        draft={session.composer}
+        draft={session.objectiveSubmission || waitingStart ? "" : session.composer}
         onreview={(step: string) => {
           panel = null;
           inspected = null;
@@ -2780,10 +2834,19 @@
         }}
         onfocusagent={(id) => canvasRef?.center(id)}
         prepareDraft={async () => {
-          const submitted = await session.prepareComposer();
-          return submitted
-            ? { text: submitted.text, clear: () => session.clearComposer(submitted) }
-            : null;
+          const owner = session;
+          if (owner.objectiveSubmission || waitingStart) return null;
+          const here = owner.captureWork();
+          const submitted = await owner.prepareComposer();
+          if (
+            !submitted ||
+            owner !== session ||
+            !here() ||
+            owner.objectiveSubmission ||
+            waitingStart
+          )
+            return null;
+          return { text: submitted.text, clear: () => owner.clearComposer(submitted) };
         }}
         {human}
         onopenstep={openStep}
@@ -2814,7 +2877,16 @@
           {here ? m.work_continue_sending() : m.work_return_to_request()}
         </Button>
       {/if}
-      {#if session.objectiveSubmission.refused && !session.objectiveSubmission.operation}
+      {#if session.canSetAside}
+        <Button
+          size="compact"
+          variant="ghost"
+          disabled={busy || !!session.pending}
+          onclick={() => session.setAside()}
+        >
+          {m.work_request_set_aside()}
+        </Button>
+      {:else if session.objectiveSubmission.refused && !session.objectiveSubmission.operation}
         <Button
           size="compact"
           variant="ghost"
@@ -2824,6 +2896,17 @@
           {m.action_cancel()}
         </Button>
       {/if}
+    </div>
+  {:else if waitingStart}
+    <div class="held-request" role="status">
+      <span
+        >{failedCheck === waitingStart.operation.id
+          ? m.work_request_failed()
+          : m.work_request_waiting()}</span
+      >
+      <Button size="compact" disabled={busy || checkingStart} onclick={checkWaitingStart}>
+        {m.work_reconcile()}
+      </Button>
     </div>
   {:else if changedDraft?.()}
     <div class="held-request" role="status">{m.work_request_changed()}</div>
@@ -3322,7 +3405,8 @@
         bind:ref={composerElement}
         bind:surface={composerSurface}
         bind:value={session.composer}
-        above={!objectivePending && (session.objectiveSubmission || changedDraft?.())
+        above={!objectivePending &&
+        (session.objectiveSubmission || waitingStart || changedDraft?.())
           ? heldRequest
           : undefined}
         placeholder={lineRunning
@@ -3331,7 +3415,7 @@
             ? m.work_composer_continue()
             : m.work_composer_start()}
         disabled={objectivePending || !!session.objectiveSubmission}
-        busy={busy || preparing}
+        busy={busy || preparing || !!waitingStart}
         holding={panel === "attach"}
         {model}
         tools={barTools}

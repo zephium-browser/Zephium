@@ -1898,6 +1898,8 @@
   "work_bar_model": "El modelo que usan las ejecuciones de este proyecto",
   "work_request_failed": "Trabajo no pudo confirmar esto. Actualiza para ver en qué estado está.",
   "work_request_paused": "Esta solicitud está en espera.",
+  "work_request_set_aside": "Dejar aparte",
+  "work_request_waiting": "Aún falta la confirmación. Puedes editar el borrador o trabajar en otro lienzo.",
   "work_request_changed": "El borrador ha cambiado. Vuelve a enviarlo cuando esté listo.",
   "work_request_items_missing": "Algunos elementos seleccionados han cambiado o no están disponibles.",
   "work_request_remove_missing": "Quitar los elementos afectados",
