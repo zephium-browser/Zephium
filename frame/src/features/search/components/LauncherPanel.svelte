@@ -35,7 +35,7 @@
     onTool?: (tool: ToolKind) => void;
     onDismiss?: () => void;
     /** Saves the typed line as a task; resolves to the saved title, or null. */
-    onCapture?: (text: string) => Promise<string | null>;
+    onCapture?: (text: string, current: () => boolean) => Promise<string | null>;
     /** Destinations whose feature is switched off. */
     hidden?: readonly string[];
     destinations?: Destination[];
