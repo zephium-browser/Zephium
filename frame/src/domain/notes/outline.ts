@@ -5,16 +5,58 @@ const PREVIEW_CHARS = 180;
 const FRONT_MATTER = /^---\r?\n(?:[\s\S]*?\r?\n)??(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u;
 const SETEXT = /^ {0,3}(?:=+|-+)[ \t]*\r?$/u;
 
+/** Remove paired emphasis runs, leaving underscores inside identifiers alone. */
+function emphasis(text: string, tail: string): string {
+  if (!text.includes("_")) return text;
+  // Look past the preview only to finish a pair that started inside it.
+  const source = text + tail;
+  const open: { index: number; width: number }[] = [];
+  const paired = new Set<number>();
+  for (const match of source.matchAll(/_+/gu)) {
+    const index = match.index;
+    if (index >= text.length && !open.length) break;
+    const width = match[0].length;
+    const end = index + width;
+    // Keep both units of an adjacent supplementary character.
+    const left = source.slice(Math.max(0, index - 2), index);
+    const right = source.slice(end, end + 2);
+    const start = open.at(-1);
+    if (start?.width === width && /\S$/u.test(left) && !/^[\p{L}\p{M}\p{N}]/u.test(right)) {
+      if (start.index < text.length) {
+        paired.add(start.index);
+        paired.add(index);
+      }
+      open.pop();
+    } else if (!/[\p{L}\p{M}\p{N}]$/u.test(left) && /^\S/u.test(right)) {
+      open.push({ index, width });
+    }
+  }
+  return text.replace(/_+/gu, (run, index: number) => (paired.has(index) ? "" : run));
+}
+
 function plain(line: string): string {
-  return line
-    .replace(
-      /!?\[\[([^\]|]*)\|?([^\]]*)\]\]/gu,
-      (_all, target: string, alias: string) => alias || target,
-    )
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
-    .replace(/^\s{0,3}(?:[-+*]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?/u, "")
-    .replace(/^\s{0,3}>\s?/u, "")
-    .replace(/[*_~`]+/gu, "")
+  // A destination can extend beyond the preview. Skip it before looking
+  // for closing underscores so the URL cannot supply a delimiter.
+  let end = 4 * PREVIEW_CHARS;
+  const clipped = line.slice(0, end);
+  const text = clipped.replace(/!?\[([^[\]]*)\]\([^)]*$/u, (match, label: string) => {
+    const close = line.indexOf(")", end);
+    if (close === -1) return match;
+    end = close + 1;
+    return label;
+  });
+  return emphasis(
+    text
+      .replace(
+        /!?\[\[([^\]|]*)\|?([^\]]*)\]\]/gu,
+        (_all, target: string, alias: string) => alias || target,
+      )
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
+      .replace(/^\s{0,3}(?:[-+*]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?/u, "")
+      .replace(/^\s{0,3}>\s?/u, ""),
+    line.slice(end),
+  )
+    .replace(/[*~`]+/gu, "")
     .replace(/\\(.)/gu, "$1")
     .trim();
 }
@@ -54,7 +96,7 @@ export function outline(markdown: string): { heading: string | null; preview: st
   const keep = (line: string): void => {
     if (/^\s*(?:```|~~~|---\s*$)/u.test(line)) return;
     // A single enormous line needs no more than a preview's worth of cleaning.
-    const text = plain(line.slice(0, 4 * PREVIEW_CHARS).replace(/^\s{0,3}#{1,6}\s+/u, ""));
+    const text = plain(line.replace(/^\s{0,3}#{1,6}\s+/u, ""));
     if (text) preview += (preview ? " " : "") + text;
     full = preview.length > PREVIEW_CHARS;
   };
@@ -74,7 +116,7 @@ export function outline(markdown: string): { heading: string | null; preview: st
       const first = held;
       held = null;
       if (paragraph(first) && SETEXT.test(line)) {
-        heading = plain(first.slice(0, 4 * PREVIEW_CHARS)) || null;
+        heading = plain(first) || null;
         continue;
       }
       keep(first);
