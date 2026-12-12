@@ -159,6 +159,8 @@
   "settings_material_acrylic": "アクリル",
   "settings_material_mica": "マイカ",
   "settings_motion": "モーション",
+  "settings_windows_title_bar": "Windows のタイトル バーを常に表示",
+  "settings_windows_title_bar_desc": "サイドバーを非表示にしてもウィンドウの操作ボタンが表示されます。変更を適用するには Zephium を再起動してください。",
   "settings_reduce_motion": "視差効果を減らす",
   "settings_reduce_motion_desc": "トランジションを控えめにします。システムの設定が常に優先されます。",
   "settings_newtab_content": "コンテンツ",

@@ -159,6 +159,8 @@
   "settings_material_acrylic": "Акрил",
   "settings_material_mica": "Mica",
   "settings_motion": "Движение",
+  "settings_windows_title_bar": "Всегда показывать заголовок окна Windows",
+  "settings_windows_title_bar_desc": "Кнопки управления окном остаются видны, даже если боковая панель скрыта. Перезапустите Zephium, чтобы применить изменения.",
   "settings_reduce_motion": "Уменьшить движение",
   "settings_reduce_motion_desc": "Переходы будут сдержанными. Системная настройка всегда важнее.",
   "settings_newtab_content": "Содержимое",

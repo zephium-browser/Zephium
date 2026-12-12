@@ -150,12 +150,14 @@ pub fn init(
     window: &WebviewWindow,
     expected_user_data_folder: &Path,
     on_runtime_update: RuntimeUpdateCallback,
+    system_title_bar: bool,
 ) -> Result<(), StartupFailure> {
     round_corners(window);
     if !menus::install(window) {
         crate::write_diagnostic(format_args!("chrome: using system menu rendering"));
     }
-    if caption::install(window) {
+    // WebView2 also intercepts Alt+Space when Windows draws the title bar.
+    if system_title_bar || caption::install(window) {
         bridge_caption_keys(window);
     } else {
         // A visual enhancement must never remove access to window controls.

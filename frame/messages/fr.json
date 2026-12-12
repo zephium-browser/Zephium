@@ -159,6 +159,8 @@
   "settings_material_acrylic": "Acrylique",
   "settings_material_mica": "Mica",
   "settings_motion": "Animations",
+  "settings_windows_title_bar": "Toujours afficher la barre de titre de Windows",
+  "settings_windows_title_bar_desc": "Les boutons de la fenêtre restent visibles même si la barre latérale est masquée. Redémarrez Zephium pour appliquer les changements.",
   "settings_reduce_motion": "Réduire les animations",
   "settings_reduce_motion_desc": "Gardez des transitions discrètes. Votre préférence système a toujours la priorité.",
   "settings_newtab_content": "Contenu",

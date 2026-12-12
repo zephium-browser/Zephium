@@ -113,7 +113,7 @@ it("takes each feature's pages out of navigation and search while its switch is 
   vi.doUnmock("$domain/preferences");
 });
 
-it("offers SmartScreen search results only on Windows", async () => {
+it("shows platform-specific settings in search only on Windows", async () => {
   for (const windows of [false, true]) {
     vi.resetModules();
     vi.doMock("$shared/platform", () => ({ IS_WINDOWS: windows, IS_MAC: !windows }));
@@ -124,6 +124,12 @@ it("offers SmartScreen search results only on Windows", async () => {
     expect(model.searchSections("SmartScreen").some((section) => section.id === "privacy")).toBe(
       windows,
     );
+    expect(
+      model.searchSettings("title bar").some((field) => field.target === "appearance.title-bar"),
+    ).toBe(windows);
+    expect(
+      model.searchSections("windows title bar").some((section) => section.id === "appearance"),
+    ).toBe(windows);
   }
   vi.doUnmock("$shared/platform");
 });

@@ -9,6 +9,7 @@ pub const KEYS: &[&str] = &[
     "sidebar.width",
     "ui.accent",
     "ui.material",
+    "ui.windows-title-bar",
     "ui.reduce-motion",
     "ui.newtab-greeting",
     "ui.newtab-name",
@@ -322,6 +323,7 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'+' | b'-'))
         }
         "search.suggestions"
+        | "ui.windows-title-bar"
         | "ui.reduce-motion"
         | "ui.newtab-greeting"
         | "ui.newtab-name"
@@ -519,7 +521,12 @@ mod tests {
         assert!(value_allowed("ui.text-size", "large"));
         assert!(value_allowed("ui.tab-layout", "horizontal"));
         assert!(value_allowed("onboarding", "done"));
-        for key in ["ai.enabled", "work.enabled", "work.screenshots"] {
+        for key in [
+            "ai.enabled",
+            "work.enabled",
+            "work.screenshots",
+            "ui.windows-title-bar",
+        ] {
             assert!(KEYS.contains(&key));
             assert!(value_allowed(key, "true"));
             assert!(value_allowed(key, "false"));

@@ -159,6 +159,8 @@
   "settings_material_acrylic": "亚克力",
   "settings_material_mica": "云母",
   "settings_motion": "动态效果",
+  "settings_windows_title_bar": "始终显示 Windows 标题栏",
+  "settings_windows_title_bar_desc": "即使隐藏侧边栏，窗口控制按钮也会保持可见。重启 Zephium 以应用更改。",
   "settings_reduce_motion": "减少动态效果",
   "settings_reduce_motion_desc": "让过渡效果保持克制。系统偏好设置始终优先。",
   "settings_newtab_content": "内容",

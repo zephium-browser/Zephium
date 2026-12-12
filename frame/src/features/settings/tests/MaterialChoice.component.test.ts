@@ -37,3 +37,22 @@ test("Windows offers all five materials and saves the selected backdrop", async 
   await page.getByRole("option", { name: "Mica Alt", exact: true }).click();
   await expect.poll(() => native.settings["ui.material"]).toBe("mica_alt");
 });
+
+test("the system title bar is opt-in and follows the saved choice after a restart", async () => {
+  delete native.settings["ui.windows-title-bar"];
+  await preferences.init();
+  const screen = await render(AppearancePage);
+  const titleBar = page.getByRole("switch", { name: "Always show the Windows title bar" });
+  await expect.element(titleBar).not.toBeChecked();
+  expect(screen.container.textContent).toContain("Restart Zephium to apply changes");
+  await titleBar.click();
+  await expect.poll(() => native.settings["ui.windows-title-bar"]).toBe("true");
+  await screen.unmount();
+  preferences.dispose();
+
+  await preferences.init();
+  await render(AppearancePage);
+  await expect.element(titleBar).toBeChecked();
+  await titleBar.click();
+  await expect.poll(() => native.settings["ui.windows-title-bar"]).toBe("false");
+});

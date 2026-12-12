@@ -159,6 +159,8 @@
   "settings_material_acrylic": "壓克力",
   "settings_material_mica": "雲母",
   "settings_motion": "動態效果",
+  "settings_windows_title_bar": "一律顯示 Windows 標題列",
+  "settings_windows_title_bar_desc": "即使隱藏側邊欄，視窗控制按鈕仍會顯示。重新啟動 Zephium 以套用變更。",
   "settings_reduce_motion": "減少動態效果",
   "settings_reduce_motion_desc": "讓轉場效果保持柔和。系統偏好設定永遠優先。",
   "settings_newtab_content": "內容",
