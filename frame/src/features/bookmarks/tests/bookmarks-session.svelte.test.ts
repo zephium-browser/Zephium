@@ -156,6 +156,35 @@ describe("bookmarks session", () => {
     expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "list", folder: null });
   });
 
+  it("bounds the initial search at a whole UTF-8 character", async () => {
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    native.call.mockResolvedValueOnce({ kind: "results", items: [] });
+    const prefix = "界".repeat(170);
+    await session.start(prefix + "🌕");
+    expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "search", query: prefix });
+    session.stop();
+  });
+
+  it("starts on a search already in the field", async () => {
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    native.call.mockResolvedValueOnce({
+      kind: "results",
+      items: [view("1", "Docs", "https://d/")],
+    });
+    await session.start("do");
+    expect(native.call).toHaveBeenCalledExactlyOnceWith("profile", {
+      kind: "search",
+      query: "do",
+    });
+    expect(session.items.map((item) => item.id)).toEqual(["1"]);
+    native.call.mockResolvedValueOnce(listing(null, [view("2", "Top")]));
+    await session.start("  ");
+    expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "list", folder: null });
+    expect(session.query).toBe("");
+  });
+
   it("falls back to the top level when a revealed bookmark is gone", async () => {
     const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
     const session = new BookmarksSession("profile");
