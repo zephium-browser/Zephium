@@ -304,6 +304,7 @@ impl Shell {
         };
         if (previous - applied_scale).abs() > f64::EPSILON {
             self.items.set_zoom(id, applied_scale);
+            self.refresh_page_preview(id);
             self.schedule_persist();
         }
         self.project_tab(id);
@@ -339,6 +340,7 @@ impl Shell {
             .is_some_and(|tab| tab.zoom != applied_scale)
         {
             self.items.set_zoom(id, applied_scale);
+            self.refresh_page_preview(id);
             self.schedule_persist();
         }
         self.project_tab(id);

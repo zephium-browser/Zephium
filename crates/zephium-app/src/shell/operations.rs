@@ -1155,6 +1155,12 @@ impl Shell {
                 },
             ),
             "page.viewSource" => self.operation_view_source(),
+            "page.togglePreview" => self.operation_page_preview(None),
+            "page.previewPhone" => self.operation_page_preview(Some(layout::PagePreview::PHONE)),
+            "page.previewLargePhone" => {
+                self.operation_page_preview(Some(layout::PagePreview::LARGE_PHONE))
+            }
+            "page.previewTablet" => self.operation_page_preview(Some(layout::PagePreview::TABLET)),
             "page.save" => self.operation_save_page(),
             "page.autofillPassword" => self.operation_autofill_password(),
             "page.devtools" => active.map_or_else(

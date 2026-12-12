@@ -90,6 +90,62 @@ pub struct Layout {
     pub content: Option<Rect>,
 }
 
+/// A tab-local viewport in CSS pixels. It never changes the site's zoom.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PagePreview {
+    width: u16,
+    height: u16,
+}
+
+impl PagePreview {
+    pub const PHONE: Self = Self {
+        width: 390,
+        height: 844,
+    };
+    pub const LARGE_PHONE: Self = Self {
+        width: 412,
+        height: 915,
+    };
+    pub const TABLET: Self = Self {
+        width: 768,
+        height: 1024,
+    };
+
+    /// One setting for both dimensions so the shortcut never applies half an edit.
+    pub fn from_setting(value: &str) -> Option<Self> {
+        fn pixels(raw: &str) -> Option<u16> {
+            if raw.len() > 4
+                || raw.starts_with('0')
+                || !raw.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return None;
+            }
+            raw.parse().ok()
+        }
+        let (width, height) = value.split_once('x')?;
+        Some(Self {
+            width: pixels(width)?,
+            height: pixels(height)?,
+        })
+    }
+
+    /// Keep each dimension that fits, even when the window is too short
+    /// for the whole device. The sidebar and title band stay outside it.
+    pub fn fit(self, region: Rect, zoom: f64) -> Rect {
+        if !zoom.is_finite() || zoom <= 0.0 {
+            return region;
+        }
+        let width = region.width.min(f64::from(self.width) * zoom);
+        let height = region.height.min(f64::from(self.height) * zoom);
+        Rect::new(
+            region.x + (region.width - width) / 2.0,
+            region.y + (region.height - height) / 2.0,
+            width,
+            height,
+        )
+    }
+}
+
 /// How far past the column a hidden sidebar's chrome reaches, so the shadow
 /// it casts over the page while it is shown is not cut off.
 pub const HIDDEN_SHADOW_REACH: f64 = 64.0;
@@ -166,6 +222,37 @@ fn sidebar(win: Size, m: Metrics, content_present: bool) -> Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_centers_css_pixels_in_the_page_at_the_applied_zoom() {
+        let region = Rect::new(256.0, 8.0, 1216.0, 1344.0);
+        assert_eq!(
+            PagePreview::PHONE.fit(region, 1.0),
+            Rect::new(669.0, 258.0, 390.0, 844.0)
+        );
+        assert_eq!(
+            PagePreview::LARGE_PHONE.fit(region, 1.25),
+            Rect::new(606.5, 108.125, 515.0, 1143.75)
+        );
+        assert_eq!(
+            PagePreview::TABLET.fit(region, 1.0),
+            Rect::new(480.0, 168.0, 768.0, 1024.0)
+        );
+        for zoom in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(PagePreview::PHONE.fit(region, zoom), region);
+        }
+    }
+
+    #[test]
+    fn preview_never_expands_a_small_window_or_scales_away_its_width() {
+        let short = Rect::new(8.0, 8.0, 800.0, 600.0);
+        assert_eq!(
+            PagePreview::PHONE.fit(short, 1.0),
+            Rect::new(213.0, 8.0, 390.0, 600.0)
+        );
+        let narrow = Rect::new(256.0, 8.0, 320.0, 500.0);
+        assert_eq!(PagePreview::TABLET.fit(narrow, 1.0), narrow);
+    }
 
     #[test]
     fn the_sidebar_clamp_admits_the_rail_and_rejects_nonsense() {

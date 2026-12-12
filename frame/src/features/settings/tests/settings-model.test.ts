@@ -64,6 +64,7 @@ it("finds every real tab option", async () => {
   const { searchSettings } = await import("../lib/settings-model");
   for (const [query, target] of [
     ["archive", "tabs.archive"],
+    ["responsive preview", "tabs.preview-size"],
     ["other apps", "tabs.external"],
     ["close buttons", "tabs.close-button"],
     ["login", "general.login"],
