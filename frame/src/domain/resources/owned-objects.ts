@@ -93,6 +93,7 @@ export class OwnedObjects {
   stop() {
     this.#stopped = true;
     ++this.#epoch;
+    this.#held.clear();
     this.#stop?.();
     this.#stop = null;
     void this.flushAll().then((saved) => {
@@ -119,6 +120,7 @@ export class OwnedObjects {
   /** Reads a kept change once no edit is pending: the write's reply answers
    *  only the revision it wrote, never a change another host made after it. */
   #release(id: string) {
+    const epoch = this.#epoch;
     const held = this.#held.get(id);
     if (held === undefined || this.#pending.has(id)) return;
     const current = this.#records.get(id);
@@ -127,7 +129,7 @@ export class OwnedObjects {
       return;
     }
     void this.#call({ kind: "get", id }).then((response) => {
-      if (response.kind !== "record") return;
+      if (epoch !== this.#epoch || response.kind !== "record") return;
       if (this.#pending.has(id)) {
         this.#hold(id, response.record.revision);
         return;
