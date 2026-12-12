@@ -614,8 +614,12 @@ test("without spaces New tab follows the last row, with pinned tabs still above 
   expect(screen.container.querySelector(".space-bar")).toBeNull();
 
   const sections = [...scroller.children]
-    .filter((child) => child.classList.contains("tab-list") || child.classList.contains("tab-divider"))
-    .map((child) => (child.classList.contains("tab-divider") ? "divider" : child.getAttribute("aria-label")));
+    .filter(
+      (child) => child.classList.contains("tab-list") || child.classList.contains("tab-divider"),
+    )
+    .map((child) =>
+      child.classList.contains("tab-divider") ? "divider" : child.getAttribute("aria-label"),
+    );
   expect(sections).toEqual(["Pinned tabs", "divider", "Open tabs"]);
   const rows = [...scroller.querySelectorAll<HTMLElement>("[data-zephium-tab-id]")];
   expect(rows.map((row) => row.dataset.zephiumTabId)).toEqual(["a", "b", "c"]);
@@ -623,7 +627,7 @@ test("without spaces New tab follows the last row, with pinned tabs still above 
     rows.at(-1)!.getBoundingClientRect().bottom,
   );
 
-  await button.click();
+  await screen.getByRole("button", { name: "New tab", exact: true }).click();
   expect(native.open).toHaveBeenCalledOnce();
 });
 
@@ -637,7 +641,9 @@ test("dropping a tab in the room below the last row appends it in a private wind
   const from = handle.getBoundingClientRect();
   const init = { bubbles: true, pointerId: 1, button: 0, isPrimary: true };
   const start = { x: from.left + 20, y: from.top + from.height / 2 };
-  handle.dispatchEvent(new PointerEvent("pointerdown", { ...init, clientX: start.x, clientY: start.y }));
+  handle.dispatchEvent(
+    new PointerEvent("pointerdown", { ...init, clientX: start.x, clientY: start.y }),
+  );
   handle.dispatchEvent(
     new PointerEvent("pointermove", { ...init, clientX: start.x, clientY: start.y + 8 }),
   );
