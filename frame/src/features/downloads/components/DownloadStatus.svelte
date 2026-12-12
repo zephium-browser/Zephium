@@ -40,7 +40,10 @@
   const live = (entry: DownloadView) =>
     ["pending", "receiving", "paused", "held", "cancelling", "finalizing"].includes(entry.state);
   let active = $derived(session.entries.filter(live));
-  let current = $derived(active[0] ?? session.entries[0]);
+  // A held file is a question; keep it in the card even when a later transfer is running.
+  let current = $derived(
+    active.find((entry) => entry.state === "held") ?? active[0] ?? session.entries[0],
+  );
   let progress = $derived(current ? downloadProgress(current) : undefined);
   // A hidden column comes out as a download sets off, and stays while one
   // waits on a decision.
