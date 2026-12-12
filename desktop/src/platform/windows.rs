@@ -146,6 +146,16 @@ pub fn enforce_runtime_security_floor(
 mod windows_log;
 pub use windows_log::{flush_stderr_until, redirect_stderr};
 
+pub(crate) fn system_title_bar(setting: Option<&str>) -> bool {
+    setting == Some("true")
+}
+
+fn install_caption(system: bool, overlay: impl FnOnce() -> bool, fallback: impl FnOnce()) {
+    if !system && !overlay() {
+        fallback();
+    }
+}
+
 pub fn init(
     window: &WebviewWindow,
     expected_user_data_folder: &Path,
@@ -156,13 +166,16 @@ pub fn init(
     if !menus::install(window) {
         crate::write_diagnostic(format_args!("chrome: using system menu rendering"));
     }
+    install_caption(
+        system_title_bar,
+        || caption::install(window),
+        || {
+            // A visual enhancement must never remove access to window controls.
+            let _ = window.set_decorations(true);
+        },
+    );
     // WebView2 also intercepts Alt+Space when Windows draws the title bar.
-    if system_title_bar || caption::install(window) {
-        bridge_caption_keys(window);
-    } else {
-        // A visual enhancement must never remove access to window controls.
-        let _ = window.set_decorations(true);
-    }
+    bridge_caption_keys(window);
     let hardened = harden_privileged(
         window,
         expected_user_data_folder,
@@ -929,6 +942,38 @@ pub fn content_size(_window: &WebviewWindow) -> Option<Size> {
 #[cfg(test)]
 #[path = "windows_startup_tests.rs"]
 mod startup_tests;
+
+#[cfg(test)]
+mod caption_tests {
+    use super::{install_caption, system_title_bar};
+
+    #[test]
+    fn only_a_saved_opt_in_skips_the_overlay_and_a_failed_overlay_restores_decorations() {
+        for (setting, system) in [
+            (None, false),
+            (Some("false"), false),
+            (Some(" true"), false),
+            (Some("true"), true),
+        ] {
+            let decorated = system_title_bar(setting);
+            assert_eq!(decorated, system);
+            for available in [true, false] {
+                let mut attempted = false;
+                let mut restored = false;
+                install_caption(
+                    decorated,
+                    || {
+                        attempted = true;
+                        available
+                    },
+                    || restored = true,
+                );
+                assert_eq!(attempted, !system);
+                assert_eq!(restored, !system && !available);
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod fullscreen_border_tests {

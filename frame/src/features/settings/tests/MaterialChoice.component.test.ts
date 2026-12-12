@@ -2,6 +2,8 @@ import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import { preferences } from "$domain/preferences";
+import { applyLanguage } from "$shared/lib/locale.svelte";
+import { searchSettings } from "../lib/settings-model";
 import AppearancePage from "../components/sections/AppearancePage.svelte";
 
 const native = vi.hoisted(() => ({
@@ -23,6 +25,17 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 afterEach(() => preferences.dispose());
+
+test("search finds the title bar with the Japanese spelling", async () => {
+  try {
+    await applyLanguage("ja");
+    expect(searchSettings("タイトルバー").map((field) => field.target)).toContain(
+      "appearance.title-bar",
+    );
+  } finally {
+    await applyLanguage("en");
+  }
+});
 
 test("Windows offers all five materials and saves the selected backdrop", async () => {
   await preferences.init();

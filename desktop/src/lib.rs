@@ -7318,7 +7318,8 @@ fn finish_browser_setup(
     #[cfg(feature = "work-development-traces")]
     let main_builder = main_builder.initialization_script(startup_styles::SCRIPT);
     #[cfg(target_os = "windows")]
-    let system_title_bar = store.app_setting("ui.windows-title-bar").as_deref() == Some("true");
+    let system_title_bar =
+        platform::imp::system_title_bar(store.app_setting("ui.windows-title-bar").as_deref());
     #[cfg(target_os = "windows")]
     let main_builder = main_builder
         .decorations(system_title_bar)
