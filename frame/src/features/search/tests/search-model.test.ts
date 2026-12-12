@@ -128,6 +128,18 @@ describe("inline completion", () => {
     expect(completionTarget(rows, null)).toBeNull();
   });
 
+  it("resolves a completion to the bookmark row that leads there", () => {
+    const bookmark: SearchResult = {
+      ...tab("b"),
+      kind: "bookmark",
+      detail: "https://www.notion.so/notes",
+      action: { type: "OpenUrl", url: "https://www.notion.so/notes" },
+    };
+    const rows = [{ result: bookmark }];
+    expect(resultHost(bookmark)).toBe("notion.so");
+    expect(completionTarget(rows, "notion.so")).toBe(rows[0]);
+  });
+
   it("only offers a strict extension of exactly what is typed", () => {
     expect(completionSuffix("git", "github.com")).toBe("hub.com");
     expect(completionSuffix("GIT", "github.com")).toBe("hub.com");

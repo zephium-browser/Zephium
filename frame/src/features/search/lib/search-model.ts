@@ -100,7 +100,7 @@ function hostOf(value: string): string {
 /** The bare host a row leads to, or "" when it leads somewhere without one. */
 export function resultHost(result: SearchResult): string {
   if (result.kind === "tab") return hostOf(result.detail);
-  if (result.kind !== "history" && result.kind !== "url") return "";
+  if (result.kind !== "history" && result.kind !== "bookmark" && result.kind !== "url") return "";
   return result.action.type === "OpenUrl" ? hostOf(result.action.url) : "";
 }
 
