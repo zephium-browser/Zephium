@@ -61,7 +61,7 @@ export class AssistSession {
 
   // A status refresh (for example on focus) keeps the same Space.
   private spaceVersion = 0;
-  private historyRead = 0;
+  private historyRead: symbol | null = null;
   private generation = 0;
   private queue: PageAssistChangedV1[] | null = null;
   private stopListening: (() => void) | null = null;
@@ -418,9 +418,12 @@ export class AssistSession {
 
   async history() {
     if (!this.space) return;
-    const request = ++this.historyRead;
+    const request = Symbol();
+    this.historyRead = request;
     const view = await quietly(commands.pageAssistHistory(this.space), null);
-    if (request === this.historyRead) this.past = view?.conversations ?? [];
+    if (request !== this.historyRead) return;
+    this.historyRead = null;
+    this.past = view?.conversations ?? [];
   }
 
   async openPast(id: string) {
@@ -437,11 +440,11 @@ export class AssistSession {
     const version = this.spaceVersion;
     const deleted = await quietly(commands.pageAssistDelete(this.space, id), false);
     if (!deleted || version !== this.spaceVersion) return;
-    if (this.past) {
-      // The previous list stays interactive while history reloads.
-      this.historyRead++;
-      this.past = this.past.filter((entry) => entry.id !== id);
-    }
+    // Delete is also available on the current chat before the first list arrives.
+    const loading = this.historyRead !== null;
+    this.historyRead = null;
+    if (this.past) this.past = this.past.filter((entry) => entry.id !== id);
+    else if (loading) void this.history();
     if (id === this.conversation.id) this.refresh();
   }
 
@@ -473,7 +476,7 @@ export class AssistSession {
   private leaveSpace() {
     this.generation++;
     this.spaceVersion++;
-    this.historyRead++;
+    this.historyRead = null;
     this.pendingQuestion = null;
   }
 

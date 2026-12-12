@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { AssistSession } from "../lib/assist-session.svelte";
-import { SPACE, TAB, status } from "./fixtures";
+import { SPACE, TAB, person, status } from "./fixtures";
 import { PROFILE } from "$shared/testing/work-models";
 
 const native = vi.hoisted(() => ({
@@ -116,6 +116,25 @@ test("opening a different conversation releases its composer before an old send 
   expect(session.sending).toBe(false);
   request.resume({ reply: 2, fault: null });
   expect(await old).toBe(false);
+});
+
+test("deleting the current chat during the first history read cannot cache it for next time", async () => {
+  const chat = status([person(1, "Question")]);
+  native.status.mockResolvedValueOnce(chat);
+  session.refresh();
+  await expect.poll(() => session.conversation.id).toBe(chat.conversation.id);
+  const old = { id: chat.conversation.id, title: "Current", space: SPACE, updated_ms: 0 };
+  const kept = { id: "kept", title: "Earlier", space: SPACE, updated_ms: 0 };
+  const earlier = pause<unknown>();
+  native.history
+    .mockReturnValueOnce(earlier.reply)
+    .mockResolvedValueOnce({ version: 2, conversations: [kept] });
+  const first = session.history();
+  expect(session.past).toBeNull();
+  await session.deleteCurrent();
+  earlier.resume({ version: 2, conversations: [old, kept] });
+  await first;
+  await expect.poll(() => session.past).toEqual([kept]);
 });
 
 test("a history refresh started before deletion cannot put the row back", async () => {
