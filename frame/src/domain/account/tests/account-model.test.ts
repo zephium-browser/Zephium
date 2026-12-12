@@ -38,6 +38,12 @@ describe("account model", () => {
     expect(initials(null)).toBe("");
   });
 
+  it("keeps an astral first character whole in initials", () => {
+    expect(initials(null, "😀 Smith")).toBe("😀S");
+    expect(initials(null, "😀")).toBe("😀");
+    expect(initials(null, "😀 🎉")).toBe("😀🎉");
+  });
+
   it("names plans the way people read them", () => {
     expect(planName("pro")).toBe("Pro");
     expect(planName("team_plus")).toBe("Team Plus");

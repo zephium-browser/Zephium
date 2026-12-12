@@ -28,10 +28,20 @@ export function writer(order: PreferenceKey[], settled: (ok: boolean) => void) {
           continue;
         }
         const value = wanted.get(key)!;
+        await preferences.set(key, value);
+        if (preferences.saveFailed()) {
+          ok = false;
+          break;
+        }
+        // A newer value replaces an older one while it is written; only a
+        // write the store does not keep counts against the few tries.
+        if (preferences.value(key) === value) {
+          attempts.delete(key);
+          continue;
+        }
         const attempt = (attempts.get(key) ?? 0) + 1;
         attempts.set(key, attempt);
-        await preferences.set(key, value);
-        if (preferences.saveFailed() || attempt > 3) {
+        if (attempt > 3) {
           ok = false;
           break;
         }
