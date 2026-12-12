@@ -1217,6 +1217,7 @@ impl RetirementGate {
             | event @ EngineEvent::NativeTabOpened { id, .. }
             | event @ EngineEvent::LinkedDownloadStarted { id }
             | event @ EngineEvent::NewWindowRequested { id, .. }
+            | event @ EngineEvent::BackgroundTabRequested { id, .. }
             | event @ EngineEvent::DownloadRequested { id, .. }
             | event @ EngineEvent::Captured { id, .. }
             | event @ EngineEvent::HtmlExtracted { id, .. }
@@ -1927,6 +1928,14 @@ impl WebviewEngine {
         sink: impl Fn(zephium_agentic::ContextNativeEvent) + Send + Sync + 'static,
     ) -> Option<Arc<dyn zephium_agentic::AgentBrowserPort>> {
         self.agent_context_port.take(Arc::new(sink))
+    }
+
+    /// Resolve the label when the menu opens so existing tabs follow language changes.
+    #[cfg(target_os = "windows")]
+    pub fn set_background_tab_label(&self, label: fn() -> String) {
+        let _ = self.run(move || {
+            let _ = host::try_with(move |host| host.background_tab_label = Some(label));
+        });
     }
 
     /// Feed an update signal from a privileged environment into the same
@@ -5130,6 +5139,11 @@ mod tests {
             EngineEvent::NewWindowRequested {
                 id,
                 url: "https://late.invalid/popup".into(),
+            },
+            EngineEvent::BackgroundTabRequested {
+                id,
+                navigation: zephium_core::ports::engine::NavigationPresentationId::from_raw(1),
+                url: "https://late.invalid/background".into(),
             },
             EngineEvent::PermissionRequested {
                 id,

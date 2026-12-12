@@ -428,6 +428,8 @@ pub(crate) fn install(
             content_rule_cache,
             #[cfg(target_os = "windows")]
             private_runtime,
+            #[cfg(target_os = "windows")]
+            background_tab_label: None,
             views: HashMap::new(),
             #[cfg(all(
                 feature = "agentic-browser",

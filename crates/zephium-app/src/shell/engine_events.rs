@@ -469,6 +469,11 @@ impl Shell {
                 }
             }
             EngineEvent::NewWindowRequested { id, url } => self.open_linked_tab(id, &url),
+            EngineEvent::BackgroundTabRequested {
+                id,
+                navigation,
+                url,
+            } => self.open_background_link(id, navigation, &url),
             EngineEvent::WorkPageFavicon {
                 profile,
                 page_url,
@@ -899,6 +904,7 @@ impl Shell {
             | EngineEvent::NativeTabOpened { id, .. }
             | EngineEvent::LinkedDownloadStarted { id }
             | EngineEvent::NewWindowRequested { id, .. }
+            | EngineEvent::BackgroundTabRequested { id, .. }
             | EngineEvent::DownloadRequested { id, .. }
             | EngineEvent::ViewCreationFailed { id }
             | EngineEvent::Crashed { id }

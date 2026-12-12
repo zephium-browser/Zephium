@@ -3578,6 +3578,7 @@
   "native_rename": "重命名",
   "native_delete_folder": "删除文件夹",
   "native_open_in_new_tab": "在新标签页中打开",
+  "native_open_link_in_new_background_tab": "在新的后台标签页中打开链接",
   "native_delete": "删除",
   "native_move_tab_to_space": "将标签页移到空间",
   "native_spaces": "空间",

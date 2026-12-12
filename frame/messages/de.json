@@ -3578,6 +3578,7 @@
   "native_rename": "Umbenennen",
   "native_delete_folder": "Ordner löschen",
   "native_open_in_new_tab": "In neuem Tab öffnen",
+  "native_open_link_in_new_background_tab": "Link in neuem Hintergrundtab öffnen",
   "native_delete": "Löschen",
   "native_move_tab_to_space": "Tab in Bereich verschieben",
   "native_spaces": "Bereiche",

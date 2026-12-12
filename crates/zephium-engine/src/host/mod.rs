@@ -4,6 +4,8 @@ mod agent_context;
 mod agent_cookie_source;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod automatic_pip;
+#[cfg(target_os = "windows")]
+mod background_link;
 #[cfg(all(
     feature = "blocker-bench",
     any(target_os = "macos", target_os = "windows")
@@ -549,6 +551,8 @@ pub(crate) struct EngineHost {
     content_rule_cache: PathBuf,
     #[cfg(target_os = "windows")]
     private_runtime: zephium_core::webview2::RuntimeGeneration,
+    #[cfg(target_os = "windows")]
+    pub(crate) background_tab_label: Option<fn() -> String>,
     views: HashMap<ItemId, ObservedView>,
     // Run-owned agent pages are intentionally absent from ordinary tab,
     // session, stage, navigation-snapshot, and extension-principal maps. The

@@ -3578,6 +3578,7 @@
   "native_rename": "Renombrar",
   "native_delete_folder": "Eliminar carpeta",
   "native_open_in_new_tab": "Abrir en nueva pestaña",
+  "native_open_link_in_new_background_tab": "Abrir enlace en una pestaña nueva en segundo plano",
   "native_delete": "Eliminar",
   "native_move_tab_to_space": "Mover pestaña a espacio",
   "native_spaces": "Espacios",

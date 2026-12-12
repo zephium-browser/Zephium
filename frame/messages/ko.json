@@ -3578,6 +3578,7 @@
   "native_rename": "이름 바꾸기",
   "native_delete_folder": "폴더 삭제",
   "native_open_in_new_tab": "새 탭에서 열기",
+  "native_open_link_in_new_background_tab": "새 백그라운드 탭에서 링크 열기",
   "native_delete": "삭제",
   "native_move_tab_to_space": "탭을 공간으로 이동",
   "native_spaces": "공간",

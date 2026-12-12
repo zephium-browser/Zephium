@@ -1969,6 +1969,13 @@ pub enum EngineEvent {
         id: ItemId,
         url: String,
     },
+    /// An explicit choice in a native link menu. Keep the source pane and
+    /// active tab in place, and reject a selection from a superseded page.
+    BackgroundTabRequested {
+        id: ItemId,
+        navigation: NavigationPresentationId,
+        url: String,
+    },
     PermissionRequested {
         id: ItemId,
         profile: ProfileId,
