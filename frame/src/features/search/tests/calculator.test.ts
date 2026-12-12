@@ -60,6 +60,15 @@ describe("launcher calculator", () => {
     expect(calculate("1200*1000", "en-US")?.text).toBe("1,200,000");
   });
 
+  it("shows a tiny answer instead of rounding it to zero", () => {
+    // Ten fraction places answered this with "0", while Enter copied
+    // 1e-11: the row disagreed with itself about its own answer.
+    expect(calculate("1/100000000000", "en-US")?.text).toBe("0.00000000001");
+    expect(calculate("-1/100000000000", "en-US")?.text).toBe("-0.00000000001");
+    // A value that still fits in ten fraction places keeps the same form.
+    expect(calculate("1/10000000000", "en-US")?.text).toBe("0.0000000001");
+  });
+
   it("keeps the digits a large answer carries", () => {
     // Twelve significant digits answered 1099511627780 for an exact sum.
     expect(value("2^40 + 1")).toBe(1099511627777);

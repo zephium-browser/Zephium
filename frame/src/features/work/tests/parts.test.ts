@@ -53,6 +53,55 @@ describe("a computer part's view", () => {
     expect(view.working).toBe(true);
   });
 
+  test("a Windows file named two ways is one row", () => {
+    const root = "C:\\Users\\ada\\Code\\zephium";
+    const windows = "crates\\zephium-core\\src\\work\\duration.rs";
+    const posix = "crates/zephium-core/src/work/duration.rs";
+    const step = (id: string, kind: object, local: object = {}) => ({
+      id,
+      turn: 1,
+      part: "code",
+      status: "succeeded",
+      kind,
+      local,
+    });
+    const run = {
+      id: "run-two-names",
+      spec: {
+        nodes: [
+          {
+            node: "agent",
+            parent: null,
+            capability: { kind: "agent", grant: { folders: [root] } },
+            limits: {},
+          },
+        ],
+      },
+      steps: [
+        step(
+          "two-1",
+          { kind: "write_file", path: `${root}\\${windows}`, content: "a", decision: true },
+          { proposal: "@@ -1 +1 @@\n-a\n+b\n" },
+        ),
+        step(
+          "two-2",
+          { kind: "write_file", path: `${root}/${posix}`, content: "b", decision: true },
+          { proposal: "@@ -1 +1 @@\n-a\n+c\n" },
+        ),
+        step("two-3", { kind: "read_file", path: `${root}\\src\\a.rs` }),
+        step("two-4", { kind: "read_file", path: `\\\\?\\${root}/src/a.rs` }),
+      ],
+    };
+    const view = computerView(
+      { executions: [run] } as unknown as Parameters<typeof computerView>[0],
+      ["two-1", "two-2", "two-3", "two-4"],
+    );
+    expect(view.files.map((file) => [file.name, file.added, file.removed, file.state])).toEqual([
+      ["duration.rs", 2, 2, "done"],
+    ]);
+    expect(view.reads).toBe(1);
+  });
+
   test("a hand-off names its agent and what it is editing", () => {
     const view = computerView(projection("handoff"), ids("handoff", "code"));
     const handoff = view.commands.at(-1)!;
@@ -114,6 +163,17 @@ describe("a computer part's view", () => {
     expect(testsIn("Tests:       1 failed, 7 passed, 8 total")).toEqual({ passed: 7, failed: 1 });
     expect(testsIn("Tests:       1 todo, 5 passed, 6 total")).toEqual({ passed: 5, failed: 0 });
     expect(testsIn("      Tests  40 passed (40)")).toEqual({ passed: 40, failed: 0 });
+    expect(testsIn("Tests: 2 skipped, 2 total")).toEqual({ passed: 0, failed: 0 });
+    expect(testsIn("Tests: 1 passed, 1 total\nTests: 3 failed, 3 total")).toEqual({
+      passed: 1,
+      failed: 3,
+    });
+    // A workspace run prints one summary per project: every summary counts,
+    // as the helper sums them in Rust.
+    expect(testsIn("      Tests  2 failed | 40 passed (42)\n\n      Tests  3 passed (3)")).toEqual({
+      passed: 43,
+      failed: 2,
+    });
     expect(testsIn("--- PASS: TestA\n--- FAIL: TestB")).toEqual({ passed: 1, failed: 1 });
     expect(testsIn("Ran 2 tests in 0.001s\n\nFAILED (failures=1)\n")).toEqual({
       passed: 1,

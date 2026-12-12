@@ -236,10 +236,13 @@ function block(token: Token, nested = false): JSONContent | null {
         token.codeBlockStyle === "indented"
           ? ""
           : (/^ {0,3}(`{3,}|~{3,})/u.exec(token.raw)?.[1] ?? "```");
+      // Marked includes the separator before the closing fence for blank
+      // final lines. Keep only the line breaks belonging to the editor.
+      const content = fence && token.text.endsWith("\n") ? token.text.slice(0, -1) : token.text;
       return {
         type: "codeBlock",
         attrs: { language: token.lang || null, fence },
-        ...(token.text ? { content: [{ type: "text", text: token.text }] } : {}),
+        ...(content ? { content: [{ type: "text", text: content }] } : {}),
       };
     }
     case "blockquote": {

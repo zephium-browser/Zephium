@@ -244,6 +244,10 @@
     }
   }
 
+  :global(:root[data-reduce-motion="true"]) .thumb {
+    transition: none;
+  }
+
   @media (forced-colors: active) {
     .segment[aria-checked="true"] {
       outline: 1px solid Highlight;
