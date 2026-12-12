@@ -83,6 +83,14 @@ describe("a computer part's view", () => {
       failed: 1,
     });
     expect(testsIn("Ran 3 tests in 0.002s\n\nOK\n")).toEqual({ passed: 3, failed: 0 });
+    expect(testsIn("Ran 3 tests in 0.002s\n\nOK (skipped=1, expected failures=1)\n")).toEqual({
+      passed: 1,
+      failed: 0,
+    });
+    expect(testsIn("Ran 1 test in 0.1s\n\nFAILED (failures=2)\n")).toBeNull();
+    expect(testsIn("Ran 2 tests in 0.1s\n\nOK (failures=1)\n")).toBeNull();
+    expect(testsIn("Ran 1 test in 0.1s\n\nFAILED (unknown=1)\n")).toBeNull();
+    expect(testsIn("Ran 0 tests in 0.1s\nFAILED (errors=1)\n")).toEqual({ passed: 0, failed: 1 });
     expect(testsIn("Compiling")).toBeNull();
   });
 
