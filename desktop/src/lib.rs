@@ -74,6 +74,7 @@ mod browser_credentials;
 mod browser_import;
 mod content_fullscreen;
 mod data_export;
+mod data_root;
 mod default_browser;
 mod diagnostic_report;
 mod diagnostics;
@@ -8547,6 +8548,18 @@ pub fn run() {
         );
         std::process::exit(1);
     }
+    let selected_data_dir = match zephium_core::user_data_dir::from_env() {
+        Ok(selection) => selection,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    };
+    #[cfg(unix)]
+    let custom_data_dir = selected_data_dir.is_some();
+    if let Some(path) = selected_data_dir {
+        data_root::install(path);
+    }
     #[cfg(feature = "adblock-qa")]
     blocker_bench::refuse_bad_arguments();
     install_async_runtime();
@@ -8724,7 +8737,7 @@ pub fn run() {
                     },
                 );
                 specta.mount_events(app);
-                let data_dir = app.path().app_data_dir()?;
+                let data_dir = data_root::root(app.handle())?;
                 // A profile behind a junction (#447): build everything on the
                 // directory it really is, so nothing below it may redirect.
                 #[cfg(target_os = "windows")]
@@ -8750,7 +8763,7 @@ pub fn run() {
                 #[cfg(feature = "work-product")]
                 zephium_app::work_files::trash::install_root(data_dir.clone());
                 #[cfg(unix)]
-                {
+                if !custom_data_dir {
                     use std::os::unix::fs::PermissionsExt;
                     std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700))?;
                 }
