@@ -39,6 +39,59 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+test("top tabs follow the confirmed layout and keep a single native presentation row per tab", async () => {
+  await page.viewport(900, 640);
+  await preferences.init();
+  await surface.init();
+  await tabs.init();
+  const all = [
+    tabFixture({ id: "first", title: "First" }),
+    tabFixture({ id: "second", title: "Second" }),
+  ];
+  const items = {
+    projection_revision: revision(38),
+    profile: null,
+    spaces: [],
+    active_space_id: null,
+    nodes: all.map((tab): SidebarNodeView => ({
+      id: tab.id,
+      parent_id: null,
+      section: "today",
+      kind: { type: "tab", tab_id: tab.id },
+    })),
+    tabs: all,
+    active: "first",
+    split_group: null,
+  };
+  emitNativeEvent("itemsChanged", items);
+  const screen = await render(Shell);
+  const strip = () => screen.container.querySelector<HTMLElement>('nav[aria-label="All tabs (2)"]');
+  expect(strip()).toBeNull();
+  emitNativeEvent("uiCommand", "preference.ui.tab-layout=horizontal");
+  flushSync();
+  expect(strip()).not.toBeNull();
+  expect(strip()!.getBoundingClientRect().height).toBe(40);
+  expect(screen.container.querySelectorAll('[data-zephium-tab-id="first"]')).toHaveLength(1);
+  expect(strip()!.querySelector("[data-zephium-tab-url]")).toBeNull();
+  await page.elementLocator(strip()!).getByRole("button", { name: "Second", exact: true }).click();
+  expect(native.activate).toHaveBeenCalledExactlyOnceWith("second");
+  expect(strip()!.querySelector('[aria-current="page"]')?.textContent?.trim()).toBe("First");
+
+  emitNativeEvent("uiCommand", "browser.settings");
+  flushSync();
+  expect(strip()).toBeNull();
+  emitNativeEvent("browserReturn", {
+    ...items,
+    projection_revision: revision(39),
+    active: "second",
+  });
+  flushSync();
+  expect(strip()!.querySelector('[aria-current="page"]')?.textContent?.trim()).toBe("Second");
+  emitNativeEvent("uiCommand", "preference.ui.tab-layout=vertical");
+  flushSync();
+  expect(strip()).toBeNull();
+});
+
 test("activating either Essentials list clears the sidebar selection before native activation", async () => {
   await page.viewport(900, 640);
   await surface.init();
@@ -213,59 +266,6 @@ test("leaving Work or Settings gives back the column the window had", async () =
   emitNativeEvent("browserReturn", { ...items, projection_revision: revision(45) });
   await expect.poll(shown).toEqual(browse);
   expect(screen.container.querySelector(".settings-sidebar-navigation")).toBeNull();
-});
-
-test("top tabs follow the confirmed layout and keep a single native presentation row per tab", async () => {
-  await page.viewport(900, 640);
-  await preferences.init();
-  await surface.init();
-  await tabs.init();
-  const all = [
-    tabFixture({ id: "first", title: "First" }),
-    tabFixture({ id: "second", title: "Second" }),
-  ];
-  const items = {
-    projection_revision: revision(46),
-    profile: null,
-    spaces: [],
-    active_space_id: null,
-    nodes: all.map((tab): SidebarNodeView => ({
-      id: tab.id,
-      parent_id: null,
-      section: "today",
-      kind: { type: "tab", tab_id: tab.id },
-    })),
-    tabs: all,
-    active: "first",
-    split_group: null,
-  };
-  emitNativeEvent("itemsChanged", items);
-  const screen = await render(Shell);
-  const strip = () => screen.container.querySelector<HTMLElement>('nav[aria-label="All tabs (2)"]');
-  expect(strip()).toBeNull();
-  emitNativeEvent("uiCommand", "preference.ui.tab-layout=horizontal");
-  flushSync();
-  expect(strip()).not.toBeNull();
-  expect(strip()!.getBoundingClientRect().height).toBe(40);
-  expect(screen.container.querySelectorAll('[data-zephium-tab-id="first"]')).toHaveLength(1);
-  expect(strip()!.querySelector("[data-zephium-tab-url]")).toBeNull();
-  await page.elementLocator(strip()!).getByRole("button", { name: "Second", exact: true }).click();
-  expect(native.activate).toHaveBeenCalledExactlyOnceWith("second");
-  expect(strip()!.querySelector('[aria-current="page"]')?.textContent?.trim()).toBe("First");
-
-  emitNativeEvent("uiCommand", "browser.settings");
-  flushSync();
-  expect(strip()).toBeNull();
-  emitNativeEvent("browserReturn", {
-    ...items,
-    projection_revision: revision(47),
-    active: "second",
-  });
-  flushSync();
-  expect(strip()!.querySelector('[aria-current="page"]')?.textContent?.trim()).toBe("Second");
-  emitNativeEvent("uiCommand", "preference.ui.tab-layout=vertical");
-  flushSync();
-  expect(strip()).toBeNull();
 });
 
 test("the new tab settings button opens General after another section was selected", async () => {
