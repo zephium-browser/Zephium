@@ -89,6 +89,7 @@ describe("a computer part's view", () => {
     );
     expect(firstFailure("  × lexer > handles unicode 4ms")).toBe("lexer > handles unicode 4ms");
     expect(firstFailure("--- FAIL: TestParse (0.00s)")).toBe("TestParse");
+    expect(firstFailure("ERROR tests/test_api.py - ImportError")).toBe("tests/test_api.py");
     expect(firstFailure("all good")).toBeNull();
     expect(
       errorLine("fatal: not a git repository (or any of the parent directories): .git\n"),
