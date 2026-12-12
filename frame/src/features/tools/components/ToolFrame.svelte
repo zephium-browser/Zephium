@@ -101,6 +101,7 @@
   function restoreScroll(node: HTMLElement) {
     const target = state.scrollTop;
     if (target <= 0) return;
+    const frame = node.closest<HTMLElement>(".shared-tool") ?? node;
     let live = true;
     const observer = new MutationObserver(() => apply());
     const expiry = setTimeout(() => stop(), 10_000);
@@ -109,9 +110,9 @@
       live = false;
       observer.disconnect();
       clearTimeout(expiry);
-      node.removeEventListener("wheel", stop);
-      node.removeEventListener("pointerdown", stop);
-      node.removeEventListener("keydown", stop);
+      frame.removeEventListener("wheel", stop, true);
+      frame.removeEventListener("pointerdown", stop, true);
+      frame.removeEventListener("keydown", stop, true);
     }
     function apply() {
       if (!live) return;
@@ -119,9 +120,9 @@
       if (node.scrollTop === target) stop();
     }
     observer.observe(node, { childList: true, subtree: true });
-    node.addEventListener("wheel", stop, { passive: true });
-    node.addEventListener("pointerdown", stop);
-    node.addEventListener("keydown", stop);
+    frame.addEventListener("wheel", stop, true);
+    frame.addEventListener("pointerdown", stop, true);
+    frame.addEventListener("keydown", stop, true);
     apply();
     return { destroy: stop };
   }

@@ -22,3 +22,14 @@ test("a reopened tool returns to where it was left once its body loads", async (
   await expect.poll(() => reopened.scrollHeight).toBeGreaterThan(reopened.clientHeight);
   expect(reopened.scrollTop).toBe(220);
 });
+
+test("input on the header cancels a pending scroll restore", async () => {
+  const owner = "header-input";
+  toolSession(owner, "downloads").scrollTop = 220;
+  const screen = await render(ToolScrollStage, { profile: owner });
+  const header = screen.container.querySelector("header")!;
+  header.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+  const content = screen.container.querySelector<HTMLElement>(".shared-tool-content")!;
+  await expect.poll(() => content.scrollHeight).toBeGreaterThan(content.clientHeight);
+  expect(content.scrollTop).toBe(0);
+});
