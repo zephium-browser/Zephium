@@ -119,6 +119,18 @@ test("markdown never becomes markup, keeps only web links, and turns marks into 
   ).toEqual(["https://b.com"]);
 });
 
+test("a blank cell keeps the next value in its column", () => {
+  expect(parse("| Name | Cost | Stock |\n| --- | --- | --- |\n| Tea | | 3 |")[1]).toEqual({
+    kind: "paragraph",
+    children: [
+      { kind: "text", text: "Tea" },
+      { kind: "text", text: " · " },
+      { kind: "text", text: " · " },
+      { kind: "text", text: "3" },
+    ],
+  });
+});
+
 test("a table reaches the page as lines of its cells, not as pipe source", () => {
   const tree = parse("| Name | Cost |\n| --- | --- |\n| **Tea** | \u27e62\u27e7 |");
   expect(tree).toEqual([

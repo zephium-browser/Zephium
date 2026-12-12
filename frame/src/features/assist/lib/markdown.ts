@@ -102,7 +102,6 @@ function tableLines(table: Tokens.Table): Block[] {
   for (const cells of [table.header, ...table.rows]) {
     const children = cells
       .map((cell) => inline(cell.tokens))
-      .filter((cell) => cell.length > 0)
       .flatMap((cell, at): Inline[] => (at ? [{ kind: "text", text: " · " }, ...cell] : cell));
     if (children.length) lines.push({ kind: "paragraph", children });
   }
