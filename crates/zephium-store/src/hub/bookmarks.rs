@@ -7,7 +7,7 @@ use super::*;
 use zephium_core::bookmarks::{
     clean_title, BookmarkChange, BookmarkEntry, BookmarkFailure, BookmarkNode, BookmarkReply,
     BookmarkRequest, ImportNode, MAX_BOOKMARKS, MAX_DEPTH, MAX_ENTRIES, MAX_LISTING,
-    MAX_QUERY_BYTES, MAX_SEARCH_RESULTS, MAX_SUBTREE,
+    MAX_QUERY_BYTES, MAX_SEARCH_RESULTS, MAX_SUBTREE, MAX_URL_BYTES,
 };
 
 /// Words of a search that count; the rest are ignored.
@@ -56,6 +56,12 @@ fn node(row: &rusqlite::Row<'_>) -> rusqlite::Result<BookmarkNode> {
 struct Refused(BookmarkFailure);
 
 type Outcome<T> = Result<Result<T, Refused>, rusqlite::Error>;
+
+/// An address a bookmark can keep: one Zephium opens, within the table's
+/// bound. Navigation admits longer addresses than a bookmark row holds.
+fn storable_url(url: &str) -> bool {
+    url.len() <= MAX_URL_BYTES && zephium_core::navigation::is_allowed_str(url)
+}
 
 impl Hub {
     pub(crate) fn bookmarks(
@@ -263,7 +269,7 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
             url,
             if_absent,
         } => {
-            if !zephium_core::navigation::is_allowed_str(&url) {
+            if !storable_url(&url) {
                 return Ok(Err(Refused(BookmarkFailure::Invalid)));
             }
             let title = match clean_title(&title) {
@@ -515,10 +521,7 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
             title,
             url,
         } => {
-            if url
-                .as_deref()
-                .is_some_and(|url| !zephium_core::navigation::is_allowed_str(url))
-            {
+            if url.as_deref().is_some_and(|url| !storable_url(url)) {
                 return Ok(Err(Refused(BookmarkFailure::Invalid)));
             }
             let title = match (clean_title(&title), &url) {
@@ -529,6 +532,18 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
                 (title, _) => title,
             };
             let tx = conn.transaction()?;
+            // Chrome refuses a place past the end of the folder rather than
+            // clamping it to the end, so an index mistake is visible.
+            if let Some(index) = index {
+                let places: i64 = tx.query_row(
+                    "SELECT count(*) FROM bookmarks WHERE parent_id IS ?1",
+                    [parent],
+                    |row| row.get(0),
+                )?;
+                if i64::from(index) > places {
+                    return Ok(Err(Refused(BookmarkFailure::Invalid)));
+                }
+            }
             let id = match insert(&tx, parent, &title, url.as_deref())? {
                 Ok(id) => id,
                 Err(refused) => return Ok(Err(refused)),
@@ -546,11 +561,7 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
             let Some(current) = entry(conn, id)? else {
                 return Ok(Err(Refused(BookmarkFailure::Missing)));
             };
-            if url.is_some()
-                && (current.url.is_none()
-                    || !url
-                        .as_deref()
-                        .is_some_and(zephium_core::navigation::is_allowed_str))
+            if url.is_some() && (current.url.is_none() || !url.as_deref().is_some_and(storable_url))
             {
                 return Ok(Err(Refused(BookmarkFailure::Invalid)));
             }
@@ -574,6 +585,18 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
                 return Ok(Err(Refused(BookmarkFailure::Missing)));
             };
             let parent = parent.unwrap_or(current.parent);
+            // Chrome refuses a place past the end, counting the moved node
+            // itself while it is still among the destination's children.
+            if let Some(index) = index {
+                let places: i64 = conn.query_row(
+                    "SELECT count(*) FROM bookmarks WHERE parent_id IS ?1",
+                    [parent],
+                    |row| row.get(0),
+                )?;
+                if i64::from(index) > places {
+                    return Ok(Err(Refused(BookmarkFailure::Invalid)));
+                }
+            }
             let index = match index {
                 Some(index) if parent == current.parent && index > current.index => index - 1,
                 Some(index) => index,
@@ -683,7 +706,7 @@ impl Import<'_> {
             }
             match node {
                 ImportNode::Link { title, url } => {
-                    if !navigation::is_allowed_str(url) || kept.contains(url) {
+                    if !storable_url(url) || kept.contains(url) {
                         continue;
                     }
                     let title = match clean_title(title) {
@@ -1860,6 +1883,87 @@ mod tests {
     }
 
     #[test]
+    fn a_place_past_the_end_is_refused_as_chrome_refuses_it() {
+        let (mut hub, profile) = hub();
+        let folder = made(hub.bookmarks(profile, create(None, None, "Folder", None)));
+        let a = made(hub.bookmarks(
+            profile,
+            create(Some(folder), None, "A", Some("https://a.example/")),
+        ));
+        // Chrome takes index == children.size() as the end and refuses more.
+        assert_eq!(
+            hub.bookmarks(
+                profile,
+                create(Some(folder), Some(2), "B", Some("https://b.example/"))
+            ),
+            BookmarkReply::Failed(BookmarkFailure::Invalid)
+        );
+        let b = made(hub.bookmarks(
+            profile,
+            create(Some(folder), Some(1), "B", Some("https://b.example/")),
+        ));
+        assert_eq!(
+            entries(hub.bookmarks(
+                profile,
+                BookmarkRequest::ChildEntries {
+                    parent: Some(folder)
+                }
+            )),
+            vec![
+                (a, Some(folder), 0, "A".into()),
+                (b, Some(folder), 1, "B".into()),
+            ]
+        );
+        // A move counts the node itself while it stays in its folder...
+        assert_eq!(
+            hub.bookmarks(
+                profile,
+                BookmarkRequest::Relocate {
+                    id: a,
+                    parent: Some(Some(folder)),
+                    index: Some(3),
+                }
+            ),
+            BookmarkReply::Failed(BookmarkFailure::Invalid)
+        );
+        // ...and a place at the end is allowed.
+        assert_eq!(
+            made(hub.bookmarks(
+                profile,
+                BookmarkRequest::Relocate {
+                    id: a,
+                    parent: Some(Some(folder)),
+                    index: Some(2),
+                }
+            )),
+            a
+        );
+        // Moving elsewhere is bounded by the destination alone.
+        assert_eq!(
+            hub.bookmarks(
+                profile,
+                BookmarkRequest::Relocate {
+                    id: a,
+                    parent: Some(None),
+                    index: Some(2),
+                }
+            ),
+            BookmarkReply::Failed(BookmarkFailure::Invalid)
+        );
+        assert_eq!(
+            made(hub.bookmarks(
+                profile,
+                BookmarkRequest::Relocate {
+                    id: a,
+                    parent: Some(None),
+                    index: Some(1),
+                }
+            )),
+            a
+        );
+    }
+
+    #[test]
     fn all_lists_every_node_with_siblings_in_their_order() {
         let (mut hub, profile) = hub();
         let folder = added(hub.bookmarks(
@@ -1888,6 +1992,85 @@ mod tests {
                 (Some(folder), "Inside"),
                 (Some(folder), "Second"),
             ]
+        );
+    }
+
+    /// An address the navigation layer opens but the bookmarks table cannot
+    /// keep: it is the bound's own refusal, not a storage failure.
+    fn long_url() -> String {
+        format!("https://example.com/{}", "a".repeat(MAX_URL_BYTES))
+    }
+
+    #[test]
+    fn an_address_past_the_bookmark_bound_is_refused_as_invalid() {
+        let (mut hub, profile) = hub();
+        let long = long_url();
+        assert!(zephium_core::navigation::is_allowed_str(&long));
+        assert_eq!(
+            hub.bookmarks(profile, link(None, "Long", &long)),
+            BookmarkReply::Failed(BookmarkFailure::Invalid)
+        );
+        assert_eq!(
+            hub.bookmarks(profile, create(None, None, "Long", Some(long.as_str()))),
+            BookmarkReply::Failed(BookmarkFailure::Invalid)
+        );
+        let kept = added(hub.bookmarks(profile, link(None, "Kept", "https://kept.example/")));
+        assert_eq!(
+            hub.bookmarks(
+                profile,
+                BookmarkRequest::Update {
+                    id: kept,
+                    title: None,
+                    url: Some(long),
+                }
+            ),
+            BookmarkReply::Failed(BookmarkFailure::Invalid)
+        );
+        assert_eq!(
+            titles(hub.bookmarks(profile, BookmarkRequest::Children { parent: None })),
+            vec!["Kept"]
+        );
+    }
+
+    #[test]
+    fn an_import_skips_an_address_past_the_bookmark_bound() {
+        let (mut hub, profile) = hub();
+        assert_eq!(
+            hub.bookmarks(
+                profile,
+                BookmarkRequest::Import {
+                    folder: "Imported".into(),
+                    nodes: vec![
+                        ImportNode::Link {
+                            title: "Long".into(),
+                            url: long_url(),
+                        },
+                        ImportNode::Link {
+                            title: "Kept".into(),
+                            url: "https://kept.example/".into(),
+                        },
+                    ],
+                }
+            ),
+            BookmarkReply::Imported {
+                added: 1,
+                partial: false
+            }
+        );
+        let BookmarkReply::Nodes(top) =
+            hub.bookmarks(profile, BookmarkRequest::Children { parent: None })
+        else {
+            panic!("top level");
+        };
+        assert_eq!(top.len(), 1);
+        assert_eq!(
+            titles(hub.bookmarks(
+                profile,
+                BookmarkRequest::Children {
+                    parent: Some(top[0].id)
+                }
+            )),
+            vec!["Kept"]
         );
     }
 
