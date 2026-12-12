@@ -132,6 +132,8 @@ test("the words the latest deltas brought are split off the end to ink in", () =
 });
 
 test("a link definition names a link without becoming words of its own", () => {
+  const delta = "[docs]: https://example.com";
+  expect(parse(`Hello.\n\n${delta}`, [{ at: 1, length: delta.length }])).toEqual(parse("Hello."));
   const tree = parse('See [docs].\n\n[docs]: https://example.com/guide "Guide"');
   expect(tree).toEqual([
     {

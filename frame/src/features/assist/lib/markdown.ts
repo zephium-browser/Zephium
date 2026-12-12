@@ -155,8 +155,29 @@ export type Arrival = { at: number; length: number };
  * ink in.
  */
 export function parse(source: string, arrivals: readonly Arrival[] = []): Block[] {
-  const tree = blocks(lexer.lexer(source));
-  if (arrivals.length) markFresh(tree, arrivals);
+  const tokens = lexer.lexer(source);
+  const tree = blocks(tokens);
+  if (arrivals.length) {
+    // The last visible text precedes trailing definitions and their blank lines.
+    let hidden = 0;
+    let definition = false;
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      const token = tokens[i]!;
+      if (token.type !== "space" && token.type !== "def") break;
+      definition ||= token.type === "def";
+      hidden += token.raw.length;
+    }
+    if (definition) {
+      const visible: Arrival[] = [];
+      for (let i = arrivals.length - 1; i >= 0; i--) {
+        const arrival = arrivals[i]!;
+        if (arrival.length > hidden)
+          visible.unshift({ at: arrival.at, length: arrival.length - hidden });
+        hidden = Math.max(0, hidden - arrival.length);
+      }
+      markFresh(tree, visible);
+    } else markFresh(tree, arrivals);
+  }
   return tree;
 }
 
