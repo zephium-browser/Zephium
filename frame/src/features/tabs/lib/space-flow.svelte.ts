@@ -59,7 +59,9 @@ export class SpaceFlow {
       if (!request || !this.active) return;
       untrack(() => {
         requests.take();
-        this.#release = request.release;
+        // A request from the expanded column has no release of its own: the
+        // one that opened the column still has to hand it back when done.
+        this.#release ??= request.release;
         if (request.kind === "new") {
           this.show();
           void this.make();
