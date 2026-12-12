@@ -126,8 +126,9 @@ export function testsIn(text: string): Tests | null {
 
 /**
  * The first failing test a runner names: cargo's `---- name stdout ----` or
- * `test name ... FAILED`, pytest's `FAILED path::name`, jest's and vitest's
- * `✕`/`×` lines, go's `--- FAIL: Name`, mocha's `1) name`.
+ * `test name ... FAILED`, pytest's `FAILED`/`ERROR path::name`, python
+ * unittest's `FAIL:`/`ERROR: name`, jest's and vitest's `✕`/`×` lines, go's
+ * `--- FAIL: Name`, mocha's `1) name`.
  */
 export function firstFailure(text: string): string | null {
   const patterns = [
@@ -135,6 +136,7 @@ export function firstFailure(text: string): string | null {
     /^test (\S+) \.\.\. FAILED$/mu,
     /^FAILED (\S+?)(?: - .*)?$/mu,
     /^ERROR (\S+?)(?: - .*)?$/mu,
+    /^(?:FAIL|ERROR): (\S+) \(\S+\)/mu,
     /^\s*[✕×] (.+?)(?: \(\d+ ?m?s\))?$/mu,
     /^\s*--- FAIL: (\S+)/mu,
     /^\s+1\) (.+)$/mu,
@@ -159,12 +161,22 @@ export function errorLine(text: string): string | null {
   return line ? line.replace(/^(error|fatal):\s*/iu, "").slice(0, 160) : null;
 }
 
-/** Which coding agent a command hands work to. */
-export function agentOf(line: string): Agent | null {
-  const [program, verb] = line.trim().split(/\s+/u);
+/** The agent a command's first words name, past a Windows program suffix. */
+function agentWords(segment: string): Agent | null {
+  const [raw, verb] = segment.trim().split(/\s+/u);
+  const program = raw?.replace(/\.(?:exe|cmd|bat|com)$/iu, "");
   if (program === "codex" && verb === "exec") return "codex";
   if (program === "claude" && verb === "-p") return "claude";
   return null;
+}
+
+/** Which coding agent a command hands work to. */
+export function agentOf(line: string): Agent | null {
+  const direct = agentWords(line);
+  if (direct) return direct;
+  // Windows hands work through a pipeline: `'task' | codex.exe exec ...`.
+  const pipe = line.lastIndexOf(" | ");
+  return pipe < 0 ? null : agentWords(line.slice(pipe + 3));
 }
 
 /** What a coding agent is doing, from the newest event in its stream. */
