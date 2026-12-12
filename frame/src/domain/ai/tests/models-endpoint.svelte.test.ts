@@ -58,10 +58,13 @@ test("a server address lists its models again after it is cleared and set again"
   expect(session.endpoint.map((item) => item.id)).toEqual(["compatible/qwen4:32b"]);
   expect(listings).toBe(1);
 
+  await session.listMore(["compatible"]);
+  expect(session.more).toHaveLength(1);
   await session.setEndpoint(null);
+  expect(session.more).toEqual([]);
   await session.setEndpoint(base);
   await session.listEndpoint();
   expect(session.endpoint.map((item) => item.id)).toEqual(["compatible/qwen4:32b"]);
-  expect(listings).toBe(2);
+  expect(listings).toBe(3);
   session.dispose();
 });
