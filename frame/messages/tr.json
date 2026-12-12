@@ -475,7 +475,7 @@
   "pref_search_history": "Gezinme geçmişini dahil et",
   "pref_search_history_help": "Daha önce ziyaret ettiğiniz sayfaları bulun.",
   "pref_search_engines": "Arama motorları",
-  "pref_search_engines_help": "%s içeren bir arama URL'si kullanarak motor ekleyin.",
+  "pref_search_engines_help": "Sorgusunda {template} bulunan bir HTTPS arama URL’si kullanın.",
   "pref_search_shortcuts": "Site araması kısayolları",
   "pref_search_shortcuts_help": "Kısa bir anahtar kelimeyle bir web sitesinde arama yapın.",
   "pref_privacy_blocking": "Reklam ve izleyici koruması",

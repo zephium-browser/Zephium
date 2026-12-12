@@ -475,7 +475,7 @@
   "pref_search_history": "Surfverlauf einbeziehen",
   "pref_search_history_help": "Finde Seiten, die du schon einmal besucht hast.",
   "pref_search_engines": "Suchmaschinen",
-  "pref_search_engines_help": "Füge eine Suchmaschine mit einer Such-URL hinzu, die %s enthält.",
+  "pref_search_engines_help": "Verwende eine HTTPS-Such-URL mit {template} im Abfrageteil.",
   "pref_search_shortcuts": "Kürzel für Websuche",
   "pref_search_shortcuts_help": "Durchsuche eine Website mit einem kurzen Schlüsselwort.",
   "pref_privacy_blocking": "Werbe- & Tracker-Schutz",

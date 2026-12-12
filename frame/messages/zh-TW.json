@@ -475,7 +475,7 @@
   "pref_search_history": "納入瀏覽記錄",
   "pref_search_history_help": "找出你先前造訪過的網頁。",
   "pref_search_engines": "搜尋引擎",
-  "pref_search_engines_help": "使用含有 %s 的搜尋網址新增搜尋引擎。",
+  "pref_search_engines_help": "請使用查詢參數中含有 {template} 的 HTTPS 搜尋網址。",
   "pref_search_shortcuts": "網站搜尋捷徑",
   "pref_search_shortcuts_help": "以簡短關鍵字搜尋特定網站。",
   "pref_privacy_blocking": "廣告與追蹤器防護",

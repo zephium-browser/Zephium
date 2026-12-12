@@ -475,7 +475,7 @@
   "pref_search_history": "ブラウズ履歴を含める",
   "pref_search_history_help": "以前見たページを見つけられます。",
   "pref_search_engines": "検索エンジン",
-  "pref_search_engines_help": "%s を含む検索URLで、エンジンを追加します。",
+  "pref_search_engines_help": "クエリに {template} を含む HTTPS の検索 URL を使用します。",
   "pref_search_shortcuts": "サイト内検索のショートカット",
   "pref_search_shortcuts_help": "短いキーワードで、ウェブサイト内を検索します。",
   "pref_privacy_blocking": "広告とトラッカーの保護",

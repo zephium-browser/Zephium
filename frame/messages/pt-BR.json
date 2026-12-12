@@ -475,7 +475,7 @@
   "pref_search_history": "Incluir histórico de navegação",
   "pref_search_history_help": "Encontre páginas que você já visitou antes.",
   "pref_search_engines": "Mecanismos de pesquisa",
-  "pref_search_engines_help": "Adicione um mecanismo usando uma URL de pesquisa com %s.",
+  "pref_search_engines_help": "Use uma URL de pesquisa HTTPS com {template} na consulta.",
   "pref_search_shortcuts": "Atalhos de pesquisa em sites",
   "pref_search_shortcuts_help": "Pesquise em um site com uma palavra-chave curta.",
   "pref_privacy_blocking": "Proteção contra anúncios e rastreadores",

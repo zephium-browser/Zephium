@@ -475,7 +475,7 @@
   "pref_search_history": "包含浏览历史记录",
   "pref_search_history_help": "查找你以前访问过的页面。",
   "pref_search_engines": "搜索引擎",
-  "pref_search_engines_help": "使用包含 %s 的搜索网址添加搜索引擎。",
+  "pref_search_engines_help": "使用查询参数中含有 {template} 的 HTTPS 搜索网址。",
   "pref_search_shortcuts": "网站搜索快捷方式",
   "pref_search_shortcuts_help": "使用简短关键词搜索某个网站。",
   "pref_privacy_blocking": "广告与跟踪器保护",

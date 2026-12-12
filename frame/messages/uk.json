@@ -475,7 +475,7 @@
   "pref_search_history": "Враховувати історію перегляду",
   "pref_search_history_help": "Знаходьте сторінки, які ви вже відвідували.",
   "pref_search_engines": "Пошукові системи",
-  "pref_search_engines_help": "Додайте систему за адресою пошуку з %s.",
+  "pref_search_engines_help": "Використовуйте пошукову адресу HTTPS із {template} у рядку запиту.",
   "pref_search_shortcuts": "Швидкі клавіші пошуку на сайтах",
   "pref_search_shortcuts_help": "Шукайте на сайті за коротким ключовим словом.",
   "pref_privacy_blocking": "Захист від реклами й трекерів",

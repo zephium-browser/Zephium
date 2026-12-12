@@ -18,6 +18,7 @@
   let adding = $state(false);
   let more = $state(false);
   let entries = $derived(preferences.searchShortcuts());
+  const canAdd = $derived(!preferences.saving() && entries.length < 64);
   // What is on comes first; the rest wait under one row, so the list is as
   // long as what is used. A row switched here stays where it is.
   const touched = new SvelteSet<string>();
@@ -49,7 +50,7 @@
   async function add(event: SubmitEvent) {
     event.preventDefault();
     const form = event.currentTarget;
-    if (!(form instanceof HTMLFormElement)) return;
+    if (!(form instanceof HTMLFormElement) || !canAdd) return;
     const data = new FormData(form);
     const entry = customShortcut(
       String(data.get("name") ?? ""),
@@ -63,7 +64,11 @@
       return;
     }
     await save([...entries, entry]);
-    if (!preferences.saveFailed()) {
+    if (
+      form.isConnected &&
+      !preferences.saveFailed() &&
+      preferences.searchShortcuts().some((item) => item.id === entry.id)
+    ) {
       form.reset();
       adding = false;
     }
@@ -123,8 +128,8 @@
   </li>
 {/snippet}
 
-<SettingsGroup title={m.search_shortcuts_title()} description={m.search_shortcuts_help()}>
-  <ul class="shortcuts" aria-label={m.search_shortcuts_title()}>
+<SettingsGroup title={m.pref_search_shortcuts()} description={m.search_shortcuts_help()}>
+  <ul class="shortcuts" aria-label={m.pref_search_shortcuts()}>
     {#each on as entry (entry.id)}{@render row(entry)}{/each}
     {#if more}{#each off as entry (entry.id)}{@render row(entry)}{/each}{/if}
   </ul>
@@ -160,13 +165,16 @@
       />
       <div class="actions">
         <Button variant="ghost" onclick={() => (adding = false)}>{m.action_cancel()}</Button>
-        <Button type="submit" disabled={preferences.saving() || entries.length >= 64}
-          >{m.action_add()}</Button
-        >
+        <Button type="submit" disabled={!canAdd}>{m.action_add()}</Button>
       </div>
     </form>
   {/if}
-  <div class="foot">
+  <div
+    class="foot"
+    data-setting="search.shortcuts"
+    role="group"
+    aria-label={m.pref_search_shortcuts()}
+  >
     {#if off.length}<Button variant="ghost" onclick={() => (more = !more)}
         >{more
           ? m.search_shortcuts_fewer()

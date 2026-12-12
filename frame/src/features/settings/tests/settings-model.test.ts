@@ -72,6 +72,24 @@ it("finds every real tab option", async () => {
   }
 });
 
+it("finds the site shortcut editor by keyword", async () => {
+  const { searchSettings } = await import("../lib/settings-model");
+  for (const query of ["search shortcuts", "website keyword"]) {
+    expect(searchSettings(query).filter((row) => row.target === "search.shortcuts")).toHaveLength(
+      1,
+    );
+    expect(searchSections(query).some((section) => section.id === "search")).toBe(true);
+  }
+});
+
+it("shows the native placeholder for a custom search engine", async () => {
+  const { searchSettings } = await import("../lib/settings-model");
+  const engine = searchSettings("search engines").find((row) => row.target === "search.engines");
+  expect(engine?.description()).toContain("{searchTerms}");
+  expect(engine?.description()).not.toContain("%s");
+  expect(searchSettings("{searchTerms}").map((row) => row.target)).toContain("search.engines");
+});
+
 it("finds the page zoom options", async () => {
   const { searchSettings } = await import("../lib/settings-model");
   for (const [query, target] of [

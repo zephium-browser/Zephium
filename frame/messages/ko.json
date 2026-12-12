@@ -475,7 +475,7 @@
   "pref_search_history": "브라우징 기록 포함",
   "pref_search_history_help": "전에 방문한 페이지를 찾을 수 있어요.",
   "pref_search_engines": "검색 엔진",
-  "pref_search_engines_help": "%s가 들어간 검색 URL로 엔진을 추가하세요.",
+  "pref_search_engines_help": "쿼리에 {template}이 포함된 HTTPS 검색 URL을 사용하세요.",
   "pref_search_shortcuts": "사이트 검색 단축키",
   "pref_search_shortcuts_help": "짧은 키워드로 웹사이트를 검색하세요.",
   "pref_privacy_blocking": "광고 및 추적기 보호",
