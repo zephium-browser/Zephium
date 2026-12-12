@@ -86,10 +86,14 @@ export class BookmarksSession {
       this.error = null;
       this.items = response.items;
     } else if (response.kind === "error") {
-      // A folder removed elsewhere reads as missing; fall back to the top.
-      if (response.error === "missing" && call.kind === "list" && call.folder !== null) {
-        void this.open(null);
-        return;
+      if (response.error === "missing") {
+        // A folder removed elsewhere reads as missing, and so does a bookmark
+        // deleted before it could be revealed. Fall back to the top level.
+        if (call.kind === "reveal") this.highlighted = null;
+        if (call.kind === "reveal" || (call.kind === "list" && call.folder !== null)) {
+          void this.open(null);
+          return;
+        }
       }
       this.error = response.error;
     }

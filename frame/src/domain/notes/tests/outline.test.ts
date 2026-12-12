@@ -52,6 +52,15 @@ test("heading emphasis preserves identifiers, long link labels and literal runs"
   expect(outline("# [Guide](https://example.test/" + "a".repeat(800) + ")").heading).toBe("Guide");
 });
 
+test("the preview can close emphasis beyond its cleanup limit", () => {
+  const body = "a".repeat(719);
+  const preview = (text: string) => outline("# Title\n\n" + text).preview;
+  expect(preview("_" + body + "_")).toBe("a".repeat(180) + "…");
+  expect(preview("__" + body + "__")).toBe("a".repeat(180) + "…");
+  expect(preview("_" + body)).toBe("_" + "a".repeat(179) + "…");
+  expect(preview("_" + body + "_id")).toBe("_" + "a".repeat(179) + "…");
+});
+
 test("a setext heading underlines the title too", () => {
   expect(outline("Trip\n=====\n\nBook the train.")).toEqual({
     heading: "Trip",

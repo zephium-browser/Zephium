@@ -6,35 +6,45 @@ const FRONT_MATTER = /^---\r?\n(?:[\s\S]*?\r?\n)??(?:---|\.\.\.)[ \t]*(?:\r?\n|$
 const SETEXT = /^ {0,3}(?:=+|-+)[ \t]*\r?$/u;
 
 /** Remove paired emphasis runs, leaving underscores inside identifiers alone. */
-function emphasis(text: string): string {
-  const parts = text.split(/(_+)/u);
-  const open: number[] = [];
-  for (let i = 1; i < parts.length; i += 2) {
-    const left = parts[i - 1] ?? "";
-    const right = parts[i + 1] ?? "";
+function emphasis(text: string, tail: string): string {
+  if (!text.includes("_")) return text;
+  // Look past the preview only to finish a pair that started inside it.
+  const source = text + tail;
+  const open: { index: number; width: number }[] = [];
+  const paired = new Set<number>();
+  for (const match of source.matchAll(/_+/gu)) {
+    const index = match.index;
+    if (index >= text.length && !open.length) break;
+    const width = match[0].length;
+    const end = index + width;
+    // Keep both units of an adjacent supplementary character.
+    const left = source.slice(Math.max(0, index - 2), index);
+    const right = source.slice(end, end + 2);
     const start = open.at(-1);
-    if (
-      start !== undefined &&
-      parts[start] === parts[i] &&
-      /\S$/u.test(left) &&
-      !/^[\p{L}\p{M}\p{N}]/u.test(right)
-    ) {
-      parts[start] = "";
-      parts[i] = "";
+    if (start?.width === width && /\S$/u.test(left) && !/^[\p{L}\p{M}\p{N}]/u.test(right)) {
+      if (start.index < text.length) {
+        paired.add(start.index);
+        paired.add(index);
+      }
       open.pop();
-    } else if (!/[\p{L}\p{M}\p{N}]$/u.test(left) && /^\S/u.test(right)) open.push(i);
+    } else if (!/[\p{L}\p{M}\p{N}]$/u.test(left) && /^\S/u.test(right)) {
+      open.push({ index, width });
+    }
   }
-  return parts.join("");
+  return text.replace(/_+/gu, (run, index: number) => (paired.has(index) ? "" : run));
 }
 
 function plain(line: string): string {
-  // A single enormous line needs no more than a preview's worth of cleaning.
-  const limit = 4 * PREVIEW_CHARS;
-  // A destination can extend beyond the preview. Keep its label even then.
-  const clipped = line.slice(0, limit);
-  const text = clipped.replace(/!?\[([^[\]]*)\]\([^)]*$/u, (match, label: string) =>
-    line.length > limit && line.indexOf(")", limit) >= 0 ? label : match,
-  );
+  // A destination can extend beyond the preview. Skip it before looking
+  // for closing underscores so the URL cannot supply a delimiter.
+  let end = 4 * PREVIEW_CHARS;
+  const clipped = line.slice(0, end);
+  const text = clipped.replace(/!?\[([^[\]]*)\]\([^)]*$/u, (match, label: string) => {
+    const close = line.indexOf(")", end);
+    if (close === -1) return match;
+    end = close + 1;
+    return label;
+  });
   return emphasis(
     text
       .replace(
@@ -44,6 +54,7 @@ function plain(line: string): string {
       .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
       .replace(/^\s{0,3}(?:[-+*]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?/u, "")
       .replace(/^\s{0,3}>\s?/u, ""),
+    line.slice(end),
   )
     .replace(/[*~`]+/gu, "")
     .replace(/\\(.)/gu, "$1")

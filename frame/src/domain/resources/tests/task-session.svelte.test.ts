@@ -274,6 +274,30 @@ test("typing into a task asks for no new totals", async () => {
   session.stop();
 });
 
+/** A discard drops queued work while a write is unanswered. Its reply must
+ *  then leave the queue alone, or it takes the next edit with it. */
+test("an edit queued while a discarded write is unanswered is still saved", async () => {
+  const { server, session, id } = await editingSession("Original");
+  let release!: () => void;
+  const unanswered = new Promise<void>((resolve) => (release = resolve));
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate" && call.command.intent.kind === "update_task") await unanswered;
+    return server.call(owner, call);
+  });
+  session.rename(id, "Discarded");
+  const write = session.flush();
+  await settled();
+  const discarded = session.discard();
+  const second = session.setStatus(id, "done");
+  release();
+  await Promise.allSettled([write, discarded, second]);
+  expect(await second).toBe(true);
+  expect(await session.flush()).toBe(true);
+  const content = server.records.get(id)!.draft.content;
+  expect(content.kind === "task" && content.status).toBe("done");
+  session.stop();
+});
+
 test("an earlier title save cannot replace newer typing", async () => {
   const { server, session, id } = await editingSession("Original");
   let release!: () => void;

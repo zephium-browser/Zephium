@@ -1013,6 +1013,7 @@ export class TaskSession {
           if (job.set) intent = { kind: "update_task", id, set: job.set, expect: job.expect ?? [] };
           else {
             const found = await this.#call({ kind: "get", id });
+            if (this.#jobs.get(id)?.[0] !== job) continue;
             if (found.kind !== "record" || found.record.draft.content.kind !== "task") {
               this.#fail(id, job, found.kind === "error" ? found.error : "unavailable");
               return false;
@@ -1026,6 +1027,10 @@ export class TaskSession {
           job.command = { version: 1, request_id: crypto.randomUUID(), intent };
         }
         const response = await this.#mutate(job.command);
+        // A discard may have dropped this job while its write was unanswered.
+        // Its reply still describes what native holds, but it no longer owns
+        // the queue: read as the head, it would delete the edit queued behind it.
+        if (this.#jobs.get(id)?.[0] !== job) continue;
         if (response.kind !== "applied" || response.request_id !== job.command.request_id) {
           this.#fail(id, job, response.kind === "error" ? response.error : "outcome_unknown");
           return false;
@@ -1044,6 +1049,9 @@ export class TaskSession {
       // A write that settled before a later one failed still moved them.
       if (counted) this.#scheduleOverview();
       this.#chain.delete(id);
+      // A discarded head can leave a newer edit queued with no chain to carry it.
+      const head = this.#jobs.get(id)?.[0];
+      if (head && !head.error) void this.#drain(id);
       const held = this.#held.get(id);
       if (held === undefined) return;
       this.#held.delete(id);

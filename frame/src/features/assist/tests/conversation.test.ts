@@ -150,3 +150,36 @@ test("a link definition names a link without becoming words of its own", () => {
     },
   ]);
 });
+
+test("a task item keeps its box on the line of its words", () => {
+  const tight = parse("- [ ] first\n- [x] second");
+  // A loose list already wrote the box inside the paragraph; a tight one now matches it.
+  expect(tight).toEqual(parse("- [ ] first\n\n- [x] second"));
+  expect(tight).toEqual([
+    {
+      kind: "list",
+      ordered: false,
+      start: 1,
+      items: [
+        [
+          {
+            kind: "paragraph",
+            children: [
+              { kind: "text", text: "[ ] " },
+              { kind: "text", text: "first" },
+            ],
+          },
+        ],
+        [
+          {
+            kind: "paragraph",
+            children: [
+              { kind: "text", text: "[x] " },
+              { kind: "text", text: "second" },
+            ],
+          },
+        ],
+      ],
+    },
+  ]);
+});
