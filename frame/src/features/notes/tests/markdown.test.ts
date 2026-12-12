@@ -356,6 +356,49 @@ describe("structures the editor builds", () => {
     );
   });
 
+  test("a hard break that ends a block is dropped, not written as text", () => {
+    for (const style of ["backslash", "spaces"]) {
+      const node = schema.nodeFromJSON({
+        type: "paragraph",
+        content: [
+          { type: "text", text: "a" },
+          { type: "hardBreak", attrs: { style } },
+        ],
+      });
+      const written = writeBlock(node);
+      expect(written).toBe("a");
+      expect(meaning(written)).toEqual(
+        semantic({
+          type: "doc",
+          content: [{ type: "paragraph", content: [{ type: "text", text: "a" }] }],
+        }),
+      );
+    }
+  });
+
+  test("a hard break inside a mark that ends a block keeps the text", () => {
+    const node = schema.nodeFromJSON({
+      type: "paragraph",
+      content: [
+        { type: "text", text: "a", marks: [{ type: "bold" }] },
+        { type: "hardBreak", attrs: { style: "backslash" }, marks: [{ type: "bold" }] },
+      ],
+    });
+    expect(writeBlock(node)).toBe("**a**");
+  });
+
+  test("a hard break between lines is still written", () => {
+    const node = schema.nodeFromJSON({
+      type: "paragraph",
+      content: [
+        { type: "text", text: "a" },
+        { type: "hardBreak", attrs: { style: "backslash" } },
+        { type: "text", text: "b" },
+      ],
+    });
+    expect(writeBlock(node)).toBe("a\\\nb");
+  });
+
   test("an empty task stays a task", () => {
     const { document } = load("");
     const doc = schema.nodeFromJSON({

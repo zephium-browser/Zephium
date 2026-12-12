@@ -304,6 +304,9 @@ function inlineContent(node: Node, strict: boolean): string {
   const write = (candidate: Node, escaping: Escaping) => {
     const children: Node[] = [];
     candidate.forEach((child) => children.push(child));
+    // A hard break with nothing after it is not a break: Markdown has no way
+    // to write one, and a trailing backslash would read back as text.
+    while (children.at(-1)?.type.name === "hardBreak") children.pop();
     // Leading whitespace means nothing in Markdown, but written out it would
     // move a list item's content column or start an indented code block.
     return renderInline(spans(children), escaping, true).replace(/^[ \t]+/u, "");
@@ -549,6 +552,9 @@ export function expressible(node: Node): Node {
   }
   const children: Node[] = [];
   node.forEach((child) => children.push(child));
+  // A hard break that ends the block cannot be written, so it is not
+  // content Markdown can express either.
+  while (children.at(-1)?.type.name === "hardBreak") children.pop();
   const text = children.map((child) => (child.isText ? child.text! : "\u{fffc}"));
   const drop = children.map(() => new Set<string>());
   for (const name of EMPHASIS) {
@@ -587,7 +593,7 @@ export function expressible(node: Node): Node {
       index = end;
     }
   }
-  if (drop.every((names) => names.size === 0)) return node;
+  if (drop.every((names) => names.size === 0) && children.length === node.childCount) return node;
   const content = children.map((child, index) =>
     drop[index]!.size
       ? child.mark(child.marks.filter((m) => !drop[index]!.has(m.type.name)))
