@@ -85,3 +85,26 @@ test("a key presence seen during a pending credential write is read again, not d
   await vi.waitFor(() => expect(owner.preference?.typesafe_key_present).toBe(true));
   owner.dispose();
 });
+
+test.each(["rejected", "wrong profile"] as const)(
+  "a queued read survives a %s key write and preserves its failure",
+  async (kind) => {
+    let stored = preference("recommended");
+    native.read.mockImplementation(async () => stored);
+    const reply = deferred<WorkDecisionPreferenceV1>();
+    native.clear.mockImplementation(async () => {
+      const result = await reply.promise;
+      if (kind === "rejected") throw new Error("refused");
+      return result;
+    });
+    const owner = await session();
+    const clearing = owner.clearKey();
+    stored = preference("off", false);
+    native.changed!({ payload: { profile: PROFILE } });
+    reply.resolve({ ...preference("standard"), profile: "00000000000000000000000002" });
+    await expect(clearing).resolves.toBe(false);
+    await vi.waitFor(() => expect(owner.preference).toEqual(stored));
+    expect(owner.keyFailure).toBe(kind === "rejected" ? "unconfirmed" : "unavailable");
+    owner.dispose();
+  },
+);
