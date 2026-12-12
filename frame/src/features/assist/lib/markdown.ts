@@ -95,6 +95,17 @@ function glue(nodes: Inline[]): Inline[] {
   return nodes.filter((node) => node.kind !== "text" || node.text !== "");
 }
 
+/** A task item's box rides the line of its words, as a loose list already writes it. */
+function task(tokens: readonly Token[], parts: Block[]): Block[] {
+  const box = tokens.find((token): token is Tokens.Checkbox => token.type === "checkbox");
+  if (!box) return parts;
+  const mark = box.checked ? "[x] " : "[ ] ";
+  const first = parts[0];
+  if (first?.kind === "paragraph") first.children.unshift({ kind: "text", text: mark });
+  else parts.unshift({ kind: "paragraph", children: [{ kind: "text", text: mark.trimEnd() }] });
+  return parts;
+}
+
 function blocks(tokens: readonly Token[]): Block[] {
   const out: Block[] = [];
   for (const token of tokens) {
@@ -124,7 +135,9 @@ function blocks(tokens: readonly Token[]): Block[] {
           kind: "list",
           ordered: list.ordered,
           start: typeof list.start === "number" ? list.start : 1,
-          items: list.items.map((item) => blocks(item.tokens)),
+          items: list.items.map((item) =>
+            task(item.tokens, blocks(item.tokens.filter((token) => token.type !== "checkbox"))),
+          ),
         });
         break;
       }
