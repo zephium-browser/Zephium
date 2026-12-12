@@ -14,7 +14,10 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockBindings({});
 });
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 /** Lets the clipboard promise and Svelte's flush settle. */
 async function settle() {
@@ -22,17 +25,95 @@ async function settle() {
   await tick();
 }
 
-test("a second copy keeps its confirmation for the full time", async () => {
-  const writeText = vi.fn(async () => {});
-  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-  const session = { arrivals: {}, styles: null } as unknown as AssistSession;
-  render(Reply, {
+function conversation(id: string) {
+  return { conversation: { id }, arrivals: {}, styles: null } as unknown as AssistSession;
+}
+
+function show() {
+  return render(Reply, {
     reply: reply(2, [text("Three stand out.")]) as ReplyModel,
-    session,
+    session: conversation("first"),
     latest: true,
     onwork: () => {},
   });
-  const byName = (name: string) => page.getByRole("button", { name, exact: true });
+}
+const byName = (name: string) => page.getByRole("button", { name, exact: true });
+
+test("a failed retry replaces Copied with an explanation and leaves Copy available", async () => {
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValueOnce()
+    .mockRejectedValueOnce(new DOMException("Blocked", "NotAllowedError"))
+    .mockResolvedValueOnce();
+  await show();
+  await byName("Copy").click();
+  await byName("Copied").click();
+  await settle();
+  expect(byName("Copied").query()).toBeNull();
+  const error = page.getByRole("alert");
+  await expect.element(error).toHaveTextContent("Could not copy. Select the text and copy it.");
+  await byName("Copy").click();
+  await expect.element(byName("Copied")).toBeVisible();
+  expect(error.query()).toBeNull();
+  expect(write).toHaveBeenLastCalledWith("Three stand out.");
+});
+
+test("repeated clicks while writing send one copy", async () => {
+  let complete!: () => void;
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockReturnValue(new Promise<void>((resolve) => (complete = resolve)));
+  await show();
+  const copy = byName("Copy").element() as HTMLButtonElement;
+  copy.click();
+  copy.click();
+  await settle();
+  expect(write).toHaveBeenCalledTimes(1);
+  complete();
+  await expect.element(byName("Copied")).toBeVisible();
+});
+
+test.each(["conversation", "text"])(
+  "a late write cannot confirm a replacement with the same reply ID (%s)",
+  async (change) => {
+    let complete!: () => void;
+    vi.spyOn(navigator.clipboard, "writeText").mockReturnValueOnce(
+      new Promise<void>((resolve) => (complete = resolve)),
+    );
+    const screen = await show();
+    await byName("Copy").click();
+    if (change === "conversation") {
+      await screen.rerender({ session: conversation("second") });
+      await screen.rerender({ session: conversation("first") });
+    } else {
+      await screen.rerender({ reply: reply(2, [text("Different answer.")]) as ReplyModel });
+    }
+    complete();
+    await settle();
+    expect(byName("Copied").query()).toBeNull();
+    expect(byName("Copy").element()).toBeTruthy();
+  },
+);
+
+test("a refusal for the previous conversation leaves the new confirmation alone", async () => {
+  let refuse!: (error: Error) => void;
+  vi.spyOn(navigator.clipboard, "writeText")
+    .mockReturnValueOnce(new Promise<void>((_, reject) => (refuse = reject)))
+    .mockResolvedValueOnce();
+  const screen = await show();
+  await byName("Copy").click();
+  await screen.rerender({ session: conversation("second") });
+  await byName("Copy").click();
+  await expect.element(byName("Copied")).toBeVisible();
+  refuse(new Error("unavailable"));
+  await settle();
+  expect(page.getByRole("alert").query()).toBeNull();
+  expect(byName("Copied").element()).toBeTruthy();
+});
+
+test("a second copy keeps its confirmation for the full time", async () => {
+  const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await show();
   await expect.element(byName("Copy")).toBeVisible();
 
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
