@@ -353,7 +353,9 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
                 while let Some(node) = remaining.pop() {
                     match node {
                         ImportNode::Link { url, .. } => {
-                            if navigation::is_allowed_str(url) {
+                            if url.len() <= zephium_core::bookmarks::MAX_URL_BYTES
+                                && navigation::is_allowed_str(url)
+                            {
                                 partial = true;
                                 break;
                             }
@@ -524,13 +526,10 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
             if url.as_deref().is_some_and(|url| !storable_url(url)) {
                 return Ok(Err(Refused(BookmarkFailure::Invalid)));
             }
-            let title = match (clean_title(&title), &url) {
-                (empty, Some(url)) if empty.is_empty() => clean_title(url),
-                (empty, None) if empty.is_empty() => {
-                    return Ok(Err(Refused(BookmarkFailure::Invalid)))
-                }
-                (title, _) => title,
-            };
+            // Chrome keeps the title exactly as given, even empty: a bookmark
+            // without one stays untitled instead of borrowing its address,
+            // and a folder may be unnamed.
+            let title = clean_title(&title);
             let tx = conn.transaction()?;
             // Chrome refuses a place past the end of the folder rather than
             // clamping it to the end, so an index mistake is visible.
@@ -1699,6 +1698,43 @@ mod tests {
     }
 
     #[test]
+    fn a_full_profile_does_not_count_a_link_past_the_url_bound_as_partial() {
+        let (mut hub, profile) = hub();
+        hub.profile_conn(profile)
+            .unwrap()
+            .execute(
+                "WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM rows WHERE n < ?1)
+             INSERT INTO bookmarks(parent_id, position, title, url, added_at)
+             SELECT NULL, n, ?2, ?3 || n, 0 FROM rows",
+                params![MAX_BOOKMARKS, "Kept", "https://kept.example/"],
+            )
+            .unwrap();
+        // The navigation layer opens it, but a bookmarks row cannot keep it,
+        // so a full profile did not stop this import.
+        let long = format!(
+            "https://example.com/{}",
+            "a".repeat(zephium_core::bookmarks::MAX_URL_BYTES)
+        );
+        assert!(zephium_core::navigation::is_allowed_str(&long));
+        assert_eq!(
+            hub.bookmarks(
+                profile,
+                BookmarkRequest::Import {
+                    folder: "Absent".into(),
+                    nodes: vec![ImportNode::Link {
+                        title: "Long".into(),
+                        url: long,
+                    }],
+                }
+            ),
+            BookmarkReply::Imported {
+                added: 0,
+                partial: false
+            }
+        );
+    }
+
+    #[test]
     fn panel_moves_follow_folder_first_order_without_changing_extension_indexes() {
         for panel in [true, false] {
             let (mut hub, profile) = hub();
@@ -2071,6 +2107,35 @@ mod tests {
                 }
             )),
             vec!["Kept"]
+        );
+    }
+
+    #[test]
+    fn extension_created_bookmarks_keep_an_empty_title_as_chrome_does() {
+        let (mut hub, profile) = hub();
+        // Chrome's bookmarks.create keeps the title it was given, even an
+        // empty one: it never substitutes the address, and a folder may be
+        // unnamed.
+        let link = made(hub.bookmarks(
+            profile,
+            create(None, None, "", Some("https://untitled.example/")),
+        ));
+        assert_eq!(
+            entries(hub.bookmarks(profile, BookmarkRequest::Entries { ids: vec![link] })),
+            vec![(link, None, 0, String::new())]
+        );
+        let folder = made(hub.bookmarks(profile, create(None, None, "", None)));
+        assert_eq!(
+            entries(hub.bookmarks(
+                profile,
+                BookmarkRequest::Entries {
+                    ids: vec![link, folder]
+                }
+            )),
+            vec![
+                (link, None, 0, String::new()),
+                (folder, None, 1, String::new()),
+            ]
         );
     }
 
