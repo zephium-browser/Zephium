@@ -1,7 +1,7 @@
 import { listenAll } from "$shared/lib/lifecycle";
 import { flushSync } from "svelte";
 import { commands } from "$shared/ipc/bindings";
-import { settle } from "$domain/operations";
+import { settle, type Settlement } from "$domain/operations";
 import { events } from "$shared/ipc/native-events";
 
 export type BrowserPage =
@@ -113,7 +113,7 @@ export function dispose() {
   underneath = null;
   error = false;
 }
-export async function open(next: BrowserPage | null) {
+export async function open(next: BrowserPage | null): Promise<Settlement["outcome"]> {
   const request = ++navigationEpoch;
   const fail = () => {
     if (request === navigationEpoch) error = true;
@@ -126,8 +126,10 @@ export async function open(next: BrowserPage | null) {
       observationLifetime.signal,
     );
     if (result.outcome === "failed" || result.outcome === "rejected") fail();
+    return result.outcome;
   } catch {
     fail();
+    return "failed";
   }
 }
 
