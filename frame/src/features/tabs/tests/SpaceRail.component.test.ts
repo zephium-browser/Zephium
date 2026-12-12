@@ -117,18 +117,18 @@ test.each(["transport", "rejected"])(
   },
 );
 
-test.each([".rail-item", ".rail-close"])(
-  "Undo from %s stays silent when native reports an empty closed tab history",
-  async (button) => {
-    const screen = await rail({ closable: new Set(["a"]) });
-    const operation_id = "00000000000000ef";
-    runCommand.mockResolvedValueOnce({ accepted: true, operation_id });
-    expect(undo(screen, `[data-zephium-tab-id] ${button}`)).toBe(false);
-    await vi.waitFor(() => expect(acknowledge).toHaveBeenCalledWith(operation_id));
-    expect(closeTab).not.toHaveBeenCalled();
-    expect(notices.notice()).toBeNull();
-  },
-);
+test.each([
+  { button: ".rail-item", operation_id: "00000000000000ef" },
+  { button: ".rail-close", operation_id: "00000000000000f0" },
+])("Undo from $button stays silent for an empty history", async ({ button, operation_id }) => {
+  const screen = await rail({ closable: new Set(["a"]) });
+  runCommand.mockResolvedValueOnce({ accepted: true, operation_id });
+  expect(undo(screen, `[data-zephium-tab-id] ${button}`)).toBe(false);
+  await vi.waitFor(() => expect(acknowledge).toHaveBeenCalledWith(operation_id));
+  expect(runCommand).toHaveBeenCalledExactlyOnceWith("tab.reopen");
+  expect(closeTab).not.toHaveBeenCalled();
+  expect(notices.notice()).toBeNull();
+});
 
 test("the spaces button leads the rail and the new tab button follows the last tab", async () => {
   const screen = await rail();
