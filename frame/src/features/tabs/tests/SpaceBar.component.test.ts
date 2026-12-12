@@ -580,22 +580,31 @@ test("reduced motion admits only one swipe until the space arrives", async () =>
   const screen = await mount();
   const root = document.documentElement;
   const previous = root.dataset.reduceMotion;
+  const start = performance.now();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(start);
   root.dataset.reduceMotion = "true";
   try {
     const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
-    // Commit by distance, then send a jump large enough to start another gesture.
     swipe(list, 100, 1);
-    swipe(list, 250, 1);
-    swipe(list, 5, 1);
+    // Even a fresh gesture after a quiet interval must wait for the pending switch.
+    clock.mockReturnValue(start + 150);
+    swipe(list, 100, 1);
     expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
     expect(sheetOf(screen).style.transform).toBe("");
 
     project({ active_space_id: "studio" });
     await frame();
-    swipe(list, -100);
+    // Arrival releases the request, but the wheel's momentum still belongs to it.
+    clock.mockReturnValue(start + 166);
+    swipe(list, -100, 1);
+    expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+
+    clock.mockReturnValue(start + 300);
+    swipe(list, -100, 1);
     expect(native.step.mock.calls).toEqual([[1], [-1]]);
     expect(sheetOf(screen).style.transform).toBe("");
   } finally {
+    clock.mockRestore();
     if (previous === undefined) delete root.dataset.reduceMotion;
     else root.dataset.reduceMotion = previous;
   }
