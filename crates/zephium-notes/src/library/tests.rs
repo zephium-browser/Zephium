@@ -470,6 +470,26 @@ fn an_external_retitle_is_news_for_its_links() {
 }
 
 #[test]
+fn a_get_before_the_scan_reports_a_read_only_retitle() {
+    let (_base, mut library) = library();
+    let note = create(&mut library, 1, "# Before");
+    fs::write(
+        library.root().join(&note.path),
+        b"# After\n\nBad byte: \xff",
+    )
+    .unwrap();
+    let (answer, changes) = library.call(
+        NoteCall::Get {
+            id: note.id.clone(),
+        },
+        NOW,
+    );
+    assert!(matches!(answer, NoteResponse::Record { record } if !record.summary.editable));
+    assert_eq!(changes.ids, [note.id]);
+    assert_eq!(changes.links, ["before", "after"]);
+}
+
+#[test]
 fn wiki_links_resolve_and_report_backlinks() {
     let (_base, mut library) = library();
     let plans = create(&mut library, 1, "# Summer plans");

@@ -288,16 +288,18 @@ impl Library {
                                 path: entry.path,
                                 ..row.clone()
                             })?;
-                            changes.note(&row.id);
+                            changes.ids.push(row.id.clone());
                         }
                         continue;
                     }
                     if let Ok(contents) = self.folder.read(&entry.path) {
                         let stored = self.store(&row, &entry.path, &contents, trashed, now)?;
-                        changes.note(&row.id);
+                        changes.ids.push(row.id.clone());
                         // A retitled note is news for its links, as on a save.
                         if stored.title != row.title {
-                            changes.relink(&[&row.title, &stored.title]);
+                            changes
+                                .links
+                                .extend([link_key(&row.title), link_key(&stored.title)]);
                         }
                     }
                 }
@@ -328,16 +330,28 @@ impl Library {
                     }
                 }
             };
-            self.store(&previous, &entry.path, &contents, trashed, now)?;
+            let stored = self.store(&previous, &entry.path, &contents, trashed, now)?;
+            if stored.title != previous.title {
+                changes
+                    .links
+                    .extend([link_key(&previous.title), link_key(&stored.title)]);
+            }
             count += 1;
-            changes.note(&previous.id);
+            changes.ids.push(previous.id);
             changes.reset = true;
         }
         for row in missing {
             self.index.remove(&row.id)?;
-            changes.note(&row.id);
+            changes.ids.push(row.id.clone());
             changes.reset = true;
         }
+        // Preserve the scan order without searching the entire batch for every file.
+        let mut seen = HashSet::new();
+        changes.ids.retain(|id| seen.insert(id.clone()));
+        seen.clear();
+        changes
+            .links
+            .retain(|key| !key.is_empty() && seen.insert(key.clone()));
         Ok(changes)
     }
 
@@ -406,18 +420,23 @@ impl Library {
         self.index.taken(&key).unwrap_or(true) || self.folder.exists(path)
     }
 
-    fn record(&mut self, row: &Row) -> Result<NoteResponse> {
+    fn record(&mut self, row: &Row, changes: &mut Changes) -> Result<NoteResponse> {
         let contents = self.folder.read(&row.path)?;
         let row = if unchanged(row, &contents.meta) && revision(&contents.bytes) == row.revision {
             row.clone()
         } else {
-            self.store(
+            let stored = self.store(
                 row,
-                &row.path.clone(),
+                &row.path,
                 &contents,
                 row.trashed(),
                 row.trashed_at.unwrap_or(0),
-            )?
+            )?;
+            if row.title != stored.title {
+                changes.note(&row.id);
+                changes.relink(&[&row.title, &stored.title]);
+            }
+            stored
         };
         if !contents.complete() {
             return Ok(error(NoteError::TooLarge));
@@ -471,7 +490,7 @@ impl Library {
                 None => error(NoteError::Invalid),
             },
             NoteCall::Get { id } => match self.index.get(&id)? {
-                Some(row) => self.record(&row)?,
+                Some(row) => self.record(&row, changes)?,
                 None => error(NoteError::NotFound),
             },
             NoteCall::Create {
