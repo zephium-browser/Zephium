@@ -123,7 +123,7 @@
   import { failureLine, humanPage, regionOf, type HumanPage } from "../lib/work-human";
   import { openOver, type PaneRect } from "../lib/pane-geometry";
   import { organizeExecution, pendingOrganize, elementFor } from "../lib/organize";
-  import { CanvasPlacing } from "../lib/workspace/placing.svelte";
+  import { appendDroppedFile, CanvasPlacing } from "../lib/workspace/placing.svelte";
   import { dropSpot, freeSpot } from "../lib/free-space";
   import { PictureQueue } from "../lib/workspace/pictures.svelte";
   import { environmentResults, type ResultReference } from "../lib/project-environment-results";
@@ -137,6 +137,7 @@
     spaceName,
     currentTabId = null,
     aiEnabled = true,
+    browsing = false,
     onopen,
     onnewtab,
   }: {
@@ -146,6 +147,7 @@
     /** The Space's current tab, so the picker reads like its tab strip. */
     currentTabId?: string | null;
     aiEnabled?: boolean;
+    browsing?: boolean;
     /** Explicit Browse handoff for one Space tab; the pane is the default way to look at a page. */
     onopen: (id: string) => void;
     onnewtab: () => void;
@@ -635,6 +637,8 @@
     restore: HTMLElement | null;
   } | null>(null);
   let takeoverError = $state<string | null>(null);
+  let releaseError = $state<string | null>(null);
+  let releasing = $state.raw<WorkHumanPageIdV1 | null>(null);
   let takeoverSent: WorkHumanRegionV1 | null = null;
   let takeoverSeen = false;
   let takeoverQueue: Promise<unknown> = Promise.resolve();
@@ -657,11 +661,15 @@
   });
   /** One command at a time: a release and its re-presentation never interleave. */
   function applyTakeover(job: () => Promise<WorkHumanFailure | null>, report: boolean) {
-    const next = takeoverQueue.then(async () => {
-      const failure = await job();
-      if (report) takeoverError = failure ? failureLine(failure) : null;
-    });
-    takeoverQueue = next.catch(() => undefined);
+    const owner = takeover;
+    const next = takeoverQueue.then(job).catch(() => "transport" as const);
+    takeoverQueue = next;
+    if (report)
+      void next.then((failure) => {
+        if (owner && takeover === owner && owner.page !== releasing)
+          takeoverError = failure ? failureLine(failure) : null;
+      });
+    return next;
   }
   /** The work a held page belongs to, by its id. */
   function heldWork(state: HumanPage) {
@@ -715,6 +723,7 @@
     takeoverSeen = false;
     takeoverSent = null;
     takeoverError = null;
+    releaseError = null;
     takeover = {
       work,
       card,
@@ -729,16 +738,36 @@
     const current = takeover;
     takeover = null;
     takeoverError = null;
+    releaseError = null;
     takeoverSeen = false;
     takeoverSent = null;
-    if (current && release) applyTakeover(() => human.release(current.work, current.page), false);
+    if (current && release && releasing !== current.page)
+      void applyTakeover(() => human.release(current.work, current.page), false);
     current?.restore?.focus({ preventScroll: true });
+  }
+  async function skipTakeover() {
+    const current = takeover;
+    if (!current || releasing === current.page) return;
+    releasing = current.page;
+    takeoverError = null;
+    releaseError = null;
+    await applyTakeover(() => human.release(current.work, current.page), false);
+    if (takeover === current) {
+      // The projection closes the pane when the page is handed back. If it
+      // is still held, keep the controls available for another attempt.
+      if (stillHeld(takeoverPage)) releaseError = m.panel_action_failed();
+      else endTakeover(false);
+    }
+    if (releasing === current.page) releasing = null;
+  }
+  function stillHeld(page: HumanPage | null) {
+    return page !== null && page.phase !== "reading" && page.phase !== "released";
   }
   // Once the page is the agent's again the pane has nothing left to hold.
   $effect(() => {
     if (!takeover) return;
     const page = takeoverPage;
-    if (page && page.phase !== "reading" && page.phase !== "released") {
+    if (stillHeld(page)) {
       takeoverSeen = true;
       return;
     }
@@ -749,7 +778,7 @@
   });
   function takeoverRegion(box: PaneRect | null) {
     const current = takeover;
-    if (!current) return;
+    if (!current || releasing === current.page) return;
     const next = box
       ? regionOf(box, { width: window.innerWidth, height: window.innerHeight })
       : null;
@@ -759,7 +788,7 @@
     // that moves later is left alone: Rust keeps the page fitted to the window.
     if (!next || takeoverSent) return;
     takeoverSent = next;
-    applyTakeover(async () => {
+    void applyTakeover(async () => {
       const failure = await human.present(current.work, current.page, next);
       if (failure && takeover === current) takeoverSent = null;
       return failure;
@@ -768,14 +797,16 @@
   /** The person hands the page back; the run goes on without their session. */
   function continueTakeover() {
     const current = takeover;
-    if (!current) return;
+    if (!current || releasing === current.page) return;
     takeoverSent = null;
-    applyTakeover(() => human.continue(current.work, current.page, "anonymous"), true);
+    releaseError = null;
+    void applyTakeover(() => human.continue(current.work, current.page, "anonymous"), true);
   }
   /** A window that goes away hands the page back; the command is already sent. */
   function abandonTakeover() {
     const current = takeover;
-    if (current) void human.release(current.work, current.page);
+    takeover = null;
+    if (current && releasing !== current.page) void human.release(current.work, current.page);
   }
   onMount(() => abandonTakeover);
   function liftSize(item: CanvasItem | undefined) {
@@ -921,9 +952,7 @@
     },
     at: (x, y) => canvasRef?.flowPosition(x, y) ?? null,
     file: (path) => {
-      const draft = session.composer.trimEnd();
-      if (draft.split(/\s+/u).includes(path)) return;
-      session.composer = draft ? `${draft} ${path}` : path;
+      session.composer = appendDroppedFile(session.composer, path);
     },
   });
   onMount(() => placing.listen());
@@ -2494,6 +2523,7 @@
     onchoosefolder={() => void closeAfterPlacement(placing.chooseFolder())}
     >{#snippet picker()}<WorkTabPicker
         {tabs}
+        {browsing}
         {openTabs}
         onopentabs={(on: boolean) => (openTabs = on)}
         {spaceName}
@@ -3062,6 +3092,7 @@
   {#if pane && cardBounds}
     <BrowserPane
       tab={paneTab}
+      {browsing}
       account={pane.account}
       applied={paneLayout}
       bounds={cardBounds}
@@ -3101,10 +3132,11 @@
           url={takeoverView.current.url}
           bounds={takeoverView.bounds}
           page={takeoverView.page}
-          error={takeoverError}
+          error={releaseError ?? takeoverError}
+          closing={releasing === takeoverView.current.page}
           onregion={takeoverRegion}
           oncontinue={continueTakeover}
-          onclose={() => endTakeover(true)}
+          onclose={() => void skipTakeover()}
         />{/snippet}</LazyView
     >
   {/if}
