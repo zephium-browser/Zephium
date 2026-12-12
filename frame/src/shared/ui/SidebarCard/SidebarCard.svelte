@@ -51,6 +51,8 @@
 
   const uid = $props.id();
   let leaving = $state(false);
+  let hovered = $state(false);
+  let focused = $state(false);
 
   function leave() {
     if (leaving) return;
@@ -68,7 +70,7 @@
   // not draw it. Time the passing notice out here so it still leaves (and is
   // still acknowledged) for someone who asked for less motion.
   $effect(() => {
-    if (!(expires > 0) || !ondismiss || !reducedMotion()) return;
+    if (!(expires > 0) || !ondismiss || !reducedMotion() || hovered || focused) return;
     const timer = setTimeout(leave, expires);
     return () => clearTimeout(timer);
   });
@@ -90,7 +92,17 @@
     <span class="pill-label">{title}</span>
   </button>
 {:else}
-  <div class="sidebar-card" data-variant="card" class:leaving role="group" aria-labelledby={uid}>
+  <div
+    class="sidebar-card"
+    data-variant="card"
+    class:leaving
+    onpointerenter={() => (hovered = true)}
+    onpointerleave={() => (hovered = false)}
+    onfocusin={() => (focused = true)}
+    onfocusout={() => (focused = false)}
+    role="group"
+    aria-labelledby={uid}
+  >
     <div class="head">
       <div class="copy">
         <strong id={uid}>{title}</strong>

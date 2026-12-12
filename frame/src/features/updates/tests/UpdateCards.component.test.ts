@@ -238,6 +238,13 @@ test("a passing notice leaves under reduced motion too", async () => {
     flushSync();
     expect(screen.container.querySelector(".update-stack")).not.toBeNull();
     expect(screen.container.querySelector(".expiry")).toBeNull();
+    const card = screen.container.querySelector(".sidebar-card")!;
+    card.dispatchEvent(new PointerEvent("pointerenter"));
+    flushSync();
+    await vi.advanceTimersByTimeAsync(13000);
+    expect(native.settingSet).not.toHaveBeenCalled();
+    card.dispatchEvent(new PointerEvent("pointerleave"));
+    flushSync();
     for (let step = 0; step < 30 && !native.settingSet.mock.calls.length; step += 1) {
       await vi.advanceTimersByTimeAsync(500);
       flushSync();
