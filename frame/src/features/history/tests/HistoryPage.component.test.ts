@@ -293,6 +293,41 @@ test("a long list renders a window rather than every row", async () => {
   expect(rendered()).toBeLessThan(80);
 });
 
+test("the day heading stays over rows that leave the drawn window", async () => {
+  // Every row of one long day: once the heading itself is scrolled out of the
+  // virtual window it used to unmount, so a sticky heading vanished mid-day.
+  await page.viewport(1100, 720);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 9, 28, 12, 0));
+  const many = Array.from({ length: 300 }, (_, index) => visit(`Page ${index}`, 60 + index));
+  native.history.mockImplementation(async (_profile: string, call: HistoryCall) => {
+    if (call.kind !== "page") return { kind: "removed", count: 0 } satisfies HistoryResponse;
+    return { kind: "page", visits: many, next: null } satisfies HistoryResponse;
+  });
+  render(HistoryPage);
+  await expect.element(page.getByText("Page 0")).toBeVisible();
+
+  const scroller = document.querySelector<HTMLElement>("[role='listbox']")!;
+  scroller.scrollTop = 40 * 44;
+  scroller.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => expect(page.getByText("Page 0").elements()).toHaveLength(0));
+
+  await expect.element(page.getByText("Today")).toBeVisible();
+  const heading = page.getByText("Today").element() as HTMLElement;
+  expect(
+    Math.abs(heading.getBoundingClientRect().top - scroller.getBoundingClientRect().top),
+  ).toBeLessThanOrEqual(1);
+  scroller.focus();
+  await userEvent.keyboard("{End}{PageUp}{PageUp}");
+  await vi.waitFor(() => {
+    const row = scroller.querySelector(".visit.selected")!;
+    const day = scroller.querySelector(".day")!;
+    expect(row.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      day.getBoundingClientRect().bottom - 1,
+    );
+  });
+});
+
 test("the keyboard reaches rows the window has not drawn", async () => {
   await page.viewport(1100, 720);
   const many = Array.from({ length: 900 }, (_, index) => visit(`Page ${index}`, index * 900));

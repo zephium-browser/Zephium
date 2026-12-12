@@ -147,6 +147,10 @@
     }
   }
 
+  :global(:root[data-reduce-motion="true"]) .mark {
+    animation: none;
+  }
+
   @media (forced-colors: active) {
     .task-check {
       border: 1px solid ButtonText;

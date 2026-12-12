@@ -22,6 +22,7 @@
   });
 
   $effect(() => {
+    if (!session.hasSnapshot) return;
     const entries = session.entries;
     untrack(() => {
       const known = seen;

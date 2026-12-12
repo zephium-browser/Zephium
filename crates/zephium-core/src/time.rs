@@ -491,15 +491,12 @@ impl FocusSession {
         record
     }
 
-    /// Whether `host` is shut right now. Breaks open everything.
+    /// Whether `host` is shut right now. Breaks open everything. The host is
+    /// read exactly as the gate reads it, so a session and its own gate never
+    /// disagree about a site.
     pub fn blocks(&self, blocked: &[String], host: &str, now_ms: i64) -> bool {
-        self.phase == FocusPhase::Focus
-            && now_ms < self.phase_ends_ms
-            && blocked.iter().any(|site| site_covers(site, host))
-            && !self
-                .allowances
-                .iter()
-                .any(|(site, until)| *until > now_ms && site_covers(site, host))
+        self.gate(blocked, now_ms)
+            .is_some_and(|gate| gate.blocks(host, now_ms))
     }
 
     /// The gate for this moment: shut sites during a round, nothing in a break.
@@ -780,6 +777,39 @@ mod tests {
         assert_eq!(session.phase, FocusPhase::Break);
         assert!(!session.blocks(&blocked, "youtube.com", 26 * MINUTE_MS));
         assert!(!session.allow("youtube.com".into(), 26 * MINUTE_MS));
+    }
+
+    #[test]
+    fn a_session_reads_a_host_exactly_as_its_gate_does() {
+        let blocked = vec!["youtube.com".to_owned()];
+        let mut session = FocusSession::start(
+            FocusPlan {
+                minutes: 25,
+                breaks: false,
+            },
+            0,
+        );
+        // A host as a URL or a person may spell it: any case, trailing dots.
+        for host in [
+            "youtube.com",
+            "m.youtube.com",
+            "WWW.YouTube.com.",
+            "youtube.com..",
+        ] {
+            assert!(session.blocks(&blocked, host, 1_000), "{host}");
+            assert!(
+                session.gate(&blocked, 1_000).unwrap().blocks(host, 1_000),
+                "{host}"
+            );
+        }
+        assert!(session.allow("youtube.com".into(), 1_000));
+        for host in ["youtube.com.", "WWW.YouTube.com."] {
+            assert!(!session.blocks(&blocked, host, 2_000), "{host}");
+            assert!(
+                !session.gate(&blocked, 2_000).unwrap().blocks(host, 2_000),
+                "{host}"
+            );
+        }
     }
 
     #[test]

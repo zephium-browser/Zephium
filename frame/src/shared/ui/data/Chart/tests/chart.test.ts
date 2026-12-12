@@ -48,6 +48,20 @@ test("formats each unit the way a reader says it", () => {
   expect(formatValue(3, { format: "money" })).toBe("3");
 });
 
+test("a small value keeps significant digits instead of reading zero", () => {
+  expect(formatValue(0.000123)).toBe("0.00012");
+  expect(formatValue(0.0049)).toBe("0.0049");
+  expect(formatValue(-0.0049)).toBe("-0.0049");
+  expect(formatValue(0.000123, { format: "percent" })).toBe("0.00012%");
+  expect(formatValue(1.234, { format: "percent" })).toBe("1.2%");
+  expect(formatValue(0.049, { format: "percent" })).toBe("0.049%");
+  expect(formatValue(0.009, { format: "money", currency: "USD" })).toBe("$0.01");
+  expect(formatValue(0.004, { format: "money", currency: "USD" })).toBe("$0.004");
+  // The axis reads a tick the same way.
+  expect(tickLabel(0.0049)).toBe("0.0049");
+  expect(tickLabel(0.000123, { format: "percent" })).toBe("0.00012%");
+});
+
 test("durations and bytes", () => {
   expect(formatDuration(45)).toBe("45s");
   expect(formatDuration(200)).toBe("3m 20s");
@@ -66,6 +80,8 @@ test("axis ticks step in human amounts and include zero unless asked not to", ()
   expect(axisTicks(0, 0)).toEqual([0]);
   expect(axisTicks(120, 150, 4, false)).toEqual([120, 130, 140, 150]);
   expect(durationTicks(0, 5000)).toEqual([0, 1800, 3600, 5400]);
+  // The top tick is at or above the largest value: 21 s reads up to 30 s.
+  expect(durationTicks(0, 21)).toEqual([0, 10, 20, 30]);
   expect(tickLabel(40_000)).toBe("40K");
   expect(tickLabel(3600, { format: "duration" })).toBe("1h");
   expect(tickLabel(1500, { format: "money", currency: "USD" })).toBe("$1.5K");

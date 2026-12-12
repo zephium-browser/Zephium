@@ -39,3 +39,25 @@ test("the group's tab stop is the first segment that can take focus", async () =
   await userEvent.keyboard("{Tab}");
   await expect.element(screen.getByRole("radio", { name: "Ask" })).toHaveFocus();
 });
+
+test("the in-app reduce-motion switch stills the travelling thumb", async () => {
+  const screen = await render(SegmentedControl, {
+    label: "Theme",
+    options: [
+      { value: "light", label: "Light" },
+      { value: "dark", label: "Dark" },
+    ],
+    value: "light",
+  });
+  const thumb = screen.container.querySelector(".thumb");
+  if (!(thumb instanceof HTMLElement)) throw new Error("the control draws its thumb");
+  expect(getComputedStyle(thumb).transitionProperty).not.toBe("none");
+  const previous = document.documentElement.dataset.reduceMotion;
+  try {
+    document.documentElement.dataset.reduceMotion = "true";
+    expect(getComputedStyle(thumb).transitionProperty).toBe("none");
+  } finally {
+    if (previous === undefined) delete document.documentElement.dataset.reduceMotion;
+    else document.documentElement.dataset.reduceMotion = previous;
+  }
+});
