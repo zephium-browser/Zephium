@@ -156,7 +156,13 @@ impl Shell {
                     })
                 })
             });
-        let chrome_layout = layout::compute(win.size, win.mode, win.metrics, chrome_present);
+        // A tab strip needs chrome across the window even after the page is presented.
+        let chrome_layout = layout::compute(
+            win.size,
+            win.mode,
+            win.metrics,
+            chrome_present && win.metrics.caption == 0.0,
+        );
         if !self.chrome.position(ChromeFrame {
             rect: chrome_layout.chrome,
             fill_width: chrome_layout.content.is_none(),

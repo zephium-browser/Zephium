@@ -19,6 +19,15 @@ impl Shell {
         if !self.reconcile_runtime_restart_requirement() {
             self.project_runtime_status();
         }
+        // Match the native page inset even if the frame's independent settings read times out.
+        let tab_layout = if self.pending_metrics.caption > 0.0 {
+            "horizontal"
+        } else {
+            "vertical"
+        };
+        (self.emit)(Projection::UiCommand(format!(
+            "preference.ui.tab-layout={tab_layout}"
+        )));
         // The chrome re-invokes bootstrap whenever its webview reloads (dev
         // HMR, crash recovery); state and native surfaces must not be rebuilt.
         if self.windows.focused().is_some() {

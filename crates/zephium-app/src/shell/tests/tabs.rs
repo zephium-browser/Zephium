@@ -40,6 +40,92 @@ fn automatic_pip_follows_tab_selection_and_respects_split_visibility_and_prefere
 }
 
 #[test]
+fn horizontal_tabs_keep_the_strip_clear_of_page_content_and_drop_targets() {
+    let store = Arc::new(FakeStore::default());
+    store
+        .settings
+        .lock()
+        .unwrap()
+        .insert("ui.tab-layout".into(), "horizontal".into());
+    let (mut shell, engine, screen) = setup_with(store.clone());
+    shell.handle(Command::Bootstrap);
+    let first = active_id(&screen);
+    navigate_and_commit(&mut shell, first, "first.example");
+    let last = || {
+        engine
+            .layout_regions
+            .lock()
+            .unwrap()
+            .last()
+            .copied()
+            .flatten()
+            .unwrap()
+    };
+    assert_eq!(last(), Rect::new(256.0, 48.0, 936.0, 744.0));
+    let chrome = Arc::new(AsyncChrome::default());
+    shell.chrome = chrome.clone();
+    shell.handle(Command::SetSidebarHidden(true));
+    assert_eq!(last(), Rect::new(8.0, 48.0, 1184.0, 744.0));
+    let frame = chrome.last_frame().unwrap();
+    assert!(frame.fill_width);
+    assert_eq!(frame.rect, Rect::new(0.0, 0.0, 1200.0, 800.0));
+    assert!(shell.resolve_drop(140.0, 22.0).is_none());
+    assert!(shell.resolve_drop(140.0, 50.0).is_some());
+
+    let setting = |layout: &str| Command::SetAppSetting {
+        key: "ui.tab-layout".into(),
+        value: layout.into(),
+    };
+    store
+        .reject_settings
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        shell.handle_operation(setting("vertical")).outcome,
+        OperationOutcome::Rejected
+    );
+    assert_eq!(last().y, 48.0);
+    store
+        .reject_settings
+        .store(false, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        shell.handle_operation(setting("diagonal")).outcome,
+        OperationOutcome::Rejected
+    );
+    assert_eq!(last().y, 48.0);
+    shell.handle(setting("vertical"));
+    assert_eq!(last(), Rect::new(8.0, 8.0, 1184.0, 784.0));
+    assert!(!chrome.last_frame().unwrap().fill_width);
+    shell.handle(setting("horizontal"));
+    assert_eq!(last().y, 48.0);
+    assert!(chrome.last_frame().unwrap().fill_width);
+    assert_eq!(active_id(&screen), first);
+}
+
+#[test]
+fn bootstrap_projects_the_effective_tab_layout_again_when_the_frame_reloads() {
+    let (mut shell, _, _) = setup();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    shell.emit = Box::new(move |projection| {
+        if let Projection::UiCommand(command) = projection {
+            if let Some(layout) = command.strip_prefix("preference.ui.tab-layout=") {
+                sink.lock().unwrap().push(layout.to_owned());
+            }
+        }
+    });
+    shell.handle(Command::Bootstrap);
+    shell.handle(Command::SetAppSetting {
+        key: "ui.tab-layout".into(),
+        value: "horizontal".into(),
+    });
+    shell.handle(Command::Bootstrap);
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        ["vertical", "horizontal", "horizontal"]
+    );
+}
+
+#[test]
 fn switching_tabs_shows_only_active() {
     let (mut shell, engine, screen) = setup();
     shell.handle(Command::Bootstrap);

@@ -63,6 +63,7 @@ it("groups sections as Browser, Work and App with stable ids", async () => {
 it("finds every real tab option", async () => {
   const { searchSettings } = await import("../lib/settings-model");
   for (const [query, target] of [
+    ["horizontal tabs", "tabs.layout"],
     ["archive", "tabs.archive"],
     ["other apps", "tabs.external"],
     ["close buttons", "tabs.close-button"],

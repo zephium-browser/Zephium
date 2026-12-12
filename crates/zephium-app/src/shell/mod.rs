@@ -536,7 +536,13 @@ impl Shell {
             windows: Windows::default(),
             mini: mini::MiniState::default(),
             pending_size: Size::default(),
-            pending_metrics: layout::Metrics::default(),
+            pending_metrics: layout::Metrics {
+                caption: store
+                    .app_setting("ui.tab-layout")
+                    .as_deref()
+                    .map_or(0.0, layout::tab_strip_height),
+                ..layout::Metrics::default()
+            },
             favicons: FaviconState::default(),
             history: history::HistoryState::default(),
             bookmarks: bookmarks::BookmarkState::default(),
