@@ -5,7 +5,7 @@
   import { webext } from "$domain/webext";
   import * as m from "$shared/i18n/messages";
   import ExtensionActionIcon from "./ExtensionActionIcon.svelte";
-  import { holdWhilePopupOpen } from "../lib/popup-hold";
+  import { holdWhilePopupOpen } from "$session/popup-hold";
   import { openButtonMenu } from "../lib/button-menu";
   import { pinnedButtonAnchor } from "../lib/button-anchor";
 

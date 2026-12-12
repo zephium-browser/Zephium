@@ -34,7 +34,10 @@
     };
     let step = steps[event.key];
     if (step === undefined) return;
-    if (getComputedStyle(grid).direction === "rtl" && Math.abs(step) === 1) step = -step;
+    // The row runs right to left in RTL, so a sideways arrow steps the way it
+    // points there; up and down keep their meaning.
+    const sideways = event.key === "ArrowRight" || event.key === "ArrowLeft";
+    if (sideways && getComputedStyle(grid).direction === "rtl") step = -step;
     event.preventDefault();
     const index = cards.findIndex((card) => card.id === editor.selected);
     const next = cards[Math.min(cards.length - 1, Math.max(0, index + step))];

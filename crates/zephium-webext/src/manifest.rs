@@ -295,10 +295,22 @@ impl Manifest {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'@')
             });
-            match token.and_then(|key| self.messages.get(&key.to_ascii_lowercase())) {
-                Some(message) => {
-                    out.push_str(&expand(&message.text, &message.placeholders));
-                    rest = &after[token.map_or(0, str::len) + 2..];
+            match token {
+                Some(key) => {
+                    rest = &after[key.len() + 2..];
+                    match self.messages.get(&key.to_ascii_lowercase()) {
+                        Some(message) => {
+                            out.push_str(&expand(&message.text, &message.placeholders));
+                        }
+                        None => {
+                            // Keep a broken key whole, closing delimiter included,
+                            // so the package stays recognizable and the next token
+                            // is not read from the middle of this one.
+                            out.push_str("__MSG_");
+                            out.push_str(key);
+                            out.push_str("__");
+                        }
+                    }
                 }
                 None => {
                     out.push_str("__MSG_");
@@ -630,6 +642,27 @@ mod tests {
             Some("Passwörter by ACME")
         );
         assert_eq!(manifest.short_name().as_deref(), Some("__MSG_missing__"));
+    }
+
+    #[test]
+    fn unknown_messages_keep_their_whole_token() {
+        let temp = tempfile::tempdir().unwrap();
+        write(
+            temp.path(),
+            "manifest.json",
+            r#"{"manifest_version": 3, "name": "__MSG_missing__MSG_extName__",
+                "default_locale": "en"}"#,
+        );
+        write(
+            temp.path(),
+            "_locales/en/messages.json",
+            r#"{"extName": {"message": "Vault"}}"#,
+        );
+        let manifest = Manifest::load(temp.path()).unwrap();
+        assert_eq!(
+            manifest.name().as_deref(),
+            Some("__MSG_missing__MSG_extName__")
+        );
     }
 
     #[test]

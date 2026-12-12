@@ -343,3 +343,17 @@ test("radar: a spoke per category, reach against a stated scale", () => {
   expect(shape.ticks).toEqual([1, 2, 3, 4, 5]);
   expect(shape.series[0]!.reach).toEqual([0.4, 1, null]);
 });
+
+test("a missing calendar day cannot reach the time axis", () => {
+  const shape = plan(
+    bars(
+      [
+        ["2026-02-30", 9],
+        ["2026-03-01", 2],
+      ],
+      { kind: "line", x: { kind: "time" } },
+    ),
+  );
+  expect(shape.keys).toEqual(["2026-03-01"]);
+  expect(shape.rows.every((row) => Number.isFinite(row.at))).toBe(true);
+});

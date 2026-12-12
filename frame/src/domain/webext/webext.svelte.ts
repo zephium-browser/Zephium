@@ -16,6 +16,9 @@ let confirming = $state(false);
 let settling = $state<string | null>(null);
 let failure = $state<string | null>(null);
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+// The Shell answers each list read with the registry as it was when the read
+// ran, so a read that settles late can be older than one already applied.
+let listRead = 0;
 // Extensions ask for access one request at a time; later ones wait.
 let accessQueue = $state<WebExtensionAccessRequestView[]>([]);
 let answering = $state(false);
@@ -97,7 +100,11 @@ export async function answerAccess(allowed: boolean): Promise<void> {
 }
 
 export async function refresh(): Promise<void> {
+  // Only the newest read may publish, whole: a slower, older answer must not
+  // replace a newer list or restart its follow-up from stale rows.
+  const read = ++listRead;
   const result = await commands.webExtensionList();
+  if (read !== listRead) return;
   if (result.status === "ok") {
     available = true;
     installed = result.data;

@@ -42,6 +42,16 @@ test("a long title is cut to a line, and the query asks for that task alone", as
   });
 });
 
+test("a long title keeps a non-BMP character whole at the cutoff", async () => {
+  const prefix = "x".repeat(78);
+  host.call.mockResolvedValueOnce(projection(`${prefix}😀yz`, []));
+
+  const title = await taskTitle("p1", "unicode");
+
+  expect(title).toBe(`${prefix}😀…`);
+  expect(Array.from(title!)).toHaveLength(80);
+});
+
 test("a name is read once, and a read that fails is asked again next time", async () => {
   host.call.mockResolvedValueOnce(projection("Desks", []));
   expect(await taskTitle("p1", "w4")).toBe("Desks");
@@ -77,4 +87,13 @@ test("many tasks are read a few at a time, and each only once while asked togeth
   expect(names.every((name) => name === "T")).toBe(true);
   expect(host.call).toHaveBeenCalledTimes(10);
   expect(most).toBeLessThanOrEqual(3);
+});
+
+test("a long title keeps a joined emoji whole at the cutoff", async () => {
+  const prefix = "x".repeat(78);
+  host.call.mockResolvedValueOnce(projection(`${prefix}👩🏽‍💻yz`, []));
+
+  const title = await taskTitle("p1", "unicode-joined");
+
+  expect(title).toBe(`${prefix}👩🏽‍💻…`);
 });

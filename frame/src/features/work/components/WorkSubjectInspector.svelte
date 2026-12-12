@@ -172,6 +172,7 @@
                   {#if fact.value.kind === "mark"}<span
                       class="glyph"
                       class:yes={fact.value.yes}
+                      role="img"
                       aria-label={fact.value.yes ? m.work_yes() : m.work_no()}
                       ><Icon icon={fact.value.yes ? Tick02Icon : Cancel01Icon} size={15} /></span
                     >{:else}{text}{/if}
