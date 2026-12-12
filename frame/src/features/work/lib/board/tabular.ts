@@ -7,7 +7,8 @@ const PRICE = /\b(price|cost|fee|fare|rent|budget|salary|pay|spend)\b/iu;
 const LINK = /^https?:\/\/\S+$/iu;
 const MONTH =
   /\b(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sep(t(ember)?)?|oct(ober)?|nov(ember)?|dec(ember)?)\b/iu;
-const ISO = /^\d{4}-\d{2}(-\d{2})?(T[\d:]+)?/u;
+const ISO =
+  /^\d{4}-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?(?:T[\d:]+(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?$/u;
 /** An ordered stop an itinerary or a roadmap names: a date, a day, a week, a quarter. */
 const STOP = /^(day|week|month|phase|stage|q[1-4]|h[12])\s*\d*\b/iu;
 

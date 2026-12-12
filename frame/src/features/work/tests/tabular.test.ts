@@ -17,6 +17,10 @@ describe("columnTypes", () => {
 
   it("keeps amounts, plain numbers and links as they read", () => {
     expect(types("Price", ["USD 20", "USD 30"])).toEqual([{ label: "Price", type: "money" }]);
+    expect(types("Count", ["1000-2000", "3000-4000"])).toEqual([
+      { label: "Count", type: "number" },
+    ]);
+    expect(types("Count", ["1000-20", "3000-40"])).toEqual([{ label: "Count", type: "number" }]);
     expect(types("Count", ["12", "1,234"])).toEqual([{ label: "Count", type: "number" }]);
     expect(types("Link", ["https://a.test/x", "https://b.test/y"])).toEqual([
       { label: "Link", type: "link" },
