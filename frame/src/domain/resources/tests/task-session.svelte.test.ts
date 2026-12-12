@@ -553,6 +553,7 @@ test("an edit queued while a discarded write is unanswered is still saved", asyn
   const second = session.setStatus(id, "done");
   release();
   await Promise.allSettled([write, discarded, second]);
+  expect(await second).toBe(true);
   expect(await session.flush()).toBe(true);
   const content = server.records.get(id)!.draft.content;
   expect(content.kind === "task" && content.status).toBe("done");

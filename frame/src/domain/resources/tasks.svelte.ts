@@ -977,6 +977,7 @@ export class TaskSession {
           if (job.set) intent = { kind: "update_task", id, set: job.set, expect: job.expect ?? [] };
           else {
             const found = await this.#call({ kind: "get", id });
+            if (this.#jobs.get(id)?.[0] !== job) continue;
             if (found.kind !== "record" || found.record.draft.content.kind !== "task") {
               this.#fail(id, job, found.kind === "error" ? found.error : "unavailable");
               return false;
@@ -993,7 +994,7 @@ export class TaskSession {
         // A discard may have dropped this job while its write was unanswered.
         // Its reply still describes what native holds, but it no longer owns
         // the queue: read as the head, it would delete the edit queued behind it.
-        if (this.#jobs.get(id)?.[0] !== job) return false;
+        if (this.#jobs.get(id)?.[0] !== job) continue;
         if (response.kind !== "applied" || response.request_id !== job.command.request_id) {
           this.#fail(id, job, response.kind === "error" ? response.error : "outcome_unknown");
           return false;
