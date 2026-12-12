@@ -58,11 +58,12 @@ export async function requestPasskeyAuthorization(): Promise<void> {
   requestBusy = true;
   try {
     if (!(await commands.browserPasskeyAuthorizationRequest())) {
+      if (token !== activation || read !== reads) return;
       requestBusy = false;
       const next = await commands.browserCredentialCapability();
       if (token === activation && read === reads) capability = next;
     }
   } catch {
-    requestBusy = false;
+    if (token === activation && read === reads) requestBusy = false;
   }
 }
