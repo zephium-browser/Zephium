@@ -19,6 +19,12 @@ impl Shell {
         if !self.reconcile_runtime_restart_requirement() {
             self.project_runtime_status();
         }
+        self.project_tab_layout();
+        if self.tab_layout_pending {
+            if let Some(reads) = &self.store_reads {
+                reads.retry_tab_layout();
+            }
+        }
         // The chrome re-invokes bootstrap whenever its webview reloads (dev
         // HMR, crash recovery); state and native surfaces must not be rebuilt.
         if self.windows.focused().is_some() {

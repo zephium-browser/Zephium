@@ -260,6 +260,7 @@ pub struct Shell {
     mini: mini::MiniState,
     pending_size: Size,
     pending_metrics: layout::Metrics,
+    tab_layout_pending: bool,
     favicons: FaviconState,
     history: history::HistoryState,
     bookmarks: bookmarks::BookmarkState,
@@ -528,6 +529,7 @@ impl Shell {
             chrome,
             emit,
         } = ports;
+        let horizontal_tabs = crate::store_reads::read_horizontal_tabs(&*store);
         Self {
             profiles: Profiles::default(),
             spaces: Spaces::default(),
@@ -536,7 +538,11 @@ impl Shell {
             windows: Windows::default(),
             mini: mini::MiniState::default(),
             pending_size: Size::default(),
-            pending_metrics: layout::Metrics::default(),
+            pending_metrics: layout::Metrics {
+                caption: layout::tab_strip_height(horizontal_tabs.unwrap_or(false)),
+                ..layout::Metrics::default()
+            },
+            tab_layout_pending: horizontal_tabs.is_none(),
             favicons: FaviconState::default(),
             history: history::HistoryState::default(),
             bookmarks: bookmarks::BookmarkState::default(),
@@ -2295,6 +2301,13 @@ impl Shell {
 
     fn on_store_read(&mut self, result: StoreReadResult) {
         match result {
+            StoreReadResult::TabLayout { horizontal } => {
+                // A manual change owns the layout even if the startup read arrives later.
+                if let (true, Some(horizontal)) = (self.tab_layout_pending, horizontal) {
+                    self.apply_tab_layout(horizontal);
+                    self.project_tab_layout();
+                }
+            }
             StoreReadResult::History {
                 generation,
                 profile,

@@ -5,6 +5,9 @@
   import PreferenceSwitch from "../PreferenceSwitch.svelte";
 </script>
 
+<SettingsGroup title={m.settings_appearance()}>
+  <PreferenceSelect id="tabs.layout" preference="ui.tab-layout" />
+</SettingsGroup>
 <SettingsGroup title={m.tabs_group_opening()}
   ><PreferenceSelect id="tabs.new-position" preference="tabs.new-position" /><PreferenceSelect
     id="tabs.external"

@@ -29,7 +29,7 @@
   import { sidebarTree } from "$features/tabs";
   import { SidebarBody } from "$features/tabs";
   import { TabList } from "$features/tabs";
-  import { TabRail } from "$features/tabs";
+  import { TabRail, TabStrip } from "$features/tabs";
   import { loadNavigationError, loadTabCapacityState } from "$features/tabs";
   import { selectionGlide } from "$features/tabs";
   import * as tabDrag from "$session/tab-drag.svelte";
@@ -315,7 +315,7 @@
   // Beside a tool the rail keeps only the current tab; the switcher holds the rest.
   let railCurrent = $derived(railTabs.filter((tab) => tab.id === tabs.activeId()));
   const openSwitcher = () => void commands.tabSwitcherOpen().catch(() => false);
-  let railClosable = $derived(
+  let closableTabs = $derived(
     new Set(tree.today.flatMap((entry) => (entry.kind === "tab" ? [entry.tab.id] : []))),
   );
 
@@ -422,7 +422,7 @@
     });
   });
   let sidebarBody = $state<ReturnType<typeof SidebarBody>>();
-  function selectEssential(id: string) {
+  function selectSingle(id: string) {
     sidebarBody?.clearSelection();
     selectTab(id);
   }
@@ -479,7 +479,7 @@
           {#if compact}
             <TabRail
               entries={besideRail && !inWork ? railCurrent : railTabs}
-              closable={railClosable}
+              closable={closableTabs}
               onSelect={selectTab}
               switcher={besideRail && !inWork ? openSwitcher : undefined}
               spaces={!inWork}
@@ -578,7 +578,7 @@
                 columns={dockColumns}
                 label={m.essentials()}
                 {splitting}
-                onSelect={selectEssential}
+                onSelect={selectSingle}
                 >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
               >
             </div>
@@ -600,7 +600,7 @@
                 variant="essentials"
                 label={m.essentials()}
                 {splitting}
-                onSelect={selectEssential}
+                onSelect={selectSingle}
                 >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
               >
             </div>
@@ -622,6 +622,13 @@
       >{/snippet}</Sidebar
   >
   <div class="stage-column">
+    {#if browserPage.currentPage() === null && preferences.value("ui.tab-layout") === "horizontal"}
+      {#key tabs.activeSpaceId()}<TabStrip
+          closable={closableTabs}
+          onSelect={selectSingle}
+          switcher={openSwitcher}
+        />{/key}
+    {/if}
     {#if browserPage.navigationFailed()}<div class="navigation-error" role="alert">
         {m.browser_nav_failed()}
       </div>{/if}
