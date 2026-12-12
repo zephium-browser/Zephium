@@ -300,6 +300,22 @@ const MAX_RUNS_TRIED = 16;
  *  express is given up, then one run at a time, and only then all of it.
  *  Verifying per line of text keeps a failure from costing formatting
  *  anywhere else in a long list. */
+// ATX headings occupy one line. Only breaks between words need a space.
+function singleLineHeading(node: Node): Node {
+  if (node.type.name !== "heading") return node;
+  const children: Node[] = [];
+  node.forEach((child) => children.push(child));
+  if (!children.some((child) => child.type.name === "hardBreak")) return node;
+  while (children.at(-1)?.type.name === "hardBreak") children.pop();
+  return node.copy(
+    Fragment.from(
+      children.map((child) =>
+        child.type.name === "hardBreak" ? node.type.schema.text(" ") : child,
+      ),
+    ),
+  );
+}
+
 function inlineContent(node: Node, strict: boolean): string {
   const write = (candidate: Node, escaping: Escaping) => {
     const children: Node[] = [];
@@ -414,7 +430,7 @@ function block(node: Node, strict: boolean, previous: Previous = null): string {
     case "paragraph":
       return inlineContent(node, strict);
     case "heading": {
-      const text = inlineContent(node, strict).replace(/\n/gu, " ");
+      const text = inlineContent(singleLineHeading(node), strict).replace(/\n/gu, " ");
       return "#".repeat(Number(node.attrs.level)) + (text ? ` ${text}` : "");
     }
     case "blockquote":
@@ -544,6 +560,8 @@ export function expressible(node: Node): Node {
     node.forEach((child) => children.push(expressible(child)));
     return node.copy(Fragment.from(children));
   }
+  const heading = singleLineHeading(node);
+  if (heading !== node) return expressible(heading);
   const children: Node[] = [];
   node.forEach((child) => children.push(child));
   // A hard break that ends the block cannot be written, so it is not
