@@ -938,6 +938,7 @@
   "panel_clear_search": "Clear search",
   "panel_results": "Search results",
   "panel_no_results": "No matching results",
+  "newtab_local_file": "New Tab can’t open local files.",
   "panel_opening": "Opening…",
   "panel_query_too_long": "This search is too long. Try a shorter query.",
   "surface_render_failed": "This view could not be displayed.",

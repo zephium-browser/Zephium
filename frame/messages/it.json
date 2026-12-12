@@ -909,6 +909,7 @@
   "panel_clear_search": "Cancella ricerca",
   "panel_results": "Risultati di ricerca",
   "panel_no_results": "Nessun risultato corrispondente",
+  "newtab_local_file": "Non puoi aprire file locali dalla pagina Nuova scheda.",
   "panel_opening": "Apertura…",
   "panel_query_too_long": "Questa ricerca è troppo lunga. Prova con una più breve.",
   "surface_render_failed": "Impossibile mostrare questa vista.",

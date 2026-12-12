@@ -909,6 +909,7 @@
   "panel_clear_search": "검색 지우기",
   "panel_results": "검색 결과",
   "panel_no_results": "일치하는 결과가 없어요",
+  "newtab_local_file": "새 탭 페이지에서는 로컬 파일을 열 수 없어요.",
   "panel_opening": "여는 중…",
   "panel_query_too_long": "검색어가 너무 길어요. 더 짧게 입력해 보세요.",
   "surface_render_failed": "이 화면을 표시할 수 없었어요.",

@@ -909,6 +909,7 @@
   "panel_clear_search": "清除搜尋",
   "panel_results": "搜尋結果",
   "panel_no_results": "沒有符合的結果",
+  "newtab_local_file": "無法從新分頁開啟本機檔案。",
   "panel_opening": "正在開啟…",
   "panel_query_too_long": "這個搜尋內容太長了，請試試較短的關鍵字。",
   "surface_render_failed": "無法顯示此檢視。",

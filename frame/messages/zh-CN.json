@@ -909,6 +909,7 @@
   "panel_clear_search": "清除搜索",
   "panel_results": "搜索结果",
   "panel_no_results": "没有匹配的结果",
+  "newtab_local_file": "无法从新标签页打开本地文件。",
   "panel_opening": "正在打开…",
   "panel_query_too_long": "搜索内容过长，请尝试较短的查询。",
   "surface_render_failed": "无法显示此视图。",

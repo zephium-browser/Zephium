@@ -909,6 +909,7 @@
   "panel_clear_search": "Aramayı temizle",
   "panel_results": "Arama sonuçları",
   "panel_no_results": "Eşleşen sonuç yok",
+  "newtab_local_file": "Yeni sekme sayfasından yerel dosyalar açılamaz.",
   "panel_opening": "Açılıyor…",
   "panel_query_too_long": "Bu arama çok uzun. Daha kısa bir sorgu deneyin.",
   "surface_render_failed": "Bu görünüm gösterilemedi.",
