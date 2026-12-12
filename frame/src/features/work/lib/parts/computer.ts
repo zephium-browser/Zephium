@@ -113,6 +113,7 @@ export function testsIn(text: string): Tests | null {
   const end = [...text.matchAll(/^(OK|FAILED)(?: \(([^)\r\n]*)\))?\s*$/gmu)].at(-1);
   if (ran && end && end.index! >= ran.index! + ran[0].length) {
     let failed = 0;
+    let errors = 0;
     let skipped = 0;
     const kinds = new Set<string>();
     for (const count of end[2]?.split(",") ?? []) {
@@ -122,11 +123,17 @@ export function testsIn(text: string): Tests | null {
       if (!kind || !value || !/^\d+$/u.test(value) || kinds.has(kind)) return null;
       kinds.add(kind);
       const n = Number(value);
+      if (!Number.isSafeInteger(n)) return null;
+      if (kind === "errors") errors = n;
       if (kind === "failures" || kind === "errors" || kind === "unexpected successes") failed += n;
       else if (kind === "skipped" || kind === "expected failures") skipped += n;
       else return null;
     }
     const total = Number(ran[1]);
+    if (!Number.isSafeInteger(total)) return null;
+    // A class or module fixture can fail before any test starts.
+    if (total === 0 && end[1] === "FAILED" && errors > 0 && failed === errors && !skipped)
+      return { passed: 0, failed };
     if ((end[1] === "FAILED") !== failed > 0 || failed + skipped > total) return null;
     return { passed: total - failed - skipped, failed };
   }
