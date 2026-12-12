@@ -431,6 +431,8 @@
   "pref_tabs_duplicates_help": "같은 페이지를 또 여는 것을 막아요.",
   "pref_tabs_automatic_pip": "자동 PIP(화면 속 화면)",
   "pref_tabs_automatic_pip_help": "소리가 나는 동영상을 재생 중일 때 탭을 전환해도 계속 보여 줘요. 원래 탭으로 돌아오면 동영상도 제자리로 돌아와요.",
+  "pref_tabs_app_pip": "앱 전환 시 화면 속 화면",
+  "pref_tabs_app_pip_help": "다른 앱으로 전환해도 소리가 켜진 동영상을 계속 표시합니다. 비공개 창에는 적용되지 않습니다.",
   "pref_tabs_folders": "폴더 허용",
   "pref_tabs_folders_help": "각 공간 안에 한 단계의 폴더를 만들 수 있어요.",
   "pref_tabs_archive": "오늘의 탭 보관",

@@ -40,6 +40,131 @@ fn automatic_pip_follows_tab_selection_and_respects_split_visibility_and_prefere
 }
 
 #[test]
+fn app_pip_is_opt_in_and_only_follows_changes_in_app_activity() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let id = active_id(&screen);
+    navigate_and_commit(&mut shell, id, "https://video.example/");
+    engine.automatic_pip.lock().unwrap().clear();
+    shell.handle(Command::SetAppActive(true));
+    shell.handle(Command::SetAppActive(false));
+    assert!(engine.automatic_pip.lock().unwrap().is_empty());
+
+    shell.operation_set_app_setting("tabs.app-pip".into(), "true".into());
+    shell.handle(Command::SetAppActive(false));
+    shell.handle(Command::SetAppActive(true));
+    shell.handle(Command::SetWindowFocused(true));
+    shell.handle(Command::SetMainAttention(true));
+    // Switching to a mini window takes attention away from the main tab.
+    shell.handle(Command::SetWindowFocused(false));
+    shell.handle(Command::SetMainAttention(false));
+    assert!(engine.automatic_pip.lock().unwrap().is_empty());
+
+    // Leaving the app from that mini window still offers the video once.
+    shell.handle(Command::SetAppActive(false));
+    shell.handle(Command::SetAppActive(false));
+    shell.handle(Command::SetAppActive(true));
+    shell.handle(Command::SetAppActive(true));
+    assert_eq!(
+        *engine.automatic_pip.lock().unwrap(),
+        vec![(Some(id), true), (Some(id), false)]
+    );
+}
+
+#[test]
+fn app_pip_loads_without_tab_pip_and_cancels_on_sleep_or_opt_out() {
+    let store = Arc::new(FakeStore::default());
+    store.settings.lock().unwrap().extend([
+        ("tabs.app-pip".to_owned(), "true".to_owned()),
+        ("tabs.automatic-pip".to_owned(), "false".to_owned()),
+    ]);
+    let (mut shell, engine, screen) = setup_with(store);
+    shell.handle(Command::Bootstrap);
+    let id = active_id(&screen);
+    navigate_and_commit(&mut shell, id, "https://video.example/");
+    engine.automatic_pip.lock().unwrap().clear();
+    shell.handle(Command::SetAppActive(true));
+    shell.handle(Command::SetAppActive(false));
+    shell.handle(Command::SetSystemAwake(false));
+    shell.handle(Command::SetAppActive(true));
+    shell.handle(Command::SetAppActive(false));
+    shell.handle(Command::SetSystemAwake(true));
+    assert_eq!(
+        *engine.automatic_pip.lock().unwrap(),
+        vec![(Some(id), true), (Some(id), false)]
+    );
+
+    engine.automatic_pip.lock().unwrap().clear();
+    shell.handle(Command::SetAppActive(true));
+    shell.handle(Command::SetAppActive(false));
+    shell.operation_set_app_setting("tabs.app-pip".into(), "false".into());
+    shell.handle(Command::SetAppActive(true));
+    assert_eq!(
+        *engine.automatic_pip.lock().unwrap(),
+        vec![(Some(id), true), (Some(id), false)]
+    );
+}
+
+#[test]
+fn a_tab_left_in_the_background_keeps_its_video_when_the_app_returns() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let id = active_id(&screen);
+    navigate_and_commit(&mut shell, id, "https://video.example/");
+    shell.operation_set_app_setting("tabs.app-pip".into(), "true".into());
+    shell.handle(Command::SetAppActive(true));
+    engine.automatic_pip.lock().unwrap().clear();
+    shell.handle(Command::SetAppActive(false));
+    shell.handle(Command::Open);
+    let other = active_id(&screen);
+    shell.handle(Command::SetAppActive(true));
+    assert_eq!(
+        *engine.automatic_pip.lock().unwrap(),
+        vec![(Some(id), true), (Some(other), false)]
+    );
+    shell.handle(Command::Activate(id));
+    assert_eq!(
+        engine.automatic_pip.lock().unwrap().last(),
+        Some(&(Some(id), false))
+    );
+}
+
+#[test]
+fn app_pip_skips_blank_hidden_covered_muted_and_private_tabs() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    shell.operation_set_app_setting("tabs.app-pip".into(), "true".into());
+    let switch_apps = |shell: &mut Shell| {
+        shell.handle(Command::SetAppActive(true));
+        shell.handle(Command::SetAppActive(false));
+    };
+    engine.automatic_pip.lock().unwrap().clear();
+    switch_apps(&mut shell);
+    let id = active_id(&screen);
+    navigate_and_commit(&mut shell, id, "https://video.example/");
+    shell.handle(Command::SetWindowVisible(false));
+    switch_apps(&mut shell);
+    shell.handle(Command::SetWindowVisible(true));
+    shell.handle(Command::SetChromeModal(true));
+    switch_apps(&mut shell);
+    shell.handle(Command::SetChromeModal(false));
+    assert_eq!(
+        shell.operation_set_tab_muted(id, true).outcome,
+        OperationOutcome::Applied
+    );
+    switch_apps(&mut shell);
+    assert!(engine.automatic_pip.lock().unwrap().is_empty());
+
+    shell.handle(Command::Run("window.newPrivate".into()));
+    let private = active_id(&screen);
+    assert_ne!(id, private);
+    navigate_and_commit(&mut shell, private, "https://video.example/");
+    engine.automatic_pip.lock().unwrap().clear();
+    switch_apps(&mut shell);
+    assert!(engine.automatic_pip.lock().unwrap().is_empty());
+}
+
+#[test]
 fn switching_tabs_shows_only_active() {
     let (mut shell, engine, screen) = setup();
     shell.handle(Command::Bootstrap);

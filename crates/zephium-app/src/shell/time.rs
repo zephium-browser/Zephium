@@ -25,6 +25,7 @@ const MAX_PENDING_FOCUS_RECORDS: usize = 8;
 pub(super) struct TimeState {
     tracker: Tracker,
     ledger: Ledger,
+    pub(super) main_attention: bool,
     app_active: bool,
     awake: bool,
     /// Recording on: Time & focus is on and `time.track` asks for it.
@@ -52,6 +53,7 @@ impl TimeState {
         let mut state = Self {
             tracker: Tracker::default(),
             ledger: Ledger::default(),
+            main_attention: false,
             app_active: false,
             awake: true,
             enabled: true,
@@ -151,7 +153,7 @@ fn phase_view(phase: FocusPhase) -> FocusPhaseView {
 impl Shell {
     fn time_attention(&self) -> Option<Attention> {
         let time = &self.time;
-        if !time.enabled || !time.app_active || !time.awake || !self.window_visible {
+        if !time.enabled || !time.main_attention || !time.awake || !self.window_visible {
             return None;
         }
         let window = self.windows.focused()?;
@@ -223,7 +225,15 @@ impl Shell {
     }
 
     pub(super) fn set_app_active(&mut self, active: bool) {
+        if self.time.app_active == active {
+            return;
+        }
         self.time.app_active = active;
+        if active {
+            self.finish_app_pip();
+        } else if self.time.awake {
+            self.start_app_pip();
+        }
     }
 
     /// Sleep, a locked screen or a dark display stop the clock; waking runs
@@ -232,6 +242,8 @@ impl Shell {
         self.time.awake = awake;
         if awake {
             self.focus_wake();
+        } else {
+            self.finish_app_pip();
         }
     }
 

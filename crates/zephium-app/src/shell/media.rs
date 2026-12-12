@@ -1,4 +1,5 @@
-//! The sidebar's media player. A tab's page is watched from the moment it
+//! App-switch PiP and the sidebar's media player.
+//! A tab's page is watched from the moment it
 //! starts making sound until it has no media left; the player follows the
 //! latest of the focused profile's tabs to start playing that is not on
 //! screen. Runtime only, private tabs alike; agent pages have no tab.
@@ -10,6 +11,50 @@ use zephium_core::ports::engine::MediaAction;
 use zephium_ipc::{MediaPlayerAction, MediaPlayerView};
 
 impl Shell {
+    pub(super) fn start_app_pip(&mut self) {
+        if !self.tab_preferences.app_pip
+            || !self.window_visible
+            || self.active_browser_page().is_some()
+            || self.browser_return_hidden
+            || self.page_permission_modal()
+            || self.chrome_modal
+            || self.focus_covers()
+        {
+            return;
+        }
+        let Some(window) = self.windows.focused() else {
+            return;
+        };
+        let Some(id) = window.active else {
+            return;
+        };
+        if self.incognito_profile(window.profile)
+            || !self.item_in_scope(id, window.profile, window.space)
+            || !self.items.tab(id).is_some_and(|tab| {
+                tab.content == TabContent::Web
+                    && tab.url.is_some()
+                    && tab.shows_page()
+                    && !tab.audio.muted
+            })
+        {
+            return;
+        }
+        if self.engine.automatic_pip(id, true) == NativeDispatch::Scheduled {
+            self.app_pip_source = Some(id);
+        }
+    }
+
+    pub(super) fn finish_app_pip(&mut self) {
+        if let Some(id) = self.app_pip_source.take() {
+            let _ = self.engine.automatic_pip(id, false);
+        }
+    }
+
+    pub(super) fn cancel_automatic_pip(&mut self) {
+        self.app_pip_source = None;
+        self.engine.cancel_automatic_pip();
+    }
+
     /// A tab began making sound: its media may be worth a player.
     pub(super) fn watch_tab_media(&self, id: ItemId) {
         if self
@@ -36,6 +81,9 @@ impl Shell {
 
     /// The tab closed, or its page went away with its media.
     pub(super) fn forget_tab_media(&mut self, id: ItemId) {
+        if self.app_pip_source == Some(id) {
+            self.app_pip_source = None;
+        }
         if self.media.forget(id) {
             self.project_media_player();
         }

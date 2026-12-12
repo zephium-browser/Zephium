@@ -978,7 +978,10 @@ impl Shell {
             }
         }
         if key == "tabs.automatic-pip" && value == "false" {
-            self.engine.cancel_automatic_pip();
+            self.cancel_automatic_pip();
+        }
+        if key == "tabs.app-pip" && value == "false" {
+            self.finish_app_pip();
         }
         self.apply_time_setting(&key, &value);
         self.apply_performance_setting(&key, &value);

@@ -84,6 +84,7 @@ pub(super) struct TabPreferences {
     /// Opening an address already open in this space goes to that tab.
     pub(super) switch_to_open: bool,
     pub(super) automatic_pip: bool,
+    pub(super) app_pip: bool,
     /// Launch puts a new tab in front instead of the one left there.
     pub(super) start_with_new_tab: bool,
     /// Launch opens these pages instead, when there are any.
@@ -105,6 +106,7 @@ impl Default for TabPreferences {
             after_close: AfterClose::default(),
             switch_to_open: true,
             automatic_pip: true,
+            app_pip: false,
             start_with_new_tab: true,
             start_with_pages: false,
             startup_pages: Vec::new(),
@@ -127,6 +129,7 @@ impl TabPreferences {
             "tabs.after-close",
             "tabs.switch-to-open",
             "tabs.automatic-pip",
+            "tabs.app-pip",
             "tabs.startup",
             "tabs.startup-pages",
             "tabs.home",
@@ -153,6 +156,7 @@ impl TabPreferences {
             ("tabs.after-close", "recent") => self.after_close = AfterClose::Recent,
             ("tabs.switch-to-open", value) => self.switch_to_open = value == "true",
             ("tabs.automatic-pip", value) => self.automatic_pip = value == "true",
+            ("tabs.app-pip", value) => self.app_pip = value == "true",
             ("tabs.startup", value) => {
                 self.start_with_new_tab = value == "new-tab";
                 self.start_with_pages = value == "pages";
@@ -284,7 +288,15 @@ impl Shell {
         if let Some(previous) =
             prev.filter(|_| self.tab_preferences.automatic_pip && !remains_visible)
         {
-            let _ = self.engine.automatic_pip(previous, true);
+            if self.app_pip_source == Some(previous) {
+                // A tab switch takes over until the user returns to this tab.
+                self.app_pip_source = None;
+            } else {
+                let _ = self.engine.automatic_pip(previous, true);
+            }
+        }
+        if self.app_pip_source == Some(id) {
+            self.app_pip_source = None;
         }
         let _ = self.engine.automatic_pip(id, false);
         let now = unix_millis();

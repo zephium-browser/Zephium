@@ -431,6 +431,8 @@
   "pref_tabs_duplicates_help": "避免重复打开同一页面。",
   "pref_tabs_automatic_pip": "自动画中画",
   "pref_tabs_automatic_pip_help": "切换标签页时，让正在播放且有声音的视频保持可见。回到它所在的标签页即可恢复。",
+  "pref_tabs_app_pip": "切换应用时使用画中画",
+  "pref_tabs_app_pip_help": "切换到其他应用时，继续显示正在有声播放的视频。此设置不适用于隐私窗口。",
   "pref_tabs_folders": "允许文件夹",
   "pref_tabs_folders_help": "每个空间内可设一级文件夹。",
   "pref_tabs_archive": "归档“今天”的标签页",

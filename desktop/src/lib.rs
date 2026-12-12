@@ -8276,7 +8276,7 @@ fn finish_browser_setup(
                         platform::imp::set_chrome_minimized(&resize_window, false);
                         #[cfg(target_os = "windows")]
                         focus_engine.window_foreground();
-                        presence::report_app_active(resize_window.app_handle());
+                        presence::report_main_attention(resize_window.app_handle());
                     }
                     // Losing focus alone does not make a browser tab
                     // background work: audio and timers must continue. Only
@@ -8289,7 +8289,7 @@ fn finish_browser_setup(
                             #[cfg(target_os = "windows")]
                             platform::imp::set_chrome_minimized(&resize_window, true);
                         }
-                        presence::report_app_active(resize_window.app_handle());
+                        presence::report_main_attention(resize_window.app_handle());
                     }
                     _ => {}
                 }
@@ -8420,7 +8420,7 @@ fn finish_browser_setup(
             match event {
                 tauri::WindowEvent::Focused(_) => {
                     blur_overlay.focus_changed();
-                    presence::report_app_active(blur_overlay.window_app());
+                    presence::report_main_attention(blur_overlay.window_app());
                 }
                 tauri::WindowEvent::ScaleFactorChanged { .. } => blur_overlay.display_changed(),
                 tauri::WindowEvent::CloseRequested { api, .. }
@@ -8503,7 +8503,7 @@ fn finish_browser_setup(
 
     presence::install(&handle, &window);
     memory_pressure::install(&handle);
-    presence::report_app_active(&handle);
+    presence::report_main_attention(&handle);
 
     let appearance = APP_STORE
         .get()

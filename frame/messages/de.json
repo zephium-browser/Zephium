@@ -431,6 +431,8 @@
   "pref_tabs_duplicates_help": "Vermeidet, dieselbe Seite ein zweites Mal zu öffnen.",
   "pref_tabs_automatic_pip": "Automatisches Bild-in-Bild",
   "pref_tabs_automatic_pip_help": "Hält ein laufendes Video mit Ton sichtbar, wenn du den Tab wechselst. Kehre zu seinem Tab zurück, um es zurückzuholen.",
+  "pref_tabs_app_pip": "Bild-in-Bild beim App-Wechsel",
+  "pref_tabs_app_pip_help": "Ein Video mit Ton bleibt sichtbar, wenn du zu einer anderen App wechselst. Das gilt nicht für private Fenster.",
   "pref_tabs_folders": "Ordner erlauben",
   "pref_tabs_folders_help": "Eine Ebene Ordner innerhalb jedes Bereichs.",
   "pref_tabs_archive": "Heutige Tabs archivieren",
