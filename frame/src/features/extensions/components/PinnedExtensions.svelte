@@ -4,7 +4,7 @@
   import { webext } from "$domain/webext";
   import * as m from "$shared/i18n/messages";
   import ExtensionActionIcon from "./ExtensionActionIcon.svelte";
-  import { holdWhilePopupOpen } from "../lib/popup-hold";
+  import { holdWhilePopupOpen } from "$session/popup-hold";
   import { openButtonMenu } from "../lib/button-menu";
 
   let profileId = $derived(tabs.profile()?.id ?? null);

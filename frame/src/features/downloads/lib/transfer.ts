@@ -1,6 +1,7 @@
 import type { DownloadView } from "$shared/ipc/bindings";
 import { downloadProgress, formatDownloadBytes } from "$domain/downloads";
 import * as m from "$shared/i18n/messages";
+import { getLocale } from "$shared/i18n/runtime";
 
 /** A smoothed rate per download, so time left settles instead of jumping
  *  with every progress report. */
@@ -31,25 +32,36 @@ export class TransferRate {
   }
 }
 
-const durations = {
-  second: new Intl.NumberFormat(undefined, { style: "unit", unit: "second", unitDisplay: "short" }),
-  minute: new Intl.NumberFormat(undefined, { style: "unit", unit: "minute", unitDisplay: "short" }),
-  hour: new Intl.NumberFormat(undefined, {
-    style: "unit",
-    unit: "hour",
-    unitDisplay: "short",
-    maximumFractionDigits: 1,
-  }),
-};
+type Durations = { second: Intl.NumberFormat; minute: Intl.NumberFormat; hour: Intl.NumberFormat };
+
+const durations = new Map<string, Durations>();
+
+/** Unit formats in the interface language, kept per language. */
+function durationFormats(): Durations {
+  const locale = getLocale();
+  let formats = durations.get(locale);
+  if (!formats) {
+    const unitFormat = (unit: string, options: Intl.NumberFormatOptions = {}) =>
+      new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "short", ...options });
+    formats = {
+      second: unitFormat("second"),
+      minute: unitFormat("minute"),
+      hour: unitFormat("hour", { maximumFractionDigits: 1 }),
+    };
+    durations.set(locale, formats);
+  }
+  return formats;
+}
 
 export function formatTimeLeft(seconds: number): string {
+  const formats = durationFormats();
   // Round first, then pick the unit, so a time that reaches the next one reads
   // "1 min" or "1 hr" instead of "60 sec" or "60 min".
   const whole = Math.max(1, Math.ceil(seconds));
-  if (whole < 60) return durations.second.format(whole);
+  if (whole < 60) return formats.second.format(whole);
   const minutes = Math.ceil(whole / 60);
-  if (minutes < 60) return durations.minute.format(minutes);
-  return durations.hour.format(whole / 3600);
+  if (minutes < 60) return formats.minute.format(minutes);
+  return formats.hour.format(whole / 3600);
 }
 
 /** The line under a download's name: how far along, and how long to go. */

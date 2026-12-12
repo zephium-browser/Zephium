@@ -96,9 +96,10 @@ export function testsIn(text: string): Tests | null {
       Number(new RegExp(`(\\d+) ${word}`, "u").exec(pytest[1] ?? "")?.[1] ?? 0);
     return { passed: count("passed"), failed: count("failed") + count("errors?") };
   }
-  const jest = /^Tests:\s+(?:(\d+) failed, )?(?:\d+ skipped, )?(?:(\d+) passed, )?\d+ total/mu.exec(
-    text,
-  );
+  const jest =
+    /^Tests:\s+(?:(\d+) failed, )?(?:\d+ skipped, )?(?:\d+ todo, )?(?:(\d+) passed, )?\d+ total/mu.exec(
+      text,
+    );
   if (jest) return { passed: Number(jest[2] ?? 0), failed: Number(jest[1] ?? 0) };
   const vitest = /^\s*Tests\s+(?:(\d+) failed)?(?:\s*\|\s*)?(?:(\d+) passed)?/mu.exec(text);
   if (vitest && (vitest[1] || vitest[2]))
@@ -126,14 +127,17 @@ export function testsIn(text: string): Tests | null {
 
 /**
  * The first failing test a runner names: cargo's `---- name stdout ----` or
- * `test name ... FAILED`, pytest's `FAILED path::name`, jest's and vitest's
- * `✕`/`×` lines, go's `--- FAIL: Name`, mocha's `1) name`.
+ * `test name ... FAILED`, pytest's `FAILED`/`ERROR path::name`, python
+ * unittest's `FAIL:`/`ERROR: name`, jest's and vitest's `✕`/`×` lines, go's
+ * `--- FAIL: Name`, mocha's `1) name`.
  */
 export function firstFailure(text: string): string | null {
   const patterns = [
     /^---- (\S+) stdout ----$/mu,
     /^test (\S+) \.\.\. FAILED$/mu,
     /^FAILED (\S+?)(?: - .*)?$/mu,
+    /^ERROR (\S+?)(?: - .*)?$/mu,
+    /^(?:FAIL|ERROR): (\S+) \(\S+\)/mu,
     /^\s*[✕×] (.+?)(?: \(\d+ ?m?s\))?$/mu,
     /^\s*--- FAIL: (\S+)/mu,
     /^\s+1\) (.+)$/mu,
