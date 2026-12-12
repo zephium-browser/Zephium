@@ -55,6 +55,9 @@ test("durations and bytes", () => {
   expect(formatDuration(3600)).toBe("1h");
   expect(formatBytes(999)).toBe("999 B");
   expect(formatBytes(340_000_000)).toBe("340 MB");
+  // A size that rounds up to a full unit steps into it instead of reading 1,000 KB.
+  expect(formatBytes(999.6)).toBe("1 KB");
+  expect(formatBytes(999_500)).toBe("1 MB");
 });
 
 test("axis ticks step in human amounts and include zero unless asked not to", () => {

@@ -5,13 +5,25 @@ import type { DownloadCall, DownloadView } from "$shared/ipc/bindings";
 import "$styles/global.css";
 import DownloadStatus from "../components/DownloadStatus.svelte";
 
-const native = vi.hoisted(() => ({ call: vi.fn() }));
+const native = vi.hoisted(() => ({
+  call: vi.fn(),
+  listener: null as null | ((event: { payload: { profile: string } }) => void),
+}));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({ downloadCall: native.call });
 });
 vi.mock("$shared/ipc/native-events", () => ({
-  events: { downloadsChanged: { listen: () => Promise.resolve(() => {}) } },
+  events: {
+    downloadsChanged: {
+      listen: (listener: typeof native.listener) => {
+        native.listener = listener;
+        return Promise.resolve(() => {
+          native.listener = null;
+        });
+      },
+    },
+  },
 }));
 
 afterEach(() => {
@@ -58,6 +70,25 @@ function serving(initial: DownloadView, next: (call: DownloadCall) => DownloadVi
   });
 }
 
+test("the in-app reduce-motion switch stills the card, its track and the sweep", async () => {
+  serving({ ...entry, total: null }, () => null);
+  const screen = await render(DownloadStatus, { props: { profile, onopen: () => {} } });
+  await expect.element(page.getByText("setup.exe", { exact: true })).toBeVisible();
+  const card = screen.container.querySelector(".download-card");
+  const bar = screen.container.querySelector(".track i");
+  if (!(card instanceof HTMLElement) || !(bar instanceof HTMLElement))
+    throw new Error("the card draws its progress track");
+  expect(getComputedStyle(card).animationName).not.toBe("none");
+  expect(getComputedStyle(bar).animationName).not.toBe("none");
+  expect(getComputedStyle(bar).transitionProperty).not.toBe("none");
+
+  document.documentElement.dataset.reduceMotion = "true";
+
+  expect(getComputedStyle(card).animationName).toBe("none");
+  expect(getComputedStyle(bar).animationName).toBe("none");
+  expect(getComputedStyle(bar).transitionProperty).toBe("none");
+});
+
 test("a file held for its type asks in the card, with the choice under the question", async () => {
   serving({ ...entry, revision: "00000002", state: "held", received: "100" }, (call) =>
     call.kind === "keep" ? { ...entry, revision: "00000003", state: "completed" } : null,
@@ -103,21 +134,64 @@ test("the card sits flush with the column's edges, which the window already inse
   expect(card.right).toBe(column.right);
 });
 
-test("the in-app reduce-motion switch stills the card, its track and the sweep", async () => {
-  serving({ ...entry, total: null }, () => null);
+test("a card dismissed under the pointer lets the next one leave", async () => {
+  let current: DownloadView = {
+    ...entry,
+    revision: "00000002",
+    filename: "first.exe",
+    state: "cancelled",
+  };
+  native.call.mockReset();
+  native.call.mockImplementation(async (_profile: string, call: DownloadCall) => {
+    if (call.kind === "updates")
+      return {
+        kind: "updates",
+        cleanup: { running: false, error: null },
+        entries: [current],
+        removed: [],
+      };
+    if (call.kind === "list")
+      return {
+        kind: "page",
+        cleanup: { running: false, error: null },
+        entries: [current],
+        next: null,
+        supported: true,
+      };
+    return { kind: "accepted" };
+  });
   const screen = await render(DownloadStatus, { props: { profile, onopen: () => {} } });
-  await expect.element(page.getByText("setup.exe", { exact: true })).toBeVisible();
-  const card = screen.container.querySelector(".download-card");
-  const bar = screen.container.querySelector(".track i");
-  if (!(card instanceof HTMLElement) || !(bar instanceof HTMLElement))
-    throw new Error("the card draws its progress track");
-  expect(getComputedStyle(card).animationName).not.toBe("none");
-  expect(getComputedStyle(bar).animationName).not.toBe("none");
-  expect(getComputedStyle(bar).transitionProperty).not.toBe("none");
+  await expect.element(page.getByText("first.exe", { exact: true })).toBeVisible();
 
-  document.documentElement.dataset.reduceMotion = "true";
+  // The pointer rests on the card as its Dismiss is pressed (a scripted
+  // press moves nothing), and the card goes with the pointer still on it.
+  await page.getByText("first.exe", { exact: true }).hover();
+  screen.container.querySelector<HTMLButtonElement>(`button[aria-label="Dismiss"]`)!.click();
+  await expect
+    .element(page.getByRole("button", { name: "Dismiss", exact: true }))
+    .not.toBeInTheDocument();
 
-  expect(getComputedStyle(card).animationName).toBe("none");
-  expect(getComputedStyle(bar).animationName).toBe("none");
-  expect(getComputedStyle(bar).transitionProperty).toBe("none");
+  // The pointer then moves away while the card is gone, so no pointerleave
+  // ever reaches it.
+  const away = document.createElement("button");
+  away.textContent = "away";
+  document.body.append(away);
+  await page.getByRole("button", { name: "away", exact: true }).hover();
+  away.remove();
+
+  // Another download finishes while the pointer has not come back.
+  current = {
+    ...entry,
+    id: "00000000000000000000000010",
+    revision: "00000003",
+    filename: "second.exe",
+    state: "cancelled",
+  };
+  native.listener?.({ payload: { profile } });
+  await expect.element(page.getByText("second.exe", { exact: true })).toBeVisible();
+
+  // It leaves on its own, like any card the pointer is not on.
+  await new Promise((resolve) => setTimeout(resolve, 3800));
+  expect(screen.container.querySelector(".download-card")).toBeNull();
+  await screen.unmount();
 });

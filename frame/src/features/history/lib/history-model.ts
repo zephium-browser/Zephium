@@ -66,7 +66,10 @@ export function toRows(
       openDay = day;
       heading = {
         kind: "day",
-        id: `day:${day}`,
+        // A day can open again after another one when visits are not in
+        // time order, and the list keys rows by id: name each run after
+        // the visit that opens it so the keys stay unique.
+        id: `day:${day}:${visit.id}`,
         day,
         label: dayLabel(at, today, labels),
         count: 0,

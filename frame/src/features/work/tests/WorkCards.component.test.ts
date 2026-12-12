@@ -171,6 +171,11 @@ test("a yes/no row reads as a check or a faint cross, centred; unknown stays a d
     const no = cells[1]!.querySelector(".glyph")!;
     expect(no.classList.contains("yes")).toBe(false);
     expect(no.getAttribute("aria-label")).toBe("No");
+    // The presence row and the yes/no text row both read as marks, and each
+    // mark is the only content of its cell: its name has to reach the
+    // accessibility tree, not just the attribute.
+    expect(screen.getByRole("img", { name: "Yes" }).elements()).toHaveLength(2);
+    expect(screen.getByRole("img", { name: "No" }).elements()).toHaveLength(2);
     expect(getComputedStyle(no).color).not.toBe(
       getComputedStyle(cells[0]!.querySelector(".glyph")!).color,
     );
