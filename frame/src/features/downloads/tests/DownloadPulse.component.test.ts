@@ -80,6 +80,18 @@ test("a download that was already there when the pulse mounted is not announced"
   await screen.unmount();
 });
 
+test("a recovered snapshot establishes the baseline without an announcement", async () => {
+  shown.length = 0;
+  serving(entry, () => null);
+  native.call.mockResolvedValueOnce({ kind: "error", error: "unavailable" });
+  const screen = await render(DownloadPulse, { props: { profile } });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  native.listener?.({ payload: { profile } });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(shown).toEqual([]);
+  await screen.unmount();
+});
+
 test("a download that starts after the pulse mounted is announced once", async () => {
   serving(entry, () => null);
   const screen = await render(DownloadPulse, { props: { profile } });
