@@ -6582,6 +6582,7 @@ fn build_menu(
         .build()?;
     let bookmarks = SubmenuBuilder::new(handle, menu_text::label("Bookmarks"))
         .item(&item("bookmark.add")?)
+        .item(&item("bookmark.addAllTabs")?)
         .item(&item("tool.bookmarks")?)
         .build()?;
     let spaces = spaces::build_menu_section(handle, overrides)?;
@@ -6895,6 +6896,7 @@ fn build_chrome_menu(
     let reopen = item("tab.reopen", true)?;
     let first = PredefinedMenuItem::separator(handle)?;
     let bookmark = item("bookmark.add", page)?;
+    let bookmark_all = item("bookmark.addAllTabs", true)?;
     let copy_link = item("page.copyLink", page)?;
     let second = PredefinedMenuItem::separator(handle)?;
     let split = item("split.choose", can_split)?;
@@ -6908,6 +6910,7 @@ fn build_chrome_menu(
         &reopen as &dyn tauri::menu::IsMenuItem<tauri::Wry>,
         &first,
         &bookmark,
+        &bookmark_all,
         &copy_link,
         &second,
         &split,

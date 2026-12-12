@@ -373,6 +373,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         Group::Bookmarks,
     ),
     command(
+        "bookmark.addAllTabs",
+        "Bookmark All Tabs",
+        Keys::NONE,
+        Group::Bookmarks,
+    ),
+    command(
         "tool.bookmarks",
         "Show Bookmarks",
         split("CmdOrCtrl+Shift+B", "Ctrl+Shift+O"),

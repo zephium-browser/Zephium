@@ -18,7 +18,7 @@ fn exporting(
 
 /// Runs the real read worker over the real store, as the actor's reader thread
 /// would, and hands its answer back to the shell.
-fn drive(
+pub(super) fn drive(
     shell: &mut Shell,
     store: &Arc<zephium_store::SqliteStore>,
     queue: &crate::store_reads::StoreReadQueue,
@@ -37,7 +37,7 @@ fn drive(
     shell.handle(Command::StoreRead(result));
 }
 
-fn shell_over_real_store() -> (
+pub(super) fn shell_over_real_store() -> (
     Shell,
     Arc<zephium_store::SqliteStore>,
     crate::store_reads::StoreReadQueue,
@@ -60,7 +60,7 @@ fn shell_over_real_store() -> (
 
 /// The store answers within a bounded wait, which a machine running the whole
 /// suite at once can outlast; seeding asks again rather than fail the test.
-fn seeded(mut ask: impl FnMut() -> BookmarkReply) -> BookmarkReply {
+pub(super) fn seeded(mut ask: impl FnMut() -> BookmarkReply) -> BookmarkReply {
     for _ in 0..20 {
         match ask() {
             BookmarkReply::Failed(_) => std::thread::sleep(std::time::Duration::from_millis(250)),
