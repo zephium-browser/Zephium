@@ -357,9 +357,7 @@ fn unavailable_tab_layout_retries_off_the_shell_and_refreshes_the_frame() {
         .lock()
         .unwrap()
         .insert("ui.tab-layout".into(), "horizontal".into());
-    store
-        .tab_layout_unavailable
-        .store(true, std::sync::atomic::Ordering::Release);
+    *store.unavailable_setting.lock().unwrap() = Some("ui.tab-layout");
     let (mut shell, _, _) = setup_with(store.clone());
     let reads = StoreReadQueue::new();
     shell.store_reads = Some(reads.clone());
@@ -369,9 +367,7 @@ fn unavailable_tab_layout_retries_off_the_shell_and_refreshes_the_frame() {
     assert_eq!(reads.pending_surface_calls_for_test(), 1);
     assert_eq!(shell.windows.focused().unwrap().metrics.caption, 0.0);
 
-    store
-        .tab_layout_unavailable
-        .store(false, std::sync::atomic::Ordering::Release);
+    *store.unavailable_setting.lock().unwrap() = None;
     super::history::drain_reads(&mut shell, store, reads);
     assert_eq!(shell.windows.focused().unwrap().metrics.caption, 40.0);
     assert_eq!(shell.pending_metrics.caption, 40.0);
@@ -386,9 +382,7 @@ fn unavailable_tab_layout_retries_off_the_shell_and_refreshes_the_frame() {
 #[test]
 fn a_late_tab_layout_read_cannot_override_a_new_choice_even_if_the_inset_is_unchanged() {
     let store = Arc::new(FakeStore::default());
-    store
-        .tab_layout_unavailable
-        .store(true, std::sync::atomic::Ordering::Release);
+    *store.unavailable_setting.lock().unwrap() = Some("ui.tab-layout");
     let (mut shell, _, _) = setup_with(store);
     shell.handle(Command::Bootstrap);
     shell.handle(Command::StoreRead(StoreReadResult::TabLayout {

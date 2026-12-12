@@ -1258,7 +1258,7 @@ pub(crate) struct FakeStore {
     icon_ages: Mutex<std::collections::HashMap<String, i64>>,
     icons: Mutex<Vec<(String, Vec<u8>)>>,
     pub(super) reject_settings: std::sync::atomic::AtomicBool,
-    tab_layout_unavailable: std::sync::atomic::AtomicBool,
+    unavailable_setting: Mutex<Option<&'static str>>,
     settings: Mutex<std::collections::HashMap<String, String>>,
     work_disabled: std::sync::atomic::AtomicBool,
     pending_deletions: Mutex<Vec<PendingProfileDeletion>>,
@@ -1823,11 +1823,7 @@ impl Store for FakeStore {
     fn app_setting_readback(&self, key: &str) -> zephium_core::ports::store::AppSettingReadback {
         use zephium_core::ports::store::AppSettingReadback;
 
-        if key != "ui.tab-layout"
-            || self
-                .tab_layout_unavailable
-                .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if *self.unavailable_setting.lock().unwrap() == Some(key) {
             return AppSettingReadback::Unavailable;
         }
         self.app_setting(key)
