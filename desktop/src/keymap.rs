@@ -21,6 +21,8 @@ type EngineTable = Box<dyn Fn(Vec<Shortcut>) + Send + Sync>;
 pub(crate) struct Keymap {
     overrides: RwLock<HashMap<String, String>>,
     work_pane_shown: AtomicBool,
+    /// Only the presence of a valid page belongs in the rail menu. The shell owns its URL.
+    home_configured: AtomicBool,
     /// Feature switches as stored, in `FEATURES` order; a feature off takes
     /// its keys and menu items away.
     off: [AtomicBool; FEATURES.len()],
@@ -43,6 +45,9 @@ impl Keymap {
     pub(crate) fn load() -> Self {
         let keymap = Self::default();
         if let Some(store) = APP_STORE.get() {
+            if let Some(home) = store.app_setting("tabs.home") {
+                keymap.follow_preference("tabs.home", &home);
+            }
             for (flag, feature) in keymap.off.iter().zip(FEATURES) {
                 let key = format!("{feature}.enabled");
                 flag.store(
@@ -173,9 +178,20 @@ impl Keymap {
         commands::feature_of(command).is_none_or(|feature| self.feature_on(feature))
     }
 
-    /// Follows a stored feature switch: off, its keys stop matching anywhere.
-    /// Returns whether anything changed, so the menus can be rebuilt.
+    pub(crate) fn has_home_page(&self) -> bool {
+        self.home_configured.load(Ordering::Acquire)
+    }
+
+    /// Returns whether the menu bar and shortcut tables need rebuilding.
     pub(crate) fn follow_preference(&self, key: &str, value: &str) -> bool {
+        if key == "tabs.home" {
+            // The rail builds its own menu on demand, without waiting on the store.
+            self.home_configured.store(
+                zephium_core::preferences::home_page(value).is_some(),
+                Ordering::Release,
+            );
+            return false;
+        }
         let Some(index) = key
             .strip_suffix(".enabled")
             .and_then(|feature| FEATURES.iter().position(|known| *known == feature))

@@ -5923,7 +5923,8 @@ fn sidebar_menu_popup(
     };
     let Ok(menu) = build_sidebar_menu(
         &app,
-        app_setting("tabs.home").as_deref(),
+        app.try_state::<keymap::Keymap>()
+            .is_some_and(|keymap| keymap.has_home_page()),
         site_protected,
         can_hide,
         can_clear_data,
@@ -6771,16 +6772,13 @@ struct TabMenuContext {
 
 /// The collapsed rail puts navigation first, with Home when it has a page.
 fn append_sidebar_navigation(
-    home: Option<&str>,
+    has_home: bool,
     mut append: impl FnMut(&'static str) -> tauri::Result<()>,
 ) -> tauri::Result<()> {
     for id in ["nav.back", "nav.forward", "nav.reload"] {
         append(id)?;
     }
-    if home
-        .and_then(zephium_core::preferences::home_page)
-        .is_some()
-    {
+    if has_home {
         append("nav.home")?;
     }
     Ok(())
@@ -6791,7 +6789,7 @@ fn append_sidebar_navigation(
 /// of a page, offered where the page keeps any.
 fn build_sidebar_menu(
     handle: &tauri::AppHandle,
-    home: Option<&str>,
+    has_home: bool,
     site_protected: Option<bool>,
     can_hide: bool,
     can_clear_data: bool,
@@ -6805,7 +6803,7 @@ fn build_sidebar_menu(
 
     let resolved = zephium_core::commands::resolve(&keymap_overrides(handle));
     let menu = Menu::new(handle)?;
-    append_sidebar_navigation(home, |id| {
+    append_sidebar_navigation(has_home, |id| {
         menu.append(&build_command_menu_item(handle, &resolved, id)?)
     })?;
     let compact = build_command_menu_item(handle, &resolved, SIDEBAR_COMPACT_COMMAND)?;
@@ -9949,8 +9947,12 @@ mod tests {
 
     #[test]
     fn the_rail_menu_keeps_navigation_in_order_and_only_offers_home_when_configured() {
+        let keymap = super::keymap::Keymap::default();
+        assert!(!keymap.has_home_page());
+        assert!(!keymap.follow_preference("tabs.home", "https://example.com/"));
+        assert!(!keymap.follow_preference("tabs.new-page", ""));
         let mut items = Vec::new();
-        super::append_sidebar_navigation(Some("https://example.com/"), |id| {
+        super::append_sidebar_navigation(keymap.has_home_page(), |id| {
             items.push(id);
             Ok(())
         })
@@ -9962,9 +9964,11 @@ mod tests {
                 "collapsed sidebar menu references an unregistered command: {id}"
             );
         }
-        for home in [None, Some(""), Some("not a URL")] {
+        for home in ["", "not a URL"] {
+            keymap.follow_preference("tabs.home", "https://example.com/");
+            keymap.follow_preference("tabs.home", home);
             let mut items = Vec::new();
-            super::append_sidebar_navigation(home, |id| {
+            super::append_sidebar_navigation(keymap.has_home_page(), |id| {
                 items.push(id);
                 Ok(())
             })
