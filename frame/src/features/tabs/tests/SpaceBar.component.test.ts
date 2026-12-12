@@ -326,6 +326,19 @@ test("an IME Escape leaves the space editor open", async () => {
   await expect.element(screen.getByRole("menuitemradio", { name: "Studio" })).toBeVisible();
 });
 
+test("a space deleted under its editor closes the flow and gives focus back", async () => {
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("button", { name: "Edit Studio" }).click();
+  await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Studio");
+  // Another surface deleted the space being edited: the editor has no space
+  // left to save to, so the flow leaves and the chip takes the focus back.
+  project({ spaces: [HOME], active_space_id: "home" });
+  const chip = screen.getByRole("button", { name: "Spaces — Home" });
+  await expect.element(chip).toHaveFocus();
+  await expect.element(chip).toHaveAttribute("aria-expanded", "false");
+});
+
 test("deleting asks first and says how many tabs will close", async () => {
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
