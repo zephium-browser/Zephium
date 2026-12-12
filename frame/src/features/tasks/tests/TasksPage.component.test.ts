@@ -131,6 +131,36 @@ test("search leaves navigation counts intact and narrow detail returns to the li
     .toBeVisible();
 });
 
+test("list editing leaves IME Escape to the input method", async () => {
+  await page.viewport(1200, 900);
+  const { screen } = await setup("all");
+  await screen.getByRole("button", { name: "New list", exact: true }).first().click();
+  const name = screen.getByRole("textbox", { name: "List name", exact: true });
+  await name.fill("下書き");
+  const input = name.element() as HTMLInputElement;
+  for (const event of [
+    new KeyboardEvent("keydown", {
+      key: "Escape",
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    }),
+    new KeyboardEvent("keydown", {
+      key: "Escape",
+      keyCode: 229,
+      bubbles: true,
+      cancelable: true,
+    }),
+  ]) {
+    input.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    await expect.element(name).toBeVisible();
+    await expect.element(name).toHaveValue("下書き");
+  }
+  await userEvent.keyboard("{Escape}");
+  await expect.element(name).not.toBeInTheDocument();
+});
+
 test("lists, priorities and subtasks form a persistent task workflow", async () => {
   await page.viewport(1500, 940);
   document.documentElement.dataset.theme = "dark";

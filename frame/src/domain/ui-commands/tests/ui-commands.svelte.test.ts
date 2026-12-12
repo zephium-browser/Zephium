@@ -36,6 +36,25 @@ describe("trusted UI command state", () => {
     native.reset();
   });
 
+  it.each(["ready", "registering"])("retires the %s listener's last command", async (phase) => {
+    const ui = await import("../ui-commands.svelte");
+    const start = ui.init();
+    if (phase === "ready") await start;
+    native.emit("split.choose");
+    expect(ui.uiCommand()).toEqual({ id: "split.choose", seq: 1 });
+    ui.dispose();
+    await start;
+    native.emit("find.show");
+    expect(native.stop).toHaveBeenCalledOnce();
+    expect(ui.uiCommand()).toEqual({ id: "", seq: 0 });
+
+    await ui.init();
+    expect(ui.uiCommand()).toEqual({ id: "", seq: 0 });
+    native.emit("split.choose");
+    expect(ui.uiCommand()).toEqual({ id: "split.choose", seq: 2 });
+    ui.dispose();
+  });
+
   it("publishes repeated split-selection requests with distinct sequences", async () => {
     const ui = await import("../ui-commands.svelte");
     const first = ui.init();

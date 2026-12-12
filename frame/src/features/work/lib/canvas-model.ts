@@ -1,6 +1,7 @@
 import type { WorkPicture } from "$domain/resources";
 import type { MediaAssetV1 } from "$domain/resources";
 import type { IconRef } from "$shared/ipc/bindings";
+import { clipGraphemes } from "$shared/lib/grapheme";
 import type { ArtifactView, EvidenceReference, SubjectView } from "$shared/ui/data/Artifact";
 import type { Node } from "@xyflow/svelte";
 import type { HumanPage } from "./work-human";
@@ -356,12 +357,9 @@ const CANVAS_ITEM_LIMIT = 500;
 const CANVAS_LINK_LIMIT = 2000;
 export const TEXT_LIMIT = { id: 128, title: 512, detail: 2048, kind: 128, status: 256 } as const;
 
-/** Clips to a whole character: a cut never splits a surrogate pair. */
+/** Clips to whole characters: a joined emoji, a flag and an accented letter stay whole. */
 export function clipText(value: string, max: number): string {
-  if (value.length <= max) return value;
-  const cut = value.slice(0, max);
-  const last = cut.charCodeAt(max - 1);
-  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+  return clipGraphemes(value, max);
 }
 
 /**

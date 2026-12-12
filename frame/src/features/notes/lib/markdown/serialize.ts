@@ -300,10 +300,29 @@ const MAX_RUNS_TRIED = 16;
  *  express is given up, then one run at a time, and only then all of it.
  *  Verifying per line of text keeps a failure from costing formatting
  *  anywhere else in a long list. */
+// ATX headings occupy one line. Only breaks between words need a space.
+function singleLineHeading(node: Node): Node {
+  if (node.type.name !== "heading") return node;
+  const children: Node[] = [];
+  node.forEach((child) => children.push(child));
+  if (!children.some((child) => child.type.name === "hardBreak")) return node;
+  while (children.at(-1)?.type.name === "hardBreak") children.pop();
+  return node.copy(
+    Fragment.from(
+      children.map((child) =>
+        child.type.name === "hardBreak" ? node.type.schema.text(" ") : child,
+      ),
+    ),
+  );
+}
+
 function inlineContent(node: Node, strict: boolean): string {
   const write = (candidate: Node, escaping: Escaping) => {
     const children: Node[] = [];
     candidate.forEach((child) => children.push(child));
+    // A hard break with nothing after it is not a break: Markdown has no way
+    // to write one, and a trailing backslash would read back as text.
+    while (children.at(-1)?.type.name === "hardBreak") children.pop();
     // Leading whitespace means nothing in Markdown, but written out it would
     // move a list item's content column or start an indented code block.
     return renderInline(spans(children), escaping, true).replace(/^[ \t]+/u, "");
@@ -391,7 +410,9 @@ function codeBlock(node: Node): string {
       ? backtickRun(text)
       : Math.max(0, ...[...text.matchAll(/~+/gu)].map((m) => m[0].length));
   const fence = character.repeat(Math.max(3, run + 1, String(node.attrs.fence || "").length));
-  return `${fence}${node.attrs.language ?? ""}\n${text}${text ? "\n" : ""}${fence}`;
+  // The fence separator is independent of editable trailing line breaks.
+  const end = text ? "\n" : "";
+  return `${fence}${node.attrs.language ?? ""}\n${text}${end}${fence}`;
 }
 
 /** The list written immediately before a block, if any: two lists of one
@@ -411,7 +432,7 @@ function block(node: Node, strict: boolean, previous: Previous = null): string {
     case "paragraph":
       return inlineContent(node, strict);
     case "heading": {
-      const text = inlineContent(node, strict).replace(/\n/gu, " ");
+      const text = inlineContent(singleLineHeading(node), strict).replace(/\n/gu, " ");
       return "#".repeat(Number(node.attrs.level)) + (text ? ` ${text}` : "");
     }
     case "blockquote":
@@ -541,8 +562,13 @@ export function expressible(node: Node): Node {
     node.forEach((child) => children.push(expressible(child)));
     return node.copy(Fragment.from(children));
   }
+  const heading = singleLineHeading(node);
+  if (heading !== node) return expressible(heading);
   const children: Node[] = [];
   node.forEach((child) => children.push(child));
+  // A hard break that ends the block cannot be written, so it is not
+  // content Markdown can express either.
+  while (children.at(-1)?.type.name === "hardBreak") children.pop();
   const text = children.map((child) => (child.isText ? child.text! : "\u{fffc}"));
   const drop = children.map(() => new Set<string>());
   for (const name of EMPHASIS) {
@@ -581,7 +607,7 @@ export function expressible(node: Node): Node {
       index = end;
     }
   }
-  if (drop.every((names) => names.size === 0)) return node;
+  if (drop.every((names) => names.size === 0) && children.length === node.childCount) return node;
   const content = children.map((child, index) =>
     drop[index]!.size
       ? child.mark(child.marks.filter((m) => !drop[index]!.has(m.type.name)))

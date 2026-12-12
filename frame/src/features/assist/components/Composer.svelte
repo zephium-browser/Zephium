@@ -19,6 +19,7 @@
   } from "../lib/icons";
   import AddMenu from "./AddMenu.svelte";
   import { parkCaret } from "$shared/lib/parked-caret";
+  import { isComposing } from "$shared/lib/keyboard";
 
   let {
     session,
@@ -95,7 +96,7 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
-    if (event.key === "Escape" && (busy || picking)) {
+    if (event.key === "Escape" && (busy || picking) && !isComposing(event)) {
       // Escape stops what is happening before it would close the panel.
       event.preventDefault();
       if (picking) session.cancelPick();
@@ -112,7 +113,7 @@
       }
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey && !isComposing(event)) {
       event.preventDefault();
       void send();
     }
@@ -133,7 +134,7 @@
 
 <svelte:window
   onkeydown={(event) => {
-    if (event.key !== "Escape" || !picking || event.defaultPrevented) return;
+    if (event.key !== "Escape" || !picking || event.defaultPrevented || isComposing(event)) return;
     event.preventDefault();
     session.cancelPick();
   }}

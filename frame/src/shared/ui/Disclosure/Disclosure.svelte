@@ -109,7 +109,10 @@
       list[0]?.focus();
     } else if (step !== null && list.length > 0) {
       event.preventDefault();
-      list[(at + step + list.length) % list.length]?.focus();
+      // Nothing in the list is focused yet: forward starts at the first item
+      // and backward at the last, as opening with the arrow keys does.
+      const from = at < 0 ? (step > 0 ? -1 : 0) : at;
+      list[(from + step + list.length) % list.length]?.focus();
     }
   }
 </script>

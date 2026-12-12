@@ -43,7 +43,8 @@ function facetOf(subject: Subject, facts: readonly Fact[]): EntityFacet {
 
 const PRICE =
   /\b(price|cost|fare|rate|per night|nightly|total|salary|pay|compensation|rent|fee)\b/iu;
-const MONEY = /^[~≈]?\s*(?:[$€£¥]|[A-Z]{3}\s)\s?\d|\d\s?(?:[$€£¥]|zł|PLN|USD|EUR|GBP)\b/u;
+const MONEY =
+  /^[~≈]?\s*(?:[$€£¥]|[A-Z]{3}\s)\s?\d|\d\s?(?:[$€£¥]|zł|PLN|USD|EUR|GBP)(?![\p{L}\p{N}])/u;
 const TIME =
   /\b(duration|time|depart(?:ure|s)?|arriv(?:al|es)?|dates?|when|schedule|hours|check[- ]in|stops?)\b/iu;
 
