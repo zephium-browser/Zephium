@@ -53,7 +53,8 @@
   import { loadLibraryPage } from "$features/library";
   import { loadHistoryPage } from "$features/history";
   import { loadSourcePage } from "$features/source";
-  import { bookmarkReveal } from "$features/bookmarks";
+  import { bookmarkReveal, loadBookmarkBar } from "$features/bookmarks";
+  import { editTool, toolSession } from "$session/tool-drafts.svelte";
   import { loadTasksPage } from "$features/tasks";
   import { loadFocusCover, loadTimePage } from "$features/time";
   import { focus } from "$domain/time";
@@ -244,6 +245,26 @@
   let toolPage = $derived(browserPage.toolPage());
   let besideRail = $derived(paneled || toolPage);
   let incognito = $derived(tabs.profile()?.kind === "incognito");
+  let bookmarkProfile = $derived(
+    !incognito &&
+      browserPage.currentPage() === null &&
+      !paneled &&
+      preferences.value("sidebar.bookmarks") === "true"
+      ? tabs.profile()?.id
+      : null,
+  );
+
+  function showBookmarks(profile: string, folder: string | null) {
+    if (profile !== bookmarkProfile) return;
+    editTool(toolSession(profile, "bookmarks"), { query: "", scrollTop: 0 });
+    bookmarkReveal.requestFolder(profile, folder);
+    toolHost.open("bookmarks");
+  }
+
+  $effect(() => {
+    if (toolHost.activeTool() !== "bookmarks") untrack(bookmarkReveal.dismissFolder);
+  });
+
   // The column's body settles in only when the environment changes, never on launch.
   let modeSwitched = $state(false);
   let shownMode: boolean | null = null;
@@ -512,6 +533,21 @@
                 </UtilityTray>
               {/snippet}
             </AddressField>
+            {#if bookmarkProfile && sidebarVisible}
+              {@const profile = bookmarkProfile}
+              {#key profile}
+                <LazyView
+                  loader={loadBookmarkBar}
+                  loadingLabel={m.surface_loading()}
+                  failureLabel={m.bookmarks_unavailable()}
+                  retryLabel={m.surface_retry()}
+                >
+                  {#snippet children(Bar)}
+                    <Bar {profile} onOpen={(folder) => showBookmarks(profile, folder)} />
+                  {/snippet}
+                </LazyView>
+              {/key}
+            {/if}
             <!-- Work floats its page over the whole window, sidebar included. -->
             {#if !inWork}<SidebarPagePermission />{/if}
 
