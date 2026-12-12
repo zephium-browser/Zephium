@@ -137,31 +137,58 @@ export function formOf(row: WorkServerRowV1): ServerForm {
 
 export type FormFault = "name" | "command" | "url" | "env" | "token";
 
-/** What keeps the form from saving, first field first. */
+/** A value native admits as a word: not blank, at most `max` characters (not
+ *  UTF-16 units) and no control characters. Mirrors `words` in
+ *  `zephium-ipc`'s work connections. */
+function words(value: string, max: number): boolean {
+  return value.trim().length > 0 && [...value].length <= max && !/\p{Cc}/u.test(value);
+}
+
+const encoder = new TextEncoder();
+/** A value as long as native counts it. */
+const bytes = (value: string) => encoder.encode(value).length;
+
+/** What keeps the form from saving, first field first, as `WorkServerV1::validate`
+ *  and the draft's secret bounds refuse it. */
 export function formFault(form: ServerForm, editing: WorkServerRowV1 | null): FormFault | null {
-  if (!form.name.trim() || form.name.trim().length > 40) return "name";
+  if (!words(form.name, 40)) return "name";
   if (form.kind === "stdio") {
-    const words = splitCommand(form.command.trim());
-    if (!words?.length || words.some((word) => word.length > 1024) || words.length > 65)
+    const parts = splitCommand(form.command.trim());
+    if (
+      !parts?.length ||
+      !words(parts[0]!, 512) ||
+      parts.length > 65 ||
+      parts.slice(1).some((word) => bytes(word) > 1024 || /\p{Cc}/u.test(word))
+    )
       return "command";
     const names = form.env.map((variable) => variable.name.trim());
     if (
       names.some((name) => !/^[A-Z_][A-Z0-9_]{0,63}$/u.test(name)) ||
       new Set(names).size !== names.length ||
-      form.env.some((variable) => variable.secret && !variable.value && !variable.held)
+      form.env.length > 32 ||
+      form.env.some(
+        (variable) =>
+          (variable.secret && !variable.value && !variable.held) ||
+          (variable.secret
+            ? bytes(variable.value) > 8192
+            : bytes(variable.value) > 4096 || variable.value.includes("\0")),
+      )
     )
       return "env";
     return null;
   }
+  const address = form.url.trim();
+  if (!words(address, 2048)) return "url";
   try {
-    const url = new URL(form.url.trim());
+    const url = new URL(address);
     const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
     if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return "url";
   } catch {
     return "url";
   }
   const held = editing?.secrets.includes("bearer") ?? false;
-  if (form.auth === "bearer" && !form.token.trim() && !held) return "token";
+  const token = form.token.trim();
+  if (form.auth === "bearer" && ((!token && !held) || bytes(token) > 8192)) return "token";
   return null;
 }
 

@@ -146,6 +146,35 @@ test("the browser's own saves do not reload the editor", async () => {
   expect(session.note!.version).toBe(version);
 });
 
+test("a slow listing cannot put back a row saved since", async () => {
+  const session = await started();
+  const other = server.seed("# Other\n");
+  const note = server.seed("# Mine\n");
+  await session.reload();
+  let release!: () => void;
+  const gate = new Promise<void>((done) => (release = done));
+  let gated = false;
+  const call = host.call!;
+  host.call = async (profile, request) => {
+    const reply = await call(profile, request);
+    if (gated && request.kind === "list") {
+      gated = false;
+      await gate;
+    }
+    return reply;
+  };
+  gated = true;
+  server.editOnDisk(other.id, "# Other changed\n");
+  await settle(130);
+  await session.open(note.id);
+  session.edit("# Mine changed\n");
+  await settle(1300);
+  expect(session.items.find((item) => item.id === note.id)?.title).toBe("Mine changed");
+  release();
+  await settle(20);
+  expect(session.items.find((item) => item.id === note.id)?.title).toBe("Mine changed");
+});
+
 test("a save that meets another app's change keeps both until one is chosen", async () => {
   const session = await started();
   const note = server.seed("# Draft\n");
