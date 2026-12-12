@@ -450,7 +450,9 @@ test("an offered host completes the field and the appended part stays selected",
   const screen = await mount({ tabId: "tab" });
   const input = screen.getByRole("combobox");
   await input.fill("git");
-  await reply("git", [search("git"), tab("GitHub")], "github.com");
+  // The completion names the tab row it was computed from, as native does.
+  const github = { ...tab("GitHub"), detail: "github.com" };
+  await reply("git", [search("git"), github], "github.com");
   const element = input.element() as HTMLInputElement;
   await vi.waitFor(() => expect(element.value).toBe("github.com"));
   // The next keystroke must replace the offer, never append to it.
@@ -459,7 +461,7 @@ test("an offered host completes the field and the appended part stays selected",
 
   // Deleting is the user rejecting the offer; it must not be re-applied.
   await userEvent.keyboard("{Backspace}");
-  await reply("git", [search("git"), tab("GitHub")], "github.com");
+  await reply("git", [search("git"), github], "github.com");
   await expect.element(input).toHaveValue("git");
 });
 
