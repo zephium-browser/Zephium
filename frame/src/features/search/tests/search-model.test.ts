@@ -38,6 +38,19 @@ describe("search identity", () => {
     expect(resultIdentity(tab("a"))).toBe(resultIdentity(tab("a", "Changed title")));
     expect(resultIdentity(tab("a"))).not.toBe(resultIdentity(tab("b")));
   });
+  it("keeps two rows that run one address apart, so the keyboard can reach both", () => {
+    // Typing a search the user has run before puts the typed action and the
+    // past visit of it in one list, and both open the same address. One shared
+    // identity made Down stay on the first row forever.
+    const address = "https://duckduckgo.com/?q=rust";
+    const typed: SearchResult = {
+      ...tab("a"),
+      kind: "search",
+      action: { type: "OpenUrl", url: address },
+    };
+    const past: SearchResult = { ...typed, kind: "search_history", title: "rust - DuckDuckGo" };
+    expect(resultIdentity(past)).not.toBe(resultIdentity(typed));
+  });
 });
 
 describe("result presentation", () => {
@@ -113,5 +126,26 @@ describe("inline completion", () => {
     expect(completionSuffix("gitl", "github.com")).toBeNull();
     expect(completionSuffix("", "github.com")).toBeNull();
     expect(completionSuffix("git", null)).toBeNull();
+  });
+
+  it("meets a completion native spelled without a port or a typed www.", () => {
+    const rows = [
+      { result: { ...tab("a"), kind: "search", detail: "DuckDuckGo" } as SearchResult },
+      {
+        result: {
+          ...tab("b"),
+          kind: "history",
+          detail: "http://localhost:3000/",
+          action: { type: "OpenUrl", url: "http://localhost:3000/" },
+        } as SearchResult,
+      },
+      { result: { ...tab("c"), detail: "www.github.com" } as SearchResult },
+    ];
+    // Native completes a host name only: url.host_str() drops the port, and a
+    // typed "www." prefix comes back with it. A row is read the same way.
+    expect(completionTarget(rows, "localhost")).toBe(rows[1]);
+    expect(completionTarget(rows, "www.github.com")).toBe(rows[2]);
+    const bare = { result: { ...tab("x"), detail: "github.com" } };
+    expect(completionTarget([bare, ...rows], "www.github.com")).toBe(rows[2]);
   });
 });

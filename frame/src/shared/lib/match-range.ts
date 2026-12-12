@@ -13,10 +13,13 @@ export function matchRange(
   const at = folded.indexOf(needle);
   if (at < 0) return null;
   const end = at + needle.length;
-  if (folded.length === title.length) return [at, end];
 
-  // Lowercasing can expand one character (İ → i + combining dot). Offsets
-  // in that string must be mapped back before slicing the original title.
+  // Offsets in the folded string are not always offsets in the title:
+  // lowercasing can expand one character (İ → i + combining dot), and a
+  // query can name part of one drawn character (an accent's letter, a flag's
+  // rainbow) however the lengths happen to line up. The title's own
+  // characters are what a span may mark, so every offset is mapped through
+  // them and a partial match takes the whole character it falls in.
   titleSegments ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
   let offset = 0;
   let start: number | undefined;

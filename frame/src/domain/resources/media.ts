@@ -31,7 +31,10 @@ export function mediaUrl(profile: string, digest: string, width = 720): string |
 
 export function mediaSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  const kilobytes = Math.round(bytes / 1024);
+  // Rounding inside a unit can fill it: 1023.6 KB reads as 1024 KB, which is
+  // 1.0 MB, so step into the next unit rather than print its base twice.
+  if (kilobytes < 1024) return `${kilobytes} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 

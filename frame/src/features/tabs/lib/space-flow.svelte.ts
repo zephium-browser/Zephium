@@ -20,6 +20,8 @@ export class SpaceFlow {
   makeFailed = $state(false);
   /** The editor was opened from the list, so going back returns to it. */
   fromList = false;
+  /** The row the list should take focus on when the editor steps back. */
+  listFocus = $state<string | null>(null);
 
   spaces = $derived(tabs.spaces());
   active = $derived(tabs.activeSpace());
@@ -44,10 +46,11 @@ export class SpaceFlow {
       });
     });
 
-    // A space deleted from under its editor leaves the flow.
+    // A space deleted from under its editor leaves the flow, giving the
+    // focus the editor held back to the control that opened it.
     $effect(() => {
       if (this.editingId !== null && this.editing === null && this.making === null)
-        untrack(() => this.dismiss());
+        untrack(() => this.dismiss(true));
     });
 
     // A menu asked for this before there was room for it.
@@ -56,7 +59,9 @@ export class SpaceFlow {
       if (!request || !this.active) return;
       untrack(() => {
         requests.take();
-        this.#release = request.release;
+        // A request from the expanded column has no release of its own: the
+        // one that opened the column still has to hand it back when done.
+        this.#release ??= request.release;
         if (request.kind === "new") {
           this.show();
           void this.make();
@@ -69,6 +74,7 @@ export class SpaceFlow {
     this.editingId = id;
     this.fresh = false;
     this.fromList = false;
+    this.listFocus = null;
     this.open = true;
   }
 
@@ -76,6 +82,7 @@ export class SpaceFlow {
     this.editingId = id;
     this.fresh = rename;
     this.fromList = true;
+    this.listFocus = null;
   }
 
   dismiss(restore = false) {
@@ -84,6 +91,7 @@ export class SpaceFlow {
     this.editingId = null;
     this.making = null;
     this.makeFailed = false;
+    this.listFocus = null;
     this.#release?.();
     this.#release = null;
     this.#closed(restore);
@@ -95,8 +103,12 @@ export class SpaceFlow {
     if (this.making) return;
     this.open = true;
     this.makeFailed = false;
-    this.making = this.spaces.map((space) => space.id);
+    const making = this.spaces.map((space) => space.id);
+    this.making = making;
     const result = await tabs.createSpace("", FRESH_LOOK);
+    // The flow was put away while native was making it: the answer belongs to
+    // the request that was abandoned, not to whatever is open now.
+    if (this.making !== making) return;
     if (result.outcome === "failed" || result.outcome === "rejected") {
       this.making = null;
       this.makeFailed = true;
@@ -110,13 +122,25 @@ export class SpaceFlow {
 
   /** Escape steps back from an editor opened from the list, else closes. */
   escape() {
-    if (this.editingId !== null && this.fromList) this.editingId = null;
+    if (this.editingId !== null && this.fromList) this.#back();
     else this.dismiss(true);
   }
 
   /** The editor finished (`done`) or was backed out of. */
   finished(done: boolean) {
     if (done || !this.fromList) this.dismiss(true);
-    else this.editingId = null;
+    else this.#back();
+  }
+
+  /** Steps back to the list, naming the row that opened the editor so it can
+   *  take the focus the editor gives up. */
+  #back() {
+    this.listFocus = this.editingId;
+    this.editingId = null;
+  }
+
+  /** The list has taken the focus it was asked for. */
+  tookFocus() {
+    this.listFocus = null;
   }
 }
