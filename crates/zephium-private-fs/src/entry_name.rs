@@ -163,6 +163,9 @@ fn is_invisible_hangul_filler(scalar: char) -> bool {
 
 fn is_reserved_windows_device(value: &str) -> bool {
     let stem = value.split_once('.').map_or(value, |(stem, _)| stem);
+    // Windows resolves a DOS device name after dropping the spaces that
+    // precede the first extension, so `NUL .txt` still names the NUL device.
+    let stem = stem.trim_end_matches(' ');
     if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
         .iter()
         .any(|reserved| stem.eq_ignore_ascii_case(reserved))
@@ -298,6 +301,40 @@ mod tests {
             PrivateEntryName::new("\u{037a}name.js"),
             Err(PrivateEntryNameError::UnsupportedUnicode)
         );
+    }
+
+    #[test]
+    fn rejects_windows_devices_with_spaces_before_the_extension() {
+        for stem in ["CON", "prn", "AuX", "nul", "ConIn$", "cOnOuT$"] {
+            for value in [format!("{stem} .txt"), format!("{stem}  .js")] {
+                assert_eq!(
+                    PrivateEntryName::new(value.clone()),
+                    Err(PrivateEntryNameError::ReservedDeviceName),
+                    "accepted {value:?}"
+                );
+            }
+        }
+        for prefix in ["COM", "lPt"] {
+            for number in '1'..='9' {
+                let value = format!("{prefix}{number} .bin");
+                assert_eq!(
+                    PrivateEntryName::new(value.clone()),
+                    Err(PrivateEntryNameError::ReservedDeviceName),
+                    "accepted {value:?}"
+                );
+            }
+        }
+        // The same aliases reached through a compatibility spelling.
+        for value in ["ＣＯＮ .txt", "COM¹ .data"] {
+            assert_eq!(
+                PrivateEntryName::new(value),
+                Err(PrivateEntryNameError::ReservedDeviceName)
+            );
+        }
+        // Interior spaces stay ordinary when the stem is not a device.
+        for value in ["CONSOLE .txt", "COM0 .txt", "x .CON"] {
+            assert_eq!(PrivateEntryName::new(value).unwrap().as_str(), value);
+        }
     }
 
     #[test]
