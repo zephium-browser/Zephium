@@ -51,6 +51,27 @@ describe("PictureQueue", () => {
     expect(admit).toHaveBeenCalledTimes(1);
   });
 
+  it("does not read a result’s uses relation as a picture", async () => {
+    const { snapshot, queue } = setup();
+    snapshot.elements = [subject("s1", 0)];
+    // Organizing a comparison relates each subject to its result with `uses`.
+    snapshot.relations.push({ from: "s1", to: "result", kind: "uses" });
+    admit.mockResolvedValue({ status: "ok", data: { kind: "admitted", element: "m1" } });
+    await queue.run();
+    expect(admit).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads a uses relation to a media element as the picture", async () => {
+    const { snapshot, queue } = setup();
+    snapshot.elements = [
+      subject("s1", 0),
+      { id: "m1", reference: { kind: "resource", resource: "r" } } as never,
+    ];
+    snapshot.relations.push({ from: "s1", to: "m1", kind: "uses" });
+    await queue.run();
+    expect(admit).not.toHaveBeenCalled();
+  });
+
   it("relates a second subject to the element the backend already placed", async () => {
     const { snapshot, edit, queue } = setup();
     admit.mockImplementation(async () => {
