@@ -1211,6 +1211,34 @@ where
     with_priority(HostTaskPriority::Lifecycle, Some(HostTaskKey::View(id)), f)
 }
 
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+pub(super) fn with_deferred_renderer_exit<F>(
+    id: ItemId,
+    f: F,
+    defer: impl FnOnce(Box<dyn FnOnce()>) -> bool,
+) -> bool
+where
+    F: FnOnce(&mut EngineHost) + 'static,
+{
+    if HOST_SEALED.with(Cell::get) {
+        return false;
+    }
+    // Renderer exit can destroy the emitting WebView. Keep that teardown out
+    // of WebKitGTK's termination signal, even with a free host or a queue
+    // drained by another handler in the same turn.
+    // Rejoin the existing keyed lifecycle queue only on a later native turn.
+    let admitted = defer(Box::new(move || {
+        if !with_renderer_exit(id, f) && !HOST_SEALED.with(Cell::get) {
+            eprintln!("engine: deferred renderer exit could not reach the engine host");
+        }
+    }));
+    if !admitted {
+        // Refusing a wake must never fall back to native teardown in the signal.
+        eprintln!("engine: renderer exit could not be deferred");
+    }
+    admitted
+}
+
 #[cfg(target_os = "windows")]
 pub(super) fn with_extension_lifecycle<F>(
     runtime: zephium_core::extensions::ExtensionRuntimeInstance,
@@ -1945,7 +1973,6 @@ mod tests {
         assert!(claim < pending_reset);
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn install_empty_host_for_release_test() -> tempfile::TempDir {
         make_unavailable_for_test();
         let root = tempfile::tempdir().unwrap();
@@ -1962,11 +1989,13 @@ mod tests {
         let failure: Arc<dyn Fn(&'static str) + Send + Sync> =
             Arc::new(|reason| panic!("unexpected terminal failure: {reason}"));
         install(
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             parent,
             root.path().to_owned(),
             dispatch.clone(),
             UserContentGeneration::new(1).unwrap(),
             UserContent::default(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             Arc::new(crate::NativeOpenAuthority {
                 retirement: Arc::default(),
                 dispatch,
@@ -1977,6 +2006,104 @@ mod tests {
         )
         .unwrap();
         root
+    }
+
+    #[test]
+    fn renderer_exit_waits_for_a_native_loop_turn_even_when_the_host_is_free() {
+        let _root = install_empty_host_for_release_test();
+        let turns = RefCell::new(VecDeque::new());
+        let exits = std::rc::Rc::new(Cell::new(0));
+        let observed = exits.clone();
+        assert!(with_deferred_renderer_exit(
+            ItemId::generate(),
+            move |_| observed.set(observed.get() + 1),
+            |task| {
+                turns.borrow_mut().push_back(task);
+                true
+            },
+        ));
+        assert_eq!(
+            exits.get(),
+            0,
+            "native teardown must not run inside the signal"
+        );
+        assert!(try_with(|_| {}));
+        assert_eq!(
+            exits.get(),
+            0,
+            "unrelated host work must not drain it early"
+        );
+        let turn = turns.borrow_mut().pop_front().unwrap();
+        HOST.with(|host| {
+            let _borrow = host.borrow_mut();
+            turn();
+            assert_eq!(exits.get(), 0);
+        });
+        assert!(try_with(|_| {}));
+        assert_eq!(exits.get(), 1);
+        assert!(try_with(|_| {}));
+        assert_eq!(
+            exits.get(),
+            1,
+            "renderer exit must be delivered exactly once"
+        );
+        assert!(turns.borrow().is_empty());
+        make_unavailable_for_test();
+    }
+
+    #[test]
+    fn renderer_exit_does_not_fall_back_to_inline_teardown_when_deferral_fails() {
+        let _root = install_empty_host_for_release_test();
+        assert!(!with_deferred_renderer_exit(
+            ItemId::generate(),
+            |_| panic!("refused deferral must not tear down a native view inline"),
+            |_| false,
+        ));
+        assert!(PENDING.with(|pending| pending.borrow().is_empty()));
+        make_unavailable_for_test();
+    }
+
+    #[test]
+    fn renderer_exit_is_rejected_if_shutdown_wins_before_the_deferred_turn() {
+        make_unavailable_for_test();
+        let turn = Cell::new(None);
+        HOST.with(|host| {
+            let _borrow = host.borrow_mut();
+            assert!(with_deferred_renderer_exit(
+                ItemId::generate(),
+                |_| panic!("sealed ingress must reject the delayed renderer exit"),
+                |task| {
+                    turn.set(Some(task));
+                    true
+                },
+            ));
+            HOST_SEALED.with(|sealed| sealed.set(true));
+            turn.take().expect("native loop turn was scheduled")();
+            assert!(PENDING.with(|pending| pending.borrow().is_empty()));
+            assert!(!with_deferred_renderer_exit(
+                ItemId::generate(),
+                |_| panic!("shutdown owns native teardown"),
+                |_| panic!("sealed ingress must not schedule a new turn"),
+            ));
+        });
+        make_unavailable_for_test();
+    }
+
+    #[test]
+    fn renderer_exit_does_not_queue_for_an_unavailable_host() {
+        make_unavailable_for_test();
+        let turn = Cell::new(None);
+        assert!(with_deferred_renderer_exit(
+            ItemId::generate(),
+            |_| panic!("a missing host must not execute renderer teardown"),
+            |task| {
+                turn.set(Some(task));
+                true
+            },
+        ));
+        turn.take().expect("native loop turn was scheduled")();
+        assert!(PENDING.with(|pending| pending.borrow().is_empty()));
+        make_unavailable_for_test();
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
