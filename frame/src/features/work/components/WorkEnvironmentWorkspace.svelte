@@ -132,6 +132,7 @@
     spaceName,
     currentTabId = null,
     aiEnabled = true,
+    browsing = false,
     onopen,
     onnewtab,
   }: {
@@ -141,6 +142,7 @@
     /** The Space's current tab, so the picker reads like its tab strip. */
     currentTabId?: string | null;
     aiEnabled?: boolean;
+    browsing?: boolean;
     /** Explicit Browse handoff for one Space tab; the pane is the default way to look at a page. */
     onopen: (id: string) => void;
     onnewtab: () => void;
@@ -2467,6 +2469,7 @@
     onchoosefolder={() => void closeAfterPlacement(placing.chooseFolder())}
     >{#snippet picker()}<WorkTabPicker
         {tabs}
+        {browsing}
         {openTabs}
         onopentabs={(on: boolean) => (openTabs = on)}
         {spaceName}
@@ -3015,6 +3018,7 @@
   {#if pane && cardBounds}
     <BrowserPane
       tab={paneTab}
+      {browsing}
       account={pane.account}
       applied={paneLayout}
       bounds={cardBounds}
