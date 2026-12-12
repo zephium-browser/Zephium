@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import {
   applyRemoteView,
+  clipText,
   containingArea,
   nodesBounds,
   reconcileNodes,
@@ -118,4 +119,10 @@ test("areas render first as parents and members keep absolute durable positions"
   expect(remote[1]!.position).toEqual({ x: 200, y: 200 });
   expect(remote[2]).toBe(nodes[2]);
   expect(nodesBounds(["a", "b"], nodes)).toEqual({ x: 128, y: -28, width: 1084, height: 400 });
+});
+
+test("a clip keeps a joined emoji, a flag and an accent whole", () => {
+  expect(clipText("👩🏽‍💻👩🏽‍💻", 9)).toBe("👩🏽‍💻");
+  expect(clipText("🇫🇷🇩🇪", 6)).toBe("🇫🇷");
+  expect(clipText("e\u0301e\u0301", 3)).toBe("e\u0301");
 });

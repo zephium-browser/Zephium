@@ -28,7 +28,26 @@ describe("sourceLines", () => {
     const text = "x\n".repeat(MAX_LINES + 500);
     const { chunks, total, cut } = sourceLines(text);
     expect(chunks.reduce((sum, chunk) => sum + chunk.lines.length, 0)).toBe(MAX_LINES);
-    expect(total).toBe(MAX_LINES + 501);
+    expect(total).toBe(MAX_LINES + 500);
     expect(cut).toBe(true);
+  });
+
+  it("counts a final line ending as the end of the last line, not an empty one", () => {
+    expect(sourceLines("<p>hi</p>\n")).toEqual({
+      chunks: [{ start: 0, lines: ["<p>hi</p>"] }],
+      total: 1,
+      cut: false,
+    });
+    expect(sourceLines("a\r\nb\r")).toEqual({
+      chunks: [{ start: 0, lines: ["a", "b"] }],
+      total: 2,
+      cut: false,
+    });
+    // The last line ending must not push a full source over the bound and cut it.
+    const full = Array.from({ length: MAX_LINES }, (_, at) => `l${at}`).join("\n") + "\n";
+    const { chunks, total, cut } = sourceLines(full);
+    expect(total).toBe(MAX_LINES);
+    expect(cut).toBe(false);
+    expect(chunks.reduce((sum, chunk) => sum + chunk.lines.length, 0)).toBe(MAX_LINES);
   });
 });
