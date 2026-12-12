@@ -197,6 +197,8 @@ export class PictureQueue {
         if (!current) break;
         this.#describe(current);
         let retry = Infinity;
+        /** Admitted by this pass already: one picture is fetched once, however many elements name it. */
+        const admittedNow = new SvelteSet<string>();
         for (const { element, key: owed, candidates, done } of this.#unpictured(current)) {
           for (const candidate of candidates) {
             const latest = session.snapshot ?? current;
@@ -212,6 +214,8 @@ export class PictureQueue {
               continue;
             }
             const key = `${current.id} ${address}`;
+            // Its media element arrives with a projection, which relates the rest to it then.
+            if (admittedNow.has(key)) continue;
             const refused = this.#refusals.get(key) ?? { count: 0, after: 0 };
             if (refused.count >= 2) continue;
             if (Date.now() < refused.after) {
@@ -221,6 +225,7 @@ export class PictureQueue {
             this.#admissions.add(key);
             const admitted = await this.#admit(current.id, element, candidate);
             if (admitted) {
+              admittedNow.add(key);
               this.#admittedMedia.set(key, admitted);
               this.#admittedFor.add(`${current.id} ${owed}`);
               break;
