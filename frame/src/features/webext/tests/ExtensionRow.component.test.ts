@@ -2,12 +2,13 @@ import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import "$styles/global.css";
+import { IS_WINDOWS } from "$shared/platform";
 import type { WebExtensionView } from "$shared/ipc/bindings";
 import ExtensionRow from "../components/ExtensionRow.svelte";
 
 const actions = vi.hoisted(() => ({
   setEnabled: vi.fn(async () => {}),
-  setAccess: vi.fn(async () => {}),
+  setAccess: vi.fn(async () => ({ status: "ok", data: null })),
   retry: vi.fn(async () => {}),
   reviewUpdate: vi.fn(async () => {}),
   openOptions: vi.fn(async () => {}),
@@ -55,6 +56,50 @@ test("a running extension shows its version and site access", async () => {
   render(ExtensionRow, { extension: extension({ access: "sites", sites: ["github.com"] }) });
   await expect.element(page.getByText("Version 4.9.130")).toBeVisible();
   await expect.element(page.getByText("1 site")).toBeVisible();
+});
+
+test("the access summary opens the site editor from the keyboard", async () => {
+  render(ExtensionRow, { extension: extension({ access: "sites", sites: ["example.org"] }) });
+  const button = page.getByRole("button", { name: /Sites Dark Reader can use.*1 site/u });
+  (button.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  const sites = page.getByRole("menuitemcheckbox", { name: "On specific sites…" });
+  await expect.element(sites).toHaveAttribute("aria-checked", "true");
+  await sites.click();
+  const field = page.getByRole("textbox", { name: "Add site" });
+  await expect.element(field).toHaveFocus();
+  await expect.element(page.getByText("example.org")).toBeVisible();
+  expect(actions.setAccess).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(field).not.toBeInTheDocument();
+  await expect.element(button).toHaveFocus();
+});
+
+test("an extension that does not request site access has no access menu", async () => {
+  render(ExtensionRow, { extension: extension({ site_scoped: false }) });
+  await expect
+    .element(page.getByRole("button", { name: /Sites Dark Reader can use/u }))
+    .not.toBeInTheDocument();
+  await page.getByRole("button", { name: "More for Dark Reader" }).click();
+  await expect.element(page.getByRole("menuitem", { name: "Options" })).toBeVisible();
+  await expect
+    .element(page.getByRole("menuitemcheckbox", { name: "On specific sites…" }))
+    .not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+});
+
+test("the access menu keeps the platform choices and Cancel makes no changes", async () => {
+  render(ExtensionRow, { extension: extension() });
+  const button = page.getByRole("button", { name: /Sites Dark Reader can use.*All sites/u });
+  await button.click();
+  const clickOnly = page.getByRole("menuitemcheckbox", { name: "When you click it" });
+  if (IS_WINDOWS) await expect.element(clickOnly).not.toBeInTheDocument();
+  else await expect.element(clickOnly).toBeVisible();
+  await page.getByRole("menuitemcheckbox", { name: "On specific sites…" }).click();
+  await page.getByRole("textbox", { name: "Add site" }).fill("example.org");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(button).toHaveFocus();
+  expect(actions.setAccess).not.toHaveBeenCalled();
 });
 
 test("an extension with limitations says so and lists them on hover", async () => {
@@ -123,9 +168,15 @@ test("specific sites are edited in place and saved as the user typed them", asyn
   await userEvent.fill(page.getByRole("textbox", { name: "Add site" }), "github.com");
   await userEvent.keyboard("{Enter}");
   await userEvent.click(page.getByRole("button", { name: "Done" }));
-  expect(actions.setAccess).toHaveBeenCalledWith("eimadpbcbfnmbkopoojfekhnkhdbieeh", "sites", [
-    "github.com",
-  ]);
+  expect(actions.setAccess).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      id: "eimadpbcbfnmbkopoojfekhnkhdbieeh",
+      profile_id: "profile-a",
+      install_id: "install-a",
+    }),
+    "sites",
+    ["github.com"],
+  );
 });
 
 test("a composing Escape stays with the input method", async () => {

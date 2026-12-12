@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { MoreHorizontalIcon, PuzzleIcon } from "@hugeicons/core-free-icons";
+  import { ArrowDown01Icon, MoreHorizontalIcon, PuzzleIcon } from "@hugeicons/core-free-icons";
   import type { WebExtensionView } from "$shared/ipc/bindings";
   import { IS_WINDOWS } from "$shared/platform";
   import { webext } from "$domain/webext";
@@ -13,7 +13,10 @@
 
   let { extension }: { extension: WebExtensionView } = $props();
   let removing = $state(false);
-  let editingSites = $state(false);
+  let row: HTMLLIElement;
+  let editor = $state<"more" | "access" | null>(null);
+  let changingAccess = $state(false);
+  let accessFailure = $state<string | null>(null);
 
   let access = $derived(
     extension.access === "click"
@@ -25,38 +28,41 @@
         : m.webext_access_all_short(),
   );
 
+  let accessBusy = $derived(changingAccess || editor !== null);
+  let choices = $derived<MenuEntry[]>([
+    { kind: "heading", label: m.webext_site_access() },
+    {
+      kind: "item",
+      id: "all",
+      label: m.webext_access_all(),
+      checked: extension.access === "all",
+      disabled: accessBusy,
+    },
+    ...(!IS_WINDOWS
+      ? [
+          {
+            kind: "item" as const,
+            id: "click",
+            label: m.webext_access_click(),
+            checked: extension.access === "click",
+            disabled: accessBusy,
+          },
+        ]
+      : []),
+    {
+      kind: "item",
+      id: "sites",
+      label: m.webext_access_sites(),
+      checked: extension.access === "sites",
+      disabled: accessBusy,
+    },
+  ]);
+
   let entries = $derived<MenuEntry[]>([
     ...(extension.has_options && extension.enabled
       ? [{ kind: "item" as const, id: "options", label: m.webext_options() }]
       : []),
-    ...(extension.site_scoped
-      ? [
-          { kind: "heading" as const, label: m.webext_site_access() },
-          {
-            kind: "item" as const,
-            id: "all",
-            label: m.webext_access_all(),
-            checked: extension.access === "all",
-          },
-          ...(!IS_WINDOWS
-            ? [
-                {
-                  kind: "item" as const,
-                  id: "click",
-                  label: m.webext_access_click(),
-                  checked: extension.access === "click",
-                },
-              ]
-            : []),
-          {
-            kind: "item" as const,
-            id: "sites",
-            label: m.webext_access_sites(),
-            checked: extension.access === "sites",
-          },
-          { kind: "separator" as const },
-        ]
-      : []),
+    ...(extension.site_scoped ? [...choices, { kind: "separator" as const }] : []),
     { kind: "item", id: "remove", label: m.webext_remove(), danger: true },
   ]);
 
@@ -67,15 +73,43 @@
     removing = true;
   });
 
-  function select(id: string) {
-    if (id === "options") void webext.openOptions(extension.id);
-    else if (id === "all" || id === "click") void webext.setAccess(extension.id, id);
-    else if (id === "sites") editingSites = true;
-    else if (id === "remove") removing = true;
+  async function saveAccess(mode: "all" | "click" | "sites", sites?: string[]) {
+    accessFailure = null;
+    const result = await webext.setAccess(extension, mode, sites);
+    if (result?.status === "ok") return true;
+    accessFailure = result?.error || m.settings_save_error();
+    return false;
+  }
+
+  async function select(id: string, from: "more" | "access") {
+    if (id === "options") return webext.openOptions(extension.id);
+    if (id === "remove") {
+      removing = true;
+      return;
+    }
+    if (!extension.site_scoped || accessBusy) return;
+    if (id === "sites") editor = from;
+    if (id === "all" || (id === "click" && !IS_WINDOWS)) {
+      changingAccess = true;
+      try {
+        await saveAccess(id);
+      } finally {
+        changingAccess = false;
+      }
+    }
+  }
+
+  function closeEditor() {
+    const trigger = row?.querySelector<HTMLButtonElement>(`.${editor}`);
+    editor = null;
+    accessFailure = null;
+    if (document.activeElement === document.body || row?.contains(document.activeElement)) {
+      trigger?.focus({ preventScroll: true });
+    }
   }
 </script>
 
-<li class="extension" data-web-extension={extension.id}>
+<li bind:this={row} class="extension" data-web-extension={extension.id}>
   <div class="line" class:off={!extension.enabled}>
     <span class="icon" aria-hidden="true">
       {#if extension.icon}
@@ -120,7 +154,19 @@
       {/if}
     </span>
     {#if extension.site_scoped && extension.enabled}
-      <span class="access">{access}</span>
+      <Menu
+        label={`${m.webext_sites_title({ name: extension.name })} · ${access}`}
+        entries={choices}
+        triggerClass="access"
+        align="end"
+        returnFocus={() => editor !== "access"}
+        onselect={(id) => void select(id, "access")}
+      >
+        {#snippet trigger()}<span class="summary">{access}</span><Icon
+            icon={ArrowDown01Icon}
+            size={12}
+          />{/snippet}
+      </Menu>
     {/if}
     <Switch
       label={m.webext_turned_on({ name: extension.name })}
@@ -133,7 +179,8 @@
       {entries}
       triggerClass="more"
       align="end"
-      onselect={select}
+      returnFocus={() => editor !== "more"}
+      onselect={(id) => void select(id, "more")}
     >
       {#snippet trigger()}<Icon icon={MoreHorizontalIcon} size={16} />{/snippet}
     </Menu>
@@ -160,8 +207,15 @@
     </div>
   {/if}
 
-  {#if editingSites}
-    <SiteAccessEditor {extension} onclose={() => (editingSites = false)} />
+  {#if accessFailure}
+    <p class="access-error" role="alert">{accessFailure}</p>
+  {/if}
+  {#if editor}
+    <SiteAccessEditor
+      {extension}
+      onsave={(sites) => saveAccess("sites", sites)}
+      onclose={closeEditor}
+    />
   {/if}
 </li>
 
@@ -260,10 +314,33 @@
     cursor: pointer;
   }
 
-  .access {
-    flex: none;
+  .access-error {
+    margin: 0 12px 8px 52px;
+    color: var(--color-danger);
     font-size: var(--text-label);
-    color: var(--color-faint);
+    overflow-wrap: anywhere;
+  }
+
+  .line :global(.access) {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 36%;
+    min-height: 28px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--radius-control-compact);
+    background: none;
+    font: inherit;
+    font-size: var(--text-label);
+    color: var(--color-muted);
+  }
+
+  .summary {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   .line :global(.more) {
@@ -279,6 +356,8 @@
     transition: background-color var(--motion-instant) var(--ease-smooth);
   }
 
+  .line :global(.access:hover),
+  .line :global(.access[data-state="open"]),
   .line :global(.more:hover),
   .line :global(.more[data-state="open"]) {
     background: var(--row-active);
