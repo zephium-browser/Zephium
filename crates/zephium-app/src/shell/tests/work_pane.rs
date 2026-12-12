@@ -110,7 +110,7 @@ fn a_space_tab_floats_in_the_pane_above_full_window_work_chrome() {
 }
 
 #[test]
-fn foreground_menu_actions_in_a_work_pane_show_the_result_in_browse() {
+fn foreground_menu_actions_in_a_work_pane_open_a_fresh_tab_in_browse() {
     use zephium_core::ports::engine::PageMenuAction;
     use zephium_core::search::SearchEngine;
 
@@ -127,6 +127,11 @@ fn foreground_menu_actions_in_a_work_pane_show_the_result_in_browse() {
         shell.handle(Command::Bootstrap);
         shell.handle(Command::SetWindowFocused(true));
         let _ = shell.operation_set_app_setting("search.engine".into(), "google".into());
+        shell.tab_preferences.switch_to_open = true;
+        let existing = active_id(&screen);
+        navigate_and_commit(&mut shell, existing, &expected);
+        assert_eq!(shell.open_tab_for(&expected), Some(existing));
+        shell.handle(Command::Open);
         let source = active_id(&screen);
         navigate_and_commit(&mut shell, source, "https://example.test/source");
         enter_work(&mut shell);
@@ -140,6 +145,8 @@ fn foreground_menu_actions_in_a_work_pane_show_the_result_in_browse() {
 
         let opened = active_id(&screen);
         assert_ne!(opened, source);
+        assert_ne!(opened, existing);
+        assert_eq!(last(&screen).tabs.len(), 3);
         assert_eq!(shell.active_browser_page(), None);
         assert!(shell.work_pane.is_none());
         assert!(engine

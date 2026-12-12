@@ -1100,8 +1100,17 @@ impl Shell {
             {
                 return;
             }
-            // Focusing a tab alone would leave Work covering it.
-            let _ = self.operation_open_url(url.to_string(), true);
+            // Keep the explicit new-tab choice across the return. Opening an
+            // address through the launcher could reuse a tab with this URL.
+            self.browser_after_return = Some(Box::new(Command::OpenBackgroundTab {
+                profile,
+                space,
+                after: Some(source),
+                url: url.to_string(),
+                focus: true,
+                done: crate::TabCompletion::new(|_| {}),
+            }));
+            let _ = self.operation_show_browser_page(None);
         } else {
             let _ = self.open_page_tab(profile, space, Some(source), url.as_str(), true);
         }
