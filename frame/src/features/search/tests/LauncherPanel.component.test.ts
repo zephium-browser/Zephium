@@ -596,6 +596,29 @@ test("dismissing an unedited address does not carry it into the next launcher se
   expect(native.search.mock.calls.at(-1)?.[0]).toBe("");
 });
 
+test("an unedited address is not offered as a task", async () => {
+  const onCapture = vi.fn(async (text: string) => text);
+  const screen = await render(LauncherPanel, {
+    props: {
+      context: {
+        ...context,
+        seed: "https://example.com/",
+        seed_tab: "tab-1",
+      },
+      destinations,
+      onCapture,
+    },
+  });
+  await vi.waitFor(() => expect(native.search).toHaveBeenCalled());
+  await reply("https://example.com/", [visit("Example", "https://example.com/")]);
+  // The address is what the launcher opened on, not something typed, so
+  // neither its row nor Option+Enter may turn it into a task.
+  await expect.element(screen.getByRole("option", { name: /to Tasks/u })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Alt>}{Enter}{/Alt}");
+  await new Promise((done) => setTimeout(done, 50));
+  expect(onCapture).not.toHaveBeenCalled();
+});
+
 test("switching profiles clears any resumed query and home list from the previous profile", async () => {
   const tab: SearchResult = {
     kind: "tab",
