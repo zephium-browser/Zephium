@@ -24,7 +24,9 @@ fn escape(text: &str, line_start: bool) -> String {
         let special = match c {
             '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '~' | '|' => true,
             '#' | '>' if at_start => true,
-            '-' | '+' | '=' if at_start => next.is_none_or(char::is_whitespace) || c == '=',
+            // A leading dash run is a list marker, a setext underline or a rule.
+            '-' if at_start => next.is_none_or(char::is_whitespace) || next == Some('-'),
+            '+' | '=' if at_start => next.is_none_or(char::is_whitespace) || c == '=',
             '.' | ')'
                 if index > 0 && chars[..index].iter().all(char::is_ascii_digit) && line_start =>
             {
@@ -402,5 +404,37 @@ mod tests {
             },
         };
         assert_eq!(to_markdown(&note, &HashMap::new()), "# Notes\n");
+    }
+
+    #[test]
+    fn a_divider_in_legacy_text_stays_text() {
+        use pulldown_cmark::{Event, Parser};
+
+        let document = node("doc", vec![node("paragraph", vec![text("---", &[])])]);
+        let note = LegacyNote {
+            id: String::new(),
+            title: "Notes".into(),
+            pinned: false,
+            trashed: false,
+            updated_at: 0,
+            document: NoteDocument {
+                version: 1,
+                document,
+            },
+        };
+        let markdown = to_markdown(&note, &HashMap::new());
+        let events: Vec<Event> = Parser::new(&markdown).collect();
+        let text: String = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Text(text) => Some(text.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !events.iter().any(|event| matches!(event, Event::Rule)),
+            "{markdown:?} turned the divider into a rule"
+        );
+        assert!(text.contains("---"), "{markdown:?} lost the divider text");
     }
 }
