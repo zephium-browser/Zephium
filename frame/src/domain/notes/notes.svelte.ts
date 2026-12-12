@@ -83,6 +83,7 @@ export class NoteSession {
   /** The file's version when a save found it changed elsewhere. */
   conflict = $state.raw<NoteRecord | null>(null);
   notice = $state.raw<NoteNotice | null>(null);
+  copyFailed = $state(false);
   /** Why the chosen note could not be opened, when it could not. */
   openError = $state<NoteError | null>(null);
   backlinks = $state.raw<NoteSummary[]>([]);
@@ -115,6 +116,7 @@ export class NoteSession {
   #searchTimer: ReturnType<typeof setTimeout> | undefined;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
   #listing = 0;
+  #copy = 0;
   /** Counts listing rows this session changed itself, so a listing read
    *  before a change is not applied over it. */
   #listEdits = 0;
@@ -190,6 +192,8 @@ export class NoteSession {
    *  text keeps it; a saved one is let go and read again on return. */
   stop(): void {
     this.#active = false;
+    ++this.#copy;
+    this.copyFailed = false;
     ++this.#epoch;
     ++this.#listing;
     clearTimeout(this.#refreshTimer);
@@ -811,11 +815,44 @@ export class NoteSession {
     return true;
   }
 
-  /** A note's Markdown as it is on disk, or as typed if it is open. */
-  async markdownOf(id: string): Promise<string | null> {
-    if (this.note?.id === id) return this.#read();
-    const result = await this.#call({ kind: "get", id });
-    return result.kind === "record" ? result.record.markdown : null;
+  /** Copy the editor's current text or a file picked in the list. */
+  async copyMarkdown(id = this.note?.id): Promise<void> {
+    if (!this.#active || id === undefined) return;
+    const request = ++this.#copy;
+    const current = () => request === this.#copy;
+    this.copyFailed = false;
+    try {
+      if (id === this.note?.id) {
+        // A failed open leaves a placeholder with an empty source.
+        if (this.openError) {
+          this.copyFailed = true;
+          return;
+        }
+        await navigator.clipboard.writeText(this.#read());
+        return;
+      }
+      if (id === null) return;
+
+      const clipboard = navigator.clipboard;
+      const markdown = this.#call({ kind: "get", id }).then((result) => {
+        if (!current() || result.kind !== "record" || result.record.summary.id !== id)
+          throw new Error("Note unavailable");
+        return result.record.markdown;
+      });
+      if (typeof ClipboardItem === "undefined" || !clipboard?.write) {
+        const text = await markdown;
+        if (current()) await clipboard.writeText(text);
+        return;
+      }
+
+      // WebKit needs the write during the click, before the file arrives.
+      const plain = markdown.then((text) => new Blob([text], { type: "text/plain" }));
+      // A refused write may never ask for the item's data.
+      void plain.catch(() => {});
+      await clipboard.write([new ClipboardItem({ "text/plain": plain })]);
+    } catch {
+      if (current()) this.copyFailed = true;
+    }
   }
 
   async reveal(id: string | null = null): Promise<void> {

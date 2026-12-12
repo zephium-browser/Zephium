@@ -22,6 +22,7 @@ const style = document.createElement("style");
 style.textContent = primitives + tokens.replace("@theme static", ":root") + browserCSS;
 document.head.append(style);
 afterEach(() => {
+  vi.restoreAllMocks();
   delete document.documentElement.dataset.theme;
 });
 
@@ -64,6 +65,81 @@ async function setup() {
   await expect.element(screen.getByText("Trip to Lisbon")).toBeVisible();
   return { screen, server };
 }
+
+async function copyListItem(screen: Awaited<ReturnType<typeof setup>>["screen"]) {
+  const row = screen.getByRole("option", { name: /^Trip to Lisbon/u });
+  await row.hover();
+  const menu = row.element().parentElement!.querySelector<HTMLButtonElement>(".note-row-more")!;
+  await page.elementLocator(menu).click();
+  await page.getByRole("menuitem", { name: "Copy as Markdown" }).click();
+}
+
+test("Copy as Markdown starts the write during the click and supplies the file when it arrives", async () => {
+  await page.viewport(1440, 900);
+  const { screen, server } = await setup();
+  let release!: () => void;
+  const read = new Promise<void>((done) => (release = done));
+  native.call.mockImplementation(async (...args: Parameters<typeof server.call>) => {
+    if (args[1].kind === "get") await read;
+    return server.call(...args);
+  });
+  const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const write = vi.spyOn(navigator.clipboard, "write").mockImplementation(async (items) => {
+    await items[0]!.getType("text/plain");
+  });
+  await copyListItem(screen);
+  const started = write.mock.calls.length;
+  release();
+  await vi.waitFor(() => expect(write.mock.calls.length + writeText.mock.calls.length).toBe(1));
+  expect(started).toBe(1);
+  const item = write.mock.calls[0]![0][0]!;
+  const expected = [...server.notes.values()].find(
+    (note) => note.summary.title === "Trip to Lisbon",
+  )!;
+  expect(await (await item.getType("text/plain")).text()).toBe(expected.markdown);
+  expect(writeText).not.toHaveBeenCalled();
+});
+
+test("a failed file read rejects the supplied clipboard data without writing an empty string", async () => {
+  await page.viewport(1440, 900);
+  const { screen, server } = await setup();
+  const note = [...server.notes.values()].find(
+    (entry) => entry.summary.title === "Trip to Lisbon",
+  )!;
+  server.notes.delete(note.summary.id);
+  const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const write = vi.spyOn(navigator.clipboard, "write").mockImplementation(async (items) => {
+    await items[0]!.getType("text/plain");
+  });
+  await copyListItem(screen);
+  await expect.element(screen.getByRole("alert")).toHaveTextContent("Could not copy the note.");
+  expect(write).toHaveBeenCalledOnce();
+  expect(writeText).not.toHaveBeenCalled();
+});
+
+test("a clipboard refusal leaves the active note editable and Copy can be retried", async () => {
+  await page.viewport(1440, 900);
+  const { screen } = await setup();
+  await screen.getByRole("option", { name: /^Trip to Lisbon/u }).click();
+  const editor = screen.getByRole("textbox", { name: "Note" });
+  await expect.element(editor).toBeVisible();
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockRejectedValueOnce(new DOMException("Denied", "NotAllowedError"))
+    .mockResolvedValueOnce();
+  const copy = async () => {
+    const more = screen.container.querySelector<HTMLElement>(".stage-bar")!;
+    await page.elementLocator(more).getByRole("button", { name: "Note actions" }).click();
+    await page.getByRole("menuitem", { name: "Copy as Markdown" }).click();
+  };
+  await copy();
+  await expect.element(screen.getByRole("alert")).toHaveTextContent("Could not copy the note.");
+  await expect.element(editor).toBeVisible();
+  await copy();
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(write.mock.calls[1]?.[0]).toContain("**train from Porto**");
+});
 
 test("the page lists notes by recency and edits one in a reading column", async () => {
   await page.viewport(1440, 900);

@@ -50,6 +50,28 @@ function server() {
   return { profile, notes };
 }
 
+test("the sidebar can dismiss a denied copy without closing the note", async () => {
+  await page.viewport(1000, 800);
+  const { profile } = server();
+  const screen = await render(ResourceHost, { profile, tool: "notes" });
+  await screen.getByRole("option", { name: /^Trip to Lisbon/u }).click();
+  const editor = screen.getByRole("textbox", { name: "Note" });
+  await expect.element(editor).toBeVisible();
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("blocked"));
+  try {
+    await screen.getByRole("button", { name: "Note actions" }).click();
+    await page.getByRole("menuitem", { name: "Copy as Markdown" }).click();
+    const warning = screen.getByRole("alert");
+    await expect.element(warning).toHaveTextContent("Could not copy the note.");
+    expect(write.mock.calls[0]?.[0]).toContain("**train from Porto**");
+    await warning.getByRole("button", { name: "Dismiss" }).click();
+    await expect.element(warning).not.toBeInTheDocument();
+    await expect.element(editor).toBeVisible();
+  } finally {
+    write.mockRestore();
+  }
+});
+
 test("notes read, open and come back in the sidebar panel", async () => {
   await page.viewport(1000, 800);
   document.documentElement.dataset.theme = "dark";

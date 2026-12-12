@@ -1386,6 +1386,7 @@
   "note_reveal": "在 Finder 中顯示",
   "note_reveal_folder": "顯示備忘錄資料夾",
   "note_copy_markdown": "拷貝為 Markdown",
+  "note_copy_failed": "無法拷貝筆記。",
   "note_open_page": "開啟備忘錄",
   "note_close": "關閉備忘錄",
   "note_more": "備忘錄動作",

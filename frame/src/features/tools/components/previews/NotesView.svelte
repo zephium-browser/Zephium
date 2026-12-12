@@ -110,7 +110,7 @@
       await current.create(`# ${escaped}\n\n[${escaped}](<${capturable.url}>)\n\n`);
     } else if (action === "trash") await current.showTrash(!current.trash);
     else if (action === "folder") await current.reveal(null);
-    else if (action === "copy") await navigator.clipboard.writeText(current.markdown);
+    else if (action === "copy") await current.copyMarkdown();
     else if (action === "reveal" && id) await current.reveal(id);
     else if (action === "delete" && id) await current.moveToTrash(id);
     else if (action === "restore" && id) await current.restore(id);

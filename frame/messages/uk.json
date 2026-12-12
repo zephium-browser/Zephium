@@ -1386,6 +1386,7 @@
   "note_reveal": "Показати в папці",
   "note_reveal_folder": "Показати папку нотаток",
   "note_copy_markdown": "Копіювати як Markdown",
+  "note_copy_failed": "Не вдалося скопіювати нотатку.",
   "note_open_page": "Відкрити нотатки",
   "note_close": "Закрити нотатки",
   "note_more": "Дії з нотаткою",
