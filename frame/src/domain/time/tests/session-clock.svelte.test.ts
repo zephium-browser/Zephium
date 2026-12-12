@@ -16,8 +16,9 @@ vi.mock("$shared/lib/visible-interval", () => ({
   },
 }));
 
-vi.mock("$shared/ipc/bindings", () => ({
-  commands: {
+vi.mock("$shared/ipc/bindings", async () => {
+  const { mockBindings } = await import("$shared/testing/bindings");
+  return mockBindings({
     timeCall: async (_profile: string, call: TimeCall): Promise<TimeResponse> => {
       if (call.kind === "focus_days") return { kind: "focus_days", days: [] };
       return {
@@ -27,8 +28,8 @@ vi.mock("$shared/ipc/bindings", () => ({
         sites: [],
       };
     },
-  },
-}));
+  });
+});
 
 async function flush() {
   for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
