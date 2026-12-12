@@ -553,6 +553,36 @@ fn site_host(site: &str) -> Option<String> {
     valid.then_some(host)
 }
 
+fn site_hosts(sites: &[String]) -> Result<Vec<String>, &'static str> {
+    // Reject the whole edit if any entry is invalid. Dropping just that
+    // entry would replace the saved list with a different one.
+    let mut hosts = sites
+        .iter()
+        .map(|site| site_host(site))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("Check the site addresses and try again.")?;
+    hosts.sort_unstable();
+    hosts.dedup();
+    Ok(hosts)
+}
+
+#[cfg(test)]
+#[test]
+fn the_site_list_must_be_valid_as_a_whole() {
+    assert_eq!(site_hosts(&[]), Ok(Vec::new()));
+    assert_eq!(
+        site_hosts(&[
+            "https://B.example/path".into(),
+            "a.example".into(),
+            "*.b.example".into(),
+        ]),
+        Ok(vec![String::from("a.example"), String::from("b.example")])
+    );
+    for invalid in ["", "  ", "not a site", "https://"] {
+        assert!(site_hosts(&["a.example".into(), invalid.into()]).is_err());
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn sites_reduce_to_hosts() {
@@ -965,12 +995,9 @@ pub(in crate::webext) async fn set_access(
     let access = match mode {
         "all" => Access::All,
         "click" if !cfg!(target_os = "windows") => Access::Click,
-        "sites" => {
-            let mut sites: Vec<String> = sites.iter().filter_map(|site| site_host(site)).collect();
-            sites.sort();
-            sites.dedup();
-            Access::Sites { sites }
-        }
+        "sites" => Access::Sites {
+            sites: site_hosts(&sites)?,
+        },
         _ => return Err("Unknown site access.".into()),
     };
     let profile = target(shell, None).await?.profile;

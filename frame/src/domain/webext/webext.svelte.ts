@@ -196,10 +196,25 @@ export async function setPinned(id: string, pinned: boolean): Promise<void> {
   }
 }
 
-export async function setAccess(id: string, mode: string, sites: string[] = []): Promise<void> {
-  const result = await commands.webExtensionSetAccess(id, mode, sites);
-  failure = result.status === "ok" ? null : result.error;
-  await refresh();
+export async function setAccess(
+  extension: WebExtensionView,
+  mode: "all" | "click" | "sites",
+  sites: string[] = [],
+) {
+  const { id, profile_id, install_id } = extension;
+  const current = () => {
+    const row = named(id);
+    return row?.profile_id === profile_id && row.install_id === install_id && row.site_scoped;
+  };
+  if (!current()) return null;
+  try {
+    const result = await commands.webExtensionSetAccess(id, mode, sites);
+    if (!current()) return null;
+    await refresh();
+    return current() ? result : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function openOptions(id: string): Promise<void> {
