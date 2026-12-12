@@ -1312,6 +1312,7 @@ fn tracked_operation_command(command: &Command) -> bool {
             | Command::SetTabMuted { .. }
             | Command::MediaPlayer { .. }
             | Command::OpenUrl { .. }
+            | Command::Mini { .. }
             | Command::SetAppSetting { .. }
             | Command::Focus(_)
             | Command::DeleteProfile(_)
