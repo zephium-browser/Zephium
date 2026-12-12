@@ -424,6 +424,34 @@ const swipe = (target: HTMLElement, deltaX: number, count = 6, deltaY = 0, natur
   }
 };
 
+test("scrolling an overflow pin strip does not switch spaces", async () => {
+  const screen = await mount();
+  const stage = screen.container.querySelector<HTMLElement>(".space-stage")!;
+  const strip = document.createElement("div");
+  strip.dataset.pinsOverflow = "";
+  strip.style.cssText =
+    "position:fixed;inset:10px auto auto 10px;width:80px;height:32px;z-index:100";
+  const pin = document.createElement("button");
+  pin.textContent = "Pin";
+  strip.append(pin);
+  stage.append(strip);
+  try {
+    await userEvent.hover(pin);
+    swipe(pin, 100);
+    emitNativeEvent("swipeScroll", { phase: "began", dx: -10, dy: 0, time: 0 });
+    emitNativeEvent("swipeScroll", { phase: "changed", dx: -100, dy: 0, time: 16 });
+    emitNativeEvent("swipeScroll", { phase: "lifted", dx: 0, dy: 0, time: 32 });
+    await frame();
+    expect(native.step).not.toHaveBeenCalled();
+    strip.remove();
+    await frame();
+    emitNativeEvent("swipeScroll", { phase: "began", dx: -100, dy: 0, time: 48 });
+    await expect.poll(() => native.step.mock.calls.length).toBe(1);
+  } finally {
+    strip.remove();
+  }
+});
+
 test("a sideways swipe moves the spaces as one sheet and settles on the next one", async () => {
   const screen = await mount();
   const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
