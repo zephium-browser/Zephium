@@ -103,11 +103,15 @@ export function resultHost(result: SearchResult): string {
 /** Native completes a host name only: `url.host_str()` drops a port, and
  *  "www." comes back only when the typed prefix already carried it. A row's
  *  host is read the same way so the two spellings meet. */
-function comparableHost(host: string): string {
-  return host
-    .toLowerCase()
-    .replace(/^www\./u, "")
-    .replace(/:\d+$/u, "");
+function comparableHost(result: SearchResult, keepWWW: boolean): string {
+  const value =
+    result.kind === "tab"
+      ? "https://" + result.detail
+      : result.kind === "history" && result.action.type === "OpenUrl"
+        ? result.action.url
+        : "";
+  const host = URL.parse(value)?.hostname.toLowerCase() ?? "";
+  return keepWWW ? host : host.replace(/^www\./u, "");
 }
 
 /** The row a visible completion stands for. Once the field reads "notion.so",
@@ -118,9 +122,11 @@ export function completionTarget<T extends { result: SearchResult | null }>(
   completion: string | null,
 ): T | null {
   if (!completion) return null;
-  const wanted = comparableHost(completion);
+  const wanted = completion.toLowerCase();
   return (
-    rows.find((row) => !!row.result && comparableHost(resultHost(row.result)) === wanted) ?? null
+    rows.find(
+      (row) => !!row.result && comparableHost(row.result, wanted.startsWith("www.")) === wanted,
+    ) ?? null
   );
 }
 

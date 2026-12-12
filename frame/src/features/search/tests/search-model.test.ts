@@ -132,5 +132,7 @@ describe("inline completion", () => {
     // typed "www." prefix comes back with it. A row is read the same way.
     expect(completionTarget(rows, "localhost")).toBe(rows[1]);
     expect(completionTarget(rows, "www.github.com")).toBe(rows[2]);
+    const bare = { result: { ...tab("x"), detail: "github.com" } };
+    expect(completionTarget([bare, ...rows], "www.github.com")).toBe(rows[2]);
   });
 });
