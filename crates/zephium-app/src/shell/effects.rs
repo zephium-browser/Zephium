@@ -84,7 +84,18 @@ impl Shell {
         // Publish the post-mutation logical graph before any Create/Close
         // effect reaches the native FIFO. This lets WebKit resolve a content
         // script's tab without making discarded-tab enumeration create views.
-        let extension_surfaces = self.sync_extension_browser_surfaces();
+        // Toolbar actions are read only after the Create effects are queued.
+        let extension_surfaces = self.publish_extension_browser_surfaces();
+        let native = self.apply_effects(effects, &extension_surfaces);
+        self.refresh_published_extension_actions(&extension_surfaces);
+        native
+    }
+
+    fn apply_effects(
+        &mut self,
+        effects: Vec<Effect>,
+        extension_surfaces: &extension_browser_surface::ExtensionBrowserSurfaceSync,
+    ) -> NativeWork {
         // Deletion quarantine dominates every other profile policy. Filter
         // before the blocker gate so an effect can never be retained there
         // and replayed after the extension worker has installed its monotonic
