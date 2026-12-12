@@ -4,14 +4,17 @@ import { TimeSession } from "../report.svelte";
 
 const native = vi.hoisted(() => ({
   fail: false,
+  failSite: false,
   calls: [] as TimeCall[],
 }));
 
-vi.mock("$shared/ipc/bindings", () => ({
-  commands: {
+vi.mock("$shared/ipc/bindings", async () => {
+  const { mockBindings } = await import("$shared/testing/bindings");
+  return mockBindings({
     timeCall: async (_profile: string, call: TimeCall): Promise<TimeResponse> => {
       native.calls.push(call);
-      if (native.fail) return { kind: "error", error: "unavailable" };
+      if (native.fail || (native.failSite && call.kind !== "focus_days" && call.site))
+        return { kind: "error", error: "unavailable" };
       if (call.kind === "focus_days") return { kind: "focus_days", days: [] };
       return {
         kind: "report",
@@ -20,8 +23,8 @@ vi.mock("$shared/ipc/bindings", () => ({
         sites: [],
       };
     },
-  },
-}));
+  });
+});
 
 async function flush() {
   for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
@@ -29,6 +32,7 @@ async function flush() {
 
 afterEach(() => {
   native.fail = false;
+  native.failSite = false;
   native.calls.length = 0;
 });
 
@@ -68,4 +72,16 @@ test("choosing a site drops only the report it replaces", async () => {
   expect(session.overview).toBe(overview);
   await flush();
   expect(session.report).toBeNull();
+});
+
+test("a failed site refresh preserves the last report and signals failure", async () => {
+  const session = new TimeSession("profile", "day");
+  session.select("x.com");
+  await flush();
+  const report = session.report;
+  expect(report).not.toBeNull();
+  native.failSite = true;
+  await session.refresh();
+  expect(session.failed).toBe(true);
+  expect(session.report).toBe(report);
 });

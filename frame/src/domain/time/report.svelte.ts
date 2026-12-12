@@ -127,7 +127,7 @@ export class TimeSession {
     ]);
     if (request !== this.request) return;
     this.loading = false;
-    if (overview?.kind !== "report") {
+    if (overview?.kind !== "report" || (site !== null && narrowed?.kind !== "report")) {
       this.failed = true;
       return;
     }
