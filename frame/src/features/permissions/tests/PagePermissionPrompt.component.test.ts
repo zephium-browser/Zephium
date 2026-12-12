@@ -146,6 +146,25 @@ test("the card leaves keys and focus with whatever else has them", async () => {
   field.remove();
 });
 
+test("a closed prompt gives focus back to what had it", async () => {
+  const opener = document.createElement("button");
+  opener.textContent = "Open";
+  document.body.append(opener);
+  opener.focus();
+
+  const sheet = await render(PagePermissionPrompt, { prompt: prompt(true) });
+  await expect.element(sheet.getByRole("button", { name: "Never allow" })).toHaveFocus();
+  sheet.unmount();
+  await expect.poll(() => document.activeElement).toBe(opener);
+
+  opener.focus();
+  const card = await render(PagePermissionPrompt, { prompt: prompt(true, true) });
+  await expect.element(card.getByRole("button", { name: "Never allow" })).toHaveFocus();
+  card.unmount();
+  await expect.poll(() => document.activeElement).toBe(opener);
+  opener.remove();
+});
+
 test("the card leaves a focused select and its keys where they are", async () => {
   const select = document.createElement("select");
   select.append(new Option("one"));

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Camera01Icon, Location01Icon, Mic01Icon } from "@hugeicons/core-free-icons";
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import type {
     PagePermissionPromptDecisionInput,
     PagePermissionPromptEntryView,
@@ -17,6 +17,8 @@
   let { prompt }: { prompt: PagePermissionPromptEntryView } = $props();
   let dialog = $state<HTMLDivElement>();
   let denyButton = $state<HTMLButtonElement>();
+  // Where focus was before this prompt took it, so closing gives it back.
+  let returnTo: HTMLElement | null = null;
   const shownAt = performance.now();
   let busy = $derived(permissions.busy());
   let failure = $derived(permissions.failure());
@@ -61,12 +63,27 @@
   onMount(() =>
     queueMicrotask(() => {
       if (prompt.in_sidebar && typing()) return;
+      const active = document.activeElement;
+      returnTo = active instanceof HTMLElement && active !== document.body ? active : null;
       // The sheet holds all: while a saved decision is applied every choice is
       // disabled, so the sheet itself keeps focus rather than leaving it outside.
       if (!prompt.in_sidebar && denyButton?.disabled) dialog?.focus();
       else denyButton?.focus();
     }),
   );
+
+  onDestroy(() => {
+    const target = returnTo;
+    returnTo = null;
+    const active = document.activeElement;
+    const lost = active === document.body || (dialog?.contains(active) ?? false);
+    if (!lost || !target?.isConnected || target.matches(":disabled")) return;
+    // The shell may still be inert while this prompt is torn down; focus
+    // once the update that removes it has run.
+    queueMicrotask(() => {
+      if (target.isConnected && !target.matches(":disabled")) target.focus({ preventScroll: true });
+    });
+  });
 
   function respond(decision: PagePermissionPromptDecisionInput) {
     if (busy) return;
