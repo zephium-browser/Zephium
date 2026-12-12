@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { flushSync } from "svelte";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { DownloadCall, DownloadView } from "$shared/ipc/bindings";
@@ -100,21 +101,29 @@ test("the card sits flush with the column's edges, which the window already inse
 });
 
 test("a finished card stays while its action has focus", async () => {
-  serving({ ...entry, revision: "00000002", state: "completed", received: "100" }, () => null);
-  const screen = await render(DownloadStatus, { props: { profile, onopen: () => {} } });
-  const reveal = await vi.waitFor(() => {
-    const button = screen.container.querySelector<HTMLButtonElement>(
-      `button[aria-label="Show in folder"]`,
-    );
-    if (!button) throw new Error("reveal is not shown yet");
-    return button;
-  });
-  reveal.focus();
-  expect(document.activeElement).toBe(reveal);
-  // An unfocused finished card leaves at LINGER (4000 ms) + EXIT (140 ms).
-  // Wait well past that deadline so a removal, if it were coming, has
-  // certainly happened before the assertion reads the DOM.
-  await new Promise((resolve) => setTimeout(resolve, 6000));
-  expect(screen.container.querySelector(".download-card")).not.toBeNull();
-  await screen.unmount();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    serving({ ...entry, revision: "00000002", state: "completed", received: "100" }, () => null);
+    const screen = await render(DownloadStatus, { props: { profile, onopen: () => {} } });
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    const reveal = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Show in folder"]',
+    )!;
+    await vi.advanceTimersByTimeAsync(4050);
+    flushSync();
+    expect(screen.container.querySelector(".leaving")).not.toBeNull();
+    reveal.focus();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(document.activeElement).toBe(reveal);
+    expect(screen.container.querySelector(".leaving")).toBeNull();
+    reveal.blur();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(4200);
+    expect(screen.container.querySelector(".download-card")).toBeNull();
+    await screen.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
 });
