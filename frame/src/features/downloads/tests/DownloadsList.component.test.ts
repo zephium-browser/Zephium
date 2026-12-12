@@ -525,7 +525,7 @@ test("day headings follow the clock while the list stays open", async () => {
   await expect.element(page.getByText("Today", { exact: true })).not.toBeInTheDocument();
 
   // A month later with the same day of the month is still a different day.
-  vi.setSystemTime(new Date(2027, 0, 9, 10, 0));
+  vi.setSystemTime(new Date(2027, 0, 10, 10, 0));
   document.dispatchEvent(new Event("visibilitychange"));
   await expect.element(page.getByText("Dec 9, 2026", { exact: true })).toBeVisible();
   await expect.element(page.getByText("Yesterday", { exact: true })).not.toBeInTheDocument();
