@@ -115,6 +115,15 @@ describe("inline completion", () => {
     // Once the field reads "notion.so" that is the destination on screen, so
     // Enter must open it rather than search the fragment that was typed.
     expect(completionTarget(rows, "notion.so")).toBe(rows[1]);
+    expect(completionTarget(rows, "www.notion.so")).toBe(rows[1]);
+    const visit = {
+      result: {
+        ...tab("c"),
+        kind: "history",
+        action: { type: "OpenUrl", url: "https://github.com:8443/" },
+      } as SearchResult,
+    };
+    expect(completionTarget([visit], "github.com")).toBe(visit);
     expect(completionTarget(rows, "example.com")).toBeNull();
     expect(completionTarget(rows, null)).toBeNull();
   });
@@ -126,5 +135,26 @@ describe("inline completion", () => {
     expect(completionSuffix("gitl", "github.com")).toBeNull();
     expect(completionSuffix("", "github.com")).toBeNull();
     expect(completionSuffix("git", null)).toBeNull();
+  });
+
+  it("meets a completion native spelled without a port or a typed www.", () => {
+    const rows = [
+      { result: { ...tab("a"), kind: "search", detail: "DuckDuckGo" } as SearchResult },
+      {
+        result: {
+          ...tab("b"),
+          kind: "history",
+          detail: "http://localhost:3000/",
+          action: { type: "OpenUrl", url: "http://localhost:3000/" },
+        } as SearchResult,
+      },
+      { result: { ...tab("c"), detail: "www.github.com" } as SearchResult },
+    ];
+    // Native completes a host name only: url.host_str() drops the port, and a
+    // typed "www." prefix comes back with it. A row is read the same way.
+    expect(completionTarget(rows, "localhost")).toBe(rows[1]);
+    expect(completionTarget(rows, "www.github.com")).toBe(rows[2]);
+    const bare = { result: { ...tab("x"), detail: "github.com" } };
+    expect(completionTarget([bare, ...rows], "www.github.com")).toBe(rows[2]);
   });
 });

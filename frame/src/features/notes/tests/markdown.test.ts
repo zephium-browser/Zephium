@@ -200,6 +200,19 @@ describe("a rewritten block", () => {
     );
   });
 
+  test("a code block keeps a blank line at its end", () => {
+    // Only the final separator belongs to the fence.
+    const markdown = "```js\na\n\n```\n";
+    const { document, doc } = load(markdown);
+    const touched = replaceBlock(doc, 0, doc.child(0).toJSON() as JSONContent);
+    expect(document.serialize(touched)).toBe(markdown);
+    const edited = replaceBlock(doc, 0, {
+      type: "codeBlock",
+      content: [{ type: "text", text: "edited\n" }],
+    });
+    expect(load(document.serialize(edited)).doc.child(0).textContent).toBe("edited\n");
+  });
+
   test("keeps the spelling it was read with", () => {
     const markdown = "* a\n* b\n\n3) c\n\n__bold__ and _italic_ and ~strike~\n";
     const { document, doc } = load(markdown);
@@ -209,6 +222,40 @@ describe("a rewritten block", () => {
     );
     expect(document.serialize(touched)).toBe(markdown);
   });
+
+  test.each(["backslash", "spaces"] as const)(
+    "a heading keeps its words across a %s hard break",
+    (style) => {
+      const node = schema.nodeFromJSON({
+        type: "heading",
+        attrs: { level: 1 },
+        content: [
+          { type: "text", text: "a" },
+          { type: "hardBreak", attrs: { style } },
+          { type: "text", text: "b" },
+        ],
+      });
+      const written = writeBlock(node);
+      expect(written).toBe("# a b");
+      const trailing = schema.nodeFromJSON({
+        type: "heading",
+        attrs: { level: 1 },
+        content: [
+          { type: "text", text: "a" },
+          { type: "hardBreak", attrs: { style } },
+        ],
+      });
+      expect(writeBlock(trailing)).toBe("# a");
+      expect(meaning(written)).toEqual(
+        semantic({
+          type: "doc",
+          content: [
+            { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: "a b" }] },
+          ],
+        }),
+      );
+    },
+  );
 });
 
 describe("text that looks like syntax", () => {

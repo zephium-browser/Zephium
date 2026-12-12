@@ -138,4 +138,13 @@ describe("the picker's details", () => {
     expect(effortLevels(view, "nobody/none")).toEqual([]);
     expect(view.effort).toBe("high");
   });
+
+  test("a half-cent price rounds up, as native's cost line reads it", () => {
+    // `zephium-page-assist::cost::usd` rounds the exact micro-dollars half up;
+    // a binary float rounds some exact halves down instead.
+    expect(dollars(105_000)).toBe("$0.11");
+    expect(dollars(145_000)).toBe("$0.15");
+    expect(dollars(2_675_000)).toBe("$2.68");
+    expect(dollars(1_005_000)).toBe("$1.01");
+  });
 });

@@ -15,6 +15,9 @@ export class TransferRate {
       this.#samples.set(id, { at: now, bytes, rate: null });
       return null;
     }
+    // A repeated reading carries no progress (the card re-renders for another
+    // download too); it is not a measurement of zero speed.
+    if (bytes === last.bytes) return last.rate;
     const elapsed = (now - last.at) / 1000;
     if (elapsed < 0.25) return last.rate;
     const instant = (bytes - last.bytes) / elapsed;
@@ -55,9 +58,13 @@ function durationFormats(): Durations {
 
 export function formatTimeLeft(seconds: number): string {
   const formats = durationFormats();
-  if (seconds < 60) return formats.second.format(Math.max(1, Math.ceil(seconds)));
-  if (seconds < 3600) return formats.minute.format(Math.ceil(seconds / 60));
-  return formats.hour.format(seconds / 3600);
+  // Round first, then pick the unit, so a time that reaches the next one reads
+  // "1 min" or "1 hr" instead of "60 sec" or "60 min".
+  const whole = Math.max(1, Math.ceil(seconds));
+  if (whole < 60) return formats.second.format(whole);
+  const minutes = Math.ceil(whole / 60);
+  if (minutes < 60) return formats.minute.format(minutes);
+  return formats.hour.format(whole / 3600);
 }
 
 /** The line under a download's name: how far along, and how long to go. */

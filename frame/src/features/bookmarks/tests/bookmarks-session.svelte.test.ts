@@ -156,6 +156,75 @@ describe("bookmarks session", () => {
     expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "list", folder: null });
   });
 
+  it("bounds the initial search at a whole UTF-8 character", async () => {
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    native.call.mockResolvedValueOnce({ kind: "results", items: [] });
+    const prefix = "界".repeat(170);
+    await session.start(prefix + "🌕");
+    expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "search", query: prefix });
+    session.stop();
+  });
+
+  it("starts on a search already in the field", async () => {
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    native.call.mockResolvedValueOnce({
+      kind: "results",
+      items: [view("1", "Docs", "https://d/")],
+    });
+    await session.start("do");
+    expect(native.call).toHaveBeenCalledExactlyOnceWith("profile", {
+      kind: "search",
+      query: "do",
+    });
+    expect(session.items.map((item) => item.id)).toEqual(["1"]);
+    native.call.mockResolvedValueOnce(listing(null, [view("2", "Top")]));
+    await session.start("  ");
+    expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "list", folder: null });
+    expect(session.query).toBe("");
+  });
+
+  it("falls back to the top level when a revealed bookmark is gone", async () => {
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    native.call
+      .mockResolvedValueOnce({ kind: "error", error: "missing" })
+      .mockResolvedValueOnce(listing(null, [view("1", "Top")]));
+    await session.reveal("9");
+    await vi.waitFor(() => expect(session.items.map((item) => item.id)).toEqual(["1"]));
+    expect(session.folder).toBeNull();
+    expect(session.error).toBeNull();
+    expect(session.highlighted).toBeNull();
+    expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "list", folder: null });
+  });
+
+  it("keeps a long search within the bytes native accepts", async () => {
+    vi.useFakeTimers();
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    // Native refuses a query past MAX_QUERY_BYTES (512) UTF-8 bytes, so an
+    // over-long one comes back as an error instead of results.
+    native.call.mockImplementation((_profile: string, call: { kind: string; query?: string }) =>
+      Promise.resolve(
+        call.kind === "search" && new TextEncoder().encode(call.query ?? "").length > 512
+          ? { kind: "error", error: "invalid" }
+          : { kind: "results", items: [] },
+      ),
+    );
+    session.search("é".repeat(600));
+    await vi.advanceTimersByTimeAsync(200);
+    const sent = (native.call.mock.lastCall?.[1] as { query: string }).query;
+    expect(sent).toBe("é".repeat(256));
+    expect(new TextEncoder().encode(sent).length).toBeLessThanOrEqual(512);
+    // Cutting at a fixed length would leave half an emoji behind.
+    session.search("a".repeat(511) + "😀".repeat(3));
+    await vi.advanceTimersByTimeAsync(200);
+    const clipped = (native.call.mock.lastCall?.[1] as { query: string }).query;
+    expect(new TextDecoder().decode(new TextEncoder().encode(clipped))).toBe(clipped);
+    expect(session.error).toBeNull();
+  });
+
   it("does not search twice when a write settles during the search pause", async () => {
     vi.useFakeTimers();
     const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");

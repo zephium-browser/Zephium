@@ -59,13 +59,18 @@ export class SpaceFlow {
       if (!request || !this.active) return;
       untrack(() => {
         requests.take();
-        this.#release = request.release;
+        // A request from the expanded column has no release of its own: the
+        // one that opened the column still has to hand it back when done.
+        this.#release ??= request.release;
         if (request.kind === "new") {
           this.show();
           void this.make();
         } else this.show(request.kind === "edit" ? (this.active?.id ?? null) : null);
       });
     });
+
+    // The host that made room for this flow is gone: hand the column back.
+    $effect(() => () => this.#handBack());
   }
 
   show(id: string | null = null) {
@@ -90,9 +95,15 @@ export class SpaceFlow {
     this.making = null;
     this.makeFailed = false;
     this.listFocus = null;
-    this.#release?.();
-    this.#release = null;
+    this.#handBack();
     this.#closed(restore);
+  }
+
+  /** Gives back the column this flow borrowed, once. */
+  #handBack() {
+    const release = this.#release;
+    this.#release = null;
+    release?.();
   }
 
   /** A new space is made at once, named in order, and its editor opens on it
@@ -101,8 +112,12 @@ export class SpaceFlow {
     if (this.making) return;
     this.open = true;
     this.makeFailed = false;
-    this.making = this.spaces.map((space) => space.id);
+    const making = this.spaces.map((space) => space.id);
+    this.making = making;
     const result = await tabs.createSpace("", FRESH_LOOK);
+    // The flow was put away while native was making it: the answer belongs to
+    // the request that was abandoned, not to whatever is open now.
+    if (this.making !== making) return;
     if (result.outcome === "failed" || result.outcome === "rejected") {
       this.making = null;
       this.makeFailed = true;

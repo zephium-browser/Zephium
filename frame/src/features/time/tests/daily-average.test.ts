@@ -21,6 +21,7 @@ vi.mock("$domain/time", async (importOriginal) => {
   // be read before and after a report has arrived without a live native side.
   class Holds {
     readonly profile: string;
+    now = Date.now();
     period = { span: "week" as const, start: 0 };
     site: string | null = null;
     overview = null;

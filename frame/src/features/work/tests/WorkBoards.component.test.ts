@@ -62,7 +62,9 @@ const SHOTS = "../../../../../target/boards";
 
 /** A site's mark as native would deliver it: a 32 px raster, here a lettered tile in the site's colour. */
 function mark(host: string): string {
-  const canvas = new OffscreenCanvas(32, 32);
+  const canvas = document.createElement("canvas");
+  canvas.width = 32;
+  canvas.height = 32;
   const context = canvas.getContext("2d")!;
   let hue = 0;
   for (const char of host) hue = (hue * 31 + char.charCodeAt(0)) % 360;
