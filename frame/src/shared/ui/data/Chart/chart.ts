@@ -180,9 +180,7 @@ export function formatValue(value: number, y: ChartY = {}, short = false): strin
     case "duration":
       return formatDuration(value);
     case "percent":
-      return numberFormat({ style: "percent", ...fractionDigits(value, 1) }).format(
-        value / 100,
-      );
+      return numberFormat({ style: "percent", ...fractionDigits(value, 1) }).format(value / 100);
     case "bytes":
       return formatBytes(value);
   }
