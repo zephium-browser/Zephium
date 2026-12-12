@@ -91,6 +91,7 @@ describe("a computer part's view", () => {
       "add › adds one",
     );
     expect(firstFailure("  ● Test suite failed to run\n")).toBeNull();
+    expect(firstFailure("  ● Console\n\n  ● the actual test")).toBe("the actual test");
     expect(firstFailure("all good")).toBeNull();
     expect(
       errorLine("fatal: not a git repository (or any of the parent directories): .git\n"),
