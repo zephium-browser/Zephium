@@ -25,10 +25,7 @@ function setup() {
     profile: "p",
     snapshot,
     loading: false,
-    captureWork: () => {
-      const id = snapshot.id;
-      return () => snapshot.id === id;
-    },
+    captureWork: () => () => true,
     flushView: async () => true,
     edit: async (change: { kind: string; reference: unknown }) => {
       edits.push(change);
