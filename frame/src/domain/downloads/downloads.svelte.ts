@@ -133,9 +133,18 @@ export class DownloadSession {
           records.delete(id);
           if (this.loading) this.removedDuringLoad.add(id);
         }
-        this.entries = [...records.values()]
-          .sort((a, b) => compareIds(b.id, a.id))
-          .slice(0, MAX_HISTORY_ENTRIES);
+        const merged = [...records.values()].sort((a, b) => compareIds(b.id, a.id));
+        this.entries = merged.slice(0, MAX_HISTORY_ENTRIES);
+        const oldestRetained = this.entries.at(-1)?.id;
+        // A live update can push the oldest loaded rows out. The native cursor
+        // is exclusive, so resume at the oldest kept row to still reach them.
+        if (
+          merged.length > MAX_HISTORY_ENTRIES &&
+          oldestRetained &&
+          (!this.next || compareIds(oldestRetained, this.next) > 0)
+        ) {
+          this.next = oldestRetained;
+        }
         this.updateError = null;
       } else if (response.kind === "error") {
         this.updateError = response.error;
