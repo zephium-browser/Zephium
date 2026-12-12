@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import type { IconSvgElement } from "@hugeicons/svelte";
   import Icon from "../Icon/Icon.svelte";
 
@@ -57,15 +58,23 @@
       held = true;
       onmenu(button.getBoundingClientRect());
     }, HOLD_MS);
+    // The press may end anywhere; a release away from the button still ends it.
+    window.addEventListener("pointerup", release, { once: true });
+    window.addEventListener("pointercancel", release, { once: true });
   }
 
   function drift(event: PointerEvent) {
-    if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > SLOP) clearTimeout(hold);
+    if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > SLOP) release();
   }
 
   function release() {
     clearTimeout(hold);
+    // A server render destroys the component too, and has no window.
+    if (typeof window === "undefined") return;
+    window.removeEventListener("pointerup", release);
+    window.removeEventListener("pointercancel", release);
   }
+  onDestroy(release);
 
   function menu(event: MouseEvent) {
     if (!onmenu) return;
@@ -98,6 +107,7 @@
   onclick={click}
   onpointerdown={press}
   onpointermove={drift}
+  onpointerleave={release}
   onpointerup={release}
   onpointercancel={release}
   oncontextmenu={menu}

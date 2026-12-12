@@ -95,11 +95,25 @@ function glue(nodes: Inline[]): Inline[] {
   return nodes.filter((node) => node.kind !== "text" || node.text !== "");
 }
 
+/** A task item's box rides the line of its words, as a loose list already writes it. */
+function task(tokens: readonly Token[], parts: Block[]): Block[] {
+  const box = tokens.find((token): token is Tokens.Checkbox => token.type === "checkbox");
+  if (!box) return parts;
+  const mark = box.checked ? "[x] " : "[ ] ";
+  const first = parts[0];
+  if (first?.kind === "paragraph") first.children.unshift({ kind: "text", text: mark });
+  else parts.unshift({ kind: "paragraph", children: [{ kind: "text", text: mark.trimEnd() }] });
+  return parts;
+}
+
 function blocks(tokens: readonly Token[]): Block[] {
   const out: Block[] = [];
   for (const token of tokens) {
     switch (token.type) {
       case "space":
+        break;
+      // A link definition names a link; it is not words to show.
+      case "def":
         break;
       case "paragraph":
         out.push({ kind: "paragraph", children: inline((token as Tokens.Paragraph).tokens) });
@@ -121,7 +135,9 @@ function blocks(tokens: readonly Token[]): Block[] {
           kind: "list",
           ordered: list.ordered,
           start: typeof list.start === "number" ? list.start : 1,
-          items: list.items.map((item) => blocks(item.tokens)),
+          items: list.items.map((item) =>
+            task(item.tokens, blocks(item.tokens.filter((token) => token.type !== "checkbox"))),
+          ),
         });
         break;
       }
@@ -152,8 +168,29 @@ export type Arrival = { at: number; length: number };
  * ink in.
  */
 export function parse(source: string, arrivals: readonly Arrival[] = []): Block[] {
-  const tree = blocks(lexer.lexer(source));
-  if (arrivals.length) markFresh(tree, arrivals);
+  const tokens = lexer.lexer(source);
+  const tree = blocks(tokens);
+  if (arrivals.length) {
+    // The last visible text precedes trailing definitions and their blank lines.
+    let hidden = 0;
+    let definition = false;
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      const token = tokens[i]!;
+      if (token.type !== "space" && token.type !== "def") break;
+      definition ||= token.type === "def";
+      hidden += token.raw.length;
+    }
+    if (definition) {
+      const visible: Arrival[] = [];
+      for (let i = arrivals.length - 1; i >= 0; i--) {
+        const arrival = arrivals[i]!;
+        if (arrival.length > hidden)
+          visible.unshift({ at: arrival.at, length: arrival.length - hidden });
+        hidden = Math.max(0, hidden - arrival.length);
+      }
+      markFresh(tree, visible);
+    } else markFresh(tree, arrivals);
+  }
   return tree;
 }
 

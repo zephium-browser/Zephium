@@ -507,7 +507,10 @@ fn links(nodes: &[zephium_import::ImportNode]) -> u32 {
     nodes
         .iter()
         .map(|node| match node {
-            zephium_import::ImportNode::Link { .. } => 1,
+            zephium_import::ImportNode::Link { url, .. } => u32::from(
+                url.len() <= zephium_core::bookmarks::MAX_URL_BYTES
+                    && zephium_core::navigation::is_allowed_str(url),
+            ),
             zephium_import::ImportNode::Folder { children, .. } => links(children),
         })
         .fold(0u32, u32::saturating_add)
@@ -587,6 +590,14 @@ mod tests {
             },
         ];
         assert_eq!(links(&tree), 3);
+        let oversized = ImportNode::Link {
+            title: String::new(),
+            url: format!(
+                "https://a.example/{}",
+                "a".repeat(zephium_core::bookmarks::MAX_URL_BYTES)
+            ),
+        };
+        assert_eq!(links(&[oversized]), 0);
     }
 
     #[test]
