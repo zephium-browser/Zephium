@@ -20,6 +20,8 @@ export class SpaceFlow {
   makeFailed = $state(false);
   /** The editor was opened from the list, so going back returns to it. */
   fromList = false;
+  /** The row the list should take focus on when the editor steps back. */
+  listFocus = $state<string | null>(null);
 
   spaces = $derived(tabs.spaces());
   active = $derived(tabs.activeSpace());
@@ -70,6 +72,7 @@ export class SpaceFlow {
     this.editingId = id;
     this.fresh = false;
     this.fromList = false;
+    this.listFocus = null;
     this.open = true;
   }
 
@@ -77,6 +80,7 @@ export class SpaceFlow {
     this.editingId = id;
     this.fresh = rename;
     this.fromList = true;
+    this.listFocus = null;
   }
 
   dismiss(restore = false) {
@@ -85,6 +89,7 @@ export class SpaceFlow {
     this.editingId = null;
     this.making = null;
     this.makeFailed = false;
+    this.listFocus = null;
     this.#release?.();
     this.#release = null;
     this.#closed(restore);
@@ -111,13 +116,25 @@ export class SpaceFlow {
 
   /** Escape steps back from an editor opened from the list, else closes. */
   escape() {
-    if (this.editingId !== null && this.fromList) this.editingId = null;
+    if (this.editingId !== null && this.fromList) this.#back();
     else this.dismiss(true);
   }
 
   /** The editor finished (`done`) or was backed out of. */
   finished(done: boolean) {
     if (done || !this.fromList) this.dismiss(true);
-    else this.editingId = null;
+    else this.#back();
+  }
+
+  /** Steps back to the list, naming the row that opened the editor so it can
+   *  take the focus the editor gives up. */
+  #back() {
+    this.listFocus = this.editingId;
+    this.editingId = null;
+  }
+
+  /** The list has taken the focus it was asked for. */
+  tookFocus() {
+    this.listFocus = null;
   }
 }

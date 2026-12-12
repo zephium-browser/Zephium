@@ -67,7 +67,7 @@
   let values = $derived(columns(report?.buckets ?? []));
   let live = $derived(liveBucket(session.period));
   let change = $derived(report ? comparison(session.period, sum, report.previous) : null);
-  let average = $derived(dailyAverage(session.period, sum));
+  let average = $derived(report ? dailyAverage(session.period, sum) : null);
   let highlight = $derived.by(() => {
     const series = report?.sites.find((site) => site.site === pointed)?.series ?? [];
     return series.length > 0 ? series : null;
