@@ -59,6 +59,18 @@ test("the field becomes the search and keeps the page's address underneath", asy
   emitNativeEvent("find", { query: "prem", matches: 9, active: 2 });
   await expect.element(screen.getByText("1 of 4")).toBeVisible();
 
+  native.find.mockClear();
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    const enter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+      ...composition,
+    });
+    expect(search.element().dispatchEvent(enter)).toBe(true);
+  }
+  expect(native.find).not.toHaveBeenCalled();
+
   await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
   expect(native.find).toHaveBeenLastCalledWith("premium", false);
   await userEvent.keyboard("{Enter}");

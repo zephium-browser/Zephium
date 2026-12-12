@@ -27,8 +27,9 @@
     const owner = profile;
     return untrack(() => {
       const current = historySession(owner, "page");
+      armed = false;
       session = current;
-      void current.start();
+      void current.start(query);
       return () => current.stop();
     });
   });
