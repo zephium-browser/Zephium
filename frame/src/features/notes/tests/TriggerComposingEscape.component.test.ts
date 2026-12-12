@@ -1,21 +1,8 @@
 import { expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
-import type { NoteSummary } from "$domain/notes";
+import { notesTestServer } from "$shared/testing/notes/server";
 import NoteEditor from "../components/editor/NoteEditor.svelte";
-
-const summary = (id: string, title: string): NoteSummary => ({
-  id,
-  revision: "r",
-  title,
-  preview: "",
-  pinned: false,
-  trashed: false,
-  editable: true,
-  created_at: "0",
-  modified_at: "0",
-  path: `${title}.md`,
-});
 
 const press = (element: Element, init: KeyboardEventInit) => {
   const event = new KeyboardEvent("keydown", {
@@ -29,6 +16,7 @@ const press = (element: Element, init: KeyboardEventInit) => {
 };
 
 async function editor() {
+  const trip = notesTestServer("p").seed("# Trip to Lisbon");
   const screen = await render(NoteEditor, {
     source: "# Draft\n\n",
     editable: true,
@@ -36,8 +24,7 @@ async function editor() {
     onopenlink: vi.fn(),
     onopennote: vi.fn(),
     resolve: async () => ({}),
-    find: async (query: string) =>
-      "Trip".startsWith(query) ? [summary("1", "Trip to Lisbon")] : [],
+    find: async (query: string) => ("Trip".startsWith(query) ? [trip] : []),
   });
   const text = screen.getByRole("textbox", { name: "Note" });
   await text.click();
