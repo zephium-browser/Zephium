@@ -12,6 +12,7 @@
     kind = "document",
     attachedIds = [],
     pending = false,
+    scope,
     onattach,
   }: {
     profile: string;
@@ -19,6 +20,7 @@
     kind?: "document" | "image";
     attachedIds?: readonly string[];
     pending?: boolean;
+    scope?: () => object;
     onattach: (ids: string[]) => void;
   } = $props();
   const IMAGES = /\.(png|jpe?g|gif|webp|avif|heic|heif|svg|bmp|tiff?)$/iu;
@@ -53,6 +55,8 @@
   let importing = $state(false);
   let failure = $state<string | null>(null);
   $effect(() => {
+    void kind;
+    scope?.();
     const owner = profile;
     const current = lifetime;
     library = [];
@@ -80,12 +84,14 @@
     if (pending || importing) return;
     // The native dialog can outlive the picker that asked for the file.
     const current = lifetime;
+    const origin = scope?.();
     const owner = profile;
+    const active = () => current === lifetime && origin === scope?.() && owner === profile;
     importing = true;
     failure = null;
     try {
       const result = await commands.mediaImport(owner);
-      if (current !== lifetime) return;
+      if (!active()) return;
       if (result.status !== "ok") {
         failure = m.work_media_import_failed();
         return;
@@ -93,7 +99,7 @@
       const outcome = result.data;
       if (outcome.kind === "imported") {
         await reload(owner);
-        if (current === lifetime) onattach([outcome.record.id]);
+        if (active()) onattach([outcome.record.id]);
       } else if (outcome.kind === "refused") {
         failure =
           outcome.error === "capacity"
@@ -101,9 +107,9 @@
             : m.work_media_import_failed();
       }
     } catch {
-      if (current === lifetime) failure = m.work_media_import_failed();
+      if (active()) failure = m.work_media_import_failed();
     } finally {
-      if (current === lifetime) importing = false;
+      if (active()) importing = false;
     }
   }
 </script>

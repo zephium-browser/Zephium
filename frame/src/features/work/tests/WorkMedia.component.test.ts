@@ -199,3 +199,19 @@ test("an old refusal cannot finish or report an error for a new import", async (
   expect(onattach).not.toHaveBeenCalled();
   await screen.unmount();
 });
+
+test("an outgoing picker cannot attach during the panel transition", async () => {
+  const result = deferred();
+  const onattach = vi.fn();
+  let panel = {};
+  native.resource.mockClear().mockResolvedValue({ profile, response: { kind: "page", items: [] } });
+  native.mediaImport.mockReturnValueOnce(result.promise);
+  const screen = await render(WorkMediaPicker, { profile, onattach, scope: () => panel });
+  await screen.getByRole("button", { name: "Import file…" }).click();
+  panel = {};
+  result.resolve({ status: "ok", data: { kind: "imported", record: { id: "late" } } });
+  await new Promise(requestAnimationFrame);
+  expect(native.resource).toHaveBeenCalledTimes(1);
+  expect(onattach).not.toHaveBeenCalled();
+  await screen.unmount();
+});
