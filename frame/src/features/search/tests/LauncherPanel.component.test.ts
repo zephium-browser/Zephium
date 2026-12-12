@@ -683,7 +683,7 @@ test("switching profiles drops a pending capture and search reply from the old p
   await vi.waitFor(() => expect(native.search.mock.calls.at(-1)?.[0]).toBe("private query"));
   const oldRequest = native.search.mock.calls.at(-1)![1];
   await userEvent.keyboard("{Alt>}{Enter}{/Alt}");
-  expect(onCapture).toHaveBeenCalledExactlyOnceWith("private query");
+  expect(onCapture).toHaveBeenCalledExactlyOnceWith("private query", expect.any(Function));
   await expect.element(screen.getByText("Opening…")).toBeVisible();
 
   await screen.rerender({
@@ -724,10 +724,39 @@ test("anything typed can be kept as a task, by its row or by Option+Enter", asyn
   await page.screenshot({ path: "../../../../../target/tasks-qa/launcher-capture.png" });
 
   await userEvent.keyboard("{Alt>}{Enter}{/Alt}");
-  await vi.waitFor(() => expect(onCapture).toHaveBeenCalledWith("Call the dentist tomorrow"));
+  await vi.waitFor(() =>
+    expect(onCapture).toHaveBeenCalledWith("Call the dentist tomorrow", expect.any(Function)),
+  );
   // The page search the line most often means stayed where it was, untouched.
   expect(native.run).not.toHaveBeenCalled();
   await expect.element(screen.getByText("Added “Call the dentist” to Tasks")).toBeVisible();
+});
+
+test("a capture that settles after the line changed leaves the new line alone", async () => {
+  let finishCapture!: (title: string) => void;
+  const capture = new Promise<string>((resolve) => {
+    finishCapture = resolve;
+  });
+  const onCapture = vi.fn((_text: string) => capture);
+  const screen = await render(LauncherPanel, { props: { context, destinations, onCapture } });
+  const input = screen.getByRole("combobox");
+  await input.fill("call anna");
+  await reply("call anna", [search("call anna")]);
+  await userEvent.keyboard("{Alt>}{Enter}{/Alt}");
+  expect(onCapture).toHaveBeenCalledExactlyOnceWith("call anna", expect.any(Function));
+
+  // The line moves on while the first task is still being saved.
+  await input.fill("buy milk");
+  await reply("buy milk", [search("buy milk")]);
+
+  await input.fill("call anna");
+  await reply("call anna", [search("call anna")]);
+  finishCapture("Call Anna");
+  await capture;
+  await tick();
+  // The saved task must not confirm itself over the new line, or mark this
+  // presentation finished and throw the new line away when it is dismissed.
+  await expect.element(screen.getByText("Added “Call Anna” to Tasks")).not.toBeInTheDocument();
 });
 
 test("typing through a selected completion keeps offering it, while Backspace rejects it", async () => {
@@ -1004,7 +1033,9 @@ test("Enter keeps the line as a task from the capture row before the answer arri
     .element(screen.getByRole("option", { name: /call anna/u }))
     .toHaveAttribute("aria-selected", "true");
   await userEvent.keyboard("{Enter}");
-  await vi.waitFor(() => expect(onCapture).toHaveBeenCalledExactlyOnceWith("call anna"));
+  await vi.waitFor(() =>
+    expect(onCapture).toHaveBeenCalledExactlyOnceWith("call anna", expect.any(Function)),
+  );
   await reply("call anna", [search("call anna")]);
   await tick();
   expect(native.run).not.toHaveBeenCalled();

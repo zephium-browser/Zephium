@@ -52,7 +52,7 @@ export function createSearchSurface(options: {
   destinations: Destination[];
   onTool: (tool: ToolKind) => void;
   /** Saves the typed line as a task; resolves to the title saved, or null. */
-  onCapture?: (text: string) => Promise<string | null>;
+  onCapture?: (text: string, current: () => boolean) => Promise<string | null>;
   captureKeys?: string[];
   /** The presentation offers only sites: no destinations and no capture. */
   sitesOnly?: () => boolean;
@@ -60,6 +60,7 @@ export function createSearchSurface(options: {
   const anchored = options.tabId !== null;
 
   let query = $state("");
+  let captureRevision = 0;
   let runRevision = 0;
   let results = $state<SearchResult[]>([]);
   let completion = $state<string | null>(null);
@@ -225,16 +226,23 @@ export function createSearchSurface(options: {
     const startedIn = presentation;
     running = true;
     failed = false;
+    const revision = ++captureRevision;
     try {
-      const title = await keep(text);
-      if (disposed || startedIn !== presentation) return;
+      const title = await keep(
+        text,
+        () => !disposed && startedIn === presentation && revision === captureRevision,
+      );
+      // Editing the line abandons the capture: its confirmation belongs to
+      // words that are no longer there, and marking it finished would throw
+      // away what replaced them when the launcher is dismissed.
+      if (disposed || startedIn !== presentation || revision !== captureRevision) return;
       running = false;
       if (title) {
         captured = title;
         fulfilled = true;
       } else failed = true;
     } catch {
-      if (!disposed && startedIn === presentation) {
+      if (!disposed && startedIn === presentation && revision === captureRevision) {
         running = false;
         failed = true;
       }
@@ -356,6 +364,7 @@ export function createSearchSurface(options: {
   }
 
   function changed(value: string) {
+    captureRevision++;
     runRevision++;
     captured = null;
     // Replacing the selected suffix with another typed character shortens
