@@ -2,12 +2,16 @@ import { matchRange as titleMatchRange } from "$shared/lib/match-range";
 import type { SearchResult, SearchContext } from "$shared/ipc/bindings";
 
 /** Canonical identity of the action a row runs. Selection follows this, not
- *  list position, so an incremental update cannot move the highlight. */
+ *  list position, so an incremental update cannot move the highlight. The kind
+ *  is part of an address row's identity because two rows may run the same
+ *  address: the typed search and a past search of it, or a typed address and
+ *  the page already visited. Sharing one identity made them one row to the
+ *  keyboard, which then could not reach the second. */
 export function resultIdentity(result: SearchResult): string {
   const action = result.action;
   if (action.type === "OpenNote") return `note:${action.id}`;
   if (action.type === "ActivateTab") return `tab:${action.id}`;
-  if (action.type === "OpenUrl") return `url:${action.url}`;
+  if (action.type === "OpenUrl") return `url:${result.kind}:${action.url}`;
   return `command:${action.id}`;
 }
 
