@@ -29,6 +29,7 @@
     origin,
     phase,
     added = false,
+    browsing = false,
     onmeasure,
     onnavigate,
     onback,
@@ -46,6 +47,7 @@
     origin: DOMRect | null;
     phase: "opening" | "shown" | "failed";
     added?: boolean;
+    browsing?: boolean;
     onmeasure: (rect: PaneRect) => void;
     onnavigate: (input: string) => void;
     onback: () => void;
@@ -362,7 +364,7 @@
           ? m.work_pane_added()
           : m.work_pane_add()}</Button
       >
-      <Button size="compact" disabled={!tab} onclick={onopenbrowse}
+      <Button size="compact" disabled={!tab || browsing} onclick={onopenbrowse}
         ><Icon icon={ArrowUpRight01Icon} size={13} />{m.work_env_open_browse()}</Button
       >
       <IconButton icon={Cancel01Icon} label={m.work_pane_close()} onclick={close} />

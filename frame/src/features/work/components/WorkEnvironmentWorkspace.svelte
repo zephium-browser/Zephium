@@ -118,7 +118,7 @@
   import { failureLine, humanPage, regionOf, type HumanPage } from "../lib/work-human";
   import { openOver, type PaneRect } from "../lib/pane-geometry";
   import { organizeExecution, pendingOrganize, elementFor } from "../lib/organize";
-  import { CanvasPlacing } from "../lib/workspace/placing.svelte";
+  import { appendDroppedFile, CanvasPlacing } from "../lib/workspace/placing.svelte";
   import { dropSpot, freeSpot } from "../lib/free-space";
   import { PictureQueue } from "../lib/workspace/pictures.svelte";
   import { environmentResults, type ResultReference } from "../lib/project-environment-results";
@@ -132,6 +132,7 @@
     spaceName,
     currentTabId = null,
     aiEnabled = true,
+    browsing = false,
     onopen,
     onnewtab,
   }: {
@@ -141,6 +142,7 @@
     /** The Space's current tab, so the picker reads like its tab strip. */
     currentTabId?: string | null;
     aiEnabled?: boolean;
+    browsing?: boolean;
     /** Explicit Browse handoff for one Space tab; the pane is the default way to look at a page. */
     onopen: (id: string) => void;
     onnewtab: () => void;
@@ -916,9 +918,7 @@
     },
     at: (x, y) => canvasRef?.flowPosition(x, y) ?? null,
     file: (path) => {
-      const draft = session.composer.trimEnd();
-      if (draft.split(/\s+/u).includes(path)) return;
-      session.composer = draft ? `${draft} ${path}` : path;
+      session.composer = appendDroppedFile(session.composer, path);
     },
   });
   onMount(() => placing.listen());
@@ -2467,6 +2467,7 @@
     onchoosefolder={() => void closeAfterPlacement(placing.chooseFolder())}
     >{#snippet picker()}<WorkTabPicker
         {tabs}
+        {browsing}
         {openTabs}
         onopentabs={(on: boolean) => (openTabs = on)}
         {spaceName}
@@ -3015,6 +3016,7 @@
   {#if pane && cardBounds}
     <BrowserPane
       tab={paneTab}
+      {browsing}
       account={pane.account}
       applied={paneLayout}
       bounds={cardBounds}
