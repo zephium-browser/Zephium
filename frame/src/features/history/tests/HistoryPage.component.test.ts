@@ -107,6 +107,21 @@ test.each([0, 12, 23])("groups visits under the day they happened at %i:30", asy
   await expect.element(page.getByText("Yesterday")).toBeVisible();
 });
 
+test("relabels days when the month changes under the same day number", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 9, 10, 0));
+  serve([visit("Rust Book", 60)]);
+  render(HistoryPage);
+  await expect.element(page.getByText("Rust Book")).toBeVisible();
+  await expect.element(page.getByText("Today")).toBeVisible();
+
+  // A month later with the same day-of-month is a different day.
+  vi.setSystemTime(new Date(2027, 0, 9, 10, 0));
+  document.dispatchEvent(new Event("visibilitychange"));
+
+  await expect.element(page.getByText("Today")).not.toBeInTheDocument();
+});
+
 test("narrows the list to what the reader typed", async () => {
   serve([visit("Rust Book", 60), visit("Release Notes", 120)]);
   render(HistoryPage);
