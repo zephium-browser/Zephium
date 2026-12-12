@@ -144,8 +144,10 @@ test("a comparison reads as a product compare, a cell is corrected in place, and
     .toBeVisible();
   await expect.element(screen.getByRole("rowheader", { name: "Minifigures" })).toBeVisible();
   expect(screen.container.querySelector("th.criterion")?.textContent).not.toContain("Price");
-  // Yes/no reads as glyphs, and the cell's source opens in the pane.
-  expect(screen.container.querySelectorAll('[aria-label="Yes"], [aria-label="No"]').length).toBe(2);
+  // Yes/no reads as glyphs, each mark named in the accessibility tree, and the
+  // cell's source opens in the pane.
+  expect(screen.getByRole("img", { name: "Yes" }).elements()).toHaveLength(1);
+  expect(screen.getByRole("img", { name: "No" }).elements()).toHaveLength(1);
   await screen.getByRole("button", { name: "lego.com", exact: true }).first().click();
   expect(onopen).toHaveBeenCalledWith("https://lego.com/tower-bridge");
   // Correcting one cell commits through the edit path and leaves the rest alone.
@@ -210,6 +212,7 @@ test("a subject opens as a product view with its facts, their sources, and its p
     )
     .toBeVisible();
   await expect.element(screen.getByText("Minifigures", { exact: true })).toBeVisible();
+  expect(screen.getByRole("img", { name: "Yes" }).elements()).toHaveLength(1);
   await screen.getByRole("button", { name: "Open page", exact: true }).click();
   expect(onopen).toHaveBeenCalledWith("https://lego.com/tower-bridge");
   // The page behind the fact is listed once, open, and opens in the pane; the list is the statement.

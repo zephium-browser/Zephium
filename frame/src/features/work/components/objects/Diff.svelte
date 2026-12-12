@@ -71,10 +71,8 @@
   const digits = $derived(
     String(Math.max(...object.hunks.map((hunk) => hunk.newStart + hunk.lines.length), 1)).length,
   );
-  const hidden = $derived(
-    rows.filter((row) => row.kind === "line").length -
-      shown.filter((row) => row.kind === "line").length,
-  );
+  const lines = $derived(rows.filter((row) => row.kind === "line").length);
+  const hidden = $derived(lines - shown.filter((row) => row.kind === "line").length);
 </script>
 
 <section class="diff" aria-label={object.path}>
@@ -114,7 +112,7 @@
       type="button"
       class="all nodrag nopan"
       onclick={() => actions.open?.(object.id)}
-      >{m.work_object_show_all_lines({ count: hidden + LINES })}</button
+      >{m.work_object_show_all_lines({ count: lines })}</button
     >{/if}
 </section>
 

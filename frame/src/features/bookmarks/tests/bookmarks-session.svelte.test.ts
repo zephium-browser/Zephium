@@ -170,6 +170,32 @@ describe("bookmarks session", () => {
     expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "list", folder: null });
   });
 
+  it("keeps a long search within the bytes native accepts", async () => {
+    vi.useFakeTimers();
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    // Native refuses a query past MAX_QUERY_BYTES (512) UTF-8 bytes, so an
+    // over-long one comes back as an error instead of results.
+    native.call.mockImplementation((_profile: string, call: { kind: string; query?: string }) =>
+      Promise.resolve(
+        call.kind === "search" && new TextEncoder().encode(call.query ?? "").length > 512
+          ? { kind: "error", error: "invalid" }
+          : { kind: "results", items: [] },
+      ),
+    );
+    session.search("é".repeat(600));
+    await vi.advanceTimersByTimeAsync(200);
+    const sent = (native.call.mock.lastCall?.[1] as { query: string }).query;
+    expect(sent).toBe("é".repeat(256));
+    expect(new TextEncoder().encode(sent).length).toBeLessThanOrEqual(512);
+    // Cutting at a fixed length would leave half an emoji behind.
+    session.search("a".repeat(511) + "😀".repeat(3));
+    await vi.advanceTimersByTimeAsync(200);
+    const clipped = (native.call.mock.lastCall?.[1] as { query: string }).query;
+    expect(new TextDecoder().decode(new TextEncoder().encode(clipped))).toBe(clipped);
+    expect(session.error).toBeNull();
+  });
+
   it("does not search twice when a write settles during the search pause", async () => {
     vi.useFakeTimers();
     const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
