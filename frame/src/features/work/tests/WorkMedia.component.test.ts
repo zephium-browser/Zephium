@@ -2,6 +2,9 @@ import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
+import { flushSync } from "svelte";
+import { fromStore, writable } from "svelte/store";
+import { canvasFar } from "../lib/canvas-context";
 import MediaCard from "../components/cards/MediaCard.svelte";
 import WorkMediaPicker from "../components/WorkMediaPicker.svelte";
 import type { CanvasItem } from "../lib/canvas-model";
@@ -27,17 +30,27 @@ const image: MediaAssetV1 = {
   height: 48,
 };
 
+const item: CanvasItem = {
+  id: "m1",
+  title: "keyboard.png",
+  kind: "Image",
+  type: "media",
+  detail: "image/png",
+  status: "",
+  media: { profile, asset: image },
+};
+const pdf: CanvasItem = {
+  ...item,
+  title: "spec.pdf",
+  kind: "PDF",
+  media: {
+    profile,
+    asset: { ...image, kind: "pdf", mime: "application/pdf", name: "spec.pdf" },
+  },
+};
+
 test("an image card previews through the media route and a file card shows its shape", async () => {
   await page.viewport(900, 600);
-  const item: CanvasItem = {
-    id: "m1",
-    title: "keyboard.png",
-    kind: "Image",
-    type: "media",
-    detail: "image/png",
-    status: "",
-    media: { profile, asset: image },
-  };
   const screen = await render(MediaCard, { item, selected: false });
   const img = screen.container.querySelector("img")!;
   expect(img.getAttribute("src")).toMatch(/zephium-media(:\/\/localhost|\.localhost)\//);
@@ -45,21 +58,40 @@ test("an image card previews through the media route and a file card shows its s
   expect(img.getAttribute("alt")).toBe("keyboard.png");
   await expect.element(screen.getByText("2 KB")).toBeVisible();
   await screen.unmount();
-  const file = await render(MediaCard, {
-    item: {
-      ...item,
-      title: "spec.pdf",
-      kind: "PDF",
-      media: {
-        profile,
-        asset: { ...image, kind: "pdf", mime: "application/pdf", name: "spec.pdf" },
-      },
-    },
-    selected: false,
-  });
+  const file = await render(MediaCard, { item: pdf, selected: false });
   expect(file.container.querySelector("img")).toBeNull();
   await expect.element(file.getByText("application/pdf")).toBeVisible();
   await file.unmount();
+});
+
+test("a missing thumbnail does not hide another size or mark a replacement PDF as missing", async () => {
+  const far = writable(false);
+  const scale = fromStore(far);
+  const zoom = {
+    get far() {
+      return scale.current;
+    },
+  };
+  const screen = await render(MediaCard, {
+    props: { item, selected: false },
+    context: new Map([[canvasFar, zoom]]),
+  });
+  const preview = () => screen.container.querySelector("img");
+  expect(preview()?.getAttribute("src")).toContain("?w=480");
+  const first = preview()!;
+  flushSync(() => first.dispatchEvent(new Event("error")));
+  expect(preview()).toBeNull();
+  await screen.rerender({ selected: true });
+  expect(preview()).toBeNull();
+  flushSync(() => far.set(true));
+  expect(preview()?.getAttribute("src")).toContain("?w=240");
+  flushSync(() => first.dispatchEvent(new Event("error")));
+  expect(preview()?.getAttribute("src")).toContain("?w=240");
+  flushSync(() => preview()!.dispatchEvent(new Event("error")));
+  expect(screen.container.textContent).toContain("The stored file is missing.");
+  await screen.rerender({ item: pdf });
+  expect(screen.container.textContent).toContain("application/pdf");
+  expect(screen.container.textContent).not.toContain("The stored file is missing.");
 });
 
 test("the media tool lists the profile's media, imports through the native dialog, and attaches the result", async () => {

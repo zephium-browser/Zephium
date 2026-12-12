@@ -121,6 +121,7 @@ export class NoteSession {
   #epoch = 0;
   /** Increments whenever a different note, or a fresh load, is in the editor. */
   #document = 0;
+  #refreshRequest = 0;
   #active = false;
   #lifetime = new AbortController();
   #stop: (() => void) | null = null;
@@ -346,8 +347,17 @@ export class NoteSession {
 
   /** Reads the open note again after another app changed it. */
   async #refresh(id: string): Promise<void> {
+    const request = ++this.#refreshRequest;
+    const document = this.#document;
     const result = await this.#call({ kind: "get", id });
-    if (result.kind !== "record" || this.note?.id !== id || this.saveState !== "saved") return;
+    if (
+      request !== this.#refreshRequest ||
+      document !== this.#document ||
+      result.kind !== "record" ||
+      this.note?.id !== id ||
+      this.saveState !== "saved"
+    )
+      return;
     if (result.record.summary.revision === this.#base) return;
     this.#load(result.record);
   }

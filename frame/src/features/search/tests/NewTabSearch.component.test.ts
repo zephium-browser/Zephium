@@ -332,6 +332,36 @@ test("Escape puts the list away, then clears the field", async () => {
   await expect.element(input).toHaveValue("");
 });
 
+test("an arrow after Escape brings the list back instead of moving a hidden selection", async () => {
+  const screen = await mount({ tabId: "tab" });
+  const input = screen.getByRole("combobox");
+  await input.fill("rust");
+  const context = await reply("rust", [search("rust"), tab("Rust docs", "two")]);
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => screen.container.querySelector(".sheet")).toBeNull();
+
+  // The field kept its text, so an arrow still belongs to the list: it comes
+  // back showing the row it moved to, and Enter runs that row, not a hidden one.
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.poll(() => screen.container.querySelector(".sheet")).not.toBeNull();
+  await expect
+    .element(screen.getByRole("option", { name: /Rust docs/u }))
+    .toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => screen.container.querySelector(".sheet")).toBeNull();
+  const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+  try {
+    await userEvent.keyboard("{ArrowDown}");
+    await vi.waitFor(() => expect(scroll).toHaveBeenCalledWith({ block: "nearest" }));
+  } finally {
+    scroll.mockRestore();
+  }
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(native.run).toHaveBeenCalledExactlyOnceWith(tab("Rust docs", "two").action, context),
+  );
+});
+
 test("the empty state waits for every provider before claiming nothing matched", async () => {
   const screen = await mount({ tabId: "tab" });
   await screen.getByRole("combobox").fill("zzz");

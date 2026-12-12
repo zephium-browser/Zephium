@@ -135,6 +135,33 @@ test("a change made elsewhere reloads a note with nothing unsaved", async () => 
   expect(session.note!.source).toBe("# Shared\n\nFrom another app");
 });
 
+test("a slow refresh cannot replace a note reopened since", async () => {
+  const session = await started();
+  const note = server.seed("# First\n");
+  await session.open(note.id);
+  let release!: () => void;
+  const gate = new Promise<void>((done) => (release = done));
+  let gated = false;
+  host.call = async (profile, call) => {
+    const reply = await server.call(profile, call);
+    if (gated && call.kind === "get" && call.id === note.id) {
+      gated = false;
+      await gate;
+    }
+    return reply;
+  };
+  gated = true;
+  server.editOnDisk(note.id, "# Second\n");
+  await settle(10);
+  await session.close();
+  await session.open(note.id);
+  server.editOnDisk(note.id, "# Third\n");
+  await settle(20);
+  release();
+  await settle(20);
+  expect(session.note?.source).toBe("# Third\n");
+});
+
 test("the browser's own saves do not reload the editor", async () => {
   const session = await started();
   const note = server.seed("# Mine\n");
@@ -425,4 +452,26 @@ test("a save keeps the list's order unless the note has moved in it", async () =
   session.edit("# Older\n\nrevived");
   await settle(1300);
   expect(session.items.map((item) => item.title)).toEqual(["Older", "Newer"]);
+});
+
+test("the newest external refresh wins even when the first reply arrives first", async () => {
+  const session = await started();
+  const note = server.seed("# First\n");
+  await session.open(note.id);
+  const releases: Array<() => void> = [];
+  host.call = async (profile, call) => {
+    const reply = await server.call(profile, call);
+    if (call.kind === "get") await new Promise<void>((done) => releases.push(done));
+    return reply;
+  };
+  server.editOnDisk(note.id, "# Second\n");
+  await settle(10);
+  server.editOnDisk(note.id, "# Third\n");
+  await settle(10);
+  expect(releases).toHaveLength(2);
+  releases[0]!();
+  await settle(10);
+  releases[1]!();
+  await settle(10);
+  expect(session.note?.source).toBe("# Third\n");
 });
