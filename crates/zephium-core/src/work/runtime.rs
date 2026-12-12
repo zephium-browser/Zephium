@@ -1016,6 +1016,9 @@ pub mod read_note {
         "The page did not become ready within its loading window";
     pub const SLOW_SITE: &str =
         "The site is slowing us down; the page did not become ready after two attempts";
+    /// A failed claim or first admission is known to have written nothing.
+    pub const JOURNAL_ADMISSION_REFUSED: &str =
+        "Work could not save the page task in local storage, so the task did not start";
     /// Live and interrupted page runs kept for recovery fill Work storage.
     pub const WORK_STORAGE: &str =
         "Work storage needs attention: too many interrupted page runs are waiting for review";
