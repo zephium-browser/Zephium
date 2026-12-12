@@ -182,6 +182,3 @@ export function seedVars(spec: ThemeSpec, contrast: number): Record<string, stri
   }
   return vars;
 }
-
-export const sameSpec = (a: ThemeSpec, b: ThemeSpec) =>
-  serializeTheme({ ...a, from: undefined }) === serializeTheme({ ...b, from: undefined });
