@@ -8,6 +8,8 @@ import { emitNativeEvent } from "$shared/testing/native-events";
 import { tabFixture, revision, spaceFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
+import { uiCommands } from "$domain/ui-commands";
+import * as notices from "$session/notice.svelte";
 import Shell from "../Shell.svelte";
 
 const native = vi.hoisted(() => ({
@@ -32,8 +34,11 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 afterEach(() => {
+  const notice = notices.notice();
+  if (notice) notices.dismiss(notice.id);
   surface.dispose();
   tabs.dispose();
+  uiCommands.dispose();
   vi.clearAllMocks();
 });
 
@@ -120,6 +125,30 @@ test("Settings takes the whole column and returns to the same web tab", async ()
   expect(screen.container.querySelector<HTMLInputElement>("[data-zephium-address]")?.value).toBe(
     "example.com",
   );
+});
+
+test("shows a notice when a profile launch fails", async () => {
+  await surface.init();
+  await tabs.init();
+  await uiCommands.init();
+  const tab = tabFixture();
+  emitNativeEvent("itemsChanged", {
+    projection_revision: revision(46),
+    profile: null,
+    spaces: [],
+    active_space_id: null,
+    nodes: [],
+    tabs: [tab],
+    active: tab.id,
+    split_group: null,
+  });
+  const screen = await render(Shell);
+
+  emitNativeEvent("uiCommand", "profile.open-failed");
+
+  await expect
+    .element(screen.getByRole("status"))
+    .toHaveTextContent("That didn’t work. Try again.");
 });
 
 test("Work keeps the column as the rail of tabs, and a tab chosen there opens over the canvas", async () => {
