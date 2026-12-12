@@ -4938,27 +4938,51 @@ fn menu_popup_anchor(x: f64, y: f64, width: f64, height: f64) -> Option<LogicalP
     Some(LogicalPosition::new(x, y))
 }
 
+fn window_menu_popup_anchor(
+    caller: &WebviewWindow,
+    x: f64,
+    y: f64,
+) -> Option<LogicalPosition<f64>> {
+    let size = caller.inner_size().ok()?;
+    let window_scale = caller.scale_factor().ok()?;
+    #[cfg(target_os = "windows")]
+    let frame_scale = platform::imp::frame_scale_factor(caller).unwrap_or(window_scale);
+    #[cfg(not(target_os = "windows"))]
+    let frame_scale = window_scale;
+    scaled_menu_anchor(x, y, size, frame_scale, window_scale)
+}
+
+// The frame supplies CSS pixels. The native menu consumes window DIPs.
+fn scaled_menu_anchor(
+    x: f64,
+    y: f64,
+    size: tauri::PhysicalSize<u32>,
+    frame_scale: f64,
+    window_scale: f64,
+) -> Option<LogicalPosition<f64>> {
+    if !frame_scale.is_finite()
+        || frame_scale <= 0.0
+        || !window_scale.is_finite()
+        || window_scale <= 0.0
+    {
+        return None;
+    }
+    let ratio = frame_scale / window_scale;
+    menu_popup_anchor(
+        x * ratio,
+        y * ratio,
+        f64::from(size.width) / window_scale,
+        f64::from(size.height) / window_scale,
+    )
+}
+
 #[tauri::command]
 #[specta::specta]
 fn menu_popup(caller: WebviewWindow, app: tauri::AppHandle, x: f64, y: f64) -> bool {
     if !authorize(&caller, CallerPolicy::Main, "menu_popup") {
         return false;
     }
-    let Ok(inner_size) = caller.inner_size() else {
-        return false;
-    };
-    let Ok(scale_factor) = caller.scale_factor() else {
-        return false;
-    };
-    if !scale_factor.is_finite() || scale_factor <= 0.0 {
-        return false;
-    }
-    let Some(anchor) = menu_popup_anchor(
-        x,
-        y,
-        f64::from(inner_size.width) / scale_factor,
-        f64::from(inner_size.height) / scale_factor,
-    ) else {
+    let Some(anchor) = window_menu_popup_anchor(&caller, x, y) else {
         return false;
     };
     let keymap = keymap_overrides(&app);
@@ -4983,21 +5007,7 @@ fn add_menu_popup(
     if !authorize(&caller, CallerPolicy::Main, "add_menu_popup") {
         return false;
     }
-    let Ok(inner_size) = caller.inner_size() else {
-        return false;
-    };
-    let Ok(scale_factor) = caller.scale_factor() else {
-        return false;
-    };
-    if !scale_factor.is_finite() || scale_factor <= 0.0 {
-        return false;
-    }
-    let Some(anchor) = menu_popup_anchor(
-        x,
-        y,
-        f64::from(inner_size.width) / scale_factor,
-        f64::from(inner_size.height) / scale_factor,
-    ) else {
+    let Some(anchor) = window_menu_popup_anchor(&caller, x, y) else {
         return false;
     };
     let keymap = keymap_overrides(&app);
@@ -5613,21 +5623,7 @@ fn tab_menu_popup(
     let Some(item) = ItemId::parse(&id) else {
         return false;
     };
-    let Ok(inner_size) = caller.inner_size() else {
-        return false;
-    };
-    let Ok(scale_factor) = caller.scale_factor() else {
-        return false;
-    };
-    if !scale_factor.is_finite() || scale_factor <= 0.0 {
-        return false;
-    }
-    let Some(anchor) = menu_popup_anchor(
-        x,
-        y,
-        f64::from(inner_size.width) / scale_factor,
-        f64::from(inner_size.height) / scale_factor,
-    ) else {
+    let Some(anchor) = window_menu_popup_anchor(&caller, x, y) else {
         return false;
     };
     let capture = match context.capture.as_deref() {
@@ -5663,21 +5659,7 @@ fn bookmark_menu_popup(
     if !authorize(&caller, CallerPolicy::Main, "bookmark_menu_popup") {
         return false;
     }
-    let Ok(inner_size) = caller.inner_size() else {
-        return false;
-    };
-    let Ok(scale_factor) = caller.scale_factor() else {
-        return false;
-    };
-    if !scale_factor.is_finite() || scale_factor <= 0.0 {
-        return false;
-    }
-    let Some(anchor) = menu_popup_anchor(
-        x,
-        y,
-        f64::from(inner_size.width) / scale_factor,
-        f64::from(inner_size.height) / scale_factor,
-    ) else {
+    let Some(anchor) = window_menu_popup_anchor(&caller, x, y) else {
         return false;
     };
     let Ok(menu) = build_bookmark_menu(&app, folder) else {
@@ -5861,21 +5843,7 @@ fn extension_button_menu_popup(
     {
         return false;
     }
-    let Ok(inner_size) = caller.inner_size() else {
-        return false;
-    };
-    let Ok(scale_factor) = caller.scale_factor() else {
-        return false;
-    };
-    if !scale_factor.is_finite() || scale_factor <= 0.0 {
-        return false;
-    }
-    let Some(anchor) = menu_popup_anchor(
-        x,
-        y,
-        f64::from(inner_size.width) / scale_factor,
-        f64::from(inner_size.height) / scale_factor,
-    ) else {
+    let Some(anchor) = window_menu_popup_anchor(&caller, x, y) else {
         return false;
     };
     let Some(rows) = extension_button_menu_rows(&install_id, &entries, true) else {
@@ -5904,21 +5872,7 @@ fn sidebar_menu_popup(
     if !authorize(&caller, CallerPolicy::Main, "sidebar_menu_popup") {
         return false;
     }
-    let Ok(inner_size) = caller.inner_size() else {
-        return false;
-    };
-    let Ok(scale_factor) = caller.scale_factor() else {
-        return false;
-    };
-    if !scale_factor.is_finite() || scale_factor <= 0.0 {
-        return false;
-    }
-    let Some(anchor) = menu_popup_anchor(
-        x,
-        y,
-        f64::from(inner_size.width) / scale_factor,
-        f64::from(inner_size.height) / scale_factor,
-    ) else {
+    let Some(anchor) = window_menu_popup_anchor(&caller, x, y) else {
         return false;
     };
     let keymap = keymap_overrides(&app);
@@ -5951,21 +5905,7 @@ fn chrome_menu_popup(
     if !authorize(&caller, CallerPolicy::Main, "chrome_menu_popup") {
         return false;
     }
-    let Ok(inner_size) = caller.inner_size() else {
-        return false;
-    };
-    let Ok(scale_factor) = caller.scale_factor() else {
-        return false;
-    };
-    if !scale_factor.is_finite() || scale_factor <= 0.0 {
-        return false;
-    }
-    let Some(anchor) = menu_popup_anchor(
-        x,
-        y,
-        f64::from(inner_size.width) / scale_factor,
-        f64::from(inner_size.height) / scale_factor,
-    ) else {
+    let Some(anchor) = window_menu_popup_anchor(&caller, x, y) else {
         return false;
     };
     let keymap = keymap_overrides(&app);
@@ -5981,21 +5921,7 @@ fn profile_menu_popup(caller: WebviewWindow, app: tauri::AppHandle, x: f64, y: f
     if !authorize(&caller, CallerPolicy::Main, "profile_menu_popup") {
         return false;
     }
-    let Ok(inner_size) = caller.inner_size() else {
-        return false;
-    };
-    let Ok(scale_factor) = caller.scale_factor() else {
-        return false;
-    };
-    if !scale_factor.is_finite() || scale_factor <= 0.0 {
-        return false;
-    }
-    let Some(anchor) = menu_popup_anchor(
-        x,
-        y,
-        f64::from(inner_size.width) / scale_factor,
-        f64::from(inner_size.height) / scale_factor,
-    ) else {
+    let Some(anchor) = window_menu_popup_anchor(&caller, x, y) else {
         return false;
     };
     let keymap = keymap_overrides(&app);
@@ -6012,21 +5938,7 @@ fn tools_menu_popup(caller: WebviewWindow, app: tauri::AppHandle, x: f64, y: f64
     if !authorize(&caller, CallerPolicy::Main, "tools_menu_popup") {
         return false;
     }
-    let Ok(inner_size) = caller.inner_size() else {
-        return false;
-    };
-    let Ok(scale_factor) = caller.scale_factor() else {
-        return false;
-    };
-    if !scale_factor.is_finite() || scale_factor <= 0.0 {
-        return false;
-    }
-    let Some(anchor) = menu_popup_anchor(
-        x,
-        y,
-        f64::from(inner_size.width) / scale_factor,
-        f64::from(inner_size.height) / scale_factor,
-    ) else {
+    let Some(anchor) = window_menu_popup_anchor(&caller, x, y) else {
         return false;
     };
     let keymap = keymap_overrides(&app);
@@ -8144,6 +8056,8 @@ fn finish_browser_setup(
         engine.notify_runtime_restart_required();
     }
 
+    #[cfg(target_os = "windows")]
+    platform::imp::watch_window_scale(&window, shell.callback_handle());
     let initial = platform::imp::content_size(&window).unwrap_or_else(|| inner_logical(&window));
     shell.dispatch(Command::SetWindowSize(initial));
     shell.dispatch(Command::SetWindowFocused(
@@ -8251,6 +8165,8 @@ fn finish_browser_setup(
                         // dropped paths and the drop point in CSS pixels; the
                         // frame admits each path through the folder policy.
                         let scale = resize_window.scale_factor().unwrap_or(1.0);
+                        #[cfg(target_os = "windows")]
+                        let scale = platform::imp::frame_scale_factor(&resize_window).unwrap_or(scale);
                         let logical = position.to_logical::<f64>(scale);
                         let paths: Vec<String> = paths
                             .iter()
@@ -9612,6 +9528,30 @@ mod tests {
     }
 
     #[test]
+    fn menu_anchors_use_the_frame_grid_and_stay_inside_the_client_area() {
+        use super::scaled_menu_anchor;
+        let client = tauri::PhysicalSize::new(1200, 900);
+        assert_eq!(
+            scaled_menu_anchor(100.0, 32.0, client, 1.5, 1.5),
+            Some(tauri::LogicalPosition::new(100.0, 32.0))
+        );
+        assert_eq!(
+            scaled_menu_anchor(100.0, 32.0, client, 1.875, 1.5),
+            Some(tauri::LogicalPosition::new(125.0, 40.0))
+        );
+        assert_eq!(
+            scaled_menu_anchor(640.0, 480.0, client, 1.875, 1.5),
+            Some(tauri::LogicalPosition::new(800.0, 600.0))
+        );
+        assert_eq!(scaled_menu_anchor(641.0, 10.0, client, 1.875, 1.5), None);
+        assert_eq!(scaled_menu_anchor(10.0, 481.0, client, 1.875, 1.5), None);
+        for bad in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+            assert_eq!(scaled_menu_anchor(10.0, 5.0, client, bad, 1.0), None);
+            assert_eq!(scaled_menu_anchor(10.0, 5.0, client, 1.0, bad), None);
+        }
+    }
+
+    #[test]
     fn native_menu_anchor_accepts_only_finite_window_local_coordinates() {
         assert_eq!(
             super::menu_popup_anchor(12.5, 40.0, 800.0, 600.0),
@@ -9684,7 +9624,7 @@ mod tests {
             .expect("bounded add-menu popup command");
 
         assert!(command.contains(r#"CallerPolicy::Main, "add_menu_popup""#));
-        assert!(command.contains("menu_popup_anchor("));
+        assert!(command.contains("window_menu_popup_anchor(&caller, x, y)"));
         assert!(command.contains("build_add_menu(&app, &keymap, can_split)"));
         assert!(command.contains("caller.popup_menu_at(&menu, anchor)"));
         assert!(!command.contains("cursor_position"));
@@ -9753,7 +9693,7 @@ mod tests {
         assert!(command.contains(r#"CallerPolicy::Main, "tab_menu_popup""#));
         assert!(command.contains("bounded(&id, MAX_ITEM_ID_BYTES)"));
         assert!(command.contains("ItemId::parse(&id)"));
-        assert!(command.contains("menu_popup_anchor("));
+        assert!(command.contains("window_menu_popup_anchor(&caller, x, y)"));
         assert!(command.contains("caller.popup_menu_at(&menu, anchor)"));
         assert!(!command.contains("cursor_position"));
         assert!(!command.contains("popup_menu(&menu)"));

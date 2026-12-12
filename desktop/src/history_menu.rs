@@ -85,18 +85,7 @@ pub(crate) async fn history_menu_popup(
     let Some(item) = ItemId::parse(&id) else {
         return false;
     };
-    let (Ok(inner_size), Ok(scale_factor)) = (caller.inner_size(), caller.scale_factor()) else {
-        return false;
-    };
-    if !scale_factor.is_finite() || scale_factor <= 0.0 {
-        return false;
-    }
-    let Some(anchor) = menu_popup_anchor(
-        x,
-        y,
-        f64::from(inner_size.width) / scale_factor,
-        f64::from(inner_size.height) / scale_factor,
-    ) else {
+    let Some(anchor) = window_menu_popup_anchor(&caller, x, y) else {
         return false;
     };
     let (send, receive) = tokio::sync::oneshot::channel();
