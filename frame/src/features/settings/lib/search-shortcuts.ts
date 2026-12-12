@@ -21,7 +21,8 @@ export function shortcutKeywords(value: string, id: string, entries: readonly Se
       .filter((entry) => entry.id !== id)
       .flatMap((entry) => entry.keywords.map((key) => key.toLowerCase())),
   );
-  if (keywords.length > 8 || keywords.some((key) => !/^[a-z0-9_-]{1,32}$/iu.test(key))) return null;
+  if (keywords.length > 8 || keywords.some((key) => !/^[a-zA-Z0-9_-]{1,32}$/u.test(key)))
+    return null;
   for (const key of keywords) {
     if (used.has(key.toLowerCase())) return null;
     used.add(key.toLowerCase());
@@ -58,7 +59,7 @@ export function customShortcut(
       url.username ||
       url.password ||
       reservedHost(url.hostname) ||
-      url.hash ||
+      template.includes("#") ||
       url.hostname.includes("zephium-query") ||
       !(url.pathname.includes("zephium-query") || url.search.includes("zephium-query"))
     )

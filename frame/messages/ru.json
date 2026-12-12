@@ -475,7 +475,7 @@
   "pref_search_history": "Учитывать историю просмотра",
   "pref_search_history_help": "Находите страницы, которые вы открывали раньше.",
   "pref_search_engines": "Поисковые системы",
-  "pref_search_engines_help": "Добавьте систему по адресу поиска с %s.",
+  "pref_search_engines_help": "Укажите HTTPS-адрес поиска с {template} в строке запроса.",
   "pref_search_shortcuts": "Быстрый поиск по сайтам",
   "pref_search_shortcuts_help": "Ищите на сайте по короткому ключевому слову.",
   "pref_privacy_blocking": "Защита от рекламы и трекеров",
