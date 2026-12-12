@@ -329,6 +329,8 @@ export class TaskSession {
   #stop: (() => void) | null = null;
   #refreshTimer: ReturnType<typeof setTimeout> | undefined;
   #overviewTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The newest totals request: a slower, older answer may not replace it. */
+  #overview = 0;
   #observeTimer: ReturnType<typeof setTimeout> | undefined;
   #observed = new SvelteSet<string>();
   /** Another host's newest change to a task, seen while this session's own
@@ -1181,10 +1183,14 @@ export class TaskSession {
   #scheduleOverview() {
     if (!this.#active) return;
     clearTimeout(this.#overviewTimer);
+    const generation = ++this.#overview;
     this.#overviewTimer = setTimeout(async () => {
       const epoch = this.#epoch;
       const response = await this.#call({ kind: "task_overview", today: this.day || localDay() });
-      if (epoch !== this.#epoch || response.kind !== "task_overview") return;
+      // Two refreshes can be asked for before the first answers; the older
+      // answer describes an older state and may not put its counts back.
+      if (epoch !== this.#epoch || generation !== this.#overview) return;
+      if (response.kind !== "task_overview") return;
       this.counts = response.counts;
       this.lists = response.lists;
     }, REFRESH_DEBOUNCE_MS);
