@@ -209,7 +209,7 @@ impl Driver {
                 source_id: 1,
             },
             link_destination: None,
-            origin: format!("file://{}", command.cwd),
+            origin: zephium_core::file_url::origin(&command.cwd),
             role: "command".into(),
             truncated: command.truncated,
             text: command.text.clone(),
