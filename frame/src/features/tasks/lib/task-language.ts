@@ -238,6 +238,13 @@ const PRIORITY: Record<string, TaskPriority> = {
   low: "low",
 };
 
+/** A priority word by its own name only: "!constructor" is text, not the
+ *  inherited member a plain object lookup would find. */
+function priorityOf(word: string): TaskPriority | null {
+  const name = word.toLowerCase();
+  return Object.hasOwn(PRIORITY, name) ? PRIORITY[name]! : null;
+}
+
 const squash = (value: string) => value.toLocaleLowerCase().replace(/[\s_-]+/gu, "");
 
 /** `#list`: an exact name first, then a prefix only one list starts with. */
@@ -272,10 +279,13 @@ export function parseTokens(
   for (const word of input.split(/(\s+)/u)) {
     const sigil = word[0];
     const body = word.slice(1);
-    if (sigil === "!" && !skip.has("priority") && PRIORITY[body.toLowerCase()]) {
-      found.priority = PRIORITY[body.toLowerCase()]!;
-      found.matched.priority = word;
-      continue;
+    if (sigil === "!" && !skip.has("priority")) {
+      const priority = priorityOf(body);
+      if (priority !== null) {
+        found.priority = priority;
+        found.matched.priority = word;
+        continue;
+      }
     }
     if (sigil === "#" && !skip.has("list")) {
       const list = findList(body, lists);

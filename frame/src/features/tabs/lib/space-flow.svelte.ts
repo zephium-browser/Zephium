@@ -44,10 +44,11 @@ export class SpaceFlow {
       });
     });
 
-    // A space deleted from under its editor leaves the flow.
+    // A space deleted from under its editor leaves the flow, giving the
+    // focus the editor held back to the control that opened it.
     $effect(() => {
       if (this.editingId !== null && this.editing === null && this.making === null)
-        untrack(() => this.dismiss());
+        untrack(() => this.dismiss(true));
     });
 
     // A menu asked for this before there was room for it.
