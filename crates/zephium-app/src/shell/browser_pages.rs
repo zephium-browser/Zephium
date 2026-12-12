@@ -274,6 +274,14 @@ impl Shell {
             );
         }
 
+        let Some(revision) = self.browser_return_revision.checked_add(1) else {
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        };
+        // Retiring a URL pane closes its temporary tab. Both chrome and the
+        // return check must see the tabs and splits that survive that close.
+        if self.retire_work_pane() {
+            let _ = self.relayout();
+        }
         let Some(items) = self.items_snapshot() else {
             return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
         };
@@ -283,15 +291,7 @@ impl Shell {
         else {
             return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
         };
-        let Some(revision) = self.browser_return_revision.checked_add(1) else {
-            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
-        };
         self.browser_return_revision = revision;
-        // The pane's page must leave the native stage before Browse chrome is
-        // restored underneath it.
-        if self.retire_work_pane() {
-            let _ = self.relayout();
-        }
         self.browser_return = Some(PendingBrowserReturn {
             revision,
             window,
