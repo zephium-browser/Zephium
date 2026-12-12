@@ -126,6 +126,12 @@ test("a popup chosen from the rail menu holds the column out until it closes", a
   window.dispatchEvent(new CustomEvent("zephium:popover-closed"));
   expect(attention.wanted()).toBe(false);
 
+  native.actions = [{ ...menuAction(true), enabled: false }];
+  emitNativeEvent("uiCommand", "extension.action=install-a");
+  await Promise.resolve();
+  expect(native.invoke).toHaveBeenCalledTimes(1);
+  expect(attention.wanted()).toBe(false);
+
   // An action that dispatches instead of presenting a popup holds nothing.
   native.actions = [menuAction(false)];
   emitNativeEvent("uiCommand", "extension.action=install-a");

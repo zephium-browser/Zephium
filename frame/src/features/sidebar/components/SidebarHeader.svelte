@@ -97,7 +97,7 @@
       const action = extensions
         .activeActions(profile, tab)
         .find((candidate) => candidate.runtime.install_id === id);
-      if (profile === null || tab === null || !action || !menuAnchor) return;
+      if (profile === null || tab === null || !action?.enabled || !menuAnchor) return;
       if (action.presents_popup) holdWhilePopupOpen();
       void extensions.invoke(profile, tab, action, menuAnchor);
     });
