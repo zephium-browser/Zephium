@@ -64,3 +64,20 @@ test("a read that started before a change cannot replace the change's answer", a
   expect(session.memories.map((row) => row.id)).toEqual(["kept"]);
   session.dispose();
 });
+
+test("a late write cannot replace a different search", async () => {
+  const answers: Array<(response: WorkMemoryResponseV1) => void> = [];
+  host.memories = () => new Promise((done) => answers.push(done));
+  const session = new WorkMemorySession(profile);
+  const changed = session.change({ kind: "forget_all" });
+  const reading = session.search("new");
+  await vi.waitFor(() => expect(answers).toHaveLength(2));
+  answers[1]!(answer([memory("new", "new")]));
+  await reading;
+  answers[0]!(answer([memory("old", "old")]));
+  expect(await changed).toBe(true);
+  expect(session.memories[0]?.id).toBe("new");
+  await vi.waitFor(() => expect(answers).toHaveLength(3));
+  answers[2]!(answer([]));
+  session.dispose();
+});

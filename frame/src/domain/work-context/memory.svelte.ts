@@ -51,11 +51,12 @@ export class WorkMemorySession {
   async change(change: WorkMemoryChangeV1) {
     if (this.busy) return false;
     this.busy = true;
-    // A read asked before this change answers with the list it had then.
-    this.reads++;
+    const query = this.query;
     const generation = this.generation;
-    const ok = await this.settle(generation, () =>
-      commands.workChangeMemory(this.profile, this.query, change),
+    const ok = await this.settle(
+      generation,
+      () => commands.workChangeMemory(this.profile, query, change),
+      query,
     );
     if (generation === this.generation) this.busy = false;
     return ok && !this.refused;
@@ -68,6 +69,7 @@ export class WorkMemorySession {
     return this.settle(
       generation,
       () => commands.workMemories(this.profile, query),
+      query,
       () => read === this.reads,
     );
   }
@@ -75,10 +77,11 @@ export class WorkMemorySession {
   private async settle(
     generation: number,
     request: () => Promise<WorkMemoryResponseV1>,
-    current: () => boolean = () => true,
+    query: WorkMemoryQueryV1,
+    current?: () => boolean,
   ) {
     const response = await observe(Promise.resolve().then(request), TIMEOUT, this.lifetime.signal);
-    if (generation !== this.generation || !current()) return false;
+    if (generation !== this.generation || (current && !current())) return false;
     if (
       response.state !== "received" ||
       response.value.version !== 1 ||
@@ -87,6 +90,14 @@ export class WorkMemorySession {
     ) {
       this.unavailable = true;
       return false;
+    }
+    if (!current) {
+      this.refused = response.value.refused;
+      if (query !== this.query) {
+        if (!this.refused) void this.refresh();
+        return true;
+      }
+      if (!this.refused) this.reads++;
     }
     this.unavailable = false;
     this.loaded = true;
