@@ -31,7 +31,9 @@
     view = next;
     const root = content;
     requestAnimationFrame(() =>
-      root?.querySelector<HTMLElement>(next === "tabs" ? ".tab" : ".into")?.focus(),
+      root
+        ?.querySelector<HTMLElement>(next === "tabs" ? ".tab:not([data-disabled])" : ".into")
+        ?.focus(),
     );
   }
 
@@ -49,7 +51,9 @@
       .filter((tab) => tab.id !== session.tab && web(tab.url))
       .slice(0, 24),
   );
-  const canPick = $derived(!!session.status?.can_pick && session.picking === null);
+  const canChooseTab = $derived(
+    others.some((tab) => session.canAttachTab || session.others.includes(tab.id)),
+  );
 </script>
 
 <DropdownMenu.Root
@@ -76,20 +80,20 @@
       {#if view === "root"}
         <DropdownMenu.Item
           class="ui-menu-item"
-          disabled={!session.attachable || session.pageAttached}
+          disabled={!session.attachable || session.pageAttached || session.attachmentsFull}
           onSelect={() => (session.pageOff = false)}
         >
           <span class="ui-menu-icon" aria-hidden="true"><Icon icon={Globe02Icon} size={15} /></span
           >{m.assist_attach_page()}
         </DropdownMenu.Item>
-        <DropdownMenu.Item class="ui-menu-item" disabled={!canPick} onSelect={onpick}>
+        <DropdownMenu.Item class="ui-menu-item" disabled={!session.canPick} onSelect={onpick}>
           <span class="ui-menu-icon" aria-hidden="true"><Icon icon={Target02Icon} size={15} /></span
           >{m.assist_pick()}
         </DropdownMenu.Item>
         <DropdownMenu.Separator class="ui-menu-separator" />
         <DropdownMenu.Item
           class="ui-menu-item into"
-          disabled={others.length === 0}
+          disabled={!canChooseTab}
           onSelect={(event) => {
             event.preventDefault();
             step("tabs");
@@ -118,6 +122,7 @@
           {@const attached = session.others.includes(tab.id)}
           <DropdownMenu.Item
             class="ui-menu-item tab"
+            disabled={!attached && !session.canAttachTab}
             textValue={tab.title || tab.url || ""}
             onSelect={() => (attached ? session.detachTab(tab.id) : session.attachTab(tab.id))}
           >

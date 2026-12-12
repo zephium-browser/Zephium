@@ -21,6 +21,8 @@ export const MESSAGE_LIMIT = 2048;
 const FRESH = 3;
 const MAX_ATTACHMENTS = 6;
 const MAX_OTHERS = 3;
+// The native picker drops the oldest mark if a tab exceeds this limit.
+const MAX_PICKS_PER_TAB = 3;
 
 /** A picked element, with the address its page had when it was picked. */
 export type Pick = PageAssistPickV1 & { url: string | null };
@@ -99,6 +101,7 @@ export class AssistSession {
   }
 
   set selectionOn(on: boolean) {
+    if (on && !this.selectionOn && this.attachmentsFull) return;
     this.chosenSelection = on ? Symbol() : null;
   }
 
@@ -107,8 +110,33 @@ export class AssistSession {
     return this.status?.availability === "ready" && !!this.status.page;
   }
 
+  // A pick already in progress needs a place when it comes back.
+  private get chosenCount() {
+    const selection = this.selectionOn && this.status?.selection ? 1 : 0;
+    return this.others.length + this.picks.length + selection + (this.picking ? 1 : 0);
+  }
+
   get pageAttached(): boolean {
-    return this.attachable && !this.pageOff;
+    // Following the foreground tab must never displace a deliberate attachment.
+    return this.attachable && !this.pageOff && this.chosenCount < MAX_ATTACHMENTS;
+  }
+
+  get attachmentsFull() {
+    return this.chosenCount + (this.pageAttached ? 1 : 0) >= MAX_ATTACHMENTS;
+  }
+
+  get canAttachTab() {
+    return !this.attachmentsFull && this.others.length < MAX_OTHERS;
+  }
+
+  get canPick() {
+    return (
+      !!this.status?.can_pick &&
+      !this.picking &&
+      !this.attachmentsFull &&
+      this.picks.length < MAX_ATTACHMENTS - 2 &&
+      this.picks.filter((pick) => pick.tab === this.tab).length < MAX_PICKS_PER_TAB
+    );
   }
 
   /** A message can be sent at all: a conversation exists and the panel can talk. */
@@ -271,7 +299,7 @@ export class AssistSession {
     for (const other of this.others) if (other !== tab) out.push({ kind: "page", tab: other });
     if (tab && this.selectionOn && this.status?.selection) out.push({ kind: "selection", tab });
     for (const pick of this.picks) out.push({ kind: "element", tab: pick.tab, pick: pick.pick });
-    return out.slice(0, MAX_ATTACHMENTS);
+    return out;
   }
 
   /** True when Rust admitted a question for the conversation still on screen. */
@@ -279,7 +307,12 @@ export class AssistSession {
     const words = text.trim().slice(0, MESSAGE_LIMIT);
     const space = this.space;
     if (!space || (!words && !suggestion) || this.busy || !this.talks || this.sending) return false;
-    return this.send(space, words, suggestion, this.attachments(), true);
+    const attachments = this.attachments();
+    if (attachments.length > MAX_ATTACHMENTS) {
+      this.notice = { reason: "invalid" };
+      return false;
+    }
+    return this.send(space, words, suggestion, attachments, true);
   }
 
   /** Sends the message a reply answered again, with the pages it had. */
@@ -385,7 +418,7 @@ export class AssistSession {
   async pick(url: string | null): Promise<void> {
     const space = this.space;
     const tab = this.tab;
-    if (!space || !tab || this.picking || !this.status?.can_pick) return;
+    if (!space || !tab || !this.canPick) return;
     const request = { tab, url };
     this.activePick = request;
     this.notice = null;
@@ -402,9 +435,7 @@ export class AssistSession {
     this.activePick = null;
     if (result.pick) {
       const pick = { ...result.pick, url };
-      this.picks = [...this.picks.filter((known) => known.pick !== pick.pick), pick].slice(
-        -(MAX_ATTACHMENTS - 2),
-      );
+      this.picks = [...this.picks.filter((known) => known.pick !== pick.pick), pick];
     } else if (result.fault) this.notice = result.fault;
   }
 
@@ -423,8 +454,8 @@ export class AssistSession {
   /** Another of the Space's tabs goes along with the next message; the one in front is the page chip. */
   attachTab(tab: string) {
     if (tab === this.tab) this.pageOff = false;
-    else if (!this.others.includes(tab))
-      this.extraTabs = [...this.extraTabs, { id: tab }].slice(-MAX_OTHERS);
+    else if (this.canAttachTab && !this.others.includes(tab))
+      this.extraTabs = [...this.extraTabs, { id: tab }];
   }
 
   detachTab(tab: string) {

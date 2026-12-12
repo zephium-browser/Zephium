@@ -72,9 +72,9 @@ test.each(["cancel", "space", "chat", "tab", "navigation"] as const)(
     else if (change === "tab") {
       session.follow(SPACE, "another-tab");
       const returned = follow(SPACE);
-      await session.pick(null);
+      const early = session.pick(null);
       expect(native.pick).toHaveBeenCalledOnce();
-      await returned;
+      await Promise.all([early, returned]);
     } else if (change === "space") {
       await follow("next");
       await follow(SPACE);
@@ -104,6 +104,99 @@ test.each(["cancel", "space", "chat", "tab", "navigation"] as const)(
     expect(session.picks.map((entry) => entry.pick)).toEqual(["12"]);
   },
 );
+
+function allowPicks() {
+  let index = 0;
+  native.pick.mockImplementation(async (_space: string, tab: string) => ({
+    pick: { tab, pick: String(++index), label: "Section", host: "example.test" },
+    fault: null,
+  }));
+}
+
+test("another pick cannot evict an element that is still shown for the same tab", async () => {
+  allowPicks();
+  for (let i = 0; i < 4; i++) await session.pick(null);
+  expect(native.pick).toHaveBeenCalledTimes(3);
+  expect(session.picks.map((entry) => entry.pick)).toEqual(["1", "2", "3"]);
+  session.detach(session.picks[1]!);
+  await session.pick(null);
+  expect(session.picks.map((entry) => entry.pick)).toEqual(["1", "3", "4"]);
+});
+
+test("a pending pick has a place in the message even if the selection is toggled", async () => {
+  native.status.mockResolvedValueOnce(
+    status([], { selection: "Words", conversation: session.conversation }),
+  );
+  session.refresh();
+  await expect.poll(() => session.status?.selection).toBe("Words");
+  const pending = pause<PageAssistPickResponseV1>();
+  allowPicks();
+  await session.pick(null);
+  native.pick.mockReturnValueOnce(pending.reply);
+  const picking = session.pick(null);
+  for (const id of ["a", "b", "c", "d"]) session.attachTab(id);
+  expect(session.others).toEqual(["a", "b", "c"]);
+  session.selectionOn = true;
+  expect(session.selectionOn).toBe(false);
+  pending.resume({
+    pick: { tab: TAB, pick: "2", host: "example.test", label: "Heading" },
+    fault: null,
+  });
+  await picking;
+  native.ask.mockResolvedValueOnce({ reply: null, fault: { reason: "unavailable" } });
+  expect(await session.ask("Review all")).toBe(false);
+  expect(native.ask.mock.calls[0]?.[0].attachments).toEqual([
+    { kind: "page", tab: TAB },
+    ...["a", "b", "c"].map((tab) => ({ kind: "page", tab })),
+    { kind: "element", tab: TAB, pick: "1" },
+    { kind: "element", tab: TAB, pick: "2" },
+  ]);
+  expect(session.picks).toHaveLength(2);
+  session.detachTab("b");
+  session.selectionOn = true;
+  expect(session.selectionOn).toBe(true);
+});
+
+test("an overfull draft is never sent as a shorter message", async () => {
+  session.picks = Array.from({ length: 7 }, (_, index) => ({
+    tab: "t" + index,
+    pick: String(index),
+    host: "example.test",
+    label: "Heading",
+    url: null,
+  }));
+  expect(await session.ask("Review all")).toBe(false);
+  expect(native.ask).not.toHaveBeenCalled();
+  expect(session.picks).toHaveLength(7);
+  expect(session.notice).toEqual({ reason: "invalid" });
+});
+
+test("a new foreground page does not displace any of six explicit attachments", async () => {
+  session.pageOff = true;
+  allowPicks();
+  for (const id of ["a", "b", "c"]) {
+    session.attachTab(id);
+    await session.pick(null);
+  }
+  native.status.mockResolvedValueOnce(
+    status([], {
+      tab: "next",
+      page: { tab: "next", host: "next.test", title: "Next" },
+      conversation: session.conversation,
+    }),
+  );
+  session.follow(SPACE, "next");
+  await expect.poll(() => session.status?.tab).toBe("next");
+  expect(session.pageAttached).toBe(false);
+  native.ask.mockResolvedValueOnce({ reply: 2, fault: null });
+  expect(await session.ask("Review all")).toBe(true);
+  expect(native.ask.mock.calls[0]?.[0].attachments).toEqual([
+    ...["a", "b", "c"].map((tab) => ({ kind: "page", tab })),
+    ...["1", "2", "3"].map((pick) => ({ kind: "element", tab: TAB, pick })),
+  ]);
+  expect(session.pageAttached).toBe(true);
+  expect(session.picks).toEqual([]);
+});
 
 const savedStyle: PageStylesV1 = {
   version: 2,

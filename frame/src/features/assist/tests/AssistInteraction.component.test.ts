@@ -306,6 +306,46 @@ test("+ attaches another tab of the Space alongside the page in front", async ()
     .not.toBeInTheDocument();
 });
 
+test("a full message keeps its attachments removable and stops offering a seventh", async () => {
+  setTabs({
+    tabs: [
+      tab(TAB, "https://news.ycombinator.com/", "Hacker News"),
+      ...["a", "b", "c"].map((id) => tab(id, "https://" + id + ".test/", "Page " + id)),
+    ],
+  });
+  const { screen } = await open(status([], { selection: "A few words" }));
+  const add = screen.getByRole("button", { name: "Add" });
+  const pick = page.getByRole("menuitem", { name: "Pick an element" });
+  const other = page.getByRole("menuitem", { name: "Attach another tab" });
+  for (const id of ["1", "2", "3"]) {
+    native.pick.mockResolvedValueOnce({
+      pick: { tab: TAB, pick: id, label: "Heading " + id, host: "news.ycombinator.com" },
+      fault: null,
+    });
+    await add.click();
+    await pick.click();
+    await expect.element(screen.getByText("Heading " + id)).toBeVisible();
+  }
+  for (const id of ["a", "b"]) {
+    await add.click();
+    await other.click();
+    await page.getByRole("menuitem", { name: "Page " + id }).click();
+  }
+  const selection = screen.getByRole("button", { name: "Selection" });
+  await expect.element(selection).toBeDisabled();
+  await add.click();
+  await expect.element(pick).toHaveAttribute("aria-disabled", "true");
+  await other.click();
+  await expect
+    .element(page.getByRole("menuitem", { name: "Page c" }))
+    .toHaveAttribute("aria-disabled", "true");
+  await page.getByRole("menuitem", { name: "Page a" }).click();
+  await expect.element(selection).toBeEnabled();
+  await selection.click();
+  await expect.element(selection).toHaveAttribute("aria-pressed", "true");
+  await expect.element(selection).toBeEnabled();
+});
+
 test("an item's card points at its mark while hovered; ⌘-click opens it in a new tab", async () => {
   const { screen } = await open(status([person(1, "Picks?"), reply(2, [text("Three."), ITEMS])]));
   const first = screen.getByRole("button", { name: /eMudhra to exit/u });
