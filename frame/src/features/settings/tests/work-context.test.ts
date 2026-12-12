@@ -25,12 +25,17 @@ test("names read as titles and titles become names", () => {
 });
 
 test("times read the way people say them", () => {
-  const now = Date.UTC(2026, 8, 28, 12);
-  expect(sinceLabel(String(now - 3_600_000), now)).toBe("today");
-  expect(sinceLabel(String(now - 86_400_000), now)).toBe("yesterday");
-  expect(sinceLabel(String(now - 3 * 86_400_000), now)).toBe("3 days ago");
-  expect(sinceLabel(String(Date.UTC(2026, 7, 19)), now)).toBe("Aug 19");
-  expect(sinceLabel(null, now)).toBe("");
+  vi.stubEnv("TZ", "UTC");
+  try {
+    const now = Date.UTC(2026, 8, 28, 12);
+    expect(sinceLabel(String(now - 3_600_000), now)).toBe("today");
+    expect(sinceLabel(String(now - 86_400_000), now)).toBe("yesterday");
+    expect(sinceLabel(String(now - 3 * 86_400_000), now)).toBe("3 days ago");
+    expect(sinceLabel(String(Date.UTC(2026, 7, 19)), now)).toBe("Aug 19");
+    expect(sinceLabel(null, now)).toBe("");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 test("a day is the person's own, not UTC's", () => {
