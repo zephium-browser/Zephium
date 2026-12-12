@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
+import type { SidebarNodeView, TabView } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
@@ -13,6 +14,7 @@ import * as requests from "../lib/space-requests.svelte";
 
 const switched = vi.hoisted((): string[] => []);
 const openTab = vi.hoisted(() => vi.fn());
+const closeTab = vi.hoisted(() => vi.fn());
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -20,6 +22,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockBindings({
     tabsBootstrap: async () => {},
     tabsOpen: openTab.mockImplementation(ok),
+    tabsClose: closeTab.mockImplementation(ok),
     sidebarSetHidden: async () => {},
     sidebarPeek: async () => {},
     sidebarSetWidth: async () => {},
@@ -36,6 +39,7 @@ vi.mock("$shared/ipc/bindings", async () => {
 
 afterEach(() => {
   openTab.mockClear();
+  closeTab.mockClear();
   switched.length = 0;
   sidebar.setMode("default");
   tabs.dispose();
@@ -44,23 +48,29 @@ afterEach(() => {
   requests.take();
 });
 
-async function rail() {
+let projection = 7;
+
+async function rail(
+  options: { open?: TabView[]; nodes?: SidebarNodeView[]; closable?: Set<string> } = {},
+) {
   await page.viewport(420, 700);
   await tabs.init();
   await uiCommands.init();
-  const open = [tabFixture({ id: "a", title: "Alpha" })];
+  const open = options.open ?? [tabFixture({ id: "a", title: "Alpha" })];
   emitNativeEvent("itemsChanged", {
-    projection_revision: revision(7),
+    projection_revision: revision((projection += 1)),
     profile: { id: "p", name: "Personal", kind: "default" },
     spaces: [spaceFixture("home", "Home"), spaceFixture("studio", "Studio")],
     active_space_id: "home",
-    nodes: [{ id: "a", parent_id: null, section: "today", kind: { type: "tab", tab_id: "a" } }],
+    nodes: options.nodes ?? [
+      { id: "a", parent_id: null, section: "today", kind: { type: "tab", tab_id: "a" } },
+    ],
     tabs: open,
     active: "a",
     split_group: null,
   });
   sidebar.setMode("compact");
-  return render(TabRail, { entries: open, onSelect: () => {} });
+  return render(TabRail, { entries: open, closable: options.closable, onSelect: () => {} });
 }
 
 test("the spaces button leads the rail and the new tab button follows the last tab", async () => {
@@ -86,6 +96,47 @@ test("middle-click opens a tab below the compact rail without activating its con
   expect(openTab).toHaveBeenCalledOnce();
   await userEvent.click(screen.getByRole("button", { name: "New tab" }), { button: "middle" });
   expect(openTab).toHaveBeenCalledOnce();
+});
+
+test("the rail offers a close only where the expanded list does", async () => {
+  const open = [
+    tabFixture({ id: "pin", title: "Pinned" }),
+    tabFixture({ id: "a", title: "Alpha" }),
+  ];
+  const nodes: SidebarNodeView[] = [
+    { id: "pin", parent_id: null, section: "pinned", kind: { type: "tab", tab_id: "pin" } },
+    { id: "a", parent_id: null, section: "today", kind: { type: "tab", tab_id: "a" } },
+  ];
+  // What the expanded list shows a close button for: Today tabs, never pinned ones.
+  const screen = await rail({ open, nodes, closable: new Set(["a"]) });
+  const row = (id: string) =>
+    screen.container.querySelector<HTMLElement>(`[data-zephium-tab-id="${id}"]`)!;
+  const pick = (id: string) => row(id).querySelector<HTMLElement>(".rail-item")!;
+
+  // A pinned tab has no close in the list, so the rail draws none either,
+  // and a middle click leaves it alone.
+  expect(row("pin").querySelector(".rail-close")).toBeNull();
+  await userEvent.click(pick("pin"), { button: "middle" });
+  expect(closeTab).not.toHaveBeenCalled();
+
+  // A Today tab keeps both, and they agree.
+  expect(row("a").querySelector(".rail-close")).not.toBeNull();
+  await userEvent.click(pick("a"), { button: "middle" });
+  expect(closeTab).toHaveBeenCalledExactlyOnceWith("a");
+});
+
+test("a lone new tab has no rail close, by badge or by middle click", async () => {
+  const open = [tabFixture({ id: "new", title: "New Tab", url: null })];
+  const nodes: SidebarNodeView[] = [
+    { id: "new", parent_id: null, section: "today", kind: { type: "tab", tab_id: "new" } },
+  ];
+  // Native keeps the window's one untouched New Tab, so the list offers no
+  // close for it; the rail must not close it either.
+  const screen = await rail({ open, nodes, closable: new Set(["new"]) });
+  const row = screen.container.querySelector<HTMLElement>('[data-zephium-tab-id="new"]')!;
+  expect(row.querySelector(".rail-close")).toBeNull();
+  await userEvent.click(row.querySelector<HTMLElement>(".rail-item")!, { button: "middle" });
+  expect(closeTab).not.toHaveBeenCalled();
 });
 
 test("the spaces button opens a stack beside the rail and switching happens there", async () => {

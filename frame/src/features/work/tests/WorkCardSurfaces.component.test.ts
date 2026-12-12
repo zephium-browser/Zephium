@@ -2,8 +2,11 @@ import "$styles/global.css";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
+import { flushSync } from "svelte";
 import { favicons } from "$domain/favicons";
 import { emitNativeEvent } from "$shared/testing/native-events";
+import EntityCard from "../components/board/EntityCard.svelte";
+import type { Entity } from "../lib/board/types";
 import SubjectCard from "../components/cards/SubjectCard.svelte";
 import PageCard from "../components/cards/PageCard.svelte";
 import ResultCard from "../components/cards/ResultCard.svelte";
@@ -33,6 +36,29 @@ async function marks(...origins: string[]) {
 }
 
 afterEach(() => favicons.dispose());
+
+test("a board entity can show a new picture after the previous one fell back to its mark", async () => {
+  const profile = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const entity: Entity = {
+    key: "camera",
+    facet: "product",
+    name: "Camera",
+    facts: [],
+    image: { profile, digest: "a".repeat(64) },
+  };
+  const card = await render(EntityCard, { entity, sources: {} });
+  const photo = () => card.container.querySelector(".picture img");
+  const first = photo()!;
+  flushSync(() => first.dispatchEvent(new Event("error")));
+  expect(photo()).toBeNull();
+  expect(card.container.querySelector(".logo")).not.toBeNull();
+  await card.rerender({ entity: { ...entity, chosen: true } });
+  expect(photo()).toBeNull();
+  const digest = "b".repeat(64);
+  await card.rerender({ entity: { ...entity, image: { profile, digest } } });
+  flushSync(() => first.dispatchEvent(new Event("error")));
+  expect(photo()?.getAttribute("src")).toContain(`${profile}/${digest}`);
+});
 
 test("a subject shows its hero picture, or else its site's mark beside the name, never an initial", async () => {
   await page.viewport(1200, 800);

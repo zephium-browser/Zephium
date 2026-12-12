@@ -51,6 +51,17 @@ fn clip(text: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// A query cut to the byte bound a personal request validates, on a character
+/// boundary. [`clip`] counts characters, which is not the same bound: 200 CJK
+/// characters are 600 UTF-8 bytes, and the request would be refused.
+fn clipped_query(text: &str) -> &str {
+    let mut end = text.len().min(MAX_WORK_RECALL_QUERY_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].trim_end()
+}
+
 pub(super) fn input(
     kind: WorkInputKindV1,
     label: &str,
@@ -355,7 +366,7 @@ async fn search_history(context: LeadToolContext<'_>, arguments: &Value) -> Lead
     let Some(query) = text_arg(arguments, "query").filter(|q| !q.is_empty()) else {
         return recent_history(context, arguments).await;
     };
-    let query = clip(query, 200);
+    let query = clipped_query(query).to_owned();
     if let Err(outcome) = allowed(context, WorkContextSourceV1::History, arguments).await {
         return outcome;
     }
@@ -718,6 +729,24 @@ mod tests {
         assert_eq!(task_when(Some(today), today), "today");
         assert_eq!(task_when(Some("2026-10-02"), today), "upcoming");
         assert_eq!(task_when(None, today), "no date");
+    }
+
+    #[test]
+    fn a_multibyte_query_is_cut_to_the_byte_bound_the_request_accepts() {
+        // 200 CJK characters pass a character clip but are 600 UTF-8 bytes,
+        // which the request refuses as invalid.
+        let long = "漢".repeat(200);
+        let clipped = clipped_query(&long);
+        assert!(clipped.len() <= MAX_WORK_RECALL_QUERY_BYTES);
+        assert!(clipped.chars().all(|character| character as u32 == 0x6f22));
+        assert!(WorkPersonalRequest::SearchHistory {
+            query: clipped.to_owned(),
+            limit: HISTORY_HITS,
+        }
+        .validate()
+        .is_ok());
+        // What already fits is left as it was typed.
+        assert_eq!(clipped_query("rust book"), "rust book");
     }
 
     #[test]
