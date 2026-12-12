@@ -99,7 +99,7 @@ export class ModelsSession {
       this.endpoint = [];
       this.listed = null;
       this.endpointVersion++;
-      this.more = this.more.filter((item) => item.provider !== "compatible");
+      this.more = this.more.filter((item) => item.model.provider !== "compatible");
     }
     // An identical answer is not a change: dependants would ask again for nothing.
     if (this.models && JSON.stringify(this.models) === JSON.stringify(response)) return;
@@ -212,7 +212,7 @@ export class ModelsSession {
     this.more =
       version === this.endpointVersion
         ? entries
-        : entries.filter((item) => item.provider !== "compatible");
+        : entries.filter((item) => item.model.provider !== "compatible");
     const failed = results.find((result) => result.state !== "received" || result.value.fault);
     if (failed)
       this.fault = {
