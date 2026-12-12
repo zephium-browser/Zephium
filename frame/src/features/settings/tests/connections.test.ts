@@ -37,6 +37,7 @@ describe("the server form", () => {
       String.raw`bin\tools\server.exe`,
       "--headless",
     ]);
+    expect(splitCommand(String.raw`"\$HOME"`)).toEqual(["$HOME"]);
     expect(splitCommand(String.raw`"a\ b"`)).toEqual([String.raw`a\ b`]);
     expect(splitCommand(String.raw`"a\"b"`)).toEqual([`a"b`]);
     expect(splitCommand(String.raw`"a\\b"`)).toEqual([String.raw`a\b`]);
