@@ -1963,6 +1963,7 @@
   "work_media_importing": "Importando…",
   "work_media_none": "Nenhuma mídia neste perfil ainda. Importe uma imagem, um PDF ou um arquivo.",
   "work_media_open_file": "Abrir com o app padrão",
+  "work_media_open_failed": "Não foi possível abrir o arquivo.",
   "work_media_missing": "O arquivo salvo não foi encontrado.",
   "work_media_add": "Adicionar ao Trabalho ({count})",
   "work_media_added": "Neste Trabalho",

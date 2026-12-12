@@ -1963,6 +1963,7 @@
   "work_media_importing": "正在匯入…",
   "work_media_none": "這個設定檔中還沒有媒體。請匯入圖像、PDF 或檔案。",
   "work_media_open_file": "以預設 App 開啟",
+  "work_media_open_failed": "無法開啟這個檔案。",
   "work_media_missing": "找不到已儲存的檔案。",
   "work_media_add": "加入工作（{count}）",
   "work_media_added": "在這個工作中",

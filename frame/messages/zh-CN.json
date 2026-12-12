@@ -1963,6 +1963,7 @@
   "work_media_importing": "正在导入…",
   "work_media_none": "此个人资料中还没有媒体。请导入图像、PDF 或文件。",
   "work_media_open_file": "用默认 App 打开",
+  "work_media_open_failed": "无法打开该文件。",
   "work_media_missing": "找不到已保存的文件。",
   "work_media_add": "添加到工作（{count}）",
   "work_media_added": "已在此工作中",
