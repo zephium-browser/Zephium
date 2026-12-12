@@ -8,6 +8,8 @@ const native = vi.hoisted(() => ({
   ask: vi.fn(),
   history: vi.fn(),
   open: vi.fn(),
+  new: vi.fn(),
+  delete: vi.fn(async () => true),
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -17,7 +19,8 @@ vi.mock("$shared/ipc/bindings", async () => {
     pageAssistAsk: native.ask,
     pageAssistHistory: native.history,
     pageAssistOpen: native.open,
-    pageAssistDelete: async () => true,
+    pageAssistNew: native.new,
+    pageAssistDelete: native.delete,
   });
 });
 
@@ -89,6 +92,65 @@ test("a history result or open arriving after a Space change cannot replace the 
   expect(session.past).toEqual([entry]);
   expect(await opening).toBe(false);
   expect(native.status).toHaveBeenCalledTimes(2);
+});
+
+test.each(["open", "new", "delete"] as const)(
+  "returning to the same Space reconciles a late %s without leaving history",
+  async (action) => {
+    const before = status([person(1, "Unfinished")]);
+    native.status.mockResolvedValueOnce(before);
+    session.refresh();
+    await expect.poll(() => session.conversation.id).toBe(before.conversation.id);
+
+    const change = pause<boolean>();
+    native[action].mockReturnValueOnce(change.reply);
+    const pending =
+      action === "open"
+        ? session.openPast("selected")
+        : action === "new"
+          ? session.newConversation()
+          : session.deleteCurrent();
+    await follow("next");
+    native.status.mockResolvedValueOnce(before);
+    await follow(SPACE);
+    expect(session.conversation.id).toBe(before.conversation.id);
+
+    if (action === "delete") {
+      const row = { id: before.conversation.id, title: "Current", space: SPACE, updated_ms: 0 };
+      native.history
+        .mockResolvedValueOnce({ version: 2, conversations: [row] })
+        .mockResolvedValueOnce({ version: 2, conversations: [] });
+      await session.history();
+      expect(session.past).toEqual([row]);
+    }
+    const after = status([], {
+      conversation: { id: "selected", title: null, messages: [], seq: 0 },
+    });
+    native.status.mockResolvedValueOnce(after);
+    change.resume(true);
+    const result = await pending;
+    if (action === "open") expect(result).toBe(false);
+    await expect.poll(() => session.conversation.id).toBe("selected");
+    if (action === "delete") {
+      await expect.poll(() => session.past).toEqual([]);
+      expect(native.history).toHaveBeenCalledTimes(2);
+    }
+  },
+);
+
+test("a confirmed deletion supersedes the pending status read on return", async () => {
+  const change = pause<boolean>();
+  native.delete.mockReturnValueOnce(change.reply);
+  const old = session.conversation.id;
+  const pending = session.deletePast(old);
+  await follow("next");
+  const stale = pause<unknown>();
+  native.status.mockReturnValueOnce(stale.reply).mockResolvedValueOnce(status());
+  session.follow(SPACE, TAB);
+  change.resume(true);
+  await pending;
+  stale.resume(status([], { conversation: { id: old, title: null, messages: [], seq: 0 } }));
+  await expect.poll(() => session.conversation.id).toBe(status().conversation.id);
 });
 
 test("an older history read in the same Space cannot win after reopening the list", async () => {

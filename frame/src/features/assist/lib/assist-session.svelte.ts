@@ -410,10 +410,10 @@ export class AssistSession {
   }
 
   async newConversation() {
-    if (!this.space || this.conversation.messages.length === 0) return;
-    const version = this.spaceVersion;
-    const created = await quietly(commands.pageAssistNew(this.space), false);
-    if (created && version === this.spaceVersion) this.refresh();
+    const space = this.space;
+    if (!space || this.conversation.messages.length === 0) return;
+    const created = await quietly(commands.pageAssistNew(space), false);
+    if (created && this.space === space) this.refresh();
   }
 
   async history() {
@@ -427,25 +427,30 @@ export class AssistSession {
   }
 
   async openPast(id: string) {
-    if (!this.space) return false;
+    const space = this.space;
+    if (!space) return false;
     const version = this.spaceVersion;
-    const opened = await quietly(commands.pageAssistOpen(this.space, id), false);
-    if (version !== this.spaceVersion) return false;
-    if (opened) this.refresh();
-    return opened;
+    const opened = await quietly(commands.pageAssistOpen(space, id), false);
+    // A previous visit can change the native selection, but may not close this visit's history.
+    if (opened && this.space === space) this.refresh();
+    return opened && version === this.spaceVersion;
   }
 
   async deletePast(id: string) {
-    if (!this.space) return;
+    const space = this.space;
+    if (!space) return;
     const version = this.spaceVersion;
-    const deleted = await quietly(commands.pageAssistDelete(this.space, id), false);
-    if (!deleted || version !== this.spaceVersion) return;
-    // Delete is also available on the current chat before the first list arrives.
-    const loading = this.historyRead !== null;
-    this.historyRead = null;
-    if (this.past) this.past = this.past.filter((entry) => entry.id !== id);
-    else if (loading) void this.history();
-    if (id === this.conversation.id) this.refresh();
+    const deleted = await quietly(commands.pageAssistDelete(space, id), false);
+    if (!deleted || this.space !== space) return;
+    if (this.past && version === this.spaceVersion) {
+      this.historyRead = null;
+      this.past = this.past.filter((entry) => entry.id !== id);
+    } else if (this.past || this.historyRead) {
+      // The list belongs to a later visit or has not arrived yet.
+      void this.history();
+    }
+    // A status requested before Delete may still contain the deleted chat.
+    if (id === this.conversation.id || this.queue) this.refresh();
   }
 
   deleteCurrent() {
