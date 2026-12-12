@@ -46,8 +46,7 @@ export class AssistSession {
   /** The words each streaming text block received last, by `reply:block`. */
   arrivals = $state.raw<Readonly<Record<string, readonly Arrival[]>>>({});
   picks = $state.raw<Pick[]>([]);
-  /** The tab an element is being picked on. */
-  picking = $state<string | null>(null);
+  private activePick = $state.raw<{ tab: string; url: string | null } | null>(null);
   /** The person took the page chip off for the next message. */
   pageOff = $state(false);
   /** Other tabs of the Space the person attached to the next message. */
@@ -68,6 +67,10 @@ export class AssistSession {
   private active = false;
 
   constructor(readonly profile: string) {}
+
+  get picking() {
+    return this.activePick?.tab ?? null;
+  }
 
   get sending() {
     return this.pendingQuestion !== null;
@@ -118,6 +121,7 @@ export class AssistSession {
   /** The Space and the tab in front. A new Space starts from its own snapshot. */
   follow(space: string | null, tab: string | null) {
     if (space !== this.space) {
+      this.cancelPick();
       if (this.space) void quietly(commands.pageAssistClose(this.space), false);
       this.leaveSpace();
       this.space = space;
@@ -127,7 +131,6 @@ export class AssistSession {
       this.arrivals = {};
       this.picks = [];
       this.others = [];
-      this.picking = null;
       this.styles = null;
       this.past = null;
       this.reset();
@@ -138,6 +141,7 @@ export class AssistSession {
       return;
     }
     if (tab === this.tab) return;
+    this.cancelPick();
     this.tab = tab;
     this.pageOff = false;
     this.selectionOn = false;
@@ -180,7 +184,7 @@ export class AssistSession {
     if (status.conversation.id !== this.conversation.id) {
       this.pendingQuestion = null;
       this.arrivals = {};
-      this.picking = null;
+      this.cancelPick();
     }
     this.conversation = status.conversation;
     if (!status.selection) this.selectionOn = false;
@@ -363,14 +367,20 @@ export class AssistSession {
     const space = this.space;
     const tab = this.tab;
     if (!space || !tab || this.picking || !this.status?.can_pick) return;
-    this.picking = tab;
+    const request = { tab, url };
+    this.activePick = request;
     this.notice = null;
     const result = await quietly(commands.pageAssistPick(space, tab), {
       pick: null,
       fault: { reason: "unavailable" } as const,
     });
-    if (this.picking !== tab || this.space !== space) return;
-    this.picking = null;
+    if (this.activePick !== request) {
+      // A late success still owns its outline, even if another pick is using this tab.
+      if (result.pick?.tab === tab)
+        void quietly(commands.pageAssistDetach(tab, result.pick.pick), false);
+      return;
+    }
+    this.activePick = null;
     if (result.pick) {
       const pick = { ...result.pick, url };
       this.picks = [...this.picks.filter((known) => known.pick !== pick.pick), pick].slice(
@@ -382,7 +392,7 @@ export class AssistSession {
   cancelPick() {
     const tab = this.picking;
     if (!tab) return;
-    this.picking = null;
+    this.activePick = null;
     void quietly(commands.pageAssistPickCancel(tab), false);
   }
 
@@ -403,6 +413,8 @@ export class AssistSession {
 
   /** Picks on a page that navigated or closed went with it, as did closed tabs. */
   forget(urlOf: (tab: string) => string | null | undefined) {
+    const request = this.activePick;
+    if (request && urlOf(request.tab) !== request.url) this.cancelPick();
     const kept = this.picks.filter((pick) => urlOf(pick.tab) === pick.url);
     if (kept.length !== this.picks.length) this.picks = kept;
     const open = this.others.filter((tab) => urlOf(tab) !== undefined);

@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { AssistSession } from "../lib/assist-session.svelte";
-import { SPACE, TAB, person, status } from "./fixtures";
+import { CONVERSATION, SPACE, TAB, person, status } from "./fixtures";
+import type { PageAssistPickResponseV1 } from "$shared/ipc/bindings";
 import { PROFILE } from "$shared/testing/work-models";
 
 const native = vi.hoisted(() => ({
   status: vi.fn(),
+  pick: vi.fn(),
+  cancel: vi.fn(async () => true),
+  detach: vi.fn(async () => true),
   ask: vi.fn(),
   history: vi.fn(),
   open: vi.fn(),
@@ -15,6 +19,9 @@ vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
     pageAssistStatus: native.status,
+    pageAssistPick: native.pick,
+    pageAssistPickCancel: native.cancel,
+    pageAssistDetach: native.detach,
     pageAssistClose: async () => true,
     pageAssistAsk: native.ask,
     pageAssistHistory: native.history,
@@ -46,6 +53,48 @@ function pause<T>() {
   const reply = new Promise<T>((resolve) => (resume = resolve));
   return { reply, resume };
 }
+
+test.each(["cancel", "space", "chat", "tab", "navigation"] as const)(
+  "a previous element pick cannot finish its replacement (%s)",
+  async (change) => {
+    const first = pause<PageAssistPickResponseV1>();
+    const second = pause<PageAssistPickResponseV1>();
+    native.pick.mockReturnValueOnce(first.reply).mockReturnValueOnce(second.reply);
+    const old = session.pick(null);
+    if (change === "cancel") session.cancelPick();
+    else if (change === "navigation") session.forget(() => "https://example.test/next");
+    else if (change === "tab") {
+      session.follow(SPACE, "another-tab");
+      session.follow(SPACE, TAB);
+    } else if (change === "space") {
+      await follow("next");
+      await follow(SPACE);
+    } else {
+      native.status.mockResolvedValueOnce(status());
+      session.refresh();
+      await expect.poll(() => session.conversation.id).toBe(CONVERSATION);
+    }
+    const current = session.pick(null);
+    expect(native.pick).toHaveBeenCalledTimes(2);
+    const item = { tab: TAB, label: "Section", host: "news.ycombinator.com" };
+    first.resume(
+      change === "space"
+        ? { pick: null, fault: { reason: "unavailable" } }
+        : { pick: { ...item, pick: "11" }, fault: null },
+    );
+    await old;
+    expect(session.picking).toBe(TAB);
+    expect(session.notice).toBeNull();
+    expect(session.picks).toEqual([]);
+    expect(native.cancel).toHaveBeenCalledExactlyOnceWith(TAB);
+    if (change === "space") expect(native.detach).not.toHaveBeenCalled();
+    else expect(native.detach).toHaveBeenCalledExactlyOnceWith(TAB, "11");
+    second.resume({ pick: { ...item, pick: "12" }, fault: null });
+    await current;
+    expect(session.picking).toBeNull();
+    expect(session.picks.map((entry) => entry.pick)).toEqual(["12"]);
+  },
+);
 
 test("a previous Space's question cannot block a new one or settle its send", async () => {
   const old = pause<{ reply: number; fault: null }>();
