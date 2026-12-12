@@ -210,10 +210,10 @@
     const title = draft.trim();
     if (handBack) {
       await tick();
-      if (owner === session)
-        panel
-          ?.querySelector<HTMLElement>(`[data-bookmark-id="${CSS.escape(item.id)}"] .open`)
-          ?.focus({ preventScroll: true });
+      if (owner !== session) return;
+      panel
+        ?.querySelector<HTMLElement>(`[data-bookmark-id="${CSS.escape(item.id)}"] .open`)
+        ?.focus({ preventScroll: true });
     }
     if (keep && title && title !== item.title) await session.rename(item.id, title);
   }
