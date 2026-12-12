@@ -713,7 +713,9 @@ fn sanitize_filename(suggested: &str, limit: usize) -> String {
             name.push(ch);
         }
     }
-    let name = name.trim_matches([' ', '.']);
+    // Only trailing dots and spaces are the litter Windows drops; a leading
+    // dot is part of the name (`.env`, `.gitignore`) and stays.
+    let name = name.trim_start_matches(' ').trim_end_matches([' ', '.']);
     if name.is_empty() {
         return "download".into();
     }
@@ -760,6 +762,17 @@ mod tests {
         let bounded = safe_filename(&"é".repeat(1000));
         assert!(bounded.len() <= 220);
         assert_eq!(safe_filename(&bounded), bounded);
+    }
+    #[test]
+    fn a_leading_dot_is_part_of_the_name_not_trailing_litter() {
+        for name in [".env", ".gitignore", ".config"] {
+            assert_eq!(safe_filename(name), name);
+            assert!(valid_filename(name), "{name}");
+        }
+        // A name of nothing but dots is still no name at all.
+        for name in [".", "..", "...", " . "] {
+            assert_eq!(safe_filename(name), "download", "{name}");
+        }
     }
     #[test]
     fn collision_suffixes_fit_portable_names_without_splitting_unicode() {
