@@ -20,10 +20,11 @@ use windows::Win32::Security::{
 };
 use windows::Win32::Storage::FileSystem::{
     CreateDirectoryW, FileDispositionInfo, FileIdInfo, GetFileInformationByHandleEx, MoveFileExW,
-    SetFileInformationByHandle, DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, MOVEFILE_WRITE_THROUGH, READ_CONTROL,
+    SetFileInformationByHandle, DELETE, FILE_ACCESS_RIGHTS, FILE_ALL_ACCESS,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    MOVEFILE_WRITE_THROUGH, READ_CONTROL,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -111,15 +112,20 @@ fn directory_identity(file: &File) -> Result<String, DownloadError> {
     ))
 }
 fn open_directory(path: &Path, removable: bool) -> Result<File, DownloadError> {
-    inspect_directory(path, removable, false)
+    let access = if removable {
+        DELETE
+    } else {
+        FILE_ACCESS_RIGHTS(0)
+    };
+    inspect_directory(path, access, false)
 }
 fn inspect_directory(
     path: &Path,
-    removable: bool,
+    access: FILE_ACCESS_RIGHTS,
     share_delete: bool,
 ) -> Result<File, DownloadError> {
     let file = OpenOptions::new()
-        .access_mode(READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0 | if removable { DELETE.0 } else { 0 })
+        .access_mode((READ_CONTROL | FILE_READ_ATTRIBUTES | access).0)
         .share_mode(
             (FILE_SHARE_READ | FILE_SHARE_WRITE).0
                 | if share_delete { FILE_SHARE_DELETE.0 } else { 0 },
@@ -390,7 +396,9 @@ impl Destination {
         }
         let staging_path = parent.join(format!(".zephium-download-{id}"));
         create_private_directory(&staging_path)?;
-        let staging = open_directory(&staging_path, true)?;
+        // Metadata access alone bypasses share checks. List access enforces the
+        // delete-sharing restriction without requesting DELETE from other opens.
+        let staging = inspect_directory(&staging_path, FILE_LIST_DIRECTORY, false)?;
         verify_private_directory(&staging)?;
         let staging_identity = identity(&staging)?;
         let path = parent.join(requested.file_name().ok_or(DownloadError::Destination)?);
@@ -414,15 +422,13 @@ impl Destination {
     pub(super) fn payload(&self) -> PathBuf {
         self.payload.clone()
     }
-    fn verify_namespace(&self) -> Result<(), DownloadError> {
-        // The original stage handle requests DELETE and denies delete sharing.
-        // A read-only observer must share DELETE to coexist with that lease;
-        // it cannot itself rename/delete the pinned directory.
-        let observed = inspect_directory(&self.staging_path, false, true)?;
+    fn verify_namespace(&self) -> Result<File, DownloadError> {
+        let observed = inspect_directory(&self.staging_path, FILE_ACCESS_RIGHTS(0), true)?;
         if !same_node(&identity(&observed)?, &self.staging_identity) {
             return Err(DownloadError::ChangedFile);
         }
-        verify_private_directory(&observed)
+        verify_private_directory(&observed)?;
+        Ok(observed)
     }
     pub(super) fn finish(
         mut self,
@@ -482,11 +488,25 @@ impl Destination {
 }
 impl Drop for Destination {
     fn drop(&mut self) {
-        if self.cleanup_on_drop
-            && self.verify_namespace().is_ok()
-            && cleanup_payload(&self.payload()).is_ok()
+        if !self.cleanup_on_drop {
+            return;
+        }
+        let Ok(observed) = self.verify_namespace() else {
+            return;
+        };
+        if cleanup_payload(&self.payload()).is_err() {
+            return;
+        }
+        // Release the pin before requesting DELETE. Keep the verified
+        // metadata handle alive so the original file ID cannot be reused.
+        drop(std::mem::replace(&mut self.staging, observed));
+        let Ok(directory) = open_directory(&self.staging_path, true) else {
+            return;
+        };
+        if identity(&directory).is_ok_and(|reopened| same_node(&reopened, &self.staging_identity))
+            && verify_private_directory(&directory).is_ok()
         {
-            let _ = dispose(&self.staging);
+            let _ = dispose(&directory);
         }
     }
 }
@@ -773,6 +793,22 @@ mod tests {
         assert!(pending.payload().exists());
         drop(writer);
         assert!(cleanup_payload(&pending.payload()).is_ok());
+    }
+    #[test]
+    fn staging_allows_readers_and_denies_delete_until_cleanup() {
+        let root = tempfile::tempdir().unwrap();
+        let pending =
+            Destination::prepare(DownloadId::generate(), root.path().join("file.txt"), None)
+                .unwrap();
+        let staging_path = pending.staging_path.clone();
+        drop(inspect_directory(&staging_path, FILE_LIST_DIRECTORY, false).unwrap());
+        assert!(matches!(
+            open_directory(&staging_path, true),
+            Err(DownloadError::FileBusy)
+        ));
+        fs::write(pending.payload(), b"download").unwrap();
+        drop(pending);
+        assert!(!staging_path.exists());
     }
     #[test]
     fn windows_publication_is_exclusive_marked_and_identity_checked() {
