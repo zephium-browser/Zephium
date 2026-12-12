@@ -8,6 +8,7 @@ import {
   joinCommand,
   serverId,
   splitCommand,
+  type ServerForm,
 } from "../lib/connections";
 
 describe("the server form", () => {
@@ -97,5 +98,55 @@ describe("the server form", () => {
     });
     expect(formFault({ ...form, url: "http://example.com" }, row)).toBe("url");
     expect(formFault({ ...form, name: "" }, row)).toBe("name");
+  });
+
+  test("the form refuses what native refuses, in native's own measures", () => {
+    const stdio = (patch: Partial<ServerForm> = {}): ServerForm => ({
+      ...emptyForm(),
+      name: "Tool",
+      kind: "stdio",
+      command: "npx server",
+      ...patch,
+    });
+    const http = (patch: Partial<ServerForm> = {}): ServerForm => ({
+      ...emptyForm(),
+      name: "Tool",
+      kind: "http",
+      url: "https://example.com/mcp",
+      ...patch,
+    });
+    // A control character is not part of a word native admits.
+    expect(formFault(stdio({ name: "a\u0001b" }), null)).toBe("name");
+    expect(formFault(stdio({ command: "npx\u0001 server" }), null)).toBe("command");
+    expect(formFault(stdio({ command: "npx a\u0001" }), null)).toBe("command");
+    expect(formFault(http({ url: "https://exa\tmple.com/" }), null)).toBe("url");
+    // The name and the command count characters; an argument counts bytes.
+    expect(formFault(stdio({ name: "\u00e9".repeat(40) }), null)).toBeNull();
+    expect(formFault(stdio({ name: "\u00e9".repeat(41) }), null)).toBe("name");
+    expect(formFault(stdio({ command: `${"a".repeat(512)} ok` }), null)).toBeNull();
+    expect(formFault(stdio({ command: `${"a".repeat(513)} ok` }), null)).toBe("command");
+    expect(formFault(stdio({ command: `npx ${"\u00e9".repeat(512)}` }), null)).toBeNull();
+    expect(formFault(stdio({ command: `npx ${"\u00e9".repeat(513)}` }), null)).toBe("command");
+    // Values: 4096 bytes plain, 8192 bytes a secret, and at most 32 variables.
+    const variable = (name: string, value: string, secret = false) => ({
+      name,
+      value,
+      secret,
+      held: false,
+    });
+    expect(formFault(stdio({ env: [variable("A", "\u00e9".repeat(2048))] }), null)).toBeNull();
+    expect(formFault(stdio({ env: [variable("A", "\u00e9".repeat(2049))] }), null)).toBe("env");
+    expect(formFault(stdio({ env: [variable("A", "a\0b")] }), null)).toBe("env");
+    expect(formFault(stdio({ env: [variable("A", "a".repeat(8192), true)] }), null)).toBeNull();
+    expect(formFault(stdio({ env: [variable("A", "a".repeat(8193), true)] }), null)).toBe("env");
+    const many = (count: number) =>
+      Array.from({ length: count }, (_, at) => variable(`V${at}`, "x"));
+    expect(formFault(stdio({ env: many(32) }), null)).toBeNull();
+    expect(formFault(stdio({ env: many(33) }), null)).toBe("env");
+    // The URL is one word of at most 2048 characters, and a bearer token 8192 bytes.
+    expect(formFault(http({ url: `https://example.com/${"a".repeat(2028)}` }), null)).toBeNull();
+    expect(formFault(http({ url: `https://example.com/${"a".repeat(2029)}` }), null)).toBe("url");
+    expect(formFault(http({ auth: "bearer", token: "a".repeat(8192) }), null)).toBeNull();
+    expect(formFault(http({ auth: "bearer", token: "a".repeat(8193) }), null)).toBe("token");
   });
 });

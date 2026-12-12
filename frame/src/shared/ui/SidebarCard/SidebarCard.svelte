@@ -355,6 +355,18 @@
     }
   }
 
+  /* Zephium's own switch asks for the same, on a system that leaves motion on. */
+  :global(:root[data-reduce-motion="true"]) .sidebar-card,
+  :global(:root[data-reduce-motion="true"]) .sidebar-card.leaving {
+    animation: none;
+    transition: none;
+  }
+
+  :global(:root[data-reduce-motion="true"]) .orbit {
+    animation: none;
+    opacity: 0.6;
+  }
+
   @media (forced-colors: active) {
     .sidebar-card[data-variant="card"] {
       border: 1px solid CanvasText;

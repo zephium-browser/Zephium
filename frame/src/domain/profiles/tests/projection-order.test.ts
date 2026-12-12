@@ -12,8 +12,6 @@ vi.mock("$shared/ipc/native-events", () => ({
   },
 }));
 
-import { current, release, retain } from "../profiles.svelte";
-
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -30,6 +28,8 @@ const entry = (id: string) => ({
 });
 
 test("a read issued earlier cannot undo a newer one that settled first", async () => {
+  vi.resetModules();
+  const { current, release, retain } = await import("../profiles.svelte");
   // Two surfaces retain in the same tick. The second reads at once, while the
   // first reads only after its listener is in place, so the first's snapshot
   // is the newer one; deliver their replies in the opposite order.
@@ -61,6 +61,8 @@ test("a read issued earlier cannot undo a newer one that settled first", async (
 });
 
 test("a failed newer read leaves a usable older snapshot available", async () => {
+  vi.resetModules();
+  const { current, release, retain } = await import("../profiles.svelte");
   native.get.mockClear();
   const older = deferred<{ status: "ok"; data: ProfilesView }>();
   native.get.mockReturnValueOnce(older.promise).mockResolvedValueOnce(null);

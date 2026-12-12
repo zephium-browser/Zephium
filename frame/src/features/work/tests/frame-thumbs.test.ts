@@ -76,6 +76,16 @@ test("only ordinary media pictures request a width; native frames retain their P
   expect(thumbSrc("https://example.com/a.png", 224)).toBe("https://example.com/a.png");
 });
 
+test("a width the address already asks for is replaced by the size shown, not appended behind it", async () => {
+  const { thumbSrc } = await import("../lib/frame-thumbs");
+  const media = "zephium-media://localhost/01M3CTWDG20GFZPACD7905RSRJ/" + "b".repeat(64);
+  // mediaUrl writes the first width; native reads the first `w`, so a second one
+  // would leave the picture at the old size however small the card draws it.
+  expect(thumbSrc(`${media}?w=720`, 224)).toBe(`${media}?w=224`);
+  expect(thumbSrc(`${media}?v=2&w=720`, 320)).toBe(`${media}?v=2&w=320`);
+  expect(thumbSrc(`${media}?w=720&v=2`, 240)).toBe(`${media}?w=240&v=2`);
+});
+
 test("a native generation decodes once across display widths, without scratch or JPEG resize", async () => {
   const { thumbnail, thumbSrc } = await import("../lib/frame-thumbs");
   const small = canvas();
