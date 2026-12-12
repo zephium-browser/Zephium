@@ -314,11 +314,34 @@ fn divider_release_is_a_tracked_operation() {
 }
 
 #[test]
-fn mini_action_is_a_tracked_operation() {
-    assert!(tracked_operation_command(&Command::Mini {
+fn mini_actions_cross_the_tracked_operation_admission_boundary() {
+    let queue = CommandQueue::new();
+    let handle = Handle::new(queue.clone());
+    let close = || Command::Mini {
         window: 1,
         action: crate::MiniAction::Close,
-    }));
+    };
+    assert!(handle.dispatch_operation("0000000000000001".into(), close()));
+    let Command::Operation {
+        operation_id,
+        command,
+    } = queue.try_recv().expect("admitted mini action")
+    else {
+        panic!("expected tracked operation");
+    };
+    assert_eq!(operation_id, "0000000000000001");
+    assert!(matches!(
+        *command,
+        Command::Mini {
+            window: 1,
+            action: crate::MiniAction::Close
+        }
+    ));
+
+    let _shutdown = handle.shutdown();
+    while queue.try_recv().is_some() {}
+    assert!(!handle.dispatch_operation("0000000000000002".into(), close()));
+    assert!(queue.try_recv().is_none());
 }
 
 #[test]

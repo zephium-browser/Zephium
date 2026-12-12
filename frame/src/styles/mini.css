@@ -62,9 +62,9 @@ button:focus-visible {
 
 /* One toolbar row above the page. macOS fits this WebView to the row; on
    Windows the WebView fills the frameless window behind the page, so the row
-   keeps MINI_TOOLBAR_HEIGHT itself instead of centering behind the page. */
+   keeps the toolbar height itself instead of centering behind the page. */
 .mini-root {
-  height: 40px;
+  height: var(--mini-toolbar-height);
   width: 100%;
   overflow: hidden;
 }
