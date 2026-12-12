@@ -4,24 +4,46 @@
 const PREVIEW_CHARS = 180;
 const FRONT_MATTER = /^---\r?\n(?:[\s\S]*?\r?\n)??(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u;
 
-/** A paired emphasis marker goes and its text stays. An underscore inside
- *  a word is never emphasis (`user_id`), so it needs a word boundary. */
-const STRONG = /(?<!\w)__(\S(?:.*?\S)?)__(?!\w)/gu;
-const EMPHASIS = /(?<!\w)_(\S(?:.*?\S)?)_(?!\w)/gu;
+/** Remove paired emphasis runs, leaving underscores inside identifiers alone. */
+function emphasis(text: string): string {
+  const parts = text.split(/(_+)/u);
+  const open: number[] = [];
+  for (let i = 1; i < parts.length; i += 2) {
+    const left = parts[i - 1] ?? "";
+    const right = parts[i + 1] ?? "";
+    const start = open.at(-1);
+    if (
+      start !== undefined &&
+      parts[start] === parts[i] &&
+      /\S$/u.test(left) &&
+      !/^[\p{L}\p{M}\p{N}]/u.test(right)
+    ) {
+      parts[start] = "";
+      parts[i] = "";
+      open.pop();
+    } else if (!/[\p{L}\p{M}\p{N}]$/u.test(left) && /^\S/u.test(right)) open.push(i);
+  }
+  return parts.join("");
+}
 
 function plain(line: string): string {
   // A single enormous line needs no more than a preview's worth of cleaning.
-  return line
-    .slice(0, 4 * PREVIEW_CHARS)
-    .replace(
-      /!?\[\[([^\]|]*)\|?([^\]]*)\]\]/gu,
-      (_all, target: string, alias: string) => alias || target,
-    )
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
-    .replace(/^\s{0,3}(?:[-+*]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?/u, "")
-    .replace(/^\s{0,3}>\s?/u, "")
-    .replace(STRONG, "$1")
-    .replace(EMPHASIS, "$1")
+  const limit = 4 * PREVIEW_CHARS;
+  // A destination can extend beyond the preview. Keep its label even then.
+  const clipped = line.slice(0, limit);
+  const text = clipped.replace(/!?\[([^\[\]]*)\]\([^)]*$/u, (match, label: string) =>
+    line.length > limit && line.indexOf(")", limit) >= 0 ? label : match,
+  );
+  return emphasis(
+    text
+      .replace(
+        /!?\[\[([^\]|]*)\|?([^\]]*)\]\]/gu,
+        (_all, target: string, alias: string) => alias || target,
+      )
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
+      .replace(/^\s{0,3}(?:[-+*]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?/u, "")
+      .replace(/^\s{0,3}>\s?/u, ""),
+  )
     .replace(/[*~`]+/gu, "")
     .replace(/\\(.)/gu, "$1")
     .trim();

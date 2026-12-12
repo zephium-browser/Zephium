@@ -43,3 +43,11 @@ test("an underscore inside a word stays text", () => {
   expect(outline("# user_id and MAX_SIZE").heading).toBe("user_id and MAX_SIZE");
   expect(outline("# _emphasis_ and __strong__").heading).toBe("emphasis and strong");
 });
+
+test("heading emphasis preserves identifiers, long link labels and literal runs", () => {
+  expect(outline("# café_id_été").heading).toBe("café_id_été");
+  expect(outline("# ___").heading).toBe("___");
+  expect(outline("# ____strong____").heading).toBe("strong");
+  expect(outline("# _outer _inner_ tail_").heading).toBe("outer inner tail");
+  expect(outline("# [Guide](https://example.test/" + "a".repeat(800) + ")").heading).toBe("Guide");
+});
