@@ -32,11 +32,21 @@ describe("browser destination failures", () => {
     const page = await import("../surface.svelte");
     await page.init();
     harness.run.mockResolvedValue({ accepted: false, operation_id: null });
-    await page.open("settings");
+    expect(await page.open("settings")).toBe("rejected");
     expect(page.navigationFailed()).toBe(true);
     harness.listener?.({ payload: "browser.settings" });
     expect(page.currentPage()).toBe("settings");
     expect(page.navigationFailed()).toBe(false);
+    page.dispose();
+  });
+  it("reports a command that fails before admission", async () => {
+    const page = await import("../surface.svelte");
+    await page.init();
+    harness.run.mockImplementationOnce(() => {
+      throw new Error("unavailable");
+    });
+    expect(await page.open(null)).toBe("failed");
+    expect(page.navigationFailed()).toBe(true);
     page.dispose();
   });
   it("does not replace a newer successful navigation with an old rejection", async () => {
@@ -51,7 +61,7 @@ describe("browser destination failures", () => {
     const pending = page.open("settings");
     harness.listener?.({ payload: "browser.settings" });
     reject(new Error("old request failed"));
-    await pending;
+    expect(await pending).toBe("failed");
     expect(page.currentPage()).toBe("settings");
     expect(page.navigationFailed()).toBe(false);
     page.dispose();
@@ -66,7 +76,7 @@ it("shares initialization and does not report a disposed navigation as a new fai
   harness.run.mockImplementation(() => new Promise(() => {}));
   const navigation = page.open("settings");
   page.dispose();
-  await navigation;
+  expect(await navigation).toBe("failed");
   expect(page.currentPage()).toBeNull();
   expect(page.navigationFailed()).toBe(false);
 });

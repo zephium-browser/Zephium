@@ -15,6 +15,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   host.page = null;
   host.listener = null;
+  host.open.mockResolvedValue("deferred");
   host.listen.mockImplementation((listener: typeof host.listener) => {
     host.listener = listener;
     return Promise.resolve(host.stop);
@@ -54,6 +55,96 @@ it("explicit close invalidates a queued tool before browser return settles", asy
   expect(tools.activeTool()).toBeNull();
   tools.dispose();
 });
+it.each(["failed", "rejected"])(
+  "a %s return cannot open a panel on the next visit",
+  async (outcome) => {
+    const tools = await import("../tools.svelte");
+    await tools.init();
+    host.page = "settings";
+    host.open.mockResolvedValueOnce(outcome);
+    tools.open("bookmarks");
+    await Promise.resolve();
+    host.page = null;
+    host.listener?.({ payload: "browser.return" });
+    expect(tools.activeTool()).toBeNull();
+    expect(host.extent).not.toHaveBeenCalled();
+    tools.dispose();
+  },
+);
+
+it("a confirmed return opens the panel even when the surface listener runs second", async () => {
+  const tools = await import("../tools.svelte");
+  await tools.init();
+  host.page = "history";
+  host.open.mockResolvedValueOnce("deferred");
+  tools.open("notes");
+  await Promise.resolve();
+  expect(tools.activeTool()).toBeNull();
+  host.listener?.({ payload: "browser.return" });
+  expect(tools.activeTool()).toBe("notes");
+  expect(host.open).toHaveBeenCalledExactlyOnceWith(null);
+  expect(host.extent).toHaveBeenCalledExactlyOnceWith(336);
+  tools.dispose();
+});
+
+it("an older refusal cannot cancel a retry of the same panel", async () => {
+  const tools = await import("../tools.svelte");
+  await tools.init();
+  host.page = "downloads";
+  let reject!: () => void;
+  host.open.mockImplementationOnce(
+    () => new Promise((resolve) => (reject = () => resolve("rejected"))),
+  );
+  tools.open("history");
+  tools.open("history");
+  reject();
+  await Promise.resolve();
+  host.page = null;
+  host.listener?.({ payload: "browser.return" });
+  expect(tools.activeTool()).toBe("history");
+  tools.dispose();
+});
+
+it("choosing a different panel while Browse is coming back supersedes the first choice", async () => {
+  const tools = await import("../tools.svelte");
+  await tools.init();
+  host.page = "settings";
+  tools.open("history");
+  host.page = null;
+  tools.open("downloads");
+  host.listener?.({ payload: "browser.return" });
+  expect(tools.activeTool()).toBe("downloads");
+  expect(host.extent).toHaveBeenCalledOnce();
+  tools.dispose();
+});
+
+it.each(["work", "extensions", "source"])("a trip to %s cancels a pending panel", async (page) => {
+  const tools = await import("../tools.svelte");
+  await tools.init();
+  host.page = "settings";
+  tools.open("notes");
+  host.page = page;
+  host.listener?.({ payload: `browser.${page}` });
+  host.page = null;
+  host.listener?.({ payload: "browser.return" });
+  expect(tools.activeTool()).toBeNull();
+  tools.dispose();
+});
+
+it("a native failure discards the queued panel until the user asks again", async () => {
+  const tools = await import("../tools.svelte");
+  await tools.init();
+  host.page = "settings";
+  tools.open("history");
+  host.listener?.({ payload: "browser.return-failed" });
+  host.page = null;
+  host.listener?.({ payload: "browser.return" });
+  expect(tools.activeTool()).toBeNull();
+  tools.open("history");
+  expect(tools.activeTool()).toBe("history");
+  tools.dispose();
+});
+
 it("releases a subscription that resolves after disposal", async () => {
   let finish!: (stop: () => void) => void;
   host.listen.mockImplementation(
