@@ -279,24 +279,30 @@ export async function set(key: PreferenceKey, next: string) {
   }
 }
 
-/** Every preference back to how Zephium ships, one validated write at a
- *  time. False when any of them did not land. */
-export async function resetAll(): Promise<boolean> {
-  for (const key of Object.keys(defaults) as PreferenceKey[]) {
+/** Check for unread values before skipping defaults or starting any writes. */
+async function reset(keys: PreferenceKey[]): Promise<boolean> {
+  if (!initialized || saving()) return false;
+  const generation = epoch;
+  const missing = keys.filter(unread);
+  if (missing.length) {
+    await Promise.all(missing.map(retryRead));
+    if (generation !== epoch || saving() || missing.some(unread)) return false;
+  }
+  for (const key of keys) {
     if (values[key] === defaults[key]) continue;
     await set(key, defaults[key]);
-    if (failed || values[key] !== defaults[key]) return false;
+    if (generation !== epoch || failed || values[key] !== defaults[key]) return false;
   }
   return true;
 }
 
+/** Every preference back to how Zephium ships, one validated write at a time. */
+export function resetAll(): Promise<boolean> {
+  return reset(Object.keys(defaults) as PreferenceKey[]);
+}
+
 /** Reset just this page, including choices whose feature is currently off. */
-export async function resetNewTab(): Promise<boolean> {
-  for (const key of Object.keys(defaults) as PreferenceKey[]) {
-    if ((!key.startsWith("ui.newtab-") && key !== "tabs.new-page") || values[key] === defaults[key])
-      continue;
-    await set(key, defaults[key]);
-    if (failed || values[key] !== defaults[key]) return false;
-  }
-  return true;
+export function resetNewTab(): Promise<boolean> {
+  const keys = Object.keys(defaults) as PreferenceKey[];
+  return reset(keys.filter((key) => key.startsWith("ui.newtab-") || key === "tabs.new-page"));
 }

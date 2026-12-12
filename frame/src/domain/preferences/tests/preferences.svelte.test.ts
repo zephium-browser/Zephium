@@ -353,6 +353,71 @@ it("persists shortcut settings and preserves equals signs in live URL templates"
 });
 
 describe("new-tab section reset", () => {
+  it.each(["resetNewTab", "resetAll"] as const)(
+    "%s checks an unread destination before treating the fallback as saved",
+    async (reset) => {
+      const storage = new Map([["tabs.new-page", "https://example.com/start"]]);
+      let offline = true;
+      native.get.mockImplementation(async (key: string) => {
+        if (key === "tabs.new-page" && offline) throw new Error("offline");
+        return storage.get(key) ?? null;
+      });
+      native.set.mockImplementation(async (key: string, value: string) => {
+        storage.set(key, value);
+        return { accepted: true, operation_id: "0000000000000001" };
+      });
+      const preferences = await import("../preferences.svelte");
+      await preferences.init();
+      native.get.mockClear();
+      expect(await preferences[reset]()).toBe(false);
+      expect(native.get).toHaveBeenCalledExactlyOnceWith("tabs.new-page");
+      expect(native.set).not.toHaveBeenCalled();
+      offline = false;
+      expect(await preferences[reset]()).toBe(true);
+      expect(native.set).toHaveBeenCalledExactlyOnceWith("tabs.new-page", "");
+      expect(storage.get("tabs.new-page")).toBe("");
+      preferences.dispose();
+    },
+  );
+
+  it("only checks settings in the requested section before starting writes", async () => {
+    let clock = "false";
+    native.set.mockImplementation(async (_key: string, value: string) => {
+      clock = value;
+      return { accepted: true, operation_id: "0000000000000001" };
+    });
+    native.get.mockImplementation(async (key: string) => {
+      if (key === "tabs.home") throw new Error("unavailable");
+      if (key === "ui.newtab-clock") return clock;
+      return null;
+    });
+    const preferences = await import("../preferences.svelte");
+    await preferences.init();
+    native.get.mockClear();
+    expect(await preferences.resetAll()).toBe(false);
+    expect(native.set).not.toHaveBeenCalled();
+    native.get.mockClear();
+    expect(await preferences.resetNewTab()).toBe(true);
+    expect(native.set).toHaveBeenCalledExactlyOnceWith("ui.newtab-clock", "true");
+    expect(native.get).toHaveBeenCalledExactlyOnceWith("ui.newtab-clock");
+    preferences.dispose();
+  });
+
+  it("stops a reset if its document goes away during a read", async () => {
+    native.get.mockImplementation(async (key: string) => {
+      if (key === "tabs.new-page") throw new Error("unavailable");
+      return null;
+    });
+    const preferences = await import("../preferences.svelte");
+    await preferences.init();
+    native.get.mockImplementationOnce(() => new Promise(() => {}));
+    const reset = preferences.resetNewTab();
+    preferences.dispose();
+    expect(await reset).toBe(false);
+    expect(native.set).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("clears the destination and appearance settings through confirmed persistence", async () => {
     const stored: Record<string, string> = {
       "tabs.new-page": "https://example.com/start",
