@@ -88,7 +88,7 @@ describe("a computer part's view", () => {
           { proposal: "@@ -1 +1 @@\n-a\n+c\n" },
         ),
         step("two-3", { kind: "read_file", path: `${root}\\src\\a.rs` }),
-        step("two-4", { kind: "read_file", path: `${root}/src/a.rs` }),
+        step("two-4", { kind: "read_file", path: `\\\\?\\${root}/src/a.rs` }),
       ],
     };
     const view = computerView(

@@ -238,7 +238,11 @@ function commandState(step: Step, decision: boolean | null | undefined, tests: T
 
 /** One file's identity: a Windows path names the same file with either separator. */
 function pathKey(path: string): string {
-  return /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(path) ? path.replace(/\\/gu, "/") : path;
+  if (!/^(?:[A-Za-z]:[\\/]|\\\\)/u.test(path)) return path;
+  return path
+    .replace(/^\\\\\?\\UNC\\/iu, "//")
+    .replace(/^\\\\\?\\/u, "")
+    .replace(/\\/gu, "/");
 }
 
 /** The computer part's view of its steps. */
