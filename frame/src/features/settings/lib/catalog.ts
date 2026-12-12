@@ -68,6 +68,12 @@ export const fields = {
     description: m.settings_sidebar_desc,
     initial: "default",
   },
+  "appearance.bookmarks-bar": {
+    section: "appearance",
+    label: m.settings_bookmarks_bar,
+    description: m.settings_bookmarks_bar_desc,
+    initial: false,
+  },
   "appearance.material": {
     section: "appearance",
     label: m.settings_material,

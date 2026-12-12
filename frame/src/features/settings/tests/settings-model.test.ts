@@ -72,9 +72,10 @@ it("finds every real tab option", async () => {
   }
 });
 
-it("finds the page zoom options", async () => {
+it("finds the bookmarks bar and page zoom options", async () => {
   const { searchSettings } = await import("../lib/settings-model");
   for (const [query, target] of [
+    ["bookmarks bar", "appearance.bookmarks-bar"],
     ["default zoom", "appearance.zoom"],
     ["zoom levels", "appearance.zoom-levels"],
   ]) {
