@@ -272,6 +272,35 @@ test("hiding the host saves pending text before letting go", async () => {
   expect(server.notes.get(note.id)?.markdown).toBe("# Hidden\n\nlast words");
 });
 
+test("a save waiting to retry does not keep trying while hidden, and resumes when shown", async () => {
+  const session = await started();
+  const note = server.seed("# Retry\n");
+  await session.open(note.id);
+  let offline = true;
+  let attempts = 0;
+  const call = host.call!;
+  host.call = async (profile, request) => {
+    if (request.kind === "write") {
+      attempts++;
+      if (offline) return { profile, response: { kind: "error", error: "outcome_unknown" } };
+    }
+    return call(profile, request);
+  };
+  session.edit("# Retry\n\nkept words");
+  await settle(1300);
+  expect(session.saveState).toBe("retrying");
+  session.stop();
+  await settle(10);
+  const hidden = attempts;
+  await settle(60_000);
+  expect(attempts).toBe(hidden);
+  offline = false;
+  await session.start();
+  await settle(10);
+  expect(session.saveState).toBe("saved");
+  expect(server.notes.get(note.id)?.markdown).toBe("# Retry\n\nkept words");
+});
+
 test("its own saves cost no listing and no link lookups", async () => {
   const session = await started();
   const note = server.seed("# Plans\n\nSee [[Roadmap]]");

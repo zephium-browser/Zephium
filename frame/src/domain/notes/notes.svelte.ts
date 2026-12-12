@@ -182,7 +182,7 @@ export class NoteSession {
     const requested = this.#requested ?? (this.note ? null : this.#resume);
     this.#requested = null;
     if (requested) await this.open(requested);
-    else if (this.saveState === "unsaved") void this.flush();
+    else if (this.saveState === "unsaved" || this.saveState === "retrying") void this.flush();
   }
 
   /** Stops following changes while the host is hidden. A note with unsaved
@@ -554,7 +554,6 @@ export class NoteSession {
     const note = this.note!;
     const edits = this.#edits;
     const markdown = this.#read();
-    const epoch = this.#epoch;
     const document = this.#document;
     this.saveState = "saving";
     const work = (async (): Promise<boolean> => {
@@ -591,9 +590,9 @@ export class NoteSession {
           this.saveState = "conflict";
           return false;
         case "error":
-          return this.#failed(result.error, epoch);
+          return this.#failed(result.error, this.#epoch);
         default:
-          return this.#failed("unavailable", epoch);
+          return this.#failed("unavailable", this.#epoch);
       }
     })();
     this.#writing = work;
@@ -723,7 +722,7 @@ export class NoteSession {
     const delay = RETRY_DELAYS[Math.min(this.#retries++, RETRY_DELAYS.length - 1)]!;
     clearTimeout(this.#timer);
     this.#timer = setTimeout(() => {
-      if (epoch !== this.#epoch && !this.#active) return;
+      if (!this.#active || epoch !== this.#epoch) return;
       this.saveState = "unsaved";
       void this.flush(false);
     }, delay);
