@@ -64,7 +64,9 @@ async function read(generation: number) {
   const site = owner && context(owner);
   if (generation !== lifetime || !site || session === null) return finish();
   const view = await picker(site, { kind: "read", session });
-  if (generation !== lifetime) return;
+  // A stop sent while this read was in flight was refused as busy, so an
+  // answer that lands after hiding ended may still own the page's picker.
+  if (generation !== lifetime) return release(site, view);
   if (!view) {
     // One slow answer is not the end of hiding; two in a row is.
     if (++misses > 1) return finish();

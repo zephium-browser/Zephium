@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { offsetsOf, rowAt, totalHeight, windowFor } from "../virtual-window.svelte";
+import { describe, expect, it, vi } from "vitest";
+import {
+  createVirtualWindow,
+  offsetsOf,
+  rowAt,
+  totalHeight,
+  windowFor,
+} from "../virtual-window.svelte";
 
 const HEIGHTS = { day: 40, visit: 30 };
 
@@ -65,5 +71,40 @@ describe("the rendered window", () => {
     const padded = windowFor(offsets, 5000, 600, 8);
     expect(padded.first).toBeLessThan(tight.first);
     expect(padded.last).toBeGreaterThan(tight.last);
+  });
+});
+
+describe("a window over a live scroller", () => {
+  function attached(height: number) {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const scroller = {
+      clientHeight: height,
+      scrollTop: 0,
+      addEventListener() {},
+      removeEventListener() {},
+    } as unknown as HTMLElement;
+    const virtual = createVirtualWindow({
+      heights: () => Array.from({ length: 1000 }, () => 40),
+      threshold: 10,
+      overscan: 0,
+    });
+    virtual.attach(scroller);
+    return virtual;
+  }
+
+  it("moves the drawn window with the scroll it sets", () => {
+    const virtual = attached(600);
+    expect(virtual.active).toBe(true);
+    virtual.scrollToIndex(500);
+    // The scroll event reporting the move is a later task; the window is
+    // already in step with the position set here.
+    expect(virtual.window.first).toBeLessThanOrEqual(500);
+    expect(virtual.window.last).toBeGreaterThan(500);
   });
 });

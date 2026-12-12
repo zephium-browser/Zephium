@@ -75,9 +75,12 @@
   let whole = $derived(totals(overview?.buckets ?? []));
   let sum = $derived(totals(report?.buckets ?? []));
   let values = $derived(columns(report?.buckets ?? []));
-  let live = $derived(liveBucket(period));
-  let change = $derived(report && site === null ? comparison(period, sum, report.previous) : null);
-  let average = $derived(site === null ? dailyAverage(period, sum) : null);
+  let clock = $derived(new Date(session.now));
+  let live = $derived(liveBucket(period, clock));
+  let change = $derived(
+    report && site === null ? comparison(period, sum, report.previous, clock) : null,
+  );
+  let average = $derived(report && site === null ? dailyAverage(period, sum, clock) : null);
   let highlight = $derived.by(() => {
     if (site !== null) return null;
     const series = overview?.sites.find((entry) => entry.site === pointed)?.series ?? [];

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isComposing } from "$shared/lib/keyboard";
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import {
     ArrowLeft01Icon,
     ArrowRight01Icon,
@@ -145,7 +145,7 @@
       menuTarget = null;
       draft = "";
       const wanted = reveal.take();
-      void (wanted ? current.reveal(wanted) : current.open(null));
+      void (wanted ? current.reveal(wanted) : current.start(query));
       return () => current.stop();
     });
   });
@@ -208,10 +208,20 @@
     draft = item.title;
   }
 
-  async function finishRename(item: BookmarkView, keep: boolean) {
+  /** Ends the rename field. A key that closes it hands the keyboard back to
+   *  the row, rather than leaving it on the document. */
+  async function finishRename(item: BookmarkView, keep: boolean, handBack = false) {
     if (renaming !== item.id) return;
     renaming = null;
+    const owner = session;
     const title = draft.trim();
+    if (handBack) {
+      await tick();
+      if (owner !== session) return;
+      panel
+        ?.querySelector<HTMLElement>(`[data-bookmark-id="${CSS.escape(item.id)}"] .open`)
+        ?.focus({ preventScroll: true });
+    }
     if (keep && title && title !== item.title) await session.rename(item.id, title);
   }
 
@@ -319,6 +329,12 @@
     node.select();
   };
 
+  /** A question replaces the button that asked it, so it takes the keyboard:
+   *  Escape backs out without the reader tabbing into it first. */
+  const takeKeyboard = (node: HTMLElement) => {
+    node.focus({ preventScroll: true });
+  };
+
   const scrollIntoView = (node: HTMLElement, lit: boolean) => {
     if (lit) node.scrollIntoView({ block: "nearest" });
     return {
@@ -363,6 +379,7 @@
   {/if}
 
   {#if adding && !session.searching}
+    <!-- Escape leaves the form from any of its controls, before the panel. -->
     <form
       class="add"
       aria-label={m.bookmarks_add()}
@@ -391,21 +408,22 @@
         aria-label={m.bookmarks_name_optional()}
         placeholder={m.bookmarks_name_optional()}
         maxlength={512}
+        onkeydown={leaveAdd}
         bind:value={adding.name}
         readonly={adding.pending}
-        onkeydown={leaveAdd}
       />
       {#if adding.problem}<p class="add-problem" role="alert">
           {adding.problem === "invalid" ? m.bookmarks_add_invalid() : m.bookmarks_add_failed()}
         </p>{/if}
       <div class="add-actions">
-        <Button size="compact" variant="ghost" onclick={() => (adding = null)}
+        <Button size="compact" variant="ghost" onkeydown={leaveAdd} onclick={() => (adding = null)}
           >{m.action_cancel()}</Button
         >
         <Button
           size="compact"
           variant="primary"
           type="submit"
+          onkeydown={leaveAdd}
           pending={adding.pending}
           disabled={!adding.address.trim()}>{m.action_add()}</Button
         >
@@ -473,10 +491,10 @@
               use:focusAndSelect
               onkeydown={(event) => {
                 if (isComposing(event)) return;
-                if (event.key === "Enter") void finishRename(item, true);
+                if (event.key === "Enter") void finishRename(item, true, true);
                 if (event.key === "Escape") {
                   event.stopPropagation();
-                  void finishRename(item, false);
+                  void finishRename(item, false, true);
                 }
               }}
               onblur={() => void finishRename(item, true)}
@@ -516,7 +534,9 @@
               <span
                 class="confirm"
                 role="group"
+                tabindex="-1"
                 aria-label={m.bookmarks_remove_folder_confirm({ count: item.children })}
+                use:takeKeyboard
                 onkeydown={(event) => {
                   if (isComposing(event)) return;
                   if (event.key !== "Escape") return;
