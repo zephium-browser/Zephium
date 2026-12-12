@@ -606,14 +606,29 @@ export class TaskSession {
     this.loading = false;
     this.counts = page.counts;
     this.lists = page.lists;
-    for (const meta of page.metadata) this.#metadata.set(meta.id, meta);
+    const revisions = new SvelteMap(page.items.map((row) => [row.id, row.revision]));
+    for (const meta of page.metadata) {
+      const current = this.#index.get(meta.id);
+      const revision = revisions.get(meta.id);
+      if (current && revision !== undefined && newerRevision(current.revision, revision)) continue;
+      this.#metadata.set(meta.id, meta);
+    }
     // Keep a failed edit reachable even when its authoritative row left the query.
     const retained = this.items.filter(
       (item) =>
         (this.#jobs.has(item.id) || this.#drafts.has(item.id)) &&
         !page.items.some((next) => next.id === item.id),
     );
-    this.items = more ? mergePage(this.items, page.items) : mergePage(page.items, retained);
+    // A listing and a write or an observed change can overlap: keep the newer
+    // revision of a row both know, so an older page cannot undo it.
+    const held = this.#index;
+    const merged = more ? mergePage(this.items, page.items) : mergePage(page.items, retained);
+    this.items = merged.map((item) => {
+      const current = held.get(item.id);
+      return current !== undefined && newerRevision(current.revision, item.revision)
+        ? current
+        : item;
+    });
     this.next = page.next;
     if (!more) this.#prune();
     const selected = this.items.find((item) => item.id === this.selectedId);
