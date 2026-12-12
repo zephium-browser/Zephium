@@ -23,15 +23,8 @@
     options: ReadonlyArray<{ value: string; label: string; disabled?: boolean }>;
     value?: string;
     disabled?: boolean;
-    /** With a change handler, the owner supplies the confirmed value.
-     *  Without one, the selection updates locally or through bind:value. */
     onchange?: (value: string) => void;
   } = $props();
-  function choose(next: string) {
-    if (onchange) onchange(next);
-    else value = next;
-  }
-
   const uid = $props.id();
   let triggerElement = $state<HTMLButtonElement | null>(null);
   let material = $state<"opaque" | undefined>();
@@ -99,9 +92,10 @@
       if (open) material = menuMaterialFor(triggerElement);
     }}
     type="single"
-    bind:value={() => value, choose}
+    bind:value
     {disabled}
     items={[...options]}
+    onValueChange={(next) => onchange?.(next)}
   >
     <Select.Trigger
       bind:ref={triggerElement}
