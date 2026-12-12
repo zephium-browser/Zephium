@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { TabView } from "$shared/ipc/bindings";
-  import { isComposing } from "$shared/lib/keyboard";
   import FavIcon from "$shared/ui/FavIcon";
   import { favicons } from "$domain/favicons";
   import Button from "$shared/ui/Button";
@@ -83,16 +82,7 @@
       </span>
     </label>{/if}
   <label class="search" for={id}>{m.work_env_search_tabs()}</label>
-  <!-- This picker can be inside the ask bar's form. Searching must never submit its draft. -->
-  <input
-    {id}
-    type="search"
-    bind:value={query}
-    placeholder={m.work_env_search_tabs()}
-    onkeydown={(event) => {
-      if (event.key === "Enter" && !isComposing(event)) event.preventDefault();
-    }}
-  />
+  <input {id} type="search" bind:value={query} placeholder={m.work_env_search_tabs()} />
   <ul>
     {#each visible as tab (tab.id)}
       {@const attached = attachedTabIds.includes(tab.id)}

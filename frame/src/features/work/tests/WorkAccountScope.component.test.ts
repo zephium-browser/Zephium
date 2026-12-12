@@ -27,18 +27,57 @@ function confirmInputMethod(field: Element) {
   }
 }
 
+test.each(["checkbox", "link"] as const)(
+  "using the attachment %s cannot submit the composer",
+  async (control) => {
+    const { screen, composer, environment, create, run } = await mountCanvas();
+    vi.spyOn(environment, "flushView").mockResolvedValue(true);
+    try {
+      await composer.fill("Still deciding");
+      await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
+      if (control === "checkbox") {
+        const all = screen.getByRole("checkbox", { name: /All open tabs/ });
+        (all.element() as HTMLInputElement).focus();
+        await userEvent.keyboard("{Enter}");
+        await expect.element(all).not.toBeChecked();
+      } else {
+        await screen.getByRole("button", { name: "Links", exact: true }).click();
+        await screen.getByPlaceholder("Paste a link").fill("https://example.com/notes");
+        await screen.getByRole("button", { name: "Add", exact: true }).click();
+        await expect.poll(() => vi.mocked(environment.edit).mock.calls.length).toBeGreaterThan(0);
+        expect(environment.edit).toHaveBeenCalledWith(
+          expect.objectContaining({
+            kind: "add",
+            reference: expect.objectContaining({ kind: "link" }),
+          }),
+        );
+      }
+      await environment.flushComposer();
+      await new Promise(requestAnimationFrame);
+      expect(create).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+      await expect.element(composer).toHaveValue("Still deciding");
+    } finally {
+      await screen.unmount();
+      environment.dispose();
+    }
+  },
+);
+
 test("Enter in tab search leaves the draft for the composer to send", async () => {
   const { screen, composer, environment, create, run } = await mountCanvas();
   try {
     await composer.fill("Not ready to send");
     await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
     const search = screen.getByRole("searchbox", { name: "Search tabs" });
+    await expect.element(search).toHaveFocus();
     await search.fill("Sprint");
     confirmInputMethod(search.element());
     await userEvent.keyboard("{Enter}");
     await environment.flushComposer();
     expect(create).not.toHaveBeenCalled();
     await expect.element(search).toHaveValue("Sprint");
+    await expect.element(search).toHaveFocus();
     await expect.element(composer).toHaveValue("Not ready to send");
 
     await userEvent.keyboard("{Escape}");
