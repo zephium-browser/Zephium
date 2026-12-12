@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { flushSync } from "svelte";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { DownloadCall, DownloadView } from "$shared/ipc/bindings";
@@ -109,6 +110,34 @@ test("the card sits flush with the column's edges, which the window already inse
   const column = screen.container.getBoundingClientRect();
   expect(card.left).toBe(column.left);
   expect(card.right).toBe(column.right);
+});
+
+test("a finished card stays while its action has focus", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    serving({ ...entry, revision: "00000002", state: "completed", received: "100" }, () => null);
+    const screen = await render(DownloadStatus, { props: { profile, onopen: () => {} } });
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    const reveal = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Show in folder"]',
+    )!;
+    await vi.advanceTimersByTimeAsync(4050);
+    flushSync();
+    expect(screen.container.querySelector(".leaving")).not.toBeNull();
+    reveal.focus();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(document.activeElement).toBe(reveal);
+    expect(screen.container.querySelector(".leaving")).toBeNull();
+    reveal.blur();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(4200);
+    expect(screen.container.querySelector(".download-card")).toBeNull();
+    await screen.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a card dismissed under the pointer lets the next one leave", async () => {
