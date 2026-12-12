@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { flushSync } from "svelte";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { DownloadCall, DownloadView } from "$shared/ipc/bindings";
@@ -111,6 +112,34 @@ test("the card sits flush with the column's edges, which the window already inse
   expect(card.right).toBe(column.right);
 });
 
+test("a finished card stays while its action has focus", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    serving({ ...entry, revision: "00000002", state: "completed", received: "100" }, () => null);
+    const screen = await render(DownloadStatus, { props: { profile, onopen: () => {} } });
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    const reveal = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Show in folder"]',
+    )!;
+    await vi.advanceTimersByTimeAsync(4050);
+    flushSync();
+    expect(screen.container.querySelector(".leaving")).not.toBeNull();
+    reveal.focus();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(document.activeElement).toBe(reveal);
+    expect(screen.container.querySelector(".leaving")).toBeNull();
+    reveal.blur();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(4200);
+    expect(screen.container.querySelector(".download-card")).toBeNull();
+    await screen.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a card dismissed under the pointer lets the next one leave", async () => {
   let current: DownloadView = {
     ...entry,
@@ -171,4 +200,46 @@ test("a card dismissed under the pointer lets the next one leave", async () => {
   await new Promise((resolve) => setTimeout(resolve, 3800));
   expect(screen.container.querySelector(".download-card")).toBeNull();
   await screen.unmount();
+});
+
+test("a held decision stays in the card while a newer download runs", async () => {
+  const held: DownloadView = {
+    ...entry,
+    id: "00000000000000000000000002",
+    revision: "00000002",
+    state: "held",
+    received: "100",
+  };
+  const newer: DownloadView = {
+    ...entry,
+    id: "00000000000000000000000003",
+    revision: "00000003",
+    filename: "later.zip",
+  };
+  native.call.mockReset();
+  native.call.mockImplementation(async (_profile: string, call: DownloadCall) => {
+    if (call.kind === "updates")
+      return {
+        kind: "updates",
+        cleanup: { running: false, error: null },
+        entries: [newer, held],
+        removed: [],
+      };
+    if (call.kind === "list")
+      return {
+        kind: "page",
+        cleanup: { running: false, error: null },
+        entries: [newer, held],
+        next: null,
+        supported: true,
+      };
+    return { kind: "accepted" };
+  });
+  await render(DownloadStatus, { props: { profile, onopen: () => {} } });
+
+  await expect
+    .element(page.getByText("This type of file can harm your computer. Keep it?"))
+    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Keep", exact: true })).toBeVisible();
+  await expect.element(page.getByText("+1 more", { exact: true })).toBeVisible();
 });

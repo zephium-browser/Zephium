@@ -31,6 +31,7 @@ export class ModelsSession {
   more = $state.raw<WorkModelEntry[]>([]);
   listingMore = $state(false);
   /** The server address last asked for its models; each is asked once. */
+  private endpointVersion = 0;
   private listed: string | null = null;
   private readSequence = 0;
   private readPending = false;
@@ -94,7 +95,12 @@ export class ModelsSession {
     this.unavailable = false;
     const previousBase = this.models?.providers.find((row) => row.provider === "compatible")?.base;
     const nextBase = response.providers.find((row) => row.provider === "compatible")?.base;
-    if (previousBase !== nextBase) this.endpoint = [];
+    if (previousBase !== nextBase) {
+      this.endpoint = [];
+      this.listed = null;
+      this.endpointVersion++;
+      this.more = this.more.filter((item) => item.model.provider !== "compatible");
+    }
     // An identical answer is not a change: dependants would ask again for nothing.
     if (this.models && JSON.stringify(this.models) === JSON.stringify(response)) return;
     this.models = response;
@@ -170,6 +176,7 @@ export class ModelsSession {
     const base =
       this.models?.providers.find((provider) => provider.provider === "compatible")?.base ?? null;
     if (base === null || base === this.listed) return;
+    const version = this.endpointVersion;
     this.listed = base;
     this.endpoint = [];
     const generation = this.generation;
@@ -178,7 +185,8 @@ export class ModelsSession {
       KEY_TIMEOUT,
       this.lifetime.signal,
     );
-    if (generation !== this.generation || base !== this.listed) return;
+    if (generation !== this.generation || version !== this.endpointVersion || base !== this.listed)
+      return;
     if (response.state === "received" && !response.value.fault)
       this.endpoint = response.value.entries;
   }
@@ -186,6 +194,7 @@ export class ModelsSession {
   async listMore(providers: readonly WorkModelProvider[]) {
     if (this.listingMore) return;
     this.listingMore = true;
+    const version = this.endpointVersion;
     const generation = this.generation;
     const results = await Promise.all(
       providers.map((provider) =>
@@ -201,7 +210,10 @@ export class ModelsSession {
     const entries = results.flatMap((result) =>
       result.state === "received" && !result.value.fault ? result.value.entries : [],
     );
-    this.more = entries;
+    this.more =
+      version === this.endpointVersion
+        ? entries
+        : entries.filter((item) => item.model.provider !== "compatible");
     const failed = results.find((result) => result.state !== "received" || result.value.fault);
     if (failed)
       this.fault = {

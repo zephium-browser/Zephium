@@ -922,6 +922,60 @@ test("launcher exposes the prefix shortcut and clears it with empty Backspace", 
   expect(screen.container.querySelector("[data-shortcut]")).toBeNull();
 });
 
+test("a run that settles after the line changed does not finish the new line", async () => {
+  let finishRun!: (admission: { accepted: boolean; operation_id: null }) => void;
+  const run = new Promise<{ accepted: boolean; operation_id: null }>((resolve) => {
+    finishRun = resolve;
+  });
+  native.run.mockImplementationOnce(() => run);
+  const screen = await render(LauncherPanel, { props: { context, destinations } });
+  const input = screen.getByRole("combobox");
+  await input.fill("first");
+  await reply("first", [search("first")]);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(native.run).toHaveBeenCalledTimes(1));
+
+  // The line moves on while the first action is still being carried out.
+  await input.fill("second");
+  await reply("second", [search("second")]);
+  finishRun({ accepted: true, operation_id: null });
+  await run;
+  await tick();
+
+  await screen.rerender({ context: { ...context, revision: "0000000000000002", visible: false } });
+  await screen.rerender({
+    context: { ...context, revision: "0000000000000003", session_id: "0000000000000003" },
+  });
+  // The action finished, but it was not this line's, so this line still resumes.
+  await expect.element(input).toHaveValue("second");
+});
+
+test("a run refused after the line changed does not fail the new line", async () => {
+  let finishRun!: (admission: { accepted: boolean; operation_id: null }) => void;
+  const run = new Promise<{ accepted: boolean; operation_id: null }>((resolve) => {
+    finishRun = resolve;
+  });
+  native.run.mockImplementationOnce(() => run);
+  const screen = await render(LauncherPanel, { props: { context, destinations } });
+  const input = screen.getByRole("combobox");
+  await input.fill("first");
+  await reply("first", [search("first")]);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(native.run).toHaveBeenCalledTimes(1));
+
+  await input.fill("second");
+  await reply("second", [search("second")]);
+  await input.fill("first");
+  await reply("first", [search("first")]);
+  finishRun({ accepted: false, operation_id: null });
+  await run;
+  await tick();
+  // Its refusal belongs to words that are gone, not to the line that replaced them.
+  await expect
+    .element(screen.getByText("That action could not be completed. Please try again."))
+    .not.toBeInTheDocument();
+});
+
 test("Enter runs the destination row it shows before the answer arrives", async () => {
   const onTool = vi.fn();
   const screen = await render(LauncherPanel, { props: { context, destinations, onTool } });
