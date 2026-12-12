@@ -280,8 +280,11 @@ for (const file of ["AgentLine", "WorkEnvironmentWorkspace"]) {
           owned: { flushAll: async () => true },
           objectiveSession: objective,
           runningObjective: true,
-          contextSel: null,
+          selectedIds: [],
+          selectContext: () => null,
+          referencesCanvasBlock: () => false,
           openTabs: false,
+          startSkill: null,
           activeExecution: true,
           createObjective: () => {
             throw new Error("steer must not create another objective");

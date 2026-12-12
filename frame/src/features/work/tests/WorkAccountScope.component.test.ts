@@ -201,6 +201,43 @@ test.each(["draft edit", "canvas switch", "return to the original canvas"] as co
   },
 );
 
+test("a card selected during a save needs a new Send", async () => {
+  const { screen, composer, environment, snapshot, create, run } = await mountCanvas();
+  const prepare = environment.prepareComposer.bind(environment);
+  let finish!: () => void;
+  const wait = new Promise<void>((resolve) => (finish = resolve));
+  const save = vi.spyOn(environment, "prepareComposer").mockImplementationOnce(async () => {
+    const draft = await prepare();
+    await wait;
+    return draft;
+  });
+  try {
+    await composer.fill("Use just the chosen context");
+    const send = screen.getByRole("button", { name: "Send", exact: true });
+    await send.click();
+    await expect.poll(() => save.mock.calls.length).toBe(1);
+    const cardForTab = () =>
+      screen.container.querySelector<HTMLElement>(`.svelte-flow__node[data-id="${tabElement}"]`);
+    await expect.poll(cardForTab).not.toBeNull();
+    const card = cardForTab()!;
+    await userEvent.click(card);
+    await expect.element(card).toHaveClass("selected");
+    finish();
+    await environment.flushComposer();
+    await new Promise(requestAnimationFrame);
+    expect(create).not.toHaveBeenCalled();
+    await expect.element(screen.getByText("Draft changed. Send again when ready.")).toBeVisible();
+    await expect.element(composer).toHaveValue("Use just the chosen context");
+    await send.click();
+    await expect.poll(() => run.mock.calls.length).toBe(1);
+    expect(run.mock.calls[0]![0]).toMatchObject({ environment: snapshot.id, items: [tabItem] });
+  } finally {
+    finish();
+    await screen.unmount();
+    environment.dispose();
+  }
+});
+
 test.each(["attach", "open"] as const)(
   "a failed %s can resume the same request without creating another objective",
   async (step) => {
@@ -430,46 +467,44 @@ test("a request left on another canvas can only resume there", async () => {
   environment.dispose();
 });
 
-test.each(["on the same canvas", "after a canvas switch"] as const)(
-  "consent to use all open tabs lasts one request %s",
-  async (destination) => {
-    const { screen, environment, snapshot, run, operation, composer } = await mountCanvas();
-    if (destination === "after a canvas switch") {
-      const admit = operation.getMockImplementation()!;
-      operation.mockImplementationOnce(async (input) => {
-        environment.snapshot = { ...snapshot, id: "00000000000000000000000005" };
-        return admit(input);
-      });
-    }
-    await screen
-      .getByRole("toolbar", { name: "Work tools" })
-      .getByRole("button", { name: "Add to canvas", exact: true })
-      .click();
-    const all = screen.getByRole("checkbox", { name: /All open tabs/ });
-    await expect
-      .element(
-        screen.getByText("Titles and addresses of the tabs in this window, not their contents", {
-          exact: true,
-        }),
-      )
-      .toBeVisible();
-    await all.click();
-    await expect.element(all).toBeChecked();
-    await userEvent.keyboard("{Escape}");
-    // Context is shown when the compact composer is engaged.
-    await composer.click();
-    await expect.element(screen.getByText("Using your open tabs", { exact: true })).toBeVisible();
-    await composer.fill("What am I researching?");
-    await screen.getByRole("button", { name: "Send", exact: true }).click();
-    await expect.poll(() => run.mock.calls.length).toBe(1);
-    expect(run.mock.calls[0]![0]).toEqual({ environment: snapshot.id, items: [], tabs: true });
-    // For this request only: the next one starts without it.
-    await expect.poll(() => environment.objectiveSubmission).toBeNull();
-    await composer.fill("A new question");
-    await expect
-      .element(screen.getByText("Using your open tabs", { exact: true }))
-      .not.toBeInTheDocument();
-    await screen.unmount();
-    environment.dispose();
-  },
-);
+const destinations = ["on the same canvas", "after a canvas switch"] as const;
+test.each(destinations)("one-use tab consent %s", async (destination) => {
+  const { screen, environment, snapshot, run, operation, composer } = await mountCanvas();
+  if (destination === "after a canvas switch") {
+    const admit = operation.getMockImplementation()!;
+    operation.mockImplementationOnce(async (input) => {
+      environment.snapshot = { ...snapshot, id: "00000000000000000000000005" };
+      return admit(input);
+    });
+  }
+  await screen
+    .getByRole("toolbar", { name: "Work tools" })
+    .getByRole("button", { name: "Add to canvas", exact: true })
+    .click();
+  const all = screen.getByRole("checkbox", { name: /All open tabs/ });
+  await expect
+    .element(
+      screen.getByText("Titles and addresses of the tabs in this window, not their contents", {
+        exact: true,
+      }),
+    )
+    .toBeVisible();
+  await all.click();
+  await expect.element(all).toBeChecked();
+  await userEvent.keyboard("{Escape}");
+  // Context is shown when the compact composer is engaged.
+  await composer.click();
+  await expect.element(screen.getByText("Using your open tabs", { exact: true })).toBeVisible();
+  await composer.fill("What am I researching?");
+  await screen.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => run.mock.calls.length).toBe(1);
+  expect(run.mock.calls[0]![0]).toEqual({ environment: snapshot.id, items: [], tabs: true });
+  // For this request only: the next one starts without it.
+  await expect.poll(() => environment.objectiveSubmission).toBeNull();
+  await composer.fill("A new question");
+  await expect
+    .element(screen.getByText("Using your open tabs", { exact: true }))
+    .not.toBeInTheDocument();
+  await screen.unmount();
+  environment.dispose();
+});

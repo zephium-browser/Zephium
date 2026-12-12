@@ -2245,16 +2245,23 @@
     const objective = current?.selected;
     const steering = activeExecution;
     const includeTabs = openTabs;
+    const selection = selectedIds;
+    const skill = startSkill;
     const canSend = () => {
       if (owner !== session || !here() || !aiEnabled || busy || owner.objectiveSubmission)
         return false;
-      if (draft !== owner.composer) {
+      if (
+        draft !== owner.composer ||
+        includeTabs !== openTabs ||
+        skill !== startSkill ||
+        selection.length !== selectedIds.length ||
+        selection.some((id, index) => id !== selectedIds[index])
+      ) {
         const updated = owner.composer;
         changedDraft = () => owner === session && here() && owner.composer === updated;
         return false;
       }
       return (
-        includeTabs === openTabs &&
         current === (runningObjective ? objectiveSession : null) &&
         current?.selected === objective &&
         (!current || activeExecution === steering)
@@ -2269,8 +2276,9 @@
       if (!saved) return;
       const submitted = await owner.prepareComposer();
       if (!canSend() || !submitted || submitted.text !== draft) return;
+      // Resolve revisions after saves, using only the cards selected at Send.
+      const context = selectContext(selection, includeTabs, referencesCanvasBlock(draft));
       if (current) {
-        const context = contextSel;
         openTabs = false;
         // Only native admission permits clearing these durable words.
         if (activeExecution) {
@@ -2279,7 +2287,7 @@
         await owner.clearComposer(submitted);
         return;
       }
-      await createObjective(submitted);
+      await createObjective(submitted, context);
     } finally {
       preparing = false;
     }
@@ -2319,7 +2327,7 @@
     // Leave the revised selection on screen until the user chooses Continue.
     session.objectiveSubmission = { ...held, context: barContext };
   }
-  async function createObjective(composer: ComposerSubmission) {
+  async function createObjective(composer: ComposerSubmission, context: typeof contextSel = null) {
     const owner = session;
     const environment = owner.snapshot?.id;
     if (!environment || busy || !aiEnabled) return;
@@ -2333,7 +2341,7 @@
       composer,
       command: commandId(),
       operation: null,
-      context: contextSel,
+      context,
     };
     if (environment !== submission.environment) return;
     owner.objectiveSubmission = submission;

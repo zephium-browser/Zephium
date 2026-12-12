@@ -677,6 +677,23 @@ test("unresolved live composer failures remain protected while only deleted scop
   expect(native.closeTasks.size).toBe(0);
 });
 
+test("New work invalidates the old target even if the last checkpoint fails", async () => {
+  const { WorkEnvironmentSession } = await import("../environment.svelte");
+  const session = new WorkEnvironmentSession(profile, space);
+  session.snapshot = snapshot();
+  const here = session.captureWork();
+  const checkpoint = vi.spyOn(session, "flushView").mockResolvedValueOnce(false);
+  const leaving = session.create("New work");
+  expect(here()).toBe(false);
+  const during = session.captureWork();
+  expect(during()).toBe(false);
+  expect(await leaving).toBe(false);
+  expect(during()).toBe(false);
+  expect(session.captureWork()()).toBe(true);
+  expect(checkpoint).toHaveBeenCalledOnce();
+  session.dispose();
+});
+
 test("a background refresh during an open does not strand the canvas loading", async () => {
   const { WorkEnvironmentSession } = await import("../environment.svelte");
   const other = "00000000000000000000000007";
@@ -704,6 +721,9 @@ test("a background refresh during an open does not strand the canvas loading", a
   expect(here()).toBe(true);
 
   const opening = session.open(other);
+  // A switch invalidates an outstanding Send before the first checkpoint await.
+  expect(here()).toBe(false);
+  expect(session.captureWork()()).toBe(false);
   await vi.waitFor(() =>
     expect(native.call).toHaveBeenCalledWith(
       profile,

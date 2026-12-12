@@ -54,6 +54,7 @@ export class WorkEnvironmentSession {
   private launched = false;
   private generation = 0;
   private visit = 0;
+  private leaving = 0;
   private reads = 0;
   private listing = 0;
   private stop: (() => void) | null = null;
@@ -310,8 +311,20 @@ export class WorkEnvironmentSession {
       (work) => work.lifecycle === "active" && work.empty && work.title === title,
     );
   }
+  /** Invalidate pending actions as soon as the user leaves, including during the checkpoint. */
+  private async beforeSwitch(target?: string) {
+    if (target && this.snapshot?.id === target) return this.flushView();
+    const visit = ++this.visit;
+    const generation = this.generation;
+    this.leaving++;
+    try {
+      return (await this.flushView()) && generation === this.generation && visit === this.visit;
+    } finally {
+      this.leaving--;
+    }
+  }
   async open(id: string): Promise<boolean> {
-    if (this.pending || !(await this.flushView())) return false;
+    if (this.pending?.kind === "command" || !(await this.beforeSwitch(id))) return false;
     const request = ++this.reads;
     this.loading = true;
     const reply = await this.call({ kind: "open", id });
@@ -329,6 +342,7 @@ export class WorkEnvironmentSession {
     this.failure = reply.kind === "error" ? reply.error : "outcome_unknown";
     return false;
   }
+
   async refresh(): Promise<boolean> {
     const id = this.selected;
     // An open owns the read counter until it settles: a background refresh
@@ -371,7 +385,7 @@ export class WorkEnvironmentSession {
   }
   /** A new work: the one untouched draft when there is one, so empty works never pile up. */
   async create(title: string) {
-    if (!(await this.flushView())) return false;
+    if (!(await this.beforeSwitch(this.draft(title)?.id))) return false;
     const draft = this.draft(title);
     if (draft) return draft.id === this.snapshot?.id || this.open(draft.id);
     return this.mutate({ kind: "create", space: this.space, title });
@@ -386,7 +400,7 @@ export class WorkEnvironmentSession {
   }
   /** A refresh preserves the target. Leaving the canvas and coming back does not. */
   captureWork() {
-    const id = this.snapshot?.id;
+    const id = this.leaving ? undefined : this.snapshot?.id;
     const generation = this.generation;
     const visit = this.visit;
     return () =>
