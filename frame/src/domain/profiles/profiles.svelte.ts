@@ -22,6 +22,7 @@ let stop: (() => void) | null = null;
 let generation = 0;
 let liveRevision = 0;
 let reads = 0;
+let applied = 0;
 
 export const all = (): ProfileEntryView[] => view?.profiles ?? [];
 export const lastDeleted = () => deletedProfile;
@@ -46,12 +47,15 @@ async function read(started: number) {
   // A native event, or a read issued later, can arrive before this snapshot.
   if (
     started !== generation ||
-    sequence !== reads ||
+    sequence < applied ||
     revision !== liveRevision ||
     reply.state !== "received"
   )
     return;
-  if (reply.value?.status === "ok" && reply.value.data) view = reply.value.data;
+  if (reply.value?.status === "ok" && reply.value.data) {
+    applied = sequence;
+    view = reply.value.data;
+  }
 }
 
 /** Listens while anything shows profiles; the first user reads them. */

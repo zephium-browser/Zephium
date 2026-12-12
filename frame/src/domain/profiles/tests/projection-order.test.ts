@@ -59,3 +59,17 @@ test("a read issued earlier cannot undo a newer one that settled first", async (
   release();
   release();
 });
+
+test("a failed newer read leaves a usable older snapshot available", async () => {
+  native.get.mockClear();
+  const older = deferred<{ status: "ok"; data: ProfilesView }>();
+  native.get.mockReturnValueOnce(older.promise).mockResolvedValueOnce(null);
+  const first = retain();
+  const second = retain();
+  await first;
+  older.resolve({ status: "ok", data: { current: "p1", private: false, profiles: [entry("p1")] } });
+  await second;
+  expect(current()?.id).toBe("p1");
+  release();
+  release();
+});
