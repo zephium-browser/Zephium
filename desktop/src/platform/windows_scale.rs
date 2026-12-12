@@ -77,6 +77,7 @@ pub fn watch_window_scale(window: &WebviewWindow, shell: CallbackHandle) {
             };
             if client.right > 0 && client.bottom > 0 {
                 super::caption::scale_changed(owner);
+                super::sidebar_edge::refresh(owner);
                 shell.dispatch(Command::SetWindowSize(Size::new(
                     f64::from(client.right) / scale,
                     f64::from(client.bottom) / scale,

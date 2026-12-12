@@ -26,7 +26,7 @@ struct Edge {
     hwnd: HWND,
     near: bool,
     over: bool,
-    last: Option<f64>,
+    last_px: Option<i32>,
 }
 
 thread_local! {
@@ -55,18 +55,19 @@ pub fn watch(window: &WebviewWindow, on: bool) {
                 hwnd,
                 near: false,
                 over: false,
-                last: None,
+                last_px: None,
             });
         }
     });
     if on {
-        pointer::listen(hwnd, moved);
+        pointer::listen(hwnd, refresh);
     } else {
-        pointer::forget(hwnd, moved);
+        pointer::forget(hwnd, refresh);
     }
 }
 
-fn moved(_: HWND) {
+/// A change of frame scale can move the card edge past a stationary pointer.
+pub(super) fn refresh(owner: HWND) {
     let mut cursor = POINT::default();
     // SAFETY: a plain read of the pointer's screen position.
     let cursor = unsafe { GetCursorPos(&mut cursor) }.ok().map(|()| cursor);
@@ -79,21 +80,19 @@ fn moved(_: HWND) {
         };
         // SAFETY: a plain query of a handle value.
         edges.retain(|edge| unsafe { IsWindow(Some(edge.hwnd)) }.as_bool());
-        for edge in edges.iter_mut() {
+        for edge in edges.iter_mut().filter(|edge| edge.hwnd == owner) {
             let x = cursor
                 .filter(|_| is_front(edge.hwnd, front))
                 .and_then(|cursor| local_x(edge.hwnd, cursor));
             let (near, over) = match x {
-                Some(x) => {
-                    let step = edge.last.map_or(0.0, |last| x - last);
-                    edge.last = Some(x);
+                Some((px, scale)) => {
                     let card = WIDTHS
                         .with(|widths| widths.borrow().get(edge.window.label()).copied())
                         .map_or(0.0, |width| width + 3.0 * HIDDEN_CARD_INSET);
-                    (at_edge(x, step, edge.near), x <= card)
+                    edge_hit(px, edge.last_px.replace(px), scale, edge.near, card)
                 }
                 None => {
-                    edge.last = None;
+                    edge.last_px = None;
                     (false, false)
                 }
             };
@@ -123,9 +122,16 @@ fn is_front(window: HWND, front: HWND) -> bool {
     }
 }
 
-/// The pointer's distance from the window's left edge in frame CSS pixels,
+fn edge_hit(px: i32, last_px: Option<i32>, scale: f64, near: bool, card: f64) -> (bool, bool) {
+    // Both positions must use the same grid, even across a zoom or DPI change.
+    let x = f64::from(px) / scale;
+    let step = last_px.map_or(0.0, |last| f64::from(px - last) / scale);
+    (at_edge(x, step, near), x <= card)
+}
+
+/// The physical distance from the window's left edge and the current frame scale,
 /// when it is over the window itself and not another one laid over it.
-fn local_x(window: HWND, cursor: POINT) -> Option<f64> {
+fn local_x(window: HWND, cursor: POINT) -> Option<(i32, f64)> {
     let mut at = cursor;
     let mut client = RECT::default();
     // SAFETY: plain reads of a live window's client area and DPI, and of the
@@ -139,6 +145,24 @@ fn local_x(window: HWND, cursor: POINT) -> Option<f64> {
         }
         let dpi = GetDpiForWindow(window);
         (at.x >= 0 && at.y >= 0 && at.x < client.right && at.y < client.bottom && dpi != 0)
-            .then(|| f64::from(at.x) / super::scale::frame_scale(window, dpi))
+            .then(|| (at.x, super::scale::frame_scale(window, dpi)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaling_does_not_count_as_motion_toward_the_edge() {
+        assert_eq!(edge_hit(60, None, 1.0, false, 264.0), (false, true));
+        assert_eq!(edge_hit(65, Some(60), 2.0, false, 264.0), (false, true));
+        assert_eq!(edge_hit(40, Some(65), 2.0, false, 264.0), (true, true));
+    }
+
+    #[test]
+    fn the_card_can_leave_a_stationary_pointer() {
+        assert_eq!(edge_hit(300, None, 1.25, false, 264.0), (false, true));
+        assert_eq!(edge_hit(300, Some(300), 1.0, false, 264.0), (false, false));
     }
 }
