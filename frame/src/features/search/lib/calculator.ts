@@ -26,6 +26,11 @@ const FUNCTIONS: Record<string, (x: number) => number> = {
 };
 const CONSTANTS: Record<string, number> = { pi: Math.PI, π: Math.PI, e: Math.E };
 
+/** The tables are object literals, so indexing them directly would also find
+ *  Object.prototype members: "constructor" is not a function to call. */
+const isFunction = (name: string) => Object.hasOwn(FUNCTIONS, name);
+const isConstant = (name: string) => Object.hasOwn(CONSTANTS, name);
+
 type Token = { kind: "number"; value: number } | { kind: "word"; value: string } | { kind: string };
 
 function tokenize(input: string): Token[] | null {
@@ -88,7 +93,7 @@ function relativePercent(tokens: Token[], start: number, end: number): boolean {
   if (end - start === 2) return true;
   const token = tokens[start];
   const name = token?.kind === "word" ? (token as { kind: "word"; value: string }).value : "";
-  if (FUNCTIONS[name]) start++;
+  if (isFunction(name)) start++;
   return wrapsOperand(tokens, start, end - 1);
 }
 
@@ -146,14 +151,14 @@ function parse(tokens: Token[]): number | null {
     }
     if (token.kind === "word") {
       const name = (token as { value: string }).value;
-      const fn = FUNCTIONS[name];
+      const fn = isFunction(name) ? FUNCTIONS[name] : undefined;
       if (fn) {
         if (!take("(")) throw new Error("call");
         const value = expression();
         if (!take(")")) throw new Error("unclosed");
         return fn(value);
       }
-      if (name in CONSTANTS) return CONSTANTS[name]!;
+      if (isConstant(name)) return CONSTANTS[name]!;
     }
     throw new Error("unexpected");
   }
@@ -178,19 +183,29 @@ export function calculate(query: string, locale?: string): Calculation | null {
     (token) =>
       "+-*/^%".includes(token.kind) ||
       (token.kind === "word" &&
-        ((token as { value: string }).value in FUNCTIONS ||
-          (token as { value: string }).value in CONSTANTS)),
+        (isFunction((token as { value: string }).value) ||
+          isConstant((token as { value: string }).value))),
   );
-  if (!computes || !tokens.some((token) => token.kind === "number")) return null;
+  // A single number or word is a search, not a question: "2024" is a year and
+  // "e" is a letter. Constants and functions together are still arithmetic.
+  if (!computes || tokens.length === 1) return null;
   // "-5" is a number with a sign, not a sum to work out.
   if (tokens.length === 2 && "+-".includes(tokens[0]!.kind)) return null;
   const raw = parse(tokens);
   if (raw === null || !Number.isFinite(raw)) return null;
-  // Twelve significant digits hide binary noise: 0.1 + 0.2 is 0.3.
-  const value = Number(raw.toPrecision(12));
-  return {
-    expression,
-    value,
-    text: new Intl.NumberFormat(locale, { maximumFractionDigits: 10 }).format(value),
-  };
+  // Twelve significant digits hide binary noise: 0.1 + 0.2 is 0.3. Snap to
+  // them only when that is all the difference is - a few ulps - so an exact
+  // integer or a large answer's real fraction is never rounded away.
+  const rounded = Number(raw.toPrecision(12));
+  const value =
+    !Number.isInteger(raw) && Math.abs(rounded - raw) <= Math.abs(raw) * Number.EPSILON * 8
+      ? rounded
+      : raw;
+  // Ten fraction places answer a tiny sum with "0"; below that, show the
+  // significant digits it carries instead.
+  const text =
+    value !== 0 && Math.abs(value) < 1e-10
+      ? new Intl.NumberFormat(locale, { maximumSignificantDigits: 12 }).format(value)
+      : new Intl.NumberFormat(locale, { maximumFractionDigits: 10 }).format(value);
+  return { expression, value, text };
 }

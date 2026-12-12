@@ -30,6 +30,7 @@
   let draft = $state("");
   let field = $state<HTMLDivElement>();
   let rail = $state<HTMLDivElement>();
+  let track = $state<HTMLDivElement>();
   let input = $state<HTMLInputElement>();
   let decimals = $derived(Math.max(0, (String(step).split(".")[1] ?? "").length));
   let ratio = $derived(max > min ? (Math.min(max, Math.max(min, value)) - min) / (max - min) : 0);
@@ -115,7 +116,10 @@
     } else if (event.key === "Escape") {
       event.preventDefault();
       editing = false;
-    }
+    } else return;
+    // The field goes away with this key, so the track that opened it takes
+    // the focus back rather than leaving it on the document body.
+    track?.focus();
   }
   $effect(() => {
     if (editing) input?.select();
@@ -158,6 +162,7 @@
     <span class="fill" aria-hidden="true"><span class="thumb"></span></span>
     <div
       class="track"
+      bind:this={track}
       role="slider"
       tabindex={disabled ? -1 : 0}
       aria-label={label}

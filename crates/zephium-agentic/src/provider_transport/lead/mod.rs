@@ -931,6 +931,10 @@ fn classify(status: StatusCode, body: &[u8]) -> WorkModelError {
     match status.as_u16() {
         401 | 403 => WorkModelError::Unauthorized,
         402 => WorkModelError::OverBudget,
+        // The server gave up on the request before answering it; the retry
+        // loop only repeats a rate limit or an overload, and Cloud's refusal
+        // map reads a 408 with the server errors. It is not a bad request.
+        408 => WorkModelError::Overloaded,
         413 | 429 if over_plan => WorkModelError::PlanLimit,
         413 => WorkModelError::ContextTooLong,
         429 if code.contains(&Some("insufficient_quota")) => WorkModelError::OverBudget,

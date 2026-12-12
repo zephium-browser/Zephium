@@ -31,11 +31,8 @@
   import LazyView from "$shared/ui/LazyView";
   import {
     ComputerTerminal01Icon,
-    File01Icon,
     FolderAddIcon,
     GlobalIcon,
-    Image01Icon,
-    Pdf01Icon,
     PlusSignIcon,
     ShapeCollectionIcon,
     Cursor01Icon,
@@ -66,7 +63,8 @@
   import { contextSelection, referencesCanvasBlock } from "../lib/context-selection";
   import WorkTabPicker from "./WorkTabPicker.svelte";
   import WorkMediaPicker from "./WorkMediaPicker.svelte";
-  import { mediaSize, mediaUrl } from "$domain/resources";
+  import MediaLift from "./MediaLift.svelte";
+  import { mediaSize } from "$domain/resources";
   import BrowserPane from "./pane/BrowserPane.svelte";
   import Lift from "./Lift.svelte";
   import LiftHeader from "./LiftHeader.svelte";
@@ -820,6 +818,8 @@
     return () => window.removeEventListener("zephium:work-tool", toolAsked);
   });
   let attachKind = $state<AttachKind>("tabs");
+  // Reopening the panel or swapping toolbars mounts a new form, even for the same kind.
+  const attachmentForm = $derived({ panel, kind: attachKind, aiEnabled });
   let objectivePending = $state(false);
   let composerElement = $state<HTMLElement>();
   let composerSurface = $state<HTMLElement>();
@@ -930,6 +930,9 @@
     }
   }
   const snapshot = $derived(session.snapshot);
+  const pickerWork = $derived(snapshot?.id);
+  // An outgoing picker can stay mounted until the panel animation finishes.
+  const pickerScope = $derived({ panel, attachKind, aiEnabled, pickerWork });
   provideLeadLook(() => session.snapshot?.id);
   // A resource that is neither a note nor a file is one of the person's objects: read it.
   $effect(() => {
@@ -2008,14 +2011,18 @@
     });
   });
   async function attach(ids: string[]) {
+    const current = session.captureWork();
     for (const tab of ids) {
+      if (!current()) return;
       if (!tabs.some((candidate) => candidate.id === tab)) continue;
       if (!(await session.edit({ kind: "add", reference: { kind: "browser", tab }, area: null })))
         break;
     }
   }
   async function attachResources(ids: string[]) {
+    const current = session.captureWork();
     for (const resource of ids) {
+      if (!current()) return false;
       if (
         snapshot?.elements.some(
           (e) => e.reference.kind === "resource" && e.reference.resource === resource,
@@ -2029,9 +2036,15 @@
           area: null,
         }))
       )
-        break;
+        return false;
     }
-    panel = null;
+    return current();
+  }
+  async function closeAfterPlacement(placement: Promise<boolean>) {
+    const form = attachmentForm;
+    const placed = await placement;
+    if (placed && form === attachmentForm) panel = null;
+    return placed;
   }
   /** A new note joins the canvas and opens over it, ready to write in. */
   async function createNote() {
@@ -2449,20 +2462,9 @@
     bind:kind={attachKind}
     {busy}
     folderPending={placing.folderPending}
-    onaddlink={(raw: string) =>
-      placing.addLink(raw).then((placed) => {
-        if (placed) panel = null;
-        return placed;
-      })}
-    onaddfolder={(path: string) =>
-      placing.addFolder(path).then((placed) => {
-        if (placed) panel = null;
-        return placed;
-      })}
-    onchoosefolder={() =>
-      void placing.chooseFolder().then((placed) => {
-        if (placed) panel = null;
-      })}
+    onaddlink={(raw: string) => closeAfterPlacement(placing.addLink(raw))}
+    onaddfolder={(path: string) => closeAfterPlacement(placing.addFolder(path))}
+    onchoosefolder={() => void closeAfterPlacement(placing.chooseFolder())}
     >{#snippet picker()}<WorkTabPicker
         {tabs}
         {openTabs}
@@ -2477,11 +2479,12 @@
       />{/snippet}{#snippet media(kind: "document" | "image")}<WorkMediaPicker
         profile={session.profile}
         {kind}
+        scope={() => pickerScope}
         attachedIds={snapshot?.elements.flatMap((element) =>
           element.reference.kind === "resource" ? [element.reference.resource] : [],
         ) ?? []}
         pending={busy}
-        onattach={(ids) => void attachResources(ids)}
+        onattach={(ids) => void closeAfterPlacement(attachResources(ids))}
       />{/snippet}</AttachPanel
   >{/snippet}
 {#snippet notesList(back: () => void)}{#if notes}<NotePanel
@@ -2867,33 +2870,15 @@
               {/await}{/if}{/snippet}
         </SourcesLift>
       {:else if liftedElement?.reference.kind === "resource" && liftedItem?.media}
-        {@const asset = liftedItem.media.asset}
-        {@const image =
-          asset.kind === "image" ? mediaUrl(liftedItem.media.profile, asset.digest, 1600) : null}
-        <div class="lift-body lift-media">
-          <LiftHeader
-            kind={liftedItem.kind}
-            title={liftedItem.title}
-            meta={mediaMeta(asset)}
-            icon={asset.kind === "image"
-              ? Image01Icon
-              : asset.kind === "pdf"
-                ? Pdf01Icon
-                : File01Icon}
-          >
-            {#snippet actions()}{#if !image}<Button
-                  size="compact"
-                  onclick={() => {
-                    const id =
-                      liftedElement?.reference.kind === "resource"
-                        ? liftedElement.reference.resource
-                        : null;
-                    if (id) void commands.mediaOpen(session.profile, id);
-                  }}>{m.work_media_open_file()}</Button
-                >{/if}{/snippet}
-          </LiftHeader>
-          {#if image}<div class="lift-picture"><img src={image} alt={liftedItem.title} /></div>{/if}
-        </div>
+        {@const resource = liftedElement.reference.resource}
+        {#key JSON.stringify([session.profile, resource, liftedItem.media.asset.digest])}
+          <MediaLift
+            profile={session.profile}
+            {resource}
+            item={liftedItem}
+            meta={mediaMeta(liftedItem.media.asset)}
+          />
+        {/key}
       {:else if liftedElement?.reference.kind === "resource"}
         <LazyView
           loader={loadNoteHost}
@@ -3298,24 +3283,6 @@
     flex-direction: column;
     gap: 16px;
     min-block-size: 0;
-  }
-
-  .lift-media {
-    block-size: 100%;
-  }
-
-  .lift-picture {
-    display: grid;
-    flex: 1;
-    place-items: center;
-    min-block-size: 0;
-  }
-
-  .lift-picture img {
-    max-inline-size: 100%;
-    max-block-size: 100%;
-    object-fit: contain;
-    border-radius: var(--radius-row);
   }
 
   .lift-plain p {

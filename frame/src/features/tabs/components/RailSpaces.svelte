@@ -9,6 +9,7 @@
   import Icon from "$shared/ui/Icon";
   import SpaceGlyph from "./SpaceGlyph.svelte";
   import { spaceKeys } from "../lib/space-keys";
+  import { firstGrapheme } from "../lib/space-look";
   import * as requests from "../lib/space-requests.svelte";
 
   let { active, roomy = false }: { active: SpaceView; roomy?: boolean } = $props();
@@ -70,7 +71,7 @@
           color={space.color}
           size={18}
         />{:else}<span class="rail-space-initial" data-space-hue={space.color} aria-hidden="true"
-          >{[...space.name][0] ?? ""}</span
+          >{firstGrapheme(space.name)}</span
         >{/if}
       {#if roomy}<span class="rail-space-name">{space.name}</span>{#if keys}<span
             class="rail-space-keys">{keys}</span
@@ -213,5 +214,10 @@
     :global(.rail-space-stack[data-open="true"]) .rail-space {
       animation: none;
     }
+  }
+
+  /* The in-app switch asks for the same on a system that leaves motion on. */
+  :global(:root[data-reduce-motion="true"] .rail-space-stack[data-open="true"]) .rail-space {
+    animation: none;
   }
 </style>

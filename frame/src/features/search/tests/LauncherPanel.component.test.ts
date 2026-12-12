@@ -596,6 +596,29 @@ test("dismissing an unedited address does not carry it into the next launcher se
   expect(native.search.mock.calls.at(-1)?.[0]).toBe("");
 });
 
+test("an unedited address is not offered as a task", async () => {
+  const onCapture = vi.fn(async (text: string) => text);
+  const screen = await render(LauncherPanel, {
+    props: {
+      context: {
+        ...context,
+        seed: "https://example.com/",
+        seed_tab: "tab-1",
+      },
+      destinations,
+      onCapture,
+    },
+  });
+  await vi.waitFor(() => expect(native.search).toHaveBeenCalled());
+  await reply("https://example.com/", [visit("Example", "https://example.com/")]);
+  // The address is what the launcher opened on, not something typed, so
+  // neither its row nor Option+Enter may turn it into a task.
+  await expect.element(screen.getByRole("option", { name: /to Tasks/u })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Alt>}{Enter}{/Alt}");
+  await new Promise((done) => setTimeout(done, 50));
+  expect(onCapture).not.toHaveBeenCalled();
+});
+
 test("switching profiles clears any resumed query and home list from the previous profile", async () => {
   const tab: SearchResult = {
     kind: "tab",
@@ -660,7 +683,7 @@ test("switching profiles drops a pending capture and search reply from the old p
   await vi.waitFor(() => expect(native.search.mock.calls.at(-1)?.[0]).toBe("private query"));
   const oldRequest = native.search.mock.calls.at(-1)![1];
   await userEvent.keyboard("{Alt>}{Enter}{/Alt}");
-  expect(onCapture).toHaveBeenCalledExactlyOnceWith("private query");
+  expect(onCapture).toHaveBeenCalledExactlyOnceWith("private query", expect.any(Function));
   await expect.element(screen.getByText("Opening…")).toBeVisible();
 
   await screen.rerender({
@@ -701,10 +724,39 @@ test("anything typed can be kept as a task, by its row or by Option+Enter", asyn
   await page.screenshot({ path: "../../../../../target/tasks-qa/launcher-capture.png" });
 
   await userEvent.keyboard("{Alt>}{Enter}{/Alt}");
-  await vi.waitFor(() => expect(onCapture).toHaveBeenCalledWith("Call the dentist tomorrow"));
+  await vi.waitFor(() =>
+    expect(onCapture).toHaveBeenCalledWith("Call the dentist tomorrow", expect.any(Function)),
+  );
   // The page search the line most often means stayed where it was, untouched.
   expect(native.run).not.toHaveBeenCalled();
   await expect.element(screen.getByText("Added “Call the dentist” to Tasks")).toBeVisible();
+});
+
+test("a capture that settles after the line changed leaves the new line alone", async () => {
+  let finishCapture!: (title: string) => void;
+  const capture = new Promise<string>((resolve) => {
+    finishCapture = resolve;
+  });
+  const onCapture = vi.fn((_text: string) => capture);
+  const screen = await render(LauncherPanel, { props: { context, destinations, onCapture } });
+  const input = screen.getByRole("combobox");
+  await input.fill("call anna");
+  await reply("call anna", [search("call anna")]);
+  await userEvent.keyboard("{Alt>}{Enter}{/Alt}");
+  expect(onCapture).toHaveBeenCalledExactlyOnceWith("call anna", expect.any(Function));
+
+  // The line moves on while the first task is still being saved.
+  await input.fill("buy milk");
+  await reply("buy milk", [search("buy milk")]);
+
+  await input.fill("call anna");
+  await reply("call anna", [search("call anna")]);
+  finishCapture("Call Anna");
+  await capture;
+  await tick();
+  // The saved task must not confirm itself over the new line, or mark this
+  // presentation finished and throw the new line away when it is dismissed.
+  await expect.element(screen.getByText("Added “Call Anna” to Tasks")).not.toBeInTheDocument();
 });
 
 test("typing through a selected completion keeps offering it, while Backspace rejects it", async () => {
@@ -887,6 +939,40 @@ test("the sheet stops where a short display lets the window stop", async () => {
   }
 });
 
+test("a completion the hidden current-page row offered is not put in the field", async () => {
+  // Editing a page's address hides that page's own row, but native still
+  // completes a host from it. The field would then read a destination the
+  // list cannot open, and Enter would run the first row instead.
+  const screen = await render(LauncherPanel, {
+    props: {
+      context: { ...context, seed: "https://notion.so/", seed_tab: "tab-1" },
+      destinations,
+    },
+  });
+  const input = screen.getByRole("combobox");
+  await input.fill("not");
+  const owner = await reply(
+    "not",
+    [
+      search("not"),
+      {
+        kind: "tab",
+        title: "Notion",
+        detail: "notion.so",
+        icon: null,
+        action: { type: "ActivateTab", id: "tab-1" },
+      },
+    ],
+    "notion.so",
+  );
+  // Nothing on screen leads to notion.so, so the field must not read it.
+  await expect.element(input).toHaveValue("not");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(native.run).toHaveBeenCalledExactlyOnceWith(search("not").action, owner, false),
+  );
+});
+
 test("launcher exposes the prefix shortcut and clears it with empty Backspace", async () => {
   await preferences.init();
   const screen = await render(LauncherPanel, { props: { context, destinations } });
@@ -897,4 +983,94 @@ test("launcher exposes the prefix shortcut and clears it with empty Backspace", 
   await userEvent.keyboard("{Backspace}");
   await expect.element(field).toHaveValue("");
   expect(screen.container.querySelector("[data-shortcut]")).toBeNull();
+});
+
+test("a run that settles after the line changed does not finish the new line", async () => {
+  let finishRun!: (admission: { accepted: boolean; operation_id: null }) => void;
+  const run = new Promise<{ accepted: boolean; operation_id: null }>((resolve) => {
+    finishRun = resolve;
+  });
+  native.run.mockImplementationOnce(() => run);
+  const screen = await render(LauncherPanel, { props: { context, destinations } });
+  const input = screen.getByRole("combobox");
+  await input.fill("first");
+  await reply("first", [search("first")]);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(native.run).toHaveBeenCalledTimes(1));
+
+  // The line moves on while the first action is still being carried out.
+  await input.fill("second");
+  await reply("second", [search("second")]);
+  finishRun({ accepted: true, operation_id: null });
+  await run;
+  await tick();
+
+  await screen.rerender({ context: { ...context, revision: "0000000000000002", visible: false } });
+  await screen.rerender({
+    context: { ...context, revision: "0000000000000003", session_id: "0000000000000003" },
+  });
+  // The action finished, but it was not this line's, so this line still resumes.
+  await expect.element(input).toHaveValue("second");
+});
+
+test("a run refused after the line changed does not fail the new line", async () => {
+  let finishRun!: (admission: { accepted: boolean; operation_id: null }) => void;
+  const run = new Promise<{ accepted: boolean; operation_id: null }>((resolve) => {
+    finishRun = resolve;
+  });
+  native.run.mockImplementationOnce(() => run);
+  const screen = await render(LauncherPanel, { props: { context, destinations } });
+  const input = screen.getByRole("combobox");
+  await input.fill("first");
+  await reply("first", [search("first")]);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(native.run).toHaveBeenCalledTimes(1));
+
+  await input.fill("second");
+  await reply("second", [search("second")]);
+  await input.fill("first");
+  await reply("first", [search("first")]);
+  finishRun({ accepted: false, operation_id: null });
+  await run;
+  await tick();
+  // Its refusal belongs to words that are gone, not to the line that replaced them.
+  await expect
+    .element(screen.getByText("That action could not be completed. Please try again."))
+    .not.toBeInTheDocument();
+});
+
+test("Enter runs the destination row it shows before the answer arrives", async () => {
+  const onTool = vi.fn();
+  const screen = await render(LauncherPanel, { props: { context, destinations, onTool } });
+  const input = screen.getByRole("combobox");
+  await reply("", []);
+  await input.fill("notes");
+  // Nothing native has answered yet, so the destination is the row on screen.
+  await expect
+    .element(screen.getByRole("option", { name: /Notes/u }))
+    .toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Enter}");
+  expect(onTool).toHaveBeenCalledExactlyOnceWith("notes");
+  // The answer that lands afterwards must not run a different row.
+  await reply("notes", [search("notes")]);
+  await tick();
+  expect(native.run).not.toHaveBeenCalled();
+});
+
+test("Enter keeps the line as a task from the capture row before the answer arrives", async () => {
+  const onCapture = vi.fn(async (text: string) => text);
+  const screen = await render(LauncherPanel, { props: { context, destinations, onCapture } });
+  const input = screen.getByRole("combobox");
+  await reply("", []);
+  await input.fill("call anna");
+  await expect
+    .element(screen.getByRole("option", { name: /call anna/u }))
+    .toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(onCapture).toHaveBeenCalledExactlyOnceWith("call anna", expect.any(Function)),
+  );
+  await reply("call anna", [search("call anna")]);
+  await tick();
+  expect(native.run).not.toHaveBeenCalled();
 });

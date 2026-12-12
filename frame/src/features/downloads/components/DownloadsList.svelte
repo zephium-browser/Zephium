@@ -21,6 +21,7 @@
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
+  import { everyWhileVisible } from "$shared/lib/visible-interval";
   import FileGlyph from "./FileGlyph.svelte";
   import { TransferRate, transferLine } from "../lib/transfer";
   import { downloadDetail, downloadErrors, downloadReason } from "../lib/errors";
@@ -55,10 +56,17 @@
 
   const rates = new TransferRate();
   const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+  /** The day the labels are written against; a list left open past midnight relabels. */
+  let today = $state(new Date());
+  $effect(() =>
+    everyWhileVisible(60_000, () => {
+      const now = new Date();
+      if (now.toDateString() !== today.toDateString()) today = now;
+    }),
+  );
 
   function dayOf(entry: DownloadView) {
     const at = new Date(Number(entry.created_at) * 1000);
-    const today = new Date();
     const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
     if (at.toDateString() === today.toDateString()) return m.history_today();
     if (at.toDateString() === yesterday.toDateString()) return m.history_yesterday();
