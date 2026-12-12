@@ -104,11 +104,11 @@ export function testsIn(text: string): Tests | null {
   const js: Tests = { passed: 0, failed: 0 };
   let counted = false;
   for (const line of text.split("\n")) {
-    const match = jest.exec(line) ?? vitest.exec(line);
-    if (!match) continue;
+    const summary = jest.exec(line);
+    const match = summary ?? vitest.exec(line);
+    if (!match || (!summary && !match[1] && !match[2])) continue;
     const passed = Number(match[2] ?? 0);
     const failed = Number(match[1] ?? 0);
-    if (!passed && !failed) continue;
     counted = true;
     js.passed += passed;
     js.failed += failed;
