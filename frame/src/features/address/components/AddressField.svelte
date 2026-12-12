@@ -427,7 +427,11 @@
           spellcheck="false"
           enterkeyhint="search"
           value={find.text()}
-          oninput={(event) => find.setText(event.currentTarget.value)}
+          oninput={(event) => {
+            const field = event.currentTarget;
+            find.setText(field.value);
+            if (field.value !== find.text()) field.value = find.text();
+          }}
           onkeydown={(event) => {
             if (isComposing(event)) return;
             if (event.key === "Enter") {
