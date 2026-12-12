@@ -347,6 +347,15 @@ test("an arrow after Escape brings the list back instead of moving a hidden sele
   await expect
     .element(screen.getByRole("option", { name: /Rust docs/u }))
     .toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => screen.container.querySelector(".sheet")).toBeNull();
+  const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+  try {
+    await userEvent.keyboard("{ArrowDown}");
+    await vi.waitFor(() => expect(scroll).toHaveBeenCalledWith({ block: "nearest" }));
+  } finally {
+    scroll.mockRestore();
+  }
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() =>
     expect(native.run).toHaveBeenCalledExactlyOnceWith(tab("Rust docs", "two").action, context),
