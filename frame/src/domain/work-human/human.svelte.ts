@@ -59,7 +59,9 @@ export class WorkHumanSession {
     this.works = wanted;
     for (const work of [...this.pages.keys()]) if (!wanted.includes(work)) this.pages.delete(work);
     this.pace();
-    if (this.active) for (const work of added) this.refresh(work);
+    // Before the subscription is ready a read could miss the invalidation
+    // that follows it; start() reads every work once it listens.
+    if (this.active && this.stop !== null) for (const work of added) this.refresh(work);
   }
   private refresh(work: string) {
     if (!this.active) return;
