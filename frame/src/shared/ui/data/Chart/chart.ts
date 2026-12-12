@@ -230,9 +230,16 @@ export function xText(x: string | number, kind: ChartX["kind"]): string {
 /** An ISO moment in epoch ms; a bare date is that day's local midnight, not UTC's. */
 export function parseTime(text: string): number {
   const day = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(text);
-  return day
-    ? new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])).getTime()
-    : Date.parse(text);
+  if (!day) return Date.parse(text);
+  const year = Number(day[1]);
+  const month = Number(day[2]);
+  const date = Number(day[3]);
+  const at = new Date(year, month - 1, date);
+  // A day that does not exist (30 February) rolls into the next month. It is
+  // not that other day, so it has no time.
+  return at.getFullYear() === year && at.getMonth() === month - 1 && at.getDate() === date
+    ? at.getTime()
+    : Number.NaN;
 }
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 

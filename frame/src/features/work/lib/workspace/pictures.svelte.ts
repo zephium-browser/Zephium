@@ -262,7 +262,6 @@ export class PictureQueue {
     const current = session.snapshot;
     const reference = current?.elements.find((entry) => entry.id === element)?.reference;
     if (!current || reference?.kind !== "subject" || this.#gallery.has(element)) return;
-    this.#gallery.add(element);
     const run = this.#deps
       .objectives()
       .get(reference.objective)
@@ -270,6 +269,9 @@ export class PictureQueue {
     const artifact = run?.artifacts.find((entry) => entry.id === reference.artifact);
     const subject = artifact ? subjectsOf(artifact)[reference.index] : undefined;
     if (!run || !subject) return;
+    // Asked for only once there is something to admit: a view opened before its
+    // run arrived can ask again when it does.
+    this.#gallery.add(element);
     const media = [...this.#deps.media().values()];
     const known = have.flatMap((picture) => {
       const origin = media.find((asset) => asset.digest === picture.digest)?.origin;
