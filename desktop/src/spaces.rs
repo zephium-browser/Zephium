@@ -356,18 +356,7 @@ pub(crate) fn spaces_menu_popup(caller: WebviewWindow, app: AppHandle, x: f64, y
     if !super::authorize(&caller, super::CallerPolicy::Main, "spaces_menu_popup") {
         return false;
     }
-    let (Ok(size), Ok(scale)) = (caller.inner_size(), caller.scale_factor()) else {
-        return false;
-    };
-    if !scale.is_finite() || scale <= 0.0 {
-        return false;
-    }
-    let Some(anchor) = super::menu_popup_anchor(
-        x,
-        y,
-        f64::from(size.width) / scale,
-        f64::from(size.height) / scale,
-    ) else {
+    let Some(anchor) = super::window_menu_popup_anchor(&caller, x, y) else {
         return false;
     };
     let overrides = super::keymap_overrides(&app);

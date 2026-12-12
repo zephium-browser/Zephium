@@ -123,8 +123,8 @@ fn is_front(window: HWND, front: HWND) -> bool {
     }
 }
 
-/// The pointer's distance from the window's left edge in DIPs, when it is
-/// over the window itself and not another one laid over it.
+/// The pointer's distance from the window's left edge in frame CSS pixels,
+/// when it is over the window itself and not another one laid over it.
 fn local_x(window: HWND, cursor: POINT) -> Option<f64> {
     let mut at = cursor;
     let mut client = RECT::default();
@@ -139,6 +139,6 @@ fn local_x(window: HWND, cursor: POINT) -> Option<f64> {
         }
         let dpi = GetDpiForWindow(window);
         (at.x >= 0 && at.y >= 0 && at.x < client.right && at.y < client.bottom && dpi != 0)
-            .then(|| f64::from(at.x) * 96.0 / f64::from(dpi))
+            .then(|| f64::from(at.x) / super::scale::frame_scale(window, dpi))
     }
 }

@@ -267,6 +267,15 @@ unsafe fn installed_state(owner: HWND) -> Option<*mut State> {
         .then_some(data as *mut State)
 }
 
+pub(super) fn scale_changed(owner: HWND) {
+    // SAFETY: the frame reports scale changes on the window's UI thread.
+    unsafe {
+        if let Some(state) = installed_state(owner) {
+            layout(state);
+        }
+    }
+}
+
 /// The causes left after one holder sets or clears its own, and whether that
 /// cleared the last of them.
 fn apply_suppression(causes: u8, cause: u8, suppressed: bool) -> (u8, bool) {
@@ -472,7 +481,7 @@ unsafe fn layout(p: *mut State) {
     (*p).laying_out = true;
     let owner = (*p).owner;
     let dpi = GetDpiForWindow(owner).max(96);
-    let scale = dpi as f64 / 96.0;
+    let scale = super::scale::frame_scale(owner, dpi);
     let (controls_width, height, button_width, padding) = paint::dimensions(dpi);
     let button_height = height - padding * 2;
     let mut rect = RECT::default();
@@ -900,7 +909,7 @@ unsafe fn near_top(p: *mut State) -> bool {
     let Some(page_left) = (*p).page_left else {
         return false;
     };
-    let scale = GetDpiForWindow(owner).max(96) as f64 / 96.0;
+    let scale = super::scale::frame_scale(owner, GetDpiForWindow(owner).max(96));
     let reach = (TOP_REACH * scale).round() as i32;
     at.y >= 0 && at.y < reach && at.x >= (page_left * scale).round() as i32 && at.x < client.right
 }
