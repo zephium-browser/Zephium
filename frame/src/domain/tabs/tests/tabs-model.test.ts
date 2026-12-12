@@ -207,6 +207,24 @@ describe("tab projection admission", () => {
     expect(model.value.tabs[0]).toBe(newest);
   });
 
+  it("keeps a snapshot after a delta for a tab outside the projection", () => {
+    const model = new TabProjectionModel(snapshot(3, [tab("a", 1)], "a"));
+    // A background tab in another space changes. This projection has no row
+    // for it, so the delta changes nothing chrome shows.
+    const admitted = model.applyTab(tab("elsewhere", 8));
+
+    // The window's snapshot was made before that delta. It still carries the
+    // structure chrome is missing, so the delta must not drop it.
+    const returned = snapshot(7, [tab("a", 2, { title: "Returned" })], "a");
+    expect(model.applySnapshot(returned)).toBe(true);
+    expect(model.value).toStrictEqual(returned);
+    expect(admitted).toBe(false);
+
+    // The tab's own revision is remembered, so a duplicate cannot apply when
+    // it later enters the projection.
+    expect(model.applyTab(tab("elsewhere", 6))).toBe(false);
+  });
+
   it("rejects an older snapshot after a newer tab delta advances the global floor", () => {
     const model = new TabProjectionModel(snapshot(3, [tab("a", 1)], "a"));
     expect(model.applyTab(tab("a", 8))).toBe(true);
