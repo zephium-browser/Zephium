@@ -143,6 +143,10 @@ export function createVirtualWindow(options: {
       const view = scroller.scrollTop;
       if (top < view) scroller.scrollTop = top;
       else if (bottom > view + viewport) scroller.scrollTop = bottom - viewport;
+      // The window follows the scroller through its scroll event, a later
+      // task: take the new position now so a row jumped to is drawn by the
+      // time the caller reads the window back.
+      scrollTop = scroller.scrollTop;
     },
   };
 }

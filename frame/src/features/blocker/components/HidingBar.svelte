@@ -168,4 +168,8 @@
       animation: none;
     }
   }
+
+  :global(:root[data-reduce-motion="true"]) .hiding {
+    animation: none;
+  }
 </style>
