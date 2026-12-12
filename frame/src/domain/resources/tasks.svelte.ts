@@ -331,6 +331,10 @@ export class TaskSession {
   #overviewTimer: ReturnType<typeof setTimeout> | undefined;
   #observeTimer: ReturnType<typeof setTimeout> | undefined;
   #observed = new SvelteSet<string>();
+  /** Another host's newest change to a task, seen while this session's own
+   *  write to it was in flight: that reply answers only the revision it
+   *  wrote, so the change is kept for the chain's end instead of dropped. */
+  #held = new SvelteMap<string, string>();
   #searchTimer: ReturnType<typeof setTimeout> | undefined;
   readonly removeCloseTask: () => void;
 
@@ -1008,6 +1012,10 @@ export class TaskSession {
       // A write that settled before a later one failed still moved them.
       if (counted) this.#scheduleOverview();
       this.#chain.delete(id);
+      const held = this.#held.get(id);
+      if (held === undefined) return;
+      this.#held.delete(id);
+      if (this.#active) this.#observe(id, held);
     });
     this.#chain.set(id, run);
     return run;
@@ -1045,7 +1053,11 @@ export class TaskSession {
   #observe(id: string, revision: string) {
     const known = this.#index.get(id);
     if (known && !newerRevision(revision, known.revision)) return;
-    if (this.#chain.has(id)) return;
+    if (this.#chain.has(id)) {
+      const held = this.#held.get(id);
+      if (held === undefined || newerRevision(revision, held)) this.#held.set(id, revision);
+      return;
+    }
     // A task created here is announced before its reply arrives, and the reply
     // carries the record; only what is still unknown after it needs reading.
     if (!known && this.#creating) {
