@@ -600,7 +600,13 @@ export class TaskSession {
     this.loading = false;
     this.counts = page.counts;
     this.lists = page.lists;
-    for (const meta of page.metadata) this.#metadata.set(meta.id, meta);
+    const revisions = new Map(page.items.map((row) => [row.id, row.revision]));
+    for (const meta of page.metadata) {
+      const current = this.#index.get(meta.id);
+      const revision = revisions.get(meta.id);
+      if (current && revision !== undefined && newerRevision(current.revision, revision)) continue;
+      this.#metadata.set(meta.id, meta);
+    }
     // Keep a failed edit reachable even when its authoritative row left the query.
     const retained = this.items.filter(
       (item) =>

@@ -555,9 +555,11 @@ test("a slow listing cannot replace a write that settled after it was asked", as
   const reloading = session.reload();
   await asked;
   session.rename(id, "Saved while listing");
+  await session.prioritize(id, "high");
   expect(await session.flush()).toBe(true);
   release();
   await reloading;
+  expect(session.rows.find((row) => row.id === id)?.priority).toBe("high");
   expect(session.rows.find((row) => row.id === id)?.title).toBe("Saved while listing");
   session.stop();
 });
