@@ -138,6 +138,48 @@ test("keeps the visible search applied when switching profiles", async () => {
   expect(page.getByText("Release Notes").elements()).toHaveLength(0);
 });
 
+test("a row selected in one profile is not acted on in another", async () => {
+  // Visit ids are per-profile SQLite row ids, so two profiles routinely name
+  // different visits with the same id. A selection made before the switch
+  // must not survive it and target the other profile's row.
+  const first: HistoryVisitView = {
+    id: "1",
+    url: "https://first.example/",
+    title: "First profile",
+    visited_at: "1700000000",
+    icon: null,
+  };
+  const second: HistoryVisitView = {
+    ...first,
+    url: "https://second.example/",
+    title: "Second profile",
+  };
+  native.history.mockImplementation(async (profile: string, call: HistoryCall) => {
+    if (call.kind !== "page") return { kind: "removed", count: 0 } satisfies HistoryResponse;
+    return {
+      kind: "page",
+      visits: profile === "profile" ? [first] : [second],
+      next: null,
+    } satisfies HistoryResponse;
+  });
+  render(HistoryPage);
+  await expect.element(page.getByText("First profile")).toBeVisible();
+  const list = page.getByRole("listbox").element() as HTMLElement;
+  list.focus();
+  await userEvent.keyboard("{Home}");
+  expect(document.querySelectorAll('[role="option"][aria-selected="true"]')).toHaveLength(1);
+
+  native.setProfile("other-profile");
+  await expect.element(page.getByText("Second profile")).toBeVisible();
+
+  expect(document.querySelectorAll('[role="option"][aria-selected="true"]')).toHaveLength(0);
+  const next = page.getByRole("listbox").element() as HTMLElement;
+  expect(next.getAttribute("aria-activedescendant")).toBeNull();
+  next.focus();
+  await userEvent.keyboard("{Delete}");
+  expect(native.history.mock.calls.some(([, call]) => call.kind === "forget")).toBe(false);
+});
+
 test("requires a new clear confirmation when switching profiles", async () => {
   serve([visit("Rust Book", 60)]);
   render(HistoryPage);
