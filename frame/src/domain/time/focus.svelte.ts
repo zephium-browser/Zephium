@@ -1,6 +1,7 @@
 import type { FocusControl, FocusStatus, FocusView, ShutSiteView } from "$shared/ipc/bindings";
 import { commands } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
+import { listenAll } from "$shared/lib/lifecycle";
 import { settle } from "$domain/operations";
 
 const EMPTY: FocusStatus = { session: null, shut: [] };
@@ -71,23 +72,23 @@ export const allow = (site: string) => control({ kind: "allow", site });
 
 async function initialize(generation: number) {
   // Native projects focus with every bootstrap, so this must listen before
-  // tabs asks for one.
-  const stopStatus = await events.focusChanged.listen((event) => {
-    if (generation === lifecycle) state = event.payload;
-  });
-  const stopCover = await events.uiCommand.listen(({ payload }) => {
-    if (generation !== lifecycle || !payload.startsWith("focus.cover=")) return;
-    covered = payload.slice("focus.cover=".length) || null;
-  });
-  const stopListening = () => {
-    stopStatus();
-    stopCover();
-  };
+  // tabs asks for one. Both registrations are released if either fails.
+  const stops = await listenAll([
+    events.focusChanged.listen((event) => {
+      if (generation === lifecycle) state = event.payload;
+    }),
+    events.uiCommand.listen(({ payload }) => {
+      if (generation !== lifecycle || !payload.startsWith("focus.cover=")) return;
+      covered = payload.slice("focus.cover=".length) || null;
+    }),
+  ]);
   if (generation !== lifecycle) {
-    stopListening();
+    for (const stop of stops) stop();
     return;
   }
-  unlisten = stopListening;
+  unlisten = () => {
+    for (const stop of stops) stop();
+  };
   initialized = true;
 }
 

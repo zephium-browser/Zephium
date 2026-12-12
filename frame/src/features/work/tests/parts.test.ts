@@ -96,6 +96,16 @@ describe("a computer part's view", () => {
     ]);
   });
 
+  test("a hand-off through a Windows pipeline is still its agent", () => {
+    expect(agentOf("'Fix the bug' | codex.exe exec --json --sandbox workspace-write -")).toBe(
+      "codex",
+    );
+    expect(agentOf("'Fix the bug' | claude.cmd -p --output-format stream-json")).toBe("claude");
+    // A task's own words can hold a pipe; the direct command still comes first.
+    expect(agentOf("codex exec --json -- 'compare a | b'")).toBe("codex");
+    expect(agentOf("echo hi | grep codex")).toBeNull();
+  });
+
   test("diff counts and test summaries", () => {
     expect(changeCounts("@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d\n")).toEqual([2, 1]);
     expect(testsIn("=== 2 failed, 10 passed in 1.2s ===")).toEqual({ passed: 10, failed: 2 });
@@ -128,6 +138,13 @@ describe("a computer part's view", () => {
     ).toBe("not a git repository (or any of the parent directories): .git");
     expect(errorLine("warming up\nerror[E0425]: cannot find value `x`\n")).toBe(
       "error[E0425]: cannot find value `x`",
+    );
+    // Python names its failures too: unittest's section lines and pytest's
+    // ERROR line for a collection error.
+    expect(firstFailure("FAIL: test_b (test_p.T)")).toBe("test_b");
+    expect(firstFailure("ERROR: test_c (test_p.T)")).toBe("test_c");
+    expect(firstFailure("ERROR tests/test_api.py::test_login - ImportError")).toBe(
+      "tests/test_api.py::test_login",
     );
   });
 });

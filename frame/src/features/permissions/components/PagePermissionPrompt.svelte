@@ -59,7 +59,11 @@
 
   onMount(() =>
     queueMicrotask(() => {
-      if (!prompt.in_sidebar || !typing()) denyButton?.focus();
+      if (prompt.in_sidebar && typing()) return;
+      // The sheet holds all: while a saved decision is applied every choice is
+      // disabled, so the sheet itself keeps focus rather than leaving it outside.
+      if (!prompt.in_sidebar && denyButton?.disabled) dialog?.focus();
+      else denyButton?.focus();
     }),
   );
 
@@ -197,6 +201,7 @@
       bind:this={dialog}
       role="alertdialog"
       aria-modal="true"
+      tabindex="-1"
       aria-labelledby="page-permission-title"
       aria-describedby={described}
       class="w-[min(360px,calc(100vw-32px))] rounded-panel border border-border-strong bg-raised p-4 text-start shadow-[var(--shadow-overlay)]"

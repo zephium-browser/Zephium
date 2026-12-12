@@ -216,6 +216,7 @@ export async function invoke(
 ): Promise<void> {
   const key = action.runtime.install_id;
   if (!action.enabled || invoking.has(key)) return;
+  const generation = lifecycle;
   invoking.add(key);
   try {
     const admission = await commands.extensionActionInvoke(
@@ -228,9 +229,10 @@ export async function invoke(
       anchor.width,
       anchor.height,
     );
+    if (generation !== lifecycle) return;
     if (!admission.accepted) publishFailure("invalid_request", profileId, tabId);
   } catch {
-    publishFailure("native_admission_failed", profileId, tabId);
+    if (generation === lifecycle) publishFailure("native_admission_failed", profileId, tabId);
   } finally {
     invoking.delete(key);
   }
