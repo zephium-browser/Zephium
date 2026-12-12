@@ -1037,6 +1037,23 @@ mod tests {
         assert!(inner.active.is_none() && !inner.dirty && inner.in_flight == 0);
     }
     #[test]
+    fn an_ended_picking_session_restores_what_it_hid() {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/test-content-style-picker.mjs");
+        let output = std::process::Command::new("node")
+            .arg("--test")
+            .arg(script)
+            .output()
+            .expect("Node runs the content-style picker tests");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
     fn subscription_identity_is_bounded_and_nullable() {
         assert!(decode_identity(r#"{"token":"x","url":"y","subscription":null}"#).is_some());
         assert!(decode_identity(r#"{"token":"x","url":"y","subscription":"fake"}"#).is_none());
