@@ -152,7 +152,7 @@ function numberFormat(options: Intl.NumberFormatOptions): Intl.NumberFormat {
 /** Fraction digits, or two significant digits when those would round a
  *  nonzero value to zero: a rate of 0.04% still reads as 0.04%, not 0%. */
 function fractionDigits(value: number, fraction: number, least = 0): Intl.NumberFormatOptions {
-  return value !== 0 && Math.abs(value) < 10 ** -fraction
+  return value !== 0 && Math.abs(value) < 0.5 * 10 ** -fraction
     ? { maximumSignificantDigits: 2 }
     : { maximumFractionDigits: fraction, minimumFractionDigits: least };
 }
@@ -180,7 +180,7 @@ export function formatValue(value: number, y: ChartY = {}, short = false): strin
     case "duration":
       return formatDuration(value);
     case "percent":
-      return numberFormat({ style: "percent", ...fractionDigits(value / 100, 1) }).format(
+      return numberFormat({ style: "percent", ...fractionDigits(value, 1) }).format(
         value / 100,
       );
     case "bytes":

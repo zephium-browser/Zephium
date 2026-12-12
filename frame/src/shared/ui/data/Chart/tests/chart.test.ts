@@ -53,6 +53,9 @@ test("a small value keeps significant digits instead of reading zero", () => {
   expect(formatValue(0.0049)).toBe("0.0049");
   expect(formatValue(-0.0049)).toBe("-0.0049");
   expect(formatValue(0.000123, { format: "percent" })).toBe("0.00012%");
+  expect(formatValue(1.234, { format: "percent" })).toBe("1.2%");
+  expect(formatValue(0.049, { format: "percent" })).toBe("0.049%");
+  expect(formatValue(0.009, { format: "money", currency: "USD" })).toBe("$0.01");
   expect(formatValue(0.004, { format: "money", currency: "USD" })).toBe("$0.004");
   // The axis reads a tick the same way.
   expect(tickLabel(0.0049)).toBe("0.0049");
