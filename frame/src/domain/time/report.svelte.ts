@@ -36,6 +36,9 @@ export class TimeSession {
   /** The whole period, kept while one site is in view. */
   overview = $state.raw<Report | null>(null);
   focus = $state.raw<FocusDayView[]>([]);
+  /** The clock the shown period is read at, refreshed with each report so an
+   *  open surface follows the hour instead of the moment it was opened. */
+  now = $state(Date.now());
   loading = $state(false);
   failed = $state(false);
 
@@ -147,5 +150,6 @@ export class TimeSession {
     this.overview = overview;
     this.report = narrowed?.kind === "report" ? narrowed : site === null ? overview : null;
     this.focus = focused?.kind === "focus_days" ? focused.days : [];
+    this.now = Date.now();
   }
 }

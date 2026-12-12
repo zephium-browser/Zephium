@@ -287,8 +287,10 @@ export function durationTicks(min: number, max: number, count = 5): number[] {
   const raw = (high - low) / (count - 1);
   const step = CLOCK.find((candidate) => candidate >= raw) ?? Math.ceil(raw / 86400) * 86400;
   const ticks: number[] = [];
-  for (let value = Math.floor(low / step) * step; value <= high + step / 2; value += step)
-    ticks.push(value);
+  // The top tick is the first clock step at or above the largest value: a
+  // half-step tolerance can end the axis below it and draw the data outside.
+  const last = Math.ceil(high / step) * step;
+  for (let value = Math.floor(low / step) * step; value <= last; value += step) ticks.push(value);
   return ticks;
 }
 

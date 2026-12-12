@@ -15,7 +15,11 @@ vi.mock("$shared/ipc/bindings", async () => {
       native.calls.push(call);
       if (native.fail || (native.failSite && call.kind !== "focus_days" && call.site))
         return { kind: "error", error: "unavailable" };
-      if (call.kind === "focus_days") return { kind: "focus_days", days: [] };
+      if (call.kind === "focus_days")
+        return {
+          kind: "focus_days",
+          days: [{ day: call.from_day, seconds: 600, sessions: 1, completed: 1 }],
+        };
       return {
         kind: "report",
         buckets: Array.from({ length: call.buckets }, () => ({ browse: 60, work: 0 })),
@@ -41,6 +45,9 @@ test("a changed period drops the last period's figures before its read", async (
   await session.refresh();
   expect(session.overview).not.toBeNull();
   expect(session.report).not.toBeNull();
+  expect(session.focus).toEqual([
+    { day: session.period.start, seconds: 600, sessions: 1, completed: 1 },
+  ]);
 
   native.fail = true;
   session.shift(-1);

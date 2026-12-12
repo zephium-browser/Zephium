@@ -321,14 +321,23 @@ export function createSearchSurface(options: {
 
   async function move(offset: number) {
     if (!rows.length) return;
+    // The list can be put away while the field keeps its text. An arrow is a
+    // request to move through it, so bring it back rather than moving a
+    // selection nobody can see.
+    const reopening = !open;
+    open = true;
     const at = rows.findIndex((row) => row.id === selectedId);
     let next = at + offset;
     // Up from the first row reaches the last; Down still stops at the end.
     if (next < 0) next = rows.length - 1;
     // A single row wraps to itself, which is not an explicit selection.
-    if (next >= rows.length || next === at) return;
-    moved = true;
-    selected = rows[next]!.id;
+    if (next >= rows.length || next === at) {
+      if (!reopening || at < 0) return;
+      next = at;
+    } else {
+      moved = true;
+      selected = rows[next]!.id;
+    }
     await tick();
     list?.querySelector<HTMLElement>(`[aria-posinset="${next + 1}"]`)?.scrollIntoView({
       block: "nearest",

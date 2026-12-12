@@ -9,6 +9,7 @@ import { tabs } from "$domain/tabs";
 import { uiCommands } from "$domain/ui-commands";
 import SidebarBody from "../components/SidebarBody.svelte";
 import { sidebarTree } from "../lib/sidebar-model";
+import * as requests from "../lib/space-requests.svelte";
 
 const native = vi.hoisted(() => ({
   open: vi.fn(),
@@ -381,6 +382,22 @@ test("New Space makes one at once, with no icon, and opens it to be named", asyn
   await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Space 3");
 });
 
+test("a make that fails after the switcher was put away leaves no error behind", async () => {
+  let answer!: (value: { accepted: boolean; operation_id: string | null }) => void;
+  native.create.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("menuitem", { name: "New Space" }).click();
+  // Put the switcher away while native is still making the space.
+  await userEvent.keyboard("{Escape}");
+  answer({ accepted: false, operation_id: null });
+  // Let the refused answer settle into the flow before opening it again.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await expect.element(screen.getByRole("menuitemradio", { name: "Home" })).toBeVisible();
+  expect(screen.container.querySelector(".switch-error")).toBeNull();
+});
+
 test("a space with nothing listed draws no empty state; the row's plus still opens a tab", async () => {
   const screen = await mount(true);
   await expect.element(screen.getByRole("button", { name: "Spaces — Home" })).toBeVisible();
@@ -530,6 +547,18 @@ test("the fingers decide the direction whichever way the wheel is set to run", a
   const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
   swipe(list, -30, 6, 0, false);
   expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+});
+
+test("unmounting the column releases the space request that expanded it", async () => {
+  const screen = await mount();
+  const release = vi.fn();
+  requests.ask("list", release);
+  await expect
+    .poll(() => screen.container.querySelector(".space-panel")?.getAttribute("data-open"))
+    .toBe("true");
+  expect(release).not.toHaveBeenCalled();
+  await screen.unmount();
+  expect(release).toHaveBeenCalledOnce();
 });
 
 test("a private window has one space and no switcher", async () => {
