@@ -11,6 +11,7 @@ import type {
   WorkRuntimeProjection,
 } from "$shared/ipc/bindings";
 import WorkEnvironmentWorkspace from "../components/WorkEnvironmentWorkspace.svelte";
+import { humanPage } from "../lib/work-human";
 import { projection as base, snapshot as scene } from "./environment-fixtures";
 const native = vi.hoisted(() => ({
   call: vi.fn(),
@@ -77,7 +78,8 @@ const heldPage = (phase: WorkHumanPhaseV1): WorkHumanPageV1 => ({
   work_memory: false,
 });
 
-test("a page waiting for a person is taken over in the pane, handed back, and released on Escape", async () => {
+async function openPage() {
+  vi.clearAllMocks();
   const { emitNativeEvent } = await import("$shared/testing/native-events");
   await page.viewport(1200, 800);
   let phase: WorkHumanPhaseV1 = "waiting_for_human";
@@ -130,7 +132,7 @@ test("a page waiting for a person is taken over in the pane, handed back, and re
   native.humanPages.mockImplementation(async () => answer());
   native.present.mockImplementation(async () => answer());
   native.continue.mockImplementation(async () => answer());
-  native.release.mockImplementation(async () => answer());
+  native.release.mockImplementation(async () => ({ ...answer(), pages: [heldPage("released")] }));
   const session = new WorkEnvironmentSession(PROFILE, scene.space);
   session.snapshot = snapshot;
   session.selected = scene.id;
@@ -175,15 +177,25 @@ test("a page waiting for a person is taken over in the pane, handed back, and re
   await expect.element(pane.getByRole("button", { name: "Skip this page" })).toBeVisible();
   await expect.element(pane.getByText("The agent goes on without this page")).toBeVisible();
 
+  function change(next: WorkHumanPhaseV1) {
+    phase = next;
+    emitNativeEvent("workHumanChanged", { profile: PROFILE, work: WORK });
+  }
+  return { screen, session, pane, help, answer, change };
+}
+
+test("a page waiting for a person is taken over in the pane, handed back, and released on Escape", async () => {
+  const { screen, session, pane, help, change } = await openPage();
   // Escape gives the page straight back; nothing is left presented.
   await userEvent.keyboard("{Escape}");
-  await expect.poll(() => native.release.mock.calls.length).toBeGreaterThanOrEqual(1);
+  await expect.poll(() => native.release.mock.calls.length).toBe(1);
   await expect.element(pane).not.toBeInTheDocument();
 
+  change("waiting_for_human");
+  await expect.poll(help).not.toBeNull();
   help().click();
   await expect.poll(() => native.present.mock.calls.length).toBe(2);
-  phase = "presented";
-  emitNativeEvent("workHumanChanged", { profile: PROFILE, work: WORK });
+  change("presented");
 
   // The page is the person's own session: there is no account to choose.
   expect(pane.getByRole("radio").elements()).toHaveLength(0);
@@ -191,20 +203,139 @@ test("a page waiting for a person is taken over in the pane, handed back, and re
   await expect.poll(() => native.continue.mock.calls.length).toBe(1);
   expect(native.continue.mock.lastCall![3]).toBe("anonymous");
 
-  phase = "continuing";
-  emitNativeEvent("workHumanChanged", { profile: PROFILE, work: WORK });
+  change("continuing");
   await expect.element(screen.getByText("Handing back to the agent…")).toBeVisible();
 
   // The agent has it again: the pane closes itself and asks for no release.
   const released = native.release.mock.calls.length;
-  phase = "reading";
-  emitNativeEvent("workHumanChanged", { profile: PROFILE, work: WORK });
+  change("reading");
   await expect
     .element(screen.getByRole("region", { name: "Help the agent", exact: true }))
     .not.toBeInTheDocument();
   expect(native.release.mock.calls.length).toBe(released);
   await screen.unmount();
   session.dispose();
+});
+
+test.each(["refused", "transport", "other work", "still held"])(
+  "Skip keeps a way to retry when release is not confirmed (%s)",
+  async (reason) => {
+    const { screen, session, pane, answer } = await openPage();
+    const skip = pane.getByRole("button", { name: "Skip this page" });
+    const well = pane.getByRole("group", { name: "The agent’s page" });
+    const top = well.element().getBoundingClientRect().top;
+    let finish!: () => void;
+    native.release.mockImplementationOnce(async () => {
+      await new Promise<void>((done) => (finish = done));
+      if (reason === "transport") throw new Error("offline");
+      if (reason === "refused") return { ...answer(), accepted: false, error: "unavailable" };
+      if (reason === "other work") return { ...answer(), work: "elsewhere", pages: [] };
+      return answer();
+    });
+    try {
+      await skip.click();
+      await expect.poll(() => native.release.mock.calls.length).toBe(1);
+      await expect.element(skip).toBeDisabled();
+      await expect.element(skip).toHaveAttribute("aria-busy", "true");
+      expect(well.element().getBoundingClientRect().top).toBe(top);
+      await expect.element(pane.getByRole("button", { name: "I’m done, continue" })).toBeDisabled();
+      await userEvent.keyboard("{Escape}");
+      expect(native.release).toHaveBeenCalledTimes(1);
+
+      finish();
+      const alert = pane.getByRole("alert");
+      await expect.element(alert).toBeVisible();
+      // The native page still covers the original well until release succeeds.
+      expect(alert.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(top);
+      expect(well.element().getBoundingClientRect().top).toBe(top);
+      await expect.element(skip).toBeEnabled();
+      await userEvent.keyboard("{Escape}");
+      await expect.element(pane).not.toBeInTheDocument();
+      expect(native.release).toHaveBeenCalledTimes(2);
+      expect(native.release.mock.lastCall).toEqual(native.release.mock.calls[0]);
+      expect(native.continue).not.toHaveBeenCalled();
+    } finally {
+      finish?.();
+      await screen.unmount();
+      session.dispose();
+    }
+  },
+);
+
+test("unmounting during Skip leaves just one release in flight", async () => {
+  const { screen, session, answer } = await openPage();
+  let finish!: () => void;
+  native.release.mockImplementationOnce(async () => {
+    await new Promise<void>((done) => (finish = done));
+    return answer();
+  });
+  try {
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => native.release.mock.calls.length).toBe(1);
+    await screen.unmount();
+    expect(native.release).toHaveBeenCalledTimes(1);
+  } finally {
+    finish?.();
+    session.dispose();
+  }
+});
+
+test("a late release failure cannot dismiss or warn a new pane", async () => {
+  const { screen, session, pane, change, help } = await openPage();
+  let fail!: () => void;
+  native.release.mockImplementationOnce(async () => {
+    await new Promise<void>((done) => (fail = done));
+    throw new Error("offline");
+  });
+  try {
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => native.release.mock.calls.length).toBe(1);
+    change("released");
+    await expect.element(pane).not.toBeInTheDocument();
+    change("waiting_for_human");
+    await expect.poll(help).not.toBeNull();
+    help().click();
+    await expect.element(pane).toBeVisible();
+    fail();
+    await expect.poll(() => native.present.mock.calls.length).toBe(2);
+    await expect.element(pane.getByRole("button", { name: "Skip this page" })).toBeEnabled();
+    expect(pane.getByRole("alert").query()).toBeNull();
+    expect(native.release).toHaveBeenCalledTimes(1);
+  } finally {
+    fail?.();
+    await screen.unmount();
+    session.dispose();
+  }
+});
+
+test("a refused Skip before the first frame resumes measuring the page", async () => {
+  await page.viewport(1200, 800);
+  const { default: TakeoverPane } = await import("../components/pane/TakeoverPane.svelte");
+  const frame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
+  const onregion = vi.fn();
+  const props = {
+    host: "ferry.example",
+    url: "https://ferry.example/book",
+    bounds: new DOMRect(0, 0, 1200, 800),
+    page: humanPage(heldPage("waiting_for_human")),
+    onregion,
+    oncontinue: vi.fn(),
+    onclose: vi.fn(),
+  };
+  const screen = await render(TakeoverPane, { ...props, closing: true });
+  try {
+    await document.fonts.ready;
+    await frame();
+    await frame();
+    await frame();
+    expect(onregion).not.toHaveBeenCalled();
+    await screen.rerender({ closing: false });
+    const well = screen.getByRole("group", { name: "The agent’s page" });
+    const { x, y, width, height } = well.element().getBoundingClientRect();
+    await expect.poll(() => onregion.mock.calls.at(-1)?.[0]).toEqual({ x, y, width, height });
+  } finally {
+    await screen.unmount();
+  }
 });
 
 test("a page that needs no sign-in asks for no account and hands back anonymously", async () => {
