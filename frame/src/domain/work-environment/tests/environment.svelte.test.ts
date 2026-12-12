@@ -657,3 +657,46 @@ test("unresolved live composer failures remain protected while only deleted scop
   forgetDrafts(profile);
   expect(native.closeTasks.size).toBe(0);
 });
+
+test("a background refresh during an open does not strand the canvas loading", async () => {
+  const { WorkEnvironmentSession } = await import("../environment.svelte");
+  const other = "00000000000000000000000007";
+  let releaseOpen!: (value: WorkResponseV1) => void;
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => {
+    if (call.kind !== "environment") throw new Error("Unexpected call");
+    if (call.request.kind === "list") return page();
+    if (call.request.kind === "open" && call.request.id === other)
+      return new Promise((resolve) => (releaseOpen = resolve));
+    if (call.request.kind === "open")
+      return response({ kind: "environment", reply: { kind: "snapshot", snapshot: snapshot() } });
+    if (call.request.kind === "read")
+      return response({
+        kind: "environment",
+        reply: { kind: "snapshot", snapshot: snapshot("2", "2") },
+      });
+    throw new Error("Unexpected request");
+  });
+  const session = new WorkEnvironmentSession(profile, space);
+  await session.start("A Work");
+  expect(session.snapshot?.id).toBe(id);
+
+  const opening = session.open(other);
+  await vi.waitFor(() =>
+    expect(native.call).toHaveBeenCalledWith(
+      profile,
+      expect.objectContaining({ request: { kind: "open", id: other } }),
+    ),
+  );
+  // An invalidation or a window focus asks for a fresh projection meanwhile.
+  await session.refresh();
+  releaseOpen(
+    response({
+      kind: "environment",
+      reply: { kind: "snapshot", snapshot: { ...snapshot("3", "3"), id: other } },
+    }),
+  );
+  await opening;
+  expect(session.loading).toBe(false);
+  expect(session.selected).toBe(other);
+  session.dispose();
+});

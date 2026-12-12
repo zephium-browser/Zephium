@@ -165,6 +165,46 @@ test("a lost create reply is replayed as the same request without being asked", 
   session.stop();
 });
 
+/** Retry must leave a write that is already on its way alone: that write still
+ *  owns its request, and clearing it left its own reply reading nothing. */
+test("retrying a failed edit leaves a write that is already on its way alone", async () => {
+  const { server, session, id } = await editingSession("Held");
+  const other = (await session.create({ title: "Broken" }))!;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let sent!: () => void;
+  const writeSent = new Promise<void>((resolve) => (sent = resolve));
+  let broken = true;
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate" && call.command.intent.kind === "update_task") {
+      if (call.command.intent.id === id) {
+        sent();
+        await held;
+      } else if (broken) {
+        broken = false;
+        return { profile, response: { kind: "error", error: "unavailable" } };
+      }
+    }
+    return server.call(owner, call);
+  });
+  const saving = session.setStatus(id, "done");
+  await writeSent;
+  expect(await session.setStatus(other, "done")).toBe(false);
+  expect(session.failure).toBe("unavailable");
+  const retried = session.retry();
+  release();
+  await Promise.all([saving, retried]);
+  expect(await session.flush()).toBe(true);
+  const status = (task: string) => {
+    const content = server.records.get(task)?.draft.content;
+    return content?.kind === "task" ? content.status : null;
+  };
+  expect(status(id)).toBe("done");
+  expect(status(other)).toBe("done");
+  expect(session.failure).toBeNull();
+  session.stop();
+});
+
 test("a write native never answers is kept, and retried as one request", async () => {
   const { resourceTestServer } = await import("$shared/testing/resources/server");
   const { TaskSession } = await import("../tasks.svelte");
@@ -536,43 +576,41 @@ test("a short pause mid-sentence is not yet a save", async () => {
   session.stop();
 });
 
-/** Retry must leave a write that is already on its way alone: that write still
- *  owns its request, and clearing it left its own reply reading nothing. */
-test("retrying a failed edit leaves a write that is already on its way alone", async () => {
-  const { server, session, id } = await editingSession("Held");
-  const other = (await session.create({ title: "Broken" }))!;
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => (release = resolve));
-  let sent!: () => void;
-  const writeSent = new Promise<void>((resolve) => (sent = resolve));
-  let broken = true;
+test("a change from another host survives a write of its own in flight", async () => {
+  const { server, session, id } = await editingSession("Race");
+  const original = structuredClone(server.records.get(id)!);
+  const renamed = structuredClone({
+    ...original,
+    revision: "3",
+    draft: { ...original.draft, title: "Renamed elsewhere" },
+  });
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => (answer = resolve));
   host.call.mockImplementation(async (owner, call) => {
-    if (call.kind === "mutate" && call.command.intent.kind === "update_task") {
-      if (call.command.intent.id === id) {
-        sent();
-        await held;
-      } else if (broken) {
-        broken = false;
-        return { profile, response: { kind: "error", error: "unavailable" } };
-      }
+    if (call.kind === "mutate") {
+      await answered;
+      return {
+        profile,
+        response: {
+          kind: "applied",
+          request_id: call.command.request_id,
+          applied_revision: "2",
+          record: { ...original, revision: "2" },
+        },
+      };
     }
+    if (call.kind === "get" && call.id === id)
+      return { profile, response: { kind: "record", record: renamed } };
     return server.call(owner, call);
   });
-  const saving = session.setStatus(id, "done");
-  await writeSent;
-  expect(await session.setStatus(other, "done")).toBe(false);
-  expect(session.failure).toBe("unavailable");
-  const retried = session.retry();
-  release();
-  await Promise.all([saving, retried]);
-  expect(await session.flush()).toBe(true);
-  const status = (task: string) => {
-    const content = server.records.get(task)?.draft.content;
-    return content?.kind === "task" ? content.status : null;
-  };
-  expect(status(id)).toBe("done");
-  expect(status(other)).toBe("done");
-  expect(session.failure).toBeNull();
+  const write = session.setStatus(id, "done");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  host.changed?.({ payload: { profile, kind: "task", id, revision: "3" } });
+  answer();
+  expect(await write).toBe(true);
+  await vi.waitFor(() =>
+    expect(session.rows.find((row) => row.id === id)?.title).toBe("Renamed elsewhere"),
+  );
   session.stop();
 });
 
@@ -593,5 +631,35 @@ test("a write that settles before a later one fails still refreshes totals", asy
   await new Promise((resolve) => setTimeout(resolve, 150));
   expect(session.failure).toBe("unavailable");
   expect(session.counts.completed).toBe(1);
+  session.stop();
+});
+
+test("an older totals answer cannot replace newer counts", async () => {
+  const { server, session, id } = await editingSession("Counted twice");
+  // The creation's own totals refresh is not this test's.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let answered!: () => void;
+  const landed = new Promise<void>((resolve) => (answered = resolve));
+  let overviews = 0;
+  host.call.mockImplementation(async (owner, call) => {
+    const reply = await server.call(owner, call);
+    if (call.kind === "task_overview" && ++overviews === 1) {
+      await held;
+      answered();
+    }
+    return reply;
+  });
+  await session.setStatus(id, "done");
+  await vi.waitFor(() => expect(overviews).toBe(1));
+  await session.setStatus(id, "open");
+  await vi.waitFor(() => expect(overviews).toBe(2));
+  await vi.waitFor(() => expect(session.counts.completed).toBe(0));
+  // The first, older answer lands after the second, newer one.
+  release();
+  await landed;
+  await settled();
+  expect(session.counts.completed).toBe(0);
   session.stop();
 });

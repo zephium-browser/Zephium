@@ -23,6 +23,7 @@ export class DownloadSession {
   entries = $state.raw<DownloadView[]>([]);
   preferences = $state.raw<DownloadPreferences | null>(null);
   supported = $state(true);
+  hasSnapshot = $state(false);
   cleanup = $state.raw<DownloadCleanup>({ running: false, error: null });
   siteDownloadsRequireConfirmation = $state(false);
   loading = $state(false);
@@ -85,6 +86,7 @@ export class DownloadSession {
   }
 
   stop() {
+    this.hasSnapshot = false;
     this.active = false;
     this.generation++;
     this.stopListening?.();
@@ -116,6 +118,7 @@ export class DownloadSession {
       const response = await commands.downloadCall(this.profile, { kind: "updates" });
       if (generation !== this.generation) return;
       if (response.kind === "updates") {
+        this.hasSnapshot = true;
         this.cleanup = response.cleanup;
         if (this.loading) this.cleanupUpdatedDuringLoad = true;
         const records = new SvelteMap(this.entries.map((entry) => [entry.id, entry]));

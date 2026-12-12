@@ -57,6 +57,12 @@
   let open = $state(false);
   let triggerElement = $state<HTMLButtonElement | null>(null);
   let material = $state<"opaque" | undefined>();
+  // The panel is portalled out of the trigger tree, so the direction it
+  // reads in has to travel with it: rows, the month grid and its steps follow.
+  let dir = $state<"ltr" | "rtl">("ltr");
+  $effect(() => {
+    if (triggerElement) dir = getComputedStyle(triggerElement).direction === "rtl" ? "rtl" : "ltr";
+  });
   const starts = weekStart();
   // The month the panel is looking at, which the reader can move away from the
   // one holding the current date. Seeded once here and reset on each open.
@@ -171,6 +177,7 @@
   </Popover.Trigger>
   <Popover.Portal>
     <Popover.Content
+      {dir}
       data-menu-material={material}
       class="ui-menu ui-popover due-menu"
       sideOffset={6}

@@ -11,10 +11,28 @@ import { observe } from "$shared/lib/observe";
 const PAGE_SIZE = 100;
 const SEARCH_DEBOUNCE_MS = 180;
 const RESPONSE_DEADLINE_MS = 8000;
+/** The history IPC bounds a query in UTF-8 bytes. */
+const MAX_QUERY_BYTES = 512;
 
 /** Visits held in memory. The list is windowed, so this bounds retained data
  *  rather than rendered nodes; beyond it the reader narrows the search. */
 const MAX_LOADED_VISITS = 5000;
+
+/** A string slice counts UTF-16 units while the IPC bound counts UTF-8 bytes,
+ *  so a pasted multibyte search could still cross it and be refused. Cut on a
+ *  code point boundary instead. */
+function clampQuery(value: string): string {
+  let bytes = 0;
+  let end = 0;
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    const size = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x1_0000 ? 3 : 4;
+    if (bytes + size > MAX_QUERY_BYTES) break;
+    bytes += size;
+    end += char.length;
+  }
+  return value.slice(0, end);
+}
 
 export class HistorySession {
   readonly profile: string;
@@ -55,7 +73,7 @@ export class HistorySession {
   async start(query = "") {
     if (this.started) return;
     this.started = true;
-    this.query = query.slice(0, 512);
+    this.query = clampQuery(query);
     await this.reload();
   }
 
@@ -79,7 +97,7 @@ export class HistorySession {
   search(value: string) {
     this.listing += 1;
     this.cursor = null;
-    this.query = value.slice(0, 512);
+    this.query = clampQuery(value);
     clearTimeout(this.searchTimer);
     this.searchTimer = setTimeout(() => void this.reload(), SEARCH_DEBOUNCE_MS);
   }
