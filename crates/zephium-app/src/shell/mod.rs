@@ -1351,17 +1351,7 @@ impl Shell {
                 let _ = self.operation_divider_release(x.zip(y));
             }
             Command::Run(id) => {
-                let result = self.operation_run_command(&id);
-                // The caller already received Deferred when chrome began its return.
-                if self.browser_return_ready
-                    && id == "tab.reopen"
-                    && matches!(
-                        result.outcome,
-                        OperationOutcome::Rejected | OperationOutcome::NativeAdmissionFailed
-                    )
-                {
-                    (self.emit)(Projection::UiCommand("tab.reopen-unconfirmed".into()));
-                }
+                let _ = self.operation_run_command(&id);
             }
             // This privileged mutation must carry a desktop operation id.
             Command::InvokeExtensionAction { .. } => {}
