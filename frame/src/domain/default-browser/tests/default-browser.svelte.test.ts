@@ -52,4 +52,16 @@ describe("default browser", () => {
     await older;
     expect(defaultBrowser.current()?.is_default).toBe(true);
   });
+
+  it("keeps a request's answer when a status read races it", async () => {
+    const defaultBrowser = await import("../default-browser.svelte");
+    let answer!: (value: unknown) => void;
+    native.request.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    native.status.mockResolvedValueOnce({ is_default: false, can_request: true });
+    const asking = defaultBrowser.request();
+    await defaultBrowser.refresh();
+    answer({ is_default: true, can_request: true });
+    await asking;
+    expect(defaultBrowser.current()).toEqual({ is_default: true, can_request: true });
+  });
 });

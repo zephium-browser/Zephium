@@ -23,6 +23,7 @@ export class WorkMemorySession {
   refused = $state<WorkMemoryRefusalV1 | null>(null);
   private query: WorkMemoryQueryV1;
   private generation = 0;
+  private reads = 0;
   private lifetime = new AbortController();
   constructor(
     readonly profile: string,
@@ -34,12 +35,12 @@ export class WorkMemorySession {
   async start() {
     const generation = ++this.generation;
     this.lifetime = new AbortController();
-    await this.settle(generation, () => commands.workMemories(this.profile, this.query));
+    await this.read(generation);
   }
 
   /** Reads again, keeping what is shown until the answer comes. */
   refresh() {
-    return this.settle(this.generation, () => commands.workMemories(this.profile, this.query));
+    return this.read();
   }
 
   search(text: string) {
@@ -50,17 +51,37 @@ export class WorkMemorySession {
   async change(change: WorkMemoryChangeV1) {
     if (this.busy) return false;
     this.busy = true;
+    const query = this.query;
     const generation = this.generation;
-    const ok = await this.settle(generation, () =>
-      commands.workChangeMemory(this.profile, this.query, change),
+    const ok = await this.settle(
+      generation,
+      () => commands.workChangeMemory(this.profile, query, change),
+      query,
     );
     if (generation === this.generation) this.busy = false;
     return ok && !this.refused;
   }
 
-  private async settle(generation: number, request: () => Promise<WorkMemoryResponseV1>) {
+  /** One read of the list; only the newest read may show its answer. */
+  private read(generation = this.generation) {
+    const query = this.query;
+    const read = ++this.reads;
+    return this.settle(
+      generation,
+      () => commands.workMemories(this.profile, query),
+      query,
+      () => read === this.reads,
+    );
+  }
+
+  private async settle(
+    generation: number,
+    request: () => Promise<WorkMemoryResponseV1>,
+    query: WorkMemoryQueryV1,
+    current?: () => boolean,
+  ) {
     const response = await observe(Promise.resolve().then(request), TIMEOUT, this.lifetime.signal);
-    if (generation !== this.generation) return false;
+    if (generation !== this.generation || (current && !current())) return false;
     if (
       response.state !== "received" ||
       response.value.version !== 1 ||
@@ -69,6 +90,14 @@ export class WorkMemorySession {
     ) {
       this.unavailable = true;
       return false;
+    }
+    if (!current) {
+      this.refused = response.value.refused;
+      if (query !== this.query) {
+        if (!this.refused) void this.refresh();
+        return true;
+      }
+      if (!this.refused) this.reads++;
     }
     this.unavailable = false;
     this.loaded = true;
