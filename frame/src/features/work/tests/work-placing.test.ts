@@ -63,6 +63,7 @@ describe("CanvasPlacing", () => {
   it("still refuses a scheme that is not http", async () => {
     const { edits, placing } = setup();
     expect(await placing.addLink("mailto:someone@example.com")).toBe(false);
+    expect(await placing.addLink("tel:1234")).toBe(false);
     expect(edits).toEqual([]);
   });
 });
