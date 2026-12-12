@@ -54,10 +54,12 @@ describe("a sideways swipe", () => {
     expect(tracker.tracking).toBe(false);
   });
 
-  it("commits a short flick that lifts at speed", () => {
+  it("commits a short flick as soon as its speed is measured, without waiting for quiet", () => {
     const tracker = new SwipeTracker(open);
-    feed(tracker, [-9, -12, -14]);
-    expect(tracker.idle()).toMatchObject({ kind: "commit", step: 1 });
+    const { readings } = feed(tracker, [-9, -12, -14]);
+    expect(last(readings)).toMatchObject({ kind: "commit", step: 1 });
+    expect(tracker.tracking).toBe(false);
+    expect(tracker.idle()).toEqual({ kind: "none" });
   });
 
   it("ignores a gesture that is not clearly sideways", () => {
@@ -87,13 +89,35 @@ describe("a sideways swipe", () => {
     expect(last(second.readings)).toMatchObject({ kind: "track" });
   });
 
+  it("cancels a sideways start that turns vertical before a flick", () => {
+    const tracker = new SwipeTracker(open);
+    expect(tracker.wheel(-12, 0, 0).kind).toBe("track");
+    expect(tracker.wheel(-20, 32, 16).kind).toBe("cancel");
+    expect(tracker.wheel(-100, 0, 32).kind).toBe("none");
+    tracker.begin();
+    tracker.move(-10, 0, 48);
+    expect(tracker.move(-65, 50, 64).kind).toBe("cancel");
+    expect(tracker.lift().kind).toBe("none");
+  });
+
+  it("keeps the distance baseline through a held inertia tail", () => {
+    const tracker = new SwipeTracker(open);
+    expect(tracker.wheel(-100, 0, 0).kind).toBe("commit");
+    expect(tracker.wheel(-1, 0, 16, true).kind).toBe("none");
+    expect(tracker.wheel(-100, 0, 32).kind).toBe("none");
+    expect(tracker.wheel(-1, 0, 48).kind).toBe("none");
+    expect(tracker.wheel(-100, 0, 64).kind).toBe("none");
+    expect(tracker.wheel(-100, 0, 180).kind).toBe("commit");
+  });
+
   it("takes a fresh touch inside the previous gesture's momentum", () => {
     const tracker = new SwipeTracker(open);
     const first = feed(tracker, Array(30).fill(-6));
     const decay = feed(tracker, [-3, -2, -1.5, -1], { start: first.end });
     expect(decay.readings.every((reading) => reading.kind === "none")).toBe(true);
     const touch = feed(tracker, [30, 30], { start: decay.end });
-    expect(last(touch.readings)).toMatchObject({ kind: "track" });
+    expect(touch.readings[0]).toMatchObject({ kind: "track", offset: 30 });
+    expect(last(touch.readings)).toMatchObject({ kind: "commit", step: -1 });
   });
 });
 
