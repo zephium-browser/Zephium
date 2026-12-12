@@ -87,6 +87,12 @@ fn active_profile_publishes_all_logical_tabs_before_native_creation() {
         .position(|call| call.starts_with(&format!("create {active} ")))
         .unwrap();
     assert!(surface_call < create_call, "native calls were {calls:?}");
+    // Windows reads the action through the active tab's native view.
+    let actions_call = calls
+        .iter()
+        .position(|call| call.starts_with("extension-actions "))
+        .unwrap();
+    assert!(create_call < actions_call, "native calls were {calls:?}");
     let surfaces = engine.extension_browser_surfaces();
     assert_eq!(surfaces.len(), 1);
     let first = &surfaces[0];
