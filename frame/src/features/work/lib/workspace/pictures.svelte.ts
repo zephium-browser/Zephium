@@ -202,6 +202,7 @@ export class PictureQueue {
         let retry = Infinity;
         for (const { element, key: owed, candidates, done } of this.#unpictured(current)) {
           for (const candidate of candidates) {
+            if (this.#disposed) return;
             const latest = session.snapshot ?? current;
             if (latest.id !== current.id || done(latest)) break;
             const address = canonical(candidate);
