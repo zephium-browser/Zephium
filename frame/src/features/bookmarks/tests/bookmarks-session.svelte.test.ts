@@ -169,4 +169,49 @@ describe("bookmarks session", () => {
     expect(session.highlighted).toBeNull();
     expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "list", folder: null });
   });
+
+  it("does not search twice when a write settles during the search pause", async () => {
+    vi.useFakeTimers();
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    native.call.mockImplementation((_profile: string, call: { kind: string }) =>
+      Promise.resolve<BookmarkResponse>(
+        call.kind === "search" ? { kind: "results", items: [] } : { kind: "saved", id: null },
+      ),
+    );
+    session.search("rust");
+    // The write's refresh reads the query itself, so the paused search must
+    // not send the same query again when its pause ends.
+    await session.remove("1");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(native.call.mock.calls.filter(([, call]) => call.kind === "search")).toEqual([
+      ["profile", { kind: "search", query: "rust" }],
+    ]);
+  });
+
+  it("does not refresh again when the search that lands was made after the write", async () => {
+    vi.useFakeTimers();
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    let firstSearch!: (value: BookmarkResponse) => void;
+    let finishWrite!: (value: BookmarkResponse) => void;
+    native.call.mockReturnValueOnce(new Promise((resolve) => (firstSearch = resolve)));
+    session.search("r");
+    await vi.advanceTimersByTimeAsync(200);
+    // The query changes while the first search is unanswered.
+    session.search("ru");
+    native.call.mockReturnValueOnce(new Promise((resolve) => (finishWrite = resolve)));
+    const write = session.remove("1");
+    finishWrite({ kind: "saved", id: null });
+    await write;
+    // The stale reply lands, then the paused search for "ru" runs.
+    firstSearch({ kind: "results", items: [] });
+    native.call.mockResolvedValue({ kind: "results", items: [] });
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(native.call.mock.calls.filter(([, call]) => call.kind === "search")).toEqual([
+      ["profile", { kind: "search", query: "r" }],
+      ["profile", { kind: "search", query: "ru" }],
+    ]);
+  });
 });
