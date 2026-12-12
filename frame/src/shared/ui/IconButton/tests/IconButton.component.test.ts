@@ -77,3 +77,17 @@ test("without a menu the button is only a button", async () => {
 
   expect(onclick).toHaveBeenCalledTimes(1);
 });
+
+test("a press that ends away from the button opens no menu", async () => {
+  const onmenu = vi.fn();
+  const screen = await render(IconButton, props({ onmenu }));
+  const button = screen.getByRole("button", { name: "Back" }).element() as HTMLButtonElement;
+  const box = button.getBoundingClientRect();
+  const at = { clientX: box.left + 4, clientY: box.top + 4, bubbles: true, button: 0 };
+
+  button.dispatchEvent(new PointerEvent("pointerdown", at));
+  document.body.dispatchEvent(new PointerEvent("pointerup", at));
+  await new Promise((done) => setTimeout(done, 700));
+
+  expect(onmenu).not.toHaveBeenCalled();
+});

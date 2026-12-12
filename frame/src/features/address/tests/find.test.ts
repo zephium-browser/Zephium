@@ -25,6 +25,17 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+test("keeps a long multibyte query within the bytes native admits", async () => {
+  vi.useFakeTimers();
+  find.show("tab");
+  find.setText("中".repeat(512));
+  await vi.runAllTimersAsync();
+  // page_find refuses more than MAX_FIND_QUERY_BYTES (1024) of UTF-8.
+  expect(new TextEncoder().encode(find.text()).length).toBeLessThanOrEqual(1024);
+  expect(find.text()).toBe("中".repeat(341));
+  expect(native.find).toHaveBeenCalledWith("中".repeat(341), true);
+});
+
 test.each(["refused", "failed"])("a %s find settles with no results", async (failure) => {
   vi.useFakeTimers();
   if (failure === "refused") native.find.mockResolvedValueOnce(false);

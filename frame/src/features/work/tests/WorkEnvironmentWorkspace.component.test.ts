@@ -158,6 +158,46 @@ test("the production manual environment attaches a real tab, opens it in the pan
   session.dispose();
 });
 
+test("the rest of a tab selection cannot land in a different Work", async () => {
+  const { snapshot } = await import("./environment-fixtures");
+  await page.viewport(1200, 800);
+  const session = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
+  session.snapshot = { ...snapshot, elements: [] };
+  session.selected = snapshot.id;
+  const edit = vi.spyOn(session, "edit").mockImplementation(async () => {
+    session.snapshot = { ...session.snapshot!, id: "00000000000000000000000009" };
+    session.selected = session.snapshot.id;
+    return true;
+  });
+  const screen = await render(WorkEnvironmentWorkspace, {
+    session,
+    tabs: [
+      tabFixture({ id: "a", title: "First page" }),
+      tabFixture({ id: "b", title: "Second page" }),
+    ],
+    spaceName: "Personal",
+    aiEnabled: false,
+    onopen: vi.fn(),
+    onnewtab: vi.fn(),
+  });
+  try {
+    const root = screen.container.querySelector<HTMLElement>(".environment")!;
+    root.style.height = "720px";
+    root.style.width = "1100px";
+    await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
+    await screen.getByRole("checkbox", { name: /First page/ }).click();
+    await screen.getByRole("checkbox", { name: /Second page/ }).click();
+    await screen.getByRole("button", { name: "Add to Work (2)" }).click();
+    await expect
+      .element(screen.getByRole("checkbox", { name: /First page/ }))
+      .not.toBeInTheDocument();
+    expect(edit).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.unmount();
+    session.dispose();
+  }
+});
+
 test("opening an objective lifts it over the canvas and returns on close", async () => {
   const { workSession } = await import("$domain/work");
   const { projection, snapshot } = await import("./environment-fixtures");

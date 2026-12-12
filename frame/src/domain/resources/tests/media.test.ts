@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { mediaUrl, pictureUrl, recordMediaUrl } from "../media";
+import { mediaSize, mediaUrl, pictureUrl, recordMediaUrl } from "../media";
 import type { WorkRecordMediaRefV1 } from "$shared/ipc/bindings";
 
 const PROFILE = "01M3CTWDG20GFZPACD7905RSRJ";
@@ -37,4 +37,12 @@ test("record pictures retain exact local custody and never turn into a remote im
   expect(recordMediaUrl({ ...record, profile: "01M3CTWDG20GFZPACD7905RSRK" })).not.toBe(url);
   expect(recordMediaUrl({ ...record, width: 321 })).toBeNull();
   expect(recordMediaUrl({ ...record, source: "not-a-native-digest" })).toBeNull();
+});
+
+test("a size that rounds to a full kibibyte is shown in megabytes", () => {
+  expect(mediaSize(1024)).toBe("1 KB");
+  expect(mediaSize(1024 * 1024 - 513)).toBe("1023 KB");
+  expect(mediaSize(1024 * 1024 - 512)).toBe("1.0 MB");
+  expect(mediaSize(1024 * 1024 - 1)).toBe("1.0 MB");
+  expect(mediaSize(1024 * 1024)).toBe("1.0 MB");
 });
