@@ -13,11 +13,16 @@
   const view = $derived(faultView(fault));
   let left = $state(0);
   $effect(() => {
-    left = view.retry === "wait" ? Math.max(1, Math.min(view.wait ?? 20, 300)) : 0;
-    if (left <= 0) return;
+    // The countdown runs on a local, not on `left`: reading the state the
+    // effect writes would make every tick a dependency, rerunning the effect
+    // and resetting the countdown before it could ever reach zero.
+    let remaining = view.retry === "wait" ? Math.max(1, Math.min(view.wait ?? 20, 300)) : 0;
+    left = remaining;
+    if (remaining <= 0) return;
     const timer = setInterval(() => {
-      left -= 1;
-      if (left <= 0) clearInterval(timer);
+      remaining -= 1;
+      left = remaining;
+      if (remaining <= 0) clearInterval(timer);
     }, 1000);
     return () => clearInterval(timer);
   });

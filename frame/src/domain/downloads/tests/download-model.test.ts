@@ -38,6 +38,13 @@ describe("download kind", () => {
     expect(downloadKind("snapshot.__proto__")).toBe("file");
   });
 });
+describe("download size", () => {
+  it("steps a size that rounds to a full unit into the next unit", () => {
+    expect(formatDownloadBytes(String(1024 ** 2 - 1))).toBe("1 MB");
+    expect(formatDownloadBytes(String(1024 ** 3 - 1))).toBe("1 GB");
+    expect(formatDownloadBytes(String(1024 ** 4 - 1))).toBe("1 TB");
+  });
+});
 describe("download folder", () => {
   it("shows a Windows folder without the verbatim prefix", () => {
     expect(displayDirectory("\\\\?\\C:\\Users\\qa\\Saved")).toBe("C:\\Users\\qa\\Saved");

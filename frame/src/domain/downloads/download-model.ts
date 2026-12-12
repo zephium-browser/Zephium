@@ -16,8 +16,15 @@ export function formatDownloadBytes(value: string | null): string {
   const bytes = Number(value);
   if (!Number.isFinite(bytes) || bytes < 0) return "—";
   const units = ["B", "KB", "MB", "GB", "TB"];
-  const at = Math.min(4, Math.max(0, Math.floor(Math.log2(Math.max(1, bytes)) / 10)));
-  return `${(at === 0 ? integers : fractions).format(bytes / 1024 ** at)} ${units[at]}`;
+  let at = Math.min(4, Math.max(0, Math.floor(Math.log2(Math.max(1, bytes)) / 10)));
+  let size = bytes / 1024 ** at;
+  // Rounding inside a unit can reach its full base: step into the next unit
+  // rather than print "1,024 B" or "1,024 KB".
+  while (at < units.length - 1 && Number(size.toFixed(at === 0 ? 0 : 1)) >= 1024) {
+    size /= 1024;
+    at += 1;
+  }
+  return `${(at === 0 ? integers : fractions).format(size)} ${units[at]}`;
 }
 
 export type DownloadKind =
