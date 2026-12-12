@@ -94,3 +94,25 @@ test.each([
   await expect.element(input).toHaveValue("500");
   expect(oncommit).not.toHaveBeenCalled();
 });
+
+test("cancelling the typed value returns focus to the slider", async () => {
+  const screen = await render(Slider, { label: "Delay", value: 275, max: 1000 });
+  await screen.getByRole("button", { name: "275", exact: true }).click();
+  await expect.element(screen.getByRole("textbox", { name: "Delay" })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(screen.getByRole("slider", { name: "Delay" })).toHaveFocus();
+  await expect
+    .element(screen.getByRole("slider", { name: "Delay" }))
+    .toHaveAttribute("aria-valuenow", "275");
+});
+
+test("committing the typed value returns focus to the slider", async () => {
+  const screen = await render(Slider, { label: "Delay", value: 275, max: 1000 });
+  await screen.getByRole("button", { name: "275", exact: true }).click();
+  await expect.element(screen.getByRole("textbox", { name: "Delay" })).toHaveFocus();
+  await userEvent.keyboard(`${selectAll}300{Enter}`);
+  await expect.element(screen.getByRole("slider", { name: "Delay" })).toHaveFocus();
+  await expect
+    .element(screen.getByRole("slider", { name: "Delay" }))
+    .toHaveAttribute("aria-valuenow", "300");
+});

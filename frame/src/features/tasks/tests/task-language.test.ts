@@ -65,6 +65,14 @@ test("a bare calendar date means the next one, not one that has passed", () => {
   expect(read("Archive 2026-12-24")).toMatchObject({ dueDate: "2026-12-24" });
 });
 
+test("a leap day waits for the next year that has one", () => {
+  // 2026 has no February 29: the next one is 2028, not next year.
+  expect(read("Plan 29 feb")).toMatchObject({ title: "Plan", dueDate: "2028-02-29" });
+  expect(read("Plan feb 29")).toMatchObject({ dueDate: "2028-02-29" });
+  // From just after one, the next is four years on.
+  expect(parseCapture("Plan 29 feb", "2028-03-01")).toMatchObject({ dueDate: "2032-02-29" });
+});
+
 test("a word in the middle of a line is never taken", () => {
   expect(read("Meet the Friday team")).toMatchObject({
     title: "Meet the Friday team",
@@ -123,4 +131,16 @@ test("sigil tokens read anywhere and leave the rest of the line alone", () => {
     priority: "low",
     list: null,
   });
+});
+
+test("a token that only shares a name with an object member is text", () => {
+  for (const word of ["!constructor", "!toString", "!__proto__", "!hasOwnProperty"]) {
+    expect(parseTokens(`Keep ${word} as words`)).toEqual({
+      rest: `Keep ${word} as words`,
+      priority: null,
+      list: null,
+      duration: null,
+      matched: {},
+    });
+  }
 });

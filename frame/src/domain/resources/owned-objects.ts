@@ -40,6 +40,10 @@ export class OwnedObjects {
   readonly #records = new SvelteMap<string, ResourceRecord>();
   /** Edits not yet settled, shown over the record they will replace. */
   readonly #pending = new SvelteMap<string, ObjectData>();
+  /** Another host's newest change to an object, seen while an edit to it was
+   *  pending: a reply settles only the revision it wrote, so the change is
+   *  read again once the write settles instead of being dropped. */
+  readonly #held = new Map<string, string>();
   readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #writing = new Map<string, Promise<void>>();
   readonly #loading = new Set<string>();
@@ -72,7 +76,11 @@ export class OwnedObjects {
           !this.#loading.has(payload.id))
       )
         return;
-      if (this.#pending.has(payload.id)) return; // Keep its old basis: a conflict must not overwrite remote edits.
+      if (this.#pending.has(payload.id)) {
+        // Keep its old basis: a conflict must not overwrite remote edits.
+        this.#hold(payload.id, payload.revision);
+        return;
+      }
       void this.#call({ kind: "get", id: payload.id }).then((response) => {
         if (epoch === this.#epoch && !this.#pending.has(payload.id) && response.kind === "record")
           this.#admit(response.record);
@@ -85,6 +93,7 @@ export class OwnedObjects {
   stop() {
     this.#stopped = true;
     ++this.#epoch;
+    this.#held.clear();
     this.#stop?.();
     this.#stop = null;
     void this.flushAll().then((saved) => {
@@ -100,6 +109,36 @@ export class OwnedObjects {
     const current = this.#records.get(record.id);
     if (!current || newerRevision(record.revision, current.revision))
       this.#records.set(record.id, record);
+  }
+
+  /** Keeps the newest change seen while a write is pending, for after it. */
+  #hold(id: string, revision: string) {
+    const held = this.#held.get(id);
+    if (held === undefined || newerRevision(revision, held)) this.#held.set(id, revision);
+  }
+
+  /** Reads a kept change once no edit is pending: the write's reply answers
+   *  only the revision it wrote, never a change another host made after it. */
+  #release(id: string) {
+    const epoch = this.#epoch;
+    const held = this.#held.get(id);
+    if (held === undefined || this.#pending.has(id)) return;
+    const current = this.#records.get(id);
+    if (current && !newerRevision(held, current.revision)) {
+      this.#held.delete(id);
+      return;
+    }
+    void this.#call({ kind: "get", id }).then((response) => {
+      if (epoch !== this.#epoch || response.kind !== "record") return;
+      if (this.#pending.has(id)) {
+        this.#hold(id, response.record.revision);
+        return;
+      }
+      const newest = this.#held.get(id);
+      if (newest !== undefined && newerRevision(newest, response.record.revision)) return;
+      this.#held.delete(id);
+      this.#admit(response.record);
+    });
   }
 
   /** The object as the person last left it, or undefined until it is read. */
@@ -220,6 +259,7 @@ export class OwnedObjects {
       // Only the edit this write carried is settled; a newer one stays pending.
       if (this.#pending.get(id) === shown) this.#pending.delete(id);
       this.#failed.delete(id);
+      this.#release(id);
       return;
     }
     if (response.kind === "error" && response.error === "conflict" && retry) {

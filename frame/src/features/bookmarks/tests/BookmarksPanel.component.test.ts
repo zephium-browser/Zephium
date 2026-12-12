@@ -94,6 +94,17 @@ test("a folder with contents asks in its row before it goes", async () => {
   await expect.element(screen.getByRole("button", { name: "Undo" })).not.toBeInTheDocument();
 });
 
+test("Escape backs out of a folder removal question without deleting", async () => {
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
+  const screen = await render(BookmarksPanel, { profile: "p", query: "" });
+  await screen.getByRole("button", { name: "Delete this folder and its 2 items" }).click();
+  const question = screen.getByRole("group", { name: "Delete this folder and its 2 items" });
+  await expect.element(question).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(question).not.toBeInTheDocument();
+  expect(native.call).not.toHaveBeenCalledWith("p", { kind: "remove", id: "1" });
+});
+
 test("a deleted link can be put back where it was", async () => {
   native.call.mockImplementation(async (_profile: string, call: BookmarkCall) =>
     call.kind === "add_link" ? { kind: "saved", id: "9" } : answer(call),
@@ -135,6 +146,21 @@ test("a requested bookmark opens where it lives, drawn apart", async () => {
   await page.viewport(336, 360);
   await page.screenshot({ path: "../../../../../target/bookmarks-panel.png" });
   delete document.documentElement.dataset.theme;
+});
+
+test("takes its query from the frame that owns the field", async () => {
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) =>
+    call.kind === "search"
+      ? { kind: "results", items: [view("2", "Zephium", "https://zephium.app/")] }
+      : answer(call),
+  );
+  await render(BookmarksPanel, { profile: "p", query: "Zeph" });
+  // The first request already carries the query, so the unfiltered list never
+  // appears and then vanishes.
+  await vi.waitFor(() =>
+    expect(native.call).toHaveBeenCalledWith("p", { kind: "search", query: "Zeph" }),
+  );
+  expect(native.call.mock.calls.map(([, call]) => call.kind)).toEqual(["search"]);
 });
 
 test("Escape during composition keeps the add-bookmark draft", async () => {
@@ -397,4 +423,56 @@ test("dragging a bookmark reorders it, and onto a folder files it there", async 
       index: 0xffff_ffff,
     }),
   );
+});
+
+test.each(["Enter", "Escape"] as const)(
+  "the rename field gives the keyboard back to its row after %s",
+  async (key) => {
+    native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
+    const screen = await render(BookmarksPanel, { profile: "p", query: "" });
+    const row = screen.getByRole("button", { name: /Zephium/u });
+    await expect.element(row).toBeVisible();
+    await screen.getByRole("button", { name: "Rename" }).nth(1).click();
+    const field = screen.getByRole("textbox", { name: "Rename" });
+    await userEvent.clear(field);
+    await userEvent.type(field, "Zephium docs");
+    await userEvent.keyboard(`{${key}}`);
+    await expect.element(field).not.toBeInTheDocument();
+    await expect.element(row).toHaveFocus();
+    if (key === "Enter")
+      await vi.waitFor(() =>
+        expect(native.call).toHaveBeenCalledWith("p", {
+          kind: "rename",
+          id: "2",
+          title: "Zephium docs",
+        }),
+      );
+    else
+      expect(native.call).not.toHaveBeenCalledWith(
+        "p",
+        expect.objectContaining({ kind: "rename" }),
+      );
+  },
+);
+
+test("Escape from the add form consumes the key wherever focus sits in it", async () => {
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
+  const reachedWindow = vi.fn();
+  const listener = (event: KeyboardEvent) => {
+    if (event.key === "Escape") reachedWindow();
+  };
+  window.addEventListener("keydown", listener);
+  try {
+    const screen = await render(BookmarksPanel, { profile: "p", query: "" });
+    await expect.element(screen.getByRole("button", { name: /Zephium/u })).toBeVisible();
+    compose.request("link");
+    const address = screen.getByRole("textbox", { name: "Address" });
+    await userEvent.type(address, "example.com");
+    screen.getByRole("button", { name: "Cancel", exact: true }).element().focus();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(address).not.toBeInTheDocument();
+    expect(reachedWindow).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", listener);
+  }
 });

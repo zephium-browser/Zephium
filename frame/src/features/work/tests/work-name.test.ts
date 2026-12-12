@@ -27,6 +27,10 @@ describe("a work's name", () => {
     expect(requestName("Plan my whole day. Use Slack and Gmail.")).toBe("Plan my whole day");
   });
 
+  test("keeps a joined emoji whole when its first word is longer than a name", () => {
+    expect(requestName("👩🏽‍💻".repeat(10))).toBe("👩🏽‍💻".repeat(5));
+  });
+
   test("the list prefers the person's name, then the first run's, then the first words", () => {
     expect(listedName(work({ title: "Taxes" }), "New work")).toBe("Taxes");
     expect(listedName(work({ name: "Compiler learning plan" }), "New work")).toBe(
@@ -60,5 +64,10 @@ describe("a work named by its first request", () => {
 
   test("waits while the first run is still going", () => {
     expect(firstRunName(work(run("Trip")), "Plan", true)).toBe("");
+  });
+
+  test("cuts a long title between characters, never inside a joined emoji", () => {
+    const prefix = "x".repeat(58);
+    expect(firstRunName(work(run(`${prefix}👩🏽‍💻tail`)), "", false)).toBe(prefix);
   });
 });
