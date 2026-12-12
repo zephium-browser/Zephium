@@ -472,6 +472,7 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
             Ok(Ok(BookmarkReply::Entries(entries)))
         }
         BookmarkRequest::Find { query, url, title } => {
+            let phrase = query.is_some();
             let words: Vec<String> = query
                 .as_deref()
                 .unwrap_or_default()
@@ -486,7 +487,10 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
                     )
                 })
                 .collect();
-            if words.is_empty() && url.is_none() && title.is_none() {
+            // Chrome parses the phrase and, when one was given that parses to no
+            // words, matches nothing. No phrase and no filters is the opposite:
+            // Chrome's iterator walks every node.
+            if phrase && words.is_empty() {
                 return Ok(Ok(BookmarkReply::Entries(Vec::new())));
             }
             // Words match a folder's title too, as Chrome searches folders
@@ -1916,6 +1920,63 @@ mod tests {
         );
         assert!(found(&mut hub, "rust missing").is_empty());
         assert!(found(&mut hub, "rust %").is_empty());
+    }
+
+    #[test]
+    fn a_search_with_no_fields_lists_every_node_and_an_empty_phrase_none() {
+        let (mut hub, profile) = hub();
+        let folder = added(hub.bookmarks(
+            profile,
+            BookmarkRequest::AddFolder {
+                parent: None,
+                title: "Folder".into(),
+            },
+        ));
+        let page = added(hub.bookmarks(profile, link(None, "Page", "https://page.example/")));
+        let ids = |hub: &mut Hub, request: BookmarkRequest| match hub.bookmarks(profile, request) {
+            BookmarkReply::Entries(entries) => entries
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>(),
+            other => panic!("expected entries, got {other:?}"),
+        };
+        // An empty query object applies no filter, as Chrome's iterator walks
+        // every node; a phrase given but parsing to no words matches nothing.
+        let mut all = ids(
+            &mut hub,
+            BookmarkRequest::Find {
+                query: None,
+                url: None,
+                title: None,
+            },
+        );
+        all.sort();
+        let mut expected = vec![folder, page];
+        expected.sort();
+        assert_eq!(all, expected);
+        for phrase in ["", "   "] {
+            assert!(ids(
+                &mut hub,
+                BookmarkRequest::Find {
+                    query: Some(phrase.into()),
+                    url: None,
+                    title: None,
+                },
+            )
+            .is_empty());
+        }
+        // A title alone still filters.
+        assert_eq!(
+            ids(
+                &mut hub,
+                BookmarkRequest::Find {
+                    query: None,
+                    url: None,
+                    title: Some("Folder".into()),
+                },
+            ),
+            vec![folder]
+        );
     }
 
     #[test]
