@@ -921,3 +921,37 @@ test("launcher exposes the prefix shortcut and clears it with empty Backspace", 
   await expect.element(field).toHaveValue("");
   expect(screen.container.querySelector("[data-shortcut]")).toBeNull();
 });
+
+test("Enter runs the destination row it shows before the answer arrives", async () => {
+  const onTool = vi.fn();
+  const screen = await render(LauncherPanel, { props: { context, destinations, onTool } });
+  const input = screen.getByRole("combobox");
+  await reply("", []);
+  await input.fill("notes");
+  // Nothing native has answered yet, so the destination is the row on screen.
+  await expect
+    .element(screen.getByRole("option", { name: /Notes/u }))
+    .toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Enter}");
+  expect(onTool).toHaveBeenCalledExactlyOnceWith("notes");
+  // The answer that lands afterwards must not run a different row.
+  await reply("notes", [search("notes")]);
+  await tick();
+  expect(native.run).not.toHaveBeenCalled();
+});
+
+test("Enter keeps the line as a task from the capture row before the answer arrives", async () => {
+  const onCapture = vi.fn(async (text: string) => text);
+  const screen = await render(LauncherPanel, { props: { context, destinations, onCapture } });
+  const input = screen.getByRole("combobox");
+  await reply("", []);
+  await input.fill("call anna");
+  await expect
+    .element(screen.getByRole("option", { name: /call anna/u }))
+    .toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(onCapture).toHaveBeenCalledExactlyOnceWith("call anna"));
+  await reply("call anna", [search("call anna")]);
+  await tick();
+  expect(native.run).not.toHaveBeenCalled();
+});
