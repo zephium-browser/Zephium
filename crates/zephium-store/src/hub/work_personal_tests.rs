@@ -268,3 +268,72 @@ fn a_use_never_moves_a_fact_behind_one_used_later() {
         ["Prefers aisle seats", "Anna prefers design"]
     );
 }
+
+#[test]
+fn recent_history_reads_a_past_window_behind_many_newer_visits() {
+    let mut hub = Hub::in_memory().unwrap();
+    hub.save(&session()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let (since, until) = (now - 2 * 86_400, now - 86_400);
+    {
+        let conn = hub.profile_conn(1.into()).unwrap();
+        conn.execute(
+            "INSERT INTO history(url, title, visited_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["https://wanted.example/", "Wanted", since + 60],
+        )
+        .unwrap();
+        let mut insert = conn
+            .prepare("INSERT INTO history(url, title, visited_at) VALUES (?1, ?2, ?3)")
+            .unwrap();
+        for index in 0..300 {
+            insert
+                .execute(rusqlite::params![
+                    format!("https://newer{index}.example/"),
+                    "Newer",
+                    until + 10 + index
+                ])
+                .unwrap();
+        }
+    }
+    let WorkPersonalReply::History(hits) = call(
+        &mut hub,
+        WorkPersonalRequest::RecentHistory {
+            since,
+            until,
+            limit: 10,
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        hits.iter().map(|hit| hit.url.as_str()).collect::<Vec<_>>(),
+        ["https://wanted.example/"]
+    );
+}
+
+#[test]
+fn an_unbounded_page_includes_the_last_timestamp() {
+    let mut hub = Hub::in_memory().unwrap();
+    hub.save(&session()).unwrap();
+    hub.profile_conn(1.into())
+        .unwrap()
+        .execute(
+            "INSERT INTO history(url, title, visited_at) VALUES ('https://last.example/', 'Last', ?1)",
+            [i64::MAX],
+        )
+        .unwrap();
+    for query in ["", "Last"] {
+        let page = hub
+            .history_page_checked(1.into(), query, None, None, 10)
+            .unwrap();
+        assert!(page.iter().any(|visit| visit.visited_at == i64::MAX));
+        let bounded = hub
+            .history_page_between(1.into(), query, None, Some(i64::MAX), None, 10)
+            .unwrap();
+        assert!(bounded.iter().all(|visit| visit.visited_at < i64::MAX));
+    }
+}
