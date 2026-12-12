@@ -135,6 +135,33 @@ test("a change made elsewhere reloads a note with nothing unsaved", async () => 
   expect(session.note!.source).toBe("# Shared\n\nFrom another app");
 });
 
+test("a slow refresh cannot replace a note reopened since", async () => {
+  const session = await started();
+  const note = server.seed("# First\n");
+  await session.open(note.id);
+  let release!: () => void;
+  const gate = new Promise<void>((done) => (release = done));
+  let gated = false;
+  host.call = async (profile, call) => {
+    const reply = await server.call(profile, call);
+    if (gated && call.kind === "get" && call.id === note.id) {
+      gated = false;
+      await gate;
+    }
+    return reply;
+  };
+  gated = true;
+  server.editOnDisk(note.id, "# Second\n");
+  await settle(10);
+  await session.close();
+  await session.open(note.id);
+  server.editOnDisk(note.id, "# Third\n");
+  await settle(20);
+  release();
+  await settle(20);
+  expect(session.note?.source).toBe("# Third\n");
+});
+
 test("the browser's own saves do not reload the editor", async () => {
   const session = await started();
   const note = server.seed("# Mine\n");
@@ -144,6 +171,35 @@ test("the browser's own saves do not reload the editor", async () => {
   await settle(1300);
   await settle(200);
   expect(session.note!.version).toBe(version);
+});
+
+test("a slow listing cannot put back a row saved since", async () => {
+  const session = await started();
+  const other = server.seed("# Other\n");
+  const note = server.seed("# Mine\n");
+  await session.reload();
+  let release!: () => void;
+  const gate = new Promise<void>((done) => (release = done));
+  let gated = false;
+  const call = host.call!;
+  host.call = async (profile, request) => {
+    const reply = await call(profile, request);
+    if (gated && request.kind === "list") {
+      gated = false;
+      await gate;
+    }
+    return reply;
+  };
+  gated = true;
+  server.editOnDisk(other.id, "# Other changed\n");
+  await settle(130);
+  await session.open(note.id);
+  session.edit("# Mine changed\n");
+  await settle(1300);
+  expect(session.items.find((item) => item.id === note.id)?.title).toBe("Mine changed");
+  release();
+  await settle(20);
+  expect(session.items.find((item) => item.id === note.id)?.title).toBe("Mine changed");
 });
 
 test("a save that meets another app's change keeps both until one is chosen", async () => {
@@ -241,6 +297,35 @@ test("hiding the host saves pending text before letting go", async () => {
   session.stop();
   await settle(10);
   expect(server.notes.get(note.id)?.markdown).toBe("# Hidden\n\nlast words");
+});
+
+test("a save waiting to retry does not keep trying while hidden, and resumes when shown", async () => {
+  const session = await started();
+  const note = server.seed("# Retry\n");
+  await session.open(note.id);
+  let offline = true;
+  let attempts = 0;
+  const call = host.call!;
+  host.call = async (profile, request) => {
+    if (request.kind === "write") {
+      attempts++;
+      if (offline) return { profile, response: { kind: "error", error: "outcome_unknown" } };
+    }
+    return call(profile, request);
+  };
+  session.edit("# Retry\n\nkept words");
+  await settle(1300);
+  expect(session.saveState).toBe("retrying");
+  session.stop();
+  await settle(10);
+  const hidden = attempts;
+  await settle(60_000);
+  expect(attempts).toBe(hidden);
+  offline = false;
+  await session.start();
+  await settle(10);
+  expect(session.saveState).toBe("saved");
+  expect(server.notes.get(note.id)?.markdown).toBe("# Retry\n\nkept words");
 });
 
 test("its own saves cost no listing and no link lookups", async () => {
@@ -367,4 +452,26 @@ test("a save keeps the list's order unless the note has moved in it", async () =
   session.edit("# Older\n\nrevived");
   await settle(1300);
   expect(session.items.map((item) => item.title)).toEqual(["Older", "Newer"]);
+});
+
+test("the newest external refresh wins even when the first reply arrives first", async () => {
+  const session = await started();
+  const note = server.seed("# First\n");
+  await session.open(note.id);
+  const releases: Array<() => void> = [];
+  host.call = async (profile, call) => {
+    const reply = await server.call(profile, call);
+    if (call.kind === "get") await new Promise<void>((done) => releases.push(done));
+    return reply;
+  };
+  server.editOnDisk(note.id, "# Second\n");
+  await settle(10);
+  server.editOnDisk(note.id, "# Third\n");
+  await settle(10);
+  expect(releases).toHaveLength(2);
+  releases[0]!();
+  await settle(10);
+  releases[1]!();
+  await settle(10);
+  expect(session.note?.source).toBe("# Third\n");
 });

@@ -1,5 +1,5 @@
 import type { TimeBucketView } from "$shared/ipc/bindings";
-import { dateOfDay, elapsedBuckets, type Period } from "$domain/time";
+import { dateOfDay, elapsedBuckets, localDay, type Period } from "$domain/time";
 
 export interface Totals {
   browse: number;
@@ -35,7 +35,8 @@ export function comparison(
   const before = previous.browse + previous.work;
   const elapsed = elapsedBuckets(period, now);
   if (period.span === "day") {
-    const running = elapsed < 24;
+    // The last hour has begun but not run out; the day is still running.
+    const running = localDay(now) <= period.start;
     return running || before === 0 ? null : current.all - before;
   }
   if (before === 0 || elapsed === 0) return null;
