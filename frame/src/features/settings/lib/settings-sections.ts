@@ -1,6 +1,7 @@
 import * as m from "$shared/i18n/messages";
 import { preferences } from "$domain/preferences";
 import {
+  PuzzleIcon,
   Settings01Icon,
   PaintBoardIcon,
   Add01Icon,
@@ -185,3 +186,12 @@ export const groups = [
   { id: "work", label: m.section_work },
   { id: "app", label: m.settings_application },
 ] as const;
+
+/** The extension manager is a browser page, not a Settings section: its link
+ *  opens that page from the navigation and from Settings search. */
+export const extensionLink = {
+  id: "extensions",
+  title: m.section_extensions,
+  description: m.section_extensions_description,
+  icon: PuzzleIcon,
+} as const;

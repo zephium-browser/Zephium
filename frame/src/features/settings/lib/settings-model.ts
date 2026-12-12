@@ -1,9 +1,10 @@
 import { IS_WINDOWS } from "$shared/platform";
 import { fields } from "./catalog";
-import { showPreviews, shownSections } from "./settings-sections";
+import { extensionLink, showPreviews, shownSections } from "./settings-sections";
 
 export { groups, sections, type SettingsSection } from "./settings-sections";
 export { showPreviews, shownSections };
+export const EXTENSIONS_TARGET = "browser:extensions";
 
 export function searchSettings(query: string) {
   const words = query.trim().toLocaleLowerCase().split(/\s+/u);
@@ -37,7 +38,18 @@ export function searchSettings(query: string) {
       description: section.description,
       target: null as string | null,
     }));
-  return [...destinations, ...preferences];
+  const links = matches(extensionLink.title() + " " + extensionLink.description())
+    ? [
+        {
+          id: `link:${extensionLink.id}`,
+          section: "browser" as const,
+          label: extensionLink.title,
+          description: extensionLink.description,
+          target: EXTENSIONS_TARGET as string | null,
+        },
+      ]
+    : [];
+  return [...destinations, ...links, ...preferences];
 }
 export function searchSections(query: string) {
   const words = query.trim().toLocaleLowerCase().split(/\s+/u);

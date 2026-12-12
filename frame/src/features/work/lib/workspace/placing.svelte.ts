@@ -27,6 +27,20 @@ const hostOf = (url: string) => {
   }
 };
 
+/** A path may itself contain spaces. Only its outer boundaries separate it from the request. */
+export function appendDroppedFile(draft: string, path: string): string {
+  if (!path.trim()) return draft;
+  for (let at = draft.indexOf(path); at >= 0; at = draft.indexOf(path, at + 1)) {
+    const end = at + path.length;
+    if (
+      (at === 0 || /\s/u.test(draft.charAt(at - 1))) &&
+      (end === draft.length || /\s/u.test(draft.charAt(end)))
+    )
+      return draft;
+  }
+  return !draft || /\s$/u.test(draft) ? draft + path : `${draft} ${path}`;
+}
+
 type Deps = {
   session: () => WorkEnvironmentSession;
   /** Something else is in flight: nothing new is placed meanwhile. */
