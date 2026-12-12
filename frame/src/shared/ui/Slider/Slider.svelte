@@ -70,10 +70,15 @@
   function key(event: KeyboardEvent) {
     if (disabled) return;
     const jump = event.shiftKey ? step * 10 : step;
+    // The track mirrors in RTL, as it already does for the pointer: a
+    // sideways arrow steps the way it points on screen, like the platform's
+    // own slider. Up and down keep their meaning either way.
+    const across =
+      getComputedStyle(event.currentTarget as HTMLElement).direction === "rtl" ? -jump : jump;
     const moves: Record<string, number> = {
-      ArrowRight: value + jump,
+      ArrowRight: value + across,
       ArrowUp: value + jump,
-      ArrowLeft: value - jump,
+      ArrowLeft: value - across,
       ArrowDown: value - jump,
       PageUp: value + step * 10,
       PageDown: value - step * 10,

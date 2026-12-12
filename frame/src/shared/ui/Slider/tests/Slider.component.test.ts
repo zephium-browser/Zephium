@@ -70,6 +70,35 @@ test("clearing the typed value does not reset the slider to zero", async () => {
   expect(oncommit).not.toHaveBeenCalled();
 });
 
+test("a right-to-left slider steps toward the visual direction", async () => {
+  document.documentElement.dir = "rtl";
+  try {
+    const onchange = vi.fn();
+    const screen = await render(Slider, {
+      label: "Zoom",
+      value: 2,
+      min: 1,
+      max: 3,
+      step: 0.5,
+      onchange,
+    });
+    const track = screen.getByRole("slider", { name: "Zoom" }).element() as HTMLElement;
+    track.focus();
+    // The fill grows from the right in RTL, so the right arrow steps back.
+    await userEvent.keyboard("{ArrowRight}");
+    expect(onchange).toHaveBeenLastCalledWith(1.5);
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(onchange).toHaveBeenLastCalledWith(2);
+    // The vertical keys keep their meaning: up is more, down is less.
+    await userEvent.keyboard("{ArrowUp}");
+    expect(onchange).toHaveBeenLastCalledWith(2.5);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(onchange).toHaveBeenLastCalledWith(2);
+  } finally {
+    document.documentElement.dir = "";
+  }
+});
+
 test("cancelling the typed value returns focus to the slider", async () => {
   const screen = await render(Slider, { label: "Delay", value: 275, max: 1000 });
   await screen.getByRole("button", { name: "275", exact: true }).click();
