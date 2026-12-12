@@ -33,7 +33,7 @@ jobs:
         with:
           shared-key: blocker-fuzz
           workspaces: crates/zephium-blocker/fuzz
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-deny@0.20.2
           fallback: none
@@ -106,7 +106,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: extended
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@0.9.137
           fallback: none
@@ -115,6 +115,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # comctl32 exports SetWindowSubclass and GetWindowSubclass by name
+          # only in Common Controls v6. The app embeds that manifest; the
+          # adapters' own test binaries need it too, or they stop at load with
+          # STATUS_ENTRYPOINT_NOT_FOUND. The encoded flags replace the target
+          # rustflags in .cargo/config.toml, so Control Flow Guard is restated.
+          test_env=()
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            sep=$'\x1f'
+            test_env=(env "CARGO_ENCODED_RUSTFLAGS=-Ccontrol-flow-guard=yes${sep}-Clink-arg=/MANIFEST:EMBED${sep}-Clink-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'")
+          fi
           for adapter in \
             "vendor/wry/Cargo.toml:" \
             "vendor/tauri-runtime-wry/Cargo.toml:macos-private-api" \
@@ -125,7 +135,7 @@ jobs:
             cargo fmt --manifest-path "${manifest}" -- --check
             cargo clippy --manifest-path "${manifest}" --locked --all-targets ${features:+--features "${features}"} -- -D warnings
             cargo clippy --manifest-path "${manifest}" --locked --lib ${features:+--features "${features}"} -- -D warnings
-            cargo test --manifest-path "${manifest}" --locked --all-targets ${features:+--features "${features}"}
+            ${test_env[@]+"${test_env[@]}"} cargo test --manifest-path "${manifest}" --locked --all-targets ${features:+--features "${features}"}
           done
 
       - name: Agentic probe harness
@@ -147,6 +157,7 @@ jobs:
 
       - name: Windows feature graphs
         if: runner.os == 'Windows'
+        shell: bash
         run: |
           cargo clippy --locked -p zephium-engine --lib --features windows-cdp-spike -- -D warnings
           cargo clippy --locked -p zephium-private-fs --all-targets --features windows-namespace-validation -- -D warnings
@@ -202,7 +213,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: coverage
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-llvm-cov@0.8.6,cargo-nextest@0.9.137
           fallback: none

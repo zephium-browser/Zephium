@@ -76,6 +76,26 @@ test("a refused key is explained and acceptance makes no billing promise", async
   await expect.element(screen.getByRole("button", { name: "Save" })).not.toBeInTheDocument();
 });
 
+test("Escape leaves the compatible server draft intact during composition", async () => {
+  native.read.mockResolvedValue(models({}));
+  const screen = await render(AiPage);
+  await screen.getByRole("button", { name: "Set up", exact: true }).click();
+  const address = screen.getByLabelText("Server address", { exact: true });
+  await address.fill("https://example.com/v1");
+
+  const escape = new KeyboardEvent("keydown", {
+    key: "Escape",
+    bubbles: true,
+    cancelable: true,
+    keyCode: 229,
+  });
+  expect(address.element().dispatchEvent(escape)).toBe(true);
+  await expect.element(address).toHaveValue("https://example.com/v1");
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(address).not.toBeInTheDocument();
+});
+
 test("testing a stored key reports what the provider said", async () => {
   await page.viewport(1100, 1200);
   native.read.mockResolvedValue(models({ keys: { open_ai: "set" } }));

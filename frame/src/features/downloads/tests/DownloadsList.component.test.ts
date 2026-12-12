@@ -1,7 +1,12 @@
 import { expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
-import type { DownloadCall, DownloadError, DownloadView } from "$shared/ipc/bindings";
+import type {
+  DownloadCall,
+  DownloadError,
+  DownloadResponse,
+  DownloadView,
+} from "$shared/ipc/bindings";
 import DownloadsList from "../components/DownloadsList.svelte";
 
 const native = vi.hoisted(() => ({
@@ -74,6 +79,64 @@ vi.mock("$shared/ipc/native-events", () => ({
     },
   },
 }));
+
+test("retrying a live error while loading more reconciles the loaded history", async () => {
+  const profile = "00000000000000000000000001";
+  const cleanup = { running: false, error: null };
+  const history: DownloadView = {
+    id: "00000000000000000000000002",
+    revision: "00000001",
+    created_at: "1",
+    filename: "older.zip",
+    source: "https://example.com",
+    source_is_context: false,
+    state: "completed",
+    received: "100",
+    total: "100",
+    error: null,
+    insecure: false,
+  };
+  const latest = { ...history, id: "00000000000000000000000003", filename: "latest.zip" };
+  const olderPage: DownloadResponse = {
+    kind: "page",
+    entries: [history],
+    next: null,
+    supported: true,
+    cleanup,
+  };
+  let finishPage!: (response: DownloadResponse) => void;
+  const loadingPage = new Promise<DownloadResponse>((resolve) => {
+    finishPage = resolve;
+  });
+  let firstOlderPage = true;
+  let failUpdates = true;
+  native.call.mockImplementation(async (_profile: string, call: DownloadCall) => {
+    if (call.kind === "list") {
+      if (!call.before)
+        return { kind: "page", entries: [latest], next: latest.id, supported: true, cleanup };
+      if (!firstOlderPage) return olderPage;
+      firstOlderPage = false;
+      return loadingPage;
+    }
+    if (failUpdates) throw new Error("native call failed");
+    return { kind: "updates", entries: [], removed: [], cleanup };
+  });
+  const screen = await render(DownloadsList, { profile });
+  await screen.getByRole("button", { name: "Load more", exact: true }).click();
+
+  native.listener?.({ payload: { profile } });
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("Downloads are temporarily unavailable.");
+  failUpdates = false;
+  await screen.getByRole("button", { name: "Try again", exact: true }).click();
+  finishPage(olderPage);
+
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+  expect(native.call).toHaveBeenLastCalledWith(profile, { kind: "updates" });
+  await expect.element(screen.getByText(history.filename, { exact: true })).toBeVisible();
+  await screen.unmount();
+});
 
 test("native completion replaces cancellation with ID-scoped open and reveal actions", async () => {
   const profile = "00000000000000000000000001";

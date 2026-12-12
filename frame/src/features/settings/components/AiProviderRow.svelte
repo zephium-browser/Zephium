@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { onMount, tick } from "svelte";
   import { commands } from "$shared/ipc/bindings";
   import type { WorkLocalServerV1, WorkModelProvider } from "$shared/ipc/bindings";
@@ -122,7 +123,7 @@
   }
 
   function escape(event: KeyboardEvent) {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || isComposing(event)) return;
     event.preventDefault();
     cancel();
   }
