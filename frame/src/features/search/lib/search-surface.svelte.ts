@@ -60,6 +60,7 @@ export function createSearchSurface(options: {
   const anchored = options.tabId !== null;
 
   let query = $state("");
+  let runRevision = 0;
   let results = $state<SearchResult[]>([]);
   let completion = $state<string | null>(null);
   /** The completion currently standing in the field, or null when the field
@@ -260,7 +261,7 @@ export function createSearchSurface(options: {
     const startedIn = presentation;
     // The words this action belongs to. Editing the line keeps the
     // presentation but replaces the question it asked.
-    const asked = query;
+    const asked = ++runRevision;
     running = true;
     failed = false;
     try {
@@ -268,11 +269,8 @@ export function createSearchSurface(options: {
         ? await settle(commands.newtabRun(row.result.action, expected))
         : await commands.launcherRun(row.result.action, expected, background);
       if (disposed || startedIn !== presentation) return;
+      if (runRevision !== asked) return;
       running = false;
-      // Editing the line keeps the presentation but replaces its question.
-      // The outcome belongs to words that are gone, so neither its success
-      // nor its failure may settle into what replaced them.
-      if (query !== asked) return;
       const rejected =
         "accepted" in admission
           ? !admission.accepted
@@ -283,8 +281,9 @@ export function createSearchSurface(options: {
       else fulfilled = true;
     } catch {
       if (!disposed && startedIn === presentation) {
+        if (runRevision !== asked) return;
         running = false;
-        if (query === asked) failed = true;
+        failed = true;
       }
     }
   }
@@ -337,6 +336,7 @@ export function createSearchSurface(options: {
   }
 
   function changed(value: string) {
+    runRevision++;
     captured = null;
     // Replacing the selected suffix with another typed character shortens
     // the displayed value too. Only a value that did not extend the typed

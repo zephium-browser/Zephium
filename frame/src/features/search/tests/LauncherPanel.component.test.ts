@@ -942,6 +942,8 @@ test("a run refused after the line changed does not fail the new line", async ()
 
   await input.fill("second");
   await reply("second", [search("second")]);
+  await input.fill("first");
+  await reply("first", [search("first")]);
   finishRun({ accepted: false, operation_id: null });
   await run;
   await tick();
