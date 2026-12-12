@@ -55,6 +55,9 @@ test("durations and bytes", () => {
   expect(formatDuration(3600)).toBe("1h");
   expect(formatBytes(999)).toBe("999 B");
   expect(formatBytes(340_000_000)).toBe("340 MB");
+  // A size that rounds up to a full unit steps into it instead of reading 1,000 KB.
+  expect(formatBytes(999.6)).toBe("1 KB");
+  expect(formatBytes(999_500)).toBe("1 MB");
 });
 
 test("axis ticks step in human amounts and include zero unless asked not to", () => {
@@ -100,4 +103,13 @@ test("the extremes name where the lowest and highest values are", () => {
 test("a bare date is the local day, not UTC's", () => {
   expect(new Date(parseTime("2026-09-01")).getDate()).toBe(1);
   expect(parseTime("2026-09-01T10:00:00Z")).toBe(Date.UTC(2026, 8, 1, 10));
+});
+
+test("a day that does not exist is no time, not another day", () => {
+  expect(parseTime("2026-02-30")).toBeNaN();
+  expect(parseTime("2026-13-01")).toBeNaN();
+  expect(parseTime("2026-00-10")).toBeNaN();
+  expect(parseTime("2026-04-31")).toBeNaN();
+  expect(parseTime("2026-02-29")).toBeNaN();
+  expect(parseTime("2028-02-29")).toBe(new Date(2028, 1, 29).getTime());
 });

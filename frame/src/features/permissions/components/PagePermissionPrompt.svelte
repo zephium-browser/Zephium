@@ -59,7 +59,11 @@
 
   onMount(() =>
     queueMicrotask(() => {
-      if (!prompt.in_sidebar || !typing()) denyButton?.focus();
+      if (prompt.in_sidebar && typing()) return;
+      // The sheet holds all: while a saved decision is applied every choice is
+      // disabled, so the sheet itself keeps focus rather than leaving it outside.
+      if (!prompt.in_sidebar && denyButton?.disabled) dialog?.focus();
+      else denyButton?.focus();
     }),
   );
 
@@ -98,12 +102,18 @@
 <svelte:window onkeydown={handleWindowKeydown} />
 
 {#snippet status()}
+  <!-- The region keeps its place in the document, hidden while it has nothing
+       to say: words put into a live region that arrives with them are not
+       announced, and the applying note is the only answer the person gets. -->
+  <p
+    role="status"
+    class="text-[10.5px] leading-4 text-muted"
+    class:sr-only={failure !== null || !busy}
+  >
+    {busy && failure === null ? m.page_permission_applying() : ""}
+  </p>
   {#if failure !== null}
     <p role="alert" class="text-[10.5px] leading-4 text-danger">{failure}</p>
-  {:else if busy}
-    <p role="status" class="text-[10.5px] leading-4 text-muted">
-      {m.page_permission_applying()}
-    </p>
   {/if}
 {/snippet}
 
@@ -197,6 +207,7 @@
       bind:this={dialog}
       role="alertdialog"
       aria-modal="true"
+      tabindex="-1"
       aria-labelledby="page-permission-title"
       aria-describedby={described}
       class="w-[min(360px,calc(100vw-32px))] rounded-panel border border-border-strong bg-raised p-4 text-start shadow-[var(--shadow-overlay)]"
@@ -229,7 +240,7 @@
         </p>
       {/if}
 
-      {#if failure !== null || busy}<div class="mt-2.5">{@render status()}</div>{/if}
+      <div class:mt-2.5={failure !== null || busy}>{@render status()}</div>
       <div class="mt-4">{@render choices("regular")}</div>
     </div>
   </div>

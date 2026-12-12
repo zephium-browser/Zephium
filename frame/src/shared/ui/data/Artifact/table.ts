@@ -43,15 +43,26 @@ export function tableColumns(grid: { columns: string[]; rows: string[][] }): {
   return { numeric, long };
 }
 
+/** Digits a source may group with spaces, as some locales write them ("1 234,56"). */
+const GROUPED = /^\d{1,3}(?:[ \u00a0\u2009\u202f]\d{3})+(?:[.,]\d+)?$/u;
+
+/** The number a figure spells: a space-grouped one takes its spaces as grouping
+ *  and its lone comma as the decimal; an ungrouped one takes commas as grouping. */
+function figureNumber(raw: string): number {
+  return GROUPED.test(raw)
+    ? Number(raw.replace(/[ \u00a0\u2009\u202f]/gu, "").replace(",", "."))
+    : Number(raw.replace(/,/gu, ""));
+}
+
 /** A cell's leading number: "$1,299.00", "4.5/5", "12k", "3–5" (its first figure). */
 function figureValue(cell: string): number | null {
   const match =
-    /^([+\-−])?\s*(?:[$€£¥]|[A-Z]{3}\s)?\s*(\d[\d,]*(?:\.\d+)?)(?:\s?([kKmMbB])(?![\p{L}]))?(?![\d.,])/u.exec(
+    /^([+\-−])?\s*(?:[$€£¥]|[A-Z]{3}\s)?\s*(\d{1,3}(?:[ \u00a0\u2009\u202f]\d{3})+(?:[.,]\d+)?|\d[\d,]*(?:\.\d+)?)(?:\s?([kKmMbB])(?![\p{L}]))?(?![\d.,])/u.exec(
       cell.trim(),
     );
   if (!match) return null;
   const scale = { k: 1e3, m: 1e6, b: 1e9 }[match[3]?.toLowerCase() ?? ""] ?? 1;
-  const value = Number(match[2]!.replace(/,/gu, "")) * scale;
+  const value = figureNumber(match[2]!) * scale;
   if (!Number.isFinite(value)) return null;
   return match[1] && match[1] !== "+" ? -value : value;
 }
