@@ -57,6 +57,12 @@
   let open = $state(false);
   let triggerElement = $state<HTMLButtonElement | null>(null);
   let material = $state<"opaque" | undefined>();
+  // The panel is portalled out of the trigger tree, so the direction it
+  // reads in has to travel with it: rows, the month grid and its steps follow.
+  let dir = $state<"ltr" | "rtl">("ltr");
+  $effect(() => {
+    if (triggerElement) dir = getComputedStyle(triggerElement).direction === "rtl" ? "rtl" : "ltr";
+  });
   const starts = weekStart();
   // The month the panel is looking at, which the reader can move away from the
   // one holding the current date. Seeded once here and reset on each open.
@@ -106,7 +112,11 @@
   // the hour with it, because a time with no date is not a moment.
   function choose(day: string | null) {
     open = false;
-    onselect(day, day === null ? null : time);
+    // A time just typed into the field is as much the reader's as one already
+    // on the row; choosing a day keeps it rather than dropping it on the way out.
+    const shown = time === null ? "" : timeLabel(time);
+    const chosen = clock.trim() === shown ? time : (parseTime(clock) ?? time);
+    onselect(day, day === null ? null : chosen);
   }
 
   // What the typed words will become, shown while typing so the field answers.
@@ -171,6 +181,7 @@
   </Popover.Trigger>
   <Popover.Portal>
     <Popover.Content
+      {dir}
       data-menu-material={material}
       class="ui-menu ui-popover due-menu"
       sideOffset={6}

@@ -8,8 +8,24 @@ import type {
 import { commands } from "$shared/ipc/bindings";
 
 const SEARCH_DEBOUNCE_MS = 160;
+/** Native bounds a search query by its UTF-8 length (MAX_QUERY_BYTES). */
+const MAX_QUERY_BYTES = 512;
 /** An index past any folder's end: native places the bookmark last. */
 const APPEND = 0xffff_ffff;
+
+/** Cuts `value` to the byte bound native enforces, keeping whole characters. */
+function clipQuery(value: string): string {
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  let kept = "";
+  for (const char of value) {
+    const size = encoder.encode(char).length;
+    if (bytes + size > MAX_QUERY_BYTES) break;
+    bytes += size;
+    kept += char;
+  }
+  return kept;
+}
 
 /** One profile's Bookmarks panel: the folder in view, or search results, and
  *  the writes made from it. Native owns the tree; every change is read back. */
@@ -26,6 +42,8 @@ export class BookmarksSession {
   highlighted = $state<string | null>(null);
 
   private reads = 0;
+  /** Writes native has answered; a read begun after one already shows it. */
+  private settled = 0;
   private refreshPending = false;
   private searchTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -52,6 +70,9 @@ export class BookmarksSession {
   /** Applies a listing or results, unless a newer read has started since. */
   private async read(call: BookmarkCall) {
     const read = ++this.reads;
+    // What this read can already show: a write answered before it began is in
+    // native, so its reply needs no refresh.
+    const basis = this.settled;
     this.loading = true;
     const response = await this.call(call);
     if (read !== this.reads) return;
@@ -65,17 +86,34 @@ export class BookmarksSession {
       this.error = null;
       this.items = response.items;
     } else if (response.kind === "error") {
-      // A folder removed elsewhere reads as missing; fall back to the top.
-      if (response.error === "missing" && call.kind === "list" && call.folder !== null) {
-        void this.open(null);
-        return;
+      if (response.error === "missing") {
+        // A folder removed elsewhere reads as missing, and so does a bookmark
+        // deleted before it could be revealed. Fall back to the top level.
+        if (call.kind === "reveal") this.highlighted = null;
+        if (call.kind === "reveal" || (call.kind === "list" && call.folder !== null)) {
+          void this.open(null);
+          return;
+        }
       }
       this.error = response.error;
     }
     if (this.refreshPending) {
       this.refreshPending = false;
-      if (response.kind === "listing" || response.kind === "results") await this.refresh();
+      // The read that landed covers every write it began after; an older read
+      // is refreshed so the settled write still shows.
+      if ((response.kind === "listing" || response.kind === "results") && basis !== this.settled)
+        await this.refresh();
     }
+  }
+
+  /** The first view: a search already in the field seeds its request, so the
+   *  panel never shows the unfiltered list first. */
+  start(query: string) {
+    const initial = clipQuery(query);
+    if (!initial.trim()) return this.open(null);
+    clearTimeout(this.searchTimer);
+    this.query = initial;
+    return this.read({ kind: "search", query: this.query });
   }
 
   open(folder: string | null) {
@@ -94,7 +132,7 @@ export class BookmarksSession {
 
   search(value: string) {
     this.reads += 1;
-    this.query = value.slice(0, 512);
+    this.query = clipQuery(value);
     clearTimeout(this.searchTimer);
     if (!this.searching) {
       void this.read({ kind: "list", folder: this.folder });
@@ -108,6 +146,8 @@ export class BookmarksSession {
   }
 
   private refresh() {
+    // This read is the one a paused search would make: its query goes out once.
+    clearTimeout(this.searchTimer);
     return this.searching
       ? this.read({ kind: "search", query: this.query })
       : this.read({ kind: "list", folder: this.folder });
@@ -120,6 +160,7 @@ export class BookmarksSession {
       this.error = response.error;
       return false;
     }
+    this.settled += 1;
     // A pending navigation still owns the next view; refresh its destination.
     if (this.loading) this.refreshPending = true;
     else await this.refresh();

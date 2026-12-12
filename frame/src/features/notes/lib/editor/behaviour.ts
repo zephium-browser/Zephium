@@ -3,6 +3,7 @@ import { history, redo, undo } from "@tiptap/pm/history";
 import { Fragment, Slice, type Node, type Schema } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection, type EditorState } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
+import { isComposing } from "$shared/lib/keyboard";
 import { MarkdownDocument } from "../markdown/document";
 import { codeHighlighting } from "./highlight";
 
@@ -57,6 +58,9 @@ function triggers(keydown: { current: ((event: KeyboardEvent) => boolean) | null
     props: {
       handleKeyDown(view, event) {
         if (!triggerKey.getState(view.state)?.trigger) return false;
+        // A key an input method is composing belongs to it: Escape there
+        // cancels the composition, not the list.
+        if (isComposing(event)) return false;
         if (event.key === "Escape") {
           view.dispatch(view.state.tr.setMeta(triggerKey, "dismiss"));
           return true;
@@ -286,22 +290,20 @@ export function behaviour(options: BehaviourOptions) {
         new InputRule({
           find: /(?:^|\s)((?:https?:\/\/|www\.)[^\s<]*[^\s<.,:;"')\]])\s$/u,
           handler: ({ state, range, match }) => {
-            // The space that ended the address is not in the document yet;
-            // a rule that changes anything must type it itself.
+            // The typed text, the space that ended the address included, is
+            // already in the document the rule's range ends in.
             const url = match[1]!;
-            const end = range.to;
+            const end = range.to - 1;
             const start = end - url.length;
             if (state.doc.rangeHasMark(start, end, schema.marks.link!)) return null;
-            state.tr
-              .addMark(
-                start,
-                end,
-                schema.marks.link!.create({
-                  href: url.startsWith("www.") ? `http://${url}` : url,
-                  form: "bare",
-                }),
-              )
-              .insertText(" ", end);
+            state.tr.addMark(
+              start,
+              end,
+              schema.marks.link!.create({
+                href: url.startsWith("www.") ? `http://${url}` : url,
+                form: "bare",
+              }),
+            );
           },
         }),
       ];

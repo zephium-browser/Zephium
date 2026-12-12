@@ -328,7 +328,9 @@ export class WorkEnvironmentSession {
   }
   async refresh(): Promise<boolean> {
     const id = this.selected;
-    if (!id || this.pending) return false;
+    // An open owns the read counter until it settles: a background refresh
+    // starting now would discard its answer and leave `loading` set.
+    if (!id || this.pending || this.loading) return false;
     const request = ++this.reads;
     const reply = await this.call({ kind: "read", id });
     if (!this.active || request !== this.reads) return false;
@@ -379,8 +381,15 @@ export class WorkEnvironmentSession {
     if (this.snapshot?.id !== id && !(await this.open(id))) return false;
     return this.edit(edit);
   }
+  /** A delayed action belongs to this Work. A newer revision of it is still the same target. */
+  captureWork() {
+    const id = this.snapshot?.id;
+    const generation = this.generation;
+    return () => id !== undefined && generation === this.generation && this.snapshot?.id === id;
+  }
   async edit(edit: WorkEnvironmentEdit) {
-    if (!(await this.flushView()) || !this.snapshot) return false;
+    const current = this.captureWork();
+    if (!(await this.flushView()) || !current() || !this.snapshot) return false;
     return this.mutate({
       kind: "edit",
       id: this.snapshot.id,
