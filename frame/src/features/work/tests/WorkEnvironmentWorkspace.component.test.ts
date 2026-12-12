@@ -12,6 +12,7 @@ const native = vi.hoisted(() => ({
   paneShow: vi.fn(),
   paneHide: vi.fn(),
   paneRect: vi.fn(),
+  media: vi.fn(),
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockComposerBindings } = await import("./composer-fixtures");
@@ -21,6 +22,22 @@ vi.mock("$shared/ipc/bindings", async () => {
     workPaneShow: native.paneShow,
     workPaneHide: native.paneHide,
     workPaneSetRect: native.paneRect,
+    resourceCall: async (owner, request) => {
+      if (request.kind === "list" && request.query.kind === "media")
+        return native.media(owner, request);
+      if (request.kind !== "list_tasks") throw new Error("Unexpected resource read");
+      return {
+        profile: owner,
+        response: {
+          kind: "task_page",
+          metadata: [],
+          lists: [],
+          items: [],
+          next: null,
+          counts: { inbox: 0, today: 0, overdue: 0, upcoming: 0, all: 0, completed: 0, trash: 0 },
+        },
+      };
+    },
   });
 });
 
@@ -200,6 +217,54 @@ test("the rest of a tab selection cannot land in a different Work", async () => 
       .element(screen.getByRole("checkbox", { name: /First page/ }))
       .not.toBeInTheDocument();
     expect(edit).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.unmount();
+    session.dispose();
+  }
+});
+
+test("the media library only reads when a file picker opens and keeps the Work draft", async () => {
+  const { snapshot } = await import("./environment-fixtures");
+  await page.viewport(1200, 800);
+  const session = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
+  session.snapshot = { ...snapshot, elements: [] };
+  session.selected = snapshot.id;
+  const pageOf = (title: string) => ({
+    profile: snapshot.profile,
+    response: { kind: "page", items: [{ id: "file", title }], next: null },
+  });
+  native.media
+    .mockReset()
+    .mockResolvedValueOnce(pageOf("project.pdf"))
+    .mockResolvedValueOnce(pageOf("logo.png"));
+  const screen = await render(WorkEnvironmentWorkspace, {
+    session,
+    tabs: [],
+    spaceName: "Personal",
+    aiEnabled: true,
+    onopen: vi.fn(),
+    onnewtab: vi.fn(),
+  });
+  try {
+    const root = screen.container.querySelector<HTMLElement>(".environment")!;
+    root.style.height = "720px";
+    root.style.width = "1100px";
+    const composer = screen.getByRole("textbox", { name: "What do you want to do?", exact: true });
+    await composer.fill("Still drafting");
+    await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
+    await expect.element(screen.getByRole("searchbox", { name: "Search tabs" })).toBeVisible();
+    expect(native.media).not.toHaveBeenCalled();
+    await screen.getByRole("button", { name: "Documents", exact: true }).click();
+    await expect.element(screen.getByRole("checkbox", { name: /project.pdf/ })).toBeVisible();
+    await screen.getByRole("searchbox", { name: "Search", exact: true }).click();
+    await userEvent.keyboard("{Enter}");
+    await session.flushComposer();
+    expect(session.objectiveSubmission).toBeNull();
+    await expect.element(composer).toHaveValue("Still drafting");
+    await screen.getByRole("button", { name: "Images", exact: true }).click();
+    await expect.element(screen.getByRole("checkbox", { name: /logo.png/ })).toBeVisible();
+    await expect.element(screen.getByText("project.pdf")).not.toBeInTheDocument();
+    expect(native.media).toHaveBeenCalledTimes(2);
   } finally {
     await screen.unmount();
     session.dispose();
