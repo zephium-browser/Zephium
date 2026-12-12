@@ -24,6 +24,8 @@ function setup() {
   const session = {
     profile: "p",
     snapshot,
+    loading: false,
+    captureWork: () => () => true,
     flushView: async () => true,
     edit: async (change: { kind: string; reference: unknown }) => {
       edits.push(change);
