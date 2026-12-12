@@ -389,9 +389,19 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
             Ok(Ok(BookmarkReply::Entries(found)))
         }
         BookmarkRequest::ChildEntries { parent } => {
+            // Chrome answers getChildren for any node it knows, and a link
+            // simply has no children; only an id it cannot find is an error.
             if let Some(parent) = parent {
-                if let Err(refused) = folder(conn, parent)? {
-                    return Ok(Err(refused));
+                let exists = conn
+                    .query_row(
+                        "SELECT 1 FROM bookmarks WHERE id = ?1",
+                        [parent],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+                if !exists {
+                    return Ok(Err(Refused(BookmarkFailure::Missing)));
                 }
             }
             let entries = conn
@@ -1085,6 +1095,29 @@ mod tests {
                 }
             )),
             vec![(folder, None, 0, "Folder".into())]
+        );
+    }
+
+    #[test]
+    fn extension_children_of_a_link_are_empty_as_chrome_answers() {
+        let (mut hub, profile) = hub();
+        let page = added(hub.bookmarks(profile, link(None, "Page", "https://page.example/")));
+        assert_eq!(
+            entries(hub.bookmarks(
+                profile,
+                BookmarkRequest::ChildEntries { parent: Some(page) }
+            )),
+            Vec::new()
+        );
+        // An id the tree doesn't hold is still an error, as in Chrome.
+        assert_eq!(
+            hub.bookmarks(
+                profile,
+                BookmarkRequest::ChildEntries {
+                    parent: Some(9_999)
+                }
+            ),
+            BookmarkReply::Failed(BookmarkFailure::Missing)
         );
     }
 
