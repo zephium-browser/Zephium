@@ -123,7 +123,7 @@
     const current = session;
     const id = current?.note?.id;
     if (!current) return;
-    if (action === "copy") await navigator.clipboard.writeText(current.markdown);
+    if (action === "copy") await current.copyMarkdown();
     else if (action === "reveal" && id) await current.reveal(id);
     else if (action === "delete" && id) await current.moveToTrash(id);
     else if (action === "restore" && id) await current.restore(id);

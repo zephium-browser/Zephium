@@ -1386,6 +1386,7 @@
   "note_reveal": "Finder'da göster",
   "note_reveal_folder": "Notlar Klasörünü Göster",
   "note_copy_markdown": "Markdown olarak kopyala",
+  "note_copy_failed": "Not kopyalanamadı.",
   "note_open_page": "Notları aç",
   "note_close": "Notları kapat",
   "note_more": "Not işlemleri",

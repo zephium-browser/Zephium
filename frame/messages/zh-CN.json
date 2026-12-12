@@ -1386,6 +1386,7 @@
   "note_reveal": "在访达中显示",
   "note_reveal_folder": "显示备忘录文件夹",
   "note_copy_markdown": "拷贝为 Markdown",
+  "note_copy_failed": "无法拷贝笔记。",
   "note_open_page": "打开备忘录",
   "note_close": "关闭备忘录",
   "note_more": "备忘录操作",

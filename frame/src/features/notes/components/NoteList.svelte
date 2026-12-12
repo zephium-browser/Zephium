@@ -152,10 +152,8 @@
   async function act(note: NoteSummary, action: string) {
     if (action === "pin") await session.setPinned(note.id, !note.pinned);
     else if (action === "reveal") await session.reveal(note.id);
-    else if (action === "copy") {
-      const markdown = await session.markdownOf(note.id);
-      if (markdown !== null) await navigator.clipboard.writeText(markdown);
-    } else if (action === "delete") await remove(note.id);
+    else if (action === "copy") await session.copyMarkdown(note.id);
+    else if (action === "delete") await remove(note.id);
     else if (action === "restore") await session.restore(note.id);
     else if (action === "destroy") await session.deleteForever(note.id);
   }

@@ -1386,6 +1386,7 @@
   "note_reveal": "Показать в Finder",
   "note_reveal_folder": "Показать папку заметок",
   "note_copy_markdown": "Скопировать как Markdown",
+  "note_copy_failed": "Не удалось скопировать заметку.",
   "note_open_page": "Открыть заметки",
   "note_close": "Закрыть заметки",
   "note_more": "Действия с заметкой",

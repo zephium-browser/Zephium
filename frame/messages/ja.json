@@ -1386,6 +1386,7 @@
   "note_reveal": "Finderで表示",
   "note_reveal_folder": "メモのフォルダを表示",
   "note_copy_markdown": "Markdownとしてコピー",
+  "note_copy_failed": "メモをコピーできませんでした。",
   "note_open_page": "メモを開く",
   "note_close": "メモを閉じる",
   "note_more": "メモの操作",

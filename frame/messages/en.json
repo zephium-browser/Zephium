@@ -1415,6 +1415,7 @@
   "note_reveal": "Show in Finder",
   "note_reveal_folder": "Show Notes Folder",
   "note_copy_markdown": "Copy as Markdown",
+  "note_copy_failed": "Could not copy the note.",
   "note_open_page": "Open Notes",
   "note_close": "Close Notes",
   "note_more": "Note actions",

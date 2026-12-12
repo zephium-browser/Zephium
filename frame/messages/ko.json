@@ -1386,6 +1386,7 @@
   "note_reveal": "Finder에서 보기",
   "note_reveal_folder": "메모 폴더 보기",
   "note_copy_markdown": "Markdown으로 복사",
+  "note_copy_failed": "메모를 복사할 수 없어요.",
   "note_open_page": "메모 열기",
   "note_close": "메모 닫기",
   "note_more": "메모 동작",
