@@ -115,6 +115,9 @@ export class NoteSession {
   #searchTimer: ReturnType<typeof setTimeout> | undefined;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
   #listing = 0;
+  /** Counts listing rows this session changed itself, so a listing read
+   *  before a change is not applied over it. */
+  #listEdits = 0;
   #epoch = 0;
   /** Increments whenever a different note, or a fresh load, is in the editor. */
   #document = 0;
@@ -239,6 +242,7 @@ export class NoteSession {
   async reload(more = false): Promise<void> {
     clearTimeout(this.#refreshTimer);
     const listing = ++this.#listing;
+    const listEdits = this.#listEdits;
     this.loading = true;
     const result = await this.#call({
       kind: "list",
@@ -250,6 +254,13 @@ export class NoteSession {
       },
     });
     if (listing !== this.#listing || !this.#active) return;
+    if (listEdits !== this.#listEdits) {
+      // A row changed while this page was on its way. Read it again rather
+      // than put the older row back.
+      // A deletion can shift ranked rows across the old page boundary.
+      void this.reload();
+      return;
+    }
     this.loading = false;
     if (result.kind !== "page") {
       this.error = result.kind === "error" ? result.error : "unavailable";
@@ -626,6 +637,7 @@ export class NoteSession {
 
   /** Puts a saved note's row where the listing would, without a reload. */
   #upsert(summary: NoteSummary): void {
+    this.#listEdits++;
     const at = this.items.findIndex((item) => item.id === summary.id);
     const before = this.items[at - 1];
     const after = this.items[at + 1];
@@ -764,6 +776,7 @@ export class NoteSession {
     const result = await this.#call({ kind: "trash", id });
     if (result.kind !== "applied") return false;
     this.items = this.items.filter((item) => item.id !== id);
+    this.#listEdits++;
     this.#notify({ kind: "trashed", id, title, at: Date.now() });
     return true;
   }
@@ -772,8 +785,10 @@ export class NoteSession {
     const result = await this.#call({ kind: "restore", id });
     if (result.kind !== "applied") return false;
     if (this.notice?.id === id) this.dismissNotice();
-    if (this.trash) this.items = this.items.filter((item) => item.id !== id);
-    else this.#upsert(result.summary);
+    if (this.trash) {
+      this.items = this.items.filter((item) => item.id !== id);
+      this.#listEdits++;
+    } else this.#upsert(result.summary);
     if (this.note?.id === id) this.#load({ summary: result.summary, markdown: this.#read() });
     return true;
   }
@@ -782,6 +797,7 @@ export class NoteSession {
     const result = await this.#call({ kind: "delete", id });
     if (result.kind !== "done") return false;
     this.items = this.items.filter((item) => item.id !== id);
+    this.#listEdits++;
     if (this.note?.id === id) this.#release();
     return true;
   }

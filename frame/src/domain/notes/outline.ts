@@ -31,7 +31,7 @@ function plain(line: string): string {
   const limit = 4 * PREVIEW_CHARS;
   // A destination can extend beyond the preview. Keep its label even then.
   const clipped = line.slice(0, limit);
-  const text = clipped.replace(/!?\[([^\[\]]*)\]\([^)]*$/u, (match, label: string) =>
+  const text = clipped.replace(/!?\[([^[\]]*)\]\([^)]*$/u, (match, label: string) =>
     line.length > limit && line.indexOf(")", limit) >= 0 ? label : match,
   );
   return emphasis(

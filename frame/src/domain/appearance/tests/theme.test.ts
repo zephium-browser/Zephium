@@ -7,6 +7,7 @@ const harness = vi.hoisted(() => {
   return {
     order: [] as string[],
     attributes: new Map<string, string>(),
+    style: new Map<string, string>(),
     media: {
       matches: false,
       addEventListener: vi.fn(),
@@ -54,6 +55,7 @@ describe("theme startup lifecycle", () => {
     vi.clearAllMocks();
     harness.order.length = 0;
     harness.attributes.clear();
+    harness.style.clear();
     harness.media.matches = false;
     harness.uiInfo.mockImplementation(async () => {
       harness.order.push("uiInfo");
@@ -73,6 +75,17 @@ describe("theme startup lifecycle", () => {
         setAttribute(name: string, value: string) {
           harness.attributes.set(name, value);
           harness.order.push(`${name}:${value}`);
+        },
+        removeAttribute(name: string) {
+          harness.attributes.delete(name);
+        },
+        style: {
+          setProperty(name: string, value: string) {
+            harness.style.set(name, value);
+          },
+          removeProperty(name: string) {
+            harness.style.delete(name);
+          },
         },
       },
     });
@@ -164,5 +177,36 @@ describe("theme startup lifecycle", () => {
 
     expect(harness.stop).toHaveBeenCalledOnce();
     expect(harness.media.addEventListener).not.toHaveBeenCalled();
+  });
+
+  it("derives a chosen custom theme even when its seeds are Zephium's", async () => {
+    const theme = await import("../theme");
+    const { preset, serializeTheme } = await import("../palette");
+    const zephium = preset("zephium")!;
+    theme.applyCustomization({
+      theme: "custom",
+      custom: serializeTheme({ light: zephium.light, dark: zephium.dark }),
+      level: "50",
+      contrast: false,
+      font: "system",
+      fontSize: "13",
+      codeFont: "system",
+    });
+    expect(harness.attributes.has("data-palette")).toBe(true);
+    expect(harness.style.get("--seed-dark-bg")).toBe(zephium.dark.bg);
+  });
+
+  it("keeps graphite when the stored custom theme does not resolve", async () => {
+    const theme = await import("../theme");
+    theme.applyCustomization({
+      theme: "custom",
+      custom: "{",
+      level: "70",
+      contrast: false,
+      font: "system",
+      fontSize: "13",
+      codeFont: "system",
+    });
+    expect(harness.attributes.has("data-palette")).toBe(false);
   });
 });

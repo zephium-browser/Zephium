@@ -8,6 +8,14 @@ declare module "vitest" {
 type StyleApi = {
   inspect(): { token: string; url: string };
   inspectEncoded(): string;
+  apply(
+    slot: string,
+    token: string,
+    url: string,
+    generation: string,
+    fingerprint: string,
+    css: string,
+  ): boolean;
   reuseSubscription(token: string, url: string, generation: string, fingerprint: string): boolean;
   subscription(
     token: string,
@@ -71,6 +79,79 @@ test("exhausted generic budget stops discovery until a replacement policy arrive
   expect(update(2, true)).toBe(true);
   await expect.poll(() => display("#late")).toBe("none");
   await expect.poll(rules).toBe(2);
+});
+
+test("an updated sheet keeps its place, so a page style still follows the subscription", async () => {
+  const { win, api, token, url } = await fixture();
+  const generation = (n: number) => n.toString(16).padStart(16, "0");
+  const display = () => win.getComputedStyle(win.document.querySelector(".ad")!).display;
+  // The delivery applies the subscription first and the page style last.
+  expect(
+    api.subscription(
+      token,
+      url,
+      generation(1),
+      "a".repeat(64),
+      ".ad{display:none!important}",
+      "[]",
+      "[]",
+    ),
+  ).toBe(true);
+  expect(
+    api.apply(
+      "page-style",
+      token,
+      url,
+      generation(1),
+      "b".repeat(64),
+      ".ad{display:inline!important}",
+    ),
+  ).toBe(true);
+  expect(display()).toBe("inline");
+  // A later subscription update must not move its sheet past the page style.
+  expect(
+    api.subscription(
+      token,
+      url,
+      generation(2),
+      "c".repeat(64),
+      ".ad{display:none!important}",
+      "[]",
+      "[]",
+    ),
+  ).toBe(true);
+  expect(display()).toBe("inline");
+});
+
+test("a subscription that arrives after the page style still leads the cascade", async () => {
+  const { win, api, token, url } = await fixture();
+  const generation = (n: number) => n.toString(16).padStart(16, "0");
+  const display = () => win.getComputedStyle(win.document.querySelector(".ad")!).display;
+  // An empty plan installs no sheet; the page style takes the first place.
+  expect(api.subscription(token, url, generation(1), "a".repeat(64), "", "[]", "[]")).toBe(true);
+  expect(
+    api.apply(
+      "page-style",
+      token,
+      url,
+      generation(1),
+      "b".repeat(64),
+      ".ad{display:inline!important}",
+    ),
+  ).toBe(true);
+  // When the plan gains rules, its sheet belongs before the person's, not after.
+  expect(
+    api.subscription(
+      token,
+      url,
+      generation(2),
+      "c".repeat(64),
+      ".ad{display:none!important}",
+      "[]",
+      "[]",
+    ),
+  ).toBe(true);
+  expect(display()).toBe("inline");
 });
 
 async function fixture() {
