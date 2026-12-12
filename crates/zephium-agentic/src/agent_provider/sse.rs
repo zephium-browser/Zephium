@@ -112,6 +112,10 @@ impl SseDecoder {
                         return Err(AgentProviderProtocolError::Limit);
                     }
                     self.line.push(byte);
+                    if !self.started && self.line == b"\xef\xbb\xbf" {
+                        self.line.clear();
+                        self.started = true;
+                    }
                 }
             }
         }
@@ -140,19 +144,12 @@ impl SseDecoder {
         &mut self,
         output: &mut Vec<SseEvent>,
     ) -> Result<(), AgentProviderProtocolError> {
-        let first = !std::mem::replace(&mut self.started, true);
+        self.started = true;
         if self.line.is_empty() {
             return self.dispatch(output);
         }
         let line =
             std::str::from_utf8(&self.line).map_err(|_| AgentProviderProtocolError::Framing)?;
-        // A byte order mark opens a UTF-8 stream, not its first field name:
-        // kept, it would hide the first `event`, `data` or comment line.
-        let line = if first {
-            line.strip_prefix('\u{feff}').unwrap_or(line)
-        } else {
-            line
-        };
         if line.starts_with(':') {
             self.line.clear();
             return Ok(());
@@ -304,6 +301,24 @@ mod tests {
             decoder.push(b"data:\n", &mut events),
             Err(AgentProviderProtocolError::Limit)
         );
+    }
+
+    #[test]
+    fn only_the_first_bom_is_excluded_from_the_line_budget() {
+        let mut decoder = SseDecoder::new(2, MAX_AGENT_PROVIDER_STREAM_WIRE_BYTES).unwrap();
+        let mut events = Vec::new();
+        decoder.push(b"\xef", &mut events).unwrap();
+        decoder.push(b"\xbb\xbf", &mut events).unwrap();
+        let line = vec![b':'; MAX_AGENT_PROVIDER_SSE_LINE_BYTES];
+        decoder.push(&line, &mut events).unwrap();
+        decoder
+            .push(b"\n\xef\xbb\xbfdata: ignored\ndata: kept\n\n", &mut events)
+            .unwrap();
+        assert_eq!(
+            events.iter().map(SseEvent::data).collect::<Vec<_>>(),
+            ["kept"]
+        );
+        decoder.finish().unwrap();
     }
 
     #[test]
