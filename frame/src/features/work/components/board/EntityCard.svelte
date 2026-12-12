@@ -24,6 +24,10 @@
   } = $props();
   const picture = $derived(entity.image ? pictureUrl(entity.image) : null);
   let failed = $state(false);
+  $effect.pre(() => {
+    void picture;
+    failed = false;
+  });
   const host = $derived.by(() => {
     const first = entity.sources?.[0];
     const address = entity.homepage ?? (first ? sources[first]?.url : undefined) ?? "";
@@ -68,7 +72,9 @@
           draggable="false"
           width={wide ? 320 : 216}
           height={wide ? 200 : 136}
-          onerror={() => (failed = true)}
+          onerror={(event) => {
+            if (event.currentTarget.isConnected) failed = true;
+          }}
         /></span
       >{:else}<span class="logo"><HostGlyph host={logo} size={28} /></span>{/if}
     <span class="words">
