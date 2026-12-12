@@ -229,6 +229,7 @@
                 rows={session.rows}
                 selectedId={session.selectedId}
                 onmove={(id, status, key) => session.move(id, status, key)}
+                onposition={(id, key) => void session.setPosition(id, key)}
                 onselect={(id) => void session.load(id)}
                 onopenpage={(url) => void commands.browserOpenUrl(url, false)}
               />{/snippet}</LazyView

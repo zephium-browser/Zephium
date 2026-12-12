@@ -55,8 +55,9 @@ const stateOf = (records: Map<string, ResourceRecord_Serialize>, id: string) => 
   return content.kind === "task" ? content : null;
 };
 
-/** The board's own gesture: press, cross the threshold, release over a target. */
-async function dragTo(from: Element, to: Element) {
+/** The board's own gesture: press, cross the threshold, release over a target.
+ *  `height` is where in the target the release lands, as a fraction. */
+async function dragTo(from: Element, to: Element, height = 0.25) {
   const start = from.getBoundingClientRect();
   const end = to.getBoundingClientRect();
   const at = (x: number, y: number, type: string) =>
@@ -70,12 +71,14 @@ async function dragTo(from: Element, to: Element) {
         clientY: y,
       }),
     );
+  const x = end.left + end.width / 2;
+  const y = end.top + end.height * height;
   at(start.left + 20, start.top + 10, "pointerdown");
   at(start.left + 40, start.top + 30, "pointermove");
-  at(end.left + end.width / 2, end.top + Math.min(40, end.height / 2), "pointermove");
+  at(x, y, "pointermove");
   // Two frames: the gesture throttles its position to one per frame.
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  at(end.left + end.width / 2, end.top + Math.min(40, end.height / 2), "pointerup");
+  at(x, y, "pointerup");
 }
 
 test("dragging a card to another column moves the task into that state", async () => {
@@ -166,6 +169,32 @@ test("columns order their cards by the place a drag gave them", async () => {
       ),
     )
     .toEqual(["First", "Second"]);
+});
+
+test("a card dropped below an unpositioned card lands below it", async () => {
+  await page.viewport(1100, 800);
+  const profile = "00000000000000000000000037";
+  const server = resourceTestServer(profile);
+  native.call.mockImplementation(server.call);
+  const alpha = seed(server.records, "Alpha", "open");
+  seed(server.records, "Beta", "open");
+  const gamma = seed(server.records, "Gamma", "open");
+  const screen = await render(BoardHost, { profile });
+
+  await expect.element(screen.getByText("Alpha")).toBeVisible();
+  const cards = () =>
+    [...screen.container.querySelectorAll('[data-task-column="open"] .board-card-title')].map(
+      (node) => node.textContent?.trim(),
+    );
+  expect(cards()).toEqual(["Alpha", "Beta", "Gamma"]);
+  // All three have no position yet; the line promises Gamma goes after Alpha.
+  await dragTo(
+    screen.container.querySelector(`[data-task-card="${gamma}"]`)!,
+    screen.container.querySelector(`[data-task-card="${alpha}"]`)!,
+    0.75,
+  );
+
+  await expect.poll(cards).toEqual(["Alpha", "Gamma", "Beta"]);
 });
 
 test("a card can change status through its accessible actions", async () => {
