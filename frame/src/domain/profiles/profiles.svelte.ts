@@ -21,6 +21,8 @@ let users = 0;
 let stop: (() => void) | null = null;
 let generation = 0;
 let liveRevision = 0;
+let reads = 0;
+let appliedRead = 0;
 
 export const all = (): ProfileEntryView[] => view?.profiles ?? [];
 export const lastDeleted = () => deletedProfile;
@@ -36,14 +38,24 @@ export const others = (): ProfileEntryView[] =>
   all().filter((profile) => profile.id !== view?.current);
 
 async function read(started: number) {
+  const sequence = ++reads;
   const revision = liveRevision;
   const reply = await observe(
     Promise.resolve().then(() => commands.profilesGet()),
     5000,
   );
-  // A native event can arrive before an older IPC snapshot is delivered.
-  if (started !== generation || revision !== liveRevision || reply.state !== "received") return;
-  if (reply.value?.status === "ok" && reply.value.data) view = reply.value.data;
+  // A native event, or a read issued later, can arrive before this snapshot.
+  if (
+    started !== generation ||
+    sequence < appliedRead ||
+    revision !== liveRevision ||
+    reply.state !== "received"
+  )
+    return;
+  if (reply.value?.status === "ok" && reply.value.data) {
+    appliedRead = sequence;
+    view = reply.value.data;
+  }
 }
 
 /** Listens while anything shows profiles; the first user reads them. */
@@ -80,10 +92,21 @@ export type AvatarDraft = ProfileAvatarInputV1;
 const applied = (result: Settlement) => result.outcome === "applied" || result.outcome === "no_op";
 
 /** With `andSwitch`, the window shows the new profile once it exists. */
-export const create = async (name: string, avatar: AvatarDraft, andSwitch = false) =>
-  applied(await settle(commands.profilesCreate(name, avatar, andSwitch), andSwitch ? 8000 : 5000));
-export const switchTo = async (id: string) =>
-  applied(await settle(commands.profilesSwitch(id), 8000));
+export const create = async (name: string, avatar: AvatarDraft, andSwitch = false) => {
+  const result = await settle(
+    commands.profilesCreate(name, avatar, andSwitch),
+    andSwitch ? 8000 : 5000,
+  );
+  // A deferred result means the requested switch waits for the browser return;
+  // the profile itself was inserted and projected before that.
+  return applied(result) || result.outcome === "deferred";
+};
+export const switchTo = async (id: string) => {
+  const result = await settle(commands.profilesSwitch(id), 8000);
+  // A switch asked for while a browser page shows is queued for that page to
+  // return first; native reports the queue as deferred, then switches.
+  return applied(result) || result.outcome === "deferred";
+};
 export const rename = async (id: string, name: string) =>
   applied(await settle(commands.profilesRename(id, name)));
 export const setAvatar = async (id: string, avatar: AvatarDraft) =>

@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
   import { commands, type ResourceSummary } from "$shared/ipc/bindings";
   import { events } from "$shared/ipc/native-events";
   import Button from "$shared/ui/Button";
@@ -13,6 +12,7 @@
     kind = "document",
     attachedIds = [],
     pending = false,
+    scope,
     onattach,
   }: {
     profile: string;
@@ -20,15 +20,16 @@
     kind?: "document" | "image";
     attachedIds?: readonly string[];
     pending?: boolean;
+    scope?: () => object;
     onattach: (ids: string[]) => void;
   } = $props();
   const IMAGES = /\.(png|jpe?g|gif|webp|avif|heic|heif|svg|bmp|tiff?)$/iu;
   // The newest page of the library; media is minted only by Rust.
   let library = $state.raw<ResourceSummary[]>([]);
   let reads = 0;
-  async function reload() {
+  let lifetime = 0;
+  async function reload(owner: string) {
     const read = ++reads;
-    const owner = untrack(() => profile);
     try {
       const reply = await commands.resourceCall(owner, {
         kind: "list",
@@ -47,19 +48,32 @@
       // The list stays as it was; an import still attaches directly.
     }
   }
-  onMount(() => {
-    void reload();
-    const stop = events.resourceChanged.listen(({ payload }) => {
-      if (payload.profile === profile && payload.kind === "media") void reload();
-    });
-    return () => void stop.then((unlisten) => unlisten());
-  });
   const extension = (title: string) =>
     title.match(/\.([a-z0-9]{1,5})$/iu)?.[1]?.toUpperCase() ?? "";
   const items = $derived(library.filter((item) => IMAGES.test(item.title) === (kind === "image")));
   let selected = $state<string[]>([]);
   let importing = $state(false);
   let failure = $state<string | null>(null);
+  $effect(() => {
+    void kind;
+    scope?.();
+    const owner = profile;
+    const current = lifetime;
+    library = [];
+    selected = [];
+    failure = null;
+    importing = false;
+    void reload(owner);
+    const stop = events.resourceChanged.listen(({ payload }) => {
+      if (current === lifetime && payload.profile === owner && payload.kind === "media")
+        void reload(owner);
+    });
+    return () => {
+      lifetime++;
+      reads++;
+      void stop.then((unlisten) => unlisten());
+    };
+  });
   const eligible = $derived(
     selected.filter((id) => items.some((item) => item.id === id) && !attachedIds.includes(id)),
   );
@@ -67,19 +81,25 @@
     selected = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
   }
   async function importFile() {
-    if (importing) return;
+    if (pending || importing) return;
+    // The native dialog can outlive the picker that asked for the file.
+    const current = lifetime;
+    const origin = scope?.();
+    const owner = profile;
+    const active = () => current === lifetime && origin === scope?.() && owner === profile;
     importing = true;
     failure = null;
     try {
-      const result = await commands.mediaImport(profile);
+      const result = await commands.mediaImport(owner);
+      if (!active()) return;
       if (result.status !== "ok") {
         failure = m.work_media_import_failed();
         return;
       }
       const outcome = result.data;
       if (outcome.kind === "imported") {
-        await reload();
-        onattach([outcome.record.id]);
+        await reload(owner);
+        if (active()) onattach([outcome.record.id]);
       } else if (outcome.kind === "refused") {
         failure =
           outcome.error === "capacity"
@@ -87,9 +107,9 @@
             : m.work_media_import_failed();
       }
     } catch {
-      failure = m.work_media_import_failed();
+      if (active()) failure = m.work_media_import_failed();
     } finally {
-      importing = false;
+      if (active()) importing = false;
     }
   }
 </script>
@@ -108,7 +128,7 @@
               type="checkbox"
               class="pick-check"
               checked={eligible.includes(item.id)}
-              disabled={pending || attachedIds.includes(item.id)}
+              disabled={pending || importing || attachedIds.includes(item.id)}
               onchange={() => toggle(item.id)}
             />
             <span class="glyph"
@@ -148,7 +168,7 @@
       ><Button
         size="compact"
         variant="primary"
-        disabled={pending || eligible.length === 0}
+        disabled={pending || importing || eligible.length === 0}
         onclick={() => onattach([...eligible])}
         >{m.work_media_add({ count: eligible.length })}</Button
       >

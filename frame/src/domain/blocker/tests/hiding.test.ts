@@ -85,3 +85,20 @@ it("stops a picker that started after hiding ended", async () => {
   expect(await starting).toBe(false);
   expect(picker).toHaveBeenLastCalledWith(context, { kind: "stop", session: "late" });
 });
+
+it("stops a picker whose answer lands after hiding ended", async () => {
+  picker.mockResolvedValueOnce(view("s1"));
+  await hiding.start(context);
+  let answered!: (value: ReturnType<typeof view>) => void;
+  picker.mockReturnValueOnce(new Promise((resolve) => (answered = resolve)));
+  await vi.advanceTimersByTimeAsync(200);
+  const stops = () => picker.mock.calls.filter(([, action]) => action.kind === "stop");
+  hiding.finish();
+  // Done's own stop was refused as busy while the read was in flight, so the
+  // answer has to release the picker it still owns.
+  expect(stops()).toHaveLength(1);
+  answered(view("s1"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(stops()).toHaveLength(2);
+  expect(stops().at(-1)).toEqual([context, { kind: "stop", session: "s1" }]);
+});

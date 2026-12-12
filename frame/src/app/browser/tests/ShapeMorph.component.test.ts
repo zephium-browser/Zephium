@@ -34,7 +34,7 @@ afterEach(() => {
 
 const open = ["a", "b", "c"].map((id) => tabFixture({ id, title: `Tab ${id}` }));
 
-async function shell() {
+async function shell(inWork = false) {
   await page.viewport(900, 700);
   launch.dispose();
   await surface.init();
@@ -55,9 +55,48 @@ async function shell() {
     active: "a",
     split_group: null,
   });
+  if (inWork) emitNativeEvent("uiCommand", "browser.work");
   flushSync();
   return render(Shell);
 }
+
+test.each(["hidden", "default"] as const)(
+  "returning from Work only expands a visible Browse column (%s)",
+  async (mode) => {
+    sidebar.setMode(mode);
+    await shell(true);
+    const aside = document.querySelector<HTMLElement>(".browser-sidebar")!;
+    expect(aside.dataset.hidden).toBeUndefined();
+    expect(aside.style.width).toBe(`${sidebar.COMPACT_WIDTH}px`);
+
+    emitNativeEvent("uiCommand", "browser.return");
+    const hidden = mode === "hidden";
+    expect(aside.dataset.hidden).toBe(hidden ? "true" : undefined);
+    expect(aside.dataset.reshaping).toBe(String(!hidden));
+    expect(aside.dataset.headerFresh).toBe(String(!hidden));
+    expect(aside.querySelectorAll(".sidebar-browser-column[aria-hidden='true']")).toHaveLength(
+      hidden ? 0 : 1,
+    );
+    expect(
+      aside.querySelector('[aria-label="Resize sidebar"]')?.getAttribute("aria-disabled"),
+    ).toBe(String(!hidden));
+  },
+);
+
+test("a round trip through Work never animates a hidden column into the rail", async () => {
+  sidebar.setMode("hidden");
+  await shell();
+  const aside = document.querySelector<HTMLElement>(".browser-sidebar")!;
+  expect(aside.dataset.hidden).toBe("true");
+
+  emitNativeEvent("uiCommand", "browser.work");
+  expect(aside.dataset.hidden).toBeUndefined();
+  expect(aside.querySelectorAll(".sidebar-browser-column")).toHaveLength(1);
+  emitNativeEvent("uiCommand", "browser.return");
+  expect(aside.dataset.hidden).toBe("true");
+  expect(aside.dataset.reshaping).toBe("false");
+  expect(aside.querySelectorAll(".sidebar-browser-column")).toHaveLength(1);
+});
 
 test("collapsing carries every mark into the rail and lets the list go as a ghost", async () => {
   await shell();

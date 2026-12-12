@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import * as m from "$shared/i18n/messages";
+  import { isComposing } from "$shared/lib/keyboard";
   import { tabs } from "$domain/tabs";
   import { WorkMemorySession } from "$domain/work-context";
   import type { WorkMemoryKindV1, WorkMemoryRefusalV1, WorkMemoryV1 } from "$shared/ipc/bindings";
@@ -123,7 +124,7 @@
               maxlength="280"
               disabled={session?.busy}
               onkeydown={(event) => {
-                if (event.key === "Escape") {
+                if (event.key === "Escape" && !isComposing(event)) {
                   event.stopPropagation();
                   editing = null;
                 }

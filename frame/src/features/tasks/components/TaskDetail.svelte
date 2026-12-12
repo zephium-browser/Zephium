@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import type { Snippet } from "svelte";
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
@@ -227,7 +228,7 @@
         readonly={trashed}
         value={row.title}
         onkeydown={(event) => {
-          if (event.key === "Enter") event.preventDefault();
+          if (event.key === "Enter" && !isComposing(event)) event.preventDefault();
         }}
         oninput={(event) => onrename(row.id, event.currentTarget.value)}
         onblur={() => oncommit?.(row.id)}></textarea>
