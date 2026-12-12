@@ -861,21 +861,25 @@ export class NoteSession {
     return result.kind === "page" ? result.items.filter((item) => item.id !== this.note?.id) : [];
   }
 
-  /** What each `[[target]]` currently points at; cached until notes appear
-   *  or disappear. */
-  async resolveTargets(targets: string[]): Promise<Record<string, NoteSummary | null>> {
+  /** A null entry is a confirmed miss. Without a reply the target stays
+   *  unknown, so following it must not create another file. */
+  async resolveTargets(targets: string[]): Promise<Record<string, NoteSummary | null | undefined>> {
+    const epoch = this.#epoch;
+    const revision = this.linksRevision;
     const key = (target: string) => target.normalize("NFC").toLowerCase().trim();
     const missing = targets
       .map(key)
       .filter((target, index, all) => all.indexOf(target) === index && !this.#targets.has(target));
     for (let at = 0; at < missing.length; at += 128) {
-      const result = await this.#call({ kind: "resolve", targets: missing.slice(at, at + 128) });
-      if (result.kind !== "targets") break;
-      for (const item of result.items) this.#targets.set(key(item.target), item.note);
+      const batch = missing.slice(at, at + 128);
+      const result = await this.#call({ kind: "resolve", targets: batch });
+      if (epoch !== this.#epoch || revision !== this.linksRevision || result.kind !== "targets")
+        break;
+      for (const { target, note } of result.items) {
+        if (batch.includes(target) && (note === null || note?.id)) this.#targets.set(target, note);
+      }
     }
-    return Object.fromEntries(
-      targets.map((target) => [target, this.#targets.get(key(target)) ?? null]),
-    );
+    return Object.fromEntries(targets.map((target) => [target, this.#targets.get(key(target))]));
   }
 
   async #loadBacklinks(id: string): Promise<void> {

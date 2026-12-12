@@ -328,6 +328,72 @@ test("a save waiting to retry does not keep trying while hidden, and resumes whe
   expect(server.notes.get(note.id)?.markdown).toBe("# Retry\n\nkept words");
 });
 
+test("a missing note and a failed link lookup have distinct answers", async () => {
+  const session = await started();
+  host.call = async (owner, call) =>
+    call.kind === "resolve"
+      ? { profile: owner, response: { kind: "error", error: "unavailable" } }
+      : server.call(owner, call);
+  expect((await session.resolveTargets(["Project"])).Project).toBeUndefined();
+  host.call = server.call;
+  expect((await session.resolveTargets(["Project"])).Project).toBeNull();
+});
+
+test("a partial result cannot confirm missing links or warm unrelated entries", async () => {
+  const real = server.seed("# Keep");
+  const session = await started();
+  host.call = async (owner, call) =>
+    call.kind === "resolve"
+      ? {
+          profile: owner,
+          response: {
+            kind: "targets",
+            items: [
+              { target: "keep", note: null },
+              { target: "missing", note: null },
+            ],
+          },
+        }
+      : server.call(owner, call);
+  const links = await session.resolveTargets(["Draft", "Missing"]);
+  expect(links.Draft).toBeUndefined();
+  expect(links.Missing).toBeNull();
+  host.call = server.call;
+  expect((await session.resolveTargets(["Keep"])).Keep?.id).toBe(real.id);
+});
+
+test.each(["rename", "stop"])(
+  "a late link lookup cannot refill the cache after %s",
+  async (change) => {
+    const session = await started();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    host.call = async (owner, call) => {
+      const reply = await server.call(owner, call);
+      if (call.kind === "resolve") await gate;
+      return reply;
+    };
+    const lookup = session.resolveTargets(["Project"]);
+    await settle();
+    if (change === "stop") session.stop();
+    const actual = server.seed("# Project");
+    if (change === "stop") await session.start();
+    else
+      host.listener?.({
+        payload: {
+          profile,
+          notes: [{ id: actual.id, revision: actual.revision }],
+          reset: false,
+          links: ["project"],
+        },
+      });
+    release();
+    expect((await lookup).Project).toBeUndefined();
+    host.call = server.call;
+    expect((await session.resolveTargets(["Project"])).Project?.id).toBe(actual.id);
+  },
+);
+
 test("its own saves cost no listing and no link lookups", async () => {
   const session = await started();
   const note = server.seed("# Plans\n\nSee [[Roadmap]]");

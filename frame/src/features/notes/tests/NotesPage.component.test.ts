@@ -163,6 +163,69 @@ test("a new note starts at its title and becomes a file once it says something",
   await shot("page-checklist-dark");
 });
 
+test("a link lookup failure leaves the editor intact and a retry opens the existing note", async () => {
+  await page.viewport(1280, 800);
+  const { screen, server } = await setup();
+  native.call.mockImplementation(async (...args: Parameters<typeof server.call>) =>
+    args[1].kind === "resolve"
+      ? { profile: args[0], response: { kind: "error", error: "unavailable" } }
+      : server.call(...args),
+  );
+  await screen.getByRole("option", { name: /^Trip to Lisbon/u }).click();
+  const field = screen.getByRole("textbox", { name: "Note", exact: true });
+  const link = field.getByText("Packing list", { exact: true });
+  await expect.element(link).toBeVisible();
+  const before = field.element();
+  await link.click();
+  await expect.element(screen.getByRole("alert")).toHaveTextContent(/couldn’t be opened/u);
+  expect(field.element()).toBe(before);
+  expect(link.element().getAttribute("data-state")).not.toBe("missing");
+  expect(server.writes()).toHaveLength(0);
+  native.call.mockImplementation(server.call);
+  await link.click();
+  await expect.element(field.getByText("Passport", { exact: true })).toBeVisible();
+  expect(screen.getByRole("alert").query()).toBeNull();
+  expect(server.writes()).toHaveLength(0);
+});
+
+test("a late wiki link cannot take over a different note", async () => {
+  await page.viewport(1280, 800);
+  const { screen, server } = await setup();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  native.call.mockImplementation(async (...args: Parameters<typeof server.call>) => {
+    const reply = await server.call(...args);
+    if (args[1].kind === "resolve") await gate;
+    return reply;
+  });
+  await screen.getByRole("option", { name: /^Trip to Lisbon/u }).click();
+  const field = screen.getByRole("textbox", { name: "Note", exact: true });
+  await field.getByText("Packing list", { exact: true }).click();
+  await screen.getByRole("option", { name: /^Weekly review/u }).click();
+  await expect.element(field).toHaveTextContent("What moved, what stalled, what to drop.");
+  const current = field.element();
+  release();
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  expect(field.element()).toBe(current);
+  expect(server.writes()).toHaveLength(0);
+});
+
+test("a confirmed missing wiki link creates the named note only once", async () => {
+  await page.viewport(1280, 800);
+  const { screen, server } = await setup();
+  server.seed("# Guide\n\nSee [[Ideas]].");
+  await screen.getByRole("searchbox", { name: "Search notes" }).fill("Guide");
+  await screen.getByRole("option", { name: /^Guide/u }).click();
+  const field = screen.getByRole("textbox", { name: "Note", exact: true });
+  const link = field.getByText("Ideas", { exact: true });
+  await expect.element(link).toHaveAttribute("data-state", "missing");
+  const element = link.element() as HTMLElement;
+  element.click();
+  element.click();
+  await expect.element(field.getByRole("heading", { name: "Ideas" })).toBeVisible();
+  expect(server.writes().map((call) => call.kind)).toEqual(["create"]);
+});
+
 test("linking to another note suggests it as you type", async () => {
   await page.viewport(1440, 900);
   document.documentElement.dataset.theme = "dark";
