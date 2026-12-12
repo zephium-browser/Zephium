@@ -109,6 +109,8 @@ describe("a computer part's view", () => {
   test("diff counts and test summaries", () => {
     expect(changeCounts("@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d\n")).toEqual([2, 1]);
     expect(testsIn("=== 2 failed, 10 passed in 1.2s ===")).toEqual({ passed: 10, failed: 2 });
+    // A collection error alone still names a failing test run.
+    expect(testsIn("=== 1 error in 0.34s ===")).toEqual({ passed: 0, failed: 1 });
     expect(testsIn("Tests:       1 failed, 7 passed, 8 total")).toEqual({ passed: 7, failed: 1 });
     expect(testsIn("Tests:       1 todo, 5 passed, 6 total")).toEqual({ passed: 5, failed: 0 });
     expect(testsIn("      Tests  40 passed (40)")).toEqual({ passed: 40, failed: 0 });
@@ -141,6 +143,7 @@ describe("a computer part's view", () => {
     );
     expect(firstFailure("  × lexer > handles unicode 4ms")).toBe("lexer > handles unicode 4ms");
     expect(firstFailure("--- FAIL: TestParse (0.00s)")).toBe("TestParse");
+    expect(firstFailure("ERROR tests/test_api.py - ImportError")).toBe("tests/test_api.py");
     expect(firstFailure("all good")).toBeNull();
     expect(
       errorLine("fatal: not a git repository (or any of the parent directories): .git\n"),

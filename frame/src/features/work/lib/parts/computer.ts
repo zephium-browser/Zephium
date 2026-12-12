@@ -90,7 +90,7 @@ export function testsIn(text: string): Tests | null {
     failed += Number(match[2]);
   }
   if (seen) return { passed, failed };
-  const pytest = [...text.matchAll(/^=+ (.*\b(?:passed|failed)\b.*) in [\d.]+s/gmu)].at(-1);
+  const pytest = [...text.matchAll(/^=+ (.*\b(?:passed|failed|errors?)\b.*) in [\d.]+s/gmu)].at(-1);
   if (pytest) {
     const count = (word: string) =>
       Number(new RegExp(`(\\d+) ${word}`, "u").exec(pytest[1] ?? "")?.[1] ?? 0);
