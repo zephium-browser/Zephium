@@ -47,6 +47,10 @@ export class TimeSession {
   /** Whether the shown period is the one happening now, and so follows the
    *  clock into the next day or week. A period the reader chose stays put. */
   private following = true;
+  /** What the held figures were read for. A new period or site must not show
+   *  them while its read runs, nor keep them if it fails. */
+  private readPeriod = "";
+  private readSite: string | null = null;
 
   constructor(profile: string, span: Span = "day") {
     this.profile = profile;
@@ -113,16 +117,22 @@ export class TimeSession {
     // Midnight (or a new week) while a current period is shown moves it on;
     // a period the reader chose is left where it was put.
     const current = currentPeriod(this.period.span);
-    if (this.following && this.period.start !== current.start) {
-      this.period = current;
+    if (this.following && this.period.start !== current.start) this.period = current;
+    const request = ++this.request;
+    const period = this.period;
+    const site = this.site;
+    const periodKey = `${period.span}:${period.start}`;
+    if (this.readPeriod !== periodKey) {
+      this.readPeriod = periodKey;
+      this.readSite = site;
       this.overview = null;
       this.report = null;
       this.focus = [];
       this.failed = false;
+    } else if (this.readSite !== site) {
+      this.readSite = site;
+      this.report = null;
     }
-    const request = ++this.request;
-    const period = this.period;
-    const site = this.site;
     this.loading = true;
     const days = period.span === "day" ? 1 : 7;
     const [overview, focused, narrowed] = await Promise.all([
@@ -132,7 +142,7 @@ export class TimeSession {
     ]);
     if (request !== this.request) return;
     this.loading = false;
-    if (overview?.kind !== "report") {
+    if (overview?.kind !== "report" || (site !== null && narrowed?.kind !== "report")) {
       this.failed = true;
       return;
     }
