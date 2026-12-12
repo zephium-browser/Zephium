@@ -9,6 +9,7 @@ import { tabs } from "$domain/tabs";
 import { uiCommands } from "$domain/ui-commands";
 import SidebarBody from "../components/SidebarBody.svelte";
 import { sidebarTree } from "../lib/sidebar-model";
+import * as requests from "../lib/space-requests.svelte";
 
 const native = vi.hoisted(() => ({
   open: vi.fn(),
@@ -546,6 +547,18 @@ test("the fingers decide the direction whichever way the wheel is set to run", a
   const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
   swipe(list, -30, 6, 0, false);
   expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+});
+
+test("unmounting the column releases the space request that expanded it", async () => {
+  const screen = await mount();
+  const release = vi.fn();
+  requests.ask("list", release);
+  await expect
+    .poll(() => screen.container.querySelector(".space-panel")?.getAttribute("data-open"))
+    .toBe("true");
+  expect(release).not.toHaveBeenCalled();
+  await screen.unmount();
+  expect(release).toHaveBeenCalledOnce();
 });
 
 test("a private window has one space and no switcher", async () => {

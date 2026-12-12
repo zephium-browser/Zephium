@@ -68,6 +68,9 @@ export class SpaceFlow {
         } else this.show(request.kind === "edit" ? (this.active?.id ?? null) : null);
       });
     });
+
+    // The host that made room for this flow is gone: hand the column back.
+    $effect(() => () => this.#handBack());
   }
 
   show(id: string | null = null) {
@@ -92,9 +95,15 @@ export class SpaceFlow {
     this.making = null;
     this.makeFailed = false;
     this.listFocus = null;
-    this.#release?.();
-    this.#release = null;
+    this.#handBack();
     this.#closed(restore);
+  }
+
+  /** Gives back the column this flow borrowed, once. */
+  #handBack() {
+    const release = this.#release;
+    this.#release = null;
+    release?.();
   }
 
   /** A new space is made at once, named in order, and its editor opens on it
