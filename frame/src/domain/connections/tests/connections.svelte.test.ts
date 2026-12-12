@@ -1,10 +1,14 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { ConnectionsSession } from "../connections.svelte";
 
-const native = vi.hoisted(() => ({ list: vi.fn(), check: vi.fn() }));
+const native = vi.hoisted(() => ({ list: vi.fn(), check: vi.fn(), save: vi.fn() }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
-  return mockBindings({ workConnections: native.list, workCheckConnection: native.check });
+  return mockBindings({
+    workConnections: native.list,
+    workCheckConnection: native.check,
+    workSaveConnection: native.save,
+  });
 });
 
 afterEach(() => {
@@ -64,4 +68,38 @@ test("network restoration and a wake gap reconnect once and disposal removes lis
   window.dispatchEvent(new Event("online"));
   await vi.advanceTimersByTimeAsync(60000);
   expect(native.check).toHaveBeenCalledTimes(3);
+});
+
+test("turning a server off saves it without starting and checking it", async () => {
+  vi.stubGlobal("window", new EventTarget());
+  native.check.mockClear();
+  native.save.mockResolvedValue({
+    version: 1,
+    profile: "p",
+    clis: [],
+    servers: [],
+    error: null,
+  });
+  const session = new ConnectionsSession("p");
+  try {
+    await session.enable(
+      {
+        server: {
+          id: "notes",
+          name: "Notes",
+          enabled: true,
+          transport: { kind: "http", url: "https://example.com/mcp", auth: "none" },
+        },
+        secrets: [],
+        signed_in: false,
+      },
+      false,
+    );
+    // A check is a live connection, so let any queued one run before asserting.
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(native.save).toHaveBeenCalledOnce();
+    expect(native.check).not.toHaveBeenCalled();
+  } finally {
+    session.dispose();
+  }
 });

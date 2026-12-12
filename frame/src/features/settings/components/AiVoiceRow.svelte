@@ -45,12 +45,13 @@
       return m.voice_engine_fallback({ language: spokenName, engine: engineName(effective) });
     return effective ? m.voice_engine_cloud({ engine: engineName(effective) }) : "";
   });
-  const base = (tag: string) => tag.split("-")[0]!.toLowerCase();
   /** The system's languages first, then every language the interface offers. */
   const languageOptions = $derived.by(() => {
     const preferred = status?.languages ?? [];
+    // Only a tag the system already lists is left out: another script or
+    // region of it (zh-TW beside zh-CN) is a language of its own.
     const others = languages()
-      .filter((tag) => !preferred.some((known) => base(known) === base(tag)))
+      .filter((tag) => !preferred.includes(tag))
       .map((tag) => ({ value: tag, label: languageName(tag, locale()) }))
       .sort((a, b) => a.label.localeCompare(b.label, locale()));
     const chosen = status?.language;

@@ -21,6 +21,14 @@ describe("overview", () => {
     expect(comparison(yesterday, current, bucket(0), now)).toBeNull();
   });
 
+  it("keeps comparing out of a day whose last hour is still running", () => {
+    // 23:30: the last hour has begun, but the day has not run out.
+    const late = new Date(2026, 9, 3, 23, 30);
+    const today = { span: "day" as const, start: localDay(late) };
+    const current = totals([bucket(3600)]);
+    expect(comparison(today, current, bucket(7200), late)).toBeNull();
+  });
+
   it("compares a running week by its daily average", () => {
     // Saturday afternoon: six days of a Monday week have begun.
     const now = new Date(2026, 9, 3, 15);

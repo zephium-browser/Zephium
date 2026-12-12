@@ -3,6 +3,7 @@ import {
   contrastOf,
   decodeShare,
   encodeShare,
+  isDefaultTheme,
   onAccent,
   parseTheme,
   preset,
@@ -35,10 +36,36 @@ describe("theme storage", () => {
       expect(parseTheme(invalid)).toBeNull();
   });
 
+  it("takes a null origin as no origin, as core does", () => {
+    const nulled = JSON.stringify({ light: nord.light, dark: nord.dark, from: null });
+    expect(parseTheme(nulled)).toEqual({ light: nord.light, dark: nord.dark });
+    expect(parseTheme(nulled.replace("null", '"custom"'))).toBeNull();
+  });
+
+  it("rejects a non-string origin other than null", () => {
+    for (const from of [false, 0, [], {}]) {
+      expect(parseTheme(JSON.stringify({ light: nord.light, dark: nord.dark, from }))).toBeNull();
+    }
+  });
+
   it("resolves a broken or unknown choice to Zephium", () => {
     expect(resolveTheme("custom", "{").id).toBe("zephium");
     expect(resolveTheme("monokai", "").id).toBe("zephium");
     expect(resolveTheme("custom", serializeTheme(nord))).toMatchObject({ custom: true });
+  });
+
+  it("decides the graphite default as core resolves it", () => {
+    const zephium = serializeTheme({
+      light: preset("zephium")!.light,
+      dark: preset("zephium")!.dark,
+    });
+    expect(isDefaultTheme("zephium", "", 50, false)).toBe(true);
+    expect(isDefaultTheme("zephium", "", 70, false)).toBe(false);
+    expect(isDefaultTheme("zephium", "", 50, true)).toBe(false);
+    expect(isDefaultTheme("nord", "", 50, false)).toBe(false);
+    expect(isDefaultTheme("monokai", "", 70, false)).toBe(true);
+    expect(isDefaultTheme("custom", zephium, 50, false)).toBe(false);
+    expect(isDefaultTheme("custom", "{", 70, false)).toBe(true);
   });
 
   it("shares a theme as one pasteable string", () => {

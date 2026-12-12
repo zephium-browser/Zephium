@@ -9,6 +9,7 @@ import { tabs } from "$domain/tabs";
 import { uiCommands } from "$domain/ui-commands";
 import SidebarBody from "../components/SidebarBody.svelte";
 import { sidebarTree } from "../lib/sidebar-model";
+import * as requests from "../lib/space-requests.svelte";
 
 const native = vi.hoisted(() => ({
   open: vi.fn(),
@@ -302,6 +303,18 @@ test("Escape puts the space back as it was", async () => {
   await expect.element(screen.getByRole("menuitemradio").first()).toBeVisible();
 });
 
+test("stepping back from the editor returns focus to its row", async () => {
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await userEvent.click(screen.getByRole("menuitemradio", { name: "Studio" }), {
+    button: "right",
+  });
+  await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  // The editor gave up the focus it took: the row that opened it takes it back.
+  await expect.element(screen.getByRole("menuitemradio", { name: "Studio" })).toHaveFocus();
+});
+
 test("an IME Escape leaves the space editor open", async () => {
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
@@ -324,6 +337,19 @@ test("an IME Escape leaves the space editor open", async () => {
 
   await userEvent.keyboard("{Escape}");
   await expect.element(screen.getByRole("menuitemradio", { name: "Studio" })).toBeVisible();
+});
+
+test("a space deleted under its editor closes the flow and gives focus back", async () => {
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("button", { name: "Edit Studio" }).click();
+  await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Studio");
+  // Another surface deleted the space being edited: the editor has no space
+  // left to save to, so the flow leaves and the chip takes the focus back.
+  project({ spaces: [HOME], active_space_id: "home" });
+  const chip = screen.getByRole("button", { name: "Spaces — Home" });
+  await expect.element(chip).toHaveFocus();
+  await expect.element(chip).toHaveAttribute("aria-expanded", "false");
 });
 
 test("deleting asks first and says how many tabs will close", async () => {
@@ -354,6 +380,22 @@ test("New Space makes one at once, with no icon, and opens it to be named", asyn
 
   emitNativeEvent("uiCommand", "space.edit");
   await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Space 3");
+});
+
+test("a make that fails after the switcher was put away leaves no error behind", async () => {
+  let answer!: (value: { accepted: boolean; operation_id: string | null }) => void;
+  native.create.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("menuitem", { name: "New Space" }).click();
+  // Put the switcher away while native is still making the space.
+  await userEvent.keyboard("{Escape}");
+  answer({ accepted: false, operation_id: null });
+  // Let the refused answer settle into the flow before opening it again.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await expect.element(screen.getByRole("menuitemradio", { name: "Home" })).toBeVisible();
+  expect(screen.container.querySelector(".switch-error")).toBeNull();
 });
 
 test("a space with nothing listed draws no empty state; the row's plus still opens a tab", async () => {
@@ -505,6 +547,18 @@ test("the fingers decide the direction whichever way the wheel is set to run", a
   const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
   swipe(list, -30, 6, 0, false);
   expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+});
+
+test("unmounting the column releases the space request that expanded it", async () => {
+  const screen = await mount();
+  const release = vi.fn();
+  requests.ask("list", release);
+  await expect
+    .poll(() => screen.container.querySelector(".space-panel")?.getAttribute("data-open"))
+    .toBe("true");
+  expect(release).not.toHaveBeenCalled();
+  await screen.unmount();
+  expect(release).toHaveBeenCalledOnce();
 });
 
 test("a private window has one space and no switcher", async () => {
