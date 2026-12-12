@@ -156,6 +156,16 @@ describe("bookmarks session", () => {
     expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "list", folder: null });
   });
 
+  it("bounds the initial search at a whole UTF-8 character", async () => {
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    native.call.mockResolvedValueOnce({ kind: "results", items: [] });
+    const prefix = "界".repeat(170);
+    await session.start(prefix + "🌕");
+    expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "search", query: prefix });
+    session.stop();
+  });
+
   it("starts on a search already in the field", async () => {
     const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
     const session = new BookmarksSession("profile");

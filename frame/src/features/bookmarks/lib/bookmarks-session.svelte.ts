@@ -8,6 +8,12 @@ import type {
 import { commands } from "$shared/ipc/bindings";
 
 const SEARCH_DEBOUNCE_MS = 160;
+
+function boundedQuery(value: string) {
+  // Native bookmark searches accept up to 512 UTF-8 bytes.
+  const { read } = new TextEncoder().encodeInto(value, new Uint8Array(512));
+  return value.slice(0, read);
+}
 /** An index past any folder's end: native places the bookmark last. */
 const APPEND = 0xffff_ffff;
 
@@ -81,9 +87,10 @@ export class BookmarksSession {
   /** The first view: a search already in the field seeds its request, so the
    *  panel never shows the unfiltered list first. */
   start(query: string) {
-    if (!query.trim()) return this.open(null);
+    const initial = boundedQuery(query);
+    if (!initial.trim()) return this.open(null);
     clearTimeout(this.searchTimer);
-    this.query = query.slice(0, 512);
+    this.query = initial;
     return this.read({ kind: "search", query: this.query });
   }
 
@@ -103,7 +110,7 @@ export class BookmarksSession {
 
   search(value: string) {
     this.reads += 1;
-    this.query = value.slice(0, 512);
+    this.query = boundedQuery(value);
     clearTimeout(this.searchTimer);
     if (!this.searching) {
       void this.read({ kind: "list", folder: this.folder });
