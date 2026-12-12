@@ -532,6 +532,55 @@ test("a refused run is retained and the same retry click recovers without duplic
   session.dispose();
 });
 
+test("a first run with a lost reply can only be confirmed by its own operation", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));
+  native.begin.mockRejectedValue(new Error("lost admission response"));
+  let known = false;
+  native.status.mockImplementation((_profile: string, _work: string, id: string) =>
+    operationResponse(id, known ? { kind: "pending", work } : { kind: "unknown" }),
+  );
+  const session = new WorkSession(profile);
+  await session.start();
+  await session.open(work);
+  const admission = await session.run();
+  const id = session.operations.latest(work, "run")!.id;
+  expect(admission).toEqual({ kind: "unknown", operation: id });
+  expect(await session.reconcileRun(work, id)).toEqual(admission);
+  known = true;
+  expect(await session.reconcileRun(otherWork, id)).toEqual(admission);
+  expect(await session.reconcileRun(work, "missing")).toEqual({
+    kind: "unknown",
+    operation: "missing",
+  });
+  expect(session.delivery).toBe("unknown");
+  expect(await session.reconcileRun(work, id)).toEqual({ kind: "accepted" });
+  expect(session.delivery).toBe("ready");
+  expect(session.failure).toBeNull();
+  expect(native.begin).toHaveBeenCalledOnce();
+  session.dispose();
+});
+
+test("a settled unknown outcome still holds the first run", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));
+  native.begin.mockImplementation((_profile: string, id: string) =>
+    operationResponse(id, {
+      kind: "settled",
+      response: response({ kind: "error", error: "outcome_unknown" }),
+    }),
+  );
+  const session = new WorkSession(profile);
+  await session.start();
+  await session.open(work);
+  const admission = await session.run();
+  const id = session.operations.latest(work, "run")!.id;
+  expect(admission).toEqual({ kind: "unknown", operation: id });
+  expect(await session.reconcileRun(work, id)).toEqual(admission);
+  expect(native.begin).toHaveBeenCalledOnce();
+  session.dispose();
+});
+
 test("an unknown queued admission reconciles the original operation without dispatching again", async () => {
   const { WorkSession } = await import("../work.svelte");
   native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));

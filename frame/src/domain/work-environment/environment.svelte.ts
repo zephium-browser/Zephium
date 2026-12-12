@@ -41,6 +41,7 @@ export class WorkEnvironmentSession {
     skill: string | null;
     objective: string;
     command: string;
+    operation: string | null;
     context: WorkContextSelectionV1 | null;
     composer: ComposerSubmission;
   } | null>(null);

@@ -14,6 +14,11 @@ vi.mock("$shared/ipc/bindings", async () => {
 
 const profile = "00000000000000000000000001";
 const tabElement = "00000000000000000000000004";
+// SHA-256 of the tab URL used by mountCanvas.
+const tabItem = {
+  element: tabElement,
+  revision: "f32ff25d37acf6fecc25b611f103fa22dc1464b4674a6f9078e9729bb6899b4e",
+};
 
 async function mountCanvas() {
   await page.viewport(1200, 800);
@@ -97,7 +102,10 @@ async function mountCanvas() {
     input,
     state: { kind: "pending", work: "objective" },
   }));
-  const run = vi.spyOn(objective, "run").mockResolvedValue(true);
+  objective.operations.jobs.clear();
+  objective.failure = null;
+  objective.delivery = "ready";
+  const run = vi.spyOn(objective, "run");
   for (const spy of [create, operation, run]) spy.mockClear();
   vi.spyOn(environment, "edit").mockImplementation(async (edit) => {
     const current = environment.snapshot!;
@@ -225,7 +233,7 @@ test("a removed request card and its links are restored before resuming", async 
   await screen.getByRole("button", { name: "Send", exact: true }).click();
   const resume = screen.getByRole("button", { name: "Continue sending" });
   await expect.element(resume).toBeEnabled();
-  const context = { environment: snapshot.id, items: [{ element: tabElement, revision: "url" }] };
+  const context = { environment: snapshot.id, items: [tabItem] };
   environment.objectiveSubmission = { ...environment.objectiveSubmission!, context };
   environment.snapshot = snapshot;
   await resume.click();
@@ -244,40 +252,112 @@ test("a removed request card and its links are restored before resuming", async 
   environment.dispose();
 });
 
-test("resuming with missing context requires a separate choice before running", async () => {
-  const { screen, composer, environment, snapshot, objective, create, run } = await mountCanvas();
-  vi.mocked(objective.open).mockResolvedValueOnce(false);
-  await composer.fill("Check the attached files");
-  await screen.getByRole("button", { name: "Send", exact: true }).click();
-  const resume = screen.getByRole("button", { name: "Continue sending" });
-  await expect.element(resume).toBeEnabled();
-  const kept = { element: tabElement, revision: "url" };
-  environment.objectiveSubmission = {
-    ...environment.objectiveSubmission!,
-    context: {
+test.each(["missing", "changed"] as const)(
+  "resuming with %s context requires a separate choice before running",
+  async (change) => {
+    const { screen, composer, environment, snapshot, objective, create, run } = await mountCanvas();
+    vi.mocked(objective.open).mockResolvedValueOnce(false);
+    await composer.fill("Check the attached files");
+    await screen.getByRole("button", { name: "Send", exact: true }).click();
+    const resume = screen.getByRole("button", { name: "Continue sending" });
+    await expect.element(resume).toBeEnabled();
+    const items =
+      change === "missing" ? [tabItem, { element: "removed", revision: "7" }] : [tabItem];
+    environment.objectiveSubmission = {
+      ...environment.objectiveSubmission!,
+      context: { environment: snapshot.id, items, tabs: true },
+    };
+    if (change === "changed") {
+      await expect.element(resume).toBeEnabled();
+      await screen.rerender({
+        tabs: [tabFixture({ id: "tab-1", url: "https://example.test/other" })],
+      });
+    }
+    const remove = screen.getByRole("button", { name: "Remove affected items" });
+    await expect.element(remove).toBeVisible();
+    expect(resume.query()).toBeNull();
+    await remove.click();
+    await expect.element(resume).toBeEnabled();
+    expect(environment.edit).toHaveBeenCalledOnce();
+    expect(run).not.toHaveBeenCalled();
+    await resume.click();
+    await expect.poll(() => run.mock.calls.length).toBe(1);
+    expect(create).toHaveBeenCalledOnce();
+    expect(vi.mocked(environment.edit).mock.calls.map(([edit]) => edit.kind)).toEqual(
+      change === "missing" ? ["add", "relate"] : ["add"],
+    );
+    expect(run.mock.calls[0]![0]).toEqual({
       environment: snapshot.id,
-      items: [kept, { element: "removed", revision: "7" }],
+      items: change === "missing" ? [tabItem] : [],
       tabs: true,
-    },
-  };
-  const remove = screen.getByRole("button", { name: "Remove missing items" });
-  await expect.element(remove).toBeVisible();
-  expect(resume.query()).toBeNull();
-  await remove.click();
-  await expect.element(resume).toBeEnabled();
-  expect(environment.edit).toHaveBeenCalledOnce();
-  expect(run).not.toHaveBeenCalled();
-  await resume.click();
-  await expect.poll(() => run.mock.calls.length).toBe(1);
+    });
+    await screen.unmount();
+    environment.dispose();
+  },
+);
+
+test("a refused run keeps the request and its words until the same card is admitted", async () => {
+  const { screen, composer, environment, create, operation } = await mountCanvas();
+  operation.mockImplementationOnce(async (input) => ({
+    id: "refused",
+    input,
+    state: { kind: "refused", error: "conflict" },
+  }));
+  await composer.fill("Keep these words");
+  await screen.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => operation.mock.calls.length).toBe(1);
+  await expect.element(composer).toHaveValue("Keep these words");
+  expect(environment.objectiveToAttach).toBe("objective");
+  await screen.getByRole("button", { name: "Continue sending" }).click();
+  await expect.element(composer).toHaveValue("");
+  expect(operation).toHaveBeenCalledTimes(2);
   expect(create).toHaveBeenCalledOnce();
-  expect(vi.mocked(environment.edit).mock.calls.map(([edit]) => edit.kind)).toEqual([
-    "add",
-    "relate",
-  ]);
-  expect(run.mock.calls[0]![0]).toEqual({ environment: snapshot.id, items: [kept], tabs: true });
+  expect(environment.edit).toHaveBeenCalledOnce();
+  expect(environment.objectiveSubmission).toBeNull();
   await screen.unmount();
   environment.dispose();
 });
+
+test.each(["pending", "refused"] as const)(
+  "a lost admission reply checks the same operation before a %s result",
+  async (kind) => {
+    const { screen, composer, environment, objective, create, operation } = await mountCanvas();
+    operation.mockImplementationOnce(async (input) => ({
+      id: "unconfirmed",
+      input,
+      state: { kind: "unknown" },
+    }));
+    const refresh = vi.spyOn(objective.operations, "reconcile").mockResolvedValue().mockClear();
+    await composer.fill("Ask just once");
+    await screen.getByRole("button", { name: "Send", exact: true }).click();
+    const check = screen.getByRole("button", { name: "Refresh current state" });
+    await expect.element(check).toBeEnabled();
+    await check.click();
+    await expect.element(check).toBeEnabled();
+    await expect.element(composer).toHaveValue("Ask just once");
+    expect(operation).toHaveBeenCalledOnce();
+    objective.operations.jobs.set("unconfirmed", {
+      id: "unconfirmed",
+      input: operation.mock.calls[0]![0],
+      state: kind === "pending" ? { kind, work: "objective" } : { kind, error: "conflict" },
+    });
+    await check.click();
+    await expect.element(check).not.toBeInTheDocument();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(operation).toHaveBeenCalledOnce();
+    if (kind === "refused") {
+      await expect.element(composer).toHaveValue("Ask just once");
+      await screen.getByRole("button", { name: "Continue sending" }).click();
+      expect(operation).toHaveBeenCalledTimes(2);
+    }
+    await expect.element(composer).toHaveValue("");
+    expect(create).toHaveBeenCalledOnce();
+    expect(environment.edit).toHaveBeenCalledOnce();
+    expect(environment.objectiveSubmission).toBeNull();
+    await screen.unmount();
+    environment.dispose();
+  },
+);
 
 test("an edit while the draft is being saved leaves the next Send to the user", async () => {
   const { screen, composer, environment, create, run } = await mountCanvas();
@@ -350,34 +430,46 @@ test("a request left on another canvas can only resume there", async () => {
   environment.dispose();
 });
 
-test("all open tabs is consent for one request, shown in the composer", async () => {
-  const { screen, environment, snapshot, run, composer } = await mountCanvas();
-  await screen
-    .getByRole("toolbar", { name: "Work tools" })
-    .getByRole("button", { name: "Add to canvas", exact: true })
-    .click();
-  const all = screen.getByRole("checkbox", { name: /All open tabs/ });
-  await expect
-    .element(
-      screen.getByText("Titles and addresses of the tabs in this window, not their contents", {
-        exact: true,
-      }),
-    )
-    .toBeVisible();
-  await all.click();
-  await expect.element(all).toBeChecked();
-  await userEvent.keyboard("{Escape}");
-  // Context is shown when the compact composer is engaged.
-  await composer.click();
-  await expect.element(screen.getByText("Using your open tabs", { exact: true })).toBeVisible();
-  await composer.fill("What am I researching?");
-  await screen.getByRole("button", { name: "Send", exact: true }).click();
-  await expect.poll(() => run.mock.calls.length).toBe(1);
-  expect(run.mock.calls[0]![0]).toEqual({ environment: snapshot.id, items: [], tabs: true });
-  // For this request only: the next one starts without it.
-  await expect
-    .element(screen.getByText("Using your open tabs", { exact: true }))
-    .not.toBeInTheDocument();
-  await screen.unmount();
-  environment.dispose();
-});
+test.each(["on the same canvas", "after a canvas switch"] as const)(
+  "consent to use all open tabs lasts one request %s",
+  async (destination) => {
+    const { screen, environment, snapshot, run, operation, composer } = await mountCanvas();
+    if (destination === "after a canvas switch") {
+      const admit = operation.getMockImplementation()!;
+      operation.mockImplementationOnce(async (input) => {
+        environment.snapshot = { ...snapshot, id: "00000000000000000000000005" };
+        return admit(input);
+      });
+    }
+    await screen
+      .getByRole("toolbar", { name: "Work tools" })
+      .getByRole("button", { name: "Add to canvas", exact: true })
+      .click();
+    const all = screen.getByRole("checkbox", { name: /All open tabs/ });
+    await expect
+      .element(
+        screen.getByText("Titles and addresses of the tabs in this window, not their contents", {
+          exact: true,
+        }),
+      )
+      .toBeVisible();
+    await all.click();
+    await expect.element(all).toBeChecked();
+    await userEvent.keyboard("{Escape}");
+    // Context is shown when the compact composer is engaged.
+    await composer.click();
+    await expect.element(screen.getByText("Using your open tabs", { exact: true })).toBeVisible();
+    await composer.fill("What am I researching?");
+    await screen.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => run.mock.calls.length).toBe(1);
+    expect(run.mock.calls[0]![0]).toEqual({ environment: snapshot.id, items: [], tabs: true });
+    // For this request only: the next one starts without it.
+    await expect.poll(() => environment.objectiveSubmission).toBeNull();
+    await composer.fill("A new question");
+    await expect
+      .element(screen.getByText("Using your open tabs", { exact: true }))
+      .not.toBeInTheDocument();
+    await screen.unmount();
+    environment.dispose();
+  },
+);

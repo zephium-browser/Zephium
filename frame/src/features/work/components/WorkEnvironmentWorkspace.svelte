@@ -227,10 +227,10 @@
   let selectedIds = $state.raw<string[]>([]);
   /** The person's consent to list their open tabs, for the next request only. */
   let openTabs = $state(false);
-  const contextSel = $derived(
-    contextSelection(
+  function selectContext(ids: readonly string[], includeTabs = false, includeBlocks = false) {
+    return contextSelection(
       session.snapshot,
-      selectedIds,
+      ids,
       tabs,
       {
         notes: context.notes,
@@ -239,9 +239,12 @@
         objects: owned.revisions(),
         urls: context.urlRevisions,
       },
-      openTabs,
-      referencesCanvasBlock(session.composer),
-    ),
+      includeTabs,
+      includeBlocks,
+    );
+  }
+  const contextSel = $derived(
+    selectContext(selectedIds, openTabs, referencesCanvasBlock(session.composer)),
   );
   let cardHost = $state<HTMLElement>();
   let cardBounds = $state.raw<DOMRect | null>(null);
@@ -2283,11 +2286,13 @@
   }
   /** The workflow a start tile put in the ask bar, loaded first by the run it sends. */
   let startSkill = $state<string | null>(null);
-  const barContext = $derived(
-    session.objectiveSubmission
-      ? remainingContext(snapshot, session.objectiveSubmission.context)
-      : contextSel,
-  );
+  const barContext = $derived.by(() => {
+    const held = session.objectiveSubmission;
+    if (!held) return contextSel;
+    if (!held.context) return null;
+    const latest = selectContext(held.context.items.map((item) => item.element));
+    return remainingContext(snapshot, held.context, latest?.items ?? []);
+  });
   const showOpenTabs = $derived(session.objectiveSubmission ? !!barContext?.tabs : openTabs);
 
   function resumeRequest() {
@@ -2297,12 +2302,20 @@
       void session.open(held.environment);
       return;
     }
-    if (held.context !== barContext) return;
+    if (!held.operation && held.context !== barContext) return;
     void createObjective(held.composer);
   }
   function removeMissingItems() {
     const held = session.objectiveSubmission;
-    if (!held || busy || session.pending || !aiEnabled || held.environment !== snapshot?.id) return;
+    if (
+      !held ||
+      held.operation ||
+      busy ||
+      session.pending ||
+      !aiEnabled ||
+      held.environment !== snapshot?.id
+    )
+      return;
     // Leave the revised selection on screen until the user chooses Continue.
     session.objectiveSubmission = { ...held, context: barContext };
   }
@@ -2319,6 +2332,7 @@
       objective: composer.text.trim(),
       composer,
       command: commandId(),
+      operation: null,
       context: contextSel,
     };
     if (environment !== submission.environment) return;
@@ -2328,38 +2342,52 @@
       here() &&
       !owner.loading &&
       aiEnabled &&
-      owner.objectiveSubmission === submission;
+      owner.objectiveSubmission === submission &&
+      (!!submission.operation || submission.context === barContext);
     objectivePending = true;
     objectiveSession = current;
     try {
       await current.start();
       if (!active()) return;
-      if (!owner.objectiveToAttach) {
-        const created = await current.create(submission.objective, submission.command);
-        if (owner.objectiveSubmission !== submission) return;
-        if (!created) {
-          if (!current.pending) owner.objectiveSubmission = null;
-          return;
+      let admission;
+      if (submission.operation) {
+        if (!owner.objectiveToAttach) return;
+        admission = await current.reconcileRun(owner.objectiveToAttach, submission.operation);
+      } else {
+        if (!owner.objectiveToAttach) {
+          const created = await current.create(submission.objective, submission.command);
+          if (owner.objectiveSubmission !== submission) return;
+          if (!created) {
+            if (!current.pending) owner.objectiveSubmission = null;
+            return;
+          }
+          owner.objectiveToAttach = created;
+          if (!active() || current.selected !== created) return;
         }
-        owner.objectiveToAttach = created;
-        if (!active() || current.selected !== created) return;
+        const objectiveId = owner.objectiveToAttach;
+        if (!objectiveId) return;
+        const connected = () =>
+          active() && requestReady(owner.snapshot, objectiveId, submission.context);
+        if (!(await connectRequest(owner, objectiveId, submission.context, active)) || !connected())
+          return;
+        if (!(await current.open(objectiveId)) || !connected()) return;
+        const basis = current.projection?.work;
+        if (current.selected !== objectiveId || basis?.id !== objectiveId) return;
+        // The held request owns these choices even if admission outlives this canvas.
+        openTabs = false;
+        startSkill = null;
+        admission = await current.run(submission.context, { skill: submission.skill });
       }
-      const objectiveId = owner.objectiveToAttach;
-      if (!objectiveId) return;
-      const connected = () =>
-        active() && requestReady(owner.snapshot, objectiveId, submission.context);
-      if (!(await connectRequest(owner, objectiveId, submission.context, active)) || !connected())
+      if (owner.objectiveSubmission !== submission) return;
+      if (admission.kind !== "accepted") {
+        const operation = admission.kind === "unknown" ? admission.operation : null;
+        if (submission.operation !== operation)
+          owner.objectiveSubmission = { ...submission, operation };
         return;
-      if (!(await current.open(objectiveId)) || !connected()) return;
-      const basis = current.projection?.work;
-      if (current.selected !== objectiveId || basis?.id !== objectiveId) return;
-      await owner.clearComposer(submission.composer);
-      if (!connected() || current.selected !== objectiveId) return;
+      }
       owner.objectiveToAttach = null;
       owner.objectiveSubmission = null;
-      openTabs = false;
-      startSkill = null;
-      await current.run(submission.context, { skill: submission.skill });
+      await owner.clearComposer(submission.composer);
     } finally {
       objectivePending = false;
     }
@@ -2525,7 +2553,7 @@
         {tabs}
         {browsing}
         {openTabs}
-        onopentabs={(on: boolean) => (openTabs = on)}
+        onopentabs={session.objectiveSubmission ? undefined : (on: boolean) => (openTabs = on)}
         {spaceName}
         {currentTabId}
         attachedTabIds={attachedTabs}
@@ -2666,7 +2694,12 @@
   {#if session.objectiveSubmission}
     {@const here = session.objectiveSubmission.environment === snapshot?.id}
     <div class="held-request" role="status">
-      {#if here && session.objectiveSubmission.context !== barContext}
+      {#if here && session.objectiveSubmission.operation}
+        <span>{m.work_request_failed()}</span>
+        <Button size="compact" disabled={busy || !!session.pending} onclick={resumeRequest}>
+          {m.work_reconcile()}
+        </Button>
+      {:else if here && session.objectiveSubmission.context !== barContext}
         <span>{m.work_request_items_missing()}</span>
         <Button size="compact" disabled={busy || !!session.pending} onclick={removeMissingItems}>
           {m.work_request_remove_missing()}

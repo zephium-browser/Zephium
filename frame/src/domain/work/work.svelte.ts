@@ -44,6 +44,7 @@ type ContinuationResult = {
   operation: OperationObservation | null;
   failure: string | null;
 };
+type RunAdmission = { kind: "accepted" | "refused" } | { kind: "unknown"; operation: string };
 type QueuedRequest = { text: string; operation?: string };
 type RequestQueue = { items: QueuedRequest[]; failure: string | null };
 
@@ -440,9 +441,42 @@ export class WorkSession {
   async run(
     context: WorkContextSelectionV1 | null = null,
     options: { private?: boolean; skill?: string | null; draft?: string } = {},
-  ): Promise<boolean> {
+  ): Promise<RunAdmission> {
     const scope = this.continuationScope();
-    return scope ? (await this.beginRun(scope, context, options)).accepted : false;
+    if (!scope) return { kind: "refused" };
+    const { accepted, operation, failure } = await this.beginRun(scope, context, options);
+    if (operation && failure === "outcome_unknown")
+      return { kind: "unknown", operation: operation.id };
+    if (accepted && this.sameContinuation(scope) && !this.pending) {
+      this.delivery = "ready";
+      this.failure = null;
+    }
+    return { kind: accepted ? "accepted" : "refused" };
+  }
+  /** A missing observation never gives permission to begin a second run. */
+  async reconcileRun(work: string, operation: string): Promise<RunAdmission> {
+    const scope = this.continuationScope();
+    await this.operations.reconcile();
+    const job = this.operations.jobs.get(operation);
+    if (
+      job?.input.kind !== "run" ||
+      job.input.command.work !== work ||
+      runFailure(job) === "outcome_unknown"
+    )
+      return { kind: "unknown", operation };
+    const accepted = runAccepted(job);
+    if (
+      scope?.work === work &&
+      this.sameContinuation(scope) &&
+      !this.pending &&
+      this.failure === "outcome_unknown"
+    ) {
+      if (accepted) {
+        this.delivery = "ready";
+        this.failure = null;
+      } else this.refused(runFailure(job));
+    }
+    return { kind: accepted ? "accepted" : "refused" };
   }
   private async beginRun(
     scope: ContinuationScope,

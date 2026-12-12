@@ -42,6 +42,16 @@ test("only the original selection can survive a removed element", () => {
   expect(remainingContext(snapshot, context)).toBe(context);
 });
 
+test("an unavailable or revised item never grants access to the replacement revision", () => {
+  const held = { ...context, tabs: true };
+  expect(remainingContext(snapshot, held, context.items)).toBe(held);
+  expect(remainingContext(snapshot, held, [])).toEqual({ ...held, items: [] });
+  const changed = [{ element: "result-card", revision: "newer" }];
+  expect(remainingContext(snapshot, held, changed)).toEqual({ ...held, items: [] });
+  expect(remainingContext(snapshot, context, changed)).toBeNull();
+  expect(remainingContext({ ...snapshot, elements: [] }, context, context.items)).toBeNull();
+});
+
 test("a missing selection stops attachment before any edit", async () => {
   const session = canvas({ ...snapshot, elements: [] });
   expect(await connectRequest(session, "objective", context, () => true)).toBe(false);

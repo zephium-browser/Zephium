@@ -5,10 +5,16 @@ import type { WorkContextSelectionV1, WorkEnvironmentSnapshot } from "$shared/ip
 export function remainingContext(
   snapshot: WorkEnvironmentSnapshot | null,
   context: WorkContextSelectionV1 | null,
+  revisions?: WorkContextSelectionV1["items"],
 ): WorkContextSelectionV1 | null {
   if (!context || snapshot?.id !== context.environment) return null;
-  const items = context.items.filter((item) =>
-    snapshot.elements.some((element) => element.id === item.element),
+  const items = context.items.filter(
+    (item) =>
+      snapshot.elements.some((element) => element.id === item.element) &&
+      (!revisions ||
+        revisions.some(
+          (known) => known.element === item.element && known.revision === item.revision,
+        )),
   );
   if (items.length === context.items.length) return context;
   return items.length || context.tabs || context.blocks ? { ...context, items } : null;
