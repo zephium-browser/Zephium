@@ -8,6 +8,27 @@ import { events } from "$shared/ipc/native-events";
 import { expandBriefly } from "$session/sidebar-mode.svelte";
 
 const TYPING_PAUSE_MS = 90;
+/** What a query may hold: this many UTF-16 units in the field, and no more
+ *  than `page_find` admits, which is 1024 bytes of UTF-8 (MAX_FIND_QUERY_BYTES
+ *  in `zephium_core::ports::engine`). A multibyte line reaches the byte bound
+ *  first, and native refuses the rest with a bare false. */
+const QUERY_UNITS = 512;
+const QUERY_BYTES = 1024;
+const encoder = new TextEncoder();
+
+/** The query kept from a typed line: whole characters within both bounds, so
+ *  a cut never leaves half a surrogate pair or a query native would refuse. */
+function clipQuery(value: string): string {
+  let units = 0;
+  let bytes = 0;
+  for (const character of value) {
+    const width = encoder.encode(character).length;
+    if (units + character.length > QUERY_UNITS || bytes + width > QUERY_BYTES) break;
+    units += character.length;
+    bytes += width;
+  }
+  return value.slice(0, units);
+}
 
 let open = $state(false);
 /** The tab being searched; moving to another one ends the search. */
@@ -83,7 +104,7 @@ export function show(tab: string | null) {
 
 export function setText(value: string) {
   request += 1;
-  query = value.slice(0, 512);
+  query = clipQuery(value);
   matches = null;
   active = null;
   stepFailed = false;
