@@ -36,7 +36,7 @@
     element = $bindable(),
   }: {
     mode: "browse" | "work";
-    /** The Browse and Work switch, absent while Work and AI are off. */
+    /** The Browse and Work switch, absent while Work is off. */
     modes?: boolean;
     /** What the person has kept, in sidebar order. */
     sites: Site[];
