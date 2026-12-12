@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import type { WorkRuntimeProjection } from "$shared/ipc/bindings";
 import {
   agentOf,
   changeCounts,
@@ -61,6 +62,40 @@ describe("a computer part's view", () => {
     expect(agentOf("cargo test")).toBeNull();
   });
 
+  test("a Windows path keeps its folder", () => {
+    const root = "C:\\Users\\ada\\Code\\zephium";
+    const run = {
+      id: "run-windows",
+      spec: { nodes: [{ capability: { kind: "agent", grant: { folders: [root] } } }] },
+      steps: [
+        {
+          id: "win-1",
+          turn: 1,
+          part: "code",
+          status: "succeeded",
+          kind: {
+            kind: "write_file",
+            path: `${root}\\crates\\zephium-core\\src\\work\\duration.rs`,
+            content: "fn main() {}\n",
+            decision: true,
+          },
+          local: { proposal: "@@ -1,1 +1,2 @@\n-a\n+b\n+c\n" },
+        },
+      ],
+    };
+    const read = () =>
+      computerView({ executions: [run] } as unknown as WorkRuntimeProjection, ["win-1"]);
+    const view = read();
+    run.steps[0]!.kind.path = "\\\\?\\c:\\users\\ada\\code\\zephium\\a.rs";
+    expect(read().files[0]?.folder).toBe("");
+    run.spec.nodes[0]!.capability.grant.folders = ["/Users/ada"];
+    run.steps[0]!.kind.path = "/Users/ada/a\\b/file.rs";
+    expect(read().files[0]?.folder).toBe("a\\b");
+    expect(view.files.map((file) => [file.name, file.folder])).toEqual([
+      ["duration.rs", "…/src/work"],
+    ]);
+  });
+
   test("a hand-off through a Windows pipeline is still its agent", () => {
     expect(agentOf("'Fix the bug' | codex.exe exec --json --sandbox workspace-write -")).toBe(
       "codex",
@@ -83,6 +118,14 @@ describe("a computer part's view", () => {
       failed: 1,
     });
     expect(testsIn("Ran 3 tests in 0.002s\n\nOK\n")).toEqual({ passed: 3, failed: 0 });
+    expect(testsIn("Ran 3 tests in 0.002s\n\nOK (skipped=1, expected failures=1)\n")).toEqual({
+      passed: 1,
+      failed: 0,
+    });
+    expect(testsIn("Ran 1 test in 0.1s\n\nFAILED (failures=2)\n")).toBeNull();
+    expect(testsIn("Ran 2 tests in 0.1s\n\nOK (failures=1)\n")).toBeNull();
+    expect(testsIn("Ran 1 test in 0.1s\n\nFAILED (unknown=1)\n")).toBeNull();
+    expect(testsIn("Ran 0 tests in 0.1s\nFAILED (errors=1)\n")).toEqual({ passed: 0, failed: 1 });
     expect(testsIn("Compiling")).toBeNull();
   });
 

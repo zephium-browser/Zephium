@@ -117,7 +117,14 @@ async function initialize(generation: number) {
         clearTimeout(shortcutTimer);
         shortcutTimer = null;
       }
-      clearVisibleFailure();
+      // A notice keeps its own lifetime: only another profile or tab
+      // makes it irrelevant, as the render joins it to that context.
+      if (
+        failure !== null &&
+        (failure.profile_id !== event.payload.profile_id || failure.tab_id !== event.payload.tab_id)
+      ) {
+        clearVisibleFailure();
+      }
     }),
     events.extensionActionFailed.listen((event) => {
       if (generation !== lifecycle || !model.applyFailure(event.payload)) return;

@@ -103,4 +103,8 @@
       animation: none;
     }
   }
+
+  :global(:root[data-reduce-motion="true"]) .drag-card {
+    animation: none;
+  }
 </style>

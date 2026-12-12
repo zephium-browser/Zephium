@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
-import * as attention from "$session/attention.svelte";
-import { holdWhilePopupOpen } from "../lib/popup-hold";
+import * as attention from "../attention.svelte";
+import { holdWhilePopupOpen } from "../popup-hold";
 
 afterEach(() => vi.useRealTimers());
 
