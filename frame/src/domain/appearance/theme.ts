@@ -3,12 +3,9 @@ import { events } from "$shared/ipc/native-events";
 
 import {
   DEFAULT_CONTRAST,
-  DEFAULT_THEME,
   contrastOf,
-  forkOf,
-  preset,
+  isDefaultTheme,
   resolveTheme,
-  sameSpec,
   seedVars,
   type ThemeSpec,
 } from "./palette";
@@ -48,7 +45,6 @@ export function setReducedMotion(reduceMotion: boolean) {
 let customization: Customization | null = null;
 let draft: ThemeSpec | null = null;
 let draftLevel: number | null = null;
-const graphite = forkOf(preset(DEFAULT_THEME)!);
 
 export function applyCustomization(next: Customization) {
   customization = next;
@@ -104,8 +100,9 @@ function render() {
   const spec = draft ?? resolveTheme(customization.theme, customization.custom).spec;
   const level = raised ? 100 : (draftLevel ?? contrastOf(customization.level));
   const vars = seedVars(spec, level);
-  // Graphite keeps its literal tokens: only a chosen theme derives a ladder.
-  if (level === DEFAULT_CONTRAST && sameSpec(spec, graphite)) {
+  // Graphite keeps its literal tokens: only a stored selection that resolves
+  // to a theme derives a ladder, and a preview always does.
+  if (draft === null && isDefaultTheme(customization.theme, customization.custom, level, raised)) {
     root.removeAttribute("data-palette");
     for (const name of Object.keys(vars)) root.style.removeProperty(name);
   } else {

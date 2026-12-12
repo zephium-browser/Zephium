@@ -96,9 +96,10 @@ export function testsIn(text: string): Tests | null {
       Number(new RegExp(`(\\d+) ${word}`, "u").exec(pytest[1] ?? "")?.[1] ?? 0);
     return { passed: count("passed"), failed: count("failed") + count("errors?") };
   }
-  const jest = /^Tests:\s+(?:(\d+) failed, )?(?:\d+ skipped, )?(?:(\d+) passed, )?\d+ total/mu.exec(
-    text,
-  );
+  const jest =
+    /^Tests:\s+(?:(\d+) failed, )?(?:\d+ skipped, )?(?:\d+ todo, )?(?:(\d+) passed, )?\d+ total/mu.exec(
+      text,
+    );
   if (jest) return { passed: Number(jest[2] ?? 0), failed: Number(jest[1] ?? 0) };
   const vitest = /^\s*Tests\s+(?:(\d+) failed)?(?:\s*\|\s*)?(?:(\d+) passed)?/mu.exec(text);
   if (vitest && (vitest[1] || vitest[2]))
@@ -110,14 +111,32 @@ export function testsIn(text: string): Tests | null {
       failed: go.filter((m) => m[1] === "FAIL").length,
     };
   const ran = [...text.matchAll(/^Ran (\d+) tests? in [\d.]+s/gmu)].at(-1);
-  const end = [
-    ...text.matchAll(
-      /^(?:OK|FAILED)(?: \((?:failures=(\d+))?(?:, )?(?:errors=(\d+))?(?:, )?(?:skipped=(\d+))?[^)]*\))?\s*$/gmu,
-    ),
-  ].at(-1);
-  if (ran && end) {
-    const failed = Number(end[1] ?? 0) + Number(end[2] ?? 0);
-    return { passed: Number(ran[1]) - failed - Number(end[3] ?? 0), failed };
+  const end = [...text.matchAll(/^(OK|FAILED)(?: \(([^)\r\n]*)\))?\s*$/gmu)].at(-1);
+  if (ran && end && end.index! >= ran.index! + ran[0].length) {
+    let failed = 0;
+    let errors = 0;
+    let skipped = 0;
+    const kinds = new Set<string>();
+    for (const count of end[2]?.split(",") ?? []) {
+      const at = count.indexOf("=");
+      const kind = at < 0 ? "" : count.slice(0, at).trim();
+      const value = at < 0 ? "" : count.slice(at + 1);
+      if (!kind || !value || !/^\d+$/u.test(value) || kinds.has(kind)) return null;
+      kinds.add(kind);
+      const n = Number(value);
+      if (!Number.isSafeInteger(n)) return null;
+      if (kind === "errors") errors = n;
+      if (kind === "failures" || kind === "errors" || kind === "unexpected successes") failed += n;
+      else if (kind === "skipped" || kind === "expected failures") skipped += n;
+      else return null;
+    }
+    const total = Number(ran[1]);
+    if (!Number.isSafeInteger(total)) return null;
+    // A class or module fixture can fail before any test starts.
+    if (total === 0 && end[1] === "FAILED" && errors > 0 && failed === errors && !skipped)
+      return { passed: 0, failed };
+    if ((end[1] === "FAILED") !== failed > 0 || failed + skipped > total) return null;
+    return { passed: total - failed - skipped, failed };
   }
   const mocha = /^\s+(\d+) passing[^\n]*(?:\n\s+\d+ pending)?(?:\n\s+(\d+) failing)?/mu.exec(text);
   if (mocha) return { passed: Number(mocha[1]), failed: Number(mocha[2] ?? 0) };
@@ -126,14 +145,17 @@ export function testsIn(text: string): Tests | null {
 
 /**
  * The first failing test a runner names: cargo's `---- name stdout ----` or
- * `test name ... FAILED`, pytest's `FAILED path::name`, jest's and vitest's
- * `✕`/`×` lines, go's `--- FAIL: Name`, mocha's `1) name`.
+ * `test name ... FAILED`, pytest's `FAILED`/`ERROR path::name`, python
+ * unittest's `FAIL:`/`ERROR: name`, jest's and vitest's `✕`/`×` lines, go's
+ * `--- FAIL: Name`, mocha's `1) name`.
  */
 export function firstFailure(text: string): string | null {
   const patterns = [
     /^---- (\S+) stdout ----$/mu,
     /^test (\S+) \.\.\. FAILED$/mu,
     /^FAILED (\S+?)(?: - .*)?$/mu,
+    /^ERROR (\S+?)(?: - .*)?$/mu,
+    /^(?:FAIL|ERROR): (\S+) \(\S+\)/mu,
     /^\s*[✕×] (.+?)(?: \(\d+ ?m?s\))?$/mu,
     /^\s*--- FAIL: (\S+)/mu,
     /^\s+1\) (.+)$/mu,
@@ -158,12 +180,22 @@ export function errorLine(text: string): string | null {
   return line ? line.replace(/^(error|fatal):\s*/iu, "").slice(0, 160) : null;
 }
 
-/** Which coding agent a command hands work to. */
-export function agentOf(line: string): Agent | null {
-  const [program, verb] = line.trim().split(/\s+/u);
+/** The agent a command's first words name, past a Windows program suffix. */
+function agentWords(segment: string): Agent | null {
+  const [raw, verb] = segment.trim().split(/\s+/u);
+  const program = raw?.replace(/\.(?:exe|cmd|bat|com)$/iu, "");
   if (program === "codex" && verb === "exec") return "codex";
   if (program === "claude" && verb === "-p") return "claude";
   return null;
+}
+
+/** Which coding agent a command hands work to. */
+export function agentOf(line: string): Agent | null {
+  const direct = agentWords(line);
+  if (direct) return direct;
+  // Windows hands work through a pipeline: `'task' | codex.exe exec ...`.
+  const pipe = line.lastIndexOf(" | ");
+  return pipe < 0 ? null : agentWords(line.slice(pipe + 3));
 }
 
 /** What a coding agent is doing, from the newest event in its stream. */
@@ -202,14 +234,31 @@ function lastLine(text: string): string | null {
   return line ? line.trim().slice(0, 160) : null;
 }
 
+/** A path's parts, whichever separator Windows or Unix wrote between them. */
+function pathParts(path: string): string[] {
+  if (!/^(?:[a-z]:[\\/]|\\\\)/iu.test(path)) return path.split("/").filter(Boolean);
+  return path
+    .replace(/^\\\\\?\\UNC\\/iu, "")
+    .replace(/^\\\\\?\\/u, "")
+    .split(/[/\\]/u)
+    .filter(Boolean);
+}
+
 /** A path within the part's folder, as it reads best: `…/parser/lex.rs`. */
 function shortFolder(path: string, root: string | null): string {
-  const relative = root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
-  const parts = relative.split("/");
-  parts.pop();
-  if (!parts.length) return "";
-  if (parts.length <= 2) return parts.join("/");
-  return `…/${parts.slice(-2).join("/")}`;
+  const parts = pathParts(path);
+  const base = root ? pathParts(root) : [];
+  const windows = /^(?:[a-z]:[\\/]|\\\\)/iu.test(path);
+  const shared = base.every((part, index) =>
+    windows ? parts[index]?.toLowerCase() === part.toLowerCase() : parts[index] === part,
+  )
+    ? base.length
+    : 0;
+  const relative = parts.slice(shared);
+  relative.pop();
+  if (!relative.length) return "";
+  if (relative.length <= 2) return relative.join("/");
+  return `…/${relative.slice(-2).join("/")}`;
 }
 
 function grantFolder(run: Run): string | null {

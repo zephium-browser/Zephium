@@ -98,5 +98,13 @@ export function ago(then: number, now = Date.now(), locale?: string): string {
   if (since < HOUR) return relative.format(-Math.floor(since / MINUTE), "minute");
   if (since < DAY) return relative.format(-Math.floor(since / HOUR), "hour");
   if (since < 7 * DAY) return relative.format(-Math.floor(since / DAY), "day");
-  return new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }).format(then);
+  // A date from another year says which: the same day a year apart would
+  // otherwise read the same.
+  const at = new Date(then);
+  const sameYear = at.getFullYear() === new Date(now).getFullYear();
+  return new Intl.DateTimeFormat(locale, {
+    day: "numeric",
+    month: "short",
+    ...(sameYear ? {} : { year: "numeric" }),
+  }).format(at);
 }

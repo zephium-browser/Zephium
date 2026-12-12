@@ -12,6 +12,11 @@ import { events } from "$shared/ipc/native-events";
 const TERMINAL = new Set(["completed", "cancelled", "interrupted", "failed"]);
 const MAX_HISTORY_ENTRIES = 2000;
 
+/** Ids are opaque ULIDs: order them as the native store does, by code unit.
+ *  A locale collation reorders some letters (Lithuanian puts Y before J), which
+ *  would both misorder the list and move the load-more cursor off its rows. */
+const compareIds = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 /** Whether a download has stopped for good, so it may be forgotten. */
 export function finished(entry: DownloadView): boolean {
   return TERMINAL.has(entry.state);
@@ -23,6 +28,7 @@ export class DownloadSession {
   entries = $state.raw<DownloadView[]>([]);
   preferences = $state.raw<DownloadPreferences | null>(null);
   supported = $state(true);
+  hasSnapshot = $state(false);
   cleanup = $state.raw<DownloadCleanup>({ running: false, error: null });
   siteDownloadsRequireConfirmation = $state(false);
   loading = $state(false);
@@ -85,6 +91,7 @@ export class DownloadSession {
   }
 
   stop() {
+    this.hasSnapshot = false;
     this.active = false;
     this.generation++;
     this.stopListening?.();
@@ -116,6 +123,7 @@ export class DownloadSession {
       const response = await commands.downloadCall(this.profile, { kind: "updates" });
       if (generation !== this.generation) return;
       if (response.kind === "updates") {
+        this.hasSnapshot = true;
         this.cleanup = response.cleanup;
         if (this.loading) this.cleanupUpdatedDuringLoad = true;
         const records = new SvelteMap(this.entries.map((entry) => [entry.id, entry]));
@@ -128,9 +136,18 @@ export class DownloadSession {
           records.delete(id);
           if (this.loading) this.removedDuringLoad.add(id);
         }
-        this.entries = [...records.values()]
-          .sort((a, b) => b.id.localeCompare(a.id))
-          .slice(0, MAX_HISTORY_ENTRIES);
+        const merged = [...records.values()].sort((a, b) => compareIds(b.id, a.id));
+        this.entries = merged.slice(0, MAX_HISTORY_ENTRIES);
+        const oldestRetained = this.entries.at(-1)?.id;
+        // A live update can push the oldest loaded rows out. The native cursor
+        // is exclusive, so resume at the oldest kept row to still reach them.
+        if (
+          merged.length > MAX_HISTORY_ENTRIES &&
+          oldestRetained &&
+          (!this.next || compareIds(oldestRetained, this.next) > 0)
+        ) {
+          this.next = oldestRetained;
+        }
         this.updateError = null;
       } else if (response.kind === "error") {
         this.updateError = response.error;
@@ -199,7 +216,7 @@ export class DownloadSession {
         if (read ? entry.revision > read.revision : added) records.set(entry.id, entry);
       }
       for (const id of this.removedDuringLoad) records.delete(id);
-      const merged = [...records.values()].sort((a, b) => b.id.localeCompare(a.id));
+      const merged = [...records.values()].sort((a, b) => compareIds(b.id, a.id));
       this.entries = merged.slice(0, MAX_HISTORY_ENTRIES);
       const oldestRetained = this.entries.at(-1)?.id;
       this.next =
@@ -256,13 +273,13 @@ export class DownloadSession {
                   !entries.some((old) => old.id === entry.id),
               ),
             ];
-        merged.sort((a, b) => b.id.localeCompare(a.id));
+        merged.sort((a, b) => compareIds(b.id, a.id));
         this.entries = merged.slice(0, MAX_HISTORY_ENTRIES);
         this.next = response.next;
         if (merged.length > MAX_HISTORY_ENTRIES) {
           const oldestRetained = this.entries.at(-1)?.id;
           // The native cursor is exclusive. Resume before the retained boundary if the page was trimmed.
-          if (oldestRetained && (!this.next || oldestRetained.localeCompare(this.next) > 0)) {
+          if (oldestRetained && (!this.next || compareIds(oldestRetained, this.next) > 0)) {
             this.next = oldestRetained;
           }
         }

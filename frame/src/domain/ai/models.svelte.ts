@@ -118,8 +118,9 @@ export class ModelsSession {
       return false;
     }
     this.adopt(response.value);
-    const fault = response.value.fault;
-    if (fault && fault !== "unavailable") this.fault = { action, fault };
+    // A reply rejected by adopt cannot confirm a write, even if it carries no fault.
+    const fault = this.unavailable ? "unavailable" : response.value.fault;
+    if (fault) this.fault = { action, fault };
     if (this.readPending) {
       this.readPending = false;
       void this.read();
