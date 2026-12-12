@@ -119,6 +119,28 @@ test("markdown never becomes markup, keeps only web links, and turns marks into 
   ).toEqual(["https://b.com"]);
 });
 
+test("a table reaches the page as lines of its cells, not as pipe source", () => {
+  const tree = parse("| Name | Cost |\n| --- | --- |\n| **Tea** | \u27e62\u27e7 |");
+  expect(tree).toEqual([
+    {
+      kind: "paragraph",
+      children: [
+        { kind: "text", text: "Name" },
+        { kind: "text", text: " \u00b7 " },
+        { kind: "text", text: "Cost" },
+      ],
+    },
+    {
+      kind: "paragraph",
+      children: [
+        { kind: "strong", children: [{ kind: "text", text: "Tea" }] },
+        { kind: "text", text: " \u00b7 " },
+        { kind: "cite", n: 2, after: "" },
+      ],
+    },
+  ]);
+});
+
 test("the words the latest deltas brought are split off the end to ink in", () => {
   const tree = parse("One two three", [
     { at: 0, length: 8 },
