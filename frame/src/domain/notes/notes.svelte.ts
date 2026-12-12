@@ -257,7 +257,8 @@ export class NoteSession {
     if (listEdits !== this.#listEdits) {
       // A row changed while this page was on its way. Read it again rather
       // than put the older row back.
-      void this.reload(more);
+      // A deletion can shift ranked rows across the old page boundary.
+      void this.reload();
       return;
     }
     this.loading = false;
