@@ -158,10 +158,10 @@ impl WorkAgentTurnDisclosure {
                     (preview.origin.clone(), preview.origin.clone())
                 }
                 WorkEvidenceSourceV1::Command { cwd, command, .. } => {
-                    (command.clone(), format!("file://{cwd}"))
+                    (command.clone(), crate::file_url::origin(cwd))
                 }
                 WorkEvidenceSourceV1::File { path, name, .. } => {
-                    (name.clone(), format!("file://{path}"))
+                    (name.clone(), crate::file_url::origin(path))
                 }
             };
             validate_text(&url, 4096)?;

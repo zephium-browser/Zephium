@@ -1798,7 +1798,7 @@ impl Driver {
                 extraction_id: record.id,
                 source_id: 1,
             },
-            origin: format!("file://{folder}"),
+            origin: zephium_core::file_url::origin(&folder),
             role: "file".into(),
             truncated: file.truncated || end < file.text.len(),
             text: file.text[..end].to_owned(),
