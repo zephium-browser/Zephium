@@ -375,3 +375,21 @@ fn profile_steps_leave_private_without_cycling_through_incognito() {
     shell.handle(Command::Run("profile.previous".into()));
     assert_eq!(window_profile(&shell), first);
 }
+
+#[test]
+fn switching_to_the_profile_behind_a_private_window_projects_the_regular_scope() {
+    let (mut shell, _engine, screen, _store) = browsed();
+    let personal = window_profile(&shell);
+    let first = active_id(&screen);
+    shell.handle(Command::Run("window.newPrivate".into()));
+    assert!(shell.private_shown());
+    assert_ne!(active_id(&screen), first);
+
+    let switched = shell.handle_operation(Command::SwitchProfile(personal));
+
+    assert_ne!(switched.outcome, OperationOutcome::Rejected);
+    assert!(!shell.private_shown());
+    assert_eq!(window_profile(&shell), personal);
+    assert_eq!(active_id(&screen), first);
+    assert_eq!(last(&screen).profile.unwrap().id, personal.to_string());
+}
