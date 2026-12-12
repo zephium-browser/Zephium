@@ -67,6 +67,54 @@ fn foreground_capacity_deadlines_are_bounded_and_wake_before_maintenance() {
 }
 
 #[test]
+fn a_full_user_queue_keeps_the_latest_size_and_the_shutdown_barrier() {
+    use zephium_core::geometry::Size;
+    let queue = CommandQueue::new();
+    for _ in 0..NORMAL_COMMAND_CAPACITY {
+        assert!(queue.try_push(Command::Open).is_ok());
+    }
+    let before = Size::new(1200.0, 800.0);
+    let after = Size::new(960.0, 640.0);
+    assert!(queue.try_push(Command::SetWindowSize(before)).is_ok());
+    assert!(queue.try_push(Command::SetWindowFocused(false)).is_ok());
+    assert!(queue.try_push(Command::SetWindowSize(after)).is_ok());
+    assert!(matches!(
+        queue.try_push(Command::Open),
+        Err(TryPushError::Full(_))
+    ));
+    let handle = Handle::new(queue.clone());
+    let _completion = handle.shutdown();
+    for _ in 0..NORMAL_COMMAND_CAPACITY {
+        assert!(matches!(queue.try_recv(), Some(Command::Open)));
+    }
+    assert!(matches!(
+        queue.try_recv(),
+        Some(Command::SetWindowFocused(false))
+    ));
+    assert!(matches!(queue.try_recv(), Some(Command::SetWindowSize(size)) if size == after));
+    assert!(matches!(queue.try_recv(), Some(Command::Shutdown { .. })));
+    assert!(queue.try_recv().is_none());
+}
+
+#[test]
+fn normal_resizes_stay_on_their_side_of_an_ordered_command() {
+    use zephium_core::geometry::Size;
+    let queue = CommandQueue::new();
+    let initial = Size::new(800.0, 600.0);
+    let latest = Size::new(960.0, 720.0);
+    for command in [
+        Command::SetWindowSize(initial),
+        Command::Open,
+        Command::SetWindowSize(latest),
+    ] {
+        assert!(queue.try_push(command).is_ok());
+    }
+    assert!(matches!(queue.try_recv(), Some(Command::SetWindowSize(size)) if size == initial));
+    assert!(matches!(queue.try_recv(), Some(Command::Open)));
+    assert!(matches!(queue.try_recv(), Some(Command::SetWindowSize(size)) if size == latest));
+}
+
+#[test]
 fn normal_memory_pressure_replaces_warning_across_fifo_at_capacity() {
     use zephium_core::ports::engine::MemoryPressure;
     let mut queue = VecDeque::from([
