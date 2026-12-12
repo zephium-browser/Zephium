@@ -63,3 +63,15 @@ test("Undo leaves native text-field editing shortcuts alone", async () => {
   expect(press(screen.container).defaultPrevented).toBe(true);
   expect(undo).toHaveBeenCalledTimes(2);
 });
+
+test("the in-app reduce-motion switch stills the bar", async () => {
+  const screen = await render(HidingBar);
+  const bar = screen.getByRole("status").element();
+  expect(getComputedStyle(bar).animationName).not.toBe("none");
+  document.documentElement.dataset.reduceMotion = "true";
+  try {
+    expect(getComputedStyle(bar).animationName).toBe("none");
+  } finally {
+    delete document.documentElement.dataset.reduceMotion;
+  }
+});

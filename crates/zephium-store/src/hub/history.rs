@@ -232,6 +232,21 @@ impl Hub {
         before: Option<i64>,
         limit: u32,
     ) -> Result<Vec<HistoryVisit>, HistoryPageError> {
+        self.history_page_between(profile, query, since, None, before, limit)
+    }
+
+    /// [`Self::history_page_checked`] with an exclusive upper time bound, so a
+    /// page read for a window that ended in the past is not spent on newer
+    /// visits first.
+    pub(crate) fn history_page_between(
+        &mut self,
+        profile: ProfileId,
+        query: &str,
+        since: Option<i64>,
+        until: Option<i64>,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<HistoryVisit>, HistoryPageError> {
         if !self.registry.contains(&profile)
             || self.degraded_profiles.contains(&profile)
             || self.recovery_required.is_some()
@@ -262,6 +277,7 @@ impl Hub {
              WHERE history_fts MATCH ?4
                AND h.id < ?1
                AND h.visited_at >= ?6
+               AND (?7 IS NULL OR h.visited_at < ?7)
                AND length(CAST(h.url AS BLOB)) <= ?2
                AND length(CAST(h.title AS BLOB)) <= ?3
              ORDER BY h.id DESC
@@ -271,6 +287,7 @@ impl Hub {
              FROM history
              WHERE id < ?1
                AND visited_at >= ?6
+               AND (?7 IS NULL OR visited_at < ?7)
                AND length(CAST(url AS BLOB)) <= ?2
                AND length(CAST(title AS BLOB)) <= ?3
              ORDER BY id DESC
@@ -289,7 +306,8 @@ impl Hub {
                         MAX_TITLE_BYTES as i64,
                         fts.as_deref().unwrap_or_default(),
                         limit,
-                        since
+                        since,
+                        until
                     ],
                     |row| {
                         Ok(HistoryVisit {

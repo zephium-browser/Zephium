@@ -14,13 +14,19 @@ export const stagedUrl = (token: string) => (ID.test(token) ? `${base}staged/${t
 
 /** One or two letters for a profile's name. */
 export function initialsOf(name: string): string {
-  const words = name.trim().split(/\s+/u).filter(Boolean);
-  const first = (word: string | undefined) =>
-    [...(word ?? "")].find((c) => /\p{L}|\p{N}/u.test(c)) ?? "";
-  const letters = words.length >= 2 ? first(words[0]) + first(words.at(-1)) : first(words[0]);
-  // Uppercasing can grow one letter into several ("ß" is "SS", "ﬃ" is "FFI"),
-  // which would spill out of the avatar: keep one letter of each.
-  return [...letters].map((letter) => [...letter.toLocaleUpperCase()][0] ?? "").join("");
+  // Every word is read, not only the first and last: a name decorated with
+  // emoji at both ends still keeps the letters of the words between them.
+  const marks = name
+    .trim()
+    .split(/\s+/u)
+    .filter(Boolean)
+    .map((word) => [...word].find((c) => /\p{L}|\p{N}/u.test(c)))
+    .filter((mark): mark is string => mark !== undefined);
+  const first = marks[0] ?? "";
+  const last = marks.length > 1 ? marks[marks.length - 1] : "";
+  // An uppercase mapping such as ß to SS still contributes only one initial.
+  const initial = (mark: string) => [...mark.toLocaleUpperCase()][0] ?? "";
+  return initial(first) + initial(last);
 }
 
 type AvatarStyle = ProfileEntryView["avatar"]["style"];

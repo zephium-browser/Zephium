@@ -124,3 +124,15 @@ test("sigil tokens read anywhere and leave the rest of the line alone", () => {
     list: null,
   });
 });
+
+test("a token that only shares a name with an object member is text", () => {
+  for (const word of ["!constructor", "!toString", "!__proto__", "!hasOwnProperty"]) {
+    expect(parseTokens(`Keep ${word} as words`)).toEqual({
+      rest: `Keep ${word} as words`,
+      priority: null,
+      list: null,
+      duration: null,
+      matched: {},
+    });
+  }
+});
