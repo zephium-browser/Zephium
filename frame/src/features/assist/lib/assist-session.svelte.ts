@@ -47,11 +47,11 @@ export class AssistSession {
   arrivals = $state.raw<Readonly<Record<string, readonly Arrival[]>>>({});
   picks = $state.raw<Pick[]>([]);
   private activePick = $state.raw<{ tab: string; url: string | null } | null>(null);
-  /** The person took the page chip off for the next message. */
-  pageOff = $state(false);
-  /** Other tabs of the Space the person attached to the next message. */
-  others = $state.raw<string[]>([]);
-  selectionOn = $state(false);
+  // Choosing the same attachment again while Send is pending is a new choice.
+  private omittedPage = $state<symbol | null>(null);
+  private chosenSelection = $state<symbol | null>(null);
+  private extraTabs = $state.raw<{ id: string }[]>([]);
+  readonly others = $derived(this.extraTabs.map((tab) => tab.id));
   /** Why the last message or pick did not start. */
   notice = $state.raw<PageAssistFaultV1 | null>(null);
   private pendingQuestion = $state<symbol | null>(null);
@@ -86,6 +86,22 @@ export class AssistSession {
     return !!latest && open(latest);
   }
 
+  get pageOff() {
+    return this.omittedPage !== null;
+  }
+
+  set pageOff(off: boolean) {
+    this.omittedPage = off ? Symbol() : null;
+  }
+
+  get selectionOn() {
+    return this.chosenSelection !== null;
+  }
+
+  set selectionOn(on: boolean) {
+    this.chosenSelection = on ? Symbol() : null;
+  }
+
   /** The page in front can go along with a message. */
   get attachable(): boolean {
     return this.status?.availability === "ready" && !!this.status.page;
@@ -97,7 +113,8 @@ export class AssistSession {
 
   /** A message can be sent at all: a conversation exists and the panel can talk. */
   get talks(): boolean {
-    const availability = this.status?.availability;
+    if (!this.status) return false;
+    const availability = this.status.availability;
     return (
       !!this.conversation.id &&
       availability !== "ai_off" &&
@@ -130,7 +147,7 @@ export class AssistSession {
       this.conversation = EMPTY;
       this.arrivals = {};
       this.picks = [];
-      this.others = [];
+      this.extraTabs = [];
       this.past = null;
       this.reset();
       this.queue = null;
@@ -142,11 +159,11 @@ export class AssistSession {
     if (tab === this.tab) return;
     this.cancelPick();
     this.tab = tab;
+    this.status = null;
     this.pageOff = false;
     this.selectionOn = false;
     this.clearStyles();
-    if (tab && this.others.includes(tab))
-      this.others = this.others.filter((other) => other !== tab);
+    if (tab && this.others.includes(tab)) this.detachTab(tab);
     void this.read();
   }
 
@@ -293,9 +310,9 @@ export class AssistSession {
     // What was attached as it was sent; anything chosen meanwhile stays.
     const sent = {
       picks: this.picks,
-      others: this.others,
-      pageOff: this.pageOff,
-      selectionOn: this.selectionOn,
+      others: this.extraTabs,
+      pageOff: this.omittedPage,
+      selectionOn: this.chosenSelection,
     };
     try {
       const response = await commands.pageAssistAsk({
@@ -313,9 +330,9 @@ export class AssistSession {
       }
       if (composed) {
         this.picks = this.picks.filter((pick) => !sent.picks.includes(pick));
-        this.others = this.others.filter((tab) => !sent.others.includes(tab));
-        if (this.pageOff === sent.pageOff) this.pageOff = false;
-        if (this.selectionOn === sent.selectionOn) this.selectionOn = false;
+        this.extraTabs = this.extraTabs.filter((tab) => !sent.others.includes(tab));
+        if (this.omittedPage === sent.pageOff) this.pageOff = false;
+        if (this.chosenSelection === sent.selectionOn) this.selectionOn = false;
       }
       return true;
     } catch {
@@ -406,11 +423,12 @@ export class AssistSession {
   /** Another of the Space's tabs goes along with the next message; the one in front is the page chip. */
   attachTab(tab: string) {
     if (tab === this.tab) this.pageOff = false;
-    else if (!this.others.includes(tab)) this.others = [...this.others, tab].slice(-MAX_OTHERS);
+    else if (!this.others.includes(tab))
+      this.extraTabs = [...this.extraTabs, { id: tab }].slice(-MAX_OTHERS);
   }
 
   detachTab(tab: string) {
-    this.others = this.others.filter((other) => other !== tab);
+    this.extraTabs = this.extraTabs.filter((other) => other.id !== tab);
   }
 
   /** Picks on a page that navigated or closed went with it, as did closed tabs. */
@@ -419,8 +437,8 @@ export class AssistSession {
     if (request && urlOf(request.tab) !== request.url) this.cancelPick();
     const kept = this.picks.filter((pick) => urlOf(pick.tab) === pick.url);
     if (kept.length !== this.picks.length) this.picks = kept;
-    const open = this.others.filter((tab) => urlOf(tab) !== undefined);
-    if (open.length !== this.others.length) this.others = open;
+    const open = this.extraTabs.filter((tab) => urlOf(tab.id) !== undefined);
+    if (open.length !== this.extraTabs.length) this.extraTabs = open;
   }
 
   async newConversation() {

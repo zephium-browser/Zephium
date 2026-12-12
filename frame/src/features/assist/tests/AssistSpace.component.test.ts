@@ -71,7 +71,10 @@ test.each(["cancel", "space", "chat", "tab", "navigation"] as const)(
     else if (change === "navigation") session.forget(() => "https://example.test/next");
     else if (change === "tab") {
       session.follow(SPACE, "another-tab");
-      session.follow(SPACE, TAB);
+      const returned = follow(SPACE);
+      await session.pick(null);
+      expect(native.pick).toHaveBeenCalledOnce();
+      await returned;
     } else if (change === "space") {
       await follow("next");
       await follow(SPACE);
@@ -173,6 +176,72 @@ test("a late style change on return reads the current page instead of restoring 
   expect(session.styles).toEqual(current);
   expect(native.styles).toHaveBeenCalledTimes(3);
 });
+
+test("the next tab cannot attach a page or selection from an outdated status", async () => {
+  const update = pause<unknown>();
+  native.status.mockReturnValueOnce(update.reply);
+  session.follow(SPACE, "tab-b");
+  expect(session.pageAttached).toBe(false);
+  expect(session.status?.can_pick).toBeFalsy();
+  native.ask.mockResolvedValueOnce({ reply: 2, fault: null });
+  expect(await session.ask("Question")).toBe(false);
+  expect(native.ask).not.toHaveBeenCalled();
+
+  update.resume(status([], { tab: "tab-b", page: { tab: "tab-b", host: "b.test", title: "B" } }));
+  await expect.poll(() => session.pageAttached).toBe(true);
+  expect(await session.ask("Question")).toBe(true);
+  expect(native.ask.mock.calls[0]?.[0].attachments).toEqual([{ kind: "page", tab: "tab-b" }]);
+});
+
+test.each(["same tab", "next tab", "there and back"])(
+  "a previous send cannot clear the next attachment choices (%s)",
+  async (change) => {
+    const update = async (tab: string) => {
+      const current = status([], {
+        tab,
+        page: { tab, host: "example.test", title: tab },
+        selection: "A few words",
+        conversation: session.conversation,
+      });
+      native.status.mockResolvedValueOnce(current);
+      if (session.tab === tab) session.refresh();
+      else session.follow(SPACE, tab);
+      await expect.poll(() => session.status).toBe(current);
+    };
+    await update(TAB);
+    session.pageOff = true;
+    session.selectionOn = true;
+    session.attachTab("third");
+    session.attachTab("fourth");
+    const first = pause<unknown>();
+    native.ask.mockReturnValueOnce(first.reply).mockResolvedValueOnce({ reply: 4, fault: null });
+    const sending = session.ask("First");
+    if (change !== "same tab") await update("tab-b");
+    if (change === "there and back") await update(TAB);
+    if (change === "same tab") {
+      session.pageOff = false;
+      session.selectionOn = false;
+    }
+    session.pageOff = true;
+    session.selectionOn = true;
+    session.detachTab("third");
+    session.attachTab("third");
+
+    first.resume({ reply: 2, fault: null });
+    expect(await sending).toBe(true);
+    expect(session.pageAttached).toBe(false);
+    expect(session.selectionOn).toBe(true);
+    expect(session.others).toEqual(["third"]);
+    await session.ask("Next");
+    expect(native.ask.mock.calls[1]?.[0].attachments).toEqual([
+      { kind: "page", tab: "third" },
+      { kind: "selection", tab: session.tab },
+    ]);
+    expect(session.pageAttached).toBe(true);
+    expect(session.selectionOn).toBe(false);
+    expect(session.others).toEqual([]);
+  },
+);
 
 test("a previous Space's question cannot block a new one or settle its send", async () => {
   const old = pause<{ reply: number; fault: null }>();
