@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { flushSync } from "svelte";
+import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import type { RuntimeStatus, UpdateStatus } from "$shared/ipc/bindings";
@@ -238,12 +239,14 @@ test("a passing notice leaves under reduced motion too", async () => {
     flushSync();
     expect(screen.container.querySelector(".update-stack")).not.toBeNull();
     expect(screen.container.querySelector(".expiry")).toBeNull();
-    const card = screen.container.querySelector(".sidebar-card")!;
-    card.dispatchEvent(new PointerEvent("pointerenter"));
+    const card = screen.container.querySelector<HTMLElement>(".sidebar-card")!;
+    await userEvent.hover(card);
     flushSync();
     await vi.advanceTimersByTimeAsync(13000);
     expect(native.settingSet).not.toHaveBeenCalled();
-    card.dispatchEvent(new PointerEvent("pointerleave"));
+    await userEvent.hover(document.documentElement, {
+      position: { x: 1, y: window.innerHeight - 1 },
+    });
     flushSync();
     for (let step = 0; step < 30 && !native.settingSet.mock.calls.length; step += 1) {
       await vi.advanceTimersByTimeAsync(500);
