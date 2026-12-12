@@ -228,6 +228,7 @@
               onclose={() => (dictating = false)}
             />{/await}
         </div>{/if}
+      {#if tooLong}<WorkTextLimit id={`${id}-limit`} />{/if}
       <div class="row" hidden={dictating}>
         {#if attach}<div class="side lead" inert={!engaged}>
             <div class="side-inner">{@render attach()}</div>
@@ -273,7 +274,6 @@
           </div>
         </div>
       </div>
-      {#if tooLong}<WorkTextLimit id={`${id}-limit`} />{/if}
     </form>
     <svg class="edge" aria-hidden="true">
       <defs>
