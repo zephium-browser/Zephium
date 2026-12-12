@@ -31,11 +31,8 @@
   import LazyView from "$shared/ui/LazyView";
   import {
     ComputerTerminal01Icon,
-    File01Icon,
     FolderAddIcon,
     GlobalIcon,
-    Image01Icon,
-    Pdf01Icon,
     PlusSignIcon,
     ShapeCollectionIcon,
     Cursor01Icon,
@@ -66,7 +63,8 @@
   import { contextSelection, referencesCanvasBlock } from "../lib/context-selection";
   import WorkTabPicker from "./WorkTabPicker.svelte";
   import WorkMediaPicker from "./WorkMediaPicker.svelte";
-  import { mediaSize, mediaUrl } from "$domain/resources";
+  import MediaLift from "./MediaLift.svelte";
+  import { mediaSize } from "$domain/resources";
   import BrowserPane from "./pane/BrowserPane.svelte";
   import Lift from "./Lift.svelte";
   import LiftHeader from "./LiftHeader.svelte";
@@ -2867,33 +2865,15 @@
               {/await}{/if}{/snippet}
         </SourcesLift>
       {:else if liftedElement?.reference.kind === "resource" && liftedItem?.media}
-        {@const asset = liftedItem.media.asset}
-        {@const image =
-          asset.kind === "image" ? mediaUrl(liftedItem.media.profile, asset.digest, 1600) : null}
-        <div class="lift-body lift-media">
-          <LiftHeader
-            kind={liftedItem.kind}
-            title={liftedItem.title}
-            meta={mediaMeta(asset)}
-            icon={asset.kind === "image"
-              ? Image01Icon
-              : asset.kind === "pdf"
-                ? Pdf01Icon
-                : File01Icon}
-          >
-            {#snippet actions()}{#if !image}<Button
-                  size="compact"
-                  onclick={() => {
-                    const id =
-                      liftedElement?.reference.kind === "resource"
-                        ? liftedElement.reference.resource
-                        : null;
-                    if (id) void commands.mediaOpen(session.profile, id);
-                  }}>{m.work_media_open_file()}</Button
-                >{/if}{/snippet}
-          </LiftHeader>
-          {#if image}<div class="lift-picture"><img src={image} alt={liftedItem.title} /></div>{/if}
-        </div>
+        {@const resource = liftedElement.reference.resource}
+        {#key JSON.stringify([session.profile, resource, liftedItem.media.asset.digest])}
+          <MediaLift
+            profile={session.profile}
+            {resource}
+            item={liftedItem}
+            meta={mediaMeta(liftedItem.media.asset)}
+          />
+        {/key}
       {:else if liftedElement?.reference.kind === "resource"}
         <LazyView
           loader={loadNoteHost}
@@ -3298,24 +3278,6 @@
     flex-direction: column;
     gap: 16px;
     min-block-size: 0;
-  }
-
-  .lift-media {
-    block-size: 100%;
-  }
-
-  .lift-picture {
-    display: grid;
-    flex: 1;
-    place-items: center;
-    min-block-size: 0;
-  }
-
-  .lift-picture img {
-    max-inline-size: 100%;
-    max-block-size: 100%;
-    object-fit: contain;
-    border-radius: var(--radius-row);
   }
 
   .lift-plain p {
