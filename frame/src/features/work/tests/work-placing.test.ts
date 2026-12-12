@@ -11,7 +11,7 @@ vi.mock("$shared/ipc/bindings", () => ({
   },
 }));
 
-const { CanvasPlacing } = await import("../lib/workspace/placing.svelte");
+const { appendDroppedFile, CanvasPlacing } = await import("../lib/workspace/placing.svelte");
 
 function setup() {
   const snapshot = {
@@ -46,6 +46,35 @@ function setup() {
   });
   return { edits, placing };
 }
+
+describe("appendDroppedFile", () => {
+  const path = "/Users/reader/Tax docs/支払い [2026].pdf";
+
+  it("recognizes the whole path between words, including after a partial match", () => {
+    for (const draft of [
+      path,
+      `${path}\tthen another`,
+      `Read\n${path}`,
+      `${path}.bak ${path} next`,
+    ])
+      expect(appendDroppedFile(draft, path)).toBe(draft);
+  });
+
+  it("keeps a longer path and the same name in another folder distinct", () => {
+    for (const draft of [
+      `${path}.bak`,
+      `/archive${path}`,
+      "/Users/other/Tax docs/支払い [2026].pdf",
+    ])
+      expect(appendDroppedFile(draft, path)).toBe(`${draft} ${path}`);
+  });
+
+  it("preserves the separator and ignores an empty drop", () => {
+    expect(appendDroppedFile("", path)).toBe(path);
+    expect(appendDroppedFile("Read:\n", path)).toBe(`Read:\n${path}`);
+    expect(appendDroppedFile("Read:\n", "  ")).toBe("Read:\n");
+  });
+});
 
 describe("CanvasPlacing", () => {
   it("reads a host and port as an address, not as a scheme", async () => {

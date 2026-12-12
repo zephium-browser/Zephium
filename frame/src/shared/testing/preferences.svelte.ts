@@ -8,6 +8,7 @@ export class PreferenceFixture {
   saving = () => this.pending;
   saveFailed = () => this.failed;
   enabled = () => false;
+  unread = () => false;
 
   async set(key: string, value: string) {
     this.pending = true;
