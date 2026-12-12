@@ -1146,6 +1146,7 @@ enum WireDecoder {
 }
 
 impl WireDecoder {
+    #[cfg(test)]
     fn new(wire: WorkModelWire) -> Self {
         Self::for_target(wire, false)
     }
