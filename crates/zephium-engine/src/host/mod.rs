@@ -78,6 +78,8 @@ mod webext;
 mod webext_downloads;
 #[cfg(target_os = "windows")]
 mod webext_windows;
+#[cfg(any(target_os = "windows", test))]
+mod windows_menu;
 #[cfg(all(
     feature = "agentic-browser",
     any(target_os = "macos", target_os = "windows")
