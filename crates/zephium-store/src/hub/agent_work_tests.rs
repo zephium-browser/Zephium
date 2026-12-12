@@ -260,6 +260,92 @@ fn partial_restart_transaction_rolls_back_every_record_and_fence() {
 }
 
 #[test]
+fn claim_statement_failures_prove_refusal_without_changing_records_or_owner() {
+    let _process = work_test_guard();
+    let (directory, mut hub, owner) = open();
+    let first = initial(owner, 1);
+    let second = initial(owner, 2);
+    put(&mut hub, first);
+    put(&mut hub, second);
+    drop(hub);
+    simulate_process_exit();
+    let mut reopened = open_hub(directory.path()).unwrap();
+
+    for statement in ["UPDATE ON agent_work_runs", "INSERT ON agent_work_owner"] {
+        journal(&mut reopened)
+            .execute_batch(&format!(
+                "CREATE TEMP TRIGGER fail_claim BEFORE {statement}
+                 BEGIN SELECT RAISE(ABORT, 'injected statement failure'); END;"
+            ))
+            .unwrap();
+        assert!(matches!(
+            reopened.agent_work(Request::Claim),
+            Err(Error::PreAdmissionRefused)
+        ));
+        assert_eq!(inventory(journal(&mut reopened)).unwrap(), [first, second]);
+        assert_eq!(verify_owner(journal(&mut reopened), owner), Ok(()));
+        journal(&mut reopened)
+            .execute_batch("DROP TRIGGER fail_claim")
+            .unwrap();
+    }
+}
+
+#[test]
+fn first_admission_statement_failure_proves_refusal_without_a_row() {
+    let _process = work_test_guard();
+    let (_directory, mut hub, owner) = open();
+    let admitted = initial(owner, 1);
+    let connection = journal(&mut hub);
+    connection
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_admission BEFORE INSERT ON agent_work_runs
+             BEGIN SELECT RAISE(ABORT, 'injected statement failure'); END;",
+        )
+        .unwrap();
+
+    assert_eq!(
+        compare_and_set_records(connection, None, admitted, None, None),
+        Err(Error::PreAdmissionRefused)
+    );
+    assert_eq!(read(connection, admitted.key()).unwrap(), None);
+}
+
+#[test]
+fn first_admission_commit_failure_and_lost_acknowledgement_are_uncertain() {
+    let _process = work_test_guard();
+    let (_directory, mut hub, owner) = open();
+    let admitted = initial(owner, 1);
+    let connection = journal(&mut hub);
+    // The trigger's INSERT succeeds and only COMMIT checks the missing parent.
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TEMP TABLE commit_parent (id INTEGER PRIMARY KEY);
+             CREATE TEMP TABLE commit_child (
+                 id INTEGER REFERENCES commit_parent(id) DEFERRABLE INITIALLY DEFERRED
+             );
+             CREATE TEMP TRIGGER fail_commit AFTER INSERT ON agent_work_runs
+             BEGIN INSERT INTO commit_child VALUES (1); END;",
+        )
+        .unwrap();
+    assert_eq!(
+        compare_and_set_records(connection, None, admitted, None, None),
+        Err(Error::Uncertain)
+    );
+    assert_eq!(read(connection, admitted.key()).unwrap(), None);
+
+    connection
+        .execute_batch("DROP TRIGGER fail_commit")
+        .unwrap();
+    FAULT.with(|fault| fault.set(Some(Fault::AfterCommit)));
+    assert_eq!(
+        compare_and_set_records(connection, None, admitted, None, None),
+        Err(Error::Uncertain)
+    );
+    assert_eq!(read(connection, admitted.key()).unwrap(), Some(admitted));
+}
+
+#[test]
 fn partial_writes_and_lost_acknowledgement_reconcile_only_exact_cas() {
     let _process = work_test_guard();
     for injected in [Fault::BeforeWrite, Fault::AfterWrite, Fault::AfterCommit] {

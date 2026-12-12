@@ -1,4 +1,4 @@
-import * as attention from "$session/attention.svelte";
+import * as attention from "./attention.svelte";
 
 /** How long a popup has to take the keyboard before the hold lets go. */
 const TAKE_MS = 1500;

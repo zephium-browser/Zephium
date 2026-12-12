@@ -76,6 +76,26 @@ test("a refused key is explained and acceptance makes no billing promise", async
   await expect.element(screen.getByRole("button", { name: "Save" })).not.toBeInTheDocument();
 });
 
+test("Escape leaves the compatible server draft intact during composition", async () => {
+  native.read.mockResolvedValue(models({}));
+  const screen = await render(AiPage);
+  await screen.getByRole("button", { name: "Set up", exact: true }).click();
+  const address = screen.getByLabelText("Server address", { exact: true });
+  await address.fill("https://example.com/v1");
+
+  const escape = new KeyboardEvent("keydown", {
+    key: "Escape",
+    bubbles: true,
+    cancelable: true,
+    keyCode: 229,
+  });
+  expect(address.element().dispatchEvent(escape)).toBe(true);
+  await expect.element(address).toHaveValue("https://example.com/v1");
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(address).not.toBeInTheDocument();
+});
+
 test("testing a stored key reports what the provider said", async () => {
   await page.viewport(1100, 1200);
   native.read.mockResolvedValue(models({ keys: { open_ai: "set" } }));
@@ -107,20 +127,23 @@ test("a role follows Automatic until the person chooses a model", async () => {
   expect(native.choose).toHaveBeenCalledWith(PROFILE, "lead", "anthropic/claude-sonnet-5-5");
 });
 
-test("a refused model change restores the stored choice and reports the failure", async () => {
-  await page.viewport(1100, 1200);
-  const view = models({ keys: { anthropic: "valid" }, lead: "anthropic/claude-opus-5-5" });
-  native.read.mockResolvedValue(view);
-  native.choose.mockReset().mockResolvedValue({ ...view, fault: "request" });
-  const screen = await render(AiPage);
-  const control = screen.getByLabelText("Work", { exact: true });
-  await control.click();
-  await page.getByRole("option", { name: /Claude Sonnet 5.5/u }).click();
-  await expect
-    .element(screen.getByRole("alert"))
-    .toHaveTextContent("The model couldn’t be changed");
-  await expect.element(control).toHaveTextContent("Automatic · Claude Opus 5.5");
-});
+test.each(["request", "unavailable"])(
+  "a refused model change restores the stored choice and reports the failure (%s)",
+  async (fault) => {
+    await page.viewport(1100, 1200);
+    const view = models({ keys: { anthropic: "valid" }, lead: "anthropic/claude-opus-5-5" });
+    native.read.mockResolvedValue(view);
+    native.choose.mockReset().mockResolvedValue({ ...view, fault });
+    const screen = await render(AiPage);
+    const control = screen.getByLabelText("Work", { exact: true });
+    await control.click();
+    await page.getByRole("option", { name: /Claude Sonnet 5.5/u }).click();
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent("The model couldn’t be changed");
+    await expect.element(control).toHaveTextContent("Automatic · Claude Opus 5.5");
+  },
+);
 
 test("billing trouble preserves acceptance and the old Cloud group stays gone", async () => {
   await page.viewport(1100, 1200);
