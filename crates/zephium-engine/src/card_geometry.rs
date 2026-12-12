@@ -19,8 +19,11 @@ pub(crate) fn card_pixels(card: Rect, client: (i32, i32), scale: f64) -> Option<
     }
     let x = (card.x * scale).round() as i32;
     let y = (card.y * scale).round() as i32;
-    let width = ((card.width * scale).round() as i32).min(client.0 - x);
-    let height = client.1 - 2 * y;
+    // Finite inputs can still be unrepresentable pixels. Overflow checks are
+    // on in release builds, so an unchecked product would abort the browser
+    // instead of leaving the card unpaintable.
+    let width = ((card.width * scale).round() as i32).min(client.0.checked_sub(x)?);
+    let height = client.1.checked_sub(y.checked_mul(2)?)?;
     (x >= 0 && y >= 0 && width > 0 && height > 0).then_some((x, y, width, height))
 }
 
@@ -52,6 +55,22 @@ mod tests {
         let card = Rect::new(8.0, 8.0, 256.0, 784.0);
         assert_eq!(card_pixels(card, (1200, 600), 1.0), Some((8, 8, 256, 584)));
         assert_eq!(card_pixels(card, (200, 600), 1.0), Some((8, 8, 192, 584)));
+    }
+
+    #[test]
+    fn unrepresentable_geometry_is_refused_instead_of_overflowing() {
+        let card = Rect::new(8.0, 8.0, 256.0, 784.0);
+        // A finite card inset or display scale past i32 pixels, and a client
+        // area that cannot contain the card offset, are not paintable.
+        assert_eq!(
+            card_pixels(Rect::new(8.0, f64::MAX, 256.0, 784.0), (1200, 800), 1.0),
+            None
+        );
+        assert_eq!(card_pixels(card, (1200, 800), 1e300), None);
+        assert_eq!(
+            card_pixels(Rect::new(8.0, 8.0, f64::MAX, 784.0), (i32::MIN, 800), 1.0),
+            None
+        );
     }
 
     #[test]
