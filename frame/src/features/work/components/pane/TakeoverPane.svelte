@@ -84,10 +84,10 @@
   });
   $effect(() => {
     remember(rect);
-    // The region follows the pane, the drag, and the hand-back; nothing else.
     void drag;
     void handingBack;
-    measure();
+    // A refused Skip can leave the first measurement pending with no resize.
+    if (!closing) measure();
   });
   onMount(() => {
     heading?.focus({ preventScroll: true });

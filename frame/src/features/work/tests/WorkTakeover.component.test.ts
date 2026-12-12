@@ -11,6 +11,7 @@ import type {
   WorkRuntimeProjection,
 } from "$shared/ipc/bindings";
 import WorkEnvironmentWorkspace from "../components/WorkEnvironmentWorkspace.svelte";
+import { humanPage } from "../lib/work-human";
 import { projection as base, snapshot as scene } from "./environment-fixtures";
 const native = vi.hoisted(() => ({
   call: vi.fn(),
@@ -304,6 +305,36 @@ test("a late release failure cannot dismiss or warn a new pane", async () => {
     fail?.();
     await screen.unmount();
     session.dispose();
+  }
+});
+
+test("a refused Skip before the first frame resumes measuring the page", async () => {
+  await page.viewport(1200, 800);
+  const { default: TakeoverPane } = await import("../components/pane/TakeoverPane.svelte");
+  const frame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
+  const onregion = vi.fn();
+  const props = {
+    host: "ferry.example",
+    url: "https://ferry.example/book",
+    bounds: new DOMRect(0, 0, 1200, 800),
+    page: humanPage(heldPage("waiting_for_human")),
+    onregion,
+    oncontinue: vi.fn(),
+    onclose: vi.fn(),
+  };
+  const screen = await render(TakeoverPane, { ...props, closing: true });
+  try {
+    await document.fonts.ready;
+    await frame();
+    await frame();
+    await frame();
+    expect(onregion).not.toHaveBeenCalled();
+    await screen.rerender({ closing: false });
+    const well = screen.getByRole("group", { name: "The agent’s page" });
+    const { x, y, width, height } = well.element().getBoundingClientRect();
+    await expect.poll(() => onregion.mock.calls.at(-1)?.[0]).toEqual({ x, y, width, height });
+  } finally {
+    await screen.unmount();
   }
 });
 
