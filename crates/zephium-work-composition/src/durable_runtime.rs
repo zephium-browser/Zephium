@@ -167,11 +167,6 @@ impl ReadFailureTrace {
 
     fn report(&mut self, snapshot: &zephium_app::RetainedWorkSnapshot, measure: &ReadMeasure) {
         if let Some(failure) = self.changed_failure(snapshot.failure) {
-            #[cfg(feature = "public-qualification")]
-            eprintln!(
-                "page-failure: cause={failure:?} phase={:?}; content=redacted",
-                snapshot.phase
-            );
             zephium_app::work_trace::record(format_args!(
                 "work: phase=page event=browser_failure cause={failure:?}{} state={:?} calls={} actions={} snapshots={} inspection_refusals={} navigation_refusals={} action_refusals={} last_action_refusal={:?} last_tool={:?} content=redacted",
                 if matches!(format!("{failure:?}").as_str(), "Contract" | "Browser(Continuation)") {

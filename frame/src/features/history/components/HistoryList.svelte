@@ -4,9 +4,10 @@
   import IconButton from "$shared/ui/IconButton";
   import { favicons } from "$domain/favicons";
   import * as m from "$shared/i18n/messages";
-  import { hostOf, matchRange, timeLabel, toRows, visitedAt } from "../lib/history-model";
+  import { dayKey, hostOf, matchRange, timeLabel, toRows, visitedAt } from "../lib/history-model";
   import { createVirtualWindow } from "$shared/lib/virtual-window.svelte";
   import { everyWhileVisible } from "$shared/lib/visible-interval";
+  import { isComposing } from "$shared/lib/keyboard";
   import type { HistorySession } from "../lib/history-session.svelte";
 
   let {
@@ -34,11 +35,27 @@
   let slice = $derived(virtual.window);
   let visible = $derived(rows.slice(slice.first, slice.last));
 
+  // The heading that opens the first drawn run stays drawn even after its own
+  // row has left the window: it is sticky, so a heading that unmounts mid-day
+  // leaves every row below it unlabelled. It takes the top spacer's place
+  // (split around it), so the list keeps its exact height.
+  let pinned = $derived.by(() => {
+    if (density !== "page" || slice.first === 0 || rows[slice.first]?.kind === "day") return null;
+    let index = slice.first - 1;
+    while (index > 0 && rows[index]?.kind !== "day") index -= 1;
+    const heading = rows[index];
+    if (!heading || heading.kind !== "day") return null;
+    let gap = 0;
+    for (let at = index; at < slice.first; at += 1)
+      gap += rows[at]?.kind === "day" ? heights.day : heights.visit;
+    return { heading, top: slice.before - gap, gap };
+  });
+
   // A day boundary while the page is open must not leave "Today" on yesterday.
   $effect(() =>
     everyWhileVisible(60_000, () => {
       const now = new Date();
-      if (now.getDate() !== today.getDate()) today = now;
+      if (dayKey(now) !== dayKey(today)) today = now;
     }),
   );
 
@@ -64,7 +81,7 @@
     // scrollIntoView to find. Carry the day heading with the row it opens, so
     // a jumped-to visit is never stranded under a heading left off-screen.
     const index = rows.indexOf(target);
-    virtual.scrollToIndex(rows[index - 1]?.kind === "day" ? index - 1 : index);
+    virtual.scrollToIndex(index, density === "page" ? heights.day : 0);
   }
 
   function move(offset: number) {
@@ -74,6 +91,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || isComposing(event)) return;
     if (event.target instanceof Element && event.target.closest("button")) return;
     const jumps: Record<string, () => void> = {
       ArrowDown: () => move(1),
@@ -106,6 +124,7 @@
   class:scrolls={density === "page"}
   bind:this={scroller}
   data-density={density}
+  style:scroll-padding-block-start={density === "page" ? `${heights.day}px` : undefined}
   use:virtual.attach
   {onscroll}
   onkeydown={keydown}
@@ -114,7 +133,15 @@
   aria-activedescendant={selected ?? undefined}
   tabindex="0"
 >
-  <div class="spacer" style:block-size={`${slice.before}px`}></div>
+  {#if pinned}
+    <div class="spacer" style:block-size={`${pinned.top}px`}></div>
+    <h2 class="day" style:block-size={`${heights.day}px`}>
+      {pinned.heading.label}<span class="count">{pinned.heading.count}</span>
+    </h2>
+    <div class="spacer" style:block-size={`${pinned.gap - heights.day}px`}></div>
+  {:else}
+    <div class="spacer" style:block-size={`${slice.before}px`}></div>
+  {/if}
   {#each visible as row, offset (row.id)}
     {#if row.kind === "day"}
       <h2
@@ -141,7 +168,12 @@
         onpointermove={() => (selected = row.id)}
         onclick={(event) => onopen(row.visit.url, event.metaKey || event.ctrlKey)}
         onkeydown={(event) => {
-          if (event.target === event.currentTarget && event.key === " ") {
+          if (
+            !event.defaultPrevented &&
+            !isComposing(event) &&
+            event.target === event.currentTarget &&
+            event.key === " "
+          ) {
             event.preventDefault();
             onopen(row.visit.url, false);
           }

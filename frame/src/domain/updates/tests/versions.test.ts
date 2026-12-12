@@ -14,6 +14,13 @@ describe("versions", () => {
     expect(compareVersions("latest", "1.0.0")).toBeNull();
   });
 
+  it("orders numeric identifiers beyond the safe integer range", () => {
+    expect(compareVersions("1.0.9007199254740992", "1.0.9007199254740993")).toBe(-1);
+    expect(compareVersions("1.0.9007199254740993", "1.0.9007199254740992")).toBe(1);
+    expect(compareVersions("1.0.0-9007199254740992", "1.0.0-9007199254740993")).toBe(-1);
+    expect(compareVersions("1.0.0-9007199254740993", "1.0.0-9007199254740992")).toBe(1);
+  });
+
   it("links a version's entry on the site's changelog", () => {
     expect(releaseNotesUrl("1.0.3")).toBe("https://zephium.app/changelog#v1-0-3");
     expect(releaseNotesUrl("1.0.0-beta.2")).toBe("https://zephium.app/changelog#v1-0-0-beta-2");

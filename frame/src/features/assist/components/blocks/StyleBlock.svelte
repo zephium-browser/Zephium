@@ -24,12 +24,27 @@
     /** The applied style as its site holds it now: null once removed, undefined while that
      *  site is not the one in front. */
     stored: PageStyleV1 | null | undefined;
-    ondecide: (decision: PageAssistDecisionV1) => void;
+    /** True once the app took the answer; false when it did not. */
+    ondecide: (decision: PageAssistDecisionV1) => Promise<boolean>;
     ontoggle: (enabled: boolean) => void;
     onremove: () => void;
   } = $props();
 
   let answered = $state(false);
+  /** The answer did not reach the app: say so and give the controls back. */
+  let failed = $state(false);
+
+  async function decide(decision: PageAssistDecisionV1) {
+    if (answered) return;
+    answered = true;
+    failed = false;
+    try {
+      failed = !(await ondecide(decision));
+    } catch {
+      failed = true;
+    }
+    if (failed) answered = false;
+  }
 </script>
 
 {#if style.state === "proposed"}
@@ -40,24 +55,19 @@
     </div>
     <h4>{style.summary}</h4>
     <p>{m.assist_style_scope({ site: style.site })}</p>
+    {#if failed}<p role="alert">{m.assist_decision_failed()}</p>{/if}
     <div class="assist-actions">
       <Button
         variant="primary"
         size="compact"
         disabled={answered}
-        onclick={() => {
-          answered = true;
-          ondecide("approve");
-        }}>{m.assist_style_apply()}</Button
+        onclick={() => void decide("approve")}>{m.assist_style_apply()}</Button
       >
       <Button
         variant="ghost"
         size="compact"
         disabled={answered}
-        onclick={() => {
-          answered = true;
-          ondecide("decline");
-        }}>{m.assist_style_discard()}</Button
+        onclick={() => void decide("decline")}>{m.assist_style_discard()}</Button
       >
     </div>
   </section>

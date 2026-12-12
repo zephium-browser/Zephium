@@ -20,6 +20,7 @@ export class WorkDecisionSession {
   busy = $state(false);
   keyFailure = $state<WorkFailureV1 | "unconfirmed" | null>(null);
   private readSequence = 0;
+  private readPending = false;
   private active = false;
   private generation = 0;
   private stop: (() => void) | null = null;
@@ -44,6 +45,11 @@ export class WorkDecisionSession {
   }
 
   private async read() {
+    // A write answer outranks the reads it overlaps; ask again once it settles.
+    if (this.busy) {
+      this.readPending = true;
+      return;
+    }
     const generation = this.generation;
     const sequence = ++this.readSequence;
     const response = await observe(
@@ -59,6 +65,13 @@ export class WorkDecisionSession {
     this.adopt(generation, response.value);
   }
 
+  /** Answers a read that arrived behind a write, now that the write has settled. */
+  private settlePendingRead() {
+    if (!this.readPending) return;
+    this.readPending = false;
+    void this.read();
+  }
+
   /** Applied to the next read; a running read keeps the configuration it has. */
   async choose(choice: WorkDecisionChoiceV1) {
     if (this.busy) return;
@@ -72,6 +85,7 @@ export class WorkDecisionSession {
     );
     if (generation === this.generation) this.busy = false;
     ++this.readSequence;
+    if (generation === this.generation) this.settlePendingRead();
     if (response.state !== "received") {
       if (generation === this.generation) this.unavailable = true;
       return;
@@ -98,6 +112,7 @@ export class WorkDecisionSession {
     if (!this.active || generation !== this.generation) return false;
     this.busy = false;
     ++this.readSequence;
+    this.settlePendingRead();
     if (response.state !== "received") {
       this.keyFailure = "unconfirmed";
       return false;
@@ -134,6 +149,7 @@ export class WorkDecisionSession {
     this.preference = null;
     this.busy = false;
     this.keyFailure = null;
+    this.readPending = false;
     ++this.readSequence;
   }
 }

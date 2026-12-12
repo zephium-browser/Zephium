@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
+  import { isComposing } from "$shared/lib/keyboard";
   import type { ListView, ObjectActions, OwnedData } from "../../lib/board/types";
   import { Tick02Icon } from "./icons";
   /** The person's own checklist: ticked, renamed and grown in place, written as they go. */
@@ -36,6 +37,7 @@
     );
   }
   function keyed(event: KeyboardEvent, index: number) {
+    if (isComposing(event)) return;
     const field = event.currentTarget as HTMLInputElement;
     if (event.key === "Enter") {
       event.preventDefault();
@@ -54,7 +56,7 @@
     } else if (event.key === "Escape") field.blur();
   }
   function add(event: KeyboardEvent) {
-    if (event.key !== "Enter") return;
+    if (event.key !== "Enter" || isComposing(event)) return;
     event.preventDefault();
     const text = adding.trim();
     if (!text) return;

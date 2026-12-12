@@ -285,6 +285,11 @@ impl RetainedWorkGroup {
         }
         self.remember(context, record)
     }
+    fn refuse_admission(&self, context: ContextId, record: AgentWorkRecord) {
+        if let Ok(mut records) = self.records.lock() {
+            records.retain(|entry| *entry != (context, record));
+        }
+    }
     fn owns_running(&self, owner: AgentWorkIncarnation, record: AgentWorkRecord) -> bool {
         !self.failed.load(std::sync::atomic::Ordering::Acquire)
             && record.incarnation() == owner
@@ -613,19 +618,19 @@ impl RetainedWork {
         };
         if let Err(error) = dispatched {
             if let Ok(mut slot) = result.lock() {
-                *slot = Some(Err(error));
+                if error != AgentWorkJournalError::PreAdmissionRefused || slot.is_none() {
+                    *slot = Some(Err(error));
+                }
             }
         }
     }
 
     fn fail(&mut self, failure: AgentWorkFailure) {
-        // Only a run in the group manifest can leave peers an uncertain row;
-        // a page that failed before admission leaves its group healthy.
-        if let Some(group) = self
-            .runtime_group
-            .as_ref()
-            .filter(|group| group.holds(self.resource.identity().context()))
-        {
+        // Defer a tentative admission's group failure until its reply is handled.
+        // A proven refusal removes its manifest entry before calling fail again.
+        if let Some(group) = self.runtime_group.as_ref().filter(|group| {
+            !self.awaiting_admission() && group.holds(self.resource.identity().context())
+        }) {
             group.fail();
         }
         let failure = named_loss(
@@ -752,6 +757,9 @@ impl RetainedWork {
                     (AdmissionPhase::Admitting, AgentWorkDisposition::Admitted) => {
                         self.result_profile = mutation.result_profile();
                         self.phase = if self.stopping {
+                            if let Some(group) = &self.runtime_group {
+                                group.fail();
+                            }
                             AdmissionPhase::Closing
                         } else {
                             AdmissionPhase::Starting
@@ -985,6 +993,24 @@ impl RetainedWork {
                     // Its failure must not relabel an already committed run.
                     self.artifact_read = Some(Err(error));
                     retain = false;
+                } else if error == AgentWorkJournalError::PreAdmissionRefused
+                    && !flight.uncertain
+                    && flight.reconciliations == 0
+                    && matches!(
+                        flight.phase,
+                        AdmissionPhase::Loading | AdmissionPhase::Admitting
+                    )
+                {
+                    if let (
+                        DurableRequest::Journal(AgentWorkJournalRequest::CompareAndSet(mutation)),
+                        Some(group),
+                    ) = (&flight.request, &self.runtime_group)
+                    {
+                        group.refuse_admission(self.resource.identity().context(), mutation.next());
+                    }
+                    self.fail(crate::contract_failure!());
+                    // This staged controller never obtained durable execution authority.
+                    self.unstarted.take();
                 } else {
                     if flight.phase == AdmissionPhase::Reviewing {
                         self.last_review = Some(Err(error));
@@ -1360,6 +1386,14 @@ impl RetainedWork {
 
     pub(super) fn phase(&self) -> AdmissionPhase {
         self.phase
+    }
+
+    pub(super) fn awaiting_admission(&self) -> bool {
+        self.flight.as_ref().is_some_and(|flight| {
+            flight.phase == AdmissionPhase::Admitting
+                && !flight.uncertain
+                && flight.reconciliations == 0
+        })
     }
 
     /// Live and debt-bearing runs fill the Store: no page may be admitted

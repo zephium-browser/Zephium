@@ -134,8 +134,7 @@
       style:--held={grab.current}
       style:width={`${width}px`}
       style:height={`${height}px`}
-      style:translate={`${offset}px 0`}
-      style:inset-inline-start={`${track.padding}px`}
+      style:inset-inline-start={`${track.padding + offset}px`}
     ></span>
   </button>
   <div class="copy" class:sr-only={labelHidden}>

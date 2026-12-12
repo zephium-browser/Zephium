@@ -112,6 +112,32 @@ test("the page lists notes by recency and edits one in a reading column", async 
   await shot("page-note-light");
 });
 
+test("composition Escape keeps the note editor focused", async () => {
+  await page.viewport(1440, 900);
+  const { screen } = await setup();
+  const row = screen.getByRole("option", { name: /^Trip to Lisbon/u });
+  await row.click();
+  const text = screen.getByRole("textbox", { name: "Note" });
+  await text.getByText("Travel light, stay longer.").click();
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    text.element().dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+        ...composition,
+      }),
+    );
+    await expect.element(text).toHaveFocus();
+  }
+  text
+    .element()
+    .dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  await expect.element(row).toHaveFocus();
+});
+
 test("a new note starts at its title and becomes a file once it says something", async () => {
   await page.viewport(1440, 900);
   document.documentElement.dataset.theme = "dark";
