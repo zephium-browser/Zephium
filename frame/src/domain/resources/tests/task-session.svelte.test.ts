@@ -575,3 +575,23 @@ test("retrying a failed edit leaves a write that is already on its way alone", a
   expect(session.failure).toBeNull();
   session.stop();
 });
+
+test("a write that settles before a later one fails still refreshes totals", async () => {
+  const { server, session, id } = await editingSession("Counted first");
+  // The creation's own totals refresh is not this test's.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  let writes = 0;
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate" && ++writes === 2)
+      return { profile, response: { kind: "error", error: "unavailable" } };
+    return server.call(owner, call);
+  });
+  const moved = session.setStatus(id, "done");
+  const failed = session.setPinned(id, true);
+  await Promise.allSettled([moved, failed]);
+  // The first write moved a count even though the one behind it failed.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  expect(session.failure).toBe("unavailable");
+  expect(session.counts.completed).toBe(1);
+  session.stop();
+});
