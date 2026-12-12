@@ -5,11 +5,14 @@ import "$styles/global.css";
 import type { PagePermissionPromptEntryView } from "$shared/ipc/bindings";
 import PagePermissionPrompt from "../components/PagePermissionPrompt.svelte";
 
-const native = vi.hoisted(() => ({ respond: vi.fn() }));
+const native = vi.hoisted(() => ({ respond: vi.fn(), busy: false }));
 vi.mock("$domain/permissions", () => ({
-  pagePermissions: { busy: () => false, failure: () => null, respond: native.respond },
+  pagePermissions: { busy: () => native.busy, failure: () => null, respond: native.respond },
 }));
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  native.busy = false;
+});
 
 // Clicks in the first half second after the prompt appears are ignored.
 const settle = () => new Promise((resolve) => setTimeout(resolve, 550));
@@ -68,6 +71,13 @@ test("Escape dismisses the request so the page may ask again", async () => {
   await expect.element(screen.getByRole("button", { name: "Never allow" })).toHaveFocus();
   await userEvent.keyboard("{Escape}");
   expect(native.respond).toHaveBeenLastCalledWith(shown, "dismiss");
+});
+
+test("a sheet opened while a decision is applied keeps focus in it", async () => {
+  native.busy = true;
+  const screen = await render(PagePermissionPrompt, { prompt: prompt(true) });
+  await expect.element(screen.getByRole("alertdialog")).toBeVisible();
+  await expect.element(screen.getByRole("alertdialog")).toHaveFocus();
 });
 
 test("a location request names the exact site, scheme and port when not secure", async () => {
@@ -134,4 +144,30 @@ test("the card leaves keys and focus with whatever else has them", async () => {
   await userEvent.keyboard("{Escape}");
   expect(native.respond).not.toHaveBeenCalled();
   field.remove();
+});
+
+test("the card leaves a focused select and its keys where they are", async () => {
+  const select = document.createElement("select");
+  select.append(new Option("one"));
+  document.body.append(select);
+  select.focus();
+  const screen = await render(PagePermissionPrompt, { prompt: prompt(true, true) });
+  await expect.element(screen.getByRole("alertdialog")).toBeVisible();
+  expect(document.activeElement).toBe(select);
+  await settle();
+  await userEvent.keyboard(" ");
+  expect(native.respond).not.toHaveBeenCalled();
+  select.remove();
+});
+
+test("the applying note speaks from a region that is already there", async () => {
+  const idle = await render(PagePermissionPrompt, { prompt: prompt(true) });
+  const region = idle.getByRole("status");
+  await expect.element(region).toBeInTheDocument();
+  expect(region.element().textContent?.trim()).toBe("");
+  idle.unmount();
+
+  native.busy = true;
+  const applying = await render(PagePermissionPrompt, { prompt: prompt(true) });
+  await expect.element(applying.getByRole("status")).toHaveTextContent("Saving…");
 });

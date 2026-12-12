@@ -233,4 +233,57 @@ describe("Svelte tab state lifecycle", () => {
     expect(state.tabs().find((candidate) => candidate.id === "b")?.title).toBe("Changed");
     state.dispose();
   });
+
+  it("offers a split only where native would take one", async () => {
+    const state = await import("../tabs.svelte");
+    await state.init();
+    const internal = (id: string, value: number) => ({
+      ...tab(id, value),
+      url: null,
+      content: "settings" as const,
+    });
+    const snapshot = (
+      value: number,
+      tabs: TabView[],
+      active: string | null,
+      split: ItemsState["split_group"] = null,
+    ): ItemsState => ({
+      projection_revision: revision(value),
+      profile: { id: "profile-a", name: "Personal", kind: "default" },
+      spaces: [spaceFixture("space-a", "Main")],
+      active_space_id: "space-a",
+      nodes: [],
+      tabs,
+      active,
+      split_group: split,
+    });
+
+    harness.listeners.items?.({ payload: snapshot(2, [tab("a", 2), tab("b", 2)], "a") });
+    expect(state.canSplitWith("b")).toBe(true);
+    expect(state.canSplitActive()).toBe(true);
+
+    // An internal page is not a browser pane, whichever side it is on.
+    harness.listeners.items?.({ payload: snapshot(3, [internal("s", 3), tab("a", 3)], "s") });
+    expect(state.canSplitWith("a")).toBe(false);
+    expect(state.canSplitActive()).toBe(false);
+    harness.listeners.items?.({ payload: snapshot(4, [tab("a", 4), internal("s", 4)], "a") });
+    expect(state.canSplitWith("s")).toBe(false);
+
+    // A tab already in the split is not a second pane, and a full split has no room.
+    harness.listeners.items?.({
+      payload: snapshot(5, [tab("a", 5), tab("b", 5), tab("c", 5)], "a", { members: ["a", "b"] }),
+    });
+    expect(state.canSplitWith("b")).toBe(false);
+    expect(state.canSplitWith("c")).toBe(true);
+
+    const panes = Array.from({ length: 8 }, (_, index) => tab(`t${index}`, 6));
+    harness.listeners.items?.({
+      payload: snapshot(6, [...panes, tab("x", 6)], "t0", {
+        members: panes.map((pane) => pane.id),
+      }),
+    });
+    expect(state.canSplitWith("x")).toBe(false);
+    expect(state.canSplitActive()).toBe(false);
+    state.dispose();
+  });
 });
