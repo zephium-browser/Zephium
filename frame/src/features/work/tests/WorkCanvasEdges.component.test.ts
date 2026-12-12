@@ -40,9 +40,16 @@ test("the thread rests as a curve with a dot; a relation shows only while an end
   const line = edge("stage:c")!.querySelector<SVGPathElement>(".work-edge-line")!;
   expect(line.getAttribute("d")).toMatch(/^M [\d.-]+,[\d.-]+ C /u);
   expect(getComputedStyle(line).strokeLinecap).toBe("round");
-  expect(edge("relation:1")).toBeNull();
-  await screen.getByText("Alpha", { exact: true }).hover();
-  await expect.poll(() => edge("relation:1")).not.toBeNull();
+  // The pointer can already be over an endpoint when this canvas mounts.
+  const elsewhere = screen.getByText("Gamma", { exact: true });
+  await elsewhere.hover();
+  await expect.poll(() => edge("relation:1")).toBeNull();
+  for (const title of ["Alpha", "Beta"]) {
+    await screen.getByText(title, { exact: true }).hover();
+    await expect.poll(() => edge("relation:1")).not.toBeNull();
+    await elsewhere.hover();
+    await expect.poll(() => edge("relation:1")).toBeNull();
+  }
   await screen.unmount();
 });
 

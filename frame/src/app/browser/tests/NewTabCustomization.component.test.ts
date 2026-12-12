@@ -7,6 +7,7 @@ import { preferences } from "$domain/preferences";
 import { retryImage, newTabImage } from "$session/newtab-background.svelte";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { resourceTestServer } from "$shared/testing/resources/server";
+import { landscapeFixture } from "$shared/testing/account";
 import type { MediaImportV1_Deserialize } from "$shared/ipc/bindings";
 import { loadNewTab } from "$features/newtab";
 import { loadSettings, handleNativeSection } from "$features/settings";
@@ -100,7 +101,7 @@ beforeEach(async () => {
   native.newTabSave = null;
   native.profile = "00000000000000000000000901";
   native.import.mockReset().mockResolvedValue({ status: "ok", data: imported() });
-  native.media.mockReset().mockReturnValue("/src/shared/sky/assets/sky-day.avif");
+  native.media.mockReset().mockReturnValue(landscapeFixture);
   native.decode.mockClear();
   native.blocked
     .mockReset()
