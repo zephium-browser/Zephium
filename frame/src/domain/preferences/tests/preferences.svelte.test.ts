@@ -434,6 +434,25 @@ describe("new-tab section reset", () => {
     },
   );
 
+  it("aborts reset when a shared row retry fails", async () => {
+    const key = "tabs.new-page";
+    native.get.mockImplementation(async (name: string) => {
+      if (name === key) throw new Error("offline");
+      return null;
+    });
+    const preferences = await import("../preferences.svelte");
+    await preferences.init();
+    native.get.mockClear().mockRejectedValueOnce(new Error("offline"));
+    const row = preferences.retryRead(key);
+    const resetting = preferences.resetAll();
+    await row;
+    expect(await resetting).toBe(false);
+    expect(native.get).toHaveBeenCalledExactlyOnceWith(key);
+    expect(native.set).not.toHaveBeenCalled();
+    expect(preferences.unread(key)).toBe(true);
+    preferences.dispose();
+  });
+
   it("stops a reset if its document goes away during a read", async () => {
     native.get.mockImplementation(async (key: string) => {
       if (key === "tabs.new-page") throw new Error("unavailable");
