@@ -119,13 +119,20 @@ fn resize_preserves_the_measurement_before_a_divider_release_under_pressure() {
     use zephium_core::geometry::Size;
     let before = Size::new(1200.0, 800.0);
     let after = Size::new(1600.0, 800.0);
-    for length in [NORMAL_COMMAND_CAPACITY, LIFECYCLE_COMMAND_CAPACITY] {
-        let mut commands: VecDeque<_> = (3..length).map(|_| Command::Open).collect();
-        commands.extend([
-            Command::Engine(EngineEvent::TitleChanged {
+    for (length, with_title) in [
+        (NORMAL_COMMAND_CAPACITY, true),
+        (LIFECYCLE_COMMAND_CAPACITY, true),
+        (LIFECYCLE_COMMAND_CAPACITY, false),
+    ] {
+        let opens = length - if with_title { 3 } else { 2 };
+        let mut commands: VecDeque<_> = (0..opens).map(|_| Command::Open).collect();
+        if with_title {
+            commands.push_back(Command::Engine(EngineEvent::TitleChanged {
                 id: ItemId::from(1),
                 title: "replaceable".into(),
-            }),
+            }));
+        }
+        commands.extend([
             Command::SetWindowSize(before),
             Command::Operation {
                 operation_id: "split".into(),
@@ -135,14 +142,21 @@ fn resize_preserves_the_measurement_before_a_divider_release_under_pressure() {
                 }),
             },
         ]);
-        enqueue(
+        let result = enqueue(
             &mut commands,
             Command::SetWindowSize(after),
             LIFECYCLE_COMMAND_CAPACITY,
             true,
-        )
-        .expect("there is room or a replaceable title");
-        assert!(matches!(commands.pop_back(), Some(Command::SetWindowSize(size)) if size == after));
+        );
+        if length == LIFECYCLE_COMMAND_CAPACITY && !with_title {
+            assert!(matches!(result, Err(Command::SetWindowSize(size)) if size == after));
+            assert_eq!(commands.len(), length);
+        } else {
+            result.expect("there is room or a replaceable title");
+            assert!(
+                matches!(commands.pop_back(), Some(Command::SetWindowSize(size)) if size == after)
+            );
+        }
         assert!(
             matches!(commands.pop_back(), Some(Command::Operation { command, .. }) if matches!(command.as_ref(), Command::DividerRelease { .. }))
         );
@@ -154,7 +168,7 @@ fn resize_preserves_the_measurement_before_a_divider_release_under_pressure() {
                 .iter()
                 .filter(|command| matches!(command, Command::Open))
                 .count(),
-            length - 3
+            opens
         );
     }
 }
