@@ -41,9 +41,13 @@
   const known = $derived(!!added && !!session?.sites.some((row) => row.site === added));
   let failed = $state(false);
   async function add() {
-    if (!session || !added || known) return;
-    failed = !(await session.set(added, "always"));
-    if (!failed) adding = "";
+    const owner = session;
+    const address = adding;
+    if (!owner || !added || known || owner.busy) return;
+    const saved = await owner.set(added, "always");
+    if (session !== owner || adding !== address) return;
+    failed = !saved;
+    if (saved) adding = "";
   }
 </script>
 

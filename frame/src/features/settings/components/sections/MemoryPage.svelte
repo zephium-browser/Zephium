@@ -57,16 +57,21 @@
 
   let adding = $state("");
   async function add() {
-    const text = adding.trim();
-    if (!session || !text) return;
-    if (await session.change({ kind: "add", text, memory: "fact" })) adding = "";
+    const owner = session;
+    const input = adding;
+    const text = input.trim();
+    if (!owner || !text) return;
+    const saved = await owner.change({ kind: "add", text, memory: "fact" });
+    if (saved && session === owner && adding === input) adding = "";
   }
 
   /** The fact open for editing, and its words as they stand. */
   let editing = $state<string | null>(null);
   let draft = $state("");
   let field = $state<HTMLInputElement>();
+  let editRevision = 0;
   async function edit(memory: WorkMemoryV1) {
+    editRevision++;
     editing = memory.id;
     draft = memory.text;
     await tick();
@@ -77,9 +82,12 @@
     if (editing !== memory.id) return;
     const text = draft.trim();
     editing = null;
-    if (!session || !text || text === memory.text) return;
-    if (await session.change({ kind: "edit", id: memory.id, text, memory: memory.kind })) return;
-    // Refused: the words stay open to be put right.
+    const owner = session;
+    const revision = editRevision;
+    if (!owner || !text || text === memory.text) return;
+    const saved = await owner.change({ kind: "edit", id: memory.id, text, memory: memory.kind });
+    if (saved || session !== owner || revision !== editRevision) return;
+    // Reopen a refused edit only while it is still the last one.
     editing = memory.id;
     draft = text;
   }

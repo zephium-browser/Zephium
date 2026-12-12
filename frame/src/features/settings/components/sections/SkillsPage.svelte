@@ -67,11 +67,12 @@
   // A skill read can answer after another one was chosen, so only the newest
   // read may open the editor.
   let reads = 0;
+  function closeEditor() {
+    reads++;
+    open = null;
+  }
   async function show(skill: WorkSkillRowV1) {
-    if (open?.previous === skill.name) {
-      open = null;
-      return;
-    }
+    if (open?.previous === skill.name) return closeEditor();
     const read = ++reads;
     const text = await session?.text(skill.name);
     if (text == null || read !== reads) return;
@@ -104,15 +105,35 @@
     editor?.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "instant" : "smooth" });
     editor?.querySelector<HTMLInputElement>("input")?.focus();
   }
-  async function save() {
-    if (!open || !session) return;
-    const text = renderSkill({ ...open.fields, name });
-    const saved = await session.change({ kind: "save", previous: open.previous, text });
-    if (saved) open = null;
-  }
-  async function remove() {
-    if (!open?.previous || !session) return;
-    if (await session.change({ kind: "delete", name: open.previous })) open = null;
+  async function change(action: "save" | "delete") {
+    const owner = session;
+    const editor = open;
+    if (!owner || !editor) return;
+    const before = title;
+    const submitted = { ...editor.fields, name };
+    const saved =
+      action === "save"
+        ? await owner.change({
+            kind: "save",
+            previous: editor.previous,
+            text: renderSkill(submitted),
+          })
+        : editor.previous && (await owner.change({ kind: "delete", name: editor.previous }));
+    if (!saved || session !== owner || open !== editor) return;
+    const { description, body, tools, role } = editor.fields;
+    if (
+      title === before &&
+      description === submitted.description &&
+      body === submitted.body &&
+      tools === submitted.tools &&
+      role === submitted.role
+    ) {
+      open = null;
+      return;
+    }
+    // A follow-up save edits the name Rust just stored, or creates a new file after deletion.
+    editor.previous = action === "save" ? submitted.name : null;
+    editor.fields.name = editor.previous ?? "";
   }
   const mine = $derived(
     !!open?.previous && session?.skills.find((skill) => skill.name === open?.previous),
@@ -238,17 +259,16 @@
           {#if mine && !mine.builtin}<Button
               variant="danger"
               disabled={session?.busy}
-              onclick={remove}
+              onclick={() => void change("delete")}
               >{mine.customized ? m.settings_skills_restore() : m.settings_skills_delete()}</Button
             >{/if}
           <span class="spacer"></span>
-          <Button variant="ghost" onclick={() => (open = null)}>{m.settings_skills_cancel()}</Button
-          >
+          <Button variant="ghost" onclick={closeEditor}>{m.settings_skills_cancel()}</Button>
           <Button
             variant="primary"
             pending={session?.busy}
             disabled={!name || !open.fields.description.trim() || !open.fields.body.trim()}
-            onclick={save}>{m.settings_skills_save()}</Button
+            onclick={() => void change("save")}>{m.settings_skills_save()}</Button
           >
         </footer>
       {/if}

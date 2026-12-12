@@ -68,6 +68,23 @@ test("the editor opens the skill chosen last when an older read answers late", a
     .toHaveValue("Beta");
 });
 
+test.each(["Cancel", "Alpha"])("closing with %s supersedes an unfinished read", async (close) => {
+  const screen = await render(SkillsPage);
+  await screen.getByRole("button", { name: /Alpha/u }).click();
+  await vi.waitFor(() => expect(host.reads).toHaveLength(1));
+  host.reads[0]!.answer(skillText("alpha"));
+  const field = screen.getByRole("textbox", { name: "Name", exact: true });
+  await expect.element(field).toHaveValue("Alpha");
+  await screen.getByRole("button", { name: /Beta/u }).click();
+  await vi.waitFor(() => expect(host.reads).toHaveLength(2));
+  await screen.getByRole("button", { name: close === "Cancel" ? "Cancel" : /Alpha/u }).click();
+  expect(field.query()).toBeNull();
+  host.reads[1]!.answer(skillText("beta"));
+  await tick();
+  await tick();
+  expect(field.query()).toBeNull();
+});
+
 test("a new skill stays open when a read started before it answers late", async () => {
   const screen = await render(SkillsPage);
   await screen.getByRole("button", { name: /Alpha/u }).click();
