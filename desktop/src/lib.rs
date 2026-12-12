@@ -6551,6 +6551,13 @@ fn build_menu(
         .item(&item("theme.light")?)
         .item(&item("theme.dark")?)
         .build()?;
+    let responsive = SubmenuBuilder::new(handle, menu_text::label("Responsive Preview"))
+        .item(&item("page.togglePreview")?)
+        .separator()
+        .item(&item("page.previewPhone")?)
+        .item(&item("page.previewLargePhone")?)
+        .item(&item("page.previewTablet")?)
+        .build()?;
     let view = SubmenuBuilder::new(handle, menu_text::label("View"))
         .item(&item("nav.reload")?)
         .item(&item("nav.hardReload")?)
@@ -6564,6 +6571,7 @@ fn build_menu(
         .item(&appearance)
         .separator()
         .item(&item("url.focus")?)
+        .item(&responsive)
         .item(&item("page.viewSource")?)
         .item(&item("page.devtools")?);
     let view = if work_pane {

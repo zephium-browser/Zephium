@@ -50,6 +50,88 @@ impl Shell {
         }
     }
 
+    // Only a standalone web tab owns this space. Splits, fullscreen and Work
+    // keep their own geometry without discarding the tab's preview choice.
+    fn preview_tab(&self, tree: &Pane) -> Option<(ItemId, &TabState)> {
+        let Pane::Leaf(id) = tree else {
+            return None;
+        };
+        if self.content_fullscreen.get().is_some() || self.active_browser_page().is_some() {
+            return None;
+        }
+        let tab = self.items.tab(*id)?;
+        (tab.content == zephium_core::item::TabContent::Web
+            && tab.url.is_some()
+            && tab.shows_page())
+        .then_some((*id, tab))
+    }
+
+    fn page_region(&self, tree: &Pane, region: Rect) -> Rect {
+        let Some((_, tab)) = self.preview_tab(tree) else {
+            return region;
+        };
+        tab.page_preview
+            .map_or(region, |preview| preview.fit(region, tab.zoom))
+    }
+
+    /// The toggle returns any preset to normal, or starts with a phone.
+    pub(super) fn operation_page_preview(
+        &mut self,
+        preset: Option<layout::PagePreview>,
+    ) -> OperationDisposition {
+        let target = self
+            .pane_tree()
+            .as_ref()
+            .and_then(|tree| self.preview_tab(tree));
+        let Some((id, tab)) = target else {
+            return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+        };
+        if !self.window_visible
+            || self.browser_return_hidden
+            || self.chrome_modal
+            || self.page_permission_modal()
+            || self.focus_covers()
+            || self
+                .windows
+                .focused()
+                .is_none_or(|win| !self.blocker.native_policy_available(win.profile))
+        {
+            return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+        }
+        let previous = tab.page_preview;
+        let next = match preset {
+            Some(size) => Some(size),
+            None if previous.is_none() => Some(layout::PagePreview::Phone),
+            None => None,
+        };
+        if next == previous {
+            return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+        }
+        self.items.set_page_preview(id, next);
+        let dispatch = self.relayout_main_with(false);
+        if dispatch != NativeDispatch::Scheduled {
+            self.items.set_page_preview(id, previous);
+        }
+        let mut native = NativeWork::default();
+        native.record(dispatch);
+        mutation_result(native)
+    }
+
+    pub(super) fn refresh_page_preview(&self, id: ItemId) {
+        if self
+            .items
+            .tab(id)
+            .is_some_and(|tab| tab.page_preview.is_some())
+            && self
+                .pane_tree()
+                .as_ref()
+                .and_then(|tree| self.preview_tab(tree))
+                .is_some_and(|(active, _)| active == id)
+        {
+            let _ = self.relayout_main_with(false);
+        }
+    }
+
     pub(super) fn resolve_drop(&self, x: f64, y: f64) -> Option<split::Drop> {
         if self.active_browser_page().is_some() {
             return None;
@@ -58,6 +140,7 @@ impl Shell {
         let tree = self.pane_tree()?;
         let region =
             layout::compute(win.size, win.mode, win.metrics, self.present(&tree)).content?;
+        let region = self.page_region(&tree, region);
         let local = Rect::new(0.0, 0.0, region.width, region.height);
         split::drop_target(&tree, local, win.metrics.gap, x - region.x, y - region.y)
     }
@@ -129,6 +212,8 @@ impl Shell {
         }
         if filling.is_some() {
             l.content = Some(Rect::new(0.0, 0.0, win.size.width, win.size.height));
+        } else if let (Some(tree), Some(region)) = (&tree, l.content) {
+            l.content = Some(self.page_region(tree, region));
         }
         // Raw native children still receive their final geometry while a
         // first navigation is provisional, but macOS must not shrink the

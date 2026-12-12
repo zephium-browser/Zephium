@@ -90,6 +90,37 @@ pub struct Layout {
     pub content: Option<Rect>,
 }
 
+/// A tab-local viewport in CSS pixels. It never changes the site's zoom.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PagePreview {
+    Phone,
+    LargePhone,
+    Tablet,
+}
+
+impl PagePreview {
+    /// Keep each dimension that fits, even when the window is too short
+    /// for the whole device. The sidebar and title band stay outside it.
+    pub fn fit(self, region: Rect, zoom: f64) -> Rect {
+        if !zoom.is_finite() || zoom <= 0.0 {
+            return region;
+        }
+        let (width, height) = match self {
+            Self::Phone => (390.0, 844.0),
+            Self::LargePhone => (412.0, 915.0),
+            Self::Tablet => (768.0, 1024.0),
+        };
+        let width = region.width.min(width * zoom);
+        let height = region.height.min(height * zoom);
+        Rect::new(
+            region.x + (region.width - width) / 2.0,
+            region.y + (region.height - height) / 2.0,
+            width,
+            height,
+        )
+    }
+}
+
 /// How far past the column a hidden sidebar's chrome reaches, so the shadow
 /// it casts over the page while it is shown is not cut off.
 pub const HIDDEN_SHADOW_REACH: f64 = 64.0;
@@ -166,6 +197,37 @@ fn sidebar(win: Size, m: Metrics, content_present: bool) -> Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_centers_css_pixels_in_the_page_at_the_applied_zoom() {
+        let region = Rect::new(256.0, 8.0, 1216.0, 1344.0);
+        assert_eq!(
+            PagePreview::Phone.fit(region, 1.0),
+            Rect::new(669.0, 258.0, 390.0, 844.0)
+        );
+        assert_eq!(
+            PagePreview::LargePhone.fit(region, 1.25),
+            Rect::new(606.5, 108.125, 515.0, 1143.75)
+        );
+        assert_eq!(
+            PagePreview::Tablet.fit(region, 1.0),
+            Rect::new(480.0, 168.0, 768.0, 1024.0)
+        );
+        for zoom in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(PagePreview::Phone.fit(region, zoom), region);
+        }
+    }
+
+    #[test]
+    fn preview_never_expands_a_small_window_or_scales_away_its_width() {
+        let short = Rect::new(8.0, 8.0, 800.0, 600.0);
+        assert_eq!(
+            PagePreview::Phone.fit(short, 1.0),
+            Rect::new(213.0, 8.0, 390.0, 600.0)
+        );
+        let narrow = Rect::new(256.0, 8.0, 320.0, 500.0);
+        assert_eq!(PagePreview::Tablet.fit(narrow, 1.0), narrow);
+    }
 
     #[test]
     fn the_sidebar_clamp_admits_the_rail_and_rejects_nonsense() {

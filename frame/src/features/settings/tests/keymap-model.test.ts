@@ -13,6 +13,21 @@ const entry = (id: string, group: KeymapEntry["group"], customizable = true): Ke
 });
 
 describe("keymap model", () => {
+  it("lists the responsive preview shortcut and presets under View", () => {
+    const sections = keymapSections([
+      entry("page.togglePreview", "view"),
+      entry("page.previewPhone", "view"),
+      entry("page.previewLargePhone", "view"),
+      entry("page.previewTablet", "view"),
+    ]);
+    expect(sections.map((section) => section.id)).toEqual(["view"]);
+    expect(sections[0]!.entries.map(commandTitle)).toEqual([
+      "Toggle Responsive Preview",
+      "Preview Phone (390 × 844)",
+      "Preview Large Phone (412 × 915)",
+      "Preview Tablet (768 × 1024)",
+    ]);
+  });
   it("titles commands in the interface language, numbering tab selection", () => {
     expect(commandTitle(entry("tab.new", "file"))).toBe("New tab");
     expect(commandTitle(entry("tab.select.3", "keys"))).toBe("Select tab 3");

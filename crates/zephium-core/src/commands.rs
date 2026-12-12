@@ -286,6 +286,30 @@ pub const REGISTRY: &[CommandSpec] = &[
         Group::View,
     ),
     command(
+        "page.togglePreview",
+        "Toggle Responsive Preview",
+        split("Cmd+Alt+Shift+M", "Ctrl+Shift+F12"),
+        Group::View,
+    ),
+    command(
+        "page.previewPhone",
+        "Preview Phone (390 × 844)",
+        Keys::NONE,
+        Group::View,
+    ),
+    command(
+        "page.previewLargePhone",
+        "Preview Large Phone (412 × 915)",
+        Keys::NONE,
+        Group::View,
+    ),
+    command(
+        "page.previewTablet",
+        "Preview Tablet (768 × 1024)",
+        Keys::NONE,
+        Group::View,
+    ),
+    command(
         "page.devtools",
         "Developer Tools",
         split("CmdOrCtrl+Alt+I", "Ctrl+Shift+I"),
@@ -979,6 +1003,7 @@ mod tests {
             ("F11", "window.fullscreen"),
             ("F12", "page.devtools.alt"),
             ("Ctrl+Shift+I", "page.devtools"),
+            ("Ctrl+Shift+F12", "page.togglePreview"),
             ("Alt+Left", "nav.back.alt"),
             ("Alt+Right", "nav.forward.alt"),
             ("Alt+Home", "nav.home"),
@@ -1002,6 +1027,10 @@ mod tests {
         let keys = bound_to(Platform::Mac);
         assert_eq!(keys.get("Cmd+Shift+R").copied(), Some("nav.hardReload"));
         assert_eq!(keys.get("Cmd+Shift+H").copied(), Some("nav.home"));
+        assert_eq!(
+            keys.get("Cmd+Option+Shift+M").copied(),
+            Some("page.togglePreview")
+        );
         assert_eq!(keys.get("Cmd+Shift+]").copied(), Some("tab.next.alt"));
         assert_eq!(keys.get("Cmd+Shift+[").copied(), Some("tab.previous.alt"));
         assert_eq!(
