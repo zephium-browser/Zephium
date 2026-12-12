@@ -252,7 +252,7 @@ test("opening an objective lifts it over the canvas and returns on close", async
 test("prompt submission keeps work on canvas and clarification choices above the available composer", async () => {
   await page.viewport(1100, 750);
   const { workSession } = await import("$domain/work");
-  const { projection, snapshot } = await import("./environment-fixtures");
+  const { projection, snapshot, requestedPlan } = await import("./environment-fixtures");
   const environment = new WorkEnvironmentSession("interaction-profile", "space");
   environment.snapshot = { ...snapshot, profile: "interaction-profile", elements: [] };
   const objective = workSession("interaction-profile")!;
@@ -274,6 +274,7 @@ test("prompt submission keeps work on canvas and clarification choices above the
   });
   const planning = vi.spyOn(objective.operations, "begin").mockImplementation(async (input) => ({
     id: "operation",
+    profile: objective.profile,
     input,
     state: { kind: "pending", work: "objective" },
   }));
@@ -331,6 +332,9 @@ test("prompt submission keeps work on canvas and clarification choices above the
   expect(screen.container.querySelector(".approval")).toBeNull();
   const asking = structuredClone(projection.executions[0]!);
   asking.status = "running";
+  asking.spec.request = longObjective;
+  asking.spec.plan_revision = "5";
+  asking.approved_revision = "6";
   asking.authorization = "user_directed_agent";
   asking.attempts = [{ id: "attempt", node: "node", status: "running", usage: null }];
   asking.spec.nodes[0]!.capability = {
@@ -351,7 +355,11 @@ test("prompt submission keeps work on canvas and clarification choices above the
       status: "running",
     },
   ];
-  objective.projection = { ...objective.projection!, executions: [asking] };
+  objective.projection = {
+    ...objective.projection!,
+    work: { ...objective.projection!.work, revision: "6", plan: requestedPlan(longObjective) },
+    executions: [asking],
+  };
   // The question stands in the island as its card, above the bar.
   await expect
     .element(screen.getByRole("button", { name: "Under 150", exact: true }))
@@ -361,7 +369,9 @@ test("prompt submission keeps work on canvas and clarification choices above the
     .element(screen.getByRole("textbox", { name: "Add to this…", exact: true }))
     .toBeVisible();
   const question = screen.container.querySelector(".agent-line .ask input")!;
-  const prompt = screen.container.querySelector(".work-bar textarea")!;
+  const prompt = screen.container.querySelector<HTMLTextAreaElement>(".work-bar textarea")!;
+  await expect.element(prompt).toBeEnabled();
+  await expect.element(prompt).toHaveValue("");
   expect(question.compareDocumentPosition(prompt) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(question.getBoundingClientRect().bottom).toBeLessThan(prompt.getBoundingClientRect().top);
   const answerStep = vi.spyOn(objective, "answerStep").mockResolvedValue(true);

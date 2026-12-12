@@ -9,7 +9,7 @@ import type {
   WorkEnvironmentView,
   WorkReplyV1,
 } from "$shared/ipc/bindings";
-import { commandId, validRevision } from "$domain/work";
+import { commandId, validRevision, type OperationObservation } from "$domain/work";
 import { events } from "$shared/ipc/native-events";
 import { observe } from "$shared/lib/observe";
 import { registerCloseTask } from "$shared/lib/close";
@@ -42,7 +42,8 @@ export class WorkEnvironmentSession {
     skill: string | null;
     objective: string;
     command: string;
-    operation: string | null;
+    operation: OperationObservation | null;
+    refused: boolean;
     links: Set<string>;
     context: WorkContextSelectionV1 | null;
     composer: ComposerSubmission;

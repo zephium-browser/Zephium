@@ -21,6 +21,7 @@ import {
   admitProjection,
   commandId,
   sameProjection,
+  newerRevision,
   validRevision,
   AGENT_GRANT,
   AGENT_LIMITS,
@@ -44,7 +45,9 @@ type ContinuationResult = {
   operation: OperationObservation | null;
   failure: string | null;
 };
-type RunAdmission = { kind: "accepted" | "refused" } | { kind: "unknown"; operation: string };
+export type RunAdmission =
+  | { kind: "accepted" | "refused" }
+  | { kind: "pending" | "unknown"; operation: OperationObservation };
 type QueuedRequest = { text: string; operation?: string };
 type RequestQueue = { items: QueuedRequest[]; failure: string | null };
 
@@ -433,10 +436,43 @@ export class WorkSession {
       this.generation === scope.generation
     );
   }
-  private refused(failure: string) {
+  private unconfirmedRun: string | null = null;
+  private refused(failure: string, operation?: OperationObservation | null) {
+    this.unconfirmedRun = failure === "outcome_unknown" && operation ? operation.id : null;
     this.failure = failure;
     this.delivery =
       failure === "conflict" ? "conflict" : failure === "outcome_unknown" ? "unknown" : "rejected";
+  }
+  /** Pending means queued. The native worker can still refuse before creating an execution. */
+  runStatus(work: string, operation: OperationObservation, objective: string): RunAdmission {
+    const { input, state } = operation;
+    if (operation.profile !== this.profile || input.kind !== "run" || input.command.work !== work)
+      return { kind: "unknown", operation };
+    if (state.kind === "pending" || runFailure(operation) === "outcome_unknown") {
+      if (state.kind === "pending" && state.work !== work) return { kind: "unknown", operation };
+      const projection = this.projection;
+      const plan = projection?.work.plan;
+      // Match the native plan's basis, the execution it authorized and the original words.
+      if (
+        projection?.work.profile === this.profile &&
+        projection.work.id === work &&
+        plan &&
+        plan.basis_revision === input.command.expected_revision &&
+        newerRevision(plan.revision, plan.basis_revision) &&
+        projection.executions.some(
+          (fact) =>
+            fact.authorization === "user_directed_agent" &&
+            fact.spec.request === objective &&
+            fact.spec.plan_revision === plan.revision &&
+            newerRevision(fact.approved_revision, plan.revision) &&
+            (fact.approved_revision === projection.work.revision ||
+              newerRevision(projection.work.revision, fact.approved_revision)),
+        )
+      )
+        return { kind: "accepted" };
+      return { kind: state.kind === "pending" ? "pending" : "unknown", operation };
+    }
+    return { kind: runAccepted(operation) ? "accepted" : "refused" };
   }
   async run(
     context: WorkContextSelectionV1 | null = null,
@@ -444,39 +480,44 @@ export class WorkSession {
   ): Promise<RunAdmission> {
     const scope = this.continuationScope();
     if (!scope) return { kind: "refused" };
-    const { accepted, operation, failure } = await this.beginRun(scope, context, options);
-    if (operation && failure === "outcome_unknown")
-      return { kind: "unknown", operation: operation.id };
-    if (accepted && this.sameContinuation(scope) && !this.pending) {
+    const objective = this.projection!.work.objective;
+    const { operation } = await this.beginRun(scope, context, options);
+    if (!operation) return { kind: "refused" };
+    const admission = this.runStatus(scope.work, operation, objective);
+    if (admission.kind === "accepted" && this.sameContinuation(scope) && !this.pending) {
       this.delivery = "ready";
       this.failure = null;
     }
-    return { kind: accepted ? "accepted" : "refused" };
+    return admission;
   }
-  /** A missing observation never gives permission to begin a second run. */
-  async reconcileRun(work: string, operation: string): Promise<RunAdmission> {
-    const scope = this.continuationScope();
-    await this.operations.reconcile();
-    const job = this.operations.jobs.get(operation);
+  /** A background status update can resolve the same lost reply as a manual refresh. */
+  observeRun(work: string, operation: OperationObservation, objective: string): RunAdmission {
+    const admission = this.runStatus(work, operation, objective);
     if (
-      job?.input.kind !== "run" ||
-      job.input.command.work !== work ||
-      runFailure(job) === "outcome_unknown"
-    )
-      return { kind: "unknown", operation };
-    const accepted = runAccepted(job);
-    if (
-      scope?.work === work &&
-      this.sameContinuation(scope) &&
+      this.unconfirmedRun === operation.id &&
+      this.selected === work &&
+      this.projection?.work.id === work &&
       !this.pending &&
       this.failure === "outcome_unknown"
     ) {
-      if (accepted) {
+      if (admission.kind === "accepted") {
+        this.unconfirmedRun = null;
         this.delivery = "ready";
         this.failure = null;
-      } else this.refused(runFailure(job));
+      } else if (admission.kind === "refused") this.refused(runFailure(operation));
     }
-    return { kind: accepted ? "accepted" : "refused" };
+    return admission;
+  }
+  async reconcileRun(
+    work: string,
+    operation: OperationObservation,
+    objective: string,
+  ): Promise<RunAdmission> {
+    const scope = this.continuationScope();
+    await this.operations.reconcile();
+    return scope && this.sameContinuation(scope)
+      ? this.observeRun(work, operation, objective)
+      : this.runStatus(work, operation, objective);
   }
   private async beginRun(
     scope: ContinuationScope,
@@ -520,7 +561,7 @@ export class WorkSession {
     });
     const accepted = runAccepted(operation);
     const failure = accepted ? null : runFailure(operation);
-    if (failure && this.sameContinuation(scope)) this.refused(failure);
+    if (failure && this.sameContinuation(scope)) this.refused(failure, operation);
     return { accepted, operation, failure };
   }
   /** The next message starts a fresh run only on the Work selected when submitted. */

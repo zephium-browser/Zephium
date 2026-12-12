@@ -425,7 +425,7 @@ test("the next request first acknowledges a run an earlier launch left running",
   });
   const begin = vi.spyOn(session.operations, "begin").mockImplementation(async (input) => {
     order.push(input.kind);
-    return { id: "operation", input, state: { kind: "pending", work } };
+    return { id: "operation", profile, input, state: { kind: "pending", work } };
   });
   await session.run();
   expect(execute).toHaveBeenCalledExactlyOnceWith({
@@ -536,25 +536,29 @@ test("a first run with a lost reply can only be confirmed by its own operation",
   const { WorkSession } = await import("../work.svelte");
   native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));
   native.begin.mockRejectedValue(new Error("lost admission response"));
-  let known = false;
+  let state: WorkOperationResponseV1["state"] = { kind: "unknown" };
   native.status.mockImplementation((_profile: string, _work: string, id: string) =>
-    operationResponse(id, known ? { kind: "pending", work } : { kind: "unknown" }),
+    operationResponse(id, state),
   );
   const session = new WorkSession(profile);
   await session.start();
   await session.open(work);
   const admission = await session.run();
-  const id = session.operations.latest(work, "run")!.id;
-  expect(admission).toEqual({ kind: "unknown", operation: id });
-  expect(await session.reconcileRun(work, id)).toEqual(admission);
-  known = true;
-  expect(await session.reconcileRun(otherWork, id)).toEqual(admission);
-  expect(await session.reconcileRun(work, "missing")).toEqual({
-    kind: "unknown",
-    operation: "missing",
-  });
+  const operation = session.operations.latest(work, "run")!;
+  const text = session.projection!.work.objective;
+  expect(admission).toEqual({ kind: "unknown", operation });
+  expect(await session.reconcileRun(work, operation, text)).toEqual(admission);
+  state = { kind: "pending", work };
+  expect(await session.reconcileRun(otherWork, operation, text)).toEqual(admission);
+  expect(await session.reconcileRun(work, operation, text)).toEqual({ kind: "pending", operation });
+  const foreign = { id: operation.id, input: operation.input, profile: "other", state };
+  expect(session.runStatus(work, foreign, text)).toEqual({ kind: "unknown", operation: foreign });
   expect(session.delivery).toBe("unknown");
-  expect(await session.reconcileRun(work, id)).toEqual({ kind: "accepted" });
+  state = {
+    kind: "settled",
+    response: response({ kind: "projection", projection: projection("3") }),
+  };
+  expect(await session.reconcileRun(work, operation, text)).toEqual({ kind: "accepted" });
   expect(session.delivery).toBe("ready");
   expect(session.failure).toBeNull();
   expect(native.begin).toHaveBeenCalledOnce();
@@ -574,9 +578,10 @@ test("a settled unknown outcome still holds the first run", async () => {
   await session.start();
   await session.open(work);
   const admission = await session.run();
-  const id = session.operations.latest(work, "run")!.id;
-  expect(admission).toEqual({ kind: "unknown", operation: id });
-  expect(await session.reconcileRun(work, id)).toEqual(admission);
+  const operation = session.operations.latest(work, "run")!;
+  const text = session.projection!.work.objective;
+  expect(admission).toEqual({ kind: "unknown", operation });
+  expect(await session.reconcileRun(work, operation, text)).toEqual(admission);
   expect(native.begin).toHaveBeenCalledOnce();
   session.dispose();
 });

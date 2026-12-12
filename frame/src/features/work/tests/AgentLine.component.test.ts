@@ -312,6 +312,7 @@ test("a refused steer keeps the durable draft and never substitutes a document q
   const edit = vi.spyOn(session, "edit").mockResolvedValue(true);
   const begin = vi.spyOn(session.operations, "begin").mockImplementation(async (input) => ({
     id: "queued-operation",
+    profile: session.profile,
     input,
     state: { kind: "pending", work: "objective" },
   }));

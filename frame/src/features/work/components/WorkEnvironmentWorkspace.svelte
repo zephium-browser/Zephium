@@ -7,7 +7,7 @@
     type ComposerSubmission,
     type WorkEnvironmentSession,
   } from "$domain/work-environment";
-  import { commandId, workSession, type WorkSession } from "$domain/work";
+  import { commandId, workSession, type WorkSession, type RunAdmission } from "$domain/work";
   import { taskSession } from "$domain/resources";
   import { noteSession } from "$domain/notes";
   import * as toolHost from "$session/tools.svelte";
@@ -2308,6 +2308,45 @@
   });
   const showOpenTabs = $derived(session.objectiveSubmission ? !!barContext?.tabs : openTabs);
 
+  type HeldRequest = NonNullable<WorkEnvironmentSession["objectiveSubmission"]>;
+  async function settleRequest(
+    owner: WorkEnvironmentSession,
+    submission: HeldRequest,
+    admission: RunAdmission,
+  ) {
+    if (owner.objectiveSubmission !== submission) return;
+    if (admission.kind !== "accepted") {
+      owner.objectiveSubmission = {
+        ...submission,
+        operation: "operation" in admission ? admission.operation : null,
+        refused: admission.kind === "refused",
+      };
+      return;
+    }
+    owner.objectiveToAttach = null;
+    owner.objectiveSubmission = null;
+    await owner.clearComposer(submission.composer);
+  }
+
+  // The worker can refuse after queueing, or start well before its final response.
+  $effect(() => {
+    const owner = session;
+    const held = owner.objectiveSubmission;
+    const work = owner.objectiveToAttach;
+    if (objectivePending || !held?.operation || !work || draftSession.profile !== owner.profile)
+      return;
+    const result = draftSession.observeRun(work, held.operation, held.objective);
+    if (result.kind === "accepted" || result.kind === "refused")
+      untrack(() => void settleRequest(owner, held, result));
+  });
+
+  function cancelRequest() {
+    const held = session.objectiveSubmission;
+    if (!held?.refused || held.operation || busy || session.pending) return;
+    session.objectiveToAttach = null;
+    session.objectiveSubmission = null;
+  }
+
   function resumeRequest() {
     const held = session.objectiveSubmission;
     if (!held || busy || session.pending || !aiEnabled) return;
@@ -2357,6 +2396,7 @@
       composer,
       command: commandId(),
       operation: null,
+      refused: false,
       links: new Set<string>(),
       context,
     };
@@ -2377,7 +2417,11 @@
       let admission;
       if (submission.operation) {
         if (!owner.objectiveToAttach) return;
-        admission = await current.reconcileRun(owner.objectiveToAttach, submission.operation);
+        admission = await current.reconcileRun(
+          owner.objectiveToAttach,
+          submission.operation,
+          submission.objective,
+        );
       } else {
         if (!owner.objectiveToAttach) {
           const created = await current.create(submission.objective, submission.command);
@@ -2406,22 +2450,26 @@
           return;
         if (!(await current.open(objectiveId)) || !connected()) return;
         const basis = current.projection?.work;
-        if (current.selected !== objectiveId || basis?.id !== objectiveId) return;
+        if (
+          current.selected !== objectiveId ||
+          basis?.id !== objectiveId ||
+          basis.profile !== owner.profile
+        )
+          return;
+        // Another window can edit the request while this one is waiting to resume.
+        if (basis.objective !== submission.objective || current.projection?.executions.length) {
+          owner.objectiveToAttach = null;
+          owner.objectiveSubmission = null;
+          const updated = owner.composer;
+          changedDraft = () => owner === session && here() && owner.composer === updated;
+          return;
+        }
         // The held request owns these choices even if admission outlives this canvas.
         openTabs = false;
         startSkill = null;
         admission = await current.run(submission.context, { skill: submission.skill });
       }
-      if (owner.objectiveSubmission !== submission) return;
-      if (admission.kind !== "accepted") {
-        const operation = admission.kind === "unknown" ? admission.operation : null;
-        if (submission.operation !== operation)
-          owner.objectiveSubmission = { ...submission, operation };
-        return;
-      }
-      owner.objectiveToAttach = null;
-      owner.objectiveSubmission = null;
-      await owner.clearComposer(submission.composer);
+      await settleRequest(owner, submission, admission);
     } finally {
       objectivePending = false;
     }
@@ -2729,7 +2777,11 @@
     {@const here = session.objectiveSubmission.environment === snapshot?.id}
     <div class="held-request" role="status">
       {#if here && session.objectiveSubmission.operation}
-        <span>{m.work_request_failed()}</span>
+        <span
+          >{session.objectiveSubmission.operation.state.kind === "pending"
+            ? m.work_env_pending()
+            : m.work_request_failed()}</span
+        >
         <Button size="compact" disabled={busy || !!session.pending} onclick={resumeRequest}>
           {m.work_reconcile()}
         </Button>
@@ -2742,6 +2794,16 @@
         <span>{m.work_request_paused()}</span>
         <Button size="compact" disabled={busy || !!session.pending} onclick={resumeRequest}>
           {here ? m.work_continue_sending() : m.work_return_to_request()}
+        </Button>
+      {/if}
+      {#if session.objectiveSubmission.refused && !session.objectiveSubmission.operation}
+        <Button
+          size="compact"
+          variant="ghost"
+          disabled={busy || !!session.pending}
+          onclick={cancelRequest}
+        >
+          {m.action_cancel()}
         </Button>
       {/if}
     </div>

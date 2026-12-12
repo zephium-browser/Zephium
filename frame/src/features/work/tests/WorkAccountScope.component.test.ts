@@ -6,10 +6,15 @@ import { WorkEnvironmentSession } from "$domain/work-environment";
 import type { WorkCallV1, WorkEnvironmentSnapshot } from "$shared/ipc/bindings";
 import { tabFixture } from "$shared/testing/fixtures";
 import WorkEnvironmentWorkspace from "../components/WorkEnvironmentWorkspace.svelte";
-const native = vi.hoisted(() => ({ call: vi.fn() }));
+const native = vi.hoisted(() => ({ call: vi.fn(), begin: vi.fn(), status: vi.fn() }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockComposerBindings } = await import("./composer-fixtures");
-  return mockComposerBindings({ faviconProbe: async () => true, workCall: native.call });
+  return mockComposerBindings({
+    faviconProbe: async () => true,
+    workCall: native.call,
+    workOperation: native.begin,
+    workOperationStatus: native.status,
+  });
 });
 
 const profile = "00000000000000000000000001";
@@ -99,8 +104,16 @@ async function mountCanvas() {
   });
   const operation = vi.spyOn(objective.operations, "begin").mockImplementation(async (input) => ({
     id: "operation",
+    profile,
     input,
-    state: { kind: "pending", work: "objective" },
+    state: {
+      kind: "settled",
+      response: {
+        version: 1,
+        profile,
+        reply: { kind: "projection", projection: objective.projection! },
+      },
+    },
   }));
   objective.operations.jobs.clear();
   objective.failure = null;
@@ -377,10 +390,146 @@ test.each(["missing", "changed"] as const)(
   },
 );
 
+test("a refusal after queueing keeps the card and lets the user cancel without losing edits", async () => {
+  const { screen, composer, environment, objective, operation, create } = await mountCanvas();
+  operation.mockRestore();
+  native.begin.mockReset().mockImplementation((_owner, id) => ({
+    version: 1,
+    profile,
+    operation: id,
+    state: { kind: "pending", work: "objective" },
+  }));
+  let refused = false;
+  native.status.mockReset().mockImplementation((_owner, work, id) => ({
+    version: 1,
+    profile,
+    operation: id,
+    state: refused ? { kind: "refused", error: "unavailable" } : { kind: "pending", work },
+  }));
+  objective.operations.start();
+  try {
+    await composer.fill("Preserve the request");
+    await screen.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => native.begin.mock.calls.length).toBe(1);
+    await new Promise(requestAnimationFrame);
+    await environment.flushComposer();
+    expect(environment.composer).toBe("Preserve the request");
+    await expect.element(composer).toBeDisabled();
+    const cancel = screen.getByRole("button", { name: "Cancel", exact: true });
+    const resume = screen.getByRole("button", { name: "Continue sending" });
+    expect(cancel.query()).toBeNull();
+    expect(resume.query()).toBeNull();
+    refused = true;
+    await objective.operations.reconcile();
+    await expect.element(resume).toBeEnabled();
+    await expect.element(composer).toHaveValue("Preserve the request");
+    expect(environment.objectiveToAttach).toBe("objective");
+    environment.composer = "My newer words";
+    await cancel.click();
+    await expect.element(composer).toBeEnabled();
+    await expect.element(composer).toHaveValue("My newer words");
+    expect(environment.objectiveSubmission).toBeNull();
+    expect(environment.objectiveToAttach).toBeNull();
+    expect(create).toHaveBeenCalledOnce();
+    expect(native.begin).toHaveBeenCalledOnce();
+  } finally {
+    objective.operations.stop();
+    await screen.unmount();
+    environment.dispose();
+  }
+});
+
+test.each(["edited", "started"] as const)(
+  "Continue cannot send a request %s in a different window",
+  async (change) => {
+    const { screen, composer, environment, objective, operation, create } = await mountCanvas();
+    vi.mocked(objective.open).mockResolvedValueOnce(false);
+    try {
+      await composer.fill("The original words");
+      await screen.getByRole("button", { name: "Send", exact: true }).click();
+      const resume = screen.getByRole("button", { name: "Continue sending" });
+      await expect.element(resume).toBeEnabled();
+      const current = objective.projection!;
+      const { projection } = await import("./environment-fixtures");
+      objective.projection = {
+        ...current,
+        executions: change === "started" ? projection.executions : [],
+        work: {
+          ...current.work,
+          objective: change === "edited" ? "An edit from another window" : current.work.objective,
+          revision: "5",
+        },
+      };
+      await resume.click();
+      await expect.element(composer).toBeEnabled();
+      expect(operation).not.toHaveBeenCalled();
+      expect(create).toHaveBeenCalledOnce();
+      await expect.element(composer).toHaveValue("The original words");
+      await expect.element(screen.getByText("Draft changed. Send again when ready.")).toBeVisible();
+      expect(environment.objectiveSubmission).toBeNull();
+      expect(environment.objectiveToAttach).toBeNull();
+    } finally {
+      await screen.unmount();
+      environment.dispose();
+    }
+  },
+);
+
+test.each(["pending", "unknown"] as const)(
+  "a run with %s status releases the composer only when the matching request is on the canvas",
+  async (kind) => {
+    const { screen, composer, environment, objective, operation } = await mountCanvas();
+    operation.mockImplementationOnce(async (input) => ({
+      id: "waiting",
+      profile,
+      input,
+      state: kind === "pending" ? { kind, work: "objective" } : { kind },
+    }));
+    try {
+      await composer.fill("Run these words");
+      const field = composer.element();
+      await screen.getByRole("button", { name: "Send", exact: true }).click();
+      await expect.poll(() => operation.mock.calls.length).toBe(1);
+      const { projection, requestedPlan } = await import("./environment-fixtures");
+      const execution = structuredClone(projection.executions[0]!);
+      execution.authorization = "user_directed_agent";
+      execution.status = "running";
+      execution.spec.plan_revision = "5";
+      execution.approved_revision = "6";
+      execution.spec.request = "Different words";
+      const current = objective.projection!;
+      const plan = requestedPlan("Run these words");
+      const work = { ...current.work, revision: "6", plan };
+      objective.projection = { ...current, work, executions: [execution] };
+      await new Promise(requestAnimationFrame);
+      expect(environment.composer).toBe("Run these words");
+      const matching = { ...execution, spec: { ...execution.spec, request: "Run these words" } };
+      objective.projection = {
+        ...current,
+        work: { ...work, plan: { ...plan, basis_revision: "3" } },
+        executions: [matching],
+      };
+      await new Promise(requestAnimationFrame);
+      expect(environment.composer).toBe("Run these words");
+      objective.projection = { ...current, work, executions: [matching] };
+      await expect.poll(() => environment.objectiveSubmission).toBeNull();
+      await expect.element(field).toBeEnabled();
+      await expect.element(field).toHaveValue("");
+      expect(operation).toHaveBeenCalledOnce();
+      expect(objective.delivery).toBe("ready");
+      expect(objective.failure).toBeNull();
+    } finally {
+      await screen.unmount();
+      environment.dispose();
+    }
+  },
+);
+
 test("a refused run keeps the request and its words until the same card is admitted", async () => {
   const { screen, composer, environment, create, operation } = await mountCanvas();
   operation.mockImplementationOnce(async (input) => ({
     id: "refused",
+    profile,
     input,
     state: { kind: "refused", error: "conflict" },
   }));
@@ -399,12 +548,13 @@ test("a refused run keeps the request and its words until the same card is admit
   environment.dispose();
 });
 
-test.each(["pending", "refused"] as const)(
+test.each(["settled", "refused"] as const)(
   "a lost admission reply checks the same operation before a %s result",
   async (kind) => {
     const { screen, composer, environment, objective, create, operation } = await mountCanvas();
     operation.mockImplementationOnce(async (input) => ({
       id: "unconfirmed",
+      profile,
       input,
       state: { kind: "unknown" },
     }));
@@ -417,10 +567,21 @@ test.each(["pending", "refused"] as const)(
     await expect.element(check).toBeEnabled();
     await expect.element(composer).toHaveValue("Ask just once");
     expect(operation).toHaveBeenCalledOnce();
-    objective.operations.jobs.set("unconfirmed", {
-      id: "unconfirmed",
-      input: operation.mock.calls[0]![0],
-      state: kind === "pending" ? { kind, work: "objective" } : { kind, error: "conflict" },
+    const held = environment.objectiveSubmission!.operation!;
+    expect(held.id).toBe("unconfirmed");
+    expect(screen.getByRole("button", { name: "Cancel", exact: true }).query()).toBeNull();
+    refresh.mockImplementationOnce(async () => {
+      held.state =
+        kind === "settled"
+          ? {
+              kind,
+              response: {
+                version: 1,
+                profile,
+                reply: { kind: "projection", projection: objective.projection! },
+              },
+            }
+          : { kind, error: "conflict" };
     });
     await check.click();
     await expect.element(check).not.toBeInTheDocument();

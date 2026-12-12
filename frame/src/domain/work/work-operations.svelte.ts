@@ -8,11 +8,17 @@ import type {
 import { observe } from "$shared/lib/observe";
 import { commandId } from "./work-model";
 
-export type OperationObservation = {
-  id: string;
-  input: WorkOperationV1;
-  state: WorkOperationStateV1;
-};
+/** A held request can still read its final observation after it leaves the recent jobs list. */
+export class OperationObservation {
+  state = $state.raw<WorkOperationStateV1>({ kind: "unknown" });
+  constructor(
+    readonly profile: string,
+    readonly id: string,
+    readonly input: WorkOperationV1,
+  ) {
+    this.state = { kind: "pending", work: operationBasis(input).work };
+  }
+}
 function operationBasis(input: WorkOperationV1) {
   return input.kind === "read_public" || input.kind === "run" ? input.command : input.request;
 }
@@ -64,11 +70,7 @@ export class WorkOperations {
       else return null;
     }
     const id = commandId();
-    const job: OperationObservation = {
-      id,
-      input,
-      state: { kind: "pending", work: operationBasis(input).work },
-    };
+    const job = new OperationObservation(this.profile, id, input);
     this.jobs.set(id, job);
     this.submitting.add(id);
     const result = await this.received(() => commands.workOperation(this.profile, id, input), id);
@@ -121,8 +123,7 @@ export class WorkOperations {
                   state.response.reply.projection.work.profile === this.profile))
             : true;
     const admitted = matching ? state : { kind: "unknown" as const };
-    const observation = { ...job, state: admitted };
-    this.jobs.set(job.id, observation);
+    job.state = admitted;
     if (admitted.kind !== "pending") {
       await this.changed(work);
       if (admitted.kind !== "unknown") {
@@ -133,7 +134,7 @@ export class WorkOperations {
         );
       }
     }
-    return observation;
+    return job;
   }
   private poll(): Promise<void> {
     clearTimeout(this.timer);
