@@ -205,8 +205,11 @@ test("only a single link pasted onto the active canvas asks Work to add a card",
       .toEqual([
         [{ kind: "add", area: null, reference: { kind: "link", url, title: "youtu.be" } }],
       ]);
-    await expect.element(screen.getByText("That link could not be added.")).toBeVisible();
+    const refused = screen.getByText("That link could not be added.");
+    await expect.element(refused).toBeVisible();
     expect(screen.container.querySelectorAll(".media.video")).toHaveLength(1);
+    environment.snapshot = { ...environment.snapshot!, id: "00000000000000000000000005" };
+    await expect.poll(() => refused.query()).toBeNull();
   } finally {
     await screen.unmount();
     environment.dispose();

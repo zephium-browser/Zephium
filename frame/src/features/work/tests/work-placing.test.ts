@@ -44,7 +44,7 @@ function setup() {
     spot: () => ({ x: 100, y: 100 }),
     at: () => null,
   });
-  return { edits, placing };
+  return { edits, placing, session };
 }
 
 describe("appendDroppedFile", () => {
@@ -89,6 +89,18 @@ describe("CanvasPlacing", () => {
         },
       ]);
     }
+  });
+
+  it("does not report a rejected paste on the canvas loading next", async () => {
+    const { edits, placing, session } = setup();
+    const paste = placing.pasteLink({
+      clipboardData: { files: [], getData: () => "https://example.com/" },
+      preventDefault: vi.fn(),
+    } as unknown as ClipboardEvent);
+    session.loading = true;
+    await paste;
+    expect(edits).toEqual([]);
+    expect(placing.refused).toBeNull();
   });
 
   it("still refuses a scheme that is not http", async () => {

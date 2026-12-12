@@ -67,7 +67,7 @@ type Deps = {
  */
 export class CanvasPlacing {
   folderPending = $state(false);
-  refused = $state<"folder" | "link" | null>(null);
+  #refusal = $state.raw<{ kind: "folder" | "link"; current: () => boolean } | null>(null);
   #notice: ReturnType<typeof setTimeout> | undefined;
   #paste = 0;
   readonly #deps: Deps;
@@ -75,6 +75,10 @@ export class CanvasPlacing {
 
   constructor(deps: Deps) {
     this.#deps = deps;
+  }
+
+  get refused() {
+    return this.#refusal?.current() ? this.#refusal.kind : null;
   }
 
   #captureCanvas() {
@@ -125,9 +129,9 @@ export class CanvasPlacing {
 
   /** One quiet line, and it goes away on its own. */
   #refuse(kind: "folder" | "link") {
-    this.refused = kind;
+    this.#refusal = { kind, current: this.#captureCanvas() };
     clearTimeout(this.#notice);
-    this.#notice = setTimeout(() => (this.refused = null), 6000);
+    this.#notice = setTimeout(() => (this.#refusal = null), 6000);
   }
 
   /**
@@ -201,17 +205,11 @@ export class CanvasPlacing {
     if (!url || url.username || url.password || url.href.length > 4096) return;
     event.preventDefault();
     const request = ++this.#paste;
-    const session = this.#deps.session();
-    const project = session.snapshot?.id;
+    const here = this.#captureCanvas();
     const placed = await this.addLink(url.href).catch(() => false);
-    if (
-      request !== this.#paste ||
-      session !== this.#deps.session() ||
-      project !== session.snapshot?.id
-    )
-      return;
+    if (request !== this.#paste || !here()) return;
     if (!placed) this.#refuse("link");
-    else if (this.refused === "link") this.refused = null;
+    else if (this.refused === "link") this.#refusal = null;
   }
 
   /**
@@ -236,7 +234,7 @@ export class CanvasPlacing {
     return () => {
       this.#lifetime++;
       window.removeEventListener("zephium:work-paths-dropped", dropped);
-      this.#paste++;
+      this.#refusal = null;
       clearTimeout(this.#notice);
     };
   }
