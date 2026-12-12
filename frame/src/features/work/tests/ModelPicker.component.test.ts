@@ -89,6 +89,119 @@ test("the trigger is the model's mark and words, and the menu changes the model"
   await expect.element(screen.getByRole("button", { name: /Model: GPT-6 Sol/u })).toBeVisible();
 });
 
+async function startChoice() {
+  await page.viewport(1200, 800);
+  const from = "openai/gpt-6-luna";
+  const to = "openai/gpt-6-sol";
+  native.ready.mockImplementation(ready(true));
+  native.read.mockImplementation(async (profile: string) => ({ ...view(from), profile }));
+  native.choose.mockClear();
+  let save!: () => void;
+  native.choose.mockImplementationOnce(async () => {
+    await new Promise<void>((done) => (save = done));
+    return view(to, to);
+  });
+  const screen = await render(ModelPicker, { profile: PROFILE });
+  const trigger = screen.getByRole("button", { name: /Model: GPT-6 Luna/u });
+  await trigger.click();
+  await page.getByRole("option", { name: /GPT-6 Sol/u }).click();
+  await expect.poll(() => native.choose.mock.calls.length).toBe(1);
+  return { screen, trigger, save };
+}
+
+test("a saved choice updates the trigger without closing a reopened model search", async () => {
+  const { screen, trigger, save } = await startChoice();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
+  await trigger.click();
+  await expect.element(page.getByRole("listbox")).toHaveFocus();
+  await userEvent.keyboard("sonnet");
+  const field = page.getByRole("combobox", { name: "Search models" });
+  await expect.element(field).toHaveValue("sonnet");
+  save();
+  await expect.element(screen.getByRole("button", { name: /Model: GPT-6 Sol/u })).toBeVisible();
+  await expect.element(field).toHaveFocus();
+  await expect.element(field).toHaveValue("sonnet");
+});
+
+test.each(["profile change", "unmount"])(
+  "an effort queued behind a choice stops on %s",
+  async (end) => {
+    native.effort.mockClear();
+    native.effort.mockImplementation(async (profile: string, effort: WorkModelReasoning) => ({
+      ...view("openai/gpt-6-luna", null, effort),
+      profile,
+    }));
+    const { screen, save } = await startChoice();
+    await page.getByRole("button", { name: "Effort: Medium" }).click();
+    const slider = page.getByRole("slider", { name: "Effort" });
+    await expect.element(slider).toHaveFocus();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      slider.element().dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(slider.element().getAttribute("aria-valuetext")).toBe("Max");
+      expect(native.effort).not.toHaveBeenCalled();
+      if (end === "unmount") await screen.unmount();
+      else await screen.rerender({ profile: "another" });
+      save();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(native.effort).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      save();
+    }
+  },
+);
+
+test("a queued effort follows a saved choice once, at the last level requested", async () => {
+  native.effort.mockClear();
+  native.effort.mockImplementation(async (_profile: string, effort: WorkModelReasoning) =>
+    view("openai/gpt-6-sol", "openai/gpt-6-sol", effort),
+  );
+  const { screen, save } = await startChoice();
+  await page.getByRole("button", { name: "Effort: Medium" }).click();
+  await expect.element(page.getByRole("slider", { name: "Effort" })).toHaveFocus();
+  await userEvent.keyboard("{Home}{End}");
+  expect(native.effort).not.toHaveBeenCalled();
+  save();
+  const chosen = screen.getByRole("button", { name: /Model: GPT-6 Sol, Max effort/u });
+  await expect.element(chosen).toBeVisible();
+  expect(native.effort.mock.calls).toEqual([[PROFILE, "max"]]);
+  await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
+});
+
+test("an earlier effort failure leaves the next slider choice queued", async () => {
+  await page.viewport(1200, 800);
+  const model = "openai/gpt-6-luna";
+  native.ready.mockImplementation(ready(true));
+  native.read.mockResolvedValue(view(model));
+  native.effort.mockClear();
+  let refuse!: () => void;
+  native.effort.mockImplementationOnce(async () => {
+    await new Promise<void>((done) => (refuse = done));
+    throw new Error("offline");
+  });
+  native.effort.mockResolvedValueOnce(view(model, null, "max"));
+  const screen = await render(ModelPicker, { profile: PROFILE });
+  await screen.getByRole("button", { name: /Model: GPT-6 Luna/u }).click();
+  await page.getByRole("button", { name: "Effort: Medium" }).click();
+  await expect.element(page.getByRole("slider")).toHaveFocus();
+  await userEvent.keyboard("{Home}");
+  await expect.poll(() => native.effort.mock.calls.length).toBe(1);
+  await userEvent.keyboard("{End}");
+  expect(native.effort).toHaveBeenCalledTimes(1);
+  refuse();
+  await expect
+    .poll(() => native.effort.mock.calls)
+    .toEqual([
+      [PROFILE, "low"],
+      [PROFILE, "max"],
+    ]);
+  await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("slider")).toHaveAttribute("aria-valuetext", "Max");
+});
+
 test("the rail holds every provider, each with its own state", async () => {
   await page.viewport(1200, 800);
   native.ready.mockImplementation(ready(true));
