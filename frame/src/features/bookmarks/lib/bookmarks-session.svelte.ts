@@ -32,6 +32,8 @@ export class BookmarksSession {
   highlighted = $state<string | null>(null);
 
   private reads = 0;
+  /** Writes native has answered; a read begun after one already shows it. */
+  private settled = 0;
   private refreshPending = false;
   private searchTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -58,6 +60,9 @@ export class BookmarksSession {
   /** Applies a listing or results, unless a newer read has started since. */
   private async read(call: BookmarkCall) {
     const read = ++this.reads;
+    // What this read can already show: a write answered before it began is in
+    // native, so its reply needs no refresh.
+    const basis = this.settled;
     this.loading = true;
     const response = await this.call(call);
     if (read !== this.reads) return;
@@ -80,7 +85,10 @@ export class BookmarksSession {
     }
     if (this.refreshPending) {
       this.refreshPending = false;
-      if (response.kind === "listing" || response.kind === "results") await this.refresh();
+      // The read that landed covers every write it began after; an older read
+      // is refreshed so the settled write still shows.
+      if ((response.kind === "listing" || response.kind === "results") && basis !== this.settled)
+        await this.refresh();
     }
   }
 
@@ -124,6 +132,8 @@ export class BookmarksSession {
   }
 
   private refresh() {
+    // This read is the one a paused search would make: its query goes out once.
+    clearTimeout(this.searchTimer);
     return this.searching
       ? this.read({ kind: "search", query: this.query })
       : this.read({ kind: "list", folder: this.folder });
@@ -136,6 +146,7 @@ export class BookmarksSession {
       this.error = response.error;
       return false;
     }
+    this.settled += 1;
     // A pending navigation still owns the next view; refresh its destination.
     if (this.loading) this.refreshPending = true;
     else await this.refresh();
