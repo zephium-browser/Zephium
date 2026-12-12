@@ -105,6 +105,21 @@ describe("the picker's details", () => {
     expect(priceTier(null)).toBeNull();
   });
 
+  test("keeps a nonzero price off zero", () => {
+    // As native's cost line reads micro-dollars: two significant digits,
+    // so a cheap model never shows as free.
+    for (const [micros, expected] of [
+      [0, "$0"],
+      [1, "$0.000001"],
+      [4_000, "$0.004"],
+      [4_321, "$0.0043"],
+      [120_000, "$0.12"],
+      [999_999, "$1"],
+      [1_234_567, "$1.23"],
+    ] as const)
+      expect(dollars(micros), `${micros}`).toBe(expected);
+  });
+
   test("search finds models across providers by name, maker or id", () => {
     const view = models({ keys: { anthropic: "valid", open_ai: "valid" } });
     const { ready } = pickerGroups(view, "lead");

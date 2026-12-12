@@ -153,10 +153,14 @@ export function priceTier(price: WorkModelPrice | null | undefined): 1 | 2 | 3 |
   return 4;
 }
 
-/** Dollars per million tokens, as short as the number allows. */
+/** Dollars per million tokens, as short as the number allows: two
+ *  significant digits below a dollar, so a cheap model never reads as free. */
 export function dollars(micros: number): string {
+  if (micros === 0) return "$0";
   const value = micros / 1_000_000;
-  const digits = value >= 1 ? (Number.isInteger(value) ? 0 : 2) : value >= 0.1 ? 2 : 3;
+  let digits = 0;
+  if (value >= 1) digits = Number.isInteger(value) ? 0 : 2;
+  else for (let scaled = micros; digits < 6 && scaled < 10_000_000; scaled *= 10) digits += 1;
   return `$${value
     .toFixed(digits)
     .replace(/(\.\d*?)0+$/u, "$1")
