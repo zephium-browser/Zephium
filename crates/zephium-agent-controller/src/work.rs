@@ -7670,6 +7670,8 @@ pub enum AgentWorkFailure {
     Supervisor(AgentSupervisorRuntimeError),
     /// Durable audit delivery or acknowledgement was refused.
     Audit,
+    /// The Store confirmed that the initial claim or admission wrote nothing.
+    JournalAdmissionRefused,
     /// The successful extraction could not be admitted for durable publication.
     ArtifactPublication(AgentWorkJournalError),
     /// Native or provider resources could not prove terminal drain.

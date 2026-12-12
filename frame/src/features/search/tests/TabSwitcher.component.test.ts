@@ -203,3 +203,34 @@ test("the explicit switcher exposes New Tab as the selected keyboard grid option
     ]),
   );
 });
+
+test("the selected card is scrolled into view when the grid runs past its rows", async () => {
+  await page.viewport(1280, 720);
+  const many: TabSwitcherState = {
+    ...state,
+    selected: 20,
+    entries: Array.from({ length: 24 }, (_, index) => ({
+      tab_id: String(index),
+      title: `Tab ${index}`,
+      url_host: "example.test",
+      favicon: null,
+      preview_url: null,
+      active: index === 0,
+    })),
+  };
+  const screen = await render(TabSwitcher, { snapshot: many });
+  const row = screen.container.querySelector<HTMLElement>(".cards")!;
+  const card = screen.container.querySelector<HTMLElement>("#switcher-20")!;
+  // The grid is taller than the plate, so the chosen card starts below it.
+  expect(row.scrollHeight).toBeGreaterThan(row.clientHeight);
+  await vi.waitFor(() => {
+    const view = row.getBoundingClientRect();
+    const box = card.getBoundingClientRect();
+    expect(box.top).toBeGreaterThanOrEqual(view.top);
+    expect(box.bottom).toBeLessThanOrEqual(view.bottom);
+  });
+  expect(row.scrollTop).toBeGreaterThan(0);
+  // And choosing a card above scrolls back up to it.
+  await screen.rerender({ snapshot: { ...many, selected: 0 } });
+  await vi.waitFor(() => expect(row.scrollTop).toBe(0));
+});

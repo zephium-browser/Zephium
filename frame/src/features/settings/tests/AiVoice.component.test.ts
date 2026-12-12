@@ -96,3 +96,12 @@ test("with no engine on Windows the row says how to set one up", async () => {
   await shoot("none");
   await screen.unmount();
 });
+
+test("a system language hides only its own tag, not another script of it", async () => {
+  await page.viewport(900, 420);
+  native.status.mockResolvedValue(status({ languages: ["zh-CN"] }));
+  const screen = await render(VoiceRowStage);
+  await page.getByRole("button", { name: "Language" }).click();
+  await expect.element(page.getByRole("option", { name: "Chinese (Taiwan)" })).toBeVisible();
+  await screen.unmount();
+});

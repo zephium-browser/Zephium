@@ -9,6 +9,7 @@
     unitsToCredits,
   } from "$domain/account";
   import * as m from "$shared/i18n/messages";
+  import { isComposing } from "$shared/lib/keyboard";
   import Button from "$shared/ui/Button";
   import Field from "$shared/ui/Field";
   import SettingsRow from "$shared/ui/SettingsRow";
@@ -87,7 +88,7 @@
         maxlength={9}
         bind:value
         onkeydown={(event) => {
-          if (event.key === "Escape") editing = false;
+          if (event.key === "Escape" && !isComposing(event)) editing = false;
         }}
       />
       <div class="actions">

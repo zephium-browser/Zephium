@@ -175,6 +175,42 @@ test("close flushes a pending debounced write before allowing the window to clos
   expect(mocks.close).toBeNull();
 });
 
+test("a change seen while a write is pending is read once it settles", async () => {
+  const server = resourceTestServer("profile");
+  server.records.set("block", record());
+  mocks.call.mockImplementation(
+    async (_profile: string, call: ResourceCall) => (await server.call("profile", call)).response,
+  );
+  const owned = new OwnedObjects("profile");
+  await owned.start();
+  await owned.load(["block"]);
+  await vi.waitFor(() => expect(owned.get("block")?.revision).toBe("1"));
+  const notify = mocks.listen.mock.calls[0]![0];
+  // The write reaches native, but its reply is held while another host changes it.
+  let release!: () => void;
+  const answered = new Promise<void>((resolve) => (release = resolve));
+  mocks.call.mockImplementation(async (_profile: string, call: ResourceCall) => {
+    const reply = await server.call("profile", call);
+    if (call.kind === "mutate") await answered;
+    return reply.response;
+  });
+  owned.update("block", { kind: "list", style: "todo", items: [{ title: "Mine", done: true }] });
+  const saving = owned.flushAll();
+  await vi.waitFor(() =>
+    expect(mocks.call.mock.calls.filter(([, call]) => call.kind === "mutate")).toHaveLength(1),
+  );
+  const changed = structuredClone(server.records.get("block")!);
+  changed.revision = "3";
+  changed.draft.title = "Renamed elsewhere";
+  server.records.set("block", changed);
+  notify({ payload: { profile: "profile", kind: "object", id: "block", revision: "3" } });
+  release();
+  expect(await saving).toBe(true);
+  await vi.waitFor(() => expect(owned.get("block")?.title).toBe("Renamed elsewhere"));
+  expect(owned.get("block")?.revision).toBe("3");
+  owned.stop();
+});
+
 test("authoritative block events refresh the record and stale events cannot regress it", async () => {
   mocks.call.mockResolvedValue({ kind: "record", record: record() });
   const owned = new OwnedObjects("profile");

@@ -2,6 +2,7 @@
   import { extensions } from "$domain/extensions";
   import { tabs } from "$domain/tabs";
   import { webext } from "$domain/webext";
+  import * as m from "$shared/i18n/messages";
   import ExtensionActions from "./ExtensionActions.svelte";
   import ManageExtensions from "./ManageExtensions.svelte";
 
@@ -10,26 +11,26 @@
   const failureMessage = (reason: ReturnType<typeof extensions.failureReason>) => {
     switch (reason) {
       case "tab_discarded":
-        return "This tab is sleeping. Activate it before opening the extension.";
+        return m.webext_action_failed_tab_discarded();
       case "action_disabled":
-        return "This extension action is disabled on the current page.";
+        return m.webext_action_failed_action_disabled();
       case "popup_capacity_exceeded":
       case "capacity_exceeded":
-        return "Close the current extension popup and try again.";
+        return m.webext_action_failed_capacity();
       case "unsupported_platform":
-        return "This extension action is not supported on this platform.";
+        return m.webext_action_failed_unsupported_platform();
       case "shutting_down":
-        return "Extensions are unavailable while Zephium is closing.";
+        return m.webext_action_failed_shutting_down();
       case "runtime_superseded":
       case "runtime_unavailable":
       case "tab_unavailable":
       case "action_unavailable":
-        return "The extension changed. Try the action again.";
+        return m.webext_action_failed_runtime_changed();
       case "popup_unavailable":
-        return "This extension popup is unavailable.";
+        return m.webext_action_failed_popup_unavailable();
       case "invalid_request":
       case "native_admission_failed":
-        return "Zephium couldn't open this extension action.";
+        return m.webext_action_failed_invalid_request();
       case null:
         return "";
     }

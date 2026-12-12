@@ -66,6 +66,12 @@
   } = $props();
   let triggerElement = $state<HTMLButtonElement | null>(null);
   let material = $state<"opaque" | undefined>();
+  // The panel is portalled out of the trigger's tree, so the direction it
+  // reads in has to travel with it: keys and layout follow this.
+  let dir = $state<"ltr" | "rtl">("ltr");
+  $effect(() => {
+    if (triggerElement) dir = getComputedStyle(triggerElement).direction === "rtl" ? "rtl" : "ltr";
+  });
   // A menu that can express a choice keeps the mark column on every row, so
   // the labels do not step sideways as the choice moves.
   const choosing = (list: MenuEntry[]) =>
@@ -144,6 +150,7 @@
 
 <DropdownMenu.Root
   bind:open
+  {dir}
   onOpenChange={(open) => {
     if (open) material = menuMaterialFor(triggerElement);
     onopenchange?.(open);
