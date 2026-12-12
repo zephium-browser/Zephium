@@ -543,7 +543,6 @@ export class NoteSession {
     const note = this.note!;
     const edits = this.#edits;
     const markdown = this.#read();
-    const epoch = this.#epoch;
     const document = this.#document;
     this.saveState = "saving";
     const work = (async (): Promise<boolean> => {
@@ -580,9 +579,9 @@ export class NoteSession {
           this.saveState = "conflict";
           return false;
         case "error":
-          return this.#failed(result.error, epoch);
+          return this.#failed(result.error, this.#epoch);
         default:
-          return this.#failed("unavailable", epoch);
+          return this.#failed("unavailable", this.#epoch);
       }
     })();
     this.#writing = work;
