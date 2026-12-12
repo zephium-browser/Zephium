@@ -75,6 +75,21 @@ test("the access summary opens the site editor from the keyboard", async () => {
   await expect.element(button).toHaveFocus();
 });
 
+test("closing the site editor after disabling the extension focuses More", async () => {
+  const screen = await render(ExtensionRow, { extension: extension() });
+  const button = page.getByRole("button", { name: /Sites Dark Reader can use/u });
+  await button.click();
+  await page.getByRole("menuitemcheckbox", { name: "On specific sites…" }).click();
+  const field = page.getByRole("textbox", { name: "Add site" });
+  await expect.element(field).toHaveFocus();
+  await screen.rerender({ extension: extension({ enabled: false }) });
+  await expect.element(button).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(field).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "More for Dark Reader" })).toHaveFocus();
+  expect(actions.setAccess).not.toHaveBeenCalled();
+});
+
 test("an extension that does not request site access has no access menu", async () => {
   render(ExtensionRow, { extension: extension({ site_scoped: false }) });
   await expect

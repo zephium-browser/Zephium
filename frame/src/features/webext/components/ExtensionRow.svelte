@@ -100,7 +100,9 @@
   }
 
   function closeEditor() {
-    const trigger = row?.querySelector<HTMLButtonElement>(`.${editor}`);
+    const trigger =
+      row?.querySelector<HTMLButtonElement>(`.${editor}`) ??
+      row?.querySelector<HTMLButtonElement>(".more");
     editor = null;
     accessFailure = null;
     if (document.activeElement === document.body || row?.contains(document.activeElement)) {
