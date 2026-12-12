@@ -820,6 +820,8 @@
     return () => window.removeEventListener("zephium:work-tool", toolAsked);
   });
   let attachKind = $state<AttachKind>("tabs");
+  // Closing and reopening even the same kind starts a different form.
+  const attachmentForm = $derived({ panel, kind: attachKind });
   let objectivePending = $state(false);
   let composerElement = $state<HTMLElement>();
   let composerSurface = $state<HTMLElement>();
@@ -2019,7 +2021,7 @@
   async function attachResources(ids: string[]) {
     const current = session.captureWork();
     for (const resource of ids) {
-      if (!current()) return;
+      if (!current()) return false;
       if (
         snapshot?.elements.some(
           (e) => e.reference.kind === "resource" && e.reference.resource === resource,
@@ -2033,9 +2035,15 @@
           area: null,
         }))
       )
-        break;
+        return false;
     }
-    if (current()) panel = null;
+    return current();
+  }
+  async function closeAfterPlacement(placement: Promise<boolean>) {
+    const form = attachmentForm;
+    const placed = await placement;
+    if (placed && form === attachmentForm) panel = null;
+    return placed;
   }
   /** A new note joins the canvas and opens over it, ready to write in. */
   async function createNote() {
@@ -2453,20 +2461,9 @@
     bind:kind={attachKind}
     {busy}
     folderPending={placing.folderPending}
-    onaddlink={(raw: string) =>
-      placing.addLink(raw).then((placed) => {
-        if (placed) panel = null;
-        return placed;
-      })}
-    onaddfolder={(path: string) =>
-      placing.addFolder(path).then((placed) => {
-        if (placed) panel = null;
-        return placed;
-      })}
-    onchoosefolder={() =>
-      void placing.chooseFolder().then((placed) => {
-        if (placed) panel = null;
-      })}
+    onaddlink={(raw: string) => closeAfterPlacement(placing.addLink(raw))}
+    onaddfolder={(path: string) => closeAfterPlacement(placing.addFolder(path))}
+    onchoosefolder={() => void closeAfterPlacement(placing.chooseFolder())}
     >{#snippet picker()}<WorkTabPicker
         {tabs}
         {openTabs}
@@ -2485,7 +2482,7 @@
           element.reference.kind === "resource" ? [element.reference.resource] : [],
         ) ?? []}
         pending={busy}
-        onattach={(ids) => void attachResources(ids)}
+        onattach={(ids) => void closeAfterPlacement(attachResources(ids))}
       />{/snippet}</AttachPanel
   >{/snippet}
 {#snippet notesList(back: () => void)}{#if notes}<NotePanel

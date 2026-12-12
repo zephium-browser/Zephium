@@ -71,7 +71,7 @@ const thumbnailRecord = {
   },
 };
 
-async function workspace(pictured: boolean) {
+async function workspace(pictured: boolean, library: { id: string; title: string }[] = []) {
   await page.viewport(1200, 800);
   const snapshot: WorkEnvironmentSnapshot = {
     version: 1,
@@ -125,7 +125,7 @@ async function workspace(pictured: boolean) {
   }));
   native.resource.mockImplementation(async (_profile: string, call: { kind: string }) => ({
     profile,
-    response: call.kind === "get" ? thumbnailRecord : { kind: "page", items: [], next: null },
+    response: call.kind === "get" ? thumbnailRecord : { kind: "page", items: library, next: null },
   }));
   native.admit.mockImplementation(
     async (_profile: string, _environment: string, element: string) => {
@@ -203,3 +203,68 @@ test("a pasted video link asks for the poster its video host serves, once, and d
   await screen.unmount();
   environment.dispose();
 });
+
+test("a refused picture stays selected for another attempt", async () => {
+  const { screen, environment } = await workspace(true, [{ id: "cover", title: "cover.png" }]);
+  try {
+    const edit = vi
+      .spyOn(environment, "edit")
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const add = screen.getByRole("button", { name: "Add to canvas", exact: true }).first();
+    await add.click();
+    await page.getByRole("button", { name: "Images", exact: true }).click();
+    const image = page.getByRole("checkbox", { name: /cover\.png/u });
+    await image.click();
+    const confirm = page.getByRole("button", { name: "Add to Work (1)" });
+    await confirm.click();
+    await expect.poll(() => edit.mock.calls.length).toBe(1);
+    expect(add.element().getAttribute("aria-expanded")).toBe("true");
+    await expect.element(image).toBeChecked();
+    await confirm.click();
+    await expect.element(add).toHaveAttribute("aria-expanded", "false");
+    expect(edit).toHaveBeenCalledTimes(2);
+  } finally {
+    await screen.unmount();
+    environment.dispose();
+  }
+});
+
+test.each(["unchanged", "folders", "reopened"])(
+  "a link finishing closes only its own form (%s)",
+  async (next) => {
+    const { screen, environment } = await workspace(true);
+    try {
+      let finish!: (placed: boolean) => void;
+      vi.spyOn(environment, "flushView").mockResolvedValue(true);
+      const edit = vi
+        .spyOn(environment, "edit")
+        .mockImplementationOnce(() => new Promise<boolean>((resolve) => (finish = resolve)));
+      const add = screen.getByRole("button", { name: "Add to canvas", exact: true }).first();
+      await add.click();
+      await page.getByRole("button", { name: "Links", exact: true }).click();
+      const link = page.getByPlaceholder("Paste a link");
+      await link.fill("https://example.com/notes");
+      await page.getByRole("button", { name: "Add", exact: true }).click();
+      await expect.poll(() => edit.mock.calls.length).toBe(1);
+      const folder = page.getByPlaceholder("Paste a folder path");
+      if (next === "folders") {
+        await page.getByRole("button", { name: "Folders", exact: true }).click();
+        await folder.fill("Project notes");
+      } else if (next === "reopened") {
+        await add.click();
+        await expect.element(link).not.toBeInTheDocument();
+        await add.click();
+        await link.fill("https://example.com/next");
+      }
+      finish(true);
+      await new Promise((done) => requestAnimationFrame(done));
+      expect(add.element().getAttribute("aria-expanded")).toBe(String(next !== "unchanged"));
+      if (next === "folders") await expect.element(folder).toHaveValue("Project notes");
+      if (next === "reopened") await expect.element(link).toHaveValue("https://example.com/next");
+    } finally {
+      await screen.unmount();
+      environment.dispose();
+    }
+  },
+);
