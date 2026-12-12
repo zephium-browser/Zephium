@@ -3049,6 +3049,7 @@
   "download_dismiss": "Descartar",
   "download_open_named": "Abrir {name}",
   "notice_link_copied": "Enlace copiado",
+  "notice_tab_reopen_unconfirmed": "Reapertura de pestaña sin confirmar",
   "navigation_error_title": "No se puede abrir {host}",
   "navigation_error_insecure_title": "{host} no es una conexión segura",
   "navigation_error_offline": "No tienes conexión a Internet. Comprueba tu Wi-Fi o tu red, y vuelve a intentarlo.",

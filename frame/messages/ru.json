@@ -3049,6 +3049,7 @@
   "download_dismiss": "Скрыть",
   "download_open_named": "Открыть {name}",
   "notice_link_copied": "Ссылка скопирована",
+  "notice_tab_reopen_unconfirmed": "Повторное открытие вкладки не подтверждено",
   "navigation_error_title": "Не удалось открыть {host}",
   "navigation_error_insecure_title": "Соединение с {host} не защищено",
   "navigation_error_offline": "Нет подключения к интернету. Проверьте Wi-Fi или сеть и попробуйте еще раз.",

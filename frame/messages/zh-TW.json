@@ -3049,6 +3049,7 @@
   "download_dismiss": "關閉",
   "download_open_named": "開啟 {name}",
   "notice_link_copied": "已拷貝連結",
+  "notice_tab_reopen_unconfirmed": "無法確認分頁是否已重新開啟",
   "navigation_error_title": "無法開啟 {host}",
   "navigation_error_insecure_title": "{host} 不是安全的連線",
   "navigation_error_offline": "你目前沒有連上網際網路。請檢查 Wi-Fi 或網路連線，然後再試一次。",

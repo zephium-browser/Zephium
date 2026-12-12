@@ -1,9 +1,13 @@
 import { tick } from "svelte";
 import { tabs } from "$domain/tabs";
+import * as notices from "$session/notice.svelte";
+import * as m from "$shared/i18n/messages";
 import { IS_MAC } from "$shared/platform";
 
+const scope = () => JSON.stringify([tabs.profile()?.id, tabs.activeSpaceId()]);
+
 /** Undo belongs to the tab buttons only. Editors and page views keep their own history. */
-export function undoTabClose(event: KeyboardEvent) {
+export async function undoTabClose(event: KeyboardEvent) {
   const primary = IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   if (
     !primary ||
@@ -19,14 +23,17 @@ export function undoTabClose(event: KeyboardEvent) {
   )
     return;
   event.preventDefault();
-  void tabs.reopen();
+  const origin = scope();
+  const { outcome } = await tabs.reopen();
+  if ((outcome === "failed" || outcome === "rejected") && scope() === origin) {
+    notices.show(m.notice_tab_reopen_unconfirmed(), "warning");
+  }
 }
 
 const shownRows = "[data-zephium-tab-id]:not(.hidden, .hidden *)";
 
 /** The native snapshot may change before the old rows leave the DOM. */
 export function tabFocus() {
-  const scope = () => JSON.stringify([tabs.profile()?.id, tabs.activeSpaceId()]);
   let origin: string | undefined;
 
   function remember() {
@@ -45,7 +52,12 @@ export function tabFocus() {
       return;
     const row = focused.closest<HTMLElement>(shownRows);
     if (!row || tabs.tabs().some((tab) => tab.id === row.dataset.zephiumTabId)) return;
-    const index = [...list.querySelectorAll(shownRows)].indexOf(row);
+    // A folder can fold or a split can dissolve along with the closed row.
+    const rows = [...list.querySelectorAll<HTMLElement>(shownRows)];
+    const index = rows.indexOf(row);
+    const candidates = [...rows.slice(index + 1), ...rows.slice(0, index).reverse()].map(
+      (entry) => entry.dataset.zephiumTabId,
+    );
     const previous = origin;
     void tick().then(() => {
       if (
@@ -55,10 +67,20 @@ export function tabFocus() {
         document.activeElement !== document.body
       )
         return;
-      const buttons = list.querySelectorAll<HTMLButtonElement>(
-        `${shownRows} > :is(.tab-open, .rail-item)`,
+      const remaining = new Map(
+        [...list.querySelectorAll<HTMLElement>(shownRows)].map((entry) => [
+          entry.dataset.zephiumTabId,
+          entry,
+        ]),
       );
-      buttons[Math.min(index, buttons.length - 1)]?.focus({ preventScroll: true });
+      for (const id of candidates) {
+        const button = remaining
+          .get(id)
+          ?.querySelector<HTMLButtonElement>(":scope > :is(.tab-open, .rail-item)");
+        if (!button) continue;
+        button.focus({ preventScroll: true });
+        break;
+      }
     });
   }
 

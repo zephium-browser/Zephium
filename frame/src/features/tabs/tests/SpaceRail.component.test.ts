@@ -9,12 +9,14 @@ import { IS_MAC } from "$shared/platform";
 import { uiCommands } from "$domain/ui-commands";
 import { surface } from "$domain/surface";
 import * as sidebar from "$session/sidebar-mode.svelte";
+import * as notices from "$session/notice.svelte";
 import TabRail from "../components/TabRail.svelte";
 import * as requests from "../lib/space-requests.svelte";
 
 const switched = vi.hoisted((): string[] => []);
 const openTab = vi.hoisted(() => vi.fn());
 const runCommand = vi.hoisted(() => vi.fn());
+const acknowledge = vi.hoisted(() => vi.fn());
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -23,6 +25,11 @@ vi.mock("$shared/ipc/bindings", async () => {
     tabsBootstrap: async () => {},
     tabsOpen: openTab.mockImplementation(ok),
     runCommand: runCommand.mockImplementation(ok),
+    operationStatus: async (operation_id) => ({
+      state: "processed",
+      disposition: { operation_id, outcome: "no_op", reason: "state_unchanged" },
+    }),
+    operationAcknowledge: acknowledge.mockResolvedValue(true),
     sidebarSetHidden: async () => {},
     sidebarPeek: async () => {},
     sidebarSetWidth: async () => {},
@@ -40,6 +47,8 @@ vi.mock("$shared/ipc/bindings", async () => {
 afterEach(() => {
   openTab.mockClear();
   runCommand.mockClear();
+  acknowledge.mockClear();
+  notices.dismiss(notices.notice()?.id ?? 0);
   switched.length = 0;
   sidebar.setMode("default");
   tabs.dispose();
@@ -67,26 +76,44 @@ async function rail() {
   return render(TabRail, { entries: open, onSelect: () => {} });
 }
 
-test("Undo is local to tab controls in the rail and tolerates a failed request", async () => {
+function undo(
+  screen: Awaited<ReturnType<typeof rail>>,
+  selector = "[data-zephium-tab-id] .rail-item",
+) {
+  const target = screen.container.querySelector<HTMLButtonElement>(selector)!;
+  target.focus();
+  return target.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "z",
+      metaKey: IS_MAC,
+      ctrlKey: !IS_MAC,
+      cancelable: true,
+      bubbles: true,
+    }),
+  );
+}
+
+test.each(["transport", "rejected"])(
+  "Undo reports a %s failure once from a focused tab",
+  async (failure) => {
+    const screen = await rail();
+    if (failure === "transport") runCommand.mockRejectedValueOnce(new Error("unavailable"));
+    else runCommand.mockResolvedValueOnce({ accepted: false, operation_id: null });
+    expect(undo(screen, ".rail-new")).toBe(true);
+    expect(undo(screen)).toBe(false);
+    await expect.poll(() => notices.notice()?.text).toBe("Couldn’t confirm the tab reopened");
+    expect(runCommand).toHaveBeenCalledExactlyOnceWith("tab.reopen");
+    expect(tabs.tabs().map((tab) => tab.id)).toEqual(["a"]);
+  },
+);
+
+test("Undo stays silent when native reports an empty closed tab history", async () => {
   const screen = await rail();
-  const press = (selector: string) => {
-    const target = screen.container.querySelector<HTMLButtonElement>(selector)!;
-    target.focus();
-    return target.dispatchEvent(
-      new KeyboardEvent("keydown", {
-        key: "z",
-        metaKey: IS_MAC,
-        ctrlKey: !IS_MAC,
-        cancelable: true,
-        bubbles: true,
-      }),
-    );
-  };
-  runCommand.mockRejectedValueOnce(new Error("unavailable"));
-  expect(press(".rail-new")).toBe(true);
-  expect(press("[data-zephium-tab-id] .rail-item")).toBe(false);
-  expect(runCommand).toHaveBeenCalledExactlyOnceWith("tab.reopen");
-  expect(tabs.tabs().map((tab) => tab.id)).toEqual(["a"]);
+  const operation_id = "00000000000000ef";
+  runCommand.mockResolvedValueOnce({ accepted: true, operation_id });
+  expect(undo(screen)).toBe(false);
+  await vi.waitFor(() => expect(acknowledge).toHaveBeenCalledWith(operation_id));
+  expect(notices.notice()).toBeNull();
 });
 
 test("the spaces button leads the rail and the new tab button follows the last tab", async () => {

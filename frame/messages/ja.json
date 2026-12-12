@@ -3049,6 +3049,7 @@
   "download_dismiss": "閉じる",
   "download_open_named": "{name} を開く",
   "notice_link_copied": "リンクをコピーしました",
+  "notice_tab_reopen_unconfirmed": "タブを開き直せたか確認できません",
   "navigation_error_title": "{host} を開けません",
   "navigation_error_insecure_title": "{host} は安全な接続ではありません",
   "navigation_error_offline": "インターネットに接続されていません。Wi-Fi またはネットワークを確認して、もう一度お試しください。",

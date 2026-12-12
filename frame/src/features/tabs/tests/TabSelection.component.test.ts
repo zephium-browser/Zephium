@@ -214,6 +214,23 @@ test("closing before a folded folder skips its hidden rows", async () => {
   expect(document.activeElement).toBe(button("c"));
 });
 
+test("when the active tab's folder folds away, focus follows the next surviving tab", async () => {
+  const nodes: SidebarNodeView[] = [
+    { id: "folder", parent_id: null, section: "today", kind: { type: "folder", name: "Folder" } },
+    { id: "b", parent_id: "folder", section: "today", kind: { type: "tab", tab_id: "b" } },
+    { id: "a", parent_id: "folder", section: "today", kind: { type: "tab", tab_id: "a" } },
+    { id: "c", parent_id: null, section: "today", kind: { type: "tab", tab_id: "c" } },
+    { id: "d", parent_id: null, section: "today", kind: { type: "tab", tab_id: "d" } },
+  ];
+  const { screen, row, button, remove } = await list({ nodes });
+  await screen.getByRole("button", { name: "Folder" }).click();
+  expect(row("b").classList.contains("hidden")).toBe(false);
+  row("a").querySelector<HTMLButtonElement>(".tab-close")!.focus();
+  await remove("a", { active: "c" });
+  expect(row("b").classList.contains("hidden")).toBe(true);
+  expect(document.activeElement).toBe(button("c"));
+});
+
 test("a delayed tab removal leaves the newly focused editor alone", async () => {
   const { screen, row, remove } = await list();
   const close = row("b").querySelector<HTMLButtonElement>(".tab-close")!;
