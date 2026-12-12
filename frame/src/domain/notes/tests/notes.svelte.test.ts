@@ -395,3 +395,25 @@ test("a save keeps the list's order unless the note has moved in it", async () =
   await settle(1300);
   expect(session.items.map((item) => item.title)).toEqual(["Older", "Newer"]);
 });
+
+test("the newest external refresh wins even when the first reply arrives first", async () => {
+  const session = await started();
+  const note = server.seed("# First\n");
+  await session.open(note.id);
+  const releases: Array<() => void> = [];
+  host.call = async (profile, call) => {
+    const reply = await server.call(profile, call);
+    if (call.kind === "get") await new Promise<void>((done) => releases.push(done));
+    return reply;
+  };
+  server.editOnDisk(note.id, "# Second\n");
+  await settle(10);
+  server.editOnDisk(note.id, "# Third\n");
+  await settle(10);
+  expect(releases).toHaveLength(2);
+  releases[0]!();
+  await settle(10);
+  releases[1]!();
+  await settle(10);
+  expect(session.note?.source).toBe("# Third\n");
+});
