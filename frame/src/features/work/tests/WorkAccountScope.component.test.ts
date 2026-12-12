@@ -15,6 +15,18 @@ vi.mock("$shared/ipc/bindings", async () => {
 const profile = "00000000000000000000000001";
 const tabElement = "00000000000000000000000004";
 
+function confirmInputMethod(field: Element) {
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    const enter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      ...composition,
+      bubbles: true,
+      cancelable: true,
+    });
+    expect(field.dispatchEvent(enter)).toBe(true);
+  }
+}
+
 test("Enter in tab search leaves the draft for the composer to send", async () => {
   const { screen, composer, environment, create, run } = await mountCanvas();
   try {
@@ -22,13 +34,7 @@ test("Enter in tab search leaves the draft for the composer to send", async () =
     await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
     const search = screen.getByRole("searchbox", { name: "Search tabs" });
     await search.fill("Sprint");
-    const composing = new KeyboardEvent("keydown", {
-      key: "Enter",
-      isComposing: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    expect(search.element().dispatchEvent(composing)).toBe(true);
+    confirmInputMethod(search.element());
     await userEvent.keyboard("{Enter}");
     await environment.flushComposer();
     expect(create).not.toHaveBeenCalled();
@@ -37,6 +43,9 @@ test("Enter in tab search leaves the draft for the composer to send", async () =
 
     await userEvent.keyboard("{Escape}");
     await composer.click();
+    confirmInputMethod(composer.element());
+    await environment.flushComposer();
+    expect(create).not.toHaveBeenCalled();
     await userEvent.keyboard("{Enter}");
     await expect.poll(() => run.mock.calls.length).toBe(1);
     expect(create.mock.calls.map(([text]) => text)).toEqual(["Not ready to send"]);

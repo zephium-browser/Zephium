@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { TabView } from "$shared/ipc/bindings";
+  import { isComposing } from "$shared/lib/keyboard";
   import FavIcon from "$shared/ui/FavIcon";
   import { favicons } from "$domain/favicons";
   import Button from "$shared/ui/Button";
@@ -89,7 +90,7 @@
     bind:value={query}
     placeholder={m.work_env_search_tabs()}
     onkeydown={(event) => {
-      if (event.key === "Enter" && !event.isComposing) event.preventDefault();
+      if (event.key === "Enter" && !isComposing(event)) event.preventDefault();
     }}
   />
   <ul>

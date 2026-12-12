@@ -4,6 +4,7 @@
   import { keymap } from "$domain/keymap";
   import { uiCommands } from "$domain/ui-commands";
   import { acceleratorKeys } from "$shared/lib/accelerator";
+  import { isComposing } from "$shared/lib/keyboard";
   import { IS_MAC } from "$shared/platform";
   import { ArrowUp02Icon, Mic01Icon } from "../../lib/icons";
   import * as m from "$shared/i18n/messages";
@@ -159,7 +160,7 @@
     return keys.length ? `${m.voice_start()} (${keys.join(IS_MAC ? "" : "+")})` : m.voice_start();
   });
   function keydown(event: KeyboardEvent) {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey && !isComposing(event)) {
       event.preventDefault();
       submit();
     }
