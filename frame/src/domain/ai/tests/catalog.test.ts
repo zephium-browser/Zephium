@@ -93,6 +93,7 @@ describe("the picker's details", () => {
     expect(contextSize(1_050_000)).toBe("1M");
     expect(contextSize(200_000)).toBe("200K");
     expect(contextSize(131_072)).toBe("128K");
+    expect(contextSize(128_000)).toBe("128K");
     expect(dollars(2_000_000)).toBe("$2");
     expect(dollars(1_320_000)).toBe("$1.32");
     expect(dollars(100_000)).toBe("$0.1");
