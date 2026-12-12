@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { flushSync } from "svelte";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import type { RuntimeStatus, UpdateStatus } from "$shared/ipc/bindings";
@@ -226,4 +227,33 @@ test("a profile only a restart can trust raises a pill that restarts Zephium", a
   expect(native.appRelaunch).toHaveBeenCalledOnce();
   expect(native.relaunch).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: /dismiss|close/i }).query()).toBeNull();
+});
+
+test("a passing notice leaves under reduced motion too", async () => {
+  document.documentElement.dataset.reduceMotion = "true";
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await start({ state: "upToDate" }, { "notice.seen-version": "1.0.0" });
+    const screen = await render(UpdateCards);
+    flushSync();
+    expect(screen.container.querySelector(".update-stack")).not.toBeNull();
+    expect(screen.container.querySelector(".expiry")).toBeNull();
+    const card = screen.container.querySelector(".sidebar-card")!;
+    card.dispatchEvent(new PointerEvent("pointerenter"));
+    flushSync();
+    await vi.advanceTimersByTimeAsync(13000);
+    expect(native.settingSet).not.toHaveBeenCalled();
+    card.dispatchEvent(new PointerEvent("pointerleave"));
+    flushSync();
+    for (let step = 0; step < 30 && !native.settingSet.mock.calls.length; step += 1) {
+      await vi.advanceTimersByTimeAsync(500);
+      flushSync();
+    }
+    expect(native.settingSet).toHaveBeenCalledWith("notice.seen-version", "1.0.1");
+    flushSync();
+    expect(screen.container.querySelector(".update-stack")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    delete document.documentElement.dataset.reduceMotion;
+  }
 });

@@ -11,6 +11,7 @@
   } from "@hugeicons/core-free-icons";
   import Unlink02Icon from "@hugeicons/core-free-icons/Unlink02Icon";
   import * as m from "$shared/i18n/messages";
+  import { isComposing } from "$shared/lib/keyboard";
   import { BLOCKS, activeBlock } from "../../lib/editor/blocks";
   import { toggleChecklist } from "../../lib/editor/behaviour";
   import { MARKS, markActive } from "../../lib/editor/marks";
@@ -159,11 +160,10 @@
         placeholder={m.note_link_placeholder()}
         aria-label={m.note_link()}
         onkeydown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            linking = false;
-            editor.commands.focus();
-          }
+          if (event.key !== "Escape" || isComposing(event)) return;
+          event.preventDefault();
+          linking = false;
+          editor.commands.focus();
         }}
       />
       {#if active.link}<button

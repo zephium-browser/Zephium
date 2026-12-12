@@ -130,3 +130,56 @@ test("the words the latest deltas brought are split off the end to ink in", () =
     { kind: "fresh", text: "three", key: 8 },
   ]);
 });
+
+test("a link definition names a link without becoming words of its own", () => {
+  const delta = "[docs]: https://example.com";
+  expect(parse(`Hello.\n\n${delta}`, [{ at: 1, length: delta.length }])).toEqual(parse("Hello."));
+  const tree = parse('See [docs].\n\n[docs]: https://example.com/guide "Guide"');
+  expect(tree).toEqual([
+    {
+      kind: "paragraph",
+      children: [
+        { kind: "text", text: "See " },
+        {
+          kind: "link",
+          href: "https://example.com/guide",
+          children: [{ kind: "text", text: "docs" }],
+        },
+        { kind: "text", text: "." },
+      ],
+    },
+  ]);
+});
+
+test("a task item keeps its box on the line of its words", () => {
+  const tight = parse("- [ ] first\n- [x] second");
+  // A loose list already wrote the box inside the paragraph; a tight one now matches it.
+  expect(tight).toEqual(parse("- [ ] first\n\n- [x] second"));
+  expect(tight).toEqual([
+    {
+      kind: "list",
+      ordered: false,
+      start: 1,
+      items: [
+        [
+          {
+            kind: "paragraph",
+            children: [
+              { kind: "text", text: "[ ] " },
+              { kind: "text", text: "first" },
+            ],
+          },
+        ],
+        [
+          {
+            kind: "paragraph",
+            children: [
+              { kind: "text", text: "[x] " },
+              { kind: "text", text: "second" },
+            ],
+          },
+        ],
+      ],
+    },
+  ]);
+});

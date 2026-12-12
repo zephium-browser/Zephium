@@ -15,7 +15,12 @@ const FRAME =
 /** A picture's address asking for the copy `width` CSS pixels wide, as sharp as the screen shows it. */
 export function thumbSrc(url: string, width: number): string {
   if (!MEDIA.test(url) || FRAME.test(url)) return url;
-  return `${url}${url.includes("?") ? "&" : "?"}w=${pixelsOf(width)}`;
+  const at = `w=${pixelsOf(width)}`;
+  // The address may already ask for a width (mediaUrl writes one): native reads
+  // the first, so the size shown replaces it instead of being appended behind.
+  return /[?&]w=/u.test(url)
+    ? url.replace(/([?&])w=[^&]*/u, `$1${at}`)
+    : `${url}${url.includes("?") ? "&" : "?"}${at}`;
 }
 const pixelsOf = (width: number) =>
   Math.ceil(width * Math.min(2, globalThis.devicePixelRatio || 1));

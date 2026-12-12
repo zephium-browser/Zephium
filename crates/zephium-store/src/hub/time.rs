@@ -314,11 +314,17 @@ impl Hub {
         if self.recovery_required.is_some() || days == 0 || days > MAX_REPORT_BUCKETS {
             return Err(invalid_data("invalid focus query"));
         }
+        // The window end is derived from a caller-supplied day. Reject one
+        // that cannot be represented instead of overflowing: release builds
+        // keep overflow checks on and abort on panic.
+        let until_day = from_day
+            .checked_add(i64::from(days))
+            .ok_or_else(|| invalid_data("invalid focus query"))?;
         let mut statement = self.meta.prepare_cached(
             "SELECT day, sum(focused_ms), count(*), sum(completed) FROM focus_sessions
              WHERE day >= ?1 AND day < ?2 GROUP BY day ORDER BY day",
         )?;
-        let rows = statement.query_map(params![from_day, from_day + i64::from(days)], |row| {
+        let rows = statement.query_map(params![from_day, until_day], |row| {
             Ok(FocusDay {
                 day: row.get(0)?,
                 focused_ms: row.get(1)?,
@@ -586,6 +592,19 @@ mod tests {
             .unwrap();
         assert_eq!(report.buckets[0].browse_ms, 1_000);
         assert_eq!(report.buckets[1].browse_ms, 0);
+    }
+
+    #[test]
+    fn a_focus_day_window_that_would_overflow_is_refused() {
+        let (mut hub, _profile) = hub();
+        // A public store call refuses an out-of-range window; it must not
+        // abort the process from an arithmetic overflow.
+        assert!(hub.focus_days(i64::MAX, 1).is_err());
+        // The last representable window still answers normally.
+        assert!(hub
+            .focus_days(i64::MAX - i64::from(MAX_REPORT_BUCKETS), MAX_REPORT_BUCKETS)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

@@ -153,12 +153,29 @@ export const releaseSite = (site: string) => settle(commands.essentialsRelease(s
 /** Names the focused profile, which is who the browser greets. */
 export const renameProfile = (name: string) => settle(commands.profileRename(name));
 
-/** A tab pairs with the active one, so it must exist and not already be it. */
-export const canSplitWith = (id: string) =>
-  state.tabs.length > 1 && state.active !== null && state.active !== id;
+/** Native `MAX_VISIBLE_PANES`: the most panes one split can hold. */
+const MAX_VISIBLE_PANES = 8;
+
+/** A browser-owned page (Settings, Extensions, page source) is no split pane. */
+const browserOwned = (tab: TabView | undefined) =>
+  tab?.content === "settings" || tab?.content === "extensions" || tab?.content === "source";
+
+/** A tab pairs with the active one only where native admits the split: both
+ *  are ordinary pages, the tab is not already a pane, and the split has room
+ *  for it. Native checks each action again. */
+export const canSplitWith = (id: string) => {
+  const active = state.active;
+  if (active === null || active === id) return false;
+  const current = state.tabs.find((tab) => tab.id === active);
+  const target = state.tabs.find((tab) => tab.id === id);
+  if (current === undefined || target === undefined) return false;
+  if (browserOwned(current) || browserOwned(target)) return false;
+  const panes = state.split_group?.members ?? [];
+  return !panes.includes(id) && panes.length < MAX_VISIBLE_PANES;
+};
 
 /** A new tab has nothing to pair, so split stays unavailable until it loads. */
-export const canSplitActive = () => state.tabs.length > 1 && (activeTab()?.url ?? null) !== null;
+export const canSplitActive = () => state.tabs.some((tab) => canSplitWith(tab.id));
 
 // Native holds the authoritative menu target; this mirror exists only so the
 // clipboard action can resolve a URL privileged chrome already projects.

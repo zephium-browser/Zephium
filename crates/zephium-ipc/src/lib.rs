@@ -909,9 +909,11 @@ impl HistoryCall {
                 query.len() <= MAX_HISTORY_QUERY_BYTES
                     && *limit > 0
                     && *limit <= MAX_HISTORY_PAGE_LIMIT
-                    && before
-                        .as_ref()
-                        .is_none_or(|cursor| cursor.parse::<i64>().is_ok_and(|id| id > 0))
+                    && before.as_ref().is_none_or(|cursor| {
+                        cursor
+                            .parse::<i64>()
+                            .is_ok_and(|id| id > 0 && id.to_string() == *cursor)
+                    })
             }
             Self::Forget { urls } => {
                 !urls.is_empty()
@@ -2106,5 +2108,43 @@ mod history_bounds_tests {
         assert!(expanded.len() <= MAX_HISTORY_URL_BYTES);
         assert!(zephium_core::navigation::is_allowed_str(&expanded));
         assert!(!forget(expanded).validate());
+    }
+
+    #[test]
+    fn history_page_and_reopen_calls_stay_inside_their_bounds() {
+        let page = |query: &str, before: Option<&str>, limit: u16| HistoryCall::Page {
+            query: query.into(),
+            range: HistoryRange::Everything,
+            before: before.map(str::to_owned),
+            limit,
+        };
+        assert!(page("", None, 1).validate());
+        assert!(page("docs", Some("42"), MAX_HISTORY_PAGE_LIMIT).validate());
+        assert!(page(&"q".repeat(MAX_HISTORY_QUERY_BYTES), None, 10).validate());
+        for call in [
+            page("", None, 0),
+            page("", None, MAX_HISTORY_PAGE_LIMIT + 1),
+            page(&"q".repeat(MAX_HISTORY_QUERY_BYTES + 1), None, 10),
+            page("", Some("0"), 10),
+            page("", Some("-1"), 10),
+            page("", Some("+1"), 10),
+            page("", Some("01"), 10),
+            page("", Some("9223372036854775808"), 10),
+        ] {
+            assert!(!call.validate(), "{call:?}");
+        }
+        assert!(!HistoryCall::Forget { urls: vec![] }.validate());
+        assert!(HistoryCall::Clear {
+            range: HistoryRange::Everything
+        }
+        .validate());
+        assert!(!HistoryCall::ClearSince { since: 0 }.validate());
+        assert!(HistoryCall::ClearSince { since: 1 }.validate());
+        assert!(HistoryCall::ClosedTabs.validate());
+        let reopen = |id: &str| HistoryCall::ReopenClosed { id: id.into() };
+        let canonical = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        assert!(reopen(canonical).validate());
+        assert!(!reopen(&canonical.to_ascii_lowercase()).validate());
+        assert!(!reopen("not-an-id").validate());
     }
 }

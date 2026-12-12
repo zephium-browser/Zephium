@@ -200,7 +200,7 @@ export class ConnectionsSession {
         if (saved) {
           const { [draft.previous ?? draft.server.id]: _old, ...rest } = this.checks;
           this.checks = rest;
-          void this.check(draft.server.id);
+          if (draft.server.enabled) void this.check(draft.server.id);
         }
         return saved;
       },

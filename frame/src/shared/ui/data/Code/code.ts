@@ -1,6 +1,11 @@
 export type CodeNoteView = { from: number; to: number; text: string };
 /** Lines as Rust counts them: a final newline ends the last line, it does not start one. */
-export const codeLines = (text: string) => text.replace(/\r?\n$/u, "").split(/\r?\n/u);
+export const codeLines = (text: string): string[] => {
+  if (text === "") return [];
+  const lines = text.split(/\r?\n/u);
+  if (text.endsWith("\n")) lines.pop();
+  return lines;
+};
 /** How many lines a card shows before "+n lines". */
 export const CODE_CARD_LINES = 14;
 

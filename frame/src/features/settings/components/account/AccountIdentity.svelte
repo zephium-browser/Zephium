@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { isComposing } from "$shared/lib/keyboard";
   import {
     Camera01Icon,
     Delete02Icon,
@@ -145,7 +146,7 @@
           maxlength={100}
           bind:value={name}
           onkeydown={(event) => {
-            if (event.key === "Escape") void stop();
+            if (event.key === "Escape" && !isComposing(event)) void stop();
           }}
         />
         <Button size="compact" variant="ghost" onclick={() => void stop()}
