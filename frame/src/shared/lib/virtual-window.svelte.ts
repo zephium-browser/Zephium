@@ -130,7 +130,7 @@ export function createVirtualWindow(options: {
 
     /** Brings a row into view whether or not it is currently rendered. Native
      *  scrollIntoView cannot: a row outside the window has no element. */
-    scrollToIndex(index: number) {
+    scrollToIndex(index: number, inset = 0) {
       if (!scroller) return;
       if (!active) {
         scroller
@@ -141,7 +141,7 @@ export function createVirtualWindow(options: {
       const top = offsets[index] ?? 0;
       const bottom = offsets[index + 1] ?? top;
       const view = scroller.scrollTop;
-      if (top < view) scroller.scrollTop = top;
+      if (top < view + inset) scroller.scrollTop = Math.max(0, top - inset);
       else if (bottom > view + viewport) scroller.scrollTop = bottom - viewport;
       // The window follows the scroller through its scroll event, a later
       // task: take the new position now so a row jumped to is drawn by the

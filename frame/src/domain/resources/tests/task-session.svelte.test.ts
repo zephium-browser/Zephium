@@ -277,6 +277,34 @@ test("failed edits remain visible across reload and host teardown", async () => 
   session.stop();
 });
 
+/** A listing and a write can overlap: the page was read before the write
+ *  settled, so its row is older than what the session already holds. */
+test("a slow listing cannot replace a write that settled after it was asked", async () => {
+  const { server, session, id } = await editingSession("Original");
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let listed!: () => void;
+  const asked = new Promise<void>((resolve) => (listed = resolve));
+  host.call.mockImplementation(async (owner, call) => {
+    const reply = await server.call(owner, call);
+    if (call.kind === "list_tasks") {
+      listed();
+      await held;
+    }
+    return reply;
+  });
+  const reloading = session.reload();
+  await asked;
+  session.rename(id, "Saved while listing");
+  await session.prioritize(id, "high");
+  expect(await session.flush()).toBe(true);
+  release();
+  await reloading;
+  expect(session.rows.find((row) => row.id === id)?.priority).toBe("high");
+  expect(session.rows.find((row) => row.id === id)?.title).toBe("Saved while listing");
+  session.stop();
+});
+
 test("external description revisions refresh a selected task", async () => {
   const { server, session, id } = await editingSession("Shared task");
   await session.load(id);
@@ -536,31 +564,41 @@ test("a short pause mid-sentence is not yet a save", async () => {
   session.stop();
 });
 
-/** A listing and a write can overlap: the page was read before the write
- *  settled, so its row is older than what the session already holds. */
-test("a slow listing cannot replace a write that settled after it was asked", async () => {
-  const { server, session, id } = await editingSession("Original");
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => (release = resolve));
-  let listed!: () => void;
-  const asked = new Promise<void>((resolve) => (listed = resolve));
-  host.call.mockImplementation(async (owner, call) => {
-    const reply = await server.call(owner, call);
-    if (call.kind === "list_tasks") {
-      listed();
-      await held;
-    }
-    return reply;
+test("a change from another host survives a write of its own in flight", async () => {
+  const { server, session, id } = await editingSession("Race");
+  const original = structuredClone(server.records.get(id)!);
+  const renamed = structuredClone({
+    ...original,
+    revision: "3",
+    draft: { ...original.draft, title: "Renamed elsewhere" },
   });
-  const reloading = session.reload();
-  await asked;
-  session.rename(id, "Saved while listing");
-  await session.prioritize(id, "high");
-  expect(await session.flush()).toBe(true);
-  release();
-  await reloading;
-  expect(session.rows.find((row) => row.id === id)?.priority).toBe("high");
-  expect(session.rows.find((row) => row.id === id)?.title).toBe("Saved while listing");
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate") {
+      await answered;
+      return {
+        profile,
+        response: {
+          kind: "applied",
+          request_id: call.command.request_id,
+          applied_revision: "2",
+          record: { ...original, revision: "2" },
+        },
+      };
+    }
+    if (call.kind === "get" && call.id === id)
+      return { profile, response: { kind: "record", record: renamed } };
+    return server.call(owner, call);
+  });
+  const write = session.setStatus(id, "done");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  host.changed?.({ payload: { profile, kind: "task", id, revision: "3" } });
+  answer();
+  expect(await write).toBe(true);
+  await vi.waitFor(() =>
+    expect(session.rows.find((row) => row.id === id)?.title).toBe("Renamed elsewhere"),
+  );
   session.stop();
 });
 
@@ -581,5 +619,35 @@ test("a write that settles before a later one fails still refreshes totals", asy
   await new Promise((resolve) => setTimeout(resolve, 150));
   expect(session.failure).toBe("unavailable");
   expect(session.counts.completed).toBe(1);
+  session.stop();
+});
+
+test("an older totals answer cannot replace newer counts", async () => {
+  const { server, session, id } = await editingSession("Counted twice");
+  // The creation's own totals refresh is not this test's.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let answered!: () => void;
+  const landed = new Promise<void>((resolve) => (answered = resolve));
+  let overviews = 0;
+  host.call.mockImplementation(async (owner, call) => {
+    const reply = await server.call(owner, call);
+    if (call.kind === "task_overview" && ++overviews === 1) {
+      await held;
+      answered();
+    }
+    return reply;
+  });
+  await session.setStatus(id, "done");
+  await vi.waitFor(() => expect(overviews).toBe(1));
+  await session.setStatus(id, "open");
+  await vi.waitFor(() => expect(overviews).toBe(2));
+  await vi.waitFor(() => expect(session.counts.completed).toBe(0));
+  // The first, older answer lands after the second, newer one.
+  release();
+  await landed;
+  await settled();
+  expect(session.counts.completed).toBe(0);
   session.stop();
 });

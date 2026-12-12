@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import type { WorkRuntimeProjection } from "$shared/ipc/bindings";
 import {
   agentOf,
   changeCounts,
@@ -59,6 +60,40 @@ describe("a computer part's view", () => {
     expect(handoff.live).toBe("✎ duration.rs");
     expect(agentOf("claude -p --output-format stream-json -- 'x'")).toBe("claude");
     expect(agentOf("cargo test")).toBeNull();
+  });
+
+  test("a Windows path keeps its folder", () => {
+    const root = "C:\\Users\\ada\\Code\\zephium";
+    const run = {
+      id: "run-windows",
+      spec: { nodes: [{ capability: { kind: "agent", grant: { folders: [root] } } }] },
+      steps: [
+        {
+          id: "win-1",
+          turn: 1,
+          part: "code",
+          status: "succeeded",
+          kind: {
+            kind: "write_file",
+            path: `${root}\\crates\\zephium-core\\src\\work\\duration.rs`,
+            content: "fn main() {}\n",
+            decision: true,
+          },
+          local: { proposal: "@@ -1,1 +1,2 @@\n-a\n+b\n+c\n" },
+        },
+      ],
+    };
+    const read = () =>
+      computerView({ executions: [run] } as unknown as WorkRuntimeProjection, ["win-1"]);
+    const view = read();
+    run.steps[0]!.kind.path = "\\\\?\\c:\\users\\ada\\code\\zephium\\a.rs";
+    expect(read().files[0]?.folder).toBe("");
+    run.spec.nodes[0]!.capability.grant.folders = ["/Users/ada"];
+    run.steps[0]!.kind.path = "/Users/ada/a\\b/file.rs";
+    expect(read().files[0]?.folder).toBe("a\\b");
+    expect(view.files.map((file) => [file.name, file.folder])).toEqual([
+      ["duration.rs", "…/src/work"],
+    ]);
   });
 
   test("a hand-off through a Windows pipeline is still its agent", () => {
