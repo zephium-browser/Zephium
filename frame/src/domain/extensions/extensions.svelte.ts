@@ -6,7 +6,7 @@ import type {
   ExtensionActionsView,
   ExtensionButtonMenuEntry,
 } from "$shared/ipc/bindings";
-import { SvelteSet } from "svelte/reactivity";
+import { SvelteMap } from "svelte/reactivity";
 import { commands } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
 import {
@@ -27,7 +27,10 @@ type VisibleFailure = Omit<ExtensionActionFailedView, "projection_revision"> & {
   projectionRevision?: string;
 };
 let failure = $state.raw<VisibleFailure | null>(null);
-const invoking = new SvelteSet<string>();
+// One invocation per action install; the value names the invocation that
+// holds the marker, so an older settlement cannot release a newer one.
+const invoking = new SvelteMap<string, number>();
+let invocationToken = 0;
 
 let lifecycle = 0;
 let initialized = false;
@@ -223,8 +226,9 @@ export async function invoke(
 ): Promise<void> {
   const key = action.runtime.install_id;
   if (!action.enabled || invoking.has(key)) return;
+  const token = ++invocationToken;
+  invoking.set(key, token);
   const generation = lifecycle;
-  invoking.add(key);
   try {
     const admission = await commands.extensionActionInvoke(
       profileId,
@@ -241,6 +245,8 @@ export async function invoke(
   } catch {
     if (generation === lifecycle) publishFailure("native_admission_failed", profileId, tabId);
   } finally {
-    invoking.delete(key);
+    // dispose() empties the map, and a later section may have started its
+    // own invocation of the same action since. Release only our own marker.
+    if (invoking.get(key) === token) invoking.delete(key);
   }
 }
