@@ -909,6 +909,7 @@
   "panel_clear_search": "Borrar búsqueda",
   "panel_results": "Resultados de búsqueda",
   "panel_no_results": "No hay resultados coincidentes",
+  "newtab_local_file": "No se pueden abrir archivos locales desde una pestaña nueva.",
   "panel_opening": "Abriendo…",
   "panel_query_too_long": "Esta búsqueda es demasiado larga. Prueba con una más corta.",
   "surface_render_failed": "No se pudo mostrar esta vista.",

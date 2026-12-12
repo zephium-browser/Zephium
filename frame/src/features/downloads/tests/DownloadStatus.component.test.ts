@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { flushSync } from "svelte";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
@@ -26,6 +26,10 @@ vi.mock("$shared/ipc/native-events", () => ({
     },
   },
 }));
+
+afterEach(() => {
+  delete document.documentElement.dataset.reduceMotion;
+});
 
 const profile = "00000000000000000000000001";
 const entry: DownloadView = {
@@ -66,6 +70,25 @@ function serving(initial: DownloadView, next: (call: DownloadCall) => DownloadVi
     return { kind: "accepted" };
   });
 }
+
+test("the in-app reduce-motion switch stills the card, its track and the sweep", async () => {
+  serving({ ...entry, total: null }, () => null);
+  const screen = await render(DownloadStatus, { props: { profile, onopen: () => {} } });
+  await expect.element(page.getByText("setup.exe", { exact: true })).toBeVisible();
+  const card = screen.container.querySelector(".download-card");
+  const bar = screen.container.querySelector(".track i");
+  if (!(card instanceof HTMLElement) || !(bar instanceof HTMLElement))
+    throw new Error("the card draws its progress track");
+  expect(getComputedStyle(card).animationName).not.toBe("none");
+  expect(getComputedStyle(bar).animationName).not.toBe("none");
+  expect(getComputedStyle(bar).transitionProperty).not.toBe("none");
+
+  document.documentElement.dataset.reduceMotion = "true";
+
+  expect(getComputedStyle(card).animationName).toBe("none");
+  expect(getComputedStyle(bar).animationName).toBe("none");
+  expect(getComputedStyle(bar).transitionProperty).toBe("none");
+});
 
 test("a file held for its type asks in the card, with the choice under the question", async () => {
   serving({ ...entry, revision: "00000002", state: "held", received: "100" }, (call) =>

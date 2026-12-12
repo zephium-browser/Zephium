@@ -168,6 +168,7 @@ export function firstFailure(text: string): string | null {
     /^ERROR (\S+?)(?: - .*)?$/mu,
     /^(?:FAIL|ERROR): (\S+) \(\S+\)/mu,
     /^\s*[✕×] (.+?)(?: \(\d+ ?m?s\))?$/mu,
+    /^\s*● (?!Test suite\b|Console\s*$)(.+)$/mu,
     /^\s*--- FAIL: (\S+)/mu,
     /^\s+1\) (.+)$/mu,
   ];

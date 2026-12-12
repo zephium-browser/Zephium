@@ -939,6 +939,40 @@ test("the sheet stops where a short display lets the window stop", async () => {
   }
 });
 
+test("a completion the hidden current-page row offered is not put in the field", async () => {
+  // Editing a page's address hides that page's own row, but native still
+  // completes a host from it. The field would then read a destination the
+  // list cannot open, and Enter would run the first row instead.
+  const screen = await render(LauncherPanel, {
+    props: {
+      context: { ...context, seed: "https://notion.so/", seed_tab: "tab-1" },
+      destinations,
+    },
+  });
+  const input = screen.getByRole("combobox");
+  await input.fill("not");
+  const owner = await reply(
+    "not",
+    [
+      search("not"),
+      {
+        kind: "tab",
+        title: "Notion",
+        detail: "notion.so",
+        icon: null,
+        action: { type: "ActivateTab", id: "tab-1" },
+      },
+    ],
+    "notion.so",
+  );
+  // Nothing on screen leads to notion.so, so the field must not read it.
+  await expect.element(input).toHaveValue("not");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(native.run).toHaveBeenCalledExactlyOnceWith(search("not").action, owner, false),
+  );
+});
+
 test("launcher exposes the prefix shortcut and clears it with empty Backspace", async () => {
   await preferences.init();
   const screen = await render(LauncherPanel, { props: { context, destinations } });
