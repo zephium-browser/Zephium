@@ -23,8 +23,15 @@
     options: ReadonlyArray<{ value: string; label: string; disabled?: boolean }>;
     value?: string;
     disabled?: boolean;
+    /** With a change handler, the owner supplies the confirmed value.
+     *  Without one, the selection updates locally or through bind:value. */
     onchange?: (value: string) => void;
   } = $props();
+  function choose(next: string) {
+    if (onchange) onchange(next);
+    else value = next;
+  }
+
   const uid = $props.id();
   let triggerElement = $state<HTMLButtonElement | null>(null);
   let material = $state<"opaque" | undefined>();
@@ -57,11 +64,14 @@
   function place(): DOMRect {
     {
       const box = layoutAnchor(triggerElement)?.getBoundingClientRect() ?? new DOMRect();
+      // The press animation changes the transformed rect by fractions of a pixel.
+      // Keep that noise out of the popup's minimum width and its resize observer.
+      const width = triggerElement?.offsetWidth ?? 0;
       const content = contentElement;
       const first = content?.querySelector<HTMLElement>(".ui-menu-item");
       const row = content?.querySelector<HTMLElement>(".ui-menu-item[data-selected]");
       if (!content || !triggerElement || !first || !row) {
-        return new DOMRect(box.x, box.bottom + 6, box.width, 0);
+        return new DOMRect(box.x, box.bottom + 6, width, 0);
       }
       const panel = getComputedStyle(content);
       const scroll = content.querySelector<HTMLElement>(".ui-menu-viewport")?.scrollTop ?? 0;
@@ -77,7 +87,7 @@
         Math.max(12, room - content.offsetHeight),
       );
       content.style.transformOrigin = `${box.left + box.width / 2 - left}px ${box.top + box.height / 2 - top}px`;
-      return new DOMRect(left, top, box.width + inset * 2, 0);
+      return new DOMRect(left, top, width + inset * 2, 0);
     }
   }
 </script>
@@ -89,10 +99,9 @@
       if (open) material = menuMaterialFor(triggerElement);
     }}
     type="single"
-    bind:value
+    bind:value={() => value, choose}
     {disabled}
     items={[...options]}
-    onValueChange={(next) => onchange?.(next)}
   >
     <Select.Trigger
       bind:ref={triggerElement}
@@ -129,7 +138,6 @@
         align="start"
         customAnchor={popup}
         sideOffset={0}
-        avoidCollisions={false}
         collisionPadding={12}
       >
         <Select.Viewport class="ui-menu-viewport">
@@ -210,7 +218,9 @@
   :global(.ui-select-menu) {
     /* Portalled to the body, above Settings dialogs (81) and their overlay. */
     z-index: 90;
-    min-width: var(--bits-floating-anchor-width, 0);
+    min-width: min(var(--bits-floating-anchor-width, 0px), 100vw - 24px);
+    max-width: calc(100vw - 24px);
+    overflow-wrap: anywhere;
     background: var(--color-float);
     backdrop-filter: none;
     animation:
