@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+  import { tick } from "svelte";
   import * as m from "$shared/i18n/messages";
   import type {
     SitePermissionDecisionView,
@@ -15,21 +16,7 @@
   import { tabs } from "$domain/tabs";
   import Button from "$shared/ui/Button";
   import Select from "$shared/ui/Select";
-
-  const labels: Record<SitePermissionKindView, () => string> = {
-    camera: m.pref_privacy_camera,
-    microphone: m.pref_privacy_microphone,
-    geolocation: m.pref_privacy_location,
-    notifications: m.pref_privacy_notifications,
-    clipboard_read: m.permission_clipboard,
-    midi: m.site_permission_midi,
-    sensors: m.site_permission_sensors,
-    local_fonts: m.site_permission_local_fonts,
-    automatic_downloads: m.permission_automatic_downloads,
-    popups: m.permission_popups,
-    downloads: m.permission_downloads,
-    app_links: m.permission_app_links,
-  };
+  import { sitePermissionLabels as labels } from "../lib/site-permission-labels";
 
   const activeProfile = $derived(tabs.profile()?.id);
   let view = $state.raw<SitePermissionsView | null>(null);
@@ -79,6 +66,30 @@
     loadedFor = profile;
   }
 
+  async function retry(button: HTMLButtonElement) {
+    const profile = activeProfile;
+    if (!profile || !loaded || busy !== null) return;
+    const scope = generation;
+    const focused = document.activeElement === button;
+    const container = button.parentElement;
+    busy = "retry";
+    pending = pending.then(() => load(profile, scope));
+    await pending;
+    if (!current(profile, scope)) return;
+    busy = null;
+    await tick();
+    if (
+      focused &&
+      current(profile, scope) &&
+      container?.isConnected &&
+      document.hasFocus() &&
+      document.activeElement === document.body
+    )
+      (button.isConnected ? button : (container.querySelector("button") ?? container)).focus({
+        preventScroll: true,
+      });
+  }
+
   function change(entry: SitePermissionView, decision: SitePermissionDecisionView | null) {
     const profile = activeProfile;
     if (!profile || !loaded || busy !== null) return;
@@ -109,13 +120,18 @@
   });
 </script>
 
-<div class="site-settings" data-setting="privacy.site-settings" aria-busy={!loaded || undefined}>
+<div
+  class="site-settings"
+  data-setting="privacy.site-settings"
+  tabindex="-1"
+  aria-busy={!loaded || busy === "retry" || undefined}
+>
   {#if loaded && view === null}
     <p class="note">{m.site_settings_unavailable()}</p>
   {:else if loaded && view?.private}
     <p class="note">{m.site_settings_private()}</p>
   {:else if loaded}
-    {#if groups.length === 0}
+    {#if groups.length === 0 && view?.complete}
       <p class="note">{m.site_settings_empty()}</p>
     {/if}
     {#each groups as group (group.kind)}
@@ -153,6 +169,15 @@
       <p class="note">{m.site_settings_incomplete()}</p>
     {/if}
   {/if}
+  {#if loaded && (!view || (!view.private && !view.complete))}
+    <Button
+      variant="ghost"
+      class="retry"
+      pending={busy === "retry"}
+      disabled={busy !== null}
+      onclick={(event) => void retry(event.currentTarget)}>{m.surface_retry()}</Button
+    >
+  {/if}
   {#if loaded && failed}
     <p class="note error" role="alert">{m.site_settings_failed()}</p>
   {/if}
@@ -163,6 +188,10 @@
     display: grid;
     gap: 14px;
     padding: 14px 16px;
+  }
+
+  .site-settings :global(.retry) {
+    justify-self: start;
   }
 
   h3 {

@@ -1,4 +1,5 @@
 import * as m from "$shared/i18n/messages";
+import { permissionKeywords } from "./site-permission-labels";
 export const fields = {
   "privacy.cleanup": {
     preview: true,
@@ -447,6 +448,13 @@ export const fields = {
     section: "privacy",
     label: m.pref_privacy_clear,
     description: m.pref_privacy_clear_help,
+    initial: "",
+  },
+  "privacy.site-settings": {
+    section: "privacy",
+    label: m.site_settings_title,
+    description: m.site_settings_help,
+    keywords: permissionKeywords,
     initial: "",
   },
   "privacy.site-data": {
