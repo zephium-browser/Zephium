@@ -37,6 +37,7 @@ pub mod spaces;
 pub mod split;
 /// Time on the web and focus sessions.
 pub mod time;
+pub mod user_data_dir;
 pub mod userscripts;
 pub mod webkitgtk;
 pub mod webview2;
