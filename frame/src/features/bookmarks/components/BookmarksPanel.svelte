@@ -136,7 +136,14 @@
     return untrack(() => {
       const current = new BookmarksSession(owner);
       session = current;
+      // Nothing a row was doing belongs to the profile that takes over.
       adding = null;
+      renaming = null;
+      confirming = null;
+      deleted = null;
+      pendingFolder = null;
+      menuTarget = null;
+      draft = "";
       const wanted = reveal.take();
       void (wanted ? current.reveal(wanted) : current.start(query));
       return () => current.stop();
