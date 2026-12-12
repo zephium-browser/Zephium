@@ -389,9 +389,19 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
             Ok(Ok(BookmarkReply::Entries(found)))
         }
         BookmarkRequest::ChildEntries { parent } => {
+            // Chrome answers getChildren for any node it knows, and a link
+            // simply has no children; only an id it cannot find is an error.
             if let Some(parent) = parent {
-                if let Err(refused) = folder(conn, parent)? {
-                    return Ok(Err(refused));
+                let exists = conn
+                    .query_row(
+                        "SELECT 1 FROM bookmarks WHERE id = ?1",
+                        [parent],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+                if !exists {
+                    return Ok(Err(Refused(BookmarkFailure::Missing)));
                 }
             }
             let entries = conn
@@ -471,12 +481,9 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
             if words.is_empty() && url.is_none() && title.is_none() {
                 return Ok(Ok(BookmarkReply::Entries(Vec::new())));
             }
-            // Words match links, as a search does; an exact title can name a
-            // folder too.
+            // Words match a folder's title too, as Chrome searches folders
+            // and links alike; an exact title can name a folder as well.
             let mut clauses = String::new();
-            if !words.is_empty() || url.is_some() {
-                clauses.push_str(" AND b.url IS NOT NULL");
-            }
             let mut values: Vec<String> = Vec::new();
             for word in words {
                 values.push(word);
@@ -1085,6 +1092,29 @@ mod tests {
                 }
             )),
             vec![(folder, None, 0, "Folder".into())]
+        );
+    }
+
+    #[test]
+    fn extension_children_of_a_link_are_empty_as_chrome_answers() {
+        let (mut hub, profile) = hub();
+        let page = added(hub.bookmarks(profile, link(None, "Page", "https://page.example/")));
+        assert_eq!(
+            entries(hub.bookmarks(
+                profile,
+                BookmarkRequest::ChildEntries { parent: Some(page) }
+            )),
+            Vec::new()
+        );
+        // An id the tree doesn't hold is still an error, as in Chrome.
+        assert_eq!(
+            hub.bookmarks(
+                profile,
+                BookmarkRequest::ChildEntries {
+                    parent: Some(9_999)
+                }
+            ),
+            BookmarkReply::Failed(BookmarkFailure::Missing)
         );
     }
 
@@ -1858,6 +1888,50 @@ mod tests {
                 (Some(folder), "Inside"),
                 (Some(folder), "Second"),
             ]
+        );
+    }
+
+    #[test]
+    fn a_search_finds_folders_by_title_as_chrome_does() {
+        let (mut hub, profile) = hub();
+        let folder = added(hub.bookmarks(
+            profile,
+            BookmarkRequest::AddFolder {
+                parent: None,
+                title: "Rust Docs".into(),
+            },
+        ));
+        let page = added(hub.bookmarks(profile, link(None, "Rust", "https://rust.example/")));
+        let found = |hub: &mut Hub, request| match hub.bookmarks(profile, request) {
+            BookmarkReply::Entries(entries) => entries
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>(),
+            other => panic!("expected entries, got {other:?}"),
+        };
+        let mut words = found(
+            &mut hub,
+            BookmarkRequest::Find {
+                query: Some("rust".into()),
+                url: None,
+                title: None,
+            },
+        );
+        words.sort();
+        let mut expected = vec![folder, page];
+        expected.sort();
+        assert_eq!(words, expected);
+        // An address still names only a link.
+        assert_eq!(
+            found(
+                &mut hub,
+                BookmarkRequest::Find {
+                    query: None,
+                    url: Some("https://rust.example/".into()),
+                    title: None,
+                }
+            ),
+            vec![page]
         );
     }
 }

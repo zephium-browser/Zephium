@@ -930,6 +930,9 @@
     }
   }
   const snapshot = $derived(session.snapshot);
+  const pickerWork = $derived(snapshot?.id);
+  // An outgoing picker can stay mounted until the panel animation finishes.
+  const pickerScope = $derived({ panel, attachKind, aiEnabled, pickerWork });
   provideLeadLook(() => session.snapshot?.id);
   // A resource that is neither a note nor a file is one of the person's objects: read it.
   $effect(() => {
@@ -2477,6 +2480,7 @@
       />{/snippet}{#snippet media(kind: "document" | "image")}<WorkMediaPicker
         profile={session.profile}
         {kind}
+        scope={() => pickerScope}
         attachedIds={snapshot?.elements.flatMap((element) =>
           element.reference.kind === "resource" ? [element.reference.resource] : [],
         ) ?? []}

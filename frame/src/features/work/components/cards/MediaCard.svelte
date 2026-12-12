@@ -17,6 +17,11 @@
       : null,
   );
   let failed = $state(false);
+  // Zoom can ask the same card for a different thumbnail.
+  $effect.pre(() => {
+    void url;
+    failed = false;
+  });
   const icon = $derived(
     asset?.kind === "image" ? Image01Icon : asset?.kind === "pdf" ? Pdf01Icon : File01Icon,
   );
@@ -37,7 +42,9 @@
         alt={item.title}
         loading="lazy"
         decoding="async"
-        onerror={() => (failed = true)}
+        onerror={(event) => {
+          if (event.currentTarget.isConnected) failed = true;
+        }}
       />
     </div>
   {:else if asset}

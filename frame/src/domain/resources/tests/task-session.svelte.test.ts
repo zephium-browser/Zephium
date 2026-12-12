@@ -496,6 +496,41 @@ test("a task announced while its own creation is in flight is not read again", a
   session.stop();
 });
 
+/** A create dropped by a discard is still unanswered. The capture made after
+ *  it must queue behind that reply, not be folded into it. */
+test("a capture made while a discarded create is unanswered is still saved", async () => {
+  const { resourceTestServer } = await import("$shared/testing/resources/server");
+  const { TaskSession } = await import("../tasks.svelte");
+  const server = resourceTestServer(profile);
+  let release!: () => void;
+  const unanswered = new Promise<void>((resolve) => (release = resolve));
+  let sent!: () => void;
+  const sentCreate = new Promise<void>((resolve) => (sent = resolve));
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate" && call.command.intent.kind === "create") {
+      sent();
+      await unanswered;
+    }
+    return server.call(owner, call);
+  });
+  const session = new TaskSession(profile);
+  await session.start();
+  const first = session.create({ title: "First" });
+  await sentCreate;
+  const discarded = session.discard();
+  const abandoned = session.create({ title: "Abandoned" });
+  const again = session.discard();
+  const second = session.create({ title: "Second" });
+  release();
+  await Promise.allSettled([first, discarded, again, second]);
+  expect(await abandoned).toBeNull();
+  expect(await second).not.toBeNull();
+  expect(await session.flush()).toBe(true);
+  const titles = [...server.records.values()].map((record) => record.draft.title).sort();
+  expect(titles).toEqual(["First", "Second"]);
+  session.stop();
+});
+
 test("a capture that fails keeps the words it was sent with for its retry", async () => {
   const { resourceTestServer } = await import("$shared/testing/resources/server");
   const { TaskSession } = await import("../tasks.svelte");
@@ -536,38 +571,41 @@ test("a short pause mid-sentence is not yet a save", async () => {
   session.stop();
 });
 
-/** A create dropped by a discard is still unanswered. The capture made after
- *  it must queue behind that reply, not be folded into it. */
-test("a capture made while a discarded create is unanswered is still saved", async () => {
-  const { resourceTestServer } = await import("$shared/testing/resources/server");
-  const { TaskSession } = await import("../tasks.svelte");
-  const server = resourceTestServer(profile);
-  let release!: () => void;
-  const unanswered = new Promise<void>((resolve) => (release = resolve));
-  let sent!: () => void;
-  const sentCreate = new Promise<void>((resolve) => (sent = resolve));
+test("a change from another host survives a write of its own in flight", async () => {
+  const { server, session, id } = await editingSession("Race");
+  const original = structuredClone(server.records.get(id)!);
+  const renamed = structuredClone({
+    ...original,
+    revision: "3",
+    draft: { ...original.draft, title: "Renamed elsewhere" },
+  });
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => (answer = resolve));
   host.call.mockImplementation(async (owner, call) => {
-    if (call.kind === "mutate" && call.command.intent.kind === "create") {
-      sent();
-      await unanswered;
+    if (call.kind === "mutate") {
+      await answered;
+      return {
+        profile,
+        response: {
+          kind: "applied",
+          request_id: call.command.request_id,
+          applied_revision: "2",
+          record: { ...original, revision: "2" },
+        },
+      };
     }
+    if (call.kind === "get" && call.id === id)
+      return { profile, response: { kind: "record", record: renamed } };
     return server.call(owner, call);
   });
-  const session = new TaskSession(profile);
-  await session.start();
-  const first = session.create({ title: "First" });
-  await sentCreate;
-  const discarded = session.discard();
-  const abandoned = session.create({ title: "Abandoned" });
-  const again = session.discard();
-  const second = session.create({ title: "Second" });
-  release();
-  await Promise.allSettled([first, discarded, again, second]);
-  expect(await abandoned).toBeNull();
-  expect(await second).not.toBeNull();
-  expect(await session.flush()).toBe(true);
-  const titles = [...server.records.values()].map((record) => record.draft.title).sort();
-  expect(titles).toEqual(["First", "Second"]);
+  const write = session.setStatus(id, "done");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  host.changed?.({ payload: { profile, kind: "task", id, revision: "3" } });
+  answer();
+  expect(await write).toBe(true);
+  await vi.waitFor(() =>
+    expect(session.rows.find((row) => row.id === id)?.title).toBe("Renamed elsewhere"),
+  );
   session.stop();
 });
 
@@ -588,5 +626,35 @@ test("a write that settles before a later one fails still refreshes totals", asy
   await new Promise((resolve) => setTimeout(resolve, 150));
   expect(session.failure).toBe("unavailable");
   expect(session.counts.completed).toBe(1);
+  session.stop();
+});
+
+test("an older totals answer cannot replace newer counts", async () => {
+  const { server, session, id } = await editingSession("Counted twice");
+  // The creation's own totals refresh is not this test's.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let answered!: () => void;
+  const landed = new Promise<void>((resolve) => (answered = resolve));
+  let overviews = 0;
+  host.call.mockImplementation(async (owner, call) => {
+    const reply = await server.call(owner, call);
+    if (call.kind === "task_overview" && ++overviews === 1) {
+      await held;
+      answered();
+    }
+    return reply;
+  });
+  await session.setStatus(id, "done");
+  await vi.waitFor(() => expect(overviews).toBe(1));
+  await session.setStatus(id, "open");
+  await vi.waitFor(() => expect(overviews).toBe(2));
+  await vi.waitFor(() => expect(session.counts.completed).toBe(0));
+  // The first, older answer lands after the second, newer one.
+  release();
+  await landed;
+  await settled();
+  expect(session.counts.completed).toBe(0);
   session.stop();
 });

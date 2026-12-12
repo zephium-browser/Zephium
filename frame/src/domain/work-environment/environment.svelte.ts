@@ -328,7 +328,9 @@ export class WorkEnvironmentSession {
   }
   async refresh(): Promise<boolean> {
     const id = this.selected;
-    if (!id || this.pending) return false;
+    // An open owns the read counter until it settles: a background refresh
+    // starting now would discard its answer and leave `loading` set.
+    if (!id || this.pending || this.loading) return false;
     const request = ++this.reads;
     const reply = await this.call({ kind: "read", id });
     if (!this.active || request !== this.reads) return false;

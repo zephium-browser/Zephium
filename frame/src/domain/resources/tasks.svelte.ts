@@ -333,8 +333,14 @@ export class TaskSession {
   #stop: (() => void) | null = null;
   #refreshTimer: ReturnType<typeof setTimeout> | undefined;
   #overviewTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The newest totals request: a slower, older answer may not replace it. */
+  #overview = 0;
   #observeTimer: ReturnType<typeof setTimeout> | undefined;
   #observed = new SvelteSet<string>();
+  /** Another host's newest change to a task, seen while this session's own
+   *  write to it was in flight: that reply answers only the revision it
+   *  wrote, so the change is kept for the chain's end instead of dropped. */
+  #held = new SvelteMap<string, string>();
   #searchTimer: ReturnType<typeof setTimeout> | undefined;
   readonly removeCloseTask: () => void;
 
@@ -1020,6 +1026,10 @@ export class TaskSession {
       // A write that settled before a later one failed still moved them.
       if (counted) this.#scheduleOverview();
       this.#chain.delete(id);
+      const held = this.#held.get(id);
+      if (held === undefined) return;
+      this.#held.delete(id);
+      if (this.#active) this.#observe(id, held);
     });
     this.#chain.set(id, run);
     return run;
@@ -1057,7 +1067,11 @@ export class TaskSession {
   #observe(id: string, revision: string) {
     const known = this.#index.get(id);
     if (known && !newerRevision(revision, known.revision)) return;
-    if (this.#chain.has(id)) return;
+    if (this.#chain.has(id)) {
+      const held = this.#held.get(id);
+      if (held === undefined || newerRevision(revision, held)) this.#held.set(id, revision);
+      return;
+    }
     // A task created here is announced before its reply arrives, and the reply
     // carries the record; only what is still unknown after it needs reading.
     if (!known && this.#creating) {
@@ -1181,10 +1195,14 @@ export class TaskSession {
   #scheduleOverview() {
     if (!this.#active) return;
     clearTimeout(this.#overviewTimer);
+    const generation = ++this.#overview;
     this.#overviewTimer = setTimeout(async () => {
       const epoch = this.#epoch;
       const response = await this.#call({ kind: "task_overview", today: this.day || localDay() });
-      if (epoch !== this.#epoch || response.kind !== "task_overview") return;
+      // Two refreshes can be asked for before the first answers; the older
+      // answer describes an older state and may not put its counts back.
+      if (epoch !== this.#epoch || generation !== this.#overview) return;
+      if (response.kind !== "task_overview") return;
       this.counts = response.counts;
       this.lists = response.lists;
     }, REFRESH_DEBOUNCE_MS);
