@@ -780,6 +780,7 @@ mod tests {
 
             let name = format!("{stem}.{padding}{suffix}");
             let escaped = safe_filename(&name);
+            assert_eq!(escaped, format!("_{}", &name[1..]));
             assert!(escaped.len() <= 220, "escaped length: {}", escaped.len());
             assert!(valid_filename(&escaped));
             assert_eq!(safe_filename(&escaped), escaped);
