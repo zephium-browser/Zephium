@@ -1,5 +1,4 @@
 import { expect, test, vi } from "vitest";
-import { isComposing } from "$shared/lib/keyboard";
 import { callback, callbackSource } from "$shared/testing/svelte-handlers";
 
 /** The sheet's own keydown, read from the component and run with its scope. */
@@ -14,7 +13,6 @@ function sheet(actions: number, index = 0) {
     actions: Array.from({ length: actions }, (_, at) => ({ id: `action-${at}` })),
     index,
     onrun: vi.fn(),
-    isComposing,
   };
   const run = callback<(event: object) => void>(source!, scope);
   return { run, scope };

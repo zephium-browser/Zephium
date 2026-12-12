@@ -6,7 +6,6 @@
 
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
-  import { isComposing } from "$shared/lib/keyboard";
   import KeyHint from "$shared/ui/KeyHint";
 
   let {
@@ -37,7 +36,7 @@
   // rather than taking focus and handing it back.
   function keydown(event: KeyboardEvent) {
     // A composing key belongs to the input method, not to the sheet.
-    if (isComposing(event)) return;
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.defaultPrevented || !actions.length) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
