@@ -6,6 +6,12 @@ import * as settings from "../lib/settings-state.svelte";
 import "$styles/global.css";
 import SettingsNavigation from "../components/SettingsNavigation.svelte";
 
+const catalog = vi.hoisted(() => ({ loaded: false }));
+vi.mock("../lib/catalog", async (original) => {
+  catalog.loaded = true;
+  return original<typeof import("../lib/catalog")>();
+});
+
 const native = vi.hoisted(() => ({ available: true }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -35,6 +41,13 @@ test("the current page's plate travels to the page chosen next", async () => {
   expect(next.hasAttribute("data-gliding")).toBe(true);
   await expect.poll(() => glides[0]!.isConnected, { timeout: 2000 }).toBe(false);
   expect(next.hasAttribute("data-gliding")).toBe(false);
+});
+
+test("the browser can show the settings column without loading the field catalog", async () => {
+  const screen = await render(SettingsNavigation);
+  await expect.element(screen.getByRole("navigation", { name: "Settings" })).toBeVisible();
+  expect(catalog.loaded).toBe(false);
+  await screen.unmount();
 });
 
 test("the identity card opens Account and holds the plate while it is current", async () => {
