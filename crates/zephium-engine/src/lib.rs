@@ -1932,10 +1932,19 @@ impl WebviewEngine {
 
     /// Resolve labels when the menu opens so existing tabs follow language changes.
     #[cfg(target_os = "windows")]
-    pub fn set_page_menu_labels(&self, background: fn() -> String, search: fn() -> String) {
+    pub fn set_page_menu_labels(
+        &self,
+        foreground: fn() -> String,
+        background: fn() -> String,
+        search: fn() -> String,
+    ) {
         let _ = self.run(move || {
             let _ = host::try_with(move |host| {
-                host.page_menu_labels = Some(host::page_menu::Labels { background, search });
+                host.page_menu_labels = Some(host::page_menu::Labels {
+                    foreground,
+                    background,
+                    search,
+                });
             });
         });
     }

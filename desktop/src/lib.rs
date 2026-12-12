@@ -7599,6 +7599,7 @@ fn finish_browser_setup(
     app.manage(operation_ledger.clone());
     #[cfg(target_os = "windows")]
     engine.set_page_menu_labels(
+        || menu_text::label("Open in New Tab"),
         || menu_text::label("Open Link in New Background Tab"),
         || menu_text::label("Search the Web for Selection"),
     );

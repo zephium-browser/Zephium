@@ -1075,6 +1075,9 @@ impl Shell {
         }
         let (profile, space) = (window.profile, window.space);
         match action {
+            PageMenuAction::OpenLinkInTab(url) => {
+                let _ = self.open_page_tab(profile, space, Some(source), &url, true);
+            }
             PageMenuAction::OpenLinkInBackground(url) => {
                 let _ = self.open_background_tab(profile, space, Some(source), &url);
             }

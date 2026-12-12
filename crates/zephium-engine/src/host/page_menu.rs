@@ -24,6 +24,7 @@ use zephium_core::{
 
 #[derive(Clone, Copy)]
 pub(crate) struct Labels {
+    pub(crate) foreground: fn() -> String,
     pub(crate) background: fn() -> String,
     pub(crate) search: fn() -> String,
 }
@@ -33,19 +34,22 @@ pub(crate) struct Labels {
 pub(super) struct PageMenu(Cell<Option<Rc<Cell<bool>>>>);
 
 pub(super) struct Offer {
-    after_link: Option<u32>,
+    link: bool,
     selected: bool,
     labels: Labels,
     activity: NavigationActivity,
 }
 
 struct Entry {
-    after: u32,
+    anchor: u32,
     label: fn() -> String,
     action: PageMenuAction,
 }
 
-fn enabled_after(args: &ICoreWebView2ContextMenuRequestedEventArgs, names: &[&str]) -> Option<u32> {
+fn enabled_item(
+    args: &ICoreWebView2ContextMenuRequestedEventArgs,
+    names: &[&str],
+) -> Option<(u32, String)> {
     // SAFETY: this runs inside ContextMenuRequested on the controller's UI
     // thread. The request keeps the collection alive and Count writes a u32.
     let (items, count) = unsafe {
@@ -57,10 +61,11 @@ fn enabled_after(args: &ICoreWebView2ContextMenuRequestedEventArgs, names: &[&st
     if count > 64 {
         return None;
     }
+    let mut found = None;
     for index in 0..count {
         // SAFETY: the live collection supplied this range. Name returns a
         // CoTaskMem string and IsEnabled writes one BOOL before returning.
-        let enabled = unsafe {
+        let (name, enabled) = unsafe {
             let item = items.GetValueAtIndex(index).ok()?;
             let name = read_string(128, |value| item.Name(value))?;
             if !names.contains(&name.as_str()) {
@@ -68,33 +73,61 @@ fn enabled_after(args: &ICoreWebView2ContextMenuRequestedEventArgs, names: &[&st
             }
             let mut enabled = BOOL::default();
             item.IsEnabled(&mut enabled).ok()?;
-            enabled
+            (name, enabled.as_bool())
         };
-        return enabled.as_bool().then_some(index + 1);
+        // Leave ambiguous or disabled commands to WebView2.
+        if !enabled || found.is_some() {
+            return None;
+        }
+        found = Some((index, name));
     }
-    None
+    found
+}
+
+impl Labels {
+    fn link_entries(self, entries: &mut Vec<Entry>, anchor: u32, name: &str, raw: &str) {
+        let Some(url) = navigation::external_target(raw) else {
+            return;
+        };
+        // Both entries follow the original. Install the background action
+        // first so replacing the original leaves the two in reading order.
+        entries.push(Entry {
+            anchor,
+            label: self.background,
+            action: PageMenuAction::OpenLinkInBackground(url.as_str().into()),
+        });
+        if name == "openLinkInNewWindow" {
+            entries.push(Entry {
+                anchor,
+                label: self.foreground,
+                action: PageMenuAction::OpenLinkInTab(url.into()),
+            });
+        }
+    }
 }
 
 impl Offer {
     fn entries(self, args: &ICoreWebView2ContextMenuRequestedEventArgs) -> Option<Vec<Entry>> {
-        let mut entries = Vec::with_capacity(2);
-        if let Some(after) = self.after_link {
+        let mut entries = Vec::with_capacity(3);
+        // Locate both anchors in the filtered menu, after any rows were removed.
+        let link = if self.link {
+            enabled_item(args, &["openLinkInNewWindow", "openLinkInNewTab"])
+        } else {
+            None
+        };
+        if let Some((anchor, name)) = link {
             // SAFETY: the live request's LinkUri returns an owned CoTaskMem string.
             let raw = unsafe {
                 let target = args.ContextMenuTarget().ok()?;
                 read_string(navigation::MAX_URL_BYTES, |value| target.LinkUri(value))
             };
-            if let Some(url) = raw.as_deref().and_then(navigation::external_target) {
-                entries.push(Entry {
-                    after,
-                    label: self.labels.background,
-                    action: PageMenuAction::OpenLinkInBackground(url.into()),
-                });
+            if let Some(raw) = raw {
+                self.labels.link_entries(&mut entries, anchor, &name, &raw);
             }
         }
         if self.selected {
             // A disabled or filtered Copy must never cause a selection read.
-            if let Some(after) = enabled_after(args, &["copy"]) {
+            if let Some((anchor, _)) = enabled_item(args, &["copy"]) {
                 // SAFETY: SelectionText has the same lifetime and allocator as LinkUri.
                 let text = unsafe {
                     let target = args.ContextMenuTarget().ok()?;
@@ -104,7 +137,7 @@ impl Offer {
                 };
                 if let Some(action) = text.and_then(search_selection) {
                     entries.push(Entry {
-                        after,
+                        anchor,
                         label: self.labels.search,
                         action,
                     });
@@ -141,14 +174,8 @@ impl PageMenu {
                     && !editable.as_bool(),
             )
         };
-        // Preserve the position before the native foreground item is relabeled.
-        let after_link = if link {
-            enabled_after(args, &["openLinkInNewWindow", "openLinkInNewTab"])
-        } else {
-            None
-        };
-        (after_link.is_some() || selected).then_some(Offer {
-            after_link,
+        (link || selected).then_some(Offer {
+            link,
             selected,
             labels,
             activity,
@@ -181,8 +208,9 @@ impl PageMenu {
         if entries.is_empty() {
             return None;
         }
-        // Insert from the end so a selected link can have both commands.
-        entries.sort_by_key(|entry| std::cmp::Reverse(entry.after));
+        // Sort stably from the end. Siblings at the same anchor install in
+        // their original order, without shifting any later anchor.
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.anchor));
         // SAFETY: the host lends the controller for this callback. Query
         // versioned interfaces on its apartment without retaining the view.
         let environment = unsafe {
@@ -261,12 +289,32 @@ impl Entry {
         dispatch: impl Fn(PageMenuAction) + 'static,
     ) -> Option<()> {
         let label = HSTRING::from((self.label)());
-        // SAFETY: the label lives for the synchronous UI-thread call. The icon
-        // stream is optional and the request retains its environment.
-        let command = unsafe {
-            environment
-                .CreateContextMenuItem(&label, None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND)
-                .ok()?
+        let replace = matches!(self.action, PageMenuAction::OpenLinkInTab(_));
+        // SAFETY: the request retains its environment and collection through
+        // this UI-thread callback. Keep the optional icon alive during creation.
+        let (items, command) = unsafe {
+            let items = args.MenuItems().ok()?;
+            let icon = if replace {
+                let original = items.GetValueAtIndex(self.anchor).ok()?;
+                let mut enabled = BOOL::default();
+                original.IsEnabled(&mut enabled).ok()?;
+                if !enabled.as_bool()
+                    || read_string(128, |value| original.Name(value))? != "openLinkInNewWindow"
+                {
+                    return None;
+                }
+                original.Icon().ok()
+            } else {
+                None
+            };
+            let command = environment
+                .CreateContextMenuItem(
+                    &label,
+                    icon.as_ref(),
+                    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                )
+                .ok()?;
+            (items, command)
         };
         let take = selection(shown, self.action);
         let handler = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
@@ -276,18 +324,19 @@ impl Entry {
             Ok(())
         }));
         let mut token = 0;
-        let mut count = 0;
-        // SAFETY: still on the same apartment. The token and count are live
-        // writable outputs. Registration retains the handler and the menu
-        // retains the item. The handler holds neither interface.
+        // SAFETY: registration retains the handler. The UI-thread menu retains
+        // the item and the handler holds neither interface. Insert before
+        // removing anything so a failed registration keeps the native command.
         unsafe {
             command.add_CustomItemSelected(&handler, &mut token).ok()?;
-            let items = args.MenuItems().ok()?;
-            items.Count(&mut count).ok()?;
-            items
-                .InsertValueAtIndex(self.after.min(count), &command)
-                .ok()
+            let at = self.anchor + 1;
+            items.InsertValueAtIndex(at, &command).ok()?;
+            if replace && items.RemoveValueAtIndex(self.anchor).is_err() {
+                let _ = items.RemoveValueAtIndex(at);
+                return None;
+            }
         }
+        Some(())
     }
 }
 
@@ -341,6 +390,39 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn only_an_ordinary_web_link_needs_a_foreground_replacement() {
+        let labels = Labels {
+            foreground: || "Open".into(),
+            background: || "Background".into(),
+            search: String::new,
+        };
+        let mut entries = Vec::new();
+        labels.link_entries(&mut entries, 1, "openLinkInNewWindow", "file:///local");
+        assert!(entries.is_empty());
+        let target = "https://example.test/one";
+        labels.link_entries(&mut entries, 1, "openLinkInNewTab", target);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].action,
+            PageMenuAction::OpenLinkInBackground(target.into())
+        );
+        entries.clear();
+        labels.link_entries(&mut entries, 2, "openLinkInNewWindow", target);
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|entry| entry.anchor == 2));
+        assert_eq!((entries[0].label)(), "Background");
+        assert_eq!((entries[1].label)(), "Open");
+        assert_eq!(
+            entries[0].action,
+            PageMenuAction::OpenLinkInBackground(target.into())
+        );
+        assert_eq!(
+            entries[1].action,
+            PageMenuAction::OpenLinkInTab(target.into())
+        );
     }
 
     #[test]

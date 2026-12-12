@@ -609,6 +609,37 @@ fn today_of(shell: &Shell, space: SpaceId) -> Vec<ItemId> {
 }
 
 #[test]
+fn the_link_menu_opens_a_foreground_tab_next_to_its_source() {
+    use zephium_core::ports::engine::PageMenuAction;
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    shell.handle(Command::SetWindowFocused(true));
+    let source = active_id(&screen);
+    navigate_and_commit(&mut shell, source, "https://example.test/one");
+    let space = shell.windows.focused().unwrap().space;
+    let navigation = shell.presentation.presented_navigations[&source].0;
+    let open = |url: &str| {
+        Command::Engine(EngineEvent::PageMenuRequested {
+            id: source,
+            navigation,
+            action: PageMenuAction::OpenLinkInTab(url.into()),
+        })
+    };
+    shell.handle(open("file:///local"));
+    assert_eq!(today_of(&shell, space), [source]);
+    shell.handle(open("https://example.test/two#part"));
+    let tab = active_id(&screen);
+    assert_ne!(tab, source);
+    assert_eq!(today_of(&shell, space), [source, tab]);
+    assert!(engine.calls().contains(&format!(
+        "create {tab} https://example.test/two#part [default]"
+    )));
+    shell.handle(open("https://example.test/hidden"));
+    assert_eq!(today_of(&shell, space), [source, tab]);
+    assert_eq!(active_id(&screen), tab);
+}
+
+#[test]
 fn the_link_menu_keeps_the_current_tab_and_both_panes_in_place() {
     let (mut shell, engine, screen) = setup();
     shell.handle(Command::Bootstrap);

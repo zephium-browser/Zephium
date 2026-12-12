@@ -1593,6 +1593,7 @@ pub enum MediaAction {
 /// A selection must go through the user's search engine, never URL dispatch.
 #[derive(Clone, PartialEq)]
 pub enum PageMenuAction {
+    OpenLinkInTab(String),
     OpenLinkInBackground(String),
     SearchSelection(String),
 }
@@ -1600,6 +1601,7 @@ pub enum PageMenuAction {
 impl std::fmt::Debug for PageMenuAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::OpenLinkInTab(_) => "OpenLinkInTab",
             Self::OpenLinkInBackground(_) => "OpenLinkInBackground",
             Self::SearchSelection(_) => "SearchSelection",
         })
