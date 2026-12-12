@@ -312,6 +312,12 @@
     node.select();
   };
 
+  /** A question replaces the button that asked it, so it takes the keyboard:
+   *  Escape backs out without the reader tabbing into it first. */
+  const takeKeyboard = (node: HTMLElement) => {
+    node.focus({ preventScroll: true });
+  };
+
   const scrollIntoView = (node: HTMLElement, lit: boolean) => {
     if (lit) node.scrollIntoView({ block: "nearest" });
     return {
@@ -511,7 +517,9 @@
               <span
                 class="confirm"
                 role="group"
+                tabindex="-1"
                 aria-label={m.bookmarks_remove_folder_confirm({ count: item.children })}
+                use:takeKeyboard
                 onkeydown={(event) => {
                   if (isComposing(event)) return;
                   if (event.key !== "Escape") return;

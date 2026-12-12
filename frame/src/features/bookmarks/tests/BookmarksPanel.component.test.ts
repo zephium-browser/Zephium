@@ -94,6 +94,17 @@ test("a folder with contents asks in its row before it goes", async () => {
   await expect.element(screen.getByRole("button", { name: "Undo" })).not.toBeInTheDocument();
 });
 
+test("Escape backs out of a folder removal question without deleting", async () => {
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
+  const screen = await render(BookmarksPanel, { profile: "p", query: "" });
+  await screen.getByRole("button", { name: "Delete this folder and its 2 items" }).click();
+  const question = screen.getByRole("group", { name: "Delete this folder and its 2 items" });
+  await expect.element(question).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(question).not.toBeInTheDocument();
+  expect(native.call).not.toHaveBeenCalledWith("p", { kind: "remove", id: "1" });
+});
+
 test("a deleted link can be put back where it was", async () => {
   native.call.mockImplementation(async (_profile: string, call: BookmarkCall) =>
     call.kind === "add_link" ? { kind: "saved", id: "9" } : answer(call),

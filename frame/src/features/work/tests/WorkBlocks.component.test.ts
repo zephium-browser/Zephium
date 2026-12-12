@@ -105,3 +105,49 @@ test("a calendar of one's own takes an event on the day it is clicked", async ()
   await userEvent.keyboard("Dentist{Enter}");
   expect(made.data()).toMatchObject({ steps: [{ title: "Dentist", date: iso, kind: "event" }] });
 });
+
+test("a composing Enter in a table stays with the input method", async () => {
+  await page.viewport(1200, 800);
+  const columns = [
+    { label: "Name", kind: "text" as const },
+    { label: "Notes", kind: "text" as const },
+  ];
+  const rows = [{ cells: ["RTX 3090", ""] }];
+  const sheet: SheetView = { id: "table", kind: "sheet", title: "GPUs", columns, rows };
+  const made = recorder({ kind: "sheet", columns: structuredClone(columns), rows });
+  const screen = await render(ObjectsSheet, {
+    rows: [{ object: sheet, width: 560 }],
+    actions: { edit: made.edit },
+  });
+  // The key that commits a candidate carries isComposing, and WebKit's
+  // committing keydown arrives after compositionend with the legacy 229.
+  const composingEnter = (field: Element) => {
+    for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        ...composition,
+      });
+      field.dispatchEvent(event);
+    }
+  };
+
+  const notes = screen.getByRole("gridcell", { name: "Notes" }).first();
+  await notes.click();
+  composingEnter(notes.element());
+  expect(made.edit).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(notes.element());
+
+  const name = screen.getByRole("columnheader", { name: "Name" }).first();
+  await name.click();
+  composingEnter(name.element());
+  expect(document.activeElement).toBe(name.element());
+
+  // A plain Enter still takes the cell and opens the row below it.
+  await notes.click();
+  await userEvent.keyboard("24 GB{Enter}");
+  expect(made.data()).toMatchObject({
+    rows: [{ cells: ["RTX 3090", "24 GB"] }, { cells: ["", ""] }],
+  });
+});
