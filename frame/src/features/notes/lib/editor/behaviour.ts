@@ -286,22 +286,20 @@ export function behaviour(options: BehaviourOptions) {
         new InputRule({
           find: /(?:^|\s)((?:https?:\/\/|www\.)[^\s<]*[^\s<.,:;"')\]])\s$/u,
           handler: ({ state, range, match }) => {
-            // The space that ended the address is not in the document yet;
-            // a rule that changes anything must type it itself.
+            // The typed text, the space that ended the address included, is
+            // already in the document the rule's range ends in.
             const url = match[1]!;
-            const end = range.to;
+            const end = range.to - 1;
             const start = end - url.length;
             if (state.doc.rangeHasMark(start, end, schema.marks.link!)) return null;
-            state.tr
-              .addMark(
-                start,
-                end,
-                schema.marks.link!.create({
-                  href: url.startsWith("www.") ? `http://${url}` : url,
-                  form: "bare",
-                }),
-              )
-              .insertText(" ", end);
+            state.tr.addMark(
+              start,
+              end,
+              schema.marks.link!.create({
+                href: url.startsWith("www.") ? `http://${url}` : url,
+                form: "bare",
+              }),
+            );
           },
         }),
       ];
