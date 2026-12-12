@@ -260,18 +260,24 @@ test("keeps unknown mutation operands across hide/show and retries their exact c
   });
   const session = new WorkEnvironmentSession(profile, space);
   await session.start("Untitled");
+  const applied = vi.fn();
   expect(
-    await session.edit({
-      kind: "add",
-      reference: { kind: "browser", tab: "retained-tab" },
-      area: null,
-    }),
+    await session.edit(
+      {
+        kind: "add",
+        reference: { kind: "browser", tab: "retained-tab" },
+        area: null,
+      },
+      applied,
+    ),
   ).toBe(false);
+  expect(applied).not.toHaveBeenCalled();
   expect(session.delivery).toBe("unknown");
   const pending = session.pending;
   session.stopObserving();
   await session.start("Untitled");
   expect(mutations[0]).toEqual(mutations[1]);
+  expect(applied).toHaveBeenCalledExactlyOnceWith(saved);
   expect(pending?.kind === "command" ? pending.intent : null).toMatchObject({
     expected: "9007199254740993",
   });

@@ -17,6 +17,7 @@ import { onDraftsForgotten } from "$shared/lib/drafts";
 import { WorkComposer, type ComposerSubmission } from "./composer.svelte";
 import { SvelteMap } from "svelte/reactivity";
 
+type Applied = (snapshot: WorkEnvironmentSnapshot) => void;
 type Pending = Extract<WorkEnvironmentCall, { kind: "command" | "checkpoint" }>;
 /** Profile/Space-scoped native projections plus document-lifetime unresolved operands. */
 export class WorkEnvironmentSession {
@@ -42,6 +43,7 @@ export class WorkEnvironmentSession {
     objective: string;
     command: string;
     operation: string | null;
+    links: Set<string>;
     context: WorkContextSelectionV1 | null;
     composer: ComposerSubmission;
   } | null>(null);
@@ -61,6 +63,7 @@ export class WorkEnvironmentSession {
   private invalidation: ReturnType<typeof setTimeout> | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private writing: Promise<boolean> | null = null;
+  private applied?: Applied;
   private checkpointRetries = 0;
   private readonly removeCloseTask: () => void;
   constructor(profile: string, space: string) {
@@ -102,6 +105,7 @@ export class WorkEnvironmentSession {
     this.words.forget();
     this.stopObserving();
     this.pending = null;
+    this.applied = undefined;
     this.viewDraft = null;
     this.camera = null;
     this.objectiveSubmission = null;
@@ -409,18 +413,22 @@ export class WorkEnvironmentSession {
       visit === this.visit &&
       this.snapshot?.id === id;
   }
-  async edit(edit: WorkEnvironmentEdit) {
+  async edit(edit: WorkEnvironmentEdit, applied?: Applied) {
     const current = this.captureWork();
     if (!(await this.flushView()) || !current() || !this.snapshot) return false;
-    return this.mutate({
-      kind: "edit",
-      id: this.snapshot.id,
-      expected: this.snapshot.revision,
-      edit,
-    });
+    return this.mutate(
+      {
+        kind: "edit",
+        id: this.snapshot.id,
+        expected: this.snapshot.revision,
+        edit,
+      },
+      applied,
+    );
   }
-  private mutate(intent: WorkEnvironmentIntent) {
+  private mutate(intent: WorkEnvironmentIntent, applied?: Applied) {
     if (this.retired || this.pending || this.writing) return Promise.resolve(false);
+    this.applied = applied;
     this.pending = { kind: "command", command: commandId(), intent };
     return this.retry();
   }
@@ -498,7 +506,12 @@ export class WorkEnvironmentSession {
         pending.intent.kind === "create" ? undefined : pending.intent.id,
       )
     ) {
+      const applied = this.applied;
+      this.applied = undefined;
       this.pending = null;
+      // A replay may include later edits. Only the exact receipt identifies what we added.
+      if (reply.reply.snapshot.revision === reply.reply.applied_revision)
+        applied?.(reply.reply.snapshot);
       if (this.viewDraft && this.viewDraft.expected !== reply.reply.snapshot.view.revision) {
         this.delivery = "conflict";
         this.failure = "conflict";
@@ -513,7 +526,10 @@ export class WorkEnvironmentSession {
     this.failure = error;
     this.delivery =
       error === "conflict" ? "conflict" : error === "outcome_unknown" ? "unknown" : "rejected";
-    if (this.delivery !== "unknown") this.pending = null;
+    if (this.delivery !== "unknown") {
+      this.pending = null;
+      this.applied = undefined;
+    }
     if (pending.kind === "checkpoint" && this.delivery === "rejected") this.releaseDraft(error);
     return false;
   }

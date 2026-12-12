@@ -107,7 +107,7 @@ async function mountCanvas() {
   objective.delivery = "ready";
   const run = vi.spyOn(objective, "run");
   for (const spy of [create, operation, run]) spy.mockClear();
-  vi.spyOn(environment, "edit").mockImplementation(async (edit) => {
+  vi.spyOn(environment, "edit").mockImplementation(async (edit, applied) => {
     const current = environment.snapshot!;
     if (edit.kind === "add" && edit.reference.kind === "objective") {
       environment.snapshot = {
@@ -131,7 +131,13 @@ async function mountCanvas() {
           },
         ],
       };
+    } else if (edit.kind === "unrelate") {
+      environment.snapshot = {
+        ...current,
+        relations: current.relations?.filter((link) => link.id !== edit.relation),
+      };
     }
+    applied?.(environment.snapshot!);
     return true;
   });
   const screen = await render(WorkEnvironmentWorkspace, {
@@ -201,6 +207,14 @@ test.each(["draft edit", "canvas switch", "return to the original canvas"] as co
   },
 );
 
+async function selectTab(container: Element) {
+  const card = () =>
+    container.querySelector<HTMLElement>(`.svelte-flow__node[data-id="${tabElement}"]`);
+  await expect.poll(card, { timeout: 10_000 }).not.toBeNull();
+  await userEvent.click(card()!);
+  await expect.element(card()!).toHaveClass("selected");
+}
+
 test("a card selected during a save needs a new Send", async () => {
   const { screen, composer, environment, snapshot, create, run } = await mountCanvas();
   const prepare = environment.prepareComposer.bind(environment);
@@ -216,12 +230,7 @@ test("a card selected during a save needs a new Send", async () => {
     const send = screen.getByRole("button", { name: "Send", exact: true });
     await send.click();
     await expect.poll(() => save.mock.calls.length).toBe(1);
-    const cardForTab = () =>
-      screen.container.querySelector<HTMLElement>(`.svelte-flow__node[data-id="${tabElement}"]`);
-    await expect.poll(cardForTab).not.toBeNull();
-    const card = cardForTab()!;
-    await userEvent.click(card);
-    await expect.element(card).toHaveClass("selected");
+    await selectTab(screen.container);
     finish();
     await environment.flushComposer();
     await new Promise(requestAnimationFrame);
@@ -287,6 +296,41 @@ test("a removed request card and its links are restored before resuming", async 
   expect(run.mock.calls[0]![0]).toEqual(context);
   await screen.unmount();
   environment.dispose();
+});
+
+test("removing a changed tab drops only this request's link before retry", async () => {
+  const { screen, composer, environment, objective, operation } = await mountCanvas();
+  try {
+    await selectTab(screen.container);
+    vi.mocked(objective.open).mockResolvedValueOnce(false);
+    await composer.fill("Look at this tab");
+    await screen.getByRole("button", { name: "Send", exact: true }).click();
+    const resume = screen.getByRole("button", { name: "Continue sending" });
+    await expect.element(resume).toBeEnabled();
+    const linked = environment.snapshot!;
+    const relation = linked.relations![0]!;
+    expect(relation).toMatchObject({ kind: "uses", from: "request-card", to: tabElement });
+    const other = { ...relation, kind: "supports" as const, id: "another-link" };
+    environment.snapshot = { ...linked, relations: [relation, other] };
+    await screen.rerender({
+      tabs: [tabFixture({ id: "tab-1", url: "https://example.test/other" })],
+    });
+    const remove = screen.getByRole("button", { name: "Remove affected items" });
+    vi.mocked(environment.edit).mockResolvedValueOnce(false);
+    await remove.click();
+    await expect.element(remove).toBeEnabled();
+    expect(environment.snapshot?.relations).toEqual([relation, other]);
+    await remove.click();
+    await expect.element(resume).toBeEnabled();
+    expect(environment.snapshot?.relations).toEqual([other]);
+    expect(operation).not.toHaveBeenCalled();
+    await resume.click();
+    await expect.poll(() => operation.mock.calls.length).toBe(1);
+    expect(operation.mock.calls[0]![0]).not.toHaveProperty("context");
+  } finally {
+    await screen.unmount();
+    environment.dispose();
+  }
 });
 
 test.each(["missing", "changed"] as const)(

@@ -65,7 +65,12 @@
   import ContextManifest from "./composer/ContextManifest.svelte";
   import OpenTabsChip from "./composer/OpenTabsChip.svelte";
   import { contextSelection, referencesCanvasBlock } from "../lib/context-selection";
-  import { connectRequest, remainingContext, requestReady } from "../lib/workspace/request";
+  import {
+    connectRequest,
+    remainingContext,
+    removeRequestLinks,
+    requestReady,
+  } from "../lib/workspace/request";
   import WorkTabPicker from "./WorkTabPicker.svelte";
   import WorkMediaPicker from "./WorkMediaPicker.svelte";
   import MediaLift from "./MediaLift.svelte";
@@ -2313,8 +2318,9 @@
     if (!held.operation && held.context !== barContext) return;
     void createObjective(held.composer);
   }
-  function removeMissingItems() {
-    const held = session.objectiveSubmission;
+  async function removeMissingItems() {
+    const owner = session;
+    const held = owner.objectiveSubmission;
     if (
       !held ||
       held.operation ||
@@ -2324,8 +2330,18 @@
       held.environment !== snapshot?.id
     )
       return;
-    // Leave the revised selection on screen until the user chooses Continue.
-    session.objectiveSubmission = { ...held, context: barContext };
+    const keep = barContext;
+    const here = owner.captureWork();
+    const active = () =>
+      owner === session && here() && aiEnabled && owner.objectiveSubmission === held;
+    objectivePending = true;
+    try {
+      if (!(await removeRequestLinks(owner, held.links, keep, active)) || !active()) return;
+      // Leave the revised selection on screen until the user chooses Continue.
+      owner.objectiveSubmission = { ...held, context: keep };
+    } finally {
+      objectivePending = false;
+    }
   }
   async function createObjective(composer: ComposerSubmission, context: typeof contextSel = null) {
     const owner = session;
@@ -2341,6 +2357,7 @@
       composer,
       command: commandId(),
       operation: null,
+      links: new Set<string>(),
       context,
     };
     if (environment !== submission.environment) return;
@@ -2376,7 +2393,16 @@
         if (!objectiveId) return;
         const connected = () =>
           active() && requestReady(owner.snapshot, objectiveId, submission.context);
-        if (!(await connectRequest(owner, objectiveId, submission.context, active)) || !connected())
+        if (
+          !(await connectRequest(
+            owner,
+            objectiveId,
+            submission.context,
+            active,
+            submission.links,
+          )) ||
+          !connected()
+        )
           return;
         if (!(await current.open(objectiveId)) || !connected()) return;
         const basis = current.projection?.work;

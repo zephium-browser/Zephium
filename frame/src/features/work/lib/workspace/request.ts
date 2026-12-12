@@ -55,6 +55,7 @@ export async function connectRequest(
   objective: string,
   context: WorkContextSelectionV1 | null,
   active: () => boolean,
+  links: Set<string>,
 ): Promise<boolean> {
   const current = () => active() && remainingContext(session.snapshot, context) === context;
   if (!current()) return false;
@@ -76,15 +77,42 @@ export async function connectRequest(
   for (const item of context?.items ?? []) {
     if (linked(session.snapshot, card, item.element)) continue;
     if (
-      !(await session.edit({
-        kind: "relate",
-        from: card,
-        to: item.element,
-        relation: "uses",
-      }))
+      !(await session.edit(
+        {
+          kind: "relate",
+          from: card,
+          to: item.element,
+          relation: "uses",
+        },
+        (saved) => {
+          const link = saved.relations?.find(
+            (entry) => entry.kind === "uses" && entry.from === card && entry.to === item.element,
+          );
+          if (link) links.add(link.id);
+        },
+      ))
     )
       return false;
     if (!current() || requestCard(session.snapshot, objective) !== card) return false;
   }
   return requestReady(session.snapshot, objective, context);
+}
+
+/** Only undo links whose native IDs were confirmed for this request. */
+export async function removeRequestLinks(
+  session: Pick<WorkEnvironmentSession, "snapshot" | "edit">,
+  links: ReadonlySet<string>,
+  keep: WorkContextSelectionV1 | null,
+  active: () => boolean,
+) {
+  const retained = new Set(keep?.items.map((item) => item.element));
+  const present = (id: string) => session.snapshot?.relations?.find((link) => link.id === id);
+  for (const id of links) {
+    if (!active()) return false;
+    const link = present(id);
+    if (!link || link.kind !== "uses" || retained.has(link.to)) continue;
+    if (!(await session.edit({ kind: "unrelate", relation: id })) || !active() || present(id))
+      return false;
+  }
+  return active();
 }
