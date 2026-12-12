@@ -23,7 +23,7 @@ export function initialsOf(name: string): string {
     .map((word) => [...word].find((c) => /\p{L}|\p{N}/u.test(c)))
     .filter((mark): mark is string => mark !== undefined);
   const first = marks[0] ?? "";
-  const last = marks.length > 1 ? marks[marks.length - 1] : "";
+  const last = marks.length > 1 ? (marks.at(-1) ?? "") : "";
   // An uppercase mapping such as ß to SS still contributes only one initial.
   const initial = (mark: string) => [...mark.toLocaleUpperCase()][0] ?? "";
   return initial(first) + initial(last);
