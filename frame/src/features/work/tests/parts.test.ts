@@ -75,6 +75,7 @@ describe("a computer part's view", () => {
     expect(changeCounts("@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d\n")).toEqual([2, 1]);
     expect(testsIn("=== 2 failed, 10 passed in 1.2s ===")).toEqual({ passed: 10, failed: 2 });
     expect(testsIn("Tests:       1 failed, 7 passed, 8 total")).toEqual({ passed: 7, failed: 1 });
+    expect(testsIn("Tests:       1 todo, 5 passed, 6 total")).toEqual({ passed: 5, failed: 0 });
     expect(testsIn("      Tests  40 passed (40)")).toEqual({ passed: 40, failed: 0 });
     expect(testsIn("--- PASS: TestA\n--- FAIL: TestB")).toEqual({ passed: 1, failed: 1 });
     expect(testsIn("Ran 2 tests in 0.001s\n\nFAILED (failures=1)\n")).toEqual({
@@ -82,6 +83,14 @@ describe("a computer part's view", () => {
       failed: 1,
     });
     expect(testsIn("Ran 3 tests in 0.002s\n\nOK\n")).toEqual({ passed: 3, failed: 0 });
+    expect(testsIn("Ran 3 tests in 0.002s\n\nOK (skipped=1, expected failures=1)\n")).toEqual({
+      passed: 1,
+      failed: 0,
+    });
+    expect(testsIn("Ran 1 test in 0.1s\n\nFAILED (failures=2)\n")).toBeNull();
+    expect(testsIn("Ran 2 tests in 0.1s\n\nOK (failures=1)\n")).toBeNull();
+    expect(testsIn("Ran 1 test in 0.1s\n\nFAILED (unknown=1)\n")).toBeNull();
+    expect(testsIn("Ran 0 tests in 0.1s\nFAILED (errors=1)\n")).toEqual({ passed: 0, failed: 1 });
     expect(testsIn("Compiling")).toBeNull();
   });
 

@@ -600,7 +600,7 @@ export class TaskSession {
     this.loading = false;
     this.counts = page.counts;
     this.lists = page.lists;
-    const revisions = new Map(page.items.map((row) => [row.id, row.revision]));
+    const revisions = new SvelteMap(page.items.map((row) => [row.id, row.revision]));
     for (const meta of page.metadata) {
       const current = this.#index.get(meta.id);
       const revision = revisions.get(meta.id);

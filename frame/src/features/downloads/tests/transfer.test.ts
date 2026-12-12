@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import type { DownloadView } from "$shared/ipc/bindings";
 import { downloadKind, filenameParts } from "$domain/downloads";
+import * as runtime from "$shared/i18n/runtime";
 import { TransferRate, formatTimeLeft, transferLine } from "../lib/transfer";
 
 const entry = (received: number, total: number | null): DownloadView => ({
@@ -44,6 +45,19 @@ test("the line says how far along and how long is left once it knows", () => {
   expect(transferLine(entry(0, 120_000), 1000)).toMatch(/^0 B of 117.2 KB · 2 min left$/u);
   expect(formatTimeLeft(0.2)).toMatch(/^1 sec/u);
   expect(formatTimeLeft(7200)).toMatch(/^2 hr/u);
+});
+
+test("the time left is written in the interface language, not the device locale", () => {
+  const original = runtime.getLocale;
+  const german: string = "de";
+  runtime.overwriteGetLocale(() => german as typeof runtime.baseLocale);
+  try {
+    expect(formatTimeLeft(0.2)).toBe("1 Sek.");
+    expect(formatTimeLeft(90)).toBe("2 Min.");
+    expect(formatTimeLeft(7200)).toBe("2 Std.");
+  } finally {
+    runtime.overwriteGetLocale(original);
+  }
 });
 
 test.each([

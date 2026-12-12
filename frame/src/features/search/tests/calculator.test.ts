@@ -25,6 +25,14 @@ describe("launcher calculator", () => {
     expect(value("12*3=")).toBe(36);
   });
 
+  it("looks up only its own functions and constants", () => {
+    // The tables are object literals: inherited Object.prototype members
+    // such as "constructor" are not arithmetic.
+    expect(calculate("constructor(4) + 1")).toBeNull();
+    expect(calculate("constructor(4)%")).toBeNull();
+    expect(calculate("2 * constructor(3)")).toBeNull();
+  });
+
   it("keeps relative percentages through redundant grouping", () => {
     expect(value("80 + (15%)")).toBe(92);
     expect(value("200 - ((10%))")).toBe(180);

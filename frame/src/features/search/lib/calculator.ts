@@ -26,6 +26,11 @@ const FUNCTIONS: Record<string, (x: number) => number> = {
 };
 const CONSTANTS: Record<string, number> = { pi: Math.PI, π: Math.PI, e: Math.E };
 
+/** The tables are object literals, so indexing them directly would also find
+ *  Object.prototype members: "constructor" is not a function to call. */
+const isFunction = (name: string) => Object.hasOwn(FUNCTIONS, name);
+const isConstant = (name: string) => Object.hasOwn(CONSTANTS, name);
+
 type Token = { kind: "number"; value: number } | { kind: "word"; value: string } | { kind: string };
 
 function tokenize(input: string): Token[] | null {
@@ -88,7 +93,7 @@ function relativePercent(tokens: Token[], start: number, end: number): boolean {
   if (end - start === 2) return true;
   const token = tokens[start];
   const name = token?.kind === "word" ? (token as { kind: "word"; value: string }).value : "";
-  if (FUNCTIONS[name]) start++;
+  if (isFunction(name)) start++;
   return wrapsOperand(tokens, start, end - 1);
 }
 
@@ -146,14 +151,14 @@ function parse(tokens: Token[]): number | null {
     }
     if (token.kind === "word") {
       const name = (token as { value: string }).value;
-      const fn = FUNCTIONS[name];
+      const fn = isFunction(name) ? FUNCTIONS[name] : undefined;
       if (fn) {
         if (!take("(")) throw new Error("call");
         const value = expression();
         if (!take(")")) throw new Error("unclosed");
         return fn(value);
       }
-      if (name in CONSTANTS) return CONSTANTS[name]!;
+      if (isConstant(name)) return CONSTANTS[name]!;
     }
     throw new Error("unexpected");
   }
@@ -178,8 +183,8 @@ export function calculate(query: string, locale?: string): Calculation | null {
     (token) =>
       "+-*/^%".includes(token.kind) ||
       (token.kind === "word" &&
-        ((token as { value: string }).value in FUNCTIONS ||
-          (token as { value: string }).value in CONSTANTS)),
+        (isFunction((token as { value: string }).value) ||
+          isConstant((token as { value: string }).value))),
   );
   if (!computes || !tokens.some((token) => token.kind === "number")) return null;
   // "-5" is a number with a sign, not a sum to work out.

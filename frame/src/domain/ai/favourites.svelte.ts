@@ -16,12 +16,12 @@ async function flush() {
   writing = true;
   try {
     for (let turn = 0; wanted && turn < 50; turn++) {
+      // A save of another preference can hold the store for seconds; wait it
+      // out rather than spending this budget on pauses and dropping stars.
+      while (wanted && preferences.saving()) await pause(40);
+      if (!wanted) break;
       const next = wanted.join("\n");
       if (next === preferences.value(KEY)) break;
-      if (preferences.saving()) {
-        await pause(40);
-        continue;
-      }
       await preferences.set(KEY, next);
       if (preferences.saveFailed()) break;
     }

@@ -19,6 +19,8 @@
     failed = false,
     onedit,
     onnew,
+    focus = null,
+    onfocused,
   }: {
     spaces: SpaceView[];
     active: string | null;
@@ -30,6 +32,9 @@
     onchoose: (id: string) => void;
     onedit: (space: SpaceView, rename?: boolean) => void;
     onnew: () => void;
+    /** The row to focus when the list comes back from its editor. */
+    focus?: string | null;
+    onfocused?: () => void;
   } = $props();
 
   let list = $state<HTMLElement>();
@@ -37,6 +42,17 @@
     null,
   );
   let moved = $state(false);
+
+  // An editor opened from a row gives up the focus it took when it steps
+  // back; the row that opened it takes that focus again.
+  $effect(() => {
+    if (!focus) return;
+    const row = [...(list?.querySelectorAll<HTMLElement>("[data-space-id]") ?? [])].find(
+      (element) => element.dataset.spaceId === focus,
+    );
+    row?.focus();
+    onfocused?.();
+  });
 
   // Holding Control names the key of every row, as a menu's alternates appear.
   let ctrl = $state(false);
@@ -155,6 +171,7 @@
         type="button"
         role="menuitemradio"
         class="ui-menu-item switch-pick"
+        data-space-id={space.id}
         aria-checked={current}
         aria-keyshortcuts={keys ?? undefined}
         onpointerdown={(event) => down(event, space.id, index)}
