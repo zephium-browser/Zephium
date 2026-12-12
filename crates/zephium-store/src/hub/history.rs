@@ -268,7 +268,6 @@ impl Hub {
         let limit = limit.min(MAX_HISTORY_PAGE);
         let mut before = before.unwrap_or(i64::MAX);
         let since = since.unwrap_or(i64::MIN);
-        let until = until.unwrap_or(i64::MAX);
         let conn = self
             .profile_conn(profile)
             .map_err(|_| HistoryPageError::Failed)?;
@@ -278,7 +277,7 @@ impl Hub {
              WHERE history_fts MATCH ?4
                AND h.id < ?1
                AND h.visited_at >= ?6
-               AND h.visited_at < ?7
+               AND (?7 IS NULL OR h.visited_at < ?7)
                AND length(CAST(h.url AS BLOB)) <= ?2
                AND length(CAST(h.title AS BLOB)) <= ?3
              ORDER BY h.id DESC
@@ -288,7 +287,7 @@ impl Hub {
              FROM history
              WHERE id < ?1
                AND visited_at >= ?6
-               AND visited_at < ?7
+               AND (?7 IS NULL OR visited_at < ?7)
                AND length(CAST(url AS BLOB)) <= ?2
                AND length(CAST(title AS BLOB)) <= ?3
              ORDER BY id DESC

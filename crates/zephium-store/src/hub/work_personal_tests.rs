@@ -283,3 +283,26 @@ fn recent_history_reads_a_past_window_behind_many_newer_visits() {
         ["https://wanted.example/"]
     );
 }
+
+#[test]
+fn an_unbounded_page_includes_the_last_timestamp() {
+    let mut hub = Hub::in_memory().unwrap();
+    hub.save(&session()).unwrap();
+    hub.profile_conn(1.into())
+        .unwrap()
+        .execute(
+            "INSERT INTO history(url, title, visited_at) VALUES ('https://last.example/', 'Last', ?1)",
+            [i64::MAX],
+        )
+        .unwrap();
+    for query in ["", "Last"] {
+        let page = hub
+            .history_page_checked(1.into(), query, None, None, 10)
+            .unwrap();
+        assert!(page.iter().any(|visit| visit.visited_at == i64::MAX));
+        let bounded = hub
+            .history_page_between(1.into(), query, None, Some(i64::MAX), None, 10)
+            .unwrap();
+        assert!(bounded.iter().all(|visit| visit.visited_at < i64::MAX));
+    }
+}
