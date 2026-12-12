@@ -187,12 +187,15 @@ export const verify = (code: string) => act("verify", () => commands.accountVeri
  * no action slot, so signing in is never blocked behind it.
  */
 export async function refresh() {
+  // A deliberate ask joins the read order: an answer issued earlier must not
+  // land over it, and it must not land over a change issued later.
+  const sequence = ++reads;
   const started = generation;
   const response = await observe(
     Promise.resolve().then(() => commands.accountRefresh()),
     TIMEOUT,
   );
-  if (started !== generation || busy) return;
+  if (started !== generation || sequence !== reads || busy) return;
   if (response.state === "received" && response.value?.account) adopt(response.value);
 }
 export const buy = (purchase: AccountPurchaseV1) => act("buy", () => commands.accountBuy(purchase));
