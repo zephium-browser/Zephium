@@ -355,14 +355,21 @@ export class AssistSession {
         suggestion,
         attachments,
       });
+      const admitted =
+        response.reply !== null &&
+        Number.isSafeInteger(response.reply) &&
+        response.reply > 0 &&
+        response.fault === null;
+      // Native consumes element IDs on admission, even if another chat is now open.
+      if (composed && admitted && sent.picks.length)
+        this.picks = this.picks.filter((pick) => !sent.picks.includes(pick));
       if (this.pendingQuestion !== question) return false;
-      if (response.reply === null) {
+      if (!admitted) {
         this.notice = response.fault ?? { reason: "unavailable" };
         if (response.fault?.reason === "invalid") this.refresh();
         return false;
       }
       if (composed) {
-        this.picks = this.picks.filter((pick) => !sent.picks.includes(pick));
         this.extraTabs = this.extraTabs.filter((tab) => !sent.others.includes(tab));
         if (this.omittedPage === sent.pageOff) this.pageOff = false;
         if (this.chosenSelection === sent.selectionOn) this.selectionOn = false;

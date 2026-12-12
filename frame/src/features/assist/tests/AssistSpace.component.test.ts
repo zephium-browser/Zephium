@@ -457,6 +457,57 @@ test("an older history read in the same Space cannot win after reopening the lis
   expect(session.past).toEqual([]);
 });
 
+test.each(["admitted", "refused"] as const)(
+  "a late %s question only consumes the picks native accepted",
+  async (result) => {
+    allowPicks();
+    await session.pick(null);
+    const request = pause<unknown>();
+    native.ask.mockReturnValueOnce(request.reply);
+    const first = session.ask("Review the first element");
+    native.status.mockResolvedValueOnce(status());
+    session.refresh();
+    await expect.poll(() => session.conversation.id).toBe(CONVERSATION);
+    await session.pick(null);
+    session.attachTab("other");
+    expect(session.picks.map((entry) => entry.pick)).toEqual(["1", "2"]);
+    const admitted = result === "admitted";
+    request.resume(
+      admitted ? { reply: 2, fault: null } : { reply: null, fault: { reason: "unavailable" } },
+    );
+    expect(await first).toBe(false);
+    expect(session.notice).toBeNull();
+    expect(session.others).toEqual(["other"]);
+    const remaining = admitted ? ["2"] : ["1", "2"];
+    expect(session.picks.map((entry) => entry.pick)).toEqual(remaining);
+    expect(native.detach).not.toHaveBeenCalled();
+
+    native.ask.mockResolvedValueOnce({ reply: 3, fault: null });
+    expect(await session.ask("Review the remaining elements")).toBe(true);
+    expect(native.ask.mock.calls[1]![0].attachments).toEqual([
+      { kind: "page", tab: TAB },
+      { kind: "page", tab: "other" },
+      ...remaining.map((pick) => ({ kind: "element", tab: TAB, pick })),
+    ]);
+  },
+);
+
+test("an invalid reply never consumes a pick or clears the draft", async () => {
+  allowPicks();
+  await session.pick(null);
+  for (const response of [
+    {},
+    { reply: -1, fault: null },
+    { reply: 2, fault: { reason: "unavailable" } },
+  ]) {
+    native.ask.mockResolvedValueOnce(response);
+    expect(await session.ask("Check the selection")).toBe(false);
+    expect(session.picks.map((entry) => entry.pick)).toEqual(["1"]);
+    expect(session.notice).toEqual({ reason: "unavailable" });
+    expect(session.sending).toBe(false);
+  }
+});
+
 test("opening a different conversation releases its composer before an old send returns", async () => {
   const request = pause<unknown>();
   native.ask.mockReturnValueOnce(request.reply);
