@@ -148,6 +148,21 @@ test("a requested bookmark opens where it lives, drawn apart", async () => {
   delete document.documentElement.dataset.theme;
 });
 
+test("takes its query from the frame that owns the field", async () => {
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) =>
+    call.kind === "search"
+      ? { kind: "results", items: [view("2", "Zephium", "https://zephium.app/")] }
+      : answer(call),
+  );
+  await render(BookmarksPanel, { profile: "p", query: "Zeph" });
+  // The first request already carries the query, so the unfiltered list never
+  // appears and then vanishes.
+  await vi.waitFor(() =>
+    expect(native.call).toHaveBeenCalledWith("p", { kind: "search", query: "Zeph" }),
+  );
+  expect(native.call.mock.calls.map(([, call]) => call.kind)).toEqual(["search"]);
+});
+
 test("Escape during composition keeps the add-bookmark draft", async () => {
   native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
   const screen = await render(BookmarksPanel, { profile: "p", query: "" });
@@ -439,3 +454,25 @@ test.each(["Enter", "Escape"] as const)(
       );
   },
 );
+
+test("Escape from the add form consumes the key wherever focus sits in it", async () => {
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
+  const reachedWindow = vi.fn();
+  const listener = (event: KeyboardEvent) => {
+    if (event.key === "Escape") reachedWindow();
+  };
+  window.addEventListener("keydown", listener);
+  try {
+    const screen = await render(BookmarksPanel, { profile: "p", query: "" });
+    await expect.element(screen.getByRole("button", { name: /Zephium/u })).toBeVisible();
+    compose.request("link");
+    const address = screen.getByRole("textbox", { name: "Address" });
+    await userEvent.type(address, "example.com");
+    screen.getByRole("button", { name: "Cancel", exact: true }).element().focus();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(address).not.toBeInTheDocument();
+    expect(reachedWindow).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", listener);
+  }
+});

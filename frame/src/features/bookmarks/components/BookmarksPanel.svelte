@@ -138,7 +138,7 @@
       session = current;
       adding = null;
       const wanted = reveal.take();
-      void (wanted ? current.reveal(wanted) : current.open(null));
+      void (wanted ? current.reveal(wanted) : current.start(query));
       return () => current.stop();
     });
   });
@@ -372,6 +372,7 @@
   {/if}
 
   {#if adding && !session.searching}
+    <!-- Escape leaves the form from any of its controls, before the panel. -->
     <form
       class="add"
       aria-label={m.bookmarks_add()}
@@ -400,21 +401,22 @@
         aria-label={m.bookmarks_name_optional()}
         placeholder={m.bookmarks_name_optional()}
         maxlength={512}
+        onkeydown={leaveAdd}
         bind:value={adding.name}
         readonly={adding.pending}
-        onkeydown={leaveAdd}
       />
       {#if adding.problem}<p class="add-problem" role="alert">
           {adding.problem === "invalid" ? m.bookmarks_add_invalid() : m.bookmarks_add_failed()}
         </p>{/if}
       <div class="add-actions">
-        <Button size="compact" variant="ghost" onclick={() => (adding = null)}
+        <Button size="compact" variant="ghost" onkeydown={leaveAdd} onclick={() => (adding = null)}
           >{m.action_cancel()}</Button
         >
         <Button
           size="compact"
           variant="primary"
           type="submit"
+          onkeydown={leaveAdd}
           pending={adding.pending}
           disabled={!adding.address.trim()}>{m.action_add()}</Button
         >
