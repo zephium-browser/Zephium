@@ -108,7 +108,15 @@ export function completionTarget<T extends { result: SearchResult | null }>(
   completion: string | null,
 ): T | null {
   if (!completion) return null;
-  return rows.find((row) => !!row.result && resultHost(row.result) === completion) ?? null;
+  // Native offers a hostname, while visible rows can also carry a port.
+  const hostname = (host: string) =>
+    host
+      .toLowerCase()
+      .replace(/^www\./u, "")
+      .replace(/:\d+$/u, "");
+  const target = hostname(completion);
+  if (!target) return null;
+  return rows.find((row) => !!row.result && hostname(resultHost(row.result)) === target) ?? null;
 }
 
 /** Inline completion the field may apply. Native offers a host; the field only
