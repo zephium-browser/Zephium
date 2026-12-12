@@ -12,7 +12,7 @@
 
   let { profile, onopen }: { profile: string; onopen: () => void } = $props();
   let session = $state.raw(untrack(() => new DownloadSession(profile)));
-  /** The finished download whose card has gone, by id and state. */
+  /** The finished download whose card has gone, by id, state and revision. */
   let dismissed = $state<string | null>(null);
   let leaving = $state(false);
   let hovered = $state(false);
@@ -40,7 +40,10 @@
   const live = (entry: DownloadView) =>
     ["pending", "receiving", "paused", "held", "cancelling", "finalizing"].includes(entry.state);
   let active = $derived(session.entries.filter(live));
-  let current = $derived(active[0] ?? session.entries[0]);
+  // A held file is a question; keep it in the card even when a later transfer is running.
+  let current = $derived(
+    active.find((entry) => entry.state === "held") ?? active[0] ?? session.entries[0],
+  );
   let progress = $derived(current ? downloadProgress(current) : undefined);
   // A hidden column comes out as a download sets off, and stays while one
   // waits on a decision.
@@ -92,8 +95,10 @@
         return downloadReason(current.error, false);
     }
   });
+  // The revision keeps a retry that ends the same way from matching the card
+  // already dismissed: each terminal event is announced once.
   let finishedKey = $derived(
-    active.length === 0 && current ? `${current.id}:${current.state}` : "",
+    active.length === 0 && current ? `${current.id}:${current.state}:${current.revision}` : "",
   );
   let shown = $derived(
     Boolean(current) && (active.length > 0 || (finishedKey !== "" && finishedKey !== dismissed)),
@@ -125,6 +130,15 @@
     hovered = true;
     if (finishedKey) rested = finishedKey;
   }
+
+  // A card can go while the pointer is still on it (its Dismiss is pressed).
+  // The pointer cannot leave what is no longer there, so the hold would
+  // outlive the card and keep the next one open; it belongs to the card.
+  $effect(() => {
+    if (shown) return;
+    hovered = false;
+    rested = null;
+  });
 </script>
 
 {#if current && shown}

@@ -105,7 +105,10 @@
     });
 
   async function hide() {
-    if (site && !(await hiding.start(site.context))) failure = m.site_info_hide_failed();
+    // One picking session at a time: the bar already owns it, and starting
+    // again would end the session behind it.
+    if (!site || hiding.isActive()) return;
+    if (!(await hiding.start(site.context))) failure = m.site_info_hide_failed();
   }
 </script>
 

@@ -1,5 +1,6 @@
 import type { WorkEnvironmentSummary, WorkRuntimeProjection } from "$shared/ipc/bindings";
 import * as m from "$shared/i18n/messages";
+import { clipGraphemes } from "$shared/lib/grapheme";
 
 /** Names a work carries until something names it: today's and the earlier runtime's. */
 const DEFAULTS = new Set(["untitled project", "new work"]);
@@ -33,7 +34,7 @@ export function requestName(request: string): string {
     words.push(word);
     length += word.length + 1;
   }
-  if (!words.length && line) words.push(line.slice(0, NAME.chars));
+  if (!words.length && line) words.push(clipGraphemes(line, NAME.chars));
   while (words.length > 2 && TRAILING.has(words.at(-1)!.toLowerCase().replace(/\W+$/u, "")))
     words.pop();
   const name = words.join(" ").replace(/[\s,;:.–—-]+$/u, "");
@@ -63,7 +64,7 @@ export function firstRunName(
   const reply = first.artifacts
     .find((artifact) => artifact.data.kind === "reply" || artifact.data.kind === "answer")
     ?.title.trim();
-  return (titled || reply || requestName(request)).slice(0, 64);
+  return clipGraphemes(titled || reply || requestName(request), 64);
 }
 
 const DAY = 24 * 60 * 60 * 1000;

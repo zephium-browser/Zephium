@@ -168,6 +168,7 @@
       >
         {#each entries as tab, index (tab.id)}
           {@const active = tab.id === tabs.activeId()}
+          {@const canClose = closable.has(tab.id) && !tabs.loneNewTab(tab.id)}
           <li
             data-cascade
             style:--cascade={index + 1}
@@ -191,7 +192,7 @@
               onpointerup={(event) => drag.up(event)}
               onpointercancel={(event) => drag.cancel(event)}
               onclick={() => !drag.swallowClick() && onSelect(tab.id)}
-              {...closable.has(tab.id) ? closeOnMiddleClick(() => tabs.close(tab.id)) : {}}
+              {...canClose ? closeOnMiddleClick(() => tabs.close(tab.id)) : {}}
             >
               <FavIcon
                 image={favicons.image(tab.icon)}
@@ -219,7 +220,7 @@
               />{/if}
             <!-- A rail has no row to put a close control in, so it rides the
              mark's corner, the way a notification's does. -->
-            {#if !tabs.loneNewTab(tab.id)}<button
+            {#if canClose}<button
                 type="button"
                 class="rail-close"
                 onkeydown={undoTabClose}
