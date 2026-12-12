@@ -16,6 +16,36 @@ const options = ["Small", "Medium", "Large", "Extra large"].map((label) => ({
   label,
 }));
 
+test("an owned value stays selected until its owner accepts a change", async () => {
+  await page.viewport(640, 480);
+  document.body.style.padding = "200px 160px";
+  const values: string[] = [];
+  const screen = await render(Select, {
+    label: "Size",
+    options,
+    value: "large",
+    onchange: (next) => values.push(next),
+  });
+  const button = screen.getByRole("button", { name: "Size" });
+  (button.element() as HTMLButtonElement).focus();
+  for (const attempt of [1, 2]) {
+    await expect.element(button).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    const current = page.getByRole("option", { name: "Large", exact: true });
+    await expect.element(current).toHaveAttribute("aria-selected", "true");
+    await userEvent.keyboard("{Home}");
+    const small = page.getByRole("option", { name: "Small", exact: true });
+    await expect.element(small).toHaveAttribute("data-highlighted");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(current).not.toBeInTheDocument();
+    expect(values).toHaveLength(attempt);
+    expect(values.at(-1)).toBe("small");
+    expect(button.element().textContent?.trim()).toBe("Large");
+  }
+  await screen.rerender({ value: "small" });
+  await expect.element(button).toHaveTextContent("Small");
+});
+
 test("the chosen row opens over the trigger, its label on the trigger's", async () => {
   await page.viewport(640, 480);
   document.body.style.padding = "200px 160px";
