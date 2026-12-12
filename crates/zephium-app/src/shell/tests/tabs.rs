@@ -609,6 +609,157 @@ fn today_of(shell: &Shell, space: SpaceId) -> Vec<ItemId> {
 }
 
 #[test]
+fn the_link_menu_keeps_the_current_tab_and_both_panes_in_place() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    shell.handle(Command::SetWindowFocused(true));
+    let first = active_id(&screen);
+    navigate_and_commit(&mut shell, first, "https://example.test/first");
+    let navigation = shell.presentation.presented_navigations[&first].0;
+    shell.handle(Command::Open);
+    let second = active_id(&screen);
+    navigate_and_commit(&mut shell, second, "https://example.test/second");
+    let split = Pane::Branch {
+        axis: Axis::Row,
+        ratio: 0.5,
+        a: Box::new(Pane::leaf(first)),
+        b: Box::new(Pane::leaf(second)),
+    };
+    let window = shell.windows.focused_mut().unwrap();
+    let space = window.space;
+    window.splits = Some(split.clone());
+    let _ = shell.relayout();
+    let layout = engine.last_layout();
+
+    shell.handle(Command::Engine(EngineEvent::PageMenuRequested {
+        id: first,
+        navigation,
+        action: zephium_core::ports::engine::PageMenuAction::OpenLinkInBackground(
+            "https://example.test/third#page".into(),
+        ),
+    }));
+
+    let tabs = today_of(&shell, space);
+    assert_eq!(tabs.len(), 3);
+    assert_eq!((tabs[0], tabs[2]), (first, second));
+    assert!(engine.calls().iter().any(|call| {
+        call == &format!(
+            "create {} https://example.test/third#page [default]",
+            tabs[1]
+        )
+    }));
+    let window = shell.windows.focused().unwrap();
+    assert_eq!(window.splits.as_ref(), Some(&split));
+    assert_eq!(window.active, Some(second));
+    assert_eq!(active_id(&screen), second);
+    assert_eq!(engine.last_layout(), layout);
+}
+
+#[test]
+fn the_link_menu_refuses_a_stale_page_a_hidden_source_and_non_web_links() {
+    let (mut shell, _, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    shell.handle(Command::SetWindowFocused(true));
+    let first = active_id(&screen);
+    let space = shell.windows.focused().unwrap().space;
+    navigate_and_commit(&mut shell, first, "https://example.test/one");
+    let old = shell.presentation.presented_navigations[&first].0;
+    navigate_and_commit(&mut shell, first, "https://example.test/two");
+    let current = shell.presentation.presented_navigations[&first].0;
+    let request = |navigation, target: &str| {
+        Command::Engine(EngineEvent::PageMenuRequested {
+            id: first,
+            navigation,
+            action: zephium_core::ports::engine::PageMenuAction::OpenLinkInBackground(
+                target.into(),
+            ),
+        })
+    };
+    let target = "https://example.test/destination";
+    shell.handle(request(old, target));
+    for refused in ["about:blank", "file:///local", "not a URL"] {
+        shell.handle(request(current, refused));
+    }
+    shell.handle(Command::SetWindowFocused(false));
+    shell.handle(request(current, target));
+    shell.handle(Command::SetWindowFocused(true));
+    assert_eq!(today_of(&shell, space), [first]);
+    shell.handle(Command::Open);
+    let second = active_id(&screen);
+    shell.handle(request(current, target));
+    assert_eq!(today_of(&shell, space), [first, second]);
+    assert_eq!(active_id(&screen), second);
+}
+
+#[test]
+fn the_page_menu_searches_literal_text_with_the_current_engine_in_a_new_tab() {
+    use zephium_core::ports::engine::PageMenuAction;
+    use zephium_core::search::SearchEngine;
+
+    for text in [
+        "https://example.test/selected",
+        "yt blue sky",
+        "déjà vu & café",
+    ] {
+        let (mut shell, engine, screen) = setup();
+        shell.handle(Command::Bootstrap);
+        shell.handle(Command::SetWindowFocused(true));
+        let source = active_id(&screen);
+        navigate_and_commit(&mut shell, source, "https://example.test/start");
+        let navigation = shell.presentation.presented_navigations[&source].0;
+        let space = shell.windows.focused().unwrap().space;
+        let _ = shell.operation_set_app_setting("search.engine".into(), "google".into());
+        let action = PageMenuAction::SearchSelection(text.into());
+        assert_eq!(format!("{action:?}"), "SearchSelection");
+        shell.handle(Command::Engine(EngineEvent::PageMenuRequested {
+            id: source,
+            navigation,
+            action,
+        }));
+
+        let result = active_id(&screen);
+        assert_ne!(result, source);
+        assert_eq!(today_of(&shell, space), [source, result]);
+        let expected = SearchEngine::Google.search(text).unwrap();
+        assert!(engine
+            .calls()
+            .contains(&format!("create {result} {expected} [default]")));
+    }
+}
+
+#[test]
+fn the_page_menu_refuses_stale_empty_non_searchable_and_oversize_selections() {
+    use zephium_core::ports::engine::{PageMenuAction, MAX_MENU_SELECTION_BYTES};
+
+    let (mut shell, _, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    shell.handle(Command::SetWindowFocused(true));
+    let source = active_id(&screen);
+    let space = shell.windows.focused().unwrap().space;
+    navigate_and_commit(&mut shell, source, "https://example.test/one");
+    let old = shell.presentation.presented_navigations[&source].0;
+    navigate_and_commit(&mut shell, source, "https://example.test/two");
+    let current = shell.presentation.presented_navigations[&source].0;
+    let request = |navigation, text: &str| {
+        Command::Engine(EngineEvent::PageMenuRequested {
+            id: source,
+            navigation,
+            action: PageMenuAction::SearchSelection(text.into()),
+        })
+    };
+    shell.handle(request(old, "previous document"));
+    for text in [
+        "  ",
+        "file:///local",
+        &"é".repeat(MAX_MENU_SELECTION_BYTES / 2 + 1),
+    ] {
+        shell.handle(request(current, text));
+    }
+    assert_eq!(today_of(&shell, space), [source]);
+    assert_eq!(active_id(&screen), source);
+}
+
+#[test]
 fn a_background_tab_opens_right_after_its_source_and_takes_no_focus() {
     let (mut shell, engine, screen) = setup();
     shell.handle(Command::Bootstrap);

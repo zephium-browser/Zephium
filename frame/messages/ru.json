@@ -3578,6 +3578,8 @@
   "native_rename": "Переименовать",
   "native_delete_folder": "Удалить папку",
   "native_open_in_new_tab": "Открыть в новой вкладке",
+  "native_open_link_in_new_background_tab": "Открыть ссылку в новой фоновой вкладке",
+  "native_search_the_web_for_selection": "Искать выделенный текст в интернете",
   "native_delete": "Удалить",
   "native_move_tab_to_space": "Переместить вкладку в пространство",
   "native_spaces": "Пространства",

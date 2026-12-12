@@ -7590,6 +7590,11 @@ fn finish_browser_setup(
         .map_err(|_| std::io::Error::other("runtime engine callback slot already set"))?;
     let operation_ledger = OperationLedger::default();
     app.manage(operation_ledger.clone());
+    #[cfg(target_os = "windows")]
+    engine.set_page_menu_labels(
+        || menu_text::label("Open Link in New Background Tab"),
+        || menu_text::label("Search the Web for Selection"),
+    );
     app.manage(TabMenuTarget::default());
     app.manage(history_menu::HistoryMenuTarget::default());
 

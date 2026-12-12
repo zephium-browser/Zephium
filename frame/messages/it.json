@@ -3578,6 +3578,8 @@
   "native_rename": "Rinomina",
   "native_delete_folder": "Elimina cartella",
   "native_open_in_new_tab": "Apri in nuova scheda",
+  "native_open_link_in_new_background_tab": "Apri link in una nuova scheda in background",
+  "native_search_the_web_for_selection": "Cerca la selezione sul Web",
   "native_delete": "Elimina",
   "native_move_tab_to_space": "Sposta scheda nello spazio",
   "native_spaces": "Spazi",

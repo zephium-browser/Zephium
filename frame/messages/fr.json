@@ -3578,6 +3578,8 @@
   "native_rename": "Renommer",
   "native_delete_folder": "Supprimer le dossier",
   "native_open_in_new_tab": "Ouvrir dans un nouvel onglet",
+  "native_open_link_in_new_background_tab": "Ouvrir le lien dans un nouvel onglet en arrière-plan",
+  "native_search_the_web_for_selection": "Rechercher la sélection sur le Web",
   "native_delete": "Supprimer",
   "native_move_tab_to_space": "Déplacer l'onglet vers un espace",
   "native_spaces": "Espaces",

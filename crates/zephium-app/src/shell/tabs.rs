@@ -1039,10 +1039,64 @@ impl Shell {
         self.commit(fx);
     }
 
+    pub(super) fn page_menu_action(
+        &mut self,
+        source: ItemId,
+        navigation: NavigationPresentationId,
+        action: zephium_core::ports::engine::PageMenuAction,
+    ) {
+        use zephium_core::ports::engine::{PageMenuAction, MAX_MENU_SELECTION_BYTES};
+        let Some(window) = self.windows.focused() else {
+            return;
+        };
+        if !self.window_visible
+            || !self.window_focused
+            || self.browser_return_hidden
+            || self.page_permission_modal()
+            || self.chrome_modal
+            || self.focus_covers()
+            || self
+                .window_filling_fullscreen()
+                .is_some_and(|id| id != source)
+            || !self
+                .visible_tree()
+                .is_some_and(|tree| tree.contains(source))
+            || !self.items.tab(source).is_some_and(|tab| {
+                tab.has_view() && tab.content == zephium_core::item::TabContent::Web
+            })
+            || self
+                .presentation
+                .presented_navigations
+                .get(&source)
+                .map(|p| p.0)
+                != Some(navigation)
+        {
+            return;
+        }
+        let (profile, space) = (window.profile, window.space);
+        match action {
+            PageMenuAction::OpenLinkInBackground(url) => {
+                let _ = self.open_background_tab(profile, space, Some(source), &url);
+            }
+            PageMenuAction::SearchSelection(text) => {
+                if text.len() > MAX_MENU_SELECTION_BYTES {
+                    return;
+                }
+                // Do not interpret a site shortcut or a URL in highlighted text.
+                if let Some(url) = self
+                    .search
+                    .engine
+                    .configured_search(&text, &self.search.custom_url)
+                {
+                    let _ = self.open_page_tab(profile, space, Some(source), url.as_str(), true);
+                }
+            }
+        }
+    }
+
     /// A new Today tab of `space` for an ordinary web page, right after
     /// `after` when that tab is a root of the same Today, never focused:
     /// the active tab, window focus and split stay as they are.
-    #[cfg(test)]
     pub(super) fn open_background_tab(
         &mut self,
         profile: ProfileId,
