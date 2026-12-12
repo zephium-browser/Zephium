@@ -32,7 +32,7 @@ export class WorkHumanSession {
   private reading = new SvelteSet<string>();
   private again = new SvelteSet<string>();
   /** Works whose last read left no trustworthy list: the beat asks again. */
-  private failed = new SvelteSet<string>();
+  private failed = new SvelteMap<string, number>();
   private beat: ReturnType<typeof setInterval> | undefined;
   private checks = new SvelteMap<string, Promise<WorkHumanCheckOutcomeV1>>();
   constructor(readonly profile: string) {}
@@ -60,7 +60,8 @@ export class WorkHumanSession {
     const added = wanted.filter((work) => !this.works.includes(work));
     this.works = wanted;
     for (const work of [...this.pages.keys()]) if (!wanted.includes(work)) this.pages.delete(work);
-    for (const work of [...this.failed]) if (!wanted.includes(work)) this.failed.delete(work);
+    for (const work of [...this.failed.keys()])
+      if (!wanted.includes(work)) this.failed.delete(work);
     this.pace();
     if (this.active) for (const work of added) this.refresh(work);
   }
@@ -92,7 +93,7 @@ export class WorkHumanSession {
   /** Keeps the beat asking while the work stays: a failed read is not an empty list. */
   private missed(work: string, generation: number) {
     if (!this.active || generation !== this.generation || !this.works.includes(work)) return;
-    this.failed.add(work);
+    this.failed.set(work, (this.failed.get(work) ?? 0) + 1);
     this.pace();
   }
   private adopt(work: string, generation: number, response: WorkHumanResponseV1) {
@@ -112,7 +113,10 @@ export class WorkHumanSession {
   }
   /** Whether a work needs the beat: a held page, or a read worth asking again. */
   private asks(work: string) {
-    return this.failed.has(work) || (this.pages.get(work) ?? []).some(held);
+    // Retry three times, then wait for a fresh native change event.
+    const failures = this.failed.get(work);
+    if (failures !== undefined) return failures <= 3;
+    return (this.pages.get(work) ?? []).some(held);
   }
   /** The beat runs only while a work asks: at rest nothing ticks. */
   private pace() {

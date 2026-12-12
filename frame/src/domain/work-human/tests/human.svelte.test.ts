@@ -119,3 +119,18 @@ test("a failed page read is asked again while the work stays", async () => {
     vi.useRealTimers();
   }
 });
+
+test("a persistent read failure stops polling after three retries", async () => {
+  vi.useFakeTimers();
+  const current = new WorkHumanSession("profile");
+  try {
+    native.read.mockReset().mockRejectedValue(new Error("offline"));
+    current.update(["work"]);
+    await current.start();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(native.read).toHaveBeenCalledTimes(4);
+  } finally {
+    current.dispose();
+    vi.useRealTimers();
+  }
+});
