@@ -1963,6 +1963,7 @@
   "work_media_importing": "İçe aktarılıyor…",
   "work_media_none": "Bu profilde henüz medya yok. Bir resim, PDF veya dosya içe aktarın.",
   "work_media_open_file": "Varsayılan uygulamayla aç",
+  "work_media_open_failed": "Dosya açılamadı.",
   "work_media_missing": "Kaydedilmiş dosya eksik.",
   "work_media_add": "Çalışmaya ekle ({count})",
   "work_media_added": "Bu Çalışmada",

@@ -97,13 +97,24 @@ export function testsIn(text: string): Tests | null {
     return { passed: count("passed"), failed: count("failed") + count("errors?") };
   }
   const jest =
-    /^Tests:\s+(?:(\d+) failed, )?(?:\d+ skipped, )?(?:\d+ todo, )?(?:(\d+) passed, )?\d+ total/mu.exec(
-      text,
-    );
-  if (jest) return { passed: Number(jest[2] ?? 0), failed: Number(jest[1] ?? 0) };
-  const vitest = /^\s*Tests\s+(?:(\d+) failed)?(?:\s*\|\s*)?(?:(\d+) passed)?/mu.exec(text);
-  if (vitest && (vitest[1] || vitest[2]))
-    return { passed: Number(vitest[2] ?? 0), failed: Number(vitest[1] ?? 0) };
+    /^Tests:\s+(?:(\d+) failed, )?(?:\d+ skipped, )?(?:\d+ todo, )?(?:(\d+) passed, )?\d+ total/mu;
+  const vitest = /^\s*Tests\s+(?:(\d+) failed)?(?:\s*\|\s*)?(?:(\d+) passed)?/mu;
+  // A run can print one summary per project or test binary: every summary
+  // counts, as the helper sums them in Rust. Read a line at a time so each
+  // one is seen.
+  const js: Tests = { passed: 0, failed: 0 };
+  let counted = false;
+  for (const line of text.split("\n")) {
+    const summary = jest.exec(line);
+    const match = summary ?? vitest.exec(line);
+    if (!match || (!summary && !match[1] && !match[2])) continue;
+    const passed = Number(match[2] ?? 0);
+    const failed = Number(match[1] ?? 0);
+    counted = true;
+    js.passed += passed;
+    js.failed += failed;
+  }
+  if (counted) return js;
   const go = [...text.matchAll(/^\s*--- (PASS|FAIL):/gmu)];
   if (go.length)
     return {
@@ -285,6 +296,15 @@ function commandState(step: Step, decision: boolean | null | undefined, tests: T
   return "failed";
 }
 
+/** One file's identity: a Windows path names the same file with either separator. */
+function pathKey(path: string): string {
+  if (!/^(?:[A-Za-z]:[\\/]|\\\\)/u.test(path)) return path;
+  return path
+    .replace(/^\\\\\?\\UNC\\/iu, "//")
+    .replace(/^\\\\\?\\/u, "")
+    .replace(/\\/gu, "/");
+}
+
 /** The computer part's view of its steps. */
 export function computerView(
   projection: WorkRuntimeProjection | undefined,
@@ -310,7 +330,7 @@ export function computerView(
     switch (kind.kind) {
       case "read_file":
       case "list":
-        read.add(kind.path);
+        read.add(pathKey(kind.path));
         break;
       case "search_files":
         view.searches++;
@@ -319,7 +339,8 @@ export function computerView(
       case "edit_file":
       case "delete_file": {
         const [added, removed] = changeCounts(step.local?.proposal);
-        const known = byPath.get(kind.path);
+        const key = pathKey(kind.path);
+        const known = byPath.get(key);
         const next: ComputerFile = {
           key: step.id,
           path: kind.path,
@@ -332,7 +353,7 @@ export function computerView(
         // A declined or failed retry doesn't hide a change that landed.
         if (!known || known.state !== "done" || next.state === "done" || next.state === "waiting")
           byPath.set(
-            kind.path,
+            key,
             known?.state === "done" && next.state !== "done"
               ? { ...next, added: known.added + added, removed: known.removed + removed }
               : next,

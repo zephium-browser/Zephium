@@ -410,7 +410,9 @@ function codeBlock(node: Node): string {
       ? backtickRun(text)
       : Math.max(0, ...[...text.matchAll(/~+/gu)].map((m) => m[0].length));
   const fence = character.repeat(Math.max(3, run + 1, String(node.attrs.fence || "").length));
-  return `${fence}${node.attrs.language ?? ""}\n${text}${text ? "\n" : ""}${fence}`;
+  // The fence separator is independent of editable trailing line breaks.
+  const end = text ? "\n" : "";
+  return `${fence}${node.attrs.language ?? ""}\n${text}${end}${fence}`;
 }
 
 /** The list written immediately before a block, if any: two lists of one
