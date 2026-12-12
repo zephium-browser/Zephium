@@ -15,3 +15,8 @@ test("every browser native import supports has its own bundled mark", () => {
   expect(new Set(marks).size).toBe(ids.length);
   expect(browserMark("unknown-browser")).toBeNull();
 });
+
+test("a browser id that names an inherited property has no mark", () => {
+  for (const id of ["constructor", "toString", "hasOwnProperty", "__proto__"])
+    expect(browserMark(id)).toBeNull();
+});

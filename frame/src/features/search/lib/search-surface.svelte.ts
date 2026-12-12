@@ -92,6 +92,9 @@ export function createSearchSurface(options: {
   /** The launcher's current presentation; null while it is put away. */
   let context: PanelState | null = null;
   let presentation = 0;
+  /** The page's own address, when the launcher opened to edit it. It is not
+   *  something typed, so it is never offered as a task. */
+  let seededQuery = $state("");
 
   /** Intent expressed before the answer arrived. Resolved against the settled
    *  result set so a click or Enter is never silently dropped, and never runs
@@ -122,6 +125,16 @@ export function createSearchSurface(options: {
       : options.destinations.filter((destination) =>
           destination.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
         ),
+  );
+
+  // Anything typed can become a task. The address a launcher opened to edit
+  // is not typed, so neither its row nor its shortcut offers one.
+  const canCapture = $derived(
+    !anchored &&
+      !options.sitesOnly?.() &&
+      !!options.onCapture &&
+      !!query.trim() &&
+      query !== seededQuery,
   );
 
   // Native emits results already in section order, so rows keep that order and
@@ -177,7 +190,7 @@ export function createSearchSurface(options: {
     })),
     // Anything typed can become a task, last so it never displaces the page or
     // search the line most often means.
-    ...(query.trim() && !anchored && !options.sitesOnly?.() && options.onCapture
+    ...(canCapture
       ? [
           {
             id: CAPTURE_ID,
@@ -206,12 +219,13 @@ export function createSearchSurface(options: {
 
   async function capture() {
     const text = query.trim();
-    if (running || !text || !options.onCapture || options.sitesOnly?.()) return;
+    const keep = options.onCapture;
+    if (running || !keep || !canCapture) return;
     const startedIn = presentation;
     running = true;
     failed = false;
     try {
-      const title = await options.onCapture(text);
+      const title = await keep(text);
       if (disposed || startedIn !== presentation) return;
       running = false;
       if (title) {
@@ -321,9 +335,6 @@ export function createSearchSurface(options: {
     });
   }
 
-  // The page's own address, when the launcher opened to edit it. It is not
-  // something typed, so it is never offered as a task.
-  let seededQuery = "";
   function seed(value: string) {
     changed(value);
     seededQuery = value;
@@ -354,7 +365,10 @@ export function createSearchSurface(options: {
     if (composing) return;
     background = foregroundOnly(background);
     const row = rows.find((candidate) => candidate.id === selectedId);
-    if (row && (settled || row.id === CALCULATION_ID || (moved && local(row)))) {
+    // A local row does not depend on native, so Enter on the row the list shows
+    // runs it now, as a click on it already does. Only a row left from the
+    // previous answer has to wait for the one being asked for.
+    if (row && (settled || local(row))) {
       void run(row, background);
       return;
     }
@@ -659,13 +673,7 @@ export function createSearchSurface(options: {
       return rows.find((row) => row.id === selectedId) ?? null;
     },
     get capturable() {
-      return (
-        !anchored &&
-        !options.sitesOnly?.() &&
-        !!options.onCapture &&
-        !!query.trim() &&
-        query !== seededQuery
-      );
+      return canCapture;
     },
     get failed() {
       return failed;

@@ -21,6 +21,10 @@
   const slots = new Map();
   const inlineOverrides = new Map();
   const allowed = new Set(["subscription", "personal", "preview", "page-style"]);
+  // Adopted sheets cascade in array order, and a delivery applies these in
+  // this order. A slot that updates keeps its rank instead of moving to the
+  // end, where it would override every slot delivered after it.
+  const cascade = ["subscription", "personal", "page-style", "preview"];
   // The shared picker look; absent only where this file runs on its own.
   const kit = typeof pickerKit === "object" ? pickerKit : null;
   let picker = null;
@@ -255,6 +259,19 @@
     return expectedToken === token && expectedUrl === location.href;
   }
 
+  // Puts a slot's sheet where its rank belongs among the sheets already
+  // adopted, leaving sheets this module does not own where they are.
+  function place(sheets, slot, sheet) {
+    const rank = cascade.indexOf(slot);
+    const at = sheets.findIndex(other => {
+      for (const [held, value] of slots) {
+        if (value.sheet === other) return cascade.indexOf(held) > rank;
+      }
+      return false;
+    });
+    sheets.splice(at < 0 ? sheets.length : at, 0, sheet);
+  }
+
   function setStyle(slot, expectedToken, expectedUrl, generation, fingerprint, css) {
     if (!allowed.has(slot) || !matches(expectedToken, expectedUrl) ||
         !/^[0-9a-f]{16}$/.test(generation) || !/^[0-9a-f]{64}$/.test(fingerprint) ||
@@ -270,7 +287,7 @@
       const sheet = new CSSStyleSheet();
       apply(replace, sheet, [css]);
       const sheets = getSheets().filter(s => !old || s !== old.sheet);
-      if (css) sheets.push(sheet);
+      if (css) place(sheets, slot, sheet);
       setSheets(sheets);
       // Keep only the native-supplied identity, not a second copy of the CSS
       // text alongside the browser's parsed stylesheet in every document.

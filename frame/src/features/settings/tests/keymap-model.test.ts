@@ -109,4 +109,15 @@ describe("keymap model", () => {
     ]);
     expect(mac).toEqual([]);
   });
+
+  it("offers the mini window commands with the browser keys", () => {
+    const sections = keymapSections([
+      entry("mini.openInMain", "keys"),
+      entry("mini.keepOnTop", "keys"),
+    ]);
+    expect(sections.map((section) => section.id)).toEqual(["browser"]);
+    expect(sections[0]!.entries.map((e) => e.id)).toEqual(["mini.openInMain", "mini.keepOnTop"]);
+    expect(commandTitle(sections[0]!.entries[0]!)).toBe("Open mini window in Zephium");
+    expect(commandTitle(sections[0]!.entries[1]!)).toBe("Keep mini window on top");
+  });
 });

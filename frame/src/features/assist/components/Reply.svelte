@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import * as m from "$shared/i18n/messages";
   import { tabs } from "$domain/tabs";
   import Button from "$shared/ui/Button";
@@ -46,11 +47,14 @@
   const site = $derived(session.status?.page?.host ?? null);
 
   let copied = $state(false);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => clearTimeout(copyTimer));
   async function copy() {
     try {
       await navigator.clipboard.writeText(words);
       copied = true;
-      setTimeout(() => (copied = false), 1600);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => (copied = false), 1600);
     } catch {
       // A denied clipboard leaves the words on screen to select.
     }
