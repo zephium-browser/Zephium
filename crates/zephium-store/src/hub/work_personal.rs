@@ -66,7 +66,7 @@ fn memories(
             let mut stmt = conn
                 .prepare_cached(&format!(
                     "SELECT {COLUMNS} FROM {FROM} WHERE (?1 IS NULL OR m.work = ?1)
-                     ORDER BY m.created_ms DESC, m.id DESC LIMIT ?2"
+                     ORDER BY coalesce(m.used_ms, m.created_ms) DESC, m.id DESC LIMIT ?2"
                 ))
                 .map_err(|_| WorkError::Unavailable)?;
             let rows = stmt
@@ -142,7 +142,9 @@ pub(super) fn call(
             let id = match known {
                 Some(known) => {
                     tx.execute(
-                        "UPDATE work_memories SET kind = ?2, used_ms = ?3 WHERE id = ?1",
+                        "UPDATE work_memories
+                         SET kind = ?2, used_ms = max(coalesce(used_ms, created_ms), ?3)
+                         WHERE id = ?1",
                         params![known, kind.name(), now],
                     )
                     .map_err(|_| WorkError::Unavailable)?;
@@ -213,7 +215,9 @@ pub(super) fn call(
             let tx = conn.transaction().map_err(|_| WorkError::Unavailable)?;
             for id in ids {
                 tx.execute(
-                    "UPDATE work_memories SET used_ms = ?2 WHERE id = ?1",
+                    "UPDATE work_memories
+                     SET used_ms = max(coalesce(used_ms, created_ms), ?2)
+                     WHERE id = ?1",
                     params![id, now],
                 )
                 .map_err(|_| WorkError::Unavailable)?;

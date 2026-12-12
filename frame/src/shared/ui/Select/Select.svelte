@@ -29,6 +29,12 @@
   let triggerElement = $state<HTMLButtonElement | null>(null);
   let material = $state<"opaque" | undefined>();
   let contentElement = $state<HTMLElement | null>(null);
+  // The panel is portalled out of the trigger's tree, so the direction it
+  // reads in has to travel with it: rows, marks and anchoring follow this.
+  let dir = $state<"ltr" | "rtl">("ltr");
+  $effect(() => {
+    if (triggerElement) dir = getComputedStyle(triggerElement).direction === "rtl" ? "rtl" : "ltr";
+  });
   let current = $derived(options.find((option) => option.value === value)?.label ?? "");
 
   // A pop-up, the way the platform draws one: the chosen row opens over the
@@ -116,6 +122,7 @@
     <Select.Portal>
       <Select.Content
         bind:ref={contentElement}
+        {dir}
         data-menu-material={material}
         class="ui-menu ui-select-menu"
         side="bottom"

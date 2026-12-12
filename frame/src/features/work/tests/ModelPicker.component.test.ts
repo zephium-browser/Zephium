@@ -655,3 +655,30 @@ test("a hosted model the plan leaves out names the plan that opens it and leads 
   expect(native.choose).not.toHaveBeenCalled();
   expect(native.command).toHaveBeenCalledWith("settings.account");
 });
+
+test("a model menu opened in a right-to-left layout reads and anchors that way", async () => {
+  await page.viewport(1200, 800);
+  native.ready.mockImplementation(ready(true));
+  native.read.mockResolvedValue(view("anthropic/claude-opus-5-5"));
+  const root = document.documentElement;
+  root.dir = "rtl";
+  try {
+    const screen = await render(ModelPicker, { profile: PROFILE, onsettings: vi.fn() });
+    // Keep the chip away from the viewport edge so the panel has room to unfold
+    // on its inline-start side and `shift` does not move it.
+    screen.container.style.paddingInlineStart = "500px";
+    const trigger = screen.getByRole("button", { name: /Model: Claude Opus 5\.5/u });
+    await trigger.click();
+    const panel = await page.getByRole("region", { name: "Claude Opus 5.5" }).element();
+    expect(getComputedStyle(panel).direction).toBe("rtl");
+    // `align="end"` is the inline end, which in RTL is the trigger's left edge.
+    // The panel springs in with a transform; measure once it has landed.
+    await new Promise((done) => setTimeout(done, 600));
+    const menu = document.querySelector<HTMLElement>(".model-menu")!;
+    const chip = trigger.element().getBoundingClientRect();
+    const box = menu.getBoundingClientRect();
+    expect(Math.abs(box.left - chip.left)).toBeLessThan(2);
+  } finally {
+    root.dir = "";
+  }
+});

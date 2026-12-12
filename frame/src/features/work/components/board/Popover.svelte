@@ -5,6 +5,7 @@
     label,
     side = "right",
     width = 288,
+    anchor = null,
     onclose,
     children,
   }: {
@@ -12,6 +13,9 @@
     width?: number;
     /** Which side of its anchor it opens on. */
     side?: "right" | "below";
+    /** The control that opened it. A press there belongs to the widget, not
+     *  outside it: its own click is what closes it again. */
+    anchor?: HTMLElement | null;
     onclose: () => void;
     children: Snippet;
   } = $props();
@@ -27,7 +31,10 @@
     root?.focus({ preventScroll: true });
     // Anything pressed outside it closes it; the press still does what it does.
     const away = (event: PointerEvent) => {
-      if (root && !root.contains(event.target as Node)) onclose();
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (root?.contains(target) || anchor?.contains(target)) return;
+      onclose();
     };
     window.addEventListener("pointerdown", away, true);
     return () => window.removeEventListener("pointerdown", away, true);
