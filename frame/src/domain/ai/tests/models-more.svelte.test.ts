@@ -47,5 +47,8 @@ test("a retried listing clears the fault the failed one left", async () => {
   await session.listMore(["anthropic"]);
   expect(session.more.map((item) => item.id)).toEqual(["anthropic/claude-sonnet-5-5"]);
   expect(session.fault).toBeNull();
+  session.fault = { action: "role", fault: "unreachable" };
+  await session.listMore(["anthropic"]);
+  expect(session.fault?.action).toBe("role");
   session.dispose();
 });
