@@ -67,6 +67,7 @@ export class PictureQueue {
   readonly #described = new SvelteSet<string>();
   #running = false;
   #again = false;
+  #disposed = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(deps: Deps) {
@@ -74,6 +75,7 @@ export class PictureQueue {
   }
 
   dispose() {
+    this.#disposed = true;
     clearTimeout(this.#timer);
   }
 
@@ -188,6 +190,7 @@ export class PictureQueue {
   }
 
   async run() {
+    if (this.#disposed) return;
     if (this.#running) {
       this.#again = true;
       return;
@@ -198,13 +201,14 @@ export class PictureQueue {
         this.#again = false;
         const session = this.#deps.session();
         const current = session.snapshot;
-        if (!current) break;
+        if (!current || this.#disposed) break;
         this.#describe(current);
         let retry = Infinity;
         /** Admitted by this pass already: one picture is fetched once, however many elements name it. */
         const admittedNow = new SvelteSet<string>();
         for (const { element, key: owed, candidates, done } of this.#unpictured(current)) {
           for (const candidate of candidates) {
+            if (this.#disposed) return;
             const latest = session.snapshot ?? current;
             if (latest.id !== current.id || done(latest)) break;
             const address = canonical(candidate);
@@ -239,7 +243,7 @@ export class PictureQueue {
             if (!refused.count) retry = Math.min(retry, after);
           }
         }
-        if (retry !== Infinity) {
+        if (retry !== Infinity && !this.#disposed) {
           clearTimeout(this.#timer);
           this.#timer = setTimeout(() => void this.run(), Math.max(0, retry - Date.now()));
         }
