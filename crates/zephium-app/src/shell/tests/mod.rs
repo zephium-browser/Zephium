@@ -712,6 +712,7 @@ impl Engine for FakeEngine {
     ) -> NativeDispatch {
         let admission = self.native_admission();
         if admission == NativeDispatch::Scheduled {
+            self.log(format!("extension-actions {profile} {tab}"));
             self.extension_action_requests
                 .lock()
                 .unwrap()
