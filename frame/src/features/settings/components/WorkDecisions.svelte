@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import * as m from "$shared/i18n/messages";
   import type { WorkDecisionChoiceV1 } from "$shared/ipc/bindings";
+  import { isComposing } from "$shared/lib/keyboard";
   import { WorkDecisionSession } from "$domain/work-decision";
   import SegmentedControl from "$shared/ui/SegmentedControl";
   import Button from "$shared/ui/Button";
@@ -123,7 +124,7 @@
         spellcheck="false"
         bind:value={secret}
         onkeydown={(event) => {
-          if (event.key === "Escape") {
+          if (event.key === "Escape" && !isComposing(event)) {
             event.preventDefault();
             cancel();
           }
