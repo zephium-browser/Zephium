@@ -221,6 +221,7 @@ export async function invoke(
   if (!action.enabled || invoking.has(key)) return;
   const token = ++invocationToken;
   invoking.set(key, token);
+  const generation = lifecycle;
   try {
     const admission = await commands.extensionActionInvoke(
       profileId,
@@ -232,9 +233,10 @@ export async function invoke(
       anchor.width,
       anchor.height,
     );
+    if (generation !== lifecycle) return;
     if (!admission.accepted) publishFailure("invalid_request", profileId, tabId);
   } catch {
-    publishFailure("native_admission_failed", profileId, tabId);
+    if (generation === lifecycle) publishFailure("native_admission_failed", profileId, tabId);
   } finally {
     // dispose() empties the map, and a later section may have started its
     // own invocation of the same action since. Release only our own marker.
