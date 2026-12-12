@@ -483,6 +483,11 @@ impl PageAssist {
                     .filter(|_| choice.entry.supports.reasoning)
                     .map(|effort| effort_name(sidebar_effort(effort)).to_owned()),
             });
+        // Work asks without a page. An absent model still prevents the
+        // conversation from starting, even when there is nothing to attach.
+        if tab.is_none() && status.model.is_none() {
+            status.availability = PageAssistAvailabilityV1::NoModel;
+        }
         let (Some(tab), Some(facts), PageAssistAvailabilityV1::Ready) = (tab, facts, availability)
         else {
             return status;

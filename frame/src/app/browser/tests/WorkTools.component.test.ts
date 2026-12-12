@@ -16,6 +16,7 @@ import Shell from "../Shell.svelte";
 
 const native = vi.hoisted(() => ({
   note: vi.fn(),
+  hasModel: true,
   ask: vi.fn(async () => ({ reply: 2, fault: null })),
   width: vi.fn(async () => {}),
 }));
@@ -34,9 +35,9 @@ vi.mock("$shared/ipc/bindings", async () => {
       version: 2,
       space,
       tab,
-      availability: tab ? "ready" : "unavailable",
+      availability: !native.hasModel ? "no_model" : tab ? "ready" : "unavailable",
       page: tab ? { tab, host: "example.test", title: "Hidden tab" } : null,
-      model: null,
+      model: native.hasModel ? { id: "local", name: "Local", hosted: false, effort: null } : null,
       suggestions: [],
       selection: null,
       can_pick: false,
@@ -72,6 +73,7 @@ afterEach(() => {
   preferences.dispose();
   surface.dispose();
   tabs.dispose();
+  native.hasModel = true;
   vi.clearAllMocks();
 });
 
@@ -140,6 +142,30 @@ test("the Notes shortcut in Work opens a usable, dismissible panel", async () =>
   await expect.element(search).toBeVisible();
   selectSpace("another", profile);
   await expect.element(search).not.toBeInTheDocument();
+  await screen.unmount();
+});
+
+test("Work prompts for a missing model and keeps the draft through model changes", async () => {
+  native.hasModel = false;
+  const { screen } = await work();
+  emitNativeEvent("uiCommand", "tool.ai");
+  const chat = screen.getByRole("dialog", { name: "Zephium AI" });
+  const composer = chat.getByRole("textbox", { name: /Ask Zephium/ });
+  const setup = chat.getByRole("button", { name: "Open models" });
+  await expect.element(setup).toBeVisible();
+  await expect.element(composer).toBeDisabled();
+  expect(native.ask).not.toHaveBeenCalled();
+
+  native.hasModel = true;
+  emitNativeEvent("workModelsChanged", { version: 1 });
+  await expect.element(composer).toBeEnabled();
+  await composer.fill("What's next?");
+  native.hasModel = false;
+  emitNativeEvent("workModelsChanged", { version: 1 });
+  await expect.element(composer).toBeDisabled();
+  await expect.element(setup).toBeVisible();
+  await expect.element(composer).toHaveValue("What's next?");
+  expect(native.ask).not.toHaveBeenCalled();
   await screen.unmount();
 });
 
