@@ -198,7 +198,14 @@ export function formatBytes(bytes: number): string {
     value /= 1000;
     unit++;
   }
-  const digits = unit === 0 || value >= 10 ? 0 : 1;
+  let digits = unit === 0 || value >= 10 ? 0 : 1;
+  // Rounding to the unit's digits can reach a full 1000: step into the next
+  // unit rather than print "1,000 KB" where a reader expects "1 MB".
+  while (unit < BYTE_UNITS.length - 1 && Number(value.toFixed(digits)) >= 1000) {
+    value /= 1000;
+    unit++;
+    digits = unit === 0 || value >= 10 ? 0 : 1;
+  }
   const text = numberFormat({ maximumFractionDigits: digits }).format(value);
   return `${bytes < 0 ? "-" : ""}${text} ${BYTE_UNITS[unit]}`;
 }

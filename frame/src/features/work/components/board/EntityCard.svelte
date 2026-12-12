@@ -49,10 +49,12 @@
   const typed = $derived(entity.facts.filter((fact) => fact.label));
   const said = $derived(entity.facts.filter((fact) => !fact.label));
   let open = $state(false);
+  let face = $state<HTMLButtonElement>();
 </script>
 
 <div class="entity" class:wide class:chosen={entity.chosen} class:marked={!picture || failed}>
   <button
+    bind:this={face}
     type="button"
     class="face nodrag nopan"
     aria-expanded={open}
@@ -98,7 +100,12 @@
       ><Icon icon={Tick02Icon} size={13} /></button
     >{/if}
   {#if open}
-    <Popover label={entity.name} side={wide ? "right" : "below"} onclose={() => (open = false)}>
+    <Popover
+      label={entity.name}
+      side={wide ? "right" : "below"}
+      anchor={face}
+      onclose={() => (open = false)}
+    >
       <p class="pop-name">{entity.name}</p>
       {#if entity.descriptor}<p class="pop-descriptor">{entity.descriptor}</p>{/if}
       {#if entity.price || entity.time}<p class="pop-money">
