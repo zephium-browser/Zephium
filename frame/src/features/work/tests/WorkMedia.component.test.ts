@@ -242,15 +242,17 @@ test("search starts a new list and cannot be replaced by an old page", async () 
   const search = screen.getByRole("searchbox", { name: "Search" });
   await search.fill("budget");
   // A filter inside the Work composer must not submit the enclosing form.
-  for (const isComposing of [false, true]) {
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
     const enter = new KeyboardEvent("keydown", {
       key: "Enter",
-      isComposing,
+      ...composition,
       bubbles: true,
       cancelable: true,
     });
-    expect(search.element().dispatchEvent(enter)).toBe(isComposing);
+    expect(search.element().dispatchEvent(enter)).toBe(true);
   }
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  expect(search.element().dispatchEvent(enter)).toBe(false);
   await expect.element(screen.getByText("budget.pdf")).toBeVisible();
   expect(native.resource.mock.calls[2]![1].query).toMatchObject({
     kind: "media",

@@ -3,6 +3,7 @@
   import { MediaLibrary } from "$domain/resources";
   import { commands } from "$shared/ipc/bindings";
   import { events } from "$shared/ipc/native-events";
+  import { isComposing } from "$shared/lib/keyboard";
   import Button from "$shared/ui/Button";
   import Field from "$shared/ui/Field";
   import Icon from "$shared/ui/Icon";
@@ -140,7 +141,7 @@
       void library.search(event.currentTarget.value);
     }}
     onkeydown={(event) => {
-      if (event.key === "Enter" && !event.isComposing) event.preventDefault();
+      if (event.key === "Enter" && !isComposing(event)) event.preventDefault();
     }}
   />
   {#if showList}
