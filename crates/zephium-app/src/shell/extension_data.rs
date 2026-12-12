@@ -5,16 +5,23 @@
 use super::*;
 
 use crate::store_reads::{ExtensionDataWork, MAX_PENDING_EXTENSION_CALLS};
+use zephium_core::bookmarks::{BookmarkReply, BookmarkRequest};
 use zephium_core::extension_data::{
     ClosedTab, ExtensionDataCall, ExtensionDataChange, ExtensionDataInterest, ExtensionDataReply,
     HistoryReply, HistoryRequest,
 };
 use zephium_core::ports::engine::WebExtensionDataRequest;
 
+struct PendingRequest {
+    profile: ProfileId,
+    request: u64,
+    writes_bookmarks: bool,
+}
+
 #[derive(Default)]
 pub(super) struct ExtensionDataState {
     /// Store reads by token, with the engine request each answers.
-    pending: std::collections::HashMap<u64, (ProfileId, u64)>,
+    pending: std::collections::HashMap<u64, PendingRequest>,
     next_token: u64,
     interest: std::collections::HashMap<ProfileId, ExtensionDataInterest>,
 }
@@ -103,6 +110,17 @@ impl Shell {
                     | HistoryRequest::RemoveAll
             )
         );
+        // A bookmark lookup and an update both return entries. Remember the
+        // operation so a read cannot cause another read in the sidebar.
+        let writes_bookmarks = matches!(
+            work,
+            ExtensionDataWork::Bookmarks(
+                BookmarkRequest::Create { .. }
+                    | BookmarkRequest::Update { .. }
+                    | BookmarkRequest::Relocate { .. }
+                    | BookmarkRequest::Delete { .. }
+            )
+        );
         let token = self.extension_data.next_token.wrapping_add(1).max(1);
         self.extension_data.next_token = token;
         let admitted = self.extension_data.pending.len() < MAX_PENDING_EXTENSION_CALLS
@@ -113,9 +131,14 @@ impl Shell {
         if !admitted {
             return self.answer_extension_data(profile, request, ExtensionDataReply::Busy);
         }
-        self.extension_data
-            .pending
-            .insert(token, (profile, request));
+        self.extension_data.pending.insert(
+            token,
+            PendingRequest {
+                profile,
+                request,
+                writes_bookmarks,
+            },
+        );
         // Opaque back/forward state must not bring removed history back.
         if removes_history {
             self.engine.forget_discarded_state(profile, None);
@@ -123,9 +146,18 @@ impl Shell {
     }
 
     pub(super) fn on_extension_data_read(&mut self, token: u64, reply: ExtensionDataReply) {
-        if let Some((profile, request)) = self.extension_data.pending.remove(&token) {
-            self.answer_extension_data(profile, request, reply);
+        let Some(pending) = self.extension_data.pending.remove(&token) else {
+            return;
+        };
+        if pending.writes_bookmarks
+            && matches!(
+                &reply,
+                ExtensionDataReply::Bookmarks(BookmarkReply::Entries(_) | BookmarkReply::Done)
+            )
+        {
+            self.bookmarks_changed(pending.profile);
         }
+        self.answer_extension_data(pending.profile, pending.request, reply);
     }
 
     pub(super) fn on_extension_data_changed(
@@ -217,8 +249,12 @@ impl Shell {
     }
 
     pub(super) fn fail_pending_extension_data(&mut self) {
-        for (_, (profile, request)) in std::mem::take(&mut self.extension_data.pending) {
-            self.answer_extension_data(profile, request, ExtensionDataReply::Unavailable);
+        for (_, pending) in std::mem::take(&mut self.extension_data.pending) {
+            self.answer_extension_data(
+                pending.profile,
+                pending.request,
+                ExtensionDataReply::Unavailable,
+            );
         }
     }
 }

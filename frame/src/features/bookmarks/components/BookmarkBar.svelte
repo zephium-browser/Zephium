@@ -4,6 +4,7 @@
   import { Bookmark02Icon, Folder01Icon, Globe02Icon } from "@hugeicons/core-free-icons";
   import { favicons } from "$domain/favicons";
   import { settle } from "$domain/operations";
+  import { uiCommands } from "$domain/ui-commands";
   import * as notices from "$session/notice.svelte";
   import * as m from "$shared/i18n/messages";
   import { commands, type BookmarkView } from "$shared/ipc/bindings";
@@ -27,6 +28,14 @@
     return () => current.stop();
   });
 
+  let seen = untrack(() => uiCommands.uiCommand().seq);
+  $effect(() => {
+    const command = uiCommands.uiCommand();
+    if (command.seq === seen) return;
+    seen = command.seq;
+    if (command.id === "bookmark.changed") untrack(() => void session.storeChanged());
+  });
+
   function label(item: BookmarkView) {
     if (item.title.trim()) return item.title;
     if (item.url === null) return m.bookmarks_location();
@@ -38,6 +47,7 @@
   }
 
   async function activate(item: BookmarkView, event: MouseEvent) {
+    if (session.loading) return;
     if (item.url === null) {
       onOpen(item.id);
       return;
@@ -79,6 +89,7 @@
         type="button"
         {title}
         aria-busy={pending.has(item.id) || undefined}
+        disabled={session.loading}
         onclick={(event) => void activate(item, event)}
         onauxclick={(event) => {
           if (event.button === 1) void activate(item, event);

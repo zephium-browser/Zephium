@@ -5,6 +5,7 @@ import { page, userEvent } from "vitest/browser";
 import { preferences } from "$domain/preferences";
 import { surface } from "$domain/surface";
 import { tabs } from "$domain/tabs";
+import { uiCommands } from "$domain/ui-commands";
 import { adoptMode, adoptResizeWidth } from "$session/sidebar-mode.svelte";
 import * as notices from "$session/notice.svelte";
 import { editTool, toolSession } from "$session/tool-drafts.svelte";
@@ -77,6 +78,7 @@ async function setup() {
   await preferences.init();
   await surface.init();
   await tabs.init();
+  await uiCommands.init();
   native.bookmarks.mockImplementation(async (_: string, call: BookmarkCall) => list(call));
   native.open.mockResolvedValue({ accepted: true, operation_id: null });
   profile("personal");
@@ -98,6 +100,7 @@ afterEach(() => {
   preferences.dispose();
   surface.dispose();
   tabs.dispose();
+  uiCommands.dispose();
   vi.resetAllMocks();
 });
 
@@ -188,10 +191,15 @@ test("old profile replies cannot replace the next list or report an error there"
   );
   enabled(true);
   await expect.poll(() => native.bookmarks.mock.calls.length).toBe(1);
+  emitNativeEvent("uiCommand", "bookmark.changed");
+  await Promise.resolve();
   profile("business");
   const docs = bar.getByRole("button", { name: "Docs" });
   await expect.element(docs).toBeVisible();
   resolve({ kind: "listing", folder: null, path: [], items: [] });
+  await new Promise((done) => requestAnimationFrame(done));
+  expect(native.bookmarks).toHaveBeenCalledTimes(2);
+  expect(native.bookmarks).toHaveBeenLastCalledWith("business", { kind: "list", folder: null });
   let fail!: (error: Error) => void;
   native.open.mockImplementationOnce(
     () =>
@@ -208,6 +216,56 @@ test("old profile replies cannot replace the next list or report an error there"
   await new Promise((done) => requestAnimationFrame(done));
   expect(notices.notice()).toBeNull();
   await expect.element(docs).toBeVisible();
+});
+
+test("an external edit replaces the old link and a deletion removes it", async () => {
+  const { bar } = await setup();
+  enabled(true);
+  const docs = bar.getByRole("button", { name: "Docs" });
+  await expect.element(docs).toBeVisible();
+  native.bookmarks.mockResolvedValueOnce({
+    kind: "listing",
+    folder: null,
+    path: [],
+    items: [entry("2", "New address", "https://example.test/updated")],
+  });
+  emitNativeEvent("uiCommand", "bookmark.changed");
+  const updated = bar.getByRole("button", { name: "New address" });
+  await expect.element(updated).toBeVisible();
+  await updated.click();
+  expect(native.open).toHaveBeenCalledExactlyOnceWith("https://example.test/updated", false);
+
+  native.bookmarks.mockResolvedValueOnce({ kind: "listing", folder: null, path: [], items: [] });
+  emitNativeEvent("uiCommand", "bookmark.changed");
+  await expect.element(updated).not.toBeInTheDocument();
+  expect(native.bookmarks).toHaveBeenCalledTimes(3);
+});
+
+test("changes during a refresh queue one more read and cannot open the stale URL", async () => {
+  const { bar } = await setup();
+  enabled(true);
+  const docs = bar.getByRole("button", { name: "Docs" });
+  await expect.element(docs).toBeVisible();
+  let resolve!: (value: BookmarkResponse) => void;
+  native.bookmarks.mockImplementationOnce(
+    () =>
+      new Promise<BookmarkResponse>((done) => {
+        resolve = done;
+      }),
+  );
+  emitNativeEvent("uiCommand", "bookmark.changed");
+  await expect.poll(() => native.bookmarks.mock.calls.length).toBe(2);
+  for (let i = 0; i < 10; i++) {
+    emitNativeEvent("uiCommand", "bookmark.changed");
+    await Promise.resolve();
+  }
+  expect(native.bookmarks).toHaveBeenCalledTimes(2);
+  (docs.element() as HTMLButtonElement).click();
+  expect(native.open).not.toHaveBeenCalled();
+  native.bookmarks.mockResolvedValueOnce({ kind: "listing", folder: null, path: [], items: [] });
+  resolve(list({ kind: "list", folder: null }));
+  await expect.element(docs).not.toBeInTheDocument();
+  expect(native.bookmarks).toHaveBeenCalledTimes(3);
 });
 
 test("pending links stay busy while another bookmark opens", async () => {
