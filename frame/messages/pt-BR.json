@@ -909,6 +909,7 @@
   "panel_clear_search": "Limpar pesquisa",
   "panel_results": "Resultados da pesquisa",
   "panel_no_results": "Nenhum resultado correspondente",
+  "newtab_local_file": "Não é possível abrir arquivos locais na página Nova guia.",
   "panel_opening": "Abrindo…",
   "panel_query_too_long": "Esta pesquisa é longa demais. Tente um termo mais curto.",
   "surface_render_failed": "Não foi possível exibir esta visualização.",

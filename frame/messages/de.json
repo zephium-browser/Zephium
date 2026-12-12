@@ -909,6 +909,7 @@
   "panel_clear_search": "Suche löschen",
   "panel_results": "Suchergebnisse",
   "panel_no_results": "Keine passenden Ergebnisse",
+  "newtab_local_file": "Lokale Dateien lassen sich auf der Seite „Neuer Tab“ nicht öffnen.",
   "panel_opening": "Wird geöffnet…",
   "panel_query_too_long": "Diese Suche ist zu lang. Versuch eine kürzere Anfrage.",
   "surface_render_failed": "Diese Ansicht konnte nicht angezeigt werden.",

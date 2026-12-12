@@ -909,6 +909,7 @@
   "panel_clear_search": "検索をクリア",
   "panel_results": "検索結果",
   "panel_no_results": "一致する結果はありません",
+  "newtab_local_file": "新しいタブのページからローカルファイルを開くことはできません。",
   "panel_opening": "開いています…",
   "panel_query_too_long": "検索語が長すぎます。短くしてみてください。",
   "surface_render_failed": "この表示を表示できませんでした。",

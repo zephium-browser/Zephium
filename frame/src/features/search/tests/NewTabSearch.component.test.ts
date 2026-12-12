@@ -385,6 +385,84 @@ test("the empty state waits for every provider before claiming nothing matched",
   await expect.element(screen.getByText("No matching results")).toBeInTheDocument();
 });
 
+test("New Tab explains an unsupported file address only after the final empty reply", async () => {
+  const screen = await mount({ tabId: "tab" });
+  const input = screen.getByRole("combobox");
+  const address = "FILE:///C:/Documents/notes.md";
+  await input.fill(address);
+  await vi.waitFor(() => expect(native.search.mock.calls.at(-1)?.[0]).toBe(address));
+  const context = native.search.mock.calls.at(-1)![1];
+  const empty = { context, query: address, results: [], completion: null };
+  const hint = screen.getByText("New Tab can’t open local files.");
+  emitNativeEvent("searchChanged", { ...empty, pending: true });
+  await expect.element(hint).not.toBeInTheDocument();
+  emitNativeEvent("searchChanged", { ...empty, pending: false });
+  await expect.element(hint).toBeVisible();
+  await expect.element(input).toHaveAttribute("aria-describedby", hint.element().id);
+  await userEvent.keyboard("{Enter}");
+  await expect.element(input).toHaveValue(address);
+  expect(native.run).not.toHaveBeenCalled();
+
+  const query = "how to use file:// links";
+  await input.fill(query);
+  await reply(query, []);
+  await expect.element(screen.getByText("No matching results")).toBeVisible();
+  await expect.element(hint).not.toBeInTheDocument();
+});
+
+test("Enter on a final empty list does not open a result from a later refresh", async () => {
+  const screen = await mount({ tabId: "tab" });
+  const input = screen.getByRole("combobox");
+  const query = "file:///C:/Documents/notes.md";
+  await input.fill(query);
+  await reply(query, []);
+  await userEvent.keyboard("{Enter}");
+  const seen = issued();
+  await preferences.init();
+  const match = tab("Notes about file:///C:/Documents/notes.md", "notes");
+  const context = await replyToNew(seen, query, [match]);
+  await expect.element(screen.getByRole("option", { name: /Notes/u })).toBeVisible();
+  expect(native.run).not.toHaveBeenCalled();
+  expect(input.element().hasAttribute("aria-describedby")).toBe(false);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(native.run).toHaveBeenCalledExactlyOnceWith(match.action, context));
+});
+
+test.each(["before", "after"])(
+  "Enter %s a final search failure does not submit a manual retry",
+  async (when) => {
+    const screen = await mount({ tabId: "tab" });
+    const input = screen.getByRole("combobox");
+    let refuse!: (accepted: boolean) => void;
+    native.search
+      .mockImplementationOnce(() => new Promise<boolean>((done) => (refuse = done)))
+      .mockResolvedValueOnce(false);
+    await input.fill("notes");
+    await vi.waitFor(() => expect(native.search).toHaveBeenCalledOnce());
+    if (when === "before") await userEvent.keyboard("{Enter}");
+    refuse(false);
+    const retry = screen.getByRole("button", { name: "Try again" });
+    await expect.element(retry).toBeVisible();
+    if (when === "after") await userEvent.keyboard("{Enter}");
+
+    const seen = issued();
+    if (when === "before") await retry.click();
+    else {
+      retry.element().focus();
+      await userEvent.keyboard("{Enter}");
+    }
+    await expect.element(input).toHaveFocus();
+    const match = search("notes");
+    const context = await replyToNew(seen, "notes", [match]);
+    await expect.element(screen.getByRole("option", { name: /notes/u })).toBeVisible();
+    expect(native.run).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(native.run).toHaveBeenCalledExactlyOnceWith(match.action, context),
+    );
+  },
+);
+
 test("Enter opens the completed host rather than searching the fragment typed", async () => {
   const screen = await mount({ tabId: "tab" });
   const input = screen.getByRole("combobox");

@@ -909,6 +909,7 @@
   "panel_clear_search": "Effacer la recherche",
   "panel_results": "Résultats de recherche",
   "panel_no_results": "Aucun résultat correspondant",
+  "newtab_local_file": "Impossible d’ouvrir un fichier local depuis la page Nouvel onglet.",
   "panel_opening": "Ouverture…",
   "panel_query_too_long": "Cette recherche est trop longue. Essayez une requête plus courte.",
   "surface_render_failed": "Cette vue n'a pas pu être affichée.",
