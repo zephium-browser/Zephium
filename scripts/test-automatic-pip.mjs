@@ -120,11 +120,61 @@ test('native rejection leaves subsequent manual use available', async () => {
 const media = readFileSync(new URL('../crates/zephium-engine/src/host/media.rs', import.meta.url), 'utf8');
 const rustScript = name => media.match(new RegExp(`const ${name}: &str = r#"([\\s\\S]*?)"#;`))[1];
 const choose = rustScript('CHOOSE_JS');
-const watch = rustScript('MEDIA_WATCH_JS').replace('__CHOOSE__', choose).replace('__LAST__', 'null');
+const watchFrom = last => rustScript('MEDIA_WATCH_JS').replace('__CHOOSE__', choose).replace('__LAST__', JSON.stringify(last));
+const watch = watchFrom(null);
 const action = rustScript('MEDIA_ACTION_JS').replace('__CHOOSE__', choose);
 function mediaContext(doc) {
   return { document: doc, navigator: {}, window: { setTimeout, clearTimeout } };
 }
+
+test('the first media report discovers roots once and only a waiting watch subscribes', async () => {
+  const { doc } = fixture();
+  const context = mediaContext(doc);
+  const walk = doc.createTreeWalker;
+  let walks = 0, subscriptions = 0;
+  const listening = new Map();
+  doc.createTreeWalker = root => { walks++; return walk(root); };
+  doc.addEventListener = (name, fn) => { subscriptions++; listening.set(name, fn); };
+  doc.removeEventListener = name => listening.delete(name);
+
+  const first = JSON.parse(await runInNewContext(watch, context));
+  assert.equal(first.m.s, 1);
+  assert.equal(walks, 1);
+  assert.equal(subscriptions, 0);
+
+  let flush;
+  context.window.setTimeout = fn => { flush = fn; return 1; };
+  const waiting = runInNewContext(watchFrom(first.k), context);
+  assert.equal(walks, 2);
+  assert.ok(listening.has('pause'));
+
+  // The event can replace the player with one in a newly added frame.
+  const next = fixture();
+  next.video.paused = true;
+  doc.nodes = [{ localName: 'iframe', contentDocument: next.doc }];
+  listening.get('pause')({ type: 'pause' });
+  flush();
+  assert.equal(JSON.parse(await waiting).m.s, 0);
+  assert.equal(listening.size, 0);
+});
+
+test('PiP measures only eligible videos and keeps the first largest player', async () => {
+  const { doc, video, run } = fixture();
+  const other = { ...video, async requestPictureInPicture() { doc.pictureInPictureElement = this; } };
+  const preview = { ...video, paused: true, getBoundingClientRect: () => assert.fail('measured a preview') };
+  const small = { ...other, getBoundingClientRect: () => ({ ...video.getBoundingClientRect(), width: 320 }) };
+  doc.nodes = [preview, small, video, other];
+  assert.equal(await run('leave', 1), true);
+  assert.equal(doc.pictureInPictureElement, video);
+});
+
+test('PiP only reads the first 32 videos in each root', async () => {
+  const { doc, video, run } = fixture();
+  const videos = Array(32).fill({ ...video, paused: true });
+  Object.defineProperty(videos, 32, { get: () => assert.fail('read video 33') });
+  doc.querySelectorAll = selector => selector === 'video' ? videos : [];
+  assert.equal(await run('leave', 1), false);
+});
 
 test('media watch and actions find frames after the shadow node budget is exhausted', async () => {
   const parent = fixture();
