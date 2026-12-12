@@ -64,13 +64,17 @@
   let editor = $state<HTMLElement>();
   const name = $derived(skillName(title));
 
+  // A skill read can answer after another one was chosen, so only the newest
+  // read may open the editor.
+  let reads = 0;
   async function show(skill: WorkSkillRowV1) {
     if (open?.previous === skill.name) {
       open = null;
       return;
     }
+    const read = ++reads;
     const text = await session?.text(skill.name);
-    if (text == null) return;
+    if (text == null || read !== reads) return;
     const fields = parseSkill(text);
     open = {
       key: `${skill.name}:${Date.now()}`,
@@ -82,6 +86,7 @@
     await reveal();
   }
   async function create(from?: SkillFields) {
+    reads += 1;
     const fields: SkillFields = from
       ? { ...from, name: `${from.name}-copy` }
       : { name: "", description: "", tools: "", role: "", body: "" };
