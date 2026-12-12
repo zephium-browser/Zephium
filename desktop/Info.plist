@@ -41,6 +41,8 @@
       <string>Web site URL</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Owner</string>
       <key>CFBundleURLSchemes</key>
       <array>
         <string>http</string>

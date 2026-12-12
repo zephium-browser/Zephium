@@ -7758,6 +7758,7 @@ dependencies = [
  "objc2-service-management",
  "objc2-user-notifications",
  "objc2-web-kit",
+ "plist",
  "raw-window-handle",
  "reqwest",
  "rfd 0.18.0",
