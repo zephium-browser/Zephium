@@ -302,6 +302,18 @@ test("Escape puts the space back as it was", async () => {
   await expect.element(screen.getByRole("menuitemradio").first()).toBeVisible();
 });
 
+test("stepping back from the editor returns focus to its row", async () => {
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await userEvent.click(screen.getByRole("menuitemradio", { name: "Studio" }), {
+    button: "right",
+  });
+  await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  // The editor gave up the focus it took: the row that opened it takes it back.
+  await expect.element(screen.getByRole("menuitemradio", { name: "Studio" })).toHaveFocus();
+});
+
 test("an IME Escape leaves the space editor open", async () => {
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
