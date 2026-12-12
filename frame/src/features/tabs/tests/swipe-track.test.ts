@@ -105,7 +105,9 @@ describe("a sideways swipe", () => {
     expect(tracker.wheel(-100, 0, 0).kind).toBe("commit");
     expect(tracker.wheel(-1, 0, 16, true).kind).toBe("none");
     expect(tracker.wheel(-100, 0, 32).kind).toBe("none");
-    expect(tracker.wheel(-100, 0, 160).kind).toBe("commit");
+    expect(tracker.wheel(-1, 0, 48).kind).toBe("none");
+    expect(tracker.wheel(-100, 0, 64).kind).toBe("none");
+    expect(tracker.wheel(-100, 0, 180).kind).toBe("commit");
   });
 
   it("takes a fresh touch inside the previous gesture's momentum", () => {

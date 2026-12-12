@@ -110,7 +110,11 @@ export class SwipeTracker {
     }
     // The tail can still accelerate after an early flick commit.
     if (this.#wheelNeedsQuiet) return NONE;
-    if (this.#phase === "spent" || this.#phase === "ignored") {
+    // A decaying tail can jump again in the same direction. Only a
+    // deliberate reversal can begin another swipe before quiet.
+    if (this.#phase === "ignored") return NONE;
+    if (this.#phase === "spent") {
+      if (Math.sign(dx) === Math.sign(this.#offset)) return NONE;
       const sideways = Math.abs(dx) >= DOMINANCE * Math.abs(dy);
       if (!sideways || Math.abs(dx) <= previous * 2.2 + 8) return NONE;
       this.#phase = "idle";
