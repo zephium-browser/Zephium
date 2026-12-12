@@ -141,6 +141,15 @@
     hovered = true;
     if (finishedKey) rested = finishedKey;
   }
+
+  // A card can go while the pointer is still on it (its Dismiss is pressed).
+  // The pointer cannot leave what is no longer there, so the hold would
+  // outlive the card and keep the next one open; it belongs to the card.
+  $effect(() => {
+    if (shown) return;
+    hovered = false;
+    rested = null;
+  });
 </script>
 
 {#if current && shown}
