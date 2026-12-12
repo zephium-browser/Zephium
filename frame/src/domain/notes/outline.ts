@@ -3,7 +3,7 @@
  *  every keystroke, so it reads only as many lines as a preview needs. */
 const PREVIEW_CHARS = 180;
 const FRONT_MATTER = /^---\r?\n(?:[\s\S]*?\r?\n)??(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u;
-const SETEXT = /^\s{0,3}(?:=+|-+)\s*$/u;
+const SETEXT = /^ {0,3}(?:=+|-+)[ \t]*\r?$/u;
 
 function plain(line: string): string {
   return line
@@ -25,7 +25,7 @@ function plain(line: string): string {
 function paragraph(line: string): boolean {
   if (!/^ {0,3}\S/u.test(line)) return false;
   if (/^\s{0,3}(?:[-*_][ \t]*){3,}\s*$/u.test(line)) return false;
-  return !/^\s{0,3}(?:[-+*](?:\s|$)|\d{1,9}[.)](?:\s|$)|>|`{3,}|~{3,}|#{1,6}(?:\s|$)|\[[^\]]*\]:|<[/!?A-Za-z])/u.test(
+  return !/^\s{0,3}(?:[-+*](?:\s|$)|\d{1,9}[.)](?:\s|$)|>|`{3,}|~{3,}|#{1,6}(?:\s|$)|\[[^\]]*\]:|<[!?]|<\/?(?:address|article|aside|blockquote|body|div|footer|form|h[1-6]|head|header|hr|html|li|main|nav|ol|p|pre|script|section|style|table|ul)(?=[\s/>])|<\/?[a-zA-Z][\w-]*\s*\/?>\s*$)/u.test(
     line,
   );
 }
@@ -74,7 +74,7 @@ export function outline(markdown: string): { heading: string | null; preview: st
       const first = held;
       held = null;
       if (paragraph(first) && SETEXT.test(line)) {
-        heading = plain(first) || null;
+        heading = plain(first.slice(0, 4 * PREVIEW_CHARS)) || null;
         continue;
       }
       keep(first);

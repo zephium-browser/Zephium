@@ -55,3 +55,10 @@ test("an underline after another block does not make it a title", () => {
   expect(outline("> quote\n===\n").heading).toBeNull();
   expect(outline("<div>\n---\n").heading).toBeNull();
 });
+
+test("setext indentation uses spaces and inline links can open a title", () => {
+  expect(outline("Trip\n\t===\n").heading).toBeNull();
+  expect(outline("Trip\n\u00a0===\n").heading).toBeNull();
+  expect(outline("<https://example.com>\n===\n").heading).not.toBeNull();
+  expect(outline("a".repeat(4000) + "\n===\n").heading).toHaveLength(720);
+});
