@@ -58,17 +58,39 @@ it("a retried view waits for the stylesheet that failed to load", async () => {
   expect((again[0] as HTMLLinkElement).sheet).not.toBeNull();
 });
 
-it("a retried view is not kept while its stylesheet still fails", async () => {
+it("after retries run out, the next row still waits for the missing stylesheet", async () => {
   const { reported, stop } = rejections();
   try {
-    const { loader } = failingOnce("/__missing__/slot-sheet.css");
+    const { loader, sheet } = failingOnce("/__missing__/slot-sheet.css");
     loadView(loader);
     await vi.waitFor(() => expect(reported).toHaveLength(1), { timeout: 5000 });
     expect(String(reported[0])).toContain("slot-sheet.css");
     expect(loadedView(loader)).toBeNull();
+
+    // A later row asks for the same module once the sheet is available again.
+    const failed = sheet()!;
+    failed.remove();
+    failed.href = "data:text/css,.recovered-sheet{}";
+    loadView(loader);
+    await vi.waitFor(() => expect(loadedView(loader)).toBe(view));
+    const links = document.head.querySelectorAll<HTMLLinkElement>("link[data-test-sheet]");
+    expect(links).toHaveLength(1);
+    expect(links[0]!.sheet).not.toBeNull();
   } finally {
     stop();
   }
+});
+
+it("a synchronous failure stops observing stylesheets before the retry", async () => {
+  const loader = vi
+    .fn(async () => ({ default: view }))
+    .mockImplementationOnce(() => {
+      throw new Error("module unavailable");
+    });
+  loadView(loader);
+  const other = failedSheet("data:text/css,.unrelated{}");
+  await vi.waitFor(() => expect(loadedView(loader)).toBe(view), { timeout: 3000 });
+  expect(other.isConnected).toBe(true);
 });
 
 it("another view's failing stylesheet does not hold a view back", async () => {
