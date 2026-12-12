@@ -74,7 +74,6 @@ beforeEach(async () => {
   await surface.init();
   await tabs.init();
   await uiCommands.init();
-  emitNativeEvent("uiCommand", "test.reset");
   sidebar.setMode("default");
   project();
 });
@@ -108,6 +107,23 @@ for (const destination of ["work", "settings", "notes"] as const) {
     expect(surface.currentPage()).toBeNull();
   });
 }
+
+test("a new shell waits for a new split request after the command listener restarts", async () => {
+  const first = await render(Shell);
+  emitNativeEvent("uiCommand", "split.choose");
+  const prompt = "Choose a second tab for split view";
+  await expect.element(first.getByText(prompt)).toBeVisible();
+  await cleanup();
+  uiCommands.dispose();
+  await uiCommands.init();
+
+  const next = await render(Shell);
+  flushSync();
+  expect(next.getByText(prompt).elements()).toHaveLength(0);
+  expect(sidebar.fullColumnShown()).toBe(false);
+  emitNativeEvent("uiCommand", "split.choose");
+  await expect.element(next.getByText(prompt)).toBeVisible();
+});
 
 test("a refused return clears the pending chooser request", async () => {
   emitNativeEvent("uiCommand", "browser.work");
