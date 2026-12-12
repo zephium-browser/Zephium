@@ -469,6 +469,30 @@ test("history lists past conversations, opens one and deletes one", async () => 
   await expect.element(screen.getByRole("log")).toBeVisible();
 });
 
+test("a late open updates the selected chat without closing a reopened history", async () => {
+  let finish!: (opened: boolean) => void;
+  native.open.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  const { screen } = await open(status());
+  const history = async () => {
+    await screen.getByRole("button", { name: "More" }).click();
+    await page.getByRole("menuitem", { name: "History" }).click();
+  };
+  await history();
+  const row = screen.getByRole("button", { name: /^Pricing on the Pro plan/u });
+  await row.click();
+  expect(native.open).toHaveBeenCalledExactlyOnceWith(SPACE, "c0");
+  await screen.getByRole("button", { name: "History" }).click();
+  await history();
+  await expect.element(row).toBeVisible();
+
+  native.status = status([person(1, "Earlier question")]);
+  native.status.conversation.id = "c0";
+  finish(true);
+  await expect.poll(() => row.element().closest("li")?.dataset.current).toBe("true");
+  await screen.getByRole("button", { name: "History" }).click();
+  await expect.element(screen.getByText("Earlier question")).toBeVisible();
+});
+
 test("a gap in the events reads the conversation again; closing the panel lets the page go", async () => {
   const { screen } = await open(
     status([person(1, "Hi"), reply(2, [], { state: "working", cost: null })]),
