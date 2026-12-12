@@ -539,7 +539,10 @@ export class TaskSession {
     for (const [id, jobs] of this.#jobs) {
       // Explicit retry after a conflict means saving the retained local version.
       // An uncertain write instead replays its exact command and request ID.
+      // A job on its way has no error: its own reply still owns its request, so
+      // resetting it would leave that reply reading nothing.
       for (const job of jobs) {
+        if (job.error === null) continue;
         if (job.error !== "outcome_unknown") {
           job.command = undefined;
           job.expect = undefined;
