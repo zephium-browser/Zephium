@@ -1246,10 +1246,10 @@ impl CommandQueue {
     }
 }
 
-/// Adds one command to the single ordered queue. High-frequency page state
-/// coalesces only inside the trailing burst. Current host measurements such
-/// as memory pressure and window size can supersede an earlier measurement
-/// across bursts, but never cross the sealed shutdown barrier.
+/// Adds one command to the single ordered queue. High-frequency engine state
+/// may replace an older value only inside the trailing engine-only burst. It
+/// can never cross a UI command, crash/result event, or shutdown barrier, so
+/// a newer callback cannot make an older state appear after navigation.
 fn enqueue(
     commands: &mut VecDeque<Command>,
     command: Command,
@@ -1280,18 +1280,10 @@ fn enqueue(
     }
     let coalesced_key = command_coalesced_key(&command);
     if let Some(key) = coalesced_key {
-        // Keep ordinary resize ordering. Once the normal band is full, a
-        // resize can only use one extra slot. A scale change may be the last
-        // notification until the person next moves the window.
-        let burst_start =
-            if key == CoalescedKey::WindowSize && commands.len() >= NORMAL_COMMAND_CAPACITY {
-                0
-            } else {
-                commands
-                    .iter()
-                    .rposition(|queued| command_coalesced_key(queued).is_none())
-                    .map_or(0, |index| index + 1)
-            };
+        let burst_start = commands
+            .iter()
+            .rposition(|queued| command_coalesced_key(queued).is_none())
+            .map_or(0, |index| index + 1);
         if let Some(index) = (burst_start..commands.len())
             .rev()
             .find(|index| command_coalesced_key(&commands[*index]) == Some(key))
@@ -1307,7 +1299,9 @@ fn enqueue(
         // back. This preserves its ordering relative to intervening commands
         // while preventing a page from crowding out a renderer-death or final
         // source update with repeated callbacks for one tab.
-        if critical {
+        // A queued divider release still needs the size that preceded it.
+        // Only the trailing burst can replace a live window measurement.
+        if critical && !matches!(command, Command::SetWindowSize(_)) {
             if let Some(key) = recovery_key(&command) {
                 if let Some(index) = commands
                     .iter()
