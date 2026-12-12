@@ -184,12 +184,15 @@ fn intersections(pattern: &str, sites: &[String]) -> Vec<String> {
     let Some((scheme, rest)) = expanded.split_once("://") else {
         return Vec::new();
     };
-    if !matches!(scheme, "*" | "http" | "https") {
+    // Chrome canonicalizes match patterns, so scheme and host compare without case.
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "*" | "http" | "https") {
         return Vec::new();
     }
     let Some((host, path)) = rest.split_once('/') else {
         return Vec::new();
     };
+    let host = host.to_ascii_lowercase();
     let mut result = Vec::new();
     for site in sites {
         let allowed = if site.parse::<std::net::IpAddr>().is_ok() {
@@ -197,10 +200,10 @@ fn intersections(pattern: &str, sites: &[String]) -> Vec<String> {
         } else {
             format!("*.{site}")
         };
-        let intersection = if host == "*" || contains_host(host, &allowed) {
+        let intersection = if host == "*" || contains_host(&host, &allowed) {
             Some(allowed.as_str())
-        } else if contains_host(&allowed, host) {
-            Some(host)
+        } else if contains_host(&allowed, &host) {
+            Some(host.as_str())
         } else {
             None
         };
@@ -258,6 +261,23 @@ mod tests {
         assert!(intersections("https://notexample.com/*", &["example.com".into()]).is_empty());
         assert!(intersections("file:///*", &["example.com".into()]).is_empty());
     }
+    #[test]
+    fn host_and_scheme_matching_ignores_case() {
+        let mut manifest = json!({
+            "host_permissions": ["HTTPS://API.Example.COM/*"],
+            "content_scripts": [{"matches": ["https://Sub.Example.com/x*"], "js": ["a.js"]}]
+        });
+        narrow_hosts(&mut manifest, &["example.com".into()]).unwrap();
+        assert_eq!(
+            manifest["host_permissions"],
+            json!(["https://api.example.com/*"])
+        );
+        assert_eq!(
+            manifest["content_scripts"][0]["matches"],
+            json!(["https://sub.example.com/x*"])
+        );
+    }
+
     #[test]
     fn empty_sites_deny_all_hosts_and_invalid_sites_are_rejected() {
         let mut manifest = json!({"host_permissions":["<all_urls>"],"content_scripts":[{"matches":["<all_urls>"],"js":["a.js"]}]});
