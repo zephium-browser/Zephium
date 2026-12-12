@@ -60,7 +60,11 @@
     const owner = new ModelsSession(profile);
     session = owner;
     void owner.start();
-    return () => owner.dispose();
+    return () => {
+      wanted = null;
+      intent = null;
+      owner.dispose();
+    };
   });
 
   onMount(() => {
@@ -267,7 +271,8 @@
   }
 
   function chose(level: WorkModelReasoning) {
-    void setEffort(level);
+    intent = level;
+    wanted = level;
     changed = true;
     rest();
   }
@@ -319,7 +324,9 @@
     return () => sheet.removeEventListener("pointerdown", away, true);
   });
 
+  let opening = 0;
   function opened(next: boolean) {
+    if (next) opening++;
     open = next;
     if (!next) {
       toField();
@@ -342,37 +349,25 @@
   /** The menu stays while the choice lands, so the card and the trigger change before it closes. */
   async function choose(entry: WorkModelEntry) {
     if (locked(models, entry.id)) return upgrade();
-    if (session?.busy) return;
-    if (entry.id !== chosen && !(await session?.choose(role, entry.id))) return;
-    close();
+    const owner = session;
+    const menu = opening;
+    if (!owner || owner.busy) return;
+    if (entry.id !== chosen && !(await owner.choose(role, entry.id))) return;
+    if (open && opening === menu && session === owner) close();
   }
 
-  /** Each change goes to Rust in turn; a newer one waits for the last to land. */
-  let wanted: WorkModelReasoning | null = null;
-  let sending = false;
-  async function setEffort(level: WorkModelReasoning) {
-    intent = level;
-    wanted = level;
-    if (sending) return;
-    sending = true;
-    try {
-      while (session && wanted && wanted !== models?.effort) {
-        const asked: WorkModelReasoning = wanted;
-        if (!(await session.setEffort(asked))) {
-          if (session.busy) {
-            await new Promise((done) => setTimeout(done, 60));
-            continue;
-          }
-          wanted = null;
-          intent = null;
-          break;
-        }
-        if (wanted === asked) wanted = null;
-      }
-    } finally {
-      sending = false;
-    }
-  }
+  /** Send the latest level when this profile's current write settles. */
+  let wanted = $state<WorkModelReasoning | null>(null);
+  $effect(() => {
+    const owner = session;
+    const level = wanted;
+    if (!owner || !level || owner.busy) return;
+    wanted = null;
+    if (level === owner.models?.effort) return;
+    void owner.setEffort(level).then((saved) => {
+      if (!saved && session === owner && intent === level) intent = null;
+    });
+  });
 
   /** A model the plan does not include opens Account, where the plans are. */
   function upgrade() {
