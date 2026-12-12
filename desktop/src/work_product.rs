@@ -495,13 +495,21 @@ pub(crate) async fn work_operation_status(
         }
     }
     .await;
+    operation_status_response(expected_profile, operation, result)
+}
+
+fn operation_status_response(
+    profile: String,
+    operation: WorkCommandId,
+    result: Result<WorkOperationStateV1, WorkError>,
+) -> WorkOperationResponseV1 {
     WorkOperationResponseV1 {
         version: 1,
-        profile: expected_profile,
+        profile,
         operation,
-        state: result.unwrap_or_else(|error| WorkOperationStateV1::Refused {
-            error: error.into(),
-        }),
+        // A failed observation says nothing about an earlier admission.
+        // Preserve actual refusals returned by the registry.
+        state: result.unwrap_or(WorkOperationStateV1::Unknown),
     }
 }
 
@@ -678,6 +686,28 @@ pub(crate) fn release_human_presentations(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+
+    #[test]
+    fn status_read_failure_does_not_refuse_an_admitted_operation() {
+        let operation = WorkCommandId::from(2);
+        let profile = ProfileId::from(1).to_string();
+        let reply = |result| operation_status_response(profile.clone(), operation, result);
+        for error in [
+            WorkError::Unavailable,
+            WorkError::ProfileUnavailable,
+            WorkError::Conflict,
+        ] {
+            let response = reply(Err(error));
+            assert_eq!(response.profile, profile);
+            assert_eq!(response.operation, operation);
+            assert_eq!(response.state, WorkOperationStateV1::Unknown);
+        }
+        let refused = WorkOperationStateV1::Refused {
+            error: WorkError::Unavailable.into(),
+        };
+        assert_eq!(reply(Ok(refused.clone())).state, refused);
+    }
+
     #[test]
     fn a_busy_admission_waits_for_a_permit_instead_of_refusing() {
         let runtime = tokio::runtime::Builder::new_current_thread()

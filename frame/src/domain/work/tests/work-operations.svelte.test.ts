@@ -98,6 +98,35 @@ test("missing native ownership after restart stays unknown and is never acknowle
   owner.stop();
 });
 
+test("a failed status read keeps the operation until its actual refusal is observed", async () => {
+  const { WorkOperations } = await import("../work-operations.svelte");
+  native.begin.mockImplementation((_profile: string, id: string) =>
+    response(id, { kind: "pending", work }),
+  );
+  let state: WorkOperationResponseV1["state"] = { kind: "unknown" };
+  native.status.mockImplementation((_profile: string, _work: string, id: string) =>
+    response(id, state),
+  );
+  const owner = new WorkOperations(profile, async () => {});
+  try {
+    const job = await owner.begin(input);
+    owner.start();
+    await owner.reconcile();
+    expect(owner.latest(work, "run")?.state.kind).toBe("unknown");
+    expect(await owner.begin(input)).toBeNull();
+    expect(native.begin).toHaveBeenCalledOnce();
+    expect(native.status.mock.calls.every((call) => call[3] === false)).toBe(true);
+
+    state = { kind: "refused", error: "unavailable" };
+    await owner.reconcile();
+    expect(owner.latest(work, "run")?.state).toEqual(state);
+    expect(owner.busy(work)).toBe(false);
+    expect(native.status).toHaveBeenLastCalledWith(profile, work, job!.id, true);
+  } finally {
+    owner.stop();
+  }
+});
+
 test("an unknown run reconciles the same operation without a new command or dispatch", async () => {
   const { WorkOperations } = await import("../work-operations.svelte");
   native.begin.mockRejectedValue(new Error("Lost response"));
