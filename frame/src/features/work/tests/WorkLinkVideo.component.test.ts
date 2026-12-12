@@ -230,7 +230,7 @@ test("a refused picture stays selected for another attempt", async () => {
   }
 });
 
-test.each(["unchanged", "folders", "reopened"])(
+test.each(["unchanged", "folders", "reopened", "toolbar"])(
   "a link finishing closes only its own form (%s)",
   async (next) => {
     const { screen, environment } = await workspace(true);
@@ -251,17 +251,22 @@ test.each(["unchanged", "folders", "reopened"])(
       if (next === "folders") {
         await page.getByRole("button", { name: "Folders", exact: true }).click();
         await folder.fill("Project notes");
+      } else if (next === "toolbar") {
+        const previous = link.element();
+        await screen.rerender({ aiEnabled: true });
+        await expect.poll(() => previous.isConnected).toBe(false);
       } else if (next === "reopened") {
         await add.click();
         await expect.element(link).not.toBeInTheDocument();
         await add.click();
-        await link.fill("https://example.com/next");
       }
+      const newLink = next === "reopened" || next === "toolbar";
+      if (newLink) await link.fill("https://example.com/next");
       finish(true);
       await new Promise((done) => requestAnimationFrame(done));
       expect(add.element().getAttribute("aria-expanded")).toBe(String(next !== "unchanged"));
       if (next === "folders") await expect.element(folder).toHaveValue("Project notes");
-      if (next === "reopened") await expect.element(link).toHaveValue("https://example.com/next");
+      if (newLink) await expect.element(link).toHaveValue("https://example.com/next");
     } finally {
       await screen.unmount();
       environment.dispose();

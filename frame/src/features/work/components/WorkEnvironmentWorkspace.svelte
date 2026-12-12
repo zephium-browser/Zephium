@@ -820,8 +820,8 @@
     return () => window.removeEventListener("zephium:work-tool", toolAsked);
   });
   let attachKind = $state<AttachKind>("tabs");
-  // Closing and reopening even the same kind starts a different form.
-  const attachmentForm = $derived({ panel, kind: attachKind });
+  // Reopening the panel or swapping toolbars mounts a new form, even for the same kind.
+  const attachmentForm = $derived({ panel, kind: attachKind, aiEnabled });
   let objectivePending = $state(false);
   let composerElement = $state<HTMLElement>();
   let composerSurface = $state<HTMLElement>();
