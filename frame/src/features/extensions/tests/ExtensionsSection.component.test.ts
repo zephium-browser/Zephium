@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import "$shared/ui/Menu/surface.css";
+import * as attention from "$session/attention.svelte";
 import ExtensionsSection from "../components/ExtensionsSection.svelte";
 
 type Action = {
@@ -115,6 +116,9 @@ test("pressing an action opens it from the page's tab, and leaves the panel", as
 });
 
 test("an extension's key opens its action without the panel ever being opened", async () => {
+  // No popup from an earlier test may still hold the column.
+  window.dispatchEvent(new CustomEvent("zephium:popover-closed"));
+  expect(attention.wanted()).toBe(false);
   native.actions = [action("a")];
   native.shortcut = {
     runtime: { install_id: "a", generation: "g" },
@@ -124,6 +128,10 @@ test("an extension's key opens its action without the panel ever being opened", 
   await render(ExtensionsSection);
   await expect.poll(() => native.invoke.mock.calls.length).toBe(1);
   expect(native.consume).toHaveBeenCalledWith("p1");
+  // The popup takes the keyboard, so the column stays out until it closes.
+  expect(attention.wanted()).toBe(true);
+  window.dispatchEvent(new CustomEvent("zephium:popover-closed"));
+  expect(attention.wanted()).toBe(false);
 });
 
 test("Manage extensions opens the extensions page and leaves the panel", async () => {
