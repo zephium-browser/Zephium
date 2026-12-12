@@ -16,6 +16,8 @@ pub(super) struct ExtensionBrowserSurfaceState {
 pub(super) struct ExtensionBrowserSurfaceSync {
     pub(super) native: NativeWork,
     failed_profiles: zephium_core::extensions::ExtensionActiveProfiles,
+    // Profiles whose new surface awaits a toolbar action read.
+    published_profiles: zephium_core::extensions::ExtensionActiveProfiles,
 }
 
 impl ExtensionBrowserSurfaceSync {
@@ -31,10 +33,19 @@ impl ExtensionBrowserSurfaceSync {
         }
     }
 
+    fn record_publication(&mut self, profile: ProfileId) {
+        if !self.published_profiles.try_insert(profile) {
+            self.native.rejected = true;
+        }
+    }
+
     fn merge(&mut self, other: Self) {
         self.native.merge(other.native);
         for profile in other.failed_profiles.iter() {
             self.record_failure(profile);
+        }
+        for profile in other.published_profiles.iter() {
+            self.record_publication(profile);
         }
     }
 }
@@ -105,10 +116,35 @@ impl Shell {
     /// native view. With no active runtime profile this is an allocation-free
     /// branch over one fixed-size value and an empty `HashMap`.
     pub(super) fn sync_extension_browser_surfaces(&mut self) -> ExtensionBrowserSurfaceSync {
+        let settlement = self.publish_extension_browser_surfaces();
+        self.refresh_published_extension_actions(&settlement);
+        settlement
+    }
+
+    /// [`Self::sync_extension_browser_surfaces`] without the toolbar action
+    /// read. The caller passes the result to
+    /// [`Self::refresh_published_extension_actions`] after it queues the
+    /// batch's native view work.
+    pub(super) fn publish_extension_browser_surfaces(&mut self) -> ExtensionBrowserSurfaceSync {
         let mut settlement = self.retire_extension_browser_surfaces();
         let profiles = self.extension_browser_surfaces.active_profiles();
         settlement.merge(self.sync_extension_browser_surface_profiles(profiles));
         settlement
+    }
+
+    /// Reads toolbar actions for each newly published surface. Windows binds
+    /// an action to the active tab's native view, so a read queued ahead of
+    /// that view's creation would be refused.
+    pub(super) fn refresh_published_extension_actions(
+        &mut self,
+        settlement: &ExtensionBrowserSurfaceSync,
+    ) {
+        for profile in settlement.published_profiles.iter() {
+            let actions = self.refresh_extension_actions(profile);
+            if actions.rejected {
+                crate::diagnostic!("extensions: toolbar action refresh awaits maintenance retry");
+            }
+        }
     }
 
     /// Retries only transient native admissions retained from an earlier
@@ -118,6 +154,7 @@ impl Shell {
         let mut settlement = self.retire_extension_browser_surfaces();
         let profiles = self.extension_browser_surfaces.retry_profiles();
         settlement.merge(self.sync_extension_browser_surface_profiles(profiles));
+        self.refresh_published_extension_actions(&settlement);
         settlement
     }
 
@@ -190,7 +227,9 @@ impl Shell {
             let inserted = profiles.try_insert(profile);
             debug_assert!(inserted);
         }
-        self.sync_extension_browser_surface_profiles(profiles)
+        let settlement = self.sync_extension_browser_surface_profiles(profiles);
+        self.refresh_published_extension_actions(&settlement);
+        settlement
     }
 
     fn sync_extension_browser_surface_profiles(
@@ -246,12 +285,7 @@ impl Shell {
                     // same-tab reconstruction must never leave a stale button
                     // actionable or visible while its replacement settles.
                     self.project_extension_actions(profile);
-                    let actions = self.refresh_extension_actions(profile);
-                    if actions.rejected {
-                        crate::diagnostic!(
-                            "extensions: toolbar action refresh awaits maintenance retry"
-                        );
-                    }
+                    settlement.record_publication(profile);
                 }
                 NativeDispatch::Rejected => {
                     if !self.extension_browser_surfaces.record_retry(profile) {
