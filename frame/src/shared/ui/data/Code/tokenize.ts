@@ -525,13 +525,20 @@ const MAX_TEXT = 1 << 17;
 export function tokenize(language: string, text: string, limit = Infinity): Token[][] {
   const source = text.slice(0, MAX_TEXT).replace(/\r\n/gu, "\n");
   const rows = codeLines(source).slice(0, Math.max(0, limit));
-  const length = rows.reduce((sum, row) => sum + row.length + 1, 0);
+  // A row is parted from the next by a newline, or by the CRLF a lone CR
+  // before one leaves behind: walk the source rather than assume one character.
+  const starts: number[] = [];
+  let length = 0;
+  for (const row of rows) {
+    starts.push(length);
+    length += row.length;
+    length += source.charCodeAt(length) === 13 ? 2 : 1;
+  }
   const marks = scanCode(source.slice(0, length), language);
   let mark = 0;
-  let offset = 0;
-  return rows.map((line) => {
+  return rows.map((line, index) => {
     const row: Token[] = [];
-    const from = offset;
+    const from = starts[index]!;
     const to = from + line.length;
     let at = from;
     const plain = (upto: number) => {
@@ -548,7 +555,6 @@ export function tokenize(language: string, text: string, limit = Infinity): Toke
       mark += 3;
     }
     plain(to);
-    offset = to + 1;
     return row;
   });
 }

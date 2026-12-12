@@ -101,6 +101,18 @@ test("an open quote is not yet a string and block comments carry until closed", 
   expect(kinds(tokenize("python", "x = 'a\\")[0], "string")).toEqual([]);
 });
 
+test("a two-character line ending does not shift the rows after it", () => {
+  // A lone CR before a CRLF survives the first normalization as CRLF; the row
+  // that follows must still start where the previous one ended.
+  const rows = tokenize("rust", "a\r\r\nlet b = 1;\nc");
+  expect(rows.map((row) => row.map((token) => token.text).join(""))).toEqual([
+    "a",
+    "let b = 1;",
+    "c",
+  ]);
+  expect(kinds(rows[1], "keyword")).toEqual(["let"]);
+});
+
 test("a limit tokenizes only the leading lines and odd input never throws", () => {
   expect(tokenize("rust", "a\nb\nc", 2)).toHaveLength(2);
   expect(tokenize("rust", "a\r\nb\n")).toHaveLength(2);
