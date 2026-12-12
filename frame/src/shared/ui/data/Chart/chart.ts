@@ -149,6 +149,14 @@ function numberFormat(options: Intl.NumberFormatOptions): Intl.NumberFormat {
   return format;
 }
 
+/** Fraction digits, or two significant digits when those would round a
+ *  nonzero value to zero: a rate of 0.04% still reads as 0.04%, not 0%. */
+function fractionDigits(value: number, fraction: number, least = 0): Intl.NumberFormatOptions {
+  return value !== 0 && Math.abs(value) < 0.5 * 10 ** -fraction
+    ? { maximumSignificantDigits: 2 }
+    : { maximumFractionDigits: fraction, minimumFractionDigits: least };
+}
+
 /** A value as the reader should see it; `short` is the axis tick form. */
 export function formatValue(value: number, y: ChartY = {}, short = false): string {
   const notation = short ? "compact" : "standard";
@@ -160,8 +168,11 @@ export function formatValue(value: number, y: ChartY = {}, short = false): strin
           style: "currency",
           currency: y.currency,
           notation,
-          maximumFractionDigits: short ? 1 : Number.isInteger(value) ? 0 : 2,
-          minimumFractionDigits: short || Number.isInteger(value) ? 0 : 2,
+          ...fractionDigits(
+            value,
+            short ? 1 : Number.isInteger(value) ? 0 : 2,
+            short || Number.isInteger(value) ? 0 : 2,
+          ),
         }).format(value);
       } catch {
         break;
@@ -169,11 +180,11 @@ export function formatValue(value: number, y: ChartY = {}, short = false): strin
     case "duration":
       return formatDuration(value);
     case "percent":
-      return numberFormat({ style: "percent", maximumFractionDigits: 1 }).format(value / 100);
+      return numberFormat({ style: "percent", ...fractionDigits(value, 1) }).format(value / 100);
     case "bytes":
       return formatBytes(value);
   }
-  const text = numberFormat({ notation, maximumFractionDigits: 2 }).format(value);
+  const text = numberFormat({ notation, ...fractionDigits(value, 2) }).format(value);
   return y.unit && !short ? `${text} ${y.unit}` : text;
 }
 
