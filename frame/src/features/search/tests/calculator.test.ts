@@ -49,6 +49,12 @@ describe("launcher calculator", () => {
     expect(value("80 + (pi(10)%)")).toBeCloseTo(80 + Math.PI / 10, 8);
   });
 
+  it("answers arithmetic made only of constants and functions", () => {
+    expect(value("cos(pi)")).toBe(-1);
+    expect(value("sqrt(pi)")).toBeCloseTo(Math.sqrt(Math.PI), 8);
+    expect(value("pi*pi")).toBeCloseTo(Math.PI * Math.PI, 8);
+  });
+
   it("hides binary noise and groups the answer for reading", () => {
     expect(value("0.1+0.2")).toBe(0.3);
     expect(calculate("1200*1000", "en-US")?.text).toBe("1,200,000");

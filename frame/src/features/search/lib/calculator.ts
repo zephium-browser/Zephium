@@ -186,7 +186,9 @@ export function calculate(query: string, locale?: string): Calculation | null {
         (isFunction((token as { value: string }).value) ||
           isConstant((token as { value: string }).value))),
   );
-  if (!computes || !tokens.some((token) => token.kind === "number")) return null;
+  // A single number or word is a search, not a question: "2024" is a year and
+  // "e" is a letter. Constants and functions together are still arithmetic.
+  if (!computes || tokens.length === 1) return null;
   // "-5" is a number with a sign, not a sum to work out.
   if (tokens.length === 2 && "+-".includes(tokens[0]!.kind)) return null;
   const raw = parse(tokens);
