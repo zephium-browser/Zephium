@@ -11255,6 +11255,22 @@ mod tests {
     }
 
     #[test]
+    fn macos_bundle_ranks_web_url_handler_as_default_candidate() {
+        let plist = include_str!("../Info.plist");
+        let url_types = plist
+            .find("<key>CFBundleURLTypes</key>")
+            .expect("the bundle declares URL types");
+        let url_types = &plist[url_types..];
+        assert!(
+            url_types.contains("<key>LSHandlerRank</key>\n      <string>Default</string>"),
+            "a web browser must rank as a default candidate, not the scheme owner"
+        );
+        for scheme in ["<string>http</string>", "<string>https</string>"] {
+            assert!(url_types.contains(scheme), "{scheme}");
+        }
+    }
+
+    #[test]
     fn macos_bundle_explains_download_folder_consent() {
         let plist = include_str!("../Info.plist");
         for key in [
