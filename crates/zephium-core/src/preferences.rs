@@ -504,6 +504,12 @@ mod tests {
         assert!(value_allowed("ui.accent", "sage"));
         assert!(value_allowed("ui.accent", "orchid"));
         assert!(!value_allowed("ui.accent", "purple"));
+        let title_bar = "ui.windows-title-bar";
+        assert!(KEYS.contains(&title_bar));
+        assert!(value_allowed(title_bar, "true"));
+        assert!(value_allowed(title_bar, "false"));
+        assert!(!value_allowed(title_bar, "always"));
+        assert!(!value_allowed(title_bar, " true"));
         assert!(value_allowed("ui.material", "vibrancy"));
         assert!(value_allowed("ui.material", "mica"));
         assert!(value_allowed("ui.material", "mica_alt"));
@@ -521,12 +527,7 @@ mod tests {
         assert!(value_allowed("ui.text-size", "large"));
         assert!(value_allowed("ui.tab-layout", "horizontal"));
         assert!(value_allowed("onboarding", "done"));
-        for key in [
-            "ai.enabled",
-            "work.enabled",
-            "work.screenshots",
-            "ui.windows-title-bar",
-        ] {
+        for key in ["ai.enabled", "work.enabled", "work.screenshots"] {
             assert!(KEYS.contains(&key));
             assert!(value_allowed(key, "true"));
             assert!(value_allowed(key, "false"));
