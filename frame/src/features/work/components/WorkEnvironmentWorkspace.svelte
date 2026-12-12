@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack, onMount, setContext } from "svelte";
+  import { untrack, onMount, setContext, tick } from "svelte";
   import { provideLeadLook } from "$shared/ui/presence/shapes";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { WorkEnvironmentContext, type WorkEnvironmentSession } from "$domain/work-environment";
@@ -822,6 +822,31 @@
   const attachmentForm = $derived({ panel, kind: attachKind, aiEnabled });
   let objectivePending = $state(false);
   let composerElement = $state<HTMLElement>();
+  let resolvingDraft = $state(false);
+  async function resolveDraft(
+    mode: Parameters<WorkEnvironmentSession["resolveComposer"]>[0],
+    button: HTMLButtonElement,
+  ) {
+    if (resolvingDraft) return;
+    const owner = session;
+    const focused = document.activeElement === button;
+    resolvingDraft = true;
+    try {
+      await owner.resolveComposer(mode);
+    } finally {
+      resolvingDraft = false;
+    }
+    await tick();
+    if (
+      focused &&
+      session === owner &&
+      document.hasFocus() &&
+      document.activeElement === document.body
+    ) {
+      const target = button.isConnected ? button : composerElement?.querySelector("textarea");
+      target?.focus({ preventScroll: true });
+    }
+  }
   let composerSurface = $state<HTMLElement>();
   let composerHeight = $state(0);
   // Over a window material the composer paints nothing, so the canvas has a hole the shape of it.
@@ -3062,9 +3087,11 @@
     >
   {/if}
   <div class="bar-dock" bind:clientHeight={dockHeight}>
-    {#if blockSaveFailed || owned.failed}<p role="alert">{m.resource_conflict()}</p>{/if}
+    {#if blockSaveFailed || owned.failed}<p class="draft-alert" role="alert">
+        {m.resource_conflict()}
+      </p>{/if}
     {#if session.composerFailure}
-      <div role="alert">
+      <div class="draft-alert" role="alert" aria-busy={resolvingDraft || undefined}>
         <p>
           {session.composerFailure === "conflict"
             ? m.resource_conflict()
@@ -3072,14 +3099,23 @@
         </p>
         {#if session.composerFailure === "conflict"}
           <p>{m.resource_overwrite_explanation()}</p>
-          <Button size="compact" onclick={() => void session.resolveComposer("load")}
+          <Button
+            size="compact"
+            disabled={resolvingDraft}
+            onclick={(event) => void resolveDraft("load", event.currentTarget)}
             >{m.resource_load_saved()}</Button
           >
-          <Button size="compact" onclick={() => void session.resolveComposer("replace")}
+          <Button
+            size="compact"
+            disabled={resolvingDraft}
+            onclick={(event) => void resolveDraft("replace", event.currentTarget)}
             >{m.resource_confirm_replace()}</Button
           >
         {:else}
-          <Button size="compact" onclick={() => void session.resolveComposer("retry")}
+          <Button
+            size="compact"
+            disabled={resolvingDraft}
+            onclick={(event) => void resolveDraft("retry", event.currentTarget)}
             >{m.surface_retry()}</Button
           >
         {/if}
@@ -3241,8 +3277,34 @@
     inset-inline: 0;
     z-index: 30;
     display: flex;
-    justify-content: center;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
     pointer-events: none;
+  }
+
+  .draft-alert {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    inline-size: min(620px, calc(100% - 48px));
+    max-block-size: min(42vh, 240px);
+    overflow: auto;
+    margin: 0;
+    padding: 12px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-panel);
+    background: var(--color-chrome);
+    box-shadow: var(--shadow-popover);
+    font-size: var(--text-label);
+    pointer-events: auto;
+  }
+
+  .draft-alert p {
+    flex-basis: 100%;
+    margin: 0;
   }
 
   /* With AI off the bar is its tools alone. */

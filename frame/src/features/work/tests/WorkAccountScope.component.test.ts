@@ -113,3 +113,83 @@ test("all open tabs is consent for one request, shown in the composer", async ()
   await screen.unmount();
   environment.dispose();
 });
+
+test.each([
+  { choice: "Load saved version", mode: "load", expected: "Saved elsewhere", width: 480 },
+  { choice: "Replace saved version", mode: "replace", expected: "Local edit", width: 1100 },
+] as const)(
+  "a draft conflict lets the user click $choice",
+  async ({ choice, mode, expected, width }) => {
+    const { screen, composer, environment, snapshot } = await mountCanvas();
+    const peer = new WorkEnvironmentSession(profile, snapshot.space);
+    const root = screen.container.querySelector<HTMLElement>(".environment")!;
+    root.style.width = `${width}px`;
+    await environment.flushComposer();
+    peer.composer = "Saved elsewhere";
+    expect(await peer.flushComposer()).toBe(true);
+    await composer.fill("Local edit");
+    expect(await environment.flushComposer()).toBe(false);
+    expect(environment.composerFailure).toBe("conflict");
+
+    const action = screen.getByRole("button", { name: choice });
+    await expect.element(action).toBeVisible();
+    const box = action.element().getBoundingClientRect();
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    expect(hit?.closest("button")).toBe(action.element());
+    const resolve = environment.resolveComposer.bind(environment);
+    let release!: () => void;
+    const wait = new Promise<void>((done) => {
+      release = done;
+    });
+    const recovery = vi.spyOn(environment, "resolveComposer").mockImplementation(async (op) => {
+      await wait;
+      return resolve(op);
+    });
+    try {
+      await action.click();
+      expect(recovery).toHaveBeenCalledExactlyOnceWith(mode);
+      await expect
+        .element(screen.getByRole("button", { name: "Load saved version" }))
+        .toBeDisabled();
+      await expect
+        .element(screen.getByRole("button", { name: "Replace saved version" }))
+        .toBeDisabled();
+    } finally {
+      release();
+    }
+    await expect.element(action).not.toBeInTheDocument();
+    await expect.element(composer).toHaveValue(expected);
+    const reader = new WorkEnvironmentSession(profile, snapshot.space);
+    expect(await reader.flushComposer()).toBe(true);
+    expect(reader.composer).toBe(expected);
+    await screen.unmount();
+    for (const owner of [environment, peer, reader]) owner.dispose();
+  },
+);
+
+test("retrying a refused draft save from the keyboard returns to the composer", async () => {
+  const { screen, composer, environment } = await mountCanvas();
+  const { commands } = await import("$shared/ipc/bindings");
+  const call = commands.workCall;
+  const refused = vi.spyOn(commands, "workCall").mockImplementation(async (owner, request) => {
+    if (request.kind === "environment" && request.request.kind === "composer_save")
+      return { version: 1, profile: owner, reply: { kind: "error", error: "unavailable" } };
+    return call(owner, request);
+  });
+  try {
+    await composer.fill("Try saving this");
+    expect(await environment.flushComposer()).toBe(false);
+  } finally {
+    refused.mockRestore();
+  }
+  const retry = screen.getByRole("button", { name: "Try again", exact: true });
+  await expect.element(retry).toBeVisible();
+  (retry.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(retry).not.toBeInTheDocument();
+  await expect.element(composer).toHaveFocus();
+  await expect.element(composer).toHaveValue("Try saving this");
+  expect(environment.composerFailure).toBeNull();
+  await screen.unmount();
+  environment.dispose();
+});
