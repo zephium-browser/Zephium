@@ -82,6 +82,7 @@ export function dispose() {
   initializing = null;
   unlisten?.();
   unlisten = null;
+  dividerState = [];
   workPaneState = null;
 }
 

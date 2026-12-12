@@ -29,6 +29,7 @@ pub(super) struct SseDecoder {
     data: String,
     has_data: bool,
     skip_lf: bool,
+    started: bool,
     events: u32,
     max_events: u32,
     wire_bytes: u32,
@@ -54,6 +55,7 @@ impl SseDecoder {
             data: String::with_capacity(4_096),
             has_data: false,
             skip_lf: false,
+            started: false,
             events: 0,
             max_events,
             wire_bytes: 0,
@@ -110,6 +112,10 @@ impl SseDecoder {
                         return Err(AgentProviderProtocolError::Limit);
                     }
                     self.line.push(byte);
+                    if !self.started && self.line == b"\xef\xbb\xbf" {
+                        self.line.clear();
+                        self.started = true;
+                    }
                 }
             }
         }
@@ -138,6 +144,7 @@ impl SseDecoder {
         &mut self,
         output: &mut Vec<SseEvent>,
     ) -> Result<(), AgentProviderProtocolError> {
+        self.started = true;
         if self.line.is_empty() {
             return self.dispatch(output);
         }
@@ -294,6 +301,40 @@ mod tests {
             decoder.push(b"data:\n", &mut events),
             Err(AgentProviderProtocolError::Limit)
         );
+    }
+
+    #[test]
+    fn only_the_first_bom_is_excluded_from_the_line_budget() {
+        let mut decoder = SseDecoder::new(2, MAX_AGENT_PROVIDER_STREAM_WIRE_BYTES).unwrap();
+        let mut events = Vec::new();
+        decoder.push(b"\xef", &mut events).unwrap();
+        decoder.push(b"\xbb\xbf", &mut events).unwrap();
+        let line = vec![b':'; MAX_AGENT_PROVIDER_SSE_LINE_BYTES];
+        decoder.push(&line, &mut events).unwrap();
+        decoder
+            .push(b"\n\xef\xbb\xbfdata: ignored\ndata: kept\n\n", &mut events)
+            .unwrap();
+        assert_eq!(
+            events.iter().map(SseEvent::data).collect::<Vec<_>>(),
+            ["kept"]
+        );
+        decoder.finish().unwrap();
+    }
+
+    #[test]
+    fn a_leading_utf8_bom_is_not_part_of_the_first_field_name() {
+        // The stream is UTF-8 and the SSE grammar ignores one leading BOM.
+        // Read as the first field name's prefix it hides the first data line.
+        let mut decoder = SseDecoder::new(2, 1_024).expect("decoder");
+        let mut events = Vec::new();
+        decoder
+            .push(b"\xEF\xBB\xBFdata: first\n\ndata: second\n\n", &mut events)
+            .expect("bom-prefixed stream");
+        assert_eq!(
+            events.iter().map(SseEvent::data).collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        decoder.finish().expect("complete stream framing");
     }
 
     #[test]

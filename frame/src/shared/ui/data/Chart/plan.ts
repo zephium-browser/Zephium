@@ -89,6 +89,7 @@ export function categoryKeys(spec: ChartSpec): string[] {
   for (const series of spec.series)
     for (const point of series.points) {
       const key = String(point.x);
+      if (spec.x?.kind === "time" && !Number.isFinite(parseTime(key))) continue;
       if (!seen.has(key)) {
         seen.add(key);
         keys.push(key);

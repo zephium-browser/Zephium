@@ -1,10 +1,17 @@
 const DAY = 86_400_000;
 
+/** Local midnight of the day a time falls on: the day the person reading it is in. */
+function localDay(at: number): number {
+  const date = new Date(at);
+  date.setHours(0, 0, 0, 0);
+  return date.getTime();
+}
+
 /** "today", "yesterday", "3 days ago", then a date: how long ago, the way people say it. */
 export function sinceLabel(ms: string | null | undefined, now = Date.now()): string {
   const at = Number(ms);
   if (!ms || !Number.isFinite(at)) return "";
-  const days = Math.floor(now / DAY) - Math.floor(at / DAY);
+  const days = Math.round((localDay(now) - localDay(at)) / DAY);
   if (days < 7)
     return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(-days, "day");
   return new Intl.DateTimeFormat(undefined, {

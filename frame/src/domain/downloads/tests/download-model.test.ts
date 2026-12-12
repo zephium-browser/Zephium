@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { displayDirectory, downloadProgress, formatDownloadBytes } from "../download-model";
+import {
+  displayDirectory,
+  downloadKind,
+  downloadProgress,
+  formatDownloadBytes,
+} from "../download-model";
 import type { DownloadView } from "$shared/ipc/bindings";
 
 const entry: DownloadView = {
@@ -25,6 +30,19 @@ describe("native download progress", () => {
     expect(downloadProgress({ ...entry, total: "100" })).toBe(1);
     expect(formatDownloadBytes("1024")).toContain("KB");
     expect(formatDownloadBytes("invalid")).toBe("—");
+  });
+});
+describe("download kind", () => {
+  it("reads an inherited object key as a plain file", () => {
+    expect(downloadKind("build.constructor")).toBe("file");
+    expect(downloadKind("snapshot.__proto__")).toBe("file");
+  });
+});
+describe("download size", () => {
+  it("steps a size that rounds to a full unit into the next unit", () => {
+    expect(formatDownloadBytes(String(1024 ** 2 - 1))).toBe("1 MB");
+    expect(formatDownloadBytes(String(1024 ** 3 - 1))).toBe("1 GB");
+    expect(formatDownloadBytes(String(1024 ** 4 - 1))).toBe("1 TB");
   });
 });
 describe("download folder", () => {

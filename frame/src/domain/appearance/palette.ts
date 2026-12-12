@@ -57,8 +57,10 @@ function specFrom(entries: Record<string, unknown>): ThemeSpec | null {
   const dark = seeds(entries.dark);
   const { from } = entries;
   if (!light || !dark) return null;
-  if (from !== undefined && (typeof from !== "string" || !preset(from))) return null;
-  return from === undefined ? { light, dark } : { light, dark, from };
+  // Core reads `from` as serde's `Option<String>`: an explicit null is no
+  // origin, and any other non-preset value is refused.
+  if (from != null && (typeof from !== "string" || !preset(from))) return null;
+  return typeof from === "string" ? { light, dark, from } : { light, dark };
 }
 
 function json(text: string): unknown {
@@ -127,6 +129,22 @@ export function resolveTheme(id: string, custom: string): Resolved {
   return { id: entry.id, spec: specOf(entry), custom: false };
 }
 
+/** Whether the stored selection leaves the interface as graphite, as
+ *  `zephium_core::theme::is_default` resolves it: the default preset at the
+ *  default contrast, or a selection that does not resolve at all. */
+export function isDefaultTheme(
+  id: string,
+  custom: string,
+  contrast: number,
+  raised: boolean,
+): boolean {
+  if (id === CUSTOM_THEME) return parseTheme(custom) === null;
+  const entry = preset(id);
+  return (
+    entry === undefined || (entry.id === DEFAULT_THEME && contrast === DEFAULT_CONTRAST && !raised)
+  );
+}
+
 export const forkOf = (entry: Preset): ThemeSpec => specOf(entry);
 
 function channels(hex: string): [number, number, number] {
@@ -166,6 +184,3 @@ export function seedVars(spec: ThemeSpec, contrast: number): Record<string, stri
   }
   return vars;
 }
-
-export const sameSpec = (a: ThemeSpec, b: ThemeSpec) =>
-  serializeTheme({ ...a, from: undefined }) === serializeTheme({ ...b, from: undefined });

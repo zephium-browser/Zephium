@@ -199,6 +199,30 @@ test("moves through the list and completes a task without the pointer", async ()
     .toBe("done");
 });
 
+test("space on a row menu opens it without completing the task", async () => {
+  await page.viewport(900, 800);
+  const profile = "00000000000000000000000030";
+  const { records } = server(profile);
+  const id = seed(records, "Draft the memo", { due_date: today });
+  const screen = await render(TaskHost, { profile });
+  await expect.element(screen.getByText("Draft the memo")).toBeVisible();
+
+  // Select the row from the keyboard, as a reader would, then step to the
+  // trailing menu: its trigger takes Space itself to open the menu.
+  await screen.getByRole("textbox", { name: "New task", exact: true }).click();
+  await userEvent.keyboard("{Escape}");
+  await userEvent.keyboard("{ArrowDown}");
+  await userEvent.keyboard("{Tab}");
+  await userEvent.keyboard("{Tab}");
+  await userEvent.keyboard(" ");
+
+  await expect.element(screen.getByRole("menu")).toBeVisible();
+  // The menu owns the key; the list must not also mark the task done.
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  const content = records.get(id)!.draft.content;
+  expect(content.kind === "task" ? content.status : null).toBe("open");
+});
+
 test("a task captured while looking at Today is due today", async () => {
   await page.viewport(900, 800);
   const profile = "00000000000000000000000016";
