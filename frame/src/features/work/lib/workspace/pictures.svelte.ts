@@ -17,11 +17,15 @@ function canonical(url: string): string {
   }
 }
 
-/** A subject shows a picture once any "uses" relation leaves it. */
-const pictured = (current: WorkEnvironmentSnapshot, element: string) =>
-  (current.relations ?? []).some(
-    (relation) => relation.from === element && relation.kind === "uses",
+/** A subject shows a picture once a "uses" relation leaves it for a media element. */
+const pictured = (current: WorkEnvironmentSnapshot, element: string) => {
+  const media = new Set(
+    current.elements.flatMap((entry) => (entry.reference.kind === "resource" ? [entry.id] : [])),
   );
+  return (current.relations ?? []).some(
+    (relation) => relation.from === element && relation.kind === "uses" && media.has(relation.to),
+  );
+};
 
 const RETRY_MS = 5000;
 
