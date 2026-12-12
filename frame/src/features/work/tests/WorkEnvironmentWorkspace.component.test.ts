@@ -206,48 +206,67 @@ test("the rest of a tab selection cannot land in a different Work", async () => 
   }
 });
 
-test("opening an objective lifts it over the canvas and returns on close", async () => {
-  const { workSession } = await import("$domain/work");
-  const { projection, snapshot } = await import("./environment-fixtures");
-  const environment = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
-  environment.snapshot = structuredClone(snapshot);
-  environment.selected = snapshot.id;
-  const objective = workSession(snapshot.profile)!;
-  vi.spyOn(objective, "start").mockResolvedValue();
-  vi.spyOn(objective, "open").mockImplementation(async () => {
-    objective.projection = structuredClone(projection);
-    return true;
-  });
-  native.call.mockResolvedValue({
-    version: 1,
-    profile: snapshot.profile,
-    reply: { kind: "error", error: "not_found" },
-  });
-  const screen = await render(WorkEnvironmentWorkspace, {
-    session: environment,
-    tabs: [],
-    spaceName: "Personal",
-    aiEnabled: false,
-    onopen: vi.fn(),
-    onnewtab: vi.fn(),
-  });
-  const root = screen.container.querySelector(".environment") as HTMLElement;
-  root.style.height = "720px";
-  root.style.width = "1100px";
-  await expect.poll(() => screen.container.querySelectorAll(".work-drag-handle").length).toBe(1);
-  await screen.container.querySelector<HTMLElement>(".work-drag-handle")!.click();
-  await screen.getByRole("button", { name: "Open", exact: true }).click();
-  const panel = screen.getByRole("dialog", { name: "Request", exact: true });
-  await expect.element(panel).toBeVisible();
-  await expect.element(panel).toHaveFocus();
-  expect(screen.container.querySelector(".inspector")).toBeNull();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(panel).not.toBeInTheDocument();
-  expect(screen.container.querySelector(".inspector")).toBeNull();
-  await screen.unmount();
-  environment.dispose();
-  objective.dispose();
-});
+test.each(["available", "unavailable"])(
+  "opening an objective lifts it over the canvas and returns on close (%s projection)",
+  async (state) => {
+    await page.viewport(1200, 800);
+    const { workSession } = await import("$domain/work");
+    const { projection, snapshot } = await import("./environment-fixtures");
+    const environment = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
+    environment.snapshot = structuredClone(snapshot);
+    environment.snapshot.view = { ...snapshot.view, x: 200, y: 180 };
+    environment.selected = snapshot.id;
+    const objective = workSession(snapshot.profile)!;
+    vi.spyOn(objective, "start").mockResolvedValue();
+    vi.spyOn(objective, "open").mockImplementation(async () => {
+      objective.projection = structuredClone(projection);
+      return true;
+    });
+    native.call.mockImplementation(async (_profile: string, call: WorkCallV1) => ({
+      version: 1,
+      profile: snapshot.profile,
+      reply:
+        state === "available" && call.kind === "query" && call.request.query.kind === "projection"
+          ? { kind: "projection", projection }
+          : { kind: "error", error: "not_found" },
+    }));
+    const screen = await render(WorkEnvironmentWorkspace, {
+      session: environment,
+      tabs: [],
+      spaceName: "Personal",
+      aiEnabled: false,
+      onopen: vi.fn(),
+      onnewtab: vi.fn(),
+    });
+    const root = screen.container.querySelector(".environment") as HTMLElement;
+    root.style.height = "720px";
+    root.style.width = "1100px";
+    const selector =
+      state === "available" ? '[data-work-request="objective-card"]' : ".work-drag-handle";
+    await expect
+      .poll(() => screen.container.querySelectorAll(selector).length, { timeout: 10000 })
+      .toBe(1);
+    screen.container.querySelector<HTMLElement>(selector)!.click();
+    await screen.getByRole("button", { name: "Open", exact: true }).click();
+    const panel = screen.getByRole("dialog", {
+      name: state === "available" ? projection.work.objective : "Request",
+      exact: true,
+    });
+    await expect.element(panel).toBeVisible();
+    if (state === "available")
+      await expect
+        .element(panel.getByRole("heading", { name: projection.work.objective }))
+        .toBeVisible();
+    await expect.element(panel).toHaveFocus();
+    expect(screen.container.querySelector(".inspector")).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(panel).not.toBeInTheDocument();
+    expect(screen.container.querySelector(".inspector")).toBeNull();
+    await screen.unmount();
+    environment.dispose();
+    objective.dispose();
+  },
+);
 
 test("prompt submission keeps work on canvas and clarification choices above the available composer", async () => {
   await page.viewport(1100, 750);

@@ -123,7 +123,6 @@
     stageMade,
   } from "../lib/project-environment-thread";
   import { artifactView } from "../lib/project-work";
-  import RequestLift from "./lift/RequestLift.svelte";
   import SourcesLift from "./lift/SourcesLift.svelte";
   import { failureLine, humanPage, regionOf, type HumanPage } from "../lib/work-human";
   import { openOver, type PaneRect } from "../lib/pane-geometry";
@@ -1860,6 +1859,7 @@
   }
   const authoritative = $derived(new Set(snapshot?.elements.map((element) => element.id) ?? []));
   let liftSource = $state.raw<EvidenceReference | null>(null);
+  const loadRequest = () => import("./lift/RequestLift.svelte");
   const loadResult = () => import("./WorkResultInspector.svelte");
   const loadFile = () => import("./WorkFileInspector.svelte");
   /** A new work's first screen, fetched only when a work is empty. */
@@ -3134,27 +3134,34 @@
             />{/snippet}</LazyView
         >
       {:else if liftedStage}
-        <RequestLift
-          request={liftedStage.request}
-          trail={liftedStage.trail}
-          runs={context.objectives
-            .get(liftedStage.objective)
-            ?.executions.filter((run) => liftedStage.executions.includes(run.id)) ?? []}
-          made={stageMade(liftedStage)}
-          oncommand={(record) => boardActions.command(record)}
-          onsource={(row) => {
-            if (row.file) {
-              liftFile = fileEvidence(context.objectives, row.file.record) ?? null;
-              return;
-            }
-            lifted = null;
-            openPane({ kind: "url", url: row.url }, null);
-          }}
-          onmade={(id) => {
-            lifted = null;
-            canvasRef?.focusCard(id);
-          }}
-        />
+        {@const stage = liftedStage}
+        <LazyView
+          loader={loadRequest}
+          loadingLabel={m.surface_loading()}
+          failureLabel={m.surface_render_failed()}
+          retryLabel={m.surface_retry()}
+          >{#snippet children(Request)}<Request
+              request={stage.request}
+              trail={stage.trail}
+              runs={context.objectives
+                .get(stage.objective)
+                ?.executions.filter((run) => stage.executions.includes(run.id)) ?? []}
+              made={stageMade(stage)}
+              oncommand={(record) => boardActions.command(record)}
+              onsource={(row) => {
+                if (row.file) {
+                  liftFile = fileEvidence(context.objectives, row.file.record) ?? null;
+                  return;
+                }
+                lifted = null;
+                openPane({ kind: "url", url: row.url }, null);
+              }}
+              onmade={(id) => {
+                lifted = null;
+                canvasRef?.focusCard(id);
+              }}
+            />{/snippet}</LazyView
+        >
       {:else if liftedObject && !(liftedItem && results.references.has(liftedItem.id) && !agentBlock(liftedItem.id))}
         {@const named = liftedObject.kind === "reply" ? liftedObject.headline : liftedObject.title}
         <div class="lift-body">
