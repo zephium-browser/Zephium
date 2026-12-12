@@ -11301,6 +11301,33 @@ mod tests {
     }
 
     #[test]
+    fn macos_bundle_ranks_web_url_handler_as_default_candidate() {
+        let bundle = plist::Value::from_reader_xml(include_bytes!("../Info.plist").as_slice())
+            .expect("valid bundle plist");
+        let types = bundle
+            .as_dictionary()
+            .and_then(|bundle| bundle.get("CFBundleURLTypes"))
+            .and_then(plist::Value::as_array)
+            .expect("URL types");
+        assert!(types
+            .iter()
+            .filter_map(plist::Value::as_dictionary)
+            .any(|entry| {
+                entry.get("LSHandlerRank").and_then(plist::Value::as_string) == Some("Default")
+                    && entry
+                        .get("CFBundleURLSchemes")
+                        .and_then(plist::Value::as_array)
+                        .is_some_and(|schemes| {
+                            ["http", "https"].iter().all(|scheme| {
+                                schemes
+                                    .iter()
+                                    .any(|value| value.as_string() == Some(*scheme))
+                            })
+                        })
+            }));
+    }
+
+    #[test]
     fn macos_bundle_explains_download_folder_consent() {
         let plist = include_str!("../Info.plist");
         for key in [
