@@ -1336,6 +1336,7 @@ impl super::EngineHost {
             .with_browser_extension_startup_gate(move |env, core| startup.authenticate(env, core))
             .with_initialization_script(&initialization)
             .with_initialization_script(zephium_webext::windows::POPUP_SIZE_SCRIPT)
+            .with_initialization_script(zephium_webext::windows::WINDOW_REMOVE_SCRIPT)
             .with_url("about:blank")
             .with_background_color(popup::BACKGROUND)
             .with_visible(true)

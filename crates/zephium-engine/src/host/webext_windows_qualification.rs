@@ -829,3 +829,110 @@ fn native_windows_runtime_recovery() {
     );
     println!("RUNTIME_EVIDENCE {}", root.display());
 }
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and installed WebView2; disposable native runtime qualification"]
+fn native_windows_extension_window_remove_closes_only_its_tab() {
+    unsafe {
+        windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        )
+        .ok()
+        .unwrap();
+    }
+    let window = Host::new();
+    let root = std::env::temp_dir().join(format!("zephium-runtime-{}", ProfileId::generate()));
+    std::fs::create_dir_all(&root).unwrap();
+    let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+    TASKS.with(|slot| *slot.borrow_mut() = Some(rx));
+    let dispatch: crate::MainThreadDispatch = Arc::new(move |task| tx.send(task).is_ok());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let recorded = events.clone();
+    let failures = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    let failed = failures.clone();
+    super::super::dispatch::install(
+        window.window_handle().unwrap().as_raw(),
+        root.join("engine"),
+        dispatch.clone(),
+        UserContentGeneration::new(1).unwrap(),
+        UserContent::default(),
+        Arc::new(crate::NativeOpenAuthority {
+            retirement: Default::default(),
+            dispatch,
+            fatal: Arc::new(|reason| panic!("{reason}")),
+        }),
+        Arc::new(move |event| recorded.lock().unwrap().push(event.event)),
+        Arc::new(move |reason| failed.lock().unwrap().push(reason)),
+    )
+    .unwrap();
+    let profile = ProfileId::generate();
+    let load = package(&root, 1);
+    let target = format!("chrome-extension://{}/popup.html", load.extension_id);
+    host(move |h| h.load_windows_extension(profile, load)).unwrap();
+    let (tab, other) = (ItemId::from(300), ItemId::from(301));
+    for id in [tab, other] {
+        let target = target.clone();
+        host(move |h| {
+            h.install_content_rules(
+                profile,
+                ContentPolicyGeneration::new(1).unwrap(),
+                ContentRules::allow_all(ContentRuleDigest::from_bytes([0; 32])),
+            );
+            h.create_view(
+                id,
+                Partition::Persistent(profile),
+                &target,
+                Rect::new(0.0, 0.0, 600.0, 400.0),
+                live_token(),
+            );
+        });
+        until(
+            || host(move |h| h.views[&id].navigation.committed_snapshot().is_some()),
+            15,
+        );
+    }
+    // Bitwarden's single-action popout closes itself this way after unlock.
+    host(move |h| {
+        evaluate(
+            &h.views[&tab],
+            "chrome.tabs.getCurrent(t => chrome.windows.remove(t.windowId)); true",
+        );
+    });
+    until(
+        || {
+            events.lock().unwrap().iter().any(
+                |event| matches!(event, EngineEvent::NativeTabCloseRequested {id} if *id == tab),
+            )
+        },
+        10,
+    );
+    assert!(failures.lock().unwrap().is_empty());
+    assert!(!events.lock().unwrap().iter().any(|event| matches!(
+        event,
+        EngineEvent::Crashed { .. } | EngineEvent::ProfileProcessExited { .. }
+    )));
+    assert!(host(
+        move |h| h.views.contains_key(&other) && !h.windows_view_admission_blocked(profile)
+    ));
+    host(move |h| h.close(tab));
+    assert_eq!(
+        host(move |h| evaluate(&h.views[&other], "location.protocol")),
+        "chrome-extension:"
+    );
+    println!("RUNTIME_PASS extension windows.remove closed only its own tab");
+    host(move |h| {
+        h.close(other);
+        h.forget_windows_extensions(profile);
+        h.begin_content_policy_shutdown();
+    });
+    let (tx, rx) = mpsc::channel();
+    super::super::dispatch::shutdown(Box::new(move |clean| {
+        let _ = tx.send(clean);
+    }));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while rx.try_recv().is_err() && Instant::now() < deadline {
+        pump();
+    }
+    super::super::dispatch::make_unavailable_for_test();
+}
