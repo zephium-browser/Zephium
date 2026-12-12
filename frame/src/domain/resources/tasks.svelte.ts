@@ -971,8 +971,8 @@ export class TaskSession {
   #drain(id: string): Promise<boolean> {
     const running = this.#chain.get(id);
     if (running) return running;
+    let counted = false;
     const run = (async () => {
-      let counted = false;
       while (this.#jobs.get(id)?.length) {
         const job = this.#jobs.get(id)![0]!;
         if (job.error) return false;
@@ -1006,10 +1006,11 @@ export class TaskSession {
         if (job.undo) this.#remember(job.undo);
         counted ||= !job.set || job.set.some((field) => COUNTED.has(field.field));
       }
-      // Totals only move with what places a task; typing a title moves none.
-      if (counted) this.#scheduleOverview();
       return true;
     })().finally(() => {
+      // Totals only move with what places a task; typing a title moves none.
+      // A write that settled before a later one failed still moved them.
+      if (counted) this.#scheduleOverview();
       this.#chain.delete(id);
       const held = this.#held.get(id);
       if (held === undefined) return;
