@@ -211,7 +211,7 @@ describe("preference observation lifecycle", () => {
     native.get.mockImplementationOnce(() => new Promise(() => {}));
     const failed = preferences.retryRead(key);
     expect(preferences.retrying(key)).toBe(true);
-    await preferences.retryRead(key);
+    expect(preferences.retryRead(key)).toBe(failed);
     expect(native.get.mock.calls.filter(([name]) => name === key)).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(2000);
     await failed;
@@ -402,6 +402,37 @@ describe("new-tab section reset", () => {
     expect(native.get).toHaveBeenCalledExactlyOnceWith("ui.newtab-clock");
     preferences.dispose();
   });
+
+  it.each(["resetNewTab", "resetAll"] as const)(
+    "%s waits for the destination read already started by a row",
+    async (reset) => {
+      const key = "tabs.new-page";
+      native.get.mockImplementation(async (name: string) => {
+        if (name === key) throw new Error("offline");
+        return null;
+      });
+      const preferences = await import("../preferences.svelte");
+      await preferences.init();
+      let finish!: (value: string) => void;
+      const read = new Promise<string>((resolve) => {
+        finish = resolve;
+      });
+      native.get.mockClear().mockReturnValueOnce(read).mockResolvedValue("");
+      const row = preferences.retryRead(key);
+      const resetting = preferences[reset]();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(native.get).toHaveBeenCalledExactlyOnceWith(key);
+      expect(native.set).not.toHaveBeenCalled();
+
+      finish("https://example.com/start");
+      await row;
+      expect(await resetting).toBe(true);
+      expect(native.set).toHaveBeenCalledExactlyOnceWith(key, "");
+      expect(preferences.retrying(key)).toBe(false);
+      preferences.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
 
   it("stops a reset if its document goes away during a read", async () => {
     native.get.mockImplementation(async (key: string) => {
