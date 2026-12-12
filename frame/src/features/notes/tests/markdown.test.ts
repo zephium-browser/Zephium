@@ -201,12 +201,16 @@ describe("a rewritten block", () => {
   });
 
   test("a code block keeps a blank line at its end", () => {
-    // The closing fence already sits on its own line; a second newline would
-    // be read as part of the code and grow the block on every edit.
+    // Only the final separator belongs to the fence.
     const markdown = "```js\na\n\n```\n";
     const { document, doc } = load(markdown);
     const touched = replaceBlock(doc, 0, doc.child(0).toJSON() as JSONContent);
     expect(document.serialize(touched)).toBe(markdown);
+    const edited = replaceBlock(doc, 0, {
+      type: "codeBlock",
+      content: [{ type: "text", text: "edited\n" }],
+    });
+    expect(load(document.serialize(edited)).doc.child(0).textContent).toBe("edited\n");
   });
 
   test("keeps the spelling it was read with", () => {

@@ -391,9 +391,8 @@ function codeBlock(node: Node): string {
       ? backtickRun(text)
       : Math.max(0, ...[...text.matchAll(/~+/gu)].map((m) => m[0].length));
   const fence = character.repeat(Math.max(3, run + 1, String(node.attrs.fence || "").length));
-  // A closing fence sits on its own line, so a body that already ends with one
-  // needs no second newline: the lexer would read it as part of the text.
-  const end = text && !text.endsWith("\n") ? "\n" : "";
+  // The fence separator is independent of editable trailing line breaks.
+  const end = text ? "\n" : "";
   return `${fence}${node.attrs.language ?? ""}\n${text}${end}${fence}`;
 }
 
