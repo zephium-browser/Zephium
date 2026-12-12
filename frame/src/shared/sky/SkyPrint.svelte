@@ -30,7 +30,7 @@
     zoom?: number;
     /** Where the page's type stands, so the sky is held quieter behind it. */
     quiet?: Quiet | null;
-    /** Called once the scene first shows. */
+    /** The scene is painted or the page can show its fallback colour. */
     onready?: (scene: Scene) => void;
   } = $props();
 
@@ -58,20 +58,29 @@
     const wantedScene = scene;
     if (!target || wanted.columns <= 0 || wanted.rows <= 0 || wanted.sky.w <= 0) return;
     let live = true;
-    void loadPicture(wantedScene).then(
-      (picture) => {
+    const draw = async () => {
+      let painted = false;
+      try {
+        const picture = await loadPicture(wantedScene);
         if (!live) return;
-        const pixels = printed(wantedScene, picture, wanted);
         if (target.width !== wanted.columns) target.width = wanted.columns;
         if (target.height !== wanted.rows) target.height = wanted.rows;
-        target.getContext("2d")?.putImageData(pixels, 0, 0);
+        const context = target.getContext("2d");
+        if (!context) return;
+        context.putImageData(printed(wantedScene, picture, wanted), 0, 0);
+        painted = true;
         frostFrom(wantedScene, target);
-        onready?.(wantedScene);
-      },
-      () => {
-        if (live) onready?.(wantedScene);
-      },
-    );
+      } catch {
+        // The page can use its own colour. If only the frost failed, keep the print.
+      } finally {
+        if (live) {
+          // A theme change can reuse the same canvas at the same size.
+          if (!painted) target.width = 0;
+          onready?.(wantedScene);
+        }
+      }
+    };
+    void draw();
     return () => {
       live = false;
     };
