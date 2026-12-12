@@ -262,6 +262,38 @@ test.each(["refused", "transport", "other work", "still held"])(
   },
 );
 
+test("Skip waits for a newer page read before offering a retry", async () => {
+  const { screen, session, pane, change, answer } = await openPage();
+  let release!: () => void;
+  let read!: () => void;
+  native.release.mockImplementationOnce(async () => {
+    await new Promise<void>((done) => (release = done));
+    return { ...answer(), pages: [heldPage("released")] };
+  });
+  try {
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => typeof release).toBe("function");
+    native.humanPages.mockImplementationOnce(async () => {
+      await new Promise<void>((done) => (read = done));
+      return { ...answer(), pages: [heldPage("released")] };
+    });
+    change("released");
+    await expect.poll(() => typeof read).toBe("function");
+    release();
+    await new Promise<void>((done) => requestAnimationFrame(() => done()));
+    expect(pane.getByRole("alert").query()).toBeNull();
+    await expect.element(pane.getByRole("button", { name: "Skip this page" })).toBeDisabled();
+    read();
+    await expect.element(pane).not.toBeInTheDocument();
+    expect(native.release).toHaveBeenCalledOnce();
+  } finally {
+    release?.();
+    read?.();
+    await screen.unmount();
+    session.dispose();
+  }
+});
+
 test("unmounting during Skip leaves just one release in flight", async () => {
   const { screen, session, answer } = await openPage();
   let finish!: () => void;

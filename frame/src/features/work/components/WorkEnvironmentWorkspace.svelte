@@ -630,6 +630,7 @@
     restore: HTMLElement | null;
   } | null>(null);
   let takeoverError = $state<string | null>(null);
+  let releaseError = $state<string | null>(null);
   let releasing = $state.raw<WorkHumanPageIdV1 | null>(null);
   let takeoverSent: WorkHumanRegionV1 | null = null;
   let takeoverSeen = false;
@@ -715,6 +716,7 @@
     takeoverSeen = false;
     takeoverSent = null;
     takeoverError = null;
+    releaseError = null;
     takeover = {
       work,
       card,
@@ -729,6 +731,7 @@
     const current = takeover;
     takeover = null;
     takeoverError = null;
+    releaseError = null;
     takeoverSeen = false;
     takeoverSent = null;
     if (current && release && releasing !== current.page)
@@ -740,11 +743,12 @@
     if (!current || releasing === current.page) return;
     releasing = current.page;
     takeoverError = null;
+    releaseError = null;
     await applyTakeover(() => human.release(current.work, current.page), false);
     if (takeover === current) {
       // The projection closes the pane when the page is handed back. If it
       // is still held, keep the controls available for another attempt.
-      if (stillHeld(takeoverPage)) takeoverError = m.panel_action_failed();
+      if (stillHeld(takeoverPage)) releaseError = m.panel_action_failed();
       else endTakeover(false);
     }
     if (releasing === current.page) releasing = null;
@@ -788,6 +792,7 @@
     const current = takeover;
     if (!current || releasing === current.page) return;
     takeoverSent = null;
+    releaseError = null;
     void applyTakeover(() => human.continue(current.work, current.page, "anonymous"), true);
   }
   /** A window that goes away hands the page back; the command is already sent. */
@@ -3078,7 +3083,7 @@
           url={takeoverView.current.url}
           bounds={takeoverView.bounds}
           page={takeoverView.page}
-          error={takeoverError}
+          error={releaseError ?? takeoverError}
           closing={releasing === takeoverView.current.page}
           onregion={takeoverRegion}
           oncontinue={continueTakeover}
