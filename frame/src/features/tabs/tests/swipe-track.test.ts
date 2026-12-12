@@ -54,10 +54,12 @@ describe("a sideways swipe", () => {
     expect(tracker.tracking).toBe(false);
   });
 
-  it("commits a short flick that lifts at speed", () => {
+  it("commits a short flick as soon as its speed is measured, without waiting for quiet", () => {
     const tracker = new SwipeTracker(open);
-    feed(tracker, [-9, -12, -14]);
-    expect(tracker.idle()).toMatchObject({ kind: "commit", step: 1 });
+    const { readings } = feed(tracker, [-9, -12, -14]);
+    expect(last(readings)).toMatchObject({ kind: "commit", step: 1 });
+    expect(tracker.tracking).toBe(false);
+    expect(tracker.idle()).toEqual({ kind: "none" });
   });
 
   it("ignores a gesture that is not clearly sideways", () => {
@@ -93,7 +95,8 @@ describe("a sideways swipe", () => {
     const decay = feed(tracker, [-3, -2, -1.5, -1], { start: first.end });
     expect(decay.readings.every((reading) => reading.kind === "none")).toBe(true);
     const touch = feed(tracker, [30, 30], { start: decay.end });
-    expect(last(touch.readings)).toMatchObject({ kind: "track" });
+    expect(touch.readings[0]).toMatchObject({ kind: "track", offset: 30 });
+    expect(last(touch.readings)).toMatchObject({ kind: "commit", step: -1 });
   });
 });
 
