@@ -210,12 +210,26 @@ pub struct ImportedSite {
     pub title: String,
 }
 
-/// What the shell asks of bookmarks: a call from chrome, or adding the page
-/// in front, whose address only the shell may name.
+/// One page Bookmark All Tabs saves inside its folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookmarkPage {
+    pub title: String,
+    pub url: String,
+}
+
+/// What the shell asks of bookmarks: a call from chrome, adding the page in
+/// front, or saving every open tab under one new folder.
 #[derive(Clone, Debug)]
 pub enum BookmarkWork {
     Surface(zephium_ipc::BookmarkCall),
-    AddPage { url: String, title: String },
+    AddPage {
+        url: String,
+        title: String,
+    },
+    AddAllTabs {
+        folder: String,
+        pages: Vec<BookmarkPage>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -889,6 +903,55 @@ fn bookmark_work(
                 if_absent: true,
             }));
             return (reply, made.take());
+        }
+        BookmarkWork::AddAllTabs { folder, pages } => {
+            let folder = match write(BookmarkRequest::AddFolder {
+                parent: None,
+                title: folder,
+            }) {
+                BookmarkReply::Added(id) => id,
+                BookmarkReply::Failed(failure) => {
+                    return (BookmarkSurfaceReply::Failed(failure), made.take());
+                }
+                _ => {
+                    return (
+                        BookmarkSurfaceReply::Failed(BookmarkFailure::Unavailable),
+                        made.take(),
+                    );
+                }
+            };
+            // Extensions hear the folder itself; the links below share one
+            // reply, which can carry only one change.
+            let folder_change = made.take();
+            for BookmarkPage { title, url } in pages {
+                let Some(url) = zephium_core::navigation::web_address(&url) else {
+                    let _ = write(BookmarkRequest::Remove { id: folder });
+                    return (
+                        BookmarkSurfaceReply::Failed(BookmarkFailure::Invalid),
+                        folder_change,
+                    );
+                };
+                match write(BookmarkRequest::AddLink {
+                    parent: Some(folder),
+                    title,
+                    url: url.to_string(),
+                    if_absent: false,
+                }) {
+                    BookmarkReply::Added(_) => {}
+                    BookmarkReply::Failed(failure) => {
+                        let _ = write(BookmarkRequest::Remove { id: folder });
+                        return (BookmarkSurfaceReply::Failed(failure), folder_change);
+                    }
+                    _ => {
+                        let _ = write(BookmarkRequest::Remove { id: folder });
+                        return (
+                            BookmarkSurfaceReply::Failed(BookmarkFailure::Unavailable),
+                            folder_change,
+                        );
+                    }
+                }
+            }
+            return (BookmarkSurfaceReply::Saved(Some(folder)), folder_change);
         }
         BookmarkWork::Surface(call) => call,
     };

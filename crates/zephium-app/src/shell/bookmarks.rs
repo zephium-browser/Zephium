@@ -5,7 +5,7 @@
 use super::*;
 
 use crate::api::{BookmarkCompletion, ExportCompletion, ImportCompletion};
-use crate::store_reads::{BookmarkSurfaceReply, BookmarkWork, ImportWork};
+use crate::store_reads::{BookmarkPage, BookmarkSurfaceReply, BookmarkWork, ImportWork};
 use zephium_core::bookmarks::{BookmarkFailure, BookmarkNode};
 use zephium_ipc::{
     BookmarkCall, BookmarkCrumb, BookmarkError, BookmarkResponse, BookmarkView, IconSurface,
@@ -15,11 +15,15 @@ use zephium_ipc::{
 const MAX_PENDING_BOOKMARK_CALLS: usize = 8;
 /// An export reads a whole table, so only one runs at a time.
 const MAX_PENDING_EXPORTS: usize = 1;
+/// The folder Bookmark All Tabs fills; every run makes a new one.
+const ALL_TABS_FOLDER: &str = "All Tabs";
 
 enum Pending {
     Surface(BookmarkCompletion),
     /// Bookmark This Page; chrome learns the outcome as a UI command.
     AddPage,
+    /// Bookmark All Tabs; chrome learns the new folder as a UI command.
+    AddAllTabs,
 }
 
 #[derive(Default)]
@@ -146,6 +150,62 @@ impl Shell {
         }
     }
 
+    /// Saves every open tab of the focused window as one new bookmark folder,
+    /// one link per address in sidebar order.
+    pub(super) fn operation_bookmark_all_tabs(&mut self) -> OperationDisposition {
+        let Some(window) = self.windows.focused() else {
+            return operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow);
+        };
+        let (profile, space) = (window.profile, window.space);
+        if !self.bookmarks_writable(profile) {
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        }
+        let pages = self.bookmarkable_tabs(profile, space);
+        if pages.is_empty() {
+            return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+        }
+        match self.queue_bookmarks(
+            profile,
+            BookmarkWork::AddAllTabs {
+                folder: ALL_TABS_FOLDER.to_owned(),
+                pages,
+            },
+            Pending::AddAllTabs,
+        ) {
+            Ok(()) => operation_result(OperationOutcome::Applied, OperationReason::MutationApplied),
+            Err(_) => operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope),
+        }
+    }
+
+    /// Every open tab worth saving, in sidebar order: web pages with allowed
+    /// addresses, and only the first tab for a repeated address.
+    fn bookmarkable_tabs(&self, profile: ProfileId, space: SpaceId) -> Vec<BookmarkPage> {
+        let mut seen = std::collections::HashSet::new();
+        let mut pages = Vec::new();
+        for id in self.keyboard_tabs(space) {
+            if self.profile_of_item(id) != Some(profile) {
+                continue;
+            }
+            let Some(tab) = self.items.tab(id) else {
+                continue;
+            };
+            if tab.content != zephium_core::item::TabContent::Web {
+                continue;
+            }
+            let Some(url) = tab.url.as_ref().filter(|url| navigation::is_allowed(url)) else {
+                continue;
+            };
+            let url = url.to_string();
+            if seen.insert(url.clone()) {
+                pages.push(BookmarkPage {
+                    title: tab.title.clone(),
+                    url,
+                });
+            }
+        }
+        pages
+    }
+
     pub(super) fn on_bookmarks_read(
         &mut self,
         token: u64,
@@ -156,7 +216,7 @@ impl Shell {
             return;
         };
         let done = match pending {
-            Pending::AddPage => {
+            Pending::AddPage | Pending::AddAllTabs => {
                 let command = match reply {
                     BookmarkSurfaceReply::Saved(Some(id)) => format!("bookmark.added={id}"),
                     _ => "bookmark.failed".to_owned(),
