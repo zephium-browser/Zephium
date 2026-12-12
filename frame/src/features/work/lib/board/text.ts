@@ -1,10 +1,13 @@
 import type { DocumentNodeView } from "$shared/ui/data/Artifact";
 
+/** Nodes whose children are blocks: a reader says them one after another. */
+const BLOCK = new Set(["listItem", "bulletList", "orderedList", "blockquote"]);
+
 /** A node's words, as a reader would say them. */
 export function plain(node: DocumentNodeView): string {
   if (node.type === "text") return node.text ?? "";
   if (node.type === "hardBreak") return " ";
-  return (node.content ?? []).map(plain).join(node.type === "listItem" ? " " : "");
+  return (node.content ?? []).map(plain).join(BLOCK.has(node.type) ? " " : "");
 }
 
 /** The first sentence of a run of prose, and whatever follows it. */
