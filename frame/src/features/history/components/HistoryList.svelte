@@ -4,7 +4,7 @@
   import IconButton from "$shared/ui/IconButton";
   import { favicons } from "$domain/favicons";
   import * as m from "$shared/i18n/messages";
-  import { hostOf, matchRange, timeLabel, toRows, visitedAt } from "../lib/history-model";
+  import { dayKey, hostOf, matchRange, timeLabel, toRows, visitedAt } from "../lib/history-model";
   import { createVirtualWindow } from "$shared/lib/virtual-window.svelte";
   import { everyWhileVisible } from "$shared/lib/visible-interval";
   import { isComposing } from "$shared/lib/keyboard";
@@ -39,7 +39,7 @@
   $effect(() =>
     everyWhileVisible(60_000, () => {
       const now = new Date();
-      if (now.getDate() !== today.getDate()) today = now;
+      if (dayKey(now) !== dayKey(today)) today = now;
     }),
   );
 
