@@ -6,6 +6,8 @@ import {
   type WebExtensionView,
 } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
+import { panel_action_failed } from "$shared/i18n/messages/panel_action_failed.js";
+import { settings_save_error } from "$shared/i18n/messages/settings_save_error.js";
 
 let available = $state<boolean | null>(null);
 let installed = $state<WebExtensionView[]>([]);
@@ -14,6 +16,7 @@ let preparing = $state(false);
 let confirming = $state(false);
 // The extension just added, until it has started.
 let settling = $state<string | null>(null);
+let startUnknown = $state(false);
 let failure = $state<string | null>(null);
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 // The Shell answers each list read with the registry as it was when the read
@@ -37,7 +40,8 @@ export const review = () => pendingReview;
 export const isPreparing = () => preparing;
 export const isConfirming = () => confirming;
 export const isInstalling = () => preparing || confirming || settling !== null;
-export const error = () => failure;
+export const error = () =>
+  failure ?? (startUnknown && !pendingReview && !preparing ? settings_save_error() : null);
 export const accessRequest = () => accessQueue[0] ?? null;
 export const isAnswering = () => answering;
 export const accessError = () => accessFailure;
@@ -107,9 +111,15 @@ export async function refresh(): Promise<void> {
   // Only the newest read may publish, whole: a slower, older answer must not
   // replace a newer list or restart its follow-up from stale rows.
   const read = ++listRead;
-  const result = await commands.webExtensionList();
+  let result;
+  try {
+    result = await commands.webExtensionList();
+  } catch {
+    result = null;
+  }
   if (read !== listRead) return;
-  if (result.status === "ok") {
+  if (result?.status === "ok") {
+    startUnknown = false;
     available = true;
     installed = result.data;
     if (settling !== null && named(settling)?.state !== "starting") settling = null;
@@ -120,6 +130,7 @@ export async function refresh(): Promise<void> {
       refreshTimer = setTimeout(() => void refresh(), 600);
     }
   } else {
+    if (settling !== null) startUnknown = true;
     settling = null;
     if (available === null) available = false;
   }
@@ -133,12 +144,17 @@ async function reviewing(request: () => Promise<Reviewed>): Promise<void> {
   if (preparing) return;
   preparing = true;
   failure = null;
-  const result = await request();
-  preparing = false;
-  if (result.status === "ok") {
-    pendingReview = result.data;
-    failure = null;
-  } else failure = result.error;
+  try {
+    const result = await request();
+    if (result.status === "ok") {
+      pendingReview = result.data;
+      failure = null;
+    } else failure = result.error;
+  } catch {
+    failure = panel_action_failed();
+  } finally {
+    preparing = false;
+  }
 }
 
 export const prepare = (tabId: string) => reviewing(() => commands.webExtensionPrepare(tabId));
@@ -157,8 +173,19 @@ export async function confirm(reviewId: string): Promise<void> {
   const current = pendingReview;
   if (current === null || current.review_id !== reviewId || confirming) return;
   confirming = true;
-  const result = await commands.webExtensionConfirm(current.id, current.review_id);
-  confirming = false;
+  let result;
+  try {
+    result = await commands.webExtensionConfirm(current.id, current.review_id);
+  } catch {
+    if (pendingReview?.review_id === current.review_id) {
+      // The registry may have changed before we lost the reply. Never replay a confirmation.
+      failure = settings_save_error();
+      void refresh();
+    }
+    return;
+  } finally {
+    confirming = false;
+  }
   if (result.status === "ok") {
     if (pendingReview?.review_id === current.review_id) {
       pendingReview = null;
