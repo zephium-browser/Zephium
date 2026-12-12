@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { flushSync } from "svelte";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { DownloadCall, DownloadView } from "$shared/ipc/bindings";
 import "$styles/global.css";
@@ -135,7 +135,14 @@ test("the card sits flush with the column's edges, which the window already inse
   expect(card.right).toBe(column.right);
 });
 
+function moveOffCards() {
+  return userEvent.hover(document.documentElement, {
+    position: { x: 1, y: window.innerHeight - 1 },
+  });
+}
+
 test("a finished card stays while its action has focus", async () => {
+  await moveOffCards();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     serving({ ...entry, revision: "00000002", state: "completed", received: "100" }, () => null);
@@ -202,11 +209,7 @@ test("a card dismissed under the pointer lets the next one leave", async () => {
 
   // The pointer then moves away while the card is gone, so no pointerleave
   // ever reaches it.
-  const away = document.createElement("button");
-  away.textContent = "away";
-  document.body.append(away);
-  await page.getByRole("button", { name: "away", exact: true }).hover();
-  away.remove();
+  await moveOffCards();
 
   // Another download finishes while the pointer has not come back.
   current = {

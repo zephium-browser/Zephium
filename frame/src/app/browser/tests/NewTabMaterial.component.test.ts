@@ -2,6 +2,7 @@ import "$styles/global.css";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { emitNativeEvent } from "$shared/testing/native-events";
+import { landscapeFixture } from "$shared/testing/account";
 import { tabFixture, revision, spaceFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
@@ -15,7 +16,7 @@ const caption = vi.hoisted(() => ({ shown: false, replay: vi.fn() }));
 vi.mock("../WorkWorkspace.svelte", async () => await import("./StageStub.svelte"));
 vi.mock("$domain/resources", async (original) => ({
   ...(await original<Record<string, unknown>>()),
-  mediaUrl: () => "/src/shared/sky/assets/sky-day.avif",
+  mediaUrl: () => landscapeFixture,
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -112,8 +113,9 @@ test("custom images remove sky light, and failure restores it; the hidden card w
   emitNativeEvent("uiCommand", "preference.ui.newtab-background=image");
   await expect.poll(() => screen.container.querySelector(".sky-light")).toBeNull();
   expect(document.documentElement.dataset.material).toBe("mica");
-  await expect.poll(() => screen.container.querySelector(".newtab img")).not.toBeNull();
-  screen.container.querySelector(".newtab img")!.dispatchEvent(new Event("error"));
+  const picture = () => screen.container.querySelector<HTMLImageElement>(".newtab img");
+  await expect.poll(() => picture()?.naturalWidth ?? 0).toBeGreaterThan(0);
+  picture()!.dispatchEvent(new Event("error"));
   await expect.poll(() => screen.container.querySelector(".sky-light")).not.toBeNull();
   expect(document.documentElement.dataset.material).toBe("mica");
 });
