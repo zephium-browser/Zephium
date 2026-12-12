@@ -149,6 +149,14 @@ function numberFormat(options: Intl.NumberFormatOptions): Intl.NumberFormat {
   return format;
 }
 
+/** Fraction digits, or two significant digits when those would round a
+ *  nonzero value to zero: a rate of 0.04% still reads as 0.04%, not 0%. */
+function fractionDigits(value: number, fraction: number, least = 0): Intl.NumberFormatOptions {
+  return value !== 0 && Math.abs(value) < 0.5 * 10 ** -fraction
+    ? { maximumSignificantDigits: 2 }
+    : { maximumFractionDigits: fraction, minimumFractionDigits: least };
+}
+
 /** A value as the reader should see it; `short` is the axis tick form. */
 export function formatValue(value: number, y: ChartY = {}, short = false): string {
   const notation = short ? "compact" : "standard";
@@ -160,8 +168,11 @@ export function formatValue(value: number, y: ChartY = {}, short = false): strin
           style: "currency",
           currency: y.currency,
           notation,
-          maximumFractionDigits: short ? 1 : Number.isInteger(value) ? 0 : 2,
-          minimumFractionDigits: short || Number.isInteger(value) ? 0 : 2,
+          ...fractionDigits(
+            value,
+            short ? 1 : Number.isInteger(value) ? 0 : 2,
+            short || Number.isInteger(value) ? 0 : 2,
+          ),
         }).format(value);
       } catch {
         break;
@@ -169,11 +180,11 @@ export function formatValue(value: number, y: ChartY = {}, short = false): strin
     case "duration":
       return formatDuration(value);
     case "percent":
-      return numberFormat({ style: "percent", maximumFractionDigits: 1 }).format(value / 100);
+      return numberFormat({ style: "percent", ...fractionDigits(value, 1) }).format(value / 100);
     case "bytes":
       return formatBytes(value);
   }
-  const text = numberFormat({ notation, maximumFractionDigits: 2 }).format(value);
+  const text = numberFormat({ notation, ...fractionDigits(value, 2) }).format(value);
   return y.unit && !short ? `${text} ${y.unit}` : text;
 }
 
@@ -230,9 +241,16 @@ export function xText(x: string | number, kind: ChartX["kind"]): string {
 /** An ISO moment in epoch ms; a bare date is that day's local midnight, not UTC's. */
 export function parseTime(text: string): number {
   const day = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(text);
-  return day
-    ? new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])).getTime()
-    : Date.parse(text);
+  if (!day) return Date.parse(text);
+  const year = Number(day[1]);
+  const month = Number(day[2]);
+  const date = Number(day[3]);
+  const at = new Date(year, month - 1, date);
+  // A day that does not exist (30 February) rolls into the next month. It is
+  // not that other day, so it has no time.
+  return at.getFullYear() === year && at.getMonth() === month - 1 && at.getDate() === date
+    ? at.getTime()
+    : Number.NaN;
 }
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
