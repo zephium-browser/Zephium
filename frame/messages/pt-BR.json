@@ -159,6 +159,8 @@
   "settings_material_acrylic": "Acrílico",
   "settings_material_mica": "Mica",
   "settings_motion": "Movimento",
+  "settings_windows_title_bar": "Sempre mostrar a barra de título do Windows",
+  "settings_windows_title_bar_desc": "Os controles da janela ficam visíveis mesmo com a barra lateral oculta. Reinicie o Zephium para aplicar as alterações.",
   "settings_reduce_motion": "Reduzir movimento",
   "settings_reduce_motion_desc": "Mantenha as transições sutis. A preferência do seu sistema sempre tem prioridade.",
   "settings_newtab_content": "Conteúdo",

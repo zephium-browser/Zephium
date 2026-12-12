@@ -159,6 +159,8 @@
   "settings_material_acrylic": "아크릴",
   "settings_material_mica": "마이카",
   "settings_motion": "움직임",
+  "settings_windows_title_bar": "Windows 제목 표시줄 항상 표시",
+  "settings_windows_title_bar_desc": "사이드바를 숨겨도 창 제어 단추가 표시됩니다. 변경 사항을 적용하려면 Zephium을 다시 시작하세요.",
   "settings_reduce_motion": "동작 줄이기",
   "settings_reduce_motion_desc": "전환 효과를 은은하게 유지해요. 시스템 설정이 항상 우선이에요.",
   "settings_newtab_content": "콘텐츠",

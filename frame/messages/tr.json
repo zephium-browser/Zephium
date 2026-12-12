@@ -159,6 +159,8 @@
   "settings_material_acrylic": "Akrilik",
   "settings_material_mica": "Mica",
   "settings_motion": "Hareket",
+  "settings_windows_title_bar": "Windows başlık çubuğunu her zaman göster",
+  "settings_windows_title_bar_desc": "Kenar çubuğu gizliyken bile pencere düğmeleri görünür kalır. Değişiklikleri uygulamak için Zephium’u yeniden başlatın.",
   "settings_reduce_motion": "Hareketi azalt",
   "settings_reduce_motion_desc": "Geçişleri ince tutun. Sistem tercihiniz her zaman önceliklidir.",
   "settings_newtab_content": "İçerik",

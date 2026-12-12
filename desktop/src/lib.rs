@@ -7318,8 +7318,11 @@ fn finish_browser_setup(
     #[cfg(feature = "work-development-traces")]
     let main_builder = main_builder.initialization_script(startup_styles::SCRIPT);
     #[cfg(target_os = "windows")]
+    let system_title_bar =
+        platform::imp::system_title_bar(store.app_setting("ui.windows-title-bar").as_deref());
+    #[cfg(target_os = "windows")]
     let main_builder = main_builder
-        .decorations(false)
+        .decorations(system_title_bar)
         // Seed the native parent's first erase, not just WebView2's
         // transparent renderer. Otherwise a hidden decorated window
         // can reveal an unpainted white client surface until redraw.
@@ -7480,6 +7483,7 @@ fn finish_browser_setup(
         &window,
         &privileged_runtime.main,
         runtime_update_notifier.clone(),
+        system_title_bar,
     )?;
     #[cfg(target_os = "macos")]
     if !platform::imp::init(&window) {
