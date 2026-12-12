@@ -60,6 +60,7 @@ export function createSearchSurface(options: {
   const anchored = options.tabId !== null;
 
   let query = $state("");
+  let runRevision = 0;
   let results = $state<SearchResult[]>([]);
   let completion = $state<string | null>(null);
   /** The completion currently standing in the field, or null when the field
@@ -92,6 +93,9 @@ export function createSearchSurface(options: {
   /** The launcher's current presentation; null while it is put away. */
   let context: PanelState | null = null;
   let presentation = 0;
+  /** The page's own address, when the launcher opened to edit it. It is not
+   *  something typed, so it is never offered as a task. */
+  let seededQuery = $state("");
 
   /** Intent expressed before the answer arrived. Resolved against the settled
    *  result set so a click or Enter is never silently dropped, and never runs
@@ -122,6 +126,16 @@ export function createSearchSurface(options: {
       : options.destinations.filter((destination) =>
           destination.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
         ),
+  );
+
+  // Anything typed can become a task. The address a launcher opened to edit
+  // is not typed, so neither its row nor its shortcut offers one.
+  const canCapture = $derived(
+    !anchored &&
+      !options.sitesOnly?.() &&
+      !!options.onCapture &&
+      !!query.trim() &&
+      query !== seededQuery,
   );
 
   // Native emits results already in section order, so rows keep that order and
@@ -177,7 +191,7 @@ export function createSearchSurface(options: {
     })),
     // Anything typed can become a task, last so it never displaces the page or
     // search the line most often means.
-    ...(query.trim() && !anchored && !options.sitesOnly?.() && options.onCapture
+    ...(canCapture
       ? [
           {
             id: CAPTURE_ID,
@@ -206,12 +220,13 @@ export function createSearchSurface(options: {
 
   async function capture() {
     const text = query.trim();
-    if (running || !text || !options.onCapture || options.sitesOnly?.()) return;
+    const keep = options.onCapture;
+    if (running || !keep || !canCapture) return;
     const startedIn = presentation;
     running = true;
     failed = false;
     try {
-      const title = await options.onCapture(text);
+      const title = await keep(text);
       if (disposed || startedIn !== presentation) return;
       running = false;
       if (title) {
@@ -258,6 +273,9 @@ export function createSearchSurface(options: {
     // A mini window's launcher opens only in the foreground, as native does.
     background = background && !anchored && !options.sitesOnly?.() && !!addressOf(row);
     const startedIn = presentation;
+    // The words this action belongs to. Editing the line keeps the
+    // presentation but replaces the question it asked.
+    const asked = ++runRevision;
     running = true;
     failed = false;
     try {
@@ -265,17 +283,19 @@ export function createSearchSurface(options: {
         ? await settle(commands.newtabRun(row.result.action, expected))
         : await commands.launcherRun(row.result.action, expected, background);
       if (disposed || startedIn !== presentation) return;
+      if (runRevision !== asked) return;
+      running = false;
       const rejected =
         "accepted" in admission
           ? !admission.accepted
           : admission.outcome === "failed" || admission.outcome === "rejected";
-      running = false;
       if (rejected) failed = true;
       else if (anchored) open = false;
       else if (background) announce("opened");
       else fulfilled = true;
     } catch {
       if (!disposed && startedIn === presentation) {
+        if (runRevision !== asked) return;
         running = false;
         failed = true;
       }
@@ -307,29 +327,36 @@ export function createSearchSurface(options: {
 
   async function move(offset: number) {
     if (!rows.length) return;
+    // The list can be put away while the field keeps its text. An arrow is a
+    // request to move through it, so bring it back rather than moving a
+    // selection nobody can see.
+    const reopening = !open;
+    open = true;
     const at = rows.findIndex((row) => row.id === selectedId);
     let next = at + offset;
     // Up from the first row reaches the last; Down still stops at the end.
     if (next < 0) next = rows.length - 1;
     // A single row wraps to itself, which is not an explicit selection.
-    if (next >= rows.length || next === at) return;
-    moved = true;
-    selected = rows[next]!.id;
+    if (next >= rows.length || next === at) {
+      if (!reopening || at < 0) return;
+      next = at;
+    } else {
+      moved = true;
+      selected = rows[next]!.id;
+    }
     await tick();
     list?.querySelector<HTMLElement>(`[aria-posinset="${next + 1}"]`)?.scrollIntoView({
       block: "nearest",
     });
   }
 
-  // The page's own address, when the launcher opened to edit it. It is not
-  // something typed, so it is never offered as a task.
-  let seededQuery = "";
   function seed(value: string) {
     changed(value);
     seededQuery = value;
   }
 
   function changed(value: string) {
+    runRevision++;
     captured = null;
     // Replacing the selected suffix with another typed character shortens
     // the displayed value too. Only a value that did not extend the typed
@@ -354,7 +381,10 @@ export function createSearchSurface(options: {
     if (composing) return;
     background = foregroundOnly(background);
     const row = rows.find((candidate) => candidate.id === selectedId);
-    if (row && (settled || row.id === CALCULATION_ID || (moved && local(row)))) {
+    // A local row does not depend on native, so Enter on the row the list shows
+    // runs it now, as a click on it already does. Only a row left from the
+    // previous answer has to wait for the one being asked for.
+    if (row && (settled || local(row))) {
       void run(row, background);
       return;
     }
@@ -659,13 +689,7 @@ export function createSearchSurface(options: {
       return rows.find((row) => row.id === selectedId) ?? null;
     },
     get capturable() {
-      return (
-        !anchored &&
-        !options.sitesOnly?.() &&
-        !!options.onCapture &&
-        !!query.trim() &&
-        query !== seededQuery
-      );
+      return canCapture;
     },
     get failed() {
       return failed;

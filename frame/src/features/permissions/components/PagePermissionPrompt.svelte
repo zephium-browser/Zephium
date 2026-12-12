@@ -46,13 +46,14 @@
       .join(" ") || undefined,
   );
 
-  // The card leaves a person typing in chrome where they are; focus in a
-  // page view stays there whatever chrome focuses.
+  // The card leaves a person typing or choosing in chrome where they are;
+  // focus in a page view stays there whatever chrome focuses.
   function typing() {
     const active = document.activeElement;
     return (
       active instanceof HTMLInputElement ||
       active instanceof HTMLTextAreaElement ||
+      active instanceof HTMLSelectElement ||
       (active instanceof HTMLElement && active.isContentEditable)
     );
   }
