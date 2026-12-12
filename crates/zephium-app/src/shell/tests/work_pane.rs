@@ -110,6 +110,93 @@ fn a_space_tab_floats_in_the_pane_above_full_window_work_chrome() {
 }
 
 #[test]
+fn foreground_menu_actions_in_a_work_pane_show_the_result_in_browse() {
+    use zephium_core::ports::engine::PageMenuAction;
+    use zephium_core::search::SearchEngine;
+
+    let link = "https://example.test/next#part";
+    let query = "https://example.test/selected";
+    for (action, expected) in [
+        (PageMenuAction::OpenLinkInTab(link.into()), link.to_owned()),
+        (
+            PageMenuAction::SearchSelection(query.into()),
+            SearchEngine::Google.search(query).unwrap().to_string(),
+        ),
+    ] {
+        let (mut shell, engine, screen) = setup();
+        shell.handle(Command::Bootstrap);
+        shell.handle(Command::SetWindowFocused(true));
+        let _ = shell.operation_set_app_setting("search.engine".into(), "google".into());
+        let source = active_id(&screen);
+        navigate_and_commit(&mut shell, source, "https://example.test/source");
+        enter_work(&mut shell);
+        shell.operation_work_pane_show(WorkPaneTarget::Tab(source), rect());
+        let navigation = shell.presentation.presented_navigations[&source].0;
+        shell.handle(Command::Engine(EngineEvent::PageMenuRequested {
+            id: source,
+            navigation,
+            action,
+        }));
+
+        let opened = active_id(&screen);
+        assert_ne!(opened, source);
+        assert_eq!(shell.active_browser_page(), None);
+        assert!(shell.work_pane.is_none());
+        assert!(engine
+            .calls()
+            .contains(&format!("create {opened} {expected} [default]")));
+        commit_url(&mut shell, opened, &expected);
+        present_committed(&mut shell, opened, &expected);
+        assert_eq!(engine.last_layout(), vec![opened.to_string()]);
+    }
+}
+
+#[test]
+fn background_and_invalid_menu_actions_stay_in_work_and_a_failed_return_opens_nothing() {
+    use zephium_core::ports::engine::PageMenuAction;
+
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    shell.handle(Command::SetWindowFocused(true));
+    let source = active_id(&screen);
+    navigate_and_commit(&mut shell, source, "https://example.test/source");
+    enter_work(&mut shell);
+    shell.operation_work_pane_show(WorkPaneTarget::Tab(source), rect());
+    let navigation = shell.presentation.presented_navigations[&source].0;
+    let request = |action| {
+        Command::Engine(EngineEvent::PageMenuRequested {
+            id: source,
+            navigation,
+            action,
+        })
+    };
+    shell.handle(request(PageMenuAction::OpenLinkInTab(
+        "file:///local".into(),
+    )));
+    assert_eq!(last(&screen).tabs.len(), 1);
+    shell.handle(request(PageMenuAction::OpenLinkInBackground(
+        "https://example.test/background".into(),
+    )));
+    assert_eq!(last(&screen).tabs.len(), 2);
+    assert_eq!(active_id(&screen), source);
+    assert_eq!(shell.work_pane_tab(), Some(source));
+    assert_eq!(engine.last_layout(), vec![source.to_string()]);
+
+    let chrome = Arc::new(AsyncChrome::default());
+    shell.chrome = chrome.clone();
+    shell.handle(request(PageMenuAction::OpenLinkInTab(
+        "https://example.test/next".into(),
+    )));
+    assert_eq!(last(&screen).tabs.len(), 2);
+    let (revision, _) = chrome.complete_browser_return(false);
+    shell.browser_chrome_restored(revision, false);
+    assert_eq!(shell.active_browser_page(), Some(crate::BrowserPage::Work));
+    assert!(shell.browser_after_return.is_none());
+    assert_eq!(last(&screen).tabs.len(), 2);
+    assert_eq!(active_id(&screen), source);
+}
+
+#[test]
 fn a_url_target_opens_an_unfocused_space_tab_in_the_pane() {
     let (mut shell, engine, screen, layouts) = setup_with_layout_sink();
     shell.handle(Command::Bootstrap);

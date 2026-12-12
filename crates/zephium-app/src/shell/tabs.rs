@@ -1074,26 +1074,36 @@ impl Shell {
             return;
         }
         let (profile, space) = (window.profile, window.space);
-        match action {
-            PageMenuAction::OpenLinkInTab(url) => {
-                let _ = self.open_page_tab(profile, space, Some(source), &url, true);
-            }
+        let target = match action {
+            PageMenuAction::OpenLinkInTab(url) => navigation::external_target(&url),
             PageMenuAction::OpenLinkInBackground(url) => {
                 let _ = self.open_background_tab(profile, space, Some(source), &url);
+                return;
             }
             PageMenuAction::SearchSelection(text) => {
                 if text.len() > MAX_MENU_SELECTION_BYTES {
                     return;
                 }
                 // Do not interpret a site shortcut or a URL in highlighted text.
-                if let Some(url) = self
-                    .search
+                self.search
                     .engine
                     .configured_search(&text, &self.search.custom_url)
-                {
-                    let _ = self.open_page_tab(profile, space, Some(source), url.as_str(), true);
-                }
             }
+        };
+        let Some(url) = target else {
+            return;
+        };
+        if self.work_pane_shows(source) {
+            if self.incognito_profile(profile)
+                || self.profile_deletion_quarantines(profile)
+                || self.browser_after_return.is_some()
+            {
+                return;
+            }
+            // Focusing a tab alone would leave Work covering it.
+            let _ = self.operation_open_url(url.to_string(), true);
+        } else {
+            let _ = self.open_page_tab(profile, space, Some(source), url.as_str(), true);
         }
     }
 

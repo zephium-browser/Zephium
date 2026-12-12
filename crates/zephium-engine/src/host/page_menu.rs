@@ -447,8 +447,13 @@ mod tests {
     fn only_bounded_searchable_selections_are_offered() {
         assert_eq!(search_selection("  ".into()), None);
         assert_eq!(search_selection("file:///local".into()), None);
-        let exact = "é".repeat(MAX_MENU_SELECTION_BYTES / 2);
+        let exact = "a".repeat(MAX_MENU_SELECTION_BYTES);
         assert!(search_selection(exact.clone()).is_some());
         assert_eq!(search_selection(exact + "x"), None);
+        // Within the selection bound, but over the URL limit after percent-encoding.
+        assert_eq!(
+            search_selection("é".repeat(MAX_MENU_SELECTION_BYTES / 2)),
+            None
+        );
     }
 }
