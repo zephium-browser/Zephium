@@ -204,14 +204,24 @@ function lastLine(text: string): string | null {
 
 /** A path's parts, whichever separator Windows or Unix wrote between them. */
 function pathParts(path: string): string[] {
-  return path.split(/[/\\]/u).filter(Boolean);
+  if (!/^(?:[a-z]:[\\/]|\\\\)/iu.test(path)) return path.split("/").filter(Boolean);
+  return path
+    .replace(/^\\\\\?\\UNC\\/iu, "")
+    .replace(/^\\\\\?\\/u, "")
+    .split(/[/\\]/u)
+    .filter(Boolean);
 }
 
 /** A path within the part's folder, as it reads best: `…/parser/lex.rs`. */
 function shortFolder(path: string, root: string | null): string {
   const parts = pathParts(path);
   const base = root ? pathParts(root) : [];
-  const shared = base.every((part, index) => parts[index] === part) ? base.length : 0;
+  const windows = /^(?:[a-z]:[\\/]|\\\\)/iu.test(path);
+  const shared = base.every((part, index) =>
+    windows ? parts[index]?.toLowerCase() === part.toLowerCase() : parts[index] === part,
+  )
+    ? base.length
+    : 0;
   const relative = parts.slice(shared);
   relative.pop();
   if (!relative.length) return "";

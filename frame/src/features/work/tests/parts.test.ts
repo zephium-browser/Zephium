@@ -83,7 +83,14 @@ describe("a computer part's view", () => {
         },
       ],
     };
-    const view = computerView({ executions: [run] } as unknown as WorkRuntimeProjection, ["win-1"]);
+    const read = () =>
+      computerView({ executions: [run] } as unknown as WorkRuntimeProjection, ["win-1"]);
+    const view = read();
+    run.steps[0]!.kind.path = "\\\\?\\c:\\users\\ada\\code\\zephium\\a.rs";
+    expect(read().files[0]?.folder).toBe("");
+    run.spec.nodes[0]!.capability.grant.folders = ["/Users/ada"];
+    run.steps[0]!.kind.path = "/Users/ada/a\\b/file.rs";
+    expect(read().files[0]?.folder).toBe("a\\b");
     expect(view.files.map((file) => [file.name, file.folder])).toEqual([
       ["duration.rs", "…/src/work"],
     ]);
