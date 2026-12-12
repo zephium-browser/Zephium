@@ -242,7 +242,7 @@ impl ConnectionStore {
             serde_json::from_value(file["servers"].clone()).map_err(|_| StoreError::Io)?;
         Ok(servers
             .into_iter()
-            .filter(WorkServerV1::validate)
+            .filter(WorkServerV1::valid_stored_record)
             .take(MAX_WORK_SERVERS)
             .collect())
     }
@@ -615,6 +615,27 @@ mod tests {
             self.0.borrow_mut().clear();
             Ok(())
         }
+    }
+
+    #[test]
+    fn unrelated_saves_preserve_legacy_http_records_without_admitting_new_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConnectionStore::new(dir.path());
+        let mut legacy = server("legacy");
+        legacy.transport = WorkServerTransportV1::Http {
+            url: "http://remote.example/mcp".into(),
+            auth: WorkServerAuthV1::OAuth,
+        };
+        assert!(store.put("profile", legacy.clone(), None).is_err());
+        store.write("profile", vec![legacy]).unwrap();
+        store.put("profile", server("other"), None).unwrap();
+        let saved = store.servers("profile").unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(saved.iter().any(|entry| entry.id == "legacy"
+            && matches!(
+                &entry.transport,
+                WorkServerTransportV1::Http { url, .. } if url == "http://remote.example/mcp"
+            )));
     }
 
     #[test]
