@@ -169,14 +169,14 @@ pub(crate) async fn media_open(
     if !path.is_file() {
         return Ok(false);
     }
-    let opened = tokio::task::spawn_blocking(move || open_with_os(&path))
+    let opened = tokio::task::spawn_blocking(move || open_with_os(&path, asset.kind))
         .await
         .unwrap_or(false);
     Ok(opened)
 }
 
 #[cfg(not(target_os = "windows"))]
-fn open_with_os(path: &std::path::Path) -> bool {
+fn open_with_os(path: &std::path::Path, _kind: MediaKind) -> bool {
     #[cfg(target_os = "macos")]
     let mut command = {
         let mut command = std::process::Command::new("open");
@@ -196,21 +196,52 @@ fn open_with_os(path: &std::path::Path) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn open_with_os(path: &std::path::Path) -> bool {
-    windows_shell_path(path, false)
+fn open_with_os(path: &std::path::Path, kind: MediaKind) -> bool {
+    windows_shell_path(path, ShellAction::Open(kind))
 }
 
 #[cfg(target_os = "windows")]
-fn windows_shell_path(path: &std::path::Path, reveal: bool) -> bool {
-    use windows::core::{w, PCWSTR};
+enum ShellAction {
+    Open(MediaKind),
+    Reveal,
+}
+
+#[cfg(target_os = "windows")]
+fn windows_open_request(
+    path: windows::core::PCWSTR,
+    kind: MediaKind,
+) -> windows::Win32::UI::Shell::SHELLEXECUTEINFOW {
+    use windows::core::w;
+    use windows::Win32::UI::Shell::{SEE_MASK_CLASSNAME, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let mut request = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: w!("open"),
+        lpFile: path,
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // Blob names are digests. Only the kind identified from the bytes can
+    // supply a file association, never the name chosen during import.
+    if kind == MediaKind::Pdf {
+        request.fMask |= SEE_MASK_CLASSNAME;
+        request.lpClass = w!(".pdf");
+    }
+    request
+}
+
+#[cfg(target_os = "windows")]
+fn windows_shell_path(path: &std::path::Path, action: ShellAction) -> bool {
+    use windows::core::PCWSTR;
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::System::Com::{
         CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
     };
     use windows::Win32::UI::Shell::{
-        SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteW,
+        SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteExW,
     };
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let Some(path) = windows_shell_wide(path) else {
         return false;
     };
@@ -218,27 +249,25 @@ fn windows_shell_path(path: &std::path::Path, reveal: bool) -> bool {
     if initialized.is_err() && initialized != RPC_E_CHANGED_MODE {
         return false;
     }
-    let opened = if reveal {
-        let mut item = std::ptr::null_mut();
-        if unsafe { SHParseDisplayName(PCWSTR(path.as_ptr()), None, &mut item, 0, None) }.is_err() {
-            false
-        } else {
-            let opened = unsafe { SHOpenFolderAndSelectItems(item, None, 0) }.is_ok();
-            unsafe { CoTaskMemFree(Some(item.cast())) };
-            opened
+    let opened = match action {
+        ShellAction::Open(kind) => {
+            let mut request = windows_open_request(PCWSTR(path.as_ptr()), kind);
+            // SAFETY: the initialized request, terminated path and static strings
+            // stay live for the synchronous call. The shell retains no pointers.
+            unsafe { ShellExecuteExW(&raw mut request) }.is_ok()
         }
-    } else {
-        let result = unsafe {
-            ShellExecuteW(
-                None,
-                w!("open"),
-                PCWSTR(path.as_ptr()),
-                None,
-                None,
-                SW_SHOWNORMAL,
-            )
-        };
-        result.0 as isize > 32
+        ShellAction::Reveal => {
+            let mut item = std::ptr::null_mut();
+            if unsafe { SHParseDisplayName(PCWSTR(path.as_ptr()), None, &mut item, 0, None) }
+                .is_err()
+            {
+                false
+            } else {
+                let opened = unsafe { SHOpenFolderAndSelectItems(item, None, 0) }.is_ok();
+                unsafe { CoTaskMemFree(Some(item.cast())) };
+                opened
+            }
+        }
     };
     if initialized.is_ok() {
         unsafe { CoUninitialize() };
@@ -733,6 +762,30 @@ mod tests {
         assert!(read_import_bytes(std::io::empty(), 4).unwrap().is_empty());
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn only_a_pdf_gets_a_class_for_its_extensionless_blob() {
+        use windows::core::w;
+        use windows::Win32::UI::Shell::{SEE_MASK_CLASSNAME, SEE_MASK_NOASYNC};
+
+        let blob = w!("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        let pdf = windows_open_request(blob, MediaKind::Pdf);
+        assert!(pdf.lpFile == blob);
+        assert!(pdf.lpParameters.is_null());
+        assert_ne!(pdf.fMask & SEE_MASK_CLASSNAME, 0);
+        assert_ne!(pdf.fMask & SEE_MASK_NOASYNC, 0);
+        assert!(!pdf.lpClass.is_null());
+        // SAFETY: windows_open_request sets the class to a static UTF-16 literal.
+        assert_eq!(unsafe { pdf.lpClass.to_string() }.unwrap(), ".pdf");
+
+        for kind in [MediaKind::File, MediaKind::Image] {
+            let other = windows_open_request(blob, kind);
+            assert!(other.lpFile == blob);
+            assert_eq!(other.fMask & SEE_MASK_CLASSNAME, 0);
+            assert!(other.lpClass.is_null());
+        }
+    }
+
     #[test]
     fn image_sniffing_recognizes_only_admitted_raster_formats() {
         assert_eq!(sniff_image(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
@@ -949,7 +1002,7 @@ pub(crate) async fn work_reveal_path(
         }
         #[cfg(target_os = "windows")]
         {
-            tokio::task::spawn_blocking(move || windows_shell_path(&target, true))
+            tokio::task::spawn_blocking(move || windows_shell_path(&target, ShellAction::Reveal))
                 .await
                 .map_err(|_| ())
         }
