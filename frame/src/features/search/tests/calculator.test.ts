@@ -50,6 +50,7 @@ describe("launcher calculator", () => {
     // Twelve significant digits answered 1099511627780 for an exact sum.
     expect(value("2^40 + 1")).toBe(1099511627777);
     expect(value("1234567890123 + 1")).toBe(1234567890124);
+    expect(value("1000000000000000 + 1")).toBe(1000000000000001);
     // A large answer keeps its fraction too.
     expect(value("1e12 + 1/3")).toBeCloseTo(1e12 + 1 / 3, 3);
     // Binary noise still settles.

@@ -190,7 +190,10 @@ export function calculate(query: string, locale?: string): Calculation | null {
   // them only when that is all the difference is - a few ulps - so an exact
   // integer or a large answer's real fraction is never rounded away.
   const rounded = Number(raw.toPrecision(12));
-  const value = Math.abs(rounded - raw) <= Math.abs(raw) * Number.EPSILON * 8 ? rounded : raw;
+  const value =
+    !Number.isInteger(raw) && Math.abs(rounded - raw) <= Math.abs(raw) * Number.EPSILON * 8
+      ? rounded
+      : raw;
   return {
     expression,
     value,
