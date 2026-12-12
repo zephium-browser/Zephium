@@ -23,6 +23,7 @@ export class DownloadSession {
   entries = $state.raw<DownloadView[]>([]);
   preferences = $state.raw<DownloadPreferences | null>(null);
   supported = $state(true);
+  hasSnapshot = $state(false);
   cleanup = $state.raw<DownloadCleanup>({ running: false, error: null });
   siteDownloadsRequireConfirmation = $state(false);
   loading = $state(false);
@@ -85,6 +86,7 @@ export class DownloadSession {
   }
 
   stop() {
+    this.hasSnapshot = false;
     this.active = false;
     this.generation++;
     this.stopListening?.();
@@ -116,6 +118,7 @@ export class DownloadSession {
       const response = await commands.downloadCall(this.profile, { kind: "updates" });
       if (generation !== this.generation) return;
       if (response.kind === "updates") {
+        this.hasSnapshot = true;
         this.cleanup = response.cleanup;
         if (this.loading) this.cleanupUpdatedDuringLoad = true;
         const records = new SvelteMap(this.entries.map((entry) => [entry.id, entry]));
@@ -128,9 +131,18 @@ export class DownloadSession {
           records.delete(id);
           if (this.loading) this.removedDuringLoad.add(id);
         }
-        this.entries = [...records.values()]
-          .sort((a, b) => b.id.localeCompare(a.id))
-          .slice(0, MAX_HISTORY_ENTRIES);
+        const merged = [...records.values()].sort((a, b) => b.id.localeCompare(a.id));
+        this.entries = merged.slice(0, MAX_HISTORY_ENTRIES);
+        const oldestRetained = this.entries.at(-1)?.id;
+        // A live update can push the oldest loaded rows out. The native cursor
+        // is exclusive, so resume at the oldest kept row to still reach them.
+        if (
+          merged.length > MAX_HISTORY_ENTRIES &&
+          oldestRetained &&
+          (!this.next || oldestRetained.localeCompare(this.next) > 0)
+        ) {
+          this.next = oldestRetained;
+        }
         this.updateError = null;
       } else if (response.kind === "error") {
         this.updateError = response.error;

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isComposing } from "$shared/lib/keyboard";
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import {
     ArrowLeft01Icon,
     ArrowRight01Icon,
@@ -201,10 +201,20 @@
     draft = item.title;
   }
 
-  async function finishRename(item: BookmarkView, keep: boolean) {
+  /** Ends the rename field. A key that closes it hands the keyboard back to
+   *  the row, rather than leaving it on the document. */
+  async function finishRename(item: BookmarkView, keep: boolean, handBack = false) {
     if (renaming !== item.id) return;
     renaming = null;
+    const owner = session;
     const title = draft.trim();
+    if (handBack) {
+      await tick();
+      if (owner !== session) return;
+      panel
+        ?.querySelector<HTMLElement>(`[data-bookmark-id="${CSS.escape(item.id)}"] .open`)
+        ?.focus({ preventScroll: true });
+    }
     if (keep && title && title !== item.title) await session.rename(item.id, title);
   }
 
@@ -310,6 +320,12 @@
   const focusAndSelect = (node: HTMLInputElement) => {
     node.focus();
     node.select();
+  };
+
+  /** A question replaces the button that asked it, so it takes the keyboard:
+   *  Escape backs out without the reader tabbing into it first. */
+  const takeKeyboard = (node: HTMLElement) => {
+    node.focus({ preventScroll: true });
   };
 
   const scrollIntoView = (node: HTMLElement, lit: boolean) => {
@@ -466,10 +482,10 @@
               use:focusAndSelect
               onkeydown={(event) => {
                 if (isComposing(event)) return;
-                if (event.key === "Enter") void finishRename(item, true);
+                if (event.key === "Enter") void finishRename(item, true, true);
                 if (event.key === "Escape") {
                   event.stopPropagation();
-                  void finishRename(item, false);
+                  void finishRename(item, false, true);
                 }
               }}
               onblur={() => void finishRename(item, true)}
@@ -509,7 +525,9 @@
               <span
                 class="confirm"
                 role="group"
+                tabindex="-1"
                 aria-label={m.bookmarks_remove_folder_confirm({ count: item.children })}
+                use:takeKeyboard
                 onkeydown={(event) => {
                   if (isComposing(event)) return;
                   if (event.key !== "Escape") return;

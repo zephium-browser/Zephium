@@ -117,7 +117,14 @@ async function initialize(generation: number) {
         clearTimeout(shortcutTimer);
         shortcutTimer = null;
       }
-      clearVisibleFailure();
+      // A notice keeps its own lifetime: only another profile or tab
+      // makes it irrelevant, as the render joins it to that context.
+      if (
+        failure !== null &&
+        (failure.profile_id !== event.payload.profile_id || failure.tab_id !== event.payload.tab_id)
+      ) {
+        clearVisibleFailure();
+      }
     }),
     events.extensionActionFailed.listen((event) => {
       if (generation !== lifecycle || !model.applyFailure(event.payload)) return;
@@ -216,6 +223,7 @@ export async function invoke(
 ): Promise<void> {
   const key = action.runtime.install_id;
   if (!action.enabled || invoking.has(key)) return;
+  const generation = lifecycle;
   invoking.add(key);
   try {
     const admission = await commands.extensionActionInvoke(
@@ -228,9 +236,10 @@ export async function invoke(
       anchor.width,
       anchor.height,
     );
+    if (generation !== lifecycle) return;
     if (!admission.accepted) publishFailure("invalid_request", profileId, tabId);
   } catch {
-    publishFailure("native_admission_failed", profileId, tabId);
+    if (generation === lifecycle) publishFailure("native_admission_failed", profileId, tabId);
   } finally {
     invoking.delete(key);
   }

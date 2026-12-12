@@ -80,10 +80,21 @@ export type AvatarDraft = ProfileAvatarInputV1;
 const applied = (result: Settlement) => result.outcome === "applied" || result.outcome === "no_op";
 
 /** With `andSwitch`, the window shows the new profile once it exists. */
-export const create = async (name: string, avatar: AvatarDraft, andSwitch = false) =>
-  applied(await settle(commands.profilesCreate(name, avatar, andSwitch), andSwitch ? 8000 : 5000));
-export const switchTo = async (id: string) =>
-  applied(await settle(commands.profilesSwitch(id), 8000));
+export const create = async (name: string, avatar: AvatarDraft, andSwitch = false) => {
+  const result = await settle(
+    commands.profilesCreate(name, avatar, andSwitch),
+    andSwitch ? 8000 : 5000,
+  );
+  // A deferred result means the requested switch waits for the browser return;
+  // the profile itself was inserted and projected before that.
+  return applied(result) || result.outcome === "deferred";
+};
+export const switchTo = async (id: string) => {
+  const result = await settle(commands.profilesSwitch(id), 8000);
+  // A switch asked for while a browser page shows is queued for that page to
+  // return first; native reports the queue as deferred, then switches.
+  return applied(result) || result.outcome === "deferred";
+};
 export const rename = async (id: string, name: string) =>
   applied(await settle(commands.profilesRename(id, name)));
 export const setAvatar = async (id: string, avatar: AvatarDraft) =>
