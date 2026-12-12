@@ -56,9 +56,21 @@ export class CanvasPlacing {
   folderRefused = $state(false);
   #notice: ReturnType<typeof setTimeout> | undefined;
   readonly #deps: Deps;
+  #lifetime = 0;
 
   constructor(deps: Deps) {
     this.#deps = deps;
+  }
+
+  #captureCanvas() {
+    const lifetime = this.#lifetime;
+    const session = this.#deps.session();
+    const current = session.captureWork();
+    return () =>
+      lifetime === this.#lifetime &&
+      session === this.#deps.session() &&
+      !session.loading &&
+      current();
   }
 
   /** Adds an element and stands it where the person put it, or in free room in the middle. */
@@ -71,8 +83,9 @@ export class CanvasPlacing {
   ): Promise<boolean> {
     const session = this.#deps.session();
     if (session.snapshot && elementFor(session.snapshot, reference)) return true;
-    if (!(await session.flushView())) return false;
-    if (!(await session.edit({ kind: "add", reference, area: null }))) return false;
+    const here = this.#captureCanvas();
+    if (!(await session.flushView()) || !here()) return false;
+    if (!(await session.edit({ kind: "add", reference, area: null })) || !here()) return false;
     const current = session.snapshot;
     const element = current ? elementFor(current, reference) : undefined;
     if (!current || !element) return true;
@@ -110,8 +123,10 @@ export class CanvasPlacing {
     if (this.folderPending || this.#deps.busy()) return false;
     this.folderPending = true;
     try {
+      const here = this.#captureCanvas();
       const profile = this.#deps.session().profile;
       const admitted = await commands.workAdmitFolder(profile, path).catch(() => null);
+      if (!here()) return false;
       if (admitted?.status !== "ok" || admitted.data.kind !== "admitted") {
         const file =
           admitted?.status === "ok" &&
@@ -136,8 +151,9 @@ export class CanvasPlacing {
     if (this.folderPending || this.#deps.busy()) return false;
     this.folderPending = true;
     try {
+      const here = this.#captureCanvas();
       const chosen = await commands.workPickFolder(this.#deps.session().profile).catch(() => null);
-      if (chosen?.status !== "ok" || !chosen.data) return false;
+      if (!here() || chosen?.status !== "ok" || !chosen.data) return false;
       if (chosen.data.kind !== "admitted") {
         this.#refuse();
         return false;
@@ -180,14 +196,17 @@ export class CanvasPlacing {
     };
     window.addEventListener("zephium:work-paths-dropped", dropped);
     return () => {
+      this.#lifetime++;
       window.removeEventListener("zephium:work-paths-dropped", dropped);
       clearTimeout(this.#notice);
     };
   }
 
   async #drop(paths: readonly string[], at: CanvasPosition | null) {
+    const here = this.#captureCanvas();
     let index = 0;
     for (const path of paths) {
+      if (!here()) return;
       const placed = await this.addFolder(
         path,
         at ? { x: at.x + index * 24, y: at.y + index * 24 } : null,
