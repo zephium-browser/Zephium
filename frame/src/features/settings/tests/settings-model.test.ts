@@ -65,6 +65,7 @@ it("finds every real tab option", async () => {
   for (const [query, target] of [
     ["archive", "tabs.archive"],
     ["other apps", "tabs.external"],
+    ["settings in a tab", "tabs.settings-tab"],
     ["close buttons", "tabs.close-button"],
     ["login", "general.login"],
   ]) {

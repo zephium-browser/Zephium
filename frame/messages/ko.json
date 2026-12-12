@@ -427,6 +427,8 @@
   "pref_tabs_close_option_0": "직전에 사용한 탭",
   "pref_tabs_close_option_1": "다음 탭",
   "pref_tabs_close_option_2": "이전 탭",
+  "pref_tabs_settings_tab": "설정을 탭에서 열기",
+  "pref_tabs_settings_tab_help": "탐색할 때 공간마다 설정 탭 하나를 다시 사용합니다. Work와 비공개 창의 레이아웃은 바뀌지 않습니다.",
   "pref_tabs_duplicates": "이미 열린 탭으로 전환",
   "pref_tabs_duplicates_help": "같은 페이지를 또 여는 것을 막아요.",
   "pref_tabs_automatic_pip": "자동 PIP(화면 속 화면)",

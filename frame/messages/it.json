@@ -427,6 +427,8 @@
   "pref_tabs_close_option_0": "Scheda attiva in precedenza",
   "pref_tabs_close_option_1": "Scheda successiva",
   "pref_tabs_close_option_2": "Scheda precedente",
+  "pref_tabs_settings_tab": "Apri le impostazioni in una scheda",
+  "pref_tabs_settings_tab_help": "Durante la navigazione viene riutilizzata una scheda delle impostazioni per ogni spazio. Work e le finestre private mantengono il layout attuale.",
   "pref_tabs_duplicates": "Passa a una scheda già aperta",
   "pref_tabs_duplicates_help": "Evita di aprire un'altra copia della stessa pagina.",
   "pref_tabs_automatic_pip": "Picture-in-picture automatico",

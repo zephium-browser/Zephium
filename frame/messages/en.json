@@ -452,6 +452,8 @@
   "pref_tabs_close_option_0": "Previously active tab",
   "pref_tabs_close_option_1": "Next tab",
   "pref_tabs_close_option_2": "Previous tab",
+  "pref_tabs_settings_tab": "Open Settings in a tab",
+  "pref_tabs_settings_tab_help": "Reuse one Settings tab per space when browsing. Work and private windows keep their current layout.",
   "pref_tabs_duplicates": "Switch to an existing tab",
   "pref_tabs_duplicates_help": "Avoid opening another copy of the same page.",
   "pref_tabs_automatic_pip": "Automatic picture-in-picture",

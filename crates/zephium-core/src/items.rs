@@ -62,9 +62,8 @@ impl Items {
         self.items.get(&id).and_then(Item::tab)
     }
 
-    /// Legacy QA Settings tabs are decoded so durable snapshots remain
-    /// canonical, then retired by the Shell before its first projection.
-    pub fn retired_settings_tab_ids(&self) -> Vec<ItemId> {
+    /// Settings tabs in a restored session, including earlier QA snapshots.
+    pub fn settings_tab_ids(&self) -> Vec<ItemId> {
         let mut ids = self
             .items
             .iter()
@@ -217,11 +216,14 @@ impl Items {
         id: ItemId,
         placement: Placement,
         page: BrowserOwnedTab,
+        settings_tab: bool,
     ) -> bool {
-        // Settings is a window-scoped browser page. Keep the enum variant only
-        // to decode and discard snapshots produced by an earlier QA build.
-        // A source tab carries a document, so it has its own constructor.
-        if matches!(page, BrowserOwnedTab::Settings | BrowserOwnedTab::Source) {
+        // A source tab carries a document and has its own constructor.
+        // Settings must be opted into and may only live in a space.
+        if page == BrowserOwnedTab::Source
+            || (page == BrowserOwnedTab::Settings
+                && (!settings_tab || !matches!(placement, Placement::Space { .. })))
+        {
             return false;
         }
         self.insert(Item {

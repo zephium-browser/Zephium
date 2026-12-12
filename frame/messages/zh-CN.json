@@ -427,6 +427,8 @@
   "pref_tabs_close_option_0": "上一个使用的标签页",
   "pref_tabs_close_option_1": "下一个标签页",
   "pref_tabs_close_option_2": "上一个标签页",
+  "pref_tabs_settings_tab": "在标签页中打开设置",
+  "pref_tabs_settings_tab_help": "浏览时，每个空间共用一个设置标签页。Work 和隐私窗口的布局保持不变。",
   "pref_tabs_duplicates": "切换到已打开的标签页",
   "pref_tabs_duplicates_help": "避免重复打开同一页面。",
   "pref_tabs_automatic_pip": "自动画中画",

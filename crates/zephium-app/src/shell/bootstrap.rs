@@ -1,6 +1,7 @@
 //! Authoritative session bootstrap and recovery admission.
 
 use super::*;
+use zephium_core::item::{BrowserOwnedTab, TabContent};
 
 impl Shell {
     pub(super) fn bootstrap(&mut self) {
@@ -154,10 +155,13 @@ impl Shell {
                 return;
             }
         }
-        // The authoritative Store must decode the earlier QA Settings-tab
-        // snapshot byte-exactly before any mutation. Settings is window-scoped
-        // again; retire only those inert typed rows before first projection.
-        let retired_settings = self.items.retired_settings_tab_ids();
+        // Decode the session byte-exactly before retiring Settings rows. This
+        // also handles QA snapshots that predate the opt-in preference.
+        let retired_settings = if self.tab_preferences.settings_tab == Some(false) {
+            self.items.settings_tab_ids()
+        } else {
+            Vec::new()
+        };
         for id in &retired_settings {
             if active_item == Some(*id) {
                 active_item = None;
@@ -281,8 +285,12 @@ impl Shell {
         let mut start_fresh = (self.tab_preferences.start_with_new_tab || pages)
             && self.pending_external.is_empty()
             && (self.tab_preferences.new_page.is_some()
-                || active_item
-                    .is_none_or(|id| self.items.tab(id).is_some_and(|tab| tab.url.is_some())));
+                || active_item.is_none_or(|id| {
+                    self.items.tab(id).is_some_and(|tab| {
+                        tab.url.is_some()
+                            || tab.content == TabContent::BrowserOwned(BrowserOwnedTab::Settings)
+                    })
+                }));
         if !self.incognito_profile(profile) {
             let matching_tab = active_item.and_then(|id| {
                 let item = self.items.get(id)?;

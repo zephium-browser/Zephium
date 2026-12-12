@@ -427,6 +427,8 @@
   "pref_tabs_close_option_0": "Zuletzt aktiver Tab",
   "pref_tabs_close_option_1": "Nächster Tab",
   "pref_tabs_close_option_2": "Vorheriger Tab",
+  "pref_tabs_settings_tab": "Einstellungen in einem Tab öffnen",
+  "pref_tabs_settings_tab_help": "Beim Surfen wird pro Bereich ein Tab für die Einstellungen verwendet. In Work und privaten Fenstern bleibt die Ansicht unverändert.",
   "pref_tabs_duplicates": "Zu einem vorhandenen Tab wechseln",
   "pref_tabs_duplicates_help": "Vermeidet, dieselbe Seite ein zweites Mal zu öffnen.",
   "pref_tabs_automatic_pip": "Automatisches Bild-in-Bild",

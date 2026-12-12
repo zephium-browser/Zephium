@@ -427,6 +427,8 @@
   "pref_tabs_close_option_0": "Aba ativa anteriormente",
   "pref_tabs_close_option_1": "Próxima aba",
   "pref_tabs_close_option_2": "Aba anterior",
+  "pref_tabs_settings_tab": "Abrir as configurações em uma aba",
+  "pref_tabs_settings_tab_help": "Ao navegar, reutilize uma aba de configurações por espaço. O layout do Work e das janelas privadas não muda.",
   "pref_tabs_duplicates": "Mudar para uma aba já aberta",
   "pref_tabs_duplicates_help": "Evite abrir outra cópia da mesma página.",
   "pref_tabs_automatic_pip": "Picture-in-picture automático",
