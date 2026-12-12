@@ -3,12 +3,16 @@ import type { WorkEnvironmentSession } from "$domain/work-environment";
 import { defaultSize, type CanvasItem, type CanvasPosition } from "../canvas-model";
 import { elementFor } from "../organize";
 
+// Only unambiguous host names override a scheme with a numeric payload.
+const HOST_PORT = /^(?:localhost|[\w-]+(?:\.[\w-]+)+):\d+(?:[/?#]|$)/iu;
+const SCHEME = /^[a-z][a-z0-9+.-]*:/iu;
+
 /** Only an explicit https or http address; anything else is not a link. */
 function linkUrl(raw: string): string | null {
   const text = raw.trim();
   if (!text) return null;
   try {
-    const url = new URL(/^[a-z][a-z0-9+.-]*:/iu.test(text) ? text : `https://${text}`);
+    const url = new URL(SCHEME.test(text) && !HOST_PORT.test(text) ? text : `https://${text}`);
     return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
   } catch {
     return null;
@@ -22,6 +26,20 @@ const hostOf = (url: string) => {
     return "";
   }
 };
+
+/** A path may itself contain spaces. Only its outer boundaries separate it from the request. */
+export function appendDroppedFile(draft: string, path: string): string {
+  if (!path.trim()) return draft;
+  for (let at = draft.indexOf(path); at >= 0; at = draft.indexOf(path, at + 1)) {
+    const end = at + path.length;
+    if (
+      (at === 0 || /\s/u.test(draft.charAt(at - 1))) &&
+      (end === draft.length || /\s/u.test(draft.charAt(end)))
+    )
+      return draft;
+  }
+  return !draft || /\s$/u.test(draft) ? draft + path : `${draft} ${path}`;
+}
 
 type Deps = {
   session: () => WorkEnvironmentSession;
@@ -53,9 +71,21 @@ export class CanvasPlacing {
   #notice: ReturnType<typeof setTimeout> | undefined;
   #paste = 0;
   readonly #deps: Deps;
+  #lifetime = 0;
 
   constructor(deps: Deps) {
     this.#deps = deps;
+  }
+
+  #captureCanvas() {
+    const lifetime = this.#lifetime;
+    const session = this.#deps.session();
+    const current = session.captureWork();
+    return () =>
+      lifetime === this.#lifetime &&
+      session === this.#deps.session() &&
+      !session.loading &&
+      current();
   }
 
   /** Adds an element and stands it where the person put it, or in free room in the middle. */
@@ -68,8 +98,9 @@ export class CanvasPlacing {
   ): Promise<boolean> {
     const session = this.#deps.session();
     if (session.snapshot && elementFor(session.snapshot, reference)) return true;
-    if (!(await session.flushView())) return false;
-    if (!(await session.edit({ kind: "add", reference, area: null }))) return false;
+    const here = this.#captureCanvas();
+    if (!(await session.flushView()) || !here()) return false;
+    if (!(await session.edit({ kind: "add", reference, area: null })) || !here()) return false;
     const current = session.snapshot;
     const element = current ? elementFor(current, reference) : undefined;
     if (!current || !element) return true;
@@ -107,8 +138,10 @@ export class CanvasPlacing {
     if (this.folderPending || this.#deps.busy()) return false;
     this.folderPending = true;
     try {
+      const here = this.#captureCanvas();
       const profile = this.#deps.session().profile;
       const admitted = await commands.workAdmitFolder(profile, path).catch(() => null);
+      if (!here()) return false;
       if (admitted?.status !== "ok" || admitted.data.kind !== "admitted") {
         const file =
           admitted?.status === "ok" &&
@@ -133,8 +166,9 @@ export class CanvasPlacing {
     if (this.folderPending || this.#deps.busy()) return false;
     this.folderPending = true;
     try {
+      const here = this.#captureCanvas();
       const chosen = await commands.workPickFolder(this.#deps.session().profile).catch(() => null);
-      if (chosen?.status !== "ok" || !chosen.data) return false;
+      if (!here() || chosen?.status !== "ok" || !chosen.data) return false;
       if (chosen.data.kind !== "admitted") {
         this.#refuse("folder");
         return false;
@@ -200,6 +234,7 @@ export class CanvasPlacing {
     };
     window.addEventListener("zephium:work-paths-dropped", dropped);
     return () => {
+      this.#lifetime++;
       window.removeEventListener("zephium:work-paths-dropped", dropped);
       this.#paste++;
       clearTimeout(this.#notice);
@@ -207,8 +242,10 @@ export class CanvasPlacing {
   }
 
   async #drop(paths: readonly string[], at: CanvasPosition | null) {
+    const here = this.#captureCanvas();
     let index = 0;
     for (const path of paths) {
+      if (!here()) return;
       const placed = await this.addFolder(
         path,
         at ? { x: at.x + index * 24, y: at.y + index * 24 } : null,

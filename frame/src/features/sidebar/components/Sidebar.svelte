@@ -16,6 +16,7 @@
     holdShown,
     isCompact,
     isHidden,
+    sidebarMode,
     sidebarResizeActive,
     sidebarResizeSettlement,
     toggleMode,
@@ -447,8 +448,10 @@
       // A drag that only changes the width lands at once; one that snaps the
       // column to the other shape travels like any change of shape, since
       // native slides the page with it.
-      if (settlement !== observedResizeSettlement && (shown === null || shown === next)) {
-        observedResizeSettlement = settlement;
+      const widthOnly =
+        settlement !== observedResizeSettlement && (shown === null || shown === next);
+      observedResizeSettlement = settlement;
+      if (widthOnly) {
         resizeSettling = true;
         queueMicrotask(() => {
           if (observedResizeSettlement === settlement) resizeSettling = false;
@@ -463,6 +466,16 @@
             if (Math.abs(shift) >= 0.5)
               main.animate([{ translate: `${shift}px 0` }, { translate: "0 0" }], pushTiming());
           });
+      }
+      // Work holds the column out until the effects after this pass. A
+      // hidden Browse column has no visible marks to fly to or from.
+      const hiddenSwitch =
+        inWork !== settledInWork &&
+        sidebarMode() === "hidden" &&
+        !fullColumnShown() &&
+        !navigating &&
+        (!inWork || (away && !peeking));
+      if (widthOnly || hiddenSwitch) {
         morph = null;
         reshaping = false;
         headerFresh = false;
@@ -471,7 +484,6 @@
         shownHeader = head;
         return;
       }
-      observedResizeSettlement = settlement;
       const headChanged = shownHeader !== null && shownHeader !== head;
       shownHeader = head;
       if (shown === null || shown === next) return;

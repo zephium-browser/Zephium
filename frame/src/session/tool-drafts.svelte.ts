@@ -47,11 +47,19 @@ export function toolSession(profile: string, tool: ToolKind): ToolViewState {
   sessions.set(key, state);
   return state;
 }
+/** At most `limit` UTF-16 units of `text`, never splitting a surrogate pair:
+ *  its two units are one character. */
+function bounded(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const cut = text.slice(0, limit);
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
 export function editTool(state: ToolViewState, patch: Partial<ToolViewState>) {
-  if (patch.query !== undefined) state.query = patch.query.slice(0, 1024);
-  if (patch.title !== undefined) state.title = patch.title.slice(0, 256);
-  if (patch.draft !== undefined) state.draft = patch.draft.slice(0, 16384);
-  if (patch.filter !== undefined) state.filter = patch.filter.slice(0, 32);
+  if (patch.query !== undefined) state.query = bounded(patch.query, 1024);
+  if (patch.title !== undefined) state.title = bounded(patch.title, 256);
+  if (patch.draft !== undefined) state.draft = bounded(patch.draft, 16384);
+  if (patch.filter !== undefined) state.filter = bounded(patch.filter, 32);
   if (patch.composing !== undefined) state.composing = patch.composing;
   if (patch.submitted !== undefined) state.submitted = patch.submitted;
   if (patch.scrollTop !== undefined)

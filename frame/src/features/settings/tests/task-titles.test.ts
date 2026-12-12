@@ -88,3 +88,12 @@ test("many tasks are read a few at a time, and each only once while asked togeth
   expect(host.call).toHaveBeenCalledTimes(10);
   expect(most).toBeLessThanOrEqual(3);
 });
+
+test("a long title keeps a joined emoji whole at the cutoff", async () => {
+  const prefix = "x".repeat(78);
+  host.call.mockResolvedValueOnce(projection(`${prefix}👩🏽‍💻yz`, []));
+
+  const title = await taskTitle("p1", "unicode-joined");
+
+  expect(title).toBe(`${prefix}👩🏽‍💻…`);
+});

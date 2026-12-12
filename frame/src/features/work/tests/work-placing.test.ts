@@ -1,0 +1,100 @@
+import { describe, expect, it, vi } from "vitest";
+
+const admitFolder = vi.fn();
+const pickFolder = vi.fn();
+const revealPath = vi.fn();
+vi.mock("$shared/ipc/bindings", () => ({
+  commands: {
+    workAdmitFolder: admitFolder,
+    workPickFolder: pickFolder,
+    workRevealPath: revealPath,
+  },
+}));
+
+const { appendDroppedFile, CanvasPlacing } = await import("../lib/workspace/placing.svelte");
+
+function setup() {
+  const snapshot = {
+    id: "env",
+    elements: [] as { id: string; reference: unknown }[],
+    relations: [],
+    view: { placements: [] as unknown[] },
+  };
+  const edits: unknown[] = [];
+  const session = {
+    profile: "p",
+    snapshot,
+    loading: false,
+    captureWork: () => () => true,
+    flushView: async () => true,
+    edit: async (change: { kind: string; reference: unknown }) => {
+      edits.push(change);
+      if (change.kind === "add")
+        snapshot.elements.push({
+          id: `e${snapshot.elements.length + 1}`,
+          reference: change.reference,
+        });
+      return true;
+    },
+    checkpoint: () => {},
+  };
+  const placing = new CanvasPlacing({
+    session: () => session as never,
+    busy: () => false,
+    spot: () => ({ x: 100, y: 100 }),
+    at: () => null,
+  });
+  return { edits, placing };
+}
+
+describe("appendDroppedFile", () => {
+  const path = "/Users/reader/Tax docs/支払い [2026].pdf";
+
+  it("recognizes the whole path between words, including after a partial match", () => {
+    for (const draft of [
+      path,
+      `${path}\tthen another`,
+      `Read\n${path}`,
+      `${path}.bak ${path} next`,
+    ])
+      expect(appendDroppedFile(draft, path)).toBe(draft);
+  });
+
+  it("keeps a longer path and the same name in another folder distinct", () => {
+    for (const draft of [
+      `${path}.bak`,
+      `/archive${path}`,
+      "/Users/other/Tax docs/支払い [2026].pdf",
+    ])
+      expect(appendDroppedFile(draft, path)).toBe(`${draft} ${path}`);
+  });
+
+  it("preserves the separator and ignores an empty drop", () => {
+    expect(appendDroppedFile("", path)).toBe(path);
+    expect(appendDroppedFile("Read:\n", path)).toBe(`Read:\n${path}`);
+    expect(appendDroppedFile("Read:\n", "  ")).toBe("Read:\n");
+  });
+});
+
+describe("CanvasPlacing", () => {
+  it("reads a host and port as an address, not as a scheme", async () => {
+    for (const raw of ["example.com:8080", "localhost:3000"]) {
+      const { edits, placing } = setup();
+      expect(await placing.addLink(raw)).toBe(true);
+      expect(edits).toEqual([
+        {
+          kind: "add",
+          reference: { kind: "link", url: `https://${raw}/`, title: raw },
+          area: null,
+        },
+      ]);
+    }
+  });
+
+  it("still refuses a scheme that is not http", async () => {
+    const { edits, placing } = setup();
+    expect(await placing.addLink("mailto:someone@example.com")).toBe(false);
+    expect(await placing.addLink("tel:1234")).toBe(false);
+    expect(edits).toEqual([]);
+  });
+});
