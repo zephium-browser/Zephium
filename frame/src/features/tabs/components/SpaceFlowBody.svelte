@@ -24,5 +24,7 @@
       onchoose={(id) => flow.choose(id)}
       onedit={(space, rename) => flow.edit(space.id, rename)}
       onnew={() => void flow.make()}
+      focus={flow.listFocus}
+      onfocused={() => flow.tookFocus()}
     />{/await}
 {/if}

@@ -45,7 +45,8 @@ export function drawn(profile: Pick<ProfileEntryView, "id" | "name" | "avatar">)
     style,
     color,
     symbol,
-    initials: initialsOf(profile.name),
+    // A name without a letter or digit still gets a mark, as the picker shows.
+    initials: initialsOf(profile.name) || "?",
     src: style === "photo" ? photoUrl(profile.id, revision) : null,
   };
 }

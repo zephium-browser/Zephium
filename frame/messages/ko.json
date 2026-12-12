@@ -1963,6 +1963,7 @@
   "work_media_importing": "가져오는 중…",
   "work_media_none": "이 프로필에는 아직 미디어가 없어요. 이미지, PDF 또는 파일을 가져오세요.",
   "work_media_open_file": "기본 앱으로 열기",
+  "work_media_open_failed": "파일을 열지 못했어요.",
   "work_media_missing": "저장된 파일을 찾을 수 없어요.",
   "work_media_add": "작업에 추가 ({count})",
   "work_media_added": "이 작업에 있음",

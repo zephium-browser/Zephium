@@ -31,8 +31,12 @@ export class WorkHumanSession {
   private lifetime = new AbortController();
   private reading = new SvelteSet<string>();
   private again = new SvelteSet<string>();
+  /** Works whose last read left no trustworthy list: the beat asks again. */
+  private failed = new SvelteMap<string, number>();
   private beat: ReturnType<typeof setInterval> | undefined;
   private checks = new SvelteMap<string, Promise<WorkHumanCheckOutcomeV1>>();
+  /** The newest read or action sent for each work; only its answer may apply. */
+  private orders = new SvelteMap<string, number>();
   constructor(readonly profile: string) {}
   /** Subscribe before the first read: an invalidation in between is never lost. */
   async start() {
@@ -58,6 +62,8 @@ export class WorkHumanSession {
     const added = wanted.filter((work) => !this.works.includes(work));
     this.works = wanted;
     for (const work of [...this.pages.keys()]) if (!wanted.includes(work)) this.pages.delete(work);
+    for (const work of [...this.failed.keys()])
+      if (!wanted.includes(work)) this.failed.delete(work);
     this.pace();
     // Before the subscription is ready a read could miss the invalidation
     // that follows it; start() reads every work once it listens.
@@ -76,35 +82,60 @@ export class WorkHumanSession {
       if (this.again.delete(work) && this.works.includes(work)) this.refresh(work);
     });
   }
+  /** Marks a call as the newest for its work, so an older answer is dropped. */
+  private order(work: string): number {
+    const next = (this.orders.get(work) ?? 0) + 1;
+    this.orders.set(work, next);
+    return next;
+  }
   private async read(work: string, generation: number) {
+    const order = this.order(work);
     const response = await observe(
       Promise.resolve().then(() => commands.workHumanPages(this.profile, work)),
       9000,
       this.lifetime.signal,
     );
-    if (response.state !== "received") return;
-    this.adopt(work, generation, response.value);
+    if (response.state !== "received") {
+      if (order === this.orders.get(work)) this.missed(work, generation);
+      return;
+    }
+    this.adopt(work, generation, order, response.value);
   }
-  private adopt(work: string, generation: number, response: WorkHumanResponseV1) {
+  /** Keeps the beat asking while the work stays: a failed read is not an empty list. */
+  private missed(work: string, generation: number) {
     if (!this.active || generation !== this.generation || !this.works.includes(work)) return;
+    this.failed.set(work, (this.failed.get(work) ?? 0) + 1);
+    this.pace();
+  }
+  private adopt(work: string, generation: number, order: number, response: WorkHumanResponseV1) {
+    if (!this.active || generation !== this.generation || !this.works.includes(work)) return;
+    if (order !== this.orders.get(work)) return;
     if (
       response.version !== 1 ||
       response.profile !== this.profile ||
       response.work !== work ||
       response.error
-    )
+    ) {
+      this.missed(work, generation);
       return;
+    }
+    this.failed.delete(work);
     this.pages.set(work, response.pages ?? []);
     this.pace();
   }
-  /** The beat runs only while a page is held: at rest nothing ticks. */
+  /** Whether a work needs the beat: a held page, or a read worth asking again. */
+  private asks(work: string) {
+    // Retry three times, then wait for a fresh native change event.
+    const failures = this.failed.get(work);
+    if (failures !== undefined) return failures <= 3;
+    return (this.pages.get(work) ?? []).some(held);
+  }
+  /** The beat runs only while a work asks: at rest nothing ticks. */
   private pace() {
-    const holding =
-      this.active && this.works.some((work) => (this.pages.get(work) ?? []).some(held));
+    const holding = this.active && this.works.some((work) => this.asks(work));
     if (holding && !this.beat)
       this.beat = setInterval(() => {
-        for (const work of this.works)
-          if ((this.pages.get(work) ?? []).some(held)) this.refresh(work);
+        for (const work of this.works) if (this.asks(work)) this.refresh(work);
       }, BEAT);
     else if (!holding && this.beat) {
       clearInterval(this.beat);
@@ -169,9 +200,10 @@ export class WorkHumanSession {
     request: Promise<WorkHumanResponseV1>,
   ): Promise<WorkHumanFailure | null> {
     const generation = this.generation;
+    const order = this.order(work);
     const response = await observe(request, 9000, this.lifetime.signal);
     if (response.state !== "received") return "transport";
-    this.adopt(work, generation, response.value);
+    this.adopt(work, generation, order, response.value);
     return response.value.error ?? (response.value.accepted ? null : "conflict");
   }
   dispose() {
@@ -183,8 +215,10 @@ export class WorkHumanSession {
     this.stop = null;
     this.lifetime.abort();
     this.checks.clear();
+    this.orders.clear();
     this.reading.clear();
     this.again.clear();
+    this.failed.clear();
     this.pages.clear();
     this.works = [];
   }

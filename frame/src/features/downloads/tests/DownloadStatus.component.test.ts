@@ -1,17 +1,30 @@
 import { expect, test, vi } from "vitest";
+import { flushSync } from "svelte";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { DownloadCall, DownloadView } from "$shared/ipc/bindings";
 import "$styles/global.css";
 import DownloadStatus from "../components/DownloadStatus.svelte";
 
-const native = vi.hoisted(() => ({ call: vi.fn() }));
+const native = vi.hoisted(() => ({
+  call: vi.fn(),
+  listener: null as null | ((event: { payload: { profile: string } }) => void),
+}));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({ downloadCall: native.call });
 });
 vi.mock("$shared/ipc/native-events", () => ({
-  events: { downloadsChanged: { listen: () => Promise.resolve(() => {}) } },
+  events: {
+    downloadsChanged: {
+      listen: (listener: typeof native.listener) => {
+        native.listener = listener;
+        return Promise.resolve(() => {
+          native.listener = null;
+        });
+      },
+    },
+  },
 }));
 
 const profile = "00000000000000000000000001";
@@ -97,4 +110,136 @@ test("the card sits flush with the column's edges, which the window already inse
   const column = screen.container.getBoundingClientRect();
   expect(card.left).toBe(column.left);
   expect(card.right).toBe(column.right);
+});
+
+test("a finished card stays while its action has focus", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    serving({ ...entry, revision: "00000002", state: "completed", received: "100" }, () => null);
+    const screen = await render(DownloadStatus, { props: { profile, onopen: () => {} } });
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    const reveal = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Show in folder"]',
+    )!;
+    await vi.advanceTimersByTimeAsync(4050);
+    flushSync();
+    expect(screen.container.querySelector(".leaving")).not.toBeNull();
+    reveal.focus();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(document.activeElement).toBe(reveal);
+    expect(screen.container.querySelector(".leaving")).toBeNull();
+    reveal.blur();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(4200);
+    expect(screen.container.querySelector(".download-card")).toBeNull();
+    await screen.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a card dismissed under the pointer lets the next one leave", async () => {
+  let current: DownloadView = {
+    ...entry,
+    revision: "00000002",
+    filename: "first.exe",
+    state: "cancelled",
+  };
+  native.call.mockReset();
+  native.call.mockImplementation(async (_profile: string, call: DownloadCall) => {
+    if (call.kind === "updates")
+      return {
+        kind: "updates",
+        cleanup: { running: false, error: null },
+        entries: [current],
+        removed: [],
+      };
+    if (call.kind === "list")
+      return {
+        kind: "page",
+        cleanup: { running: false, error: null },
+        entries: [current],
+        next: null,
+        supported: true,
+      };
+    return { kind: "accepted" };
+  });
+  const screen = await render(DownloadStatus, { props: { profile, onopen: () => {} } });
+  await expect.element(page.getByText("first.exe", { exact: true })).toBeVisible();
+
+  // The pointer rests on the card as its Dismiss is pressed (a scripted
+  // press moves nothing), and the card goes with the pointer still on it.
+  await page.getByText("first.exe", { exact: true }).hover();
+  screen.container.querySelector<HTMLButtonElement>(`button[aria-label="Dismiss"]`)!.click();
+  await expect
+    .element(page.getByRole("button", { name: "Dismiss", exact: true }))
+    .not.toBeInTheDocument();
+
+  // The pointer then moves away while the card is gone, so no pointerleave
+  // ever reaches it.
+  const away = document.createElement("button");
+  away.textContent = "away";
+  document.body.append(away);
+  await page.getByRole("button", { name: "away", exact: true }).hover();
+  away.remove();
+
+  // Another download finishes while the pointer has not come back.
+  current = {
+    ...entry,
+    id: "00000000000000000000000010",
+    revision: "00000003",
+    filename: "second.exe",
+    state: "cancelled",
+  };
+  native.listener?.({ payload: { profile } });
+  await expect.element(page.getByText("second.exe", { exact: true })).toBeVisible();
+
+  // It leaves on its own, like any card the pointer is not on.
+  await new Promise((resolve) => setTimeout(resolve, 3800));
+  expect(screen.container.querySelector(".download-card")).toBeNull();
+  await screen.unmount();
+});
+
+test("a held decision stays in the card while a newer download runs", async () => {
+  const held: DownloadView = {
+    ...entry,
+    id: "00000000000000000000000002",
+    revision: "00000002",
+    state: "held",
+    received: "100",
+  };
+  const newer: DownloadView = {
+    ...entry,
+    id: "00000000000000000000000003",
+    revision: "00000003",
+    filename: "later.zip",
+  };
+  native.call.mockReset();
+  native.call.mockImplementation(async (_profile: string, call: DownloadCall) => {
+    if (call.kind === "updates")
+      return {
+        kind: "updates",
+        cleanup: { running: false, error: null },
+        entries: [newer, held],
+        removed: [],
+      };
+    if (call.kind === "list")
+      return {
+        kind: "page",
+        cleanup: { running: false, error: null },
+        entries: [newer, held],
+        next: null,
+        supported: true,
+      };
+    return { kind: "accepted" };
+  });
+  await render(DownloadStatus, { props: { profile, onopen: () => {} } });
+
+  await expect
+    .element(page.getByText("This type of file can harm your computer. Keep it?"))
+    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Keep", exact: true })).toBeVisible();
+  await expect.element(page.getByText("+1 more", { exact: true })).toBeVisible();
 });

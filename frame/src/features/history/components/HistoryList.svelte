@@ -35,6 +35,22 @@
   let slice = $derived(virtual.window);
   let visible = $derived(rows.slice(slice.first, slice.last));
 
+  // The heading that opens the first drawn run stays drawn even after its own
+  // row has left the window: it is sticky, so a heading that unmounts mid-day
+  // leaves every row below it unlabelled. It takes the top spacer's place
+  // (split around it), so the list keeps its exact height.
+  let pinned = $derived.by(() => {
+    if (density !== "page" || slice.first === 0 || rows[slice.first]?.kind === "day") return null;
+    let index = slice.first - 1;
+    while (index > 0 && rows[index]?.kind !== "day") index -= 1;
+    const heading = rows[index];
+    if (!heading || heading.kind !== "day") return null;
+    let gap = 0;
+    for (let at = index; at < slice.first; at += 1)
+      gap += rows[at]?.kind === "day" ? heights.day : heights.visit;
+    return { heading, top: slice.before - gap, gap };
+  });
+
   // A day boundary while the page is open must not leave "Today" on yesterday.
   $effect(() =>
     everyWhileVisible(60_000, () => {
@@ -65,7 +81,7 @@
     // scrollIntoView to find. Carry the day heading with the row it opens, so
     // a jumped-to visit is never stranded under a heading left off-screen.
     const index = rows.indexOf(target);
-    virtual.scrollToIndex(rows[index - 1]?.kind === "day" ? index - 1 : index);
+    virtual.scrollToIndex(index, density === "page" ? heights.day : 0);
   }
 
   function move(offset: number) {
@@ -108,6 +124,7 @@
   class:scrolls={density === "page"}
   bind:this={scroller}
   data-density={density}
+  style:scroll-padding-block-start={density === "page" ? `${heights.day}px` : undefined}
   use:virtual.attach
   {onscroll}
   onkeydown={keydown}
@@ -116,7 +133,15 @@
   aria-activedescendant={selected ?? undefined}
   tabindex="0"
 >
-  <div class="spacer" style:block-size={`${slice.before}px`}></div>
+  {#if pinned}
+    <div class="spacer" style:block-size={`${pinned.top}px`}></div>
+    <h2 class="day" style:block-size={`${heights.day}px`}>
+      {pinned.heading.label}<span class="count">{pinned.heading.count}</span>
+    </h2>
+    <div class="spacer" style:block-size={`${pinned.gap - heights.day}px`}></div>
+  {:else}
+    <div class="spacer" style:block-size={`${slice.before}px`}></div>
+  {/if}
   {#each visible as row, offset (row.id)}
     {#if row.kind === "day"}
       <h2
