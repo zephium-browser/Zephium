@@ -55,16 +55,23 @@ export class AssistSession {
   selectionOn = $state(false);
   /** Why the last message or pick did not start. */
   notice = $state.raw<PageAssistFaultV1 | null>(null);
-  sending = $state(false);
+  private pendingQuestion = $state<symbol | null>(null);
   styles = $state.raw<PageStylesV1 | null>(null);
   past = $state.raw<PageAssistPastV1[] | null>(null);
 
+  // A status refresh (for example on focus) keeps the same Space.
+  private spaceVersion = 0;
+  private historyRead = 0;
   private generation = 0;
   private queue: PageAssistChangedV1[] | null = null;
   private stopListening: (() => void) | null = null;
   private active = false;
 
   constructor(readonly profile: string) {}
+
+  get sending() {
+    return this.pendingQuestion !== null;
+  }
 
   get latest() {
     return latestReply(this.conversation);
@@ -112,7 +119,7 @@ export class AssistSession {
   follow(space: string | null, tab: string | null) {
     if (space !== this.space) {
       if (this.space) void quietly(commands.pageAssistClose(this.space), false);
-      this.generation++;
+      this.leaveSpace();
       this.space = space;
       this.tab = tab;
       this.status = null;
@@ -171,6 +178,7 @@ export class AssistSession {
     this.unavailable = !status.conversation.id && status.availability === "unavailable";
     this.status = status;
     if (status.conversation.id !== this.conversation.id) {
+      this.pendingQuestion = null;
       this.arrivals = {};
       this.picking = null;
     }
@@ -243,7 +251,7 @@ export class AssistSession {
     return out.slice(0, MAX_ATTACHMENTS);
   }
 
-  /** True when Rust admitted the message; what it says arrives as events. */
+  /** True when Rust admitted a question for the conversation still on screen. */
   async ask(text: string, suggestion: PageAssistSuggestionV1 | null = null): Promise<boolean> {
     const words = text.trim().slice(0, MESSAGE_LIMIT);
     const space = this.space;
@@ -273,7 +281,8 @@ export class AssistSession {
     attachments: PageAssistAttachV1[],
     composed: boolean,
   ): Promise<boolean> {
-    this.sending = true;
+    const question = Symbol();
+    this.pendingQuestion = question;
     this.notice = null;
     // What was attached as it was sent; anything chosen meanwhile stays.
     const sent = {
@@ -290,6 +299,7 @@ export class AssistSession {
         suggestion,
         attachments,
       });
+      if (this.pendingQuestion !== question) return false;
       if (response.reply === null) {
         this.notice = response.fault ?? { reason: "unavailable" };
         if (response.fault?.reason === "invalid") this.refresh();
@@ -303,10 +313,10 @@ export class AssistSession {
       }
       return true;
     } catch {
-      this.notice = { reason: "unavailable" };
+      if (this.pendingQuestion === question) this.notice = { reason: "unavailable" };
       return false;
     } finally {
-      this.sending = false;
+      if (this.pendingQuestion === question) this.pendingQuestion = null;
     }
   }
 
@@ -401,27 +411,37 @@ export class AssistSession {
 
   async newConversation() {
     if (!this.space || this.conversation.messages.length === 0) return;
-    if (await quietly(commands.pageAssistNew(this.space), false)) this.refresh();
+    const version = this.spaceVersion;
+    const created = await quietly(commands.pageAssistNew(this.space), false);
+    if (created && version === this.spaceVersion) this.refresh();
   }
 
   async history() {
     if (!this.space) return;
+    const request = ++this.historyRead;
     const view = await quietly(commands.pageAssistHistory(this.space), null);
-    this.past = view?.conversations ?? [];
+    if (request === this.historyRead) this.past = view?.conversations ?? [];
   }
 
   async openPast(id: string) {
     if (!this.space) return false;
+    const version = this.spaceVersion;
     const opened = await quietly(commands.pageAssistOpen(this.space, id), false);
+    if (version !== this.spaceVersion) return false;
     if (opened) this.refresh();
     return opened;
   }
 
   async deletePast(id: string) {
     if (!this.space) return;
+    const version = this.spaceVersion;
     const deleted = await quietly(commands.pageAssistDelete(this.space, id), false);
-    if (!deleted) return;
-    if (this.past) this.past = this.past.filter((entry) => entry.id !== id);
+    if (!deleted || version !== this.spaceVersion) return;
+    if (this.past) {
+      // The previous list stays interactive while history reloads.
+      this.historyRead++;
+      this.past = this.past.filter((entry) => entry.id !== id);
+    }
     if (id === this.conversation.id) this.refresh();
   }
 
@@ -450,11 +470,18 @@ export class AssistSession {
     if (view && tab === this.tab) this.styles = view;
   }
 
+  private leaveSpace() {
+    this.generation++;
+    this.spaceVersion++;
+    this.historyRead++;
+    this.pendingQuestion = null;
+  }
+
   dispose() {
     this.cancelPick();
     if (this.space) void quietly(commands.pageAssistClose(this.space), false);
     this.active = false;
-    this.generation++;
+    this.leaveSpace();
     this.stopListening?.();
     this.stopListening = null;
     this.queue = null;

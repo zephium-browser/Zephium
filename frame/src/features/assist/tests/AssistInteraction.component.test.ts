@@ -144,6 +144,32 @@ test("words typed while a question is on its way stay in the field", async () =>
   await expect.element(field).toHaveValue("A follow-up");
 });
 
+test("a reply to an old Space cannot clear the current draft or disable its Send button", async () => {
+  let accept!: (value: { reply: number; fault: null }) => void;
+  native.ask.mockReturnValueOnce(new Promise((resolve) => (accept = resolve)));
+  const { field, screen } = await open(status());
+  await field.fill("Read this");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => native.ask.mock.calls.length).toBe(1);
+
+  const other = status([], { space: "next" });
+  other.conversation.id = "c2";
+  native.status = other;
+  const before = native.statusCalls;
+  setTabs({ space: other.space });
+  await expect.poll(() => native.statusCalls).toBeGreaterThan(before);
+  const send = screen.getByRole("button", { name: "Send", exact: true });
+  await expect.element(send).toBeEnabled();
+  accept({ reply: 2, fault: null });
+  await new Promise(requestAnimationFrame);
+  await expect.element(field).toHaveValue("Read this");
+  await send.click();
+  await expect.poll(() => native.ask.mock.calls.length).toBe(2);
+  expect(native.ask).toHaveBeenLastCalledWith(
+    expect.objectContaining({ space: "next", conversation: "c2" }),
+  );
+});
+
 test("a suggestion sends itself with the page", async () => {
   const { screen } = await open(status());
   await screen.getByRole("button", { name: "Worth opening" }).click();

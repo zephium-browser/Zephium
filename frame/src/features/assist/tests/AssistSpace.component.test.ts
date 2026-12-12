@@ -1,0 +1,145 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { AssistSession } from "../lib/assist-session.svelte";
+import { SPACE, TAB, status } from "./fixtures";
+import { PROFILE } from "$shared/testing/work-models";
+
+const native = vi.hoisted(() => ({
+  status: vi.fn(),
+  ask: vi.fn(),
+  history: vi.fn(),
+  open: vi.fn(),
+}));
+vi.mock("$shared/ipc/bindings", async () => {
+  const { mockBindings } = await import("$shared/testing/bindings");
+  return mockBindings({
+    pageAssistStatus: native.status,
+    pageAssistClose: async () => true,
+    pageAssistAsk: native.ask,
+    pageAssistHistory: native.history,
+    pageAssistOpen: native.open,
+    pageAssistDelete: async () => true,
+  });
+});
+
+let session: AssistSession;
+async function follow(space: string) {
+  session.follow(space, TAB);
+  await expect.poll(() => session.status?.space).toBe(space);
+}
+
+beforeEach(async () => {
+  vi.resetAllMocks();
+  native.status.mockImplementation(async (space: string) =>
+    status([], { space, conversation: { id: space + "-chat", title: null, messages: [], seq: 0 } }),
+  );
+  session = new AssistSession(PROFILE);
+  await session.start();
+  await follow(SPACE);
+});
+afterEach(() => session.dispose());
+
+function pause<T>() {
+  let resume!: (value: T) => void;
+  const reply = new Promise<T>((resolve) => (resume = resolve));
+  return { reply, resume };
+}
+
+test("a previous Space's question cannot block a new one or settle its send", async () => {
+  const old = pause<{ reply: number; fault: null }>();
+  const next = pause<{ reply: number; fault: null }>();
+  native.ask.mockReturnValueOnce(old.reply).mockReturnValueOnce(next.reply);
+  const a = session.ask("Review this");
+  await follow("next");
+  const b = session.ask("Review this");
+  expect(native.ask).toHaveBeenCalledTimes(2);
+  old.resume({ reply: 2, fault: null });
+  expect(await a).toBe(false);
+  expect(session.sending).toBe(true);
+  next.resume({ reply: 4, fault: null });
+  expect(await b).toBe(true);
+  expect(session.sending).toBe(false);
+});
+
+test("returning to the original Space does not resurface a late refusal", async () => {
+  const old = pause<unknown>();
+  native.ask.mockReturnValueOnce(old.reply);
+  const sent = session.ask("Question");
+  await follow("next");
+  await follow(SPACE);
+  old.resume({ reply: null, fault: { reason: "invalid" } });
+  expect(await sent).toBe(false);
+  expect(session.notice).toBeNull();
+  expect(native.status).toHaveBeenCalledTimes(3);
+});
+
+test("a history result or open arriving after a Space change cannot replace the current list", async () => {
+  const earlier = pause<unknown>();
+  const pick = pause<boolean>();
+  native.history.mockReturnValueOnce(earlier.reply);
+  native.open.mockReturnValueOnce(pick.reply);
+  const listing = session.history();
+  const opening = session.openPast("old");
+  await follow("next");
+  const entry = { id: "new", title: "Next", space: "next", updated_ms: 0 };
+  native.history.mockResolvedValueOnce({ version: 2, conversations: [entry] });
+  await session.history();
+  earlier.resume({ version: 2, conversations: [] });
+  pick.resume(true);
+  await listing;
+  expect(session.past).toEqual([entry]);
+  expect(await opening).toBe(false);
+  expect(native.status).toHaveBeenCalledTimes(2);
+});
+
+test("an older history read in the same Space cannot win after reopening the list", async () => {
+  const earlier = pause<unknown>();
+  native.history
+    .mockReturnValueOnce(earlier.reply)
+    .mockResolvedValueOnce({ version: 2, conversations: [] });
+  const first = session.history();
+  await session.history();
+  earlier.resume({
+    version: 2,
+    conversations: [{ id: "old", title: "Old", space: SPACE, updated_ms: 0 }],
+  });
+  await first;
+  expect(session.past).toEqual([]);
+});
+
+test("opening a different conversation releases its composer before an old send returns", async () => {
+  const request = pause<unknown>();
+  native.ask.mockReturnValueOnce(request.reply);
+  const old = session.ask("Review this");
+  native.status.mockResolvedValueOnce(status());
+  session.refresh();
+  await expect.poll(() => session.conversation.id).toBe(status().conversation.id);
+  expect(session.sending).toBe(false);
+  request.resume({ reply: 2, fault: null });
+  expect(await old).toBe(false);
+});
+
+test("a history refresh started before deletion cannot put the row back", async () => {
+  const entry = { id: "old", title: "Old", space: SPACE, updated_ms: 0 };
+  const earlier = pause<unknown>();
+  native.history
+    .mockResolvedValueOnce({ version: 2, conversations: [entry] })
+    .mockReturnValueOnce(earlier.reply);
+  await session.history();
+  const pending = session.history();
+  await session.deletePast(entry.id);
+  expect(session.past).toEqual([]);
+  earlier.resume({ version: 2, conversations: [entry] });
+  await pending;
+  expect(session.past).toEqual([]);
+});
+
+test("refreshing the same conversation keeps the pending question", async () => {
+  const request = pause<unknown>();
+  native.ask.mockReturnValueOnce(request.reply);
+  const old = session.ask("Review this");
+  session.refresh();
+  await Promise.resolve();
+  expect(session.sending).toBe(true);
+  request.resume({ reply: 2, fault: null });
+  expect(await old).toBe(true);
+});
