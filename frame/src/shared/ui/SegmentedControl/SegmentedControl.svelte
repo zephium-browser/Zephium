@@ -35,6 +35,10 @@
 
   let index = $derived(options.findIndex((option) => option.value === value));
   let segments: HTMLButtonElement[] = $state([]);
+  // A disabled segment is not a place the keyboard can land, so it is never
+  // the group's tab stop and the arrows pass over it.
+  const reachable = $derived(options.flatMap((option, at) => (option.disabled ? [] : [at])));
+  const tabStop = $derived(reachable.includes(index) ? index : (reachable[0] ?? 0));
 
   function pick(next: string) {
     if (next === value) return;
@@ -51,17 +55,24 @@
         : event.key === "ArrowLeft" || event.key === "ArrowUp"
           ? -1
           : null;
-    const at = Math.max(0, index);
+    const at = tabStop;
     let next: number | null = null;
     if (step !== null) {
       const rtl = getComputedStyle(event.currentTarget as HTMLElement).direction === "rtl";
-      next = (at + (rtl ? -step : step) + options.length) % options.length;
-    } else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = options.length - 1;
+      const way = rtl ? -step : step;
+      for (let i = 1; i <= options.length; i += 1) {
+        const candidate = (at + way * i + options.length) % options.length;
+        if (!options[candidate]?.disabled) {
+          next = candidate;
+          break;
+        }
+      }
+    } else if (event.key === "Home") next = reachable.at(0) ?? null;
+    else if (event.key === "End") next = reachable.at(-1) ?? null;
     if (next === null) return;
     event.preventDefault();
     const option = options[next];
-    if (!option || option.disabled) return;
+    if (!option) return;
     pick(option.value);
     segments[next]?.focus();
   }
@@ -93,7 +104,7 @@
       role="radio"
       class="segment"
       aria-checked={option.value === value}
-      tabindex={at === Math.max(0, index) ? 0 : -1}
+      tabindex={at === tabStop ? 0 : -1}
       disabled={disabled || option.disabled}
       title={iconOnly ? option.label : undefined}
       onclick={() => pick(option.value)}

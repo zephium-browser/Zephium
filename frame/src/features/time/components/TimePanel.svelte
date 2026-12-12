@@ -68,7 +68,7 @@
   let clock = $derived(new Date(session.now));
   let live = $derived(liveBucket(session.period, clock));
   let change = $derived(report ? comparison(session.period, sum, report.previous, clock) : null);
-  let average = $derived(dailyAverage(session.period, sum, clock));
+  let average = $derived(report ? dailyAverage(session.period, sum, clock) : null);
   let highlight = $derived.by(() => {
     const series = report?.sites.find((site) => site.site === pointed)?.series ?? [];
     return series.length > 0 ? series : null;

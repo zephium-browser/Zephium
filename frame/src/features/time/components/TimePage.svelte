@@ -80,7 +80,7 @@
   let change = $derived(
     report && site === null ? comparison(period, sum, report.previous, clock) : null,
   );
-  let average = $derived(site === null ? dailyAverage(period, sum, clock) : null);
+  let average = $derived(report && site === null ? dailyAverage(period, sum, clock) : null);
   let highlight = $derived.by(() => {
     if (site !== null) return null;
     const series = overview?.sites.find((entry) => entry.site === pointed)?.series ?? [];
