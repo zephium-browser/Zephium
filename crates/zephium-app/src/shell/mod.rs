@@ -276,6 +276,8 @@ pub struct Shell {
     audio_quiet: std::collections::HashSet<ItemId>,
     /// What each watched tab's media is doing, for the sidebar's player.
     media: zephium_core::media::MediaPlayers,
+    /// The video to return inline when Zephium comes back to the foreground.
+    app_pip_source: Option<ItemId>,
     divider: Option<GrabbedDivider>,
     private: Option<private::PrivateSession>,
     private_projected: (bool, Option<u32>),
@@ -568,6 +570,7 @@ impl Shell {
             zoom: ZoomState::load(&*store),
             audio_quiet: std::collections::HashSet::new(),
             media: zephium_core::media::MediaPlayers::default(),
+            app_pip_source: None,
             divider: None,
             private: None,
             private_projected: (false, None),

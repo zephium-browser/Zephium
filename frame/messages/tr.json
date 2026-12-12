@@ -431,6 +431,8 @@
   "pref_tabs_duplicates_help": "Aynı sayfanın bir kopyasını yeniden açmaktan kaçının.",
   "pref_tabs_automatic_pip": "Otomatik pencere içinde pencere",
   "pref_tabs_automatic_pip_help": "Sekme değiştirirken sesi açık oynatılan videoyu görünür tutar. Geri getirmek için videonun sekmesine dönün.",
+  "pref_tabs_app_pip": "Uygulama değiştirirken resim içinde resim",
+  "pref_tabs_app_pip_help": "Başka bir uygulamaya geçtiğinizde sesi açık video ekranda kalsın. Gizli pencereler bu ayarın dışındadır.",
   "pref_tabs_folders": "Klasörlere izin ver",
   "pref_tabs_folders_help": "Her alan içinde bir düzey klasör.",
   "pref_tabs_archive": "Bugünkü sekmeleri arşivle",

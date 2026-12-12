@@ -223,7 +223,15 @@ impl Shell {
     }
 
     pub(super) fn set_app_active(&mut self, active: bool) {
+        if self.time.app_active == active {
+            return;
+        }
         self.time.app_active = active;
+        if active {
+            self.finish_app_pip();
+        } else if self.time.awake {
+            self.start_app_pip();
+        }
     }
 
     /// Sleep, a locked screen or a dark display stop the clock; waking runs
@@ -232,6 +240,8 @@ impl Shell {
         self.time.awake = awake;
         if awake {
             self.focus_wake();
+        } else {
+            self.finish_app_pip();
         }
     }
 

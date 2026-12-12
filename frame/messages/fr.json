@@ -431,6 +431,8 @@
   "pref_tabs_duplicates_help": "Évitez d'ouvrir une autre copie de la même page.",
   "pref_tabs_automatic_pip": "Image dans l'image automatique",
   "pref_tabs_automatic_pip_help": "Garde visible une vidéo en cours de lecture avec du son quand vous changez d'onglet. Revenez à son onglet pour la ramener.",
+  "pref_tabs_app_pip": "Incrustation vidéo au changement d’application",
+  "pref_tabs_app_pip_help": "Gardez la vidéo avec le son à l’écran quand vous passez à une autre application. Les fenêtres privées sont exclues.",
   "pref_tabs_folders": "Autoriser les dossiers",
   "pref_tabs_folders_help": "Un niveau de dossiers dans chaque espace.",
   "pref_tabs_archive": "Archiver les onglets du jour",

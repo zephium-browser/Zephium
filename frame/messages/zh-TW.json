@@ -431,6 +431,8 @@
   "pref_tabs_duplicates_help": "避免開啟同一網頁的另一份副本。",
   "pref_tabs_automatic_pip": "自動子母畫面",
   "pref_tabs_automatic_pip_help": "切換分頁時，讓正在播放且有聲音的影片保持可見。回到它所在的分頁即可還原。",
+  "pref_tabs_app_pip": "切換應用程式時使用子母畫面",
+  "pref_tabs_app_pip_help": "切換到其他應用程式時，繼續顯示正在播放且有聲音的影片。此設定不適用於私密視窗。",
   "pref_tabs_folders": "允許資料夾",
   "pref_tabs_folders_help": "每個空間中可有一層資料夾。",
   "pref_tabs_archive": "封存今天的分頁",

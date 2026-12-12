@@ -431,6 +431,8 @@
   "pref_tabs_duplicates_help": "同じページを重ねて開くのを避けます。",
   "pref_tabs_automatic_pip": "自動ピクチャインピクチャ",
   "pref_tabs_automatic_pip_help": "音声付きで再生中の動画を、タブを切り替えても表示したままにします。元のタブに戻ると、動画も戻ります。",
+  "pref_tabs_app_pip": "アプリ切り替え時のピクチャインピクチャ",
+  "pref_tabs_app_pip_help": "別のアプリに切り替えても、音声付きで再生中の動画を表示し続けます。プライベートウィンドウは対象外です。",
   "pref_tabs_folders": "フォルダを許可",
   "pref_tabs_folders_help": "各スペース内に、1階層のフォルダを作れます。",
   "pref_tabs_archive": "今日のタブをアーカイブ",

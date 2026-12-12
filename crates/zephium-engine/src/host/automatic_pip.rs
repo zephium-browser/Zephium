@@ -1,4 +1,4 @@
-//! Automatic video PiP is initiated only by the browser's tab-selection port.
+//! The browser requests automatic video PiP on tab or app switches.
 use super::EngineHost;
 use crate::fullscreen::NativeFullscreen;
 use crate::navigation_epoch::NavigationEpochTracker;

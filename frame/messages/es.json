@@ -431,6 +431,8 @@
   "pref_tabs_duplicates_help": "Evita abrir otra copia de la misma página.",
   "pref_tabs_automatic_pip": "Imagen en imagen automática",
   "pref_tabs_automatic_pip_help": "Mantiene visible un vídeo con sonido en reproducción al cambiar de pestaña. Vuelve a su pestaña para recuperarlo.",
+  "pref_tabs_app_pip": "Imagen en imagen al cambiar de aplicación",
+  "pref_tabs_app_pip_help": "Mantén visible el vídeo con sonido al cambiar de aplicación. No se aplica a las ventanas privadas.",
   "pref_tabs_folders": "Permitir carpetas",
   "pref_tabs_folders_help": "Un nivel de carpetas dentro de cada espacio.",
   "pref_tabs_archive": "Archivar pestañas de hoy",

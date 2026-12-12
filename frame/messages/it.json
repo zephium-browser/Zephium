@@ -431,6 +431,8 @@
   "pref_tabs_duplicates_help": "Evita di aprire un'altra copia della stessa pagina.",
   "pref_tabs_automatic_pip": "Picture-in-picture automatico",
   "pref_tabs_automatic_pip_help": "Mantiene visibile un video in riproduzione con audio quando cambi scheda. Torna alla sua scheda per riportarlo indietro.",
+  "pref_tabs_app_pip": "Picture-in-picture al cambio di app",
+  "pref_tabs_app_pip_help": "Mantieni visibile il video con audio quando passi a un’altra app. Le finestre private sono escluse.",
   "pref_tabs_folders": "Consenti cartelle",
   "pref_tabs_folders_help": "Un livello di cartelle per ogni spazio.",
   "pref_tabs_archive": "Archivia le schede di oggi",

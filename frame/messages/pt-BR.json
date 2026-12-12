@@ -431,6 +431,8 @@
   "pref_tabs_duplicates_help": "Evite abrir outra cópia da mesma página.",
   "pref_tabs_automatic_pip": "Picture-in-picture automático",
   "pref_tabs_automatic_pip_help": "Mantém visível um vídeo com som em reprodução ao trocar de aba. Volte à aba dele para trazê-lo de volta.",
+  "pref_tabs_app_pip": "Picture-in-picture ao trocar de app",
+  "pref_tabs_app_pip_help": "Mantenha o vídeo com som visível ao trocar de app. Isso não se aplica a janelas privadas.",
   "pref_tabs_folders": "Permitir pastas",
   "pref_tabs_folders_help": "Um nível de pastas dentro de cada mesa.",
   "pref_tabs_archive": "Arquivar abas de hoje",
