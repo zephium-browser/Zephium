@@ -40,6 +40,16 @@ async function mountCanvas() {
   const environment = new WorkEnvironmentSession(profile, snapshot.space);
   native.call.mockImplementation(async (_profile: string, call: WorkCallV1) => {
     const current = environment.snapshot ?? snapshot;
+    if (call.kind === "environment" && call.request.kind === "list") {
+      return {
+        version: 1,
+        profile,
+        reply: {
+          kind: "environment",
+          reply: { kind: "page", works: [], next: null, selected: current.id },
+        },
+      };
+    }
     if (call.kind === "environment" && call.request.kind === "checkpoint") {
       const { expected, view } = call.request;
       const revision = String(BigInt(expected) + 1n);
@@ -58,10 +68,14 @@ async function mountCanvas() {
         },
       };
     }
+    const opened =
+      call.kind === "environment" && call.request.kind === "open"
+        ? { ...current, id: call.request.id }
+        : current;
     return {
       version: 1,
       profile,
-      reply: { kind: "environment", reply: { kind: "snapshot", snapshot: current } },
+      reply: { kind: "environment", reply: { kind: "snapshot", snapshot: opened } },
     };
   });
   environment.snapshot = snapshot;
@@ -131,8 +145,8 @@ async function mountCanvas() {
   return { screen, environment, objective, snapshot, create, operation, run, composer };
 }
 
-test.each(["draft", "canvas"] as const)(
-  "a different %s after the canvas saves requires another Send",
+test.each(["draft edit", "canvas switch", "return to the original canvas"] as const)(
+  "a %s while saving requires another Send",
   async (change) => {
     const { screen, composer, environment, snapshot, create, run } = await mountCanvas();
     const { OwnedObjects } = await import("$domain/resources");
@@ -143,21 +157,28 @@ test.each(["draft", "canvas"] as const)(
     const flush = vi.spyOn(OwnedObjects.prototype, "flushAll").mockReturnValueOnce(wait);
     const prepare = vi.spyOn(environment, "prepareComposer");
     try {
+      if (change === "return to the original canvas") {
+        environment.show(snapshot.id);
+        await environment.start("New work");
+      }
       await composer.fill("First request");
       const send = screen.getByRole("button", { name: "Send", exact: true });
       await send.click();
       expect(flush).toHaveBeenCalledOnce();
-      if (change === "draft") await composer.fill("A new draft");
-      else environment.snapshot = { ...snapshot, id: "00000000000000000000000005" };
+      if (change === "draft edit") await composer.fill("A new draft");
+      else if (change === "return to the original canvas") {
+        expect(await environment.open("00000000000000000000000005")).toBe(true);
+        expect(await environment.open(snapshot.id)).toBe(true);
+      } else environment.snapshot = { ...snapshot, id: "00000000000000000000000005" };
       finish(true);
       await environment.flushComposer();
       expect(prepare).not.toHaveBeenCalled();
       expect(create).not.toHaveBeenCalled();
       expect(run).not.toHaveBeenCalled();
-      const text = change === "draft" ? "A new draft" : "First request";
+      const text = change === "draft edit" ? "A new draft" : "First request";
       await expect.element(composer).toHaveValue(text);
       const changed = screen.getByText("Draft changed. Send again when ready.");
-      if (change === "draft") await expect.element(changed).toBeVisible();
+      if (change === "draft edit") await expect.element(changed).toBeVisible();
       else expect(changed.query()).toBeNull();
 
       await send.click();

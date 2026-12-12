@@ -699,6 +699,10 @@ test("a background refresh during an open does not strand the canvas loading", a
   await session.start("A Work");
   expect(session.snapshot?.id).toBe(id);
 
+  const here = session.captureWork();
+  expect(await session.refresh()).toBe(true);
+  expect(here()).toBe(true);
+
   const opening = session.open(other);
   await vi.waitFor(() =>
     expect(native.call).toHaveBeenCalledWith(
@@ -717,5 +721,6 @@ test("a background refresh during an open does not strand the canvas loading", a
   await opening;
   expect(session.loading).toBe(false);
   expect(session.selected).toBe(other);
+  expect(here()).toBe(false);
   session.dispose();
 });

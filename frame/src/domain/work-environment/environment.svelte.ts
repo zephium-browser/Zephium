@@ -52,6 +52,7 @@ export class WorkEnvironmentSession {
   private retired = false;
   private launched = false;
   private generation = 0;
+  private visit = 0;
   private reads = 0;
   private listing = 0;
   private stop: (() => void) | null = null;
@@ -254,6 +255,7 @@ export class WorkEnvironmentSession {
       !this.pending
     )
       this.publishRemoteView(snapshot.view);
+    if (current?.id !== snapshot.id) this.visit++;
     this.snapshot = snapshot;
     this.selected = snapshot.id;
     const known = this.works.find((work) => work.id === snapshot.id);
@@ -381,11 +383,16 @@ export class WorkEnvironmentSession {
     if (this.snapshot?.id !== id && !(await this.open(id))) return false;
     return this.edit(edit);
   }
-  /** A delayed action belongs to this Work. A newer revision of it is still the same target. */
+  /** A refresh preserves the target. Leaving the canvas and coming back does not. */
   captureWork() {
     const id = this.snapshot?.id;
     const generation = this.generation;
-    return () => id !== undefined && generation === this.generation && this.snapshot?.id === id;
+    const visit = this.visit;
+    return () =>
+      id !== undefined &&
+      generation === this.generation &&
+      visit === this.visit &&
+      this.snapshot?.id === id;
   }
   async edit(edit: WorkEnvironmentEdit) {
     const current = this.captureWork();
