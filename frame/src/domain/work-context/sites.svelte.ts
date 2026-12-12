@@ -39,13 +39,14 @@ export class WorkSitesSession {
   async set(site: string, access: WorkSiteAccessV1 | null) {
     if (this.busy) return false;
     this.busy = site;
-    // A list read asked before this change answers with the list it had then.
-    this.reads++;
     const generation = this.generation;
     const ok = await this.settle(generation, () =>
       commands.workSetSite(this.profile, { site, access }),
     );
-    if (generation === this.generation) this.busy = null;
+    if (generation === this.generation) {
+      if (ok) this.reads++;
+      this.busy = null;
+    }
     return ok;
   }
 

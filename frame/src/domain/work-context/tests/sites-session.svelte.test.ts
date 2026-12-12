@@ -71,3 +71,16 @@ test("a list read that started before a change cannot mark the sites unavailable
   expect(session.sites.map((site) => site.site)).toEqual(["slack.com"]);
   session.dispose();
 });
+
+test("a refused change does not discard the initial site list", async () => {
+  const pending: Array<(response: WorkSiteAccessResponseV1) => void> = [];
+  host.sites = () => new Promise((done) => pending.push(done));
+  host.set = async () => answer([], "unavailable");
+  const session = new WorkSitesSession(profile);
+  const reading = session.start();
+  expect(await session.set("example.com", "always")).toBe(false);
+  pending[0]!(answer([row("slack.com")]));
+  await reading;
+  expect(session.sites[0]?.site).toBe("slack.com");
+  session.dispose();
+});
