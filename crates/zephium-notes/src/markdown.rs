@@ -82,6 +82,11 @@ pub fn outline(markdown: &str) -> Outline {
                     link_type: LinkType::WikiLink { .. },
                     dest_url,
                     ..
+                }
+                | Tag::Image {
+                    link_type: LinkType::WikiLink { .. },
+                    dest_url,
+                    ..
                 } = tag
                 {
                     let key = link_key(dest_url);
@@ -214,5 +219,11 @@ mod tests {
     fn keys_fold_case_and_normalization() {
         assert_eq!(link_key("Cafe\u{301}  Notes"), link_key("CAFÉ notes"));
         assert_eq!(link_key(" Plan.md#Goals "), "plan");
+    }
+
+    #[test]
+    fn an_embedded_wiki_link_is_still_a_link() {
+        let outline = outline("![[Other Note]] and [[Plain|alias]]");
+        assert_eq!(outline.links, vec!["other note", "plain"]);
     }
 }
