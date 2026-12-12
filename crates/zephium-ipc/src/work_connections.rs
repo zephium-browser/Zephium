@@ -178,6 +178,16 @@ fn encrypted_or_local(value: &str) -> bool {
 
 impl WorkServerV1 {
     pub fn validate(&self) -> bool {
+        self.valid_stored_record()
+            && match &self.transport {
+                WorkServerTransportV1::Http { url, .. } => encrypted_or_local(url),
+                WorkServerTransportV1::Stdio { .. } => true,
+            }
+    }
+
+    /// Keep existing records through unrelated edits. New drafts and writes
+    /// must also pass the transport policy in validate.
+    pub fn valid_stored_record(&self) -> bool {
         let id_ok = !self.id.is_empty()
             && self.id.len() <= 40
             && !self.id.starts_with('-')
@@ -217,7 +227,7 @@ impl WorkServerV1 {
                         }
                 }
                 WorkServerTransportV1::Http { url, .. } => {
-                    words(url, 2048) && encrypted_or_local(url)
+                    words(url, 2048) && (url.starts_with("https://") || url.starts_with("http://"))
                 }
             }
     }
