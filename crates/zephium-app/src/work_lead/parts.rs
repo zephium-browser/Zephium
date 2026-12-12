@@ -2536,28 +2536,32 @@ fn step_reason(
         }
         Some(*step)
     });
-    if let Some(reason) = failed.and_then(|step| match step.measurements.and_then(|m| m.outcome) {
-        Some(WorkPageOutcomeV1::NeedsSignIn) => Some(WorkPartReasonV1::SignedOut),
-        Some(WorkPageOutcomeV1::NeedsCheck) => Some(WorkPartReasonV1::BlockedByCheck),
-        Some(WorkPageOutcomeV1::SiteError) => Some(WorkPartReasonV1::SiteError),
-        Some(_) => Some(WorkPartReasonV1::CouldntRead),
-        None => note_reason(
-            step.note.as_deref(),
-            matches!(step.kind, WorkStepKindV1::Search { .. }),
-        ),
-    }) {
-        return Some(reason);
+    if let Some(step) = failed {
+        return match step.measurements.and_then(|m| m.outcome) {
+            Some(WorkPageOutcomeV1::NeedsSignIn) => Some(WorkPartReasonV1::SignedOut),
+            Some(WorkPageOutcomeV1::NeedsCheck) => Some(WorkPartReasonV1::BlockedByCheck),
+            Some(WorkPageOutcomeV1::SiteError) => Some(WorkPartReasonV1::SiteError),
+            // A local storage failure says nothing about the site, even when a helper guessed why.
+            Some(WorkPageOutcomeV1::Refused {
+                stage: WorkPageFailureStageV1::Storage,
+            }) => None,
+            Some(_) => Some(WorkPartReasonV1::CouldntRead),
+            None => note_reason(
+                step.note.as_deref(),
+                matches!(step.kind, WorkStepKindV1::Search { .. }),
+            )
+            .or(named),
+        };
     }
     if named.is_some() {
         return named;
     }
-    let read_cleanly = failed.is_none()
-        && steps.iter().any(|s| {
-            matches!(
-                s.kind,
-                WorkStepKindV1::Read { .. } | WorkStepKindV1::Search { .. }
-            )
-        });
+    let read_cleanly = steps.iter().any(|s| {
+        matches!(
+            s.kind,
+            WorkStepKindV1::Read { .. } | WorkStepKindV1::Search { .. }
+        )
+    });
     (read_cleanly && nothing_placed).then_some(WorkPartReasonV1::NotFound)
 }
 
@@ -2582,6 +2586,7 @@ fn note_reason(note: Option<&str>, search: bool) -> Option<WorkPartReasonV1> {
         | "The browsing profile was not available"
         | "Too many pages were already open"
         | read_note::WORK_STORAGE
+        | read_note::JOURNAL_ADMISSION_REFUSED
         | read_note::STORAGE_UNCONFIRMED => return None,
         _ if read_note::is_human_check(note) => R::BlockedByCheck,
         _ if search => return None,
@@ -3134,6 +3139,17 @@ mod tests {
             part: None,
             model_fault: None,
         };
+        let storage = read(
+            "https://example.com/",
+            WorkPageOutcomeV1::Refused {
+                stage: WorkPageFailureStageV1::Storage,
+            },
+        );
+        assert_eq!(step_reason(&[&storage], true, None), None);
+        assert_eq!(
+            step_reason(&[&storage], true, Some(WorkPartReasonV1::SiteError)),
+            None
+        );
         for (kind, native) in [
             (WorkPageHandoffKindV1::Check, WorkPageOutcomeV1::NeedsCheck),
             (
@@ -3293,6 +3309,7 @@ mod tests {
         );
         assert_eq!(reason("The page took too long"), Some(R::NoAnswer));
         assert_eq!(reason("The browser was not ready for this page"), None);
+        assert_eq!(reason(read_note::JOURNAL_ADMISSION_REFUSED), None);
         assert_eq!(note_reason(Some("The search could not be run"), true), None);
         assert_eq!(
             note_reason(Some("The search gave no usable sources"), true),
