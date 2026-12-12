@@ -36,15 +36,26 @@ export class TimeSession {
   /** The whole period, kept while one site is in view. */
   overview = $state.raw<Report | null>(null);
   focus = $state.raw<FocusDayView[]>([]);
+  /** The clock the shown period is read at, refreshed with each report so an
+   *  open surface follows the hour instead of the moment it was opened. */
+  now = $state(Date.now());
   loading = $state(false);
   failed = $state(false);
 
   private request = 0;
   private stopTimer: (() => void) | undefined;
+  /** Whether the shown period is the one happening now, and so follows the
+   *  clock into the next day or week. A period the reader chose stays put. */
+  private following = true;
 
   constructor(profile: string, span: Span = "day") {
     this.profile = profile;
     this.period = currentPeriod(span);
+  }
+
+  private go(period: Period) {
+    this.period = period;
+    this.following = period.start === currentPeriod(period.span).start;
   }
 
   /** True while the period is the one happening now. */
@@ -67,7 +78,7 @@ export class TimeSession {
 
   show(span: Span) {
     if (span === this.period.span) return;
-    this.period = currentPeriod(span);
+    this.go(currentPeriod(span));
     this.site = null;
     void this.refresh();
   }
@@ -75,7 +86,7 @@ export class TimeSession {
   /** Shows a given period, such as one day picked from a week. */
   view(period: Period) {
     if (period.start > currentPeriod(period.span).start) return;
-    this.period = period;
+    this.go(period);
     this.site = null;
     void this.refresh();
   }
@@ -83,12 +94,12 @@ export class TimeSession {
   shift(by: number) {
     const next = shiftPeriod(this.period, by);
     if (next.start > currentPeriod(next.span).start) return;
-    this.period = next;
+    this.go(next);
     void this.refresh();
   }
 
   today() {
-    this.period = currentPeriod(this.period.span);
+    this.go(currentPeriod(this.period.span));
     void this.refresh();
   }
 
@@ -99,6 +110,16 @@ export class TimeSession {
   }
 
   async refresh() {
+    // Midnight (or a new week) while a current period is shown moves it on;
+    // a period the reader chose is left where it was put.
+    const current = currentPeriod(this.period.span);
+    if (this.following && this.period.start !== current.start) {
+      this.period = current;
+      this.overview = null;
+      this.report = null;
+      this.focus = [];
+      this.failed = false;
+    }
     const request = ++this.request;
     const period = this.period;
     const site = this.site;
@@ -119,5 +140,6 @@ export class TimeSession {
     this.overview = overview;
     this.report = narrowed?.kind === "report" ? narrowed : site === null ? overview : null;
     this.focus = focused?.kind === "focus_days" ? focused.days : [];
+    this.now = Date.now();
   }
 }

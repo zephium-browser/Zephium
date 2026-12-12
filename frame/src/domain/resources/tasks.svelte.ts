@@ -110,6 +110,13 @@ type Job = {
   hide?: boolean;
 };
 type Body = { description: string; createdAt: string; revision: string; steps: TaskStep[] };
+type Creation = {
+  command: ResourceCommand;
+  input: TaskInput;
+  /** The capture field as it read when this was submitted. */
+  draft: string;
+  error: string | null;
+};
 type TaskContentOf = Extract<ResourceDraft["content"], { kind: "task" }>;
 
 const emptyCounts = (): TaskCounts => ({
@@ -315,22 +322,25 @@ export class TaskSession {
   #commit = new SvelteMap<string, (settle: boolean) => void>();
   #undo = $state.raw<Undoable[]>([]);
   #serial = 0;
-  #creation = $state.raw<{
-    command: ResourceCommand;
-    input: TaskInput;
-    /** The capture field as it read when this was submitted. */
-    draft: string;
-    error: string | null;
-  } | null>(null);
+  #creation = $state.raw<Creation | null>(null);
   #creating: Promise<string | null> | null = null;
+  /** The creation the unanswered save belongs to; a discard can drop it
+   *  while its write is still out. */
+  #creatingFor: Creation | null = null;
   #active = false;
   #epoch = 0;
   #listing = 0;
   #stop: (() => void) | null = null;
   #refreshTimer: ReturnType<typeof setTimeout> | undefined;
   #overviewTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The newest totals request: a slower, older answer may not replace it. */
+  #overview = 0;
   #observeTimer: ReturnType<typeof setTimeout> | undefined;
   #observed = new SvelteSet<string>();
+  /** Another host's newest change to a task, seen while this session's own
+   *  write to it was in flight: that reply answers only the revision it
+   *  wrote, so the change is kept for the chain's end instead of dropped. */
+  #held = new SvelteMap<string, string>();
   #searchTimer: ReturnType<typeof setTimeout> | undefined;
   readonly removeCloseTask: () => void;
 
@@ -529,7 +539,10 @@ export class TaskSession {
     for (const [id, jobs] of this.#jobs) {
       // Explicit retry after a conflict means saving the retained local version.
       // An uncertain write instead replays its exact command and request ID.
+      // A job on its way has no error: its own reply still owns its request, so
+      // resetting it would leave that reply reading nothing.
       for (const job of jobs) {
+        if (job.error === null) continue;
         if (job.error !== "outcome_unknown") {
           job.command = undefined;
           job.expect = undefined;
@@ -600,14 +613,29 @@ export class TaskSession {
     this.loading = false;
     this.counts = page.counts;
     this.lists = page.lists;
-    for (const meta of page.metadata) this.#metadata.set(meta.id, meta);
+    const revisions = new SvelteMap(page.items.map((row) => [row.id, row.revision]));
+    for (const meta of page.metadata) {
+      const current = this.#index.get(meta.id);
+      const revision = revisions.get(meta.id);
+      if (current && revision !== undefined && newerRevision(current.revision, revision)) continue;
+      this.#metadata.set(meta.id, meta);
+    }
     // Keep a failed edit reachable even when its authoritative row left the query.
     const retained = this.items.filter(
       (item) =>
         (this.#jobs.has(item.id) || this.#drafts.has(item.id)) &&
         !page.items.some((next) => next.id === item.id),
     );
-    this.items = more ? mergePage(this.items, page.items) : mergePage(page.items, retained);
+    // A listing and a write or an observed change can overlap: keep the newer
+    // revision of a row both know, so an older page cannot undo it.
+    const held = this.#index;
+    const merged = more ? mergePage(this.items, page.items) : mergePage(page.items, retained);
+    this.items = merged.map((item) => {
+      const current = held.get(item.id);
+      return current !== undefined && newerRevision(current.revision, item.revision)
+        ? current
+        : item;
+    });
     this.next = page.next;
     if (!more) this.#prune();
     const selected = this.items.find((item) => item.id === this.selectedId);
@@ -677,18 +705,25 @@ export class TaskSession {
   }
 
   #saveCreation(): Promise<string | null> {
-    if (this.#creating) return this.#creating;
     const creation = this.#creation;
     if (!creation) return Promise.resolve(null);
+    if (this.#creating) {
+      // A creation discarded while unanswered still owns its write until the
+      // reply lands. This one queues behind it rather than being folded in:
+      // that reply would clear a creation it never sent.
+      if (this.#creatingFor === creation) return this.#creating;
+      return this.#creating.then(() => (this.#creation === creation ? this.#saveCreation() : null));
+    }
+    this.#creatingFor = creation;
     this.#creating = (async () => {
       const response = await this.#mutate(creation.command);
       if (response.kind !== "applied" || response.request_id !== creation.command.request_id) {
         const error = response.kind === "error" ? response.error : "outcome_unknown";
-        this.#creation = { ...creation, error };
+        if (this.#creation === creation) this.#creation = { ...creation, error };
         return null;
       }
       this.#ack(creation.command.request_id);
-      this.#creation = null;
+      if (this.#creation === creation) this.#creation = null;
       // Settled from anywhere, a retry included, the capture is spent; words
       // typed since are a different task and stay.
       if (this.captureDraft === creation.draft) {
@@ -706,6 +741,7 @@ export class TaskSession {
       return response.record.id;
     })().finally(() => {
       this.#creating = null;
+      this.#creatingFor = null;
     });
     return this.#creating;
   }
@@ -1008,6 +1044,10 @@ export class TaskSession {
       // A write that settled before a later one failed still moved them.
       if (counted) this.#scheduleOverview();
       this.#chain.delete(id);
+      const held = this.#held.get(id);
+      if (held === undefined) return;
+      this.#held.delete(id);
+      if (this.#active) this.#observe(id, held);
     });
     this.#chain.set(id, run);
     return run;
@@ -1045,7 +1085,11 @@ export class TaskSession {
   #observe(id: string, revision: string) {
     const known = this.#index.get(id);
     if (known && !newerRevision(revision, known.revision)) return;
-    if (this.#chain.has(id)) return;
+    if (this.#chain.has(id)) {
+      const held = this.#held.get(id);
+      if (held === undefined || newerRevision(revision, held)) this.#held.set(id, revision);
+      return;
+    }
     // A task created here is announced before its reply arrives, and the reply
     // carries the record; only what is still unknown after it needs reading.
     if (!known && this.#creating) {
@@ -1169,10 +1213,14 @@ export class TaskSession {
   #scheduleOverview() {
     if (!this.#active) return;
     clearTimeout(this.#overviewTimer);
+    const generation = ++this.#overview;
     this.#overviewTimer = setTimeout(async () => {
       const epoch = this.#epoch;
       const response = await this.#call({ kind: "task_overview", today: this.day || localDay() });
-      if (epoch !== this.#epoch || response.kind !== "task_overview") return;
+      // Two refreshes can be asked for before the first answers; the older
+      // answer describes an older state and may not put its counts back.
+      if (epoch !== this.#epoch || generation !== this.#overview) return;
+      if (response.kind !== "task_overview") return;
       this.counts = response.counts;
       this.lists = response.lists;
     }, REFRESH_DEBOUNCE_MS);

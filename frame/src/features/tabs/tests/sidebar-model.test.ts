@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SidebarNodeView, SplitGroupView, TabView } from "$shared/ipc/bindings";
-import { sidebarDisplayUnits, sidebarTree } from "../lib/sidebar-model";
+import { collapsedSidebarUnits, sidebarDisplayUnits, sidebarTree } from "../lib/sidebar-model";
 
 function tab(id: string): TabView {
   return {
@@ -68,6 +68,22 @@ describe("authoritative sidebar model", () => {
       "b",
       "a",
     ]);
+  });
+
+  it("keeps members of a split in their own folders, so folding one hides only its rows", () => {
+    const nodes: SidebarNodeView[] = [
+      { id: "left", parent_id: null, section: "today", kind: { type: "folder", name: "Left" } },
+      tabNode("a", "today", "left"),
+      { id: "right", parent_id: null, section: "today", kind: { type: "folder", name: "Right" } },
+      tabNode("b", "today", "right"),
+    ];
+    const tree = sidebarTree(nodes, [tab("a"), tab("b")]);
+    const units = sidebarDisplayUnits("today", tree.today, { members: ["a", "b"] });
+
+    // One split row lives in one place in the tree; these members do not share one.
+    expect(units.map((unit) => unit.kind)).toEqual(["folder", "tab", "folder", "tab"]);
+    // Folding Left hides its own tab only, never the one that lives in Right.
+    expect([...collapsedSidebarUnits(units, new Set(["folder:left"]), null)]).toEqual(["tab:a"]);
   });
 
   it("fails a cross-section or unknown split back to independent rows", () => {

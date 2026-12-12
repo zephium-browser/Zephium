@@ -115,7 +115,9 @@ fn host_access(pattern: &str) -> Option<HostAccess> {
 
 fn describe_hosts(mut hosts: Vec<String>) -> Option<String> {
     let domain = |host: &String| host.trim_start_matches("*.").to_owned();
-    hosts.sort_by_key(domain);
+    // Group by domain for the message, and by host within it so equal hosts
+    // are adjacent for dedup.
+    hosts.sort_by_key(|host| (domain(host), host.clone()));
     hosts.dedup();
     let names: Vec<String> = hosts
         .into_iter()
@@ -194,6 +196,26 @@ mod tests {
                 READ_HISTORY
             ]
         );
+    }
+
+    #[test]
+    fn a_host_listed_twice_is_named_once() {
+        let repeated = access_warnings(
+            &[],
+            &[
+                "https://*.example.com/*".into(),
+                "https://example.com/*".into(),
+                "https://*.example.com/path".into(),
+            ],
+        );
+        let once = access_warnings(
+            &[],
+            &[
+                "https://*.example.com/*".into(),
+                "https://example.com/*".into(),
+            ],
+        );
+        assert_eq!(repeated, once);
     }
 
     #[test]
