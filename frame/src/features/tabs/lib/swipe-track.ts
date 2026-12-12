@@ -101,8 +101,8 @@ export class SwipeTracker {
     const gap = time - this.#time;
     const previous = this.#magnitude;
     this.#time = time;
-    this.#magnitude = Math.abs(dx);
     if (held) return NONE;
+    this.#magnitude = Math.abs(dx);
 
     if (gap > QUIET) {
       this.#phase = "idle";
@@ -117,6 +117,7 @@ export class SwipeTracker {
     }
     if (this.#phase === "idle") this.begin();
     const reading = this.#advance(dx, dy, gap);
+    if (reading.kind === "cancel") this.#wheelNeedsQuiet = true;
     if (reading.kind !== "track") return reading;
     const offset = this.#offset;
     const step: SwipeStep = offset < 0 ? 1 : -1;
@@ -140,6 +141,15 @@ export class SwipeTracker {
       this.#phase = "track";
       this.#offset = this.#sx;
       return this.#reading(gap, this.#sx, false);
+    }
+    this.#sy += dy;
+    const sideways = Math.abs(this.#offset + dx);
+    if (
+      (Math.abs(dy) >= PROBE && Math.abs(dx) < DOMINANCE * Math.abs(dy)) ||
+      (Math.abs(this.#sy) >= PROBE && sideways < DOMINANCE * Math.abs(this.#sy))
+    ) {
+      this.#phase = "ignored";
+      return { kind: "cancel", offset: this.#shown(this.#offset) };
     }
     this.#offset += dx;
     return this.#reading(gap, dx, true);

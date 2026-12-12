@@ -89,6 +89,25 @@ describe("a sideways swipe", () => {
     expect(last(second.readings)).toMatchObject({ kind: "track" });
   });
 
+  it("cancels a sideways start that turns vertical before a flick", () => {
+    const tracker = new SwipeTracker(open);
+    expect(tracker.wheel(-12, 0, 0).kind).toBe("track");
+    expect(tracker.wheel(-20, 32, 16).kind).toBe("cancel");
+    expect(tracker.wheel(-100, 0, 32).kind).toBe("none");
+    tracker.begin();
+    tracker.move(-10, 0, 48);
+    expect(tracker.move(-65, 50, 64).kind).toBe("cancel");
+    expect(tracker.lift().kind).toBe("none");
+  });
+
+  it("keeps the distance baseline through a held inertia tail", () => {
+    const tracker = new SwipeTracker(open);
+    expect(tracker.wheel(-100, 0, 0).kind).toBe("commit");
+    expect(tracker.wheel(-1, 0, 16, true).kind).toBe("none");
+    expect(tracker.wheel(-100, 0, 32).kind).toBe("none");
+    expect(tracker.wheel(-100, 0, 160).kind).toBe("commit");
+  });
+
   it("takes a fresh touch inside the previous gesture's momentum", () => {
     const tracker = new SwipeTracker(open);
     const first = feed(tracker, Array(30).fill(-6));
