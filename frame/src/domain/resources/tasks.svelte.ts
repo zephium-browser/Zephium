@@ -688,7 +688,7 @@ export class TaskSession {
       // reply lands. This one queues behind it rather than being folded in:
       // that reply would clear a creation it never sent.
       if (this.#creatingFor === creation) return this.#creating;
-      return this.#creating.then(() => this.#saveCreation());
+      return this.#creating.then(() => (this.#creation === creation ? this.#saveCreation() : null));
     }
     this.#creatingFor = creation;
     this.#creating = (async () => {

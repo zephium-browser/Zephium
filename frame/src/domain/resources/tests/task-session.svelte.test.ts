@@ -558,9 +558,13 @@ test("a capture made while a discarded create is unanswered is still saved", asy
   const first = session.create({ title: "First" });
   await sentCreate;
   const discarded = session.discard();
+  const abandoned = session.create({ title: "Abandoned" });
+  const again = session.discard();
   const second = session.create({ title: "Second" });
   release();
-  await Promise.allSettled([first, discarded, second]);
+  await Promise.allSettled([first, discarded, again, second]);
+  expect(await abandoned).toBeNull();
+  expect(await second).not.toBeNull();
   expect(await session.flush()).toBe(true);
   const titles = [...server.records.values()].map((record) => record.draft.title).sort();
   expect(titles).toEqual(["First", "Second"]);
