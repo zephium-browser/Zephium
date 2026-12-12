@@ -254,6 +254,43 @@ test("Delete from the list does not open a neighbour over a new untitled note", 
   await expect.element(field).toHaveFocus();
 });
 
+test("link suggestions cannot change the note while its move to trash is pending", async () => {
+  await page.viewport(1280, 800);
+  const { screen, server } = await setup();
+  const row = screen.getByRole("option", { name: /^Weekly review/u });
+  await row.click();
+  const field = screen.getByRole("textbox", { name: "Note", exact: true });
+  await field.getByText("What moved, what stalled, what to drop.").click();
+  await userEvent.keyboard("{End}{Enter}See [[[[Trip");
+  const suggestions = screen.getByRole("listbox", { name: "Link to a note" });
+  const link = suggestions.getByRole("option", { name: /^Trip to Lisbon/u });
+  await expect.element(link).toBeVisible();
+  await expect.poll(() => server.writes().length, { timeout: 4000 }).toBeGreaterThan(0);
+  const choice = link.element() as HTMLElement;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  native.call.mockImplementation(async (...args: Parameters<typeof server.call>) => {
+    if (args[1].kind === "trash") await gate;
+    return server.call(...args);
+  });
+  (row.element() as HTMLElement).focus();
+  await userEvent.keyboard(
+    IS_MAC ? "{Meta>}{Backspace}{/Meta}" : "{Control>}{Backspace}{/Control}",
+  );
+  const writes = server.writes().length;
+  try {
+    await expect.element(field).toHaveAttribute("contenteditable", "false");
+    choice.click();
+    expect(field.element().querySelector("[data-wiki-link]")).toBeNull();
+    await expect.element(suggestions).not.toBeInTheDocument();
+  } finally {
+    release();
+  }
+  await expect.element(screen.getByRole("button", { name: "Undo" })).toBeVisible();
+  await expect.element(row).not.toBeInTheDocument();
+  expect(server.writes()).toHaveLength(writes);
+});
+
 test("a refused Delete leaves the note and its text in the editor for a retry", async () => {
   await page.viewport(1280, 800);
   const { screen, server } = await setup();
