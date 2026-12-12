@@ -126,9 +126,9 @@ pub(super) const MEDIA_WATCH_JS: &str = r#"(function(last){
       try { if (win[STOP] === stop) delete win[STOP]; } catch (_) {}
     }
     function stop() { if (!settled) { cleanup(); resolve(null); } }
-    function answer(always) {
+    function answer(always, roots) {
       if (settled) return;
-      var now = report(documents());
+      var now = report(roots || documents());
       if (!always && now.k === last) return;
       cleanup();
       resolve(JSON.stringify(now));
@@ -148,7 +148,12 @@ pub(super) const MEDIA_WATCH_JS: &str = r#"(function(last){
       var earlier = win[STOP];
       if (typeof earlier === 'function') earlier();
       win[STOP] = stop;
-      docs = documents();
+      // An immediate report needs no listeners. Reuse this discovery for
+      // subscriptions, then discover fresh roots on each gathered event.
+      var roots = documents();
+      answer(false, roots);
+      if (settled) return;
+      docs = roots;
       for (var i = 0; i < docs.length; i++) {
         for (var j = 0; j < EVENTS.length; j++) docs[i].addEventListener(EVENTS[j], changed, true);
       }
@@ -157,7 +162,6 @@ pub(super) const MEDIA_WATCH_JS: &str = r#"(function(last){
         observer = new MutationObserver(function() { changed(null); });
         observer.observe(title, {childList: true, characterData: true, subtree: true});
       }
-      answer(false);
     } catch (_) {
       if (!settled) { cleanup(); resolve(null); }
     }
