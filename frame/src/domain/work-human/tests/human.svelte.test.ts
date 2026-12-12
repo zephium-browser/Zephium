@@ -1,10 +1,14 @@
 import { expect, test, vi } from "vitest";
 import type { WorkHumanCheckResponseV1 } from "$shared/ipc/bindings";
 import { WorkHumanSession } from "../human.svelte";
-const native = vi.hoisted(() => ({ check: vi.fn(), read: vi.fn() }));
+const native = vi.hoisted(() => ({ check: vi.fn(), read: vi.fn(), continueCmd: vi.fn() }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
-  return mockBindings({ workHumanCheck: native.check, workHumanPages: native.read });
+  return mockBindings({
+    workHumanCheck: native.check,
+    workHumanPages: native.read,
+    workHumanContinue: native.continueCmd,
+  });
 });
 vi.mock("$shared/ipc/native-events", () => ({
   events: { workHumanChanged: { listen: async () => () => {} } },
@@ -65,6 +69,49 @@ test("disposed scope and transport refusal cannot produce a negative wall result
   current.dispose();
   settle(response);
   expect(await pending).toBe("unavailable");
+});
+
+const heldPage = {
+  id: { attempt: "attempt", step: "step", generation: 2 },
+  phase: "waiting_for_human" as const,
+  reason: "sign_in" as const,
+  remaining_millis: 60_000,
+  document_revision: "1",
+  can_continue: true,
+  can_extend: false,
+  work_memory: false,
+};
+
+test("an older page read cannot put back a page an action already settled", async () => {
+  const current = new WorkHumanSession("profile");
+  current.update(["work"]);
+  let settleRead!: (value: unknown) => void;
+  const reads = native.read.mock.calls.length;
+  native.read.mockReturnValueOnce(new Promise((resolve) => (settleRead = resolve)));
+  const starting = current.start();
+  await vi.waitFor(() => expect(native.read).toHaveBeenCalledTimes(reads + 1));
+  native.continueCmd.mockResolvedValueOnce({
+    version: 1,
+    profile: "profile",
+    work: "work",
+    accepted: true,
+    pages: [],
+    error: null,
+  });
+  await current.continue("work", page, "anonymous");
+  expect(current.pages.get("work")).toEqual([]);
+  settleRead({
+    version: 1,
+    profile: "profile",
+    work: "work",
+    accepted: true,
+    pages: [heldPage],
+    error: null,
+  });
+  await starting;
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(current.pages.get("work")).toEqual([]);
+  current.dispose();
 });
 
 test("a failed page read is asked again while the work stays", async () => {

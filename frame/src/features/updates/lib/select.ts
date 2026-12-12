@@ -45,12 +45,18 @@ function pillFor(status: UpdateStatus, relaunching: boolean): UpdatePill | null 
   return relaunching ? { kind: "installing" } : { kind: "ready", version: status.version };
 }
 
+/** Whether `current` has moved past `previous`. A pair that cannot be
+ *  ordered falls back to plain inequality, so an unknown version still
+ *  speaks. */
+function movedOn(previous: string, current: string) {
+  const order = compareVersions(previous, current);
+  return order === null ? previous !== current : order < 0;
+}
+
 /** Dismissed at an older Zephium, or never: a system still behind is
  *  mentioned again once per Zephium version. */
 function securityDue(dismissed: string, version: string) {
-  if (dismissed === "") return true;
-  const order = compareVersions(dismissed, version);
-  return order === null ? dismissed !== version : order < 0;
+  return dismissed === "" || movedOn(dismissed, version);
 }
 
 export function selectNotices(facts: NoticeFacts): Notices {
@@ -77,7 +83,7 @@ export function selectNotices(facts: NoticeFacts): Notices {
   const target = systemUpdateTarget(facts.advisories);
   if (target !== null && securityDismissed !== null && securityDue(securityDismissed, version))
     return { pill, card: { kind: "security", target } };
-  if (seen !== null && seen !== "" && seen !== version)
+  if (seen !== null && seen !== "" && movedOn(seen, version))
     return { pill, card: { kind: "updated", version } };
   return { pill, card: null };
 }

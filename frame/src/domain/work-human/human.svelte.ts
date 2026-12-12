@@ -35,6 +35,8 @@ export class WorkHumanSession {
   private failed = new SvelteMap<string, number>();
   private beat: ReturnType<typeof setInterval> | undefined;
   private checks = new SvelteMap<string, Promise<WorkHumanCheckOutcomeV1>>();
+  /** The newest read or action sent for each work; only its answer may apply. */
+  private orders = new SvelteMap<string, number>();
   constructor(readonly profile: string) {}
   /** Subscribe before the first read: an invalidation in between is never lost. */
   async start() {
@@ -63,7 +65,9 @@ export class WorkHumanSession {
     for (const work of [...this.failed.keys()])
       if (!wanted.includes(work)) this.failed.delete(work);
     this.pace();
-    if (this.active) for (const work of added) this.refresh(work);
+    // Before the subscription is ready a read could miss the invalidation
+    // that follows it; start() reads every work once it listens.
+    if (this.active && this.stop !== null) for (const work of added) this.refresh(work);
   }
   private refresh(work: string) {
     if (!this.active) return;
@@ -78,17 +82,24 @@ export class WorkHumanSession {
       if (this.again.delete(work) && this.works.includes(work)) this.refresh(work);
     });
   }
+  /** Marks a call as the newest for its work, so an older answer is dropped. */
+  private order(work: string): number {
+    const next = (this.orders.get(work) ?? 0) + 1;
+    this.orders.set(work, next);
+    return next;
+  }
   private async read(work: string, generation: number) {
+    const order = this.order(work);
     const response = await observe(
       Promise.resolve().then(() => commands.workHumanPages(this.profile, work)),
       9000,
       this.lifetime.signal,
     );
     if (response.state !== "received") {
-      this.missed(work, generation);
+      if (order === this.orders.get(work)) this.missed(work, generation);
       return;
     }
-    this.adopt(work, generation, response.value);
+    this.adopt(work, generation, order, response.value);
   }
   /** Keeps the beat asking while the work stays: a failed read is not an empty list. */
   private missed(work: string, generation: number) {
@@ -96,8 +107,9 @@ export class WorkHumanSession {
     this.failed.set(work, (this.failed.get(work) ?? 0) + 1);
     this.pace();
   }
-  private adopt(work: string, generation: number, response: WorkHumanResponseV1) {
+  private adopt(work: string, generation: number, order: number, response: WorkHumanResponseV1) {
     if (!this.active || generation !== this.generation || !this.works.includes(work)) return;
+    if (order !== this.orders.get(work)) return;
     if (
       response.version !== 1 ||
       response.profile !== this.profile ||
@@ -188,9 +200,10 @@ export class WorkHumanSession {
     request: Promise<WorkHumanResponseV1>,
   ): Promise<WorkHumanFailure | null> {
     const generation = this.generation;
+    const order = this.order(work);
     const response = await observe(request, 9000, this.lifetime.signal);
     if (response.state !== "received") return "transport";
-    this.adopt(work, generation, response.value);
+    this.adopt(work, generation, order, response.value);
     return response.value.error ?? (response.value.accepted ? null : "conflict");
   }
   dispose() {
@@ -202,6 +215,7 @@ export class WorkHumanSession {
     this.stop = null;
     this.lifetime.abort();
     this.checks.clear();
+    this.orders.clear();
     this.reading.clear();
     this.again.clear();
     this.failed.clear();
