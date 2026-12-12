@@ -74,7 +74,7 @@ impl Shell {
             .map_or(region, |preview| preview.fit(region, tab.zoom))
     }
 
-    /// The toggle returns any preset to normal, or starts with a phone.
+    /// The toggle returns any preview to normal, or starts at the configured size.
     pub(super) fn operation_page_preview(
         &mut self,
         preset: Option<layout::PagePreview>,
@@ -101,7 +101,7 @@ impl Shell {
         let previous = tab.page_preview;
         let next = match preset {
             Some(size) => Some(size),
-            None if previous.is_none() => Some(layout::PagePreview::Phone),
+            None if previous.is_none() => Some(self.tab_preferences.preview_size),
             None => None,
         };
         if next == previous {

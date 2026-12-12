@@ -43,13 +43,39 @@ fn a_new_tab_or_a_hidden_window_cannot_enter_preview() {
 }
 
 #[test]
+fn the_toggle_uses_the_saved_size_on_its_next_activation_only() {
+    let (mut shell, engine, _) = page();
+    let full = region(&engine);
+    let set = |shell: &mut Shell, size: &str| {
+        let _ = shell.operation_set_app_setting("tabs.preview-size".into(), size.into());
+    };
+    set(&mut shell, "375x812");
+    shell.handle(Command::Run("page.togglePreview".into()));
+    let initial = region(&engine);
+    assert_eq!((initial.width, initial.height), (375.0, 812.0));
+    set(&mut shell, "812x375");
+    assert_eq!(region(&engine), initial);
+    shell.handle(Command::Run("page.previewPhone".into()));
+    assert_eq!(region(&engine), layout::PagePreview::PHONE.fit(full, 1.0));
+    shell.handle(Command::Run("page.togglePreview".into()));
+    assert_eq!(region(&engine), full);
+
+    set(&mut shell, "0x812");
+    shell.handle(Command::Run("page.togglePreview".into()));
+    let landscape = region(&engine);
+    assert_eq!((landscape.width, landscape.height), (812.0, 375.0));
+    assert_eq!(landscape.x, full.x + (full.width - landscape.width) / 2.0);
+    assert_eq!(landscape.y, full.y + (full.height - landscape.height) / 2.0);
+}
+
+#[test]
 fn the_preview_and_drop_targets_move_together_and_toggle_back() {
     let (mut shell, engine, id) = page();
     let full = region(&engine);
     let preview = shell.handle_operation(Command::Run("page.togglePreview".into()));
     assert_eq!(preview.outcome, OperationOutcome::Deferred);
     let phone = region(&engine);
-    assert_eq!(phone, layout::PagePreview::Phone.fit(full, 1.0));
+    assert_eq!(phone, layout::PagePreview::PHONE.fit(full, 1.0));
     assert!(shell.resolve_drop(full.x + 1.0, phone.y + 10.0).is_none());
     assert_eq!(
         shell
@@ -62,7 +88,7 @@ fn the_preview_and_drop_targets_move_together_and_toggle_back() {
     shell.handle(Command::Run("page.previewLargePhone".into()));
     assert_eq!(
         region(&engine),
-        layout::PagePreview::LargePhone.fit(full, 1.0)
+        layout::PagePreview::LARGE_PHONE.fit(full, 1.0)
     );
     shell.handle(Command::Run("page.togglePreview".into()));
     assert_eq!(region(&engine), full);
@@ -126,7 +152,7 @@ fn preview_follows_applied_zoom_and_fits_the_resized_window() {
     let full = region(&engine);
     shell.handle(Command::Run("page.previewTablet".into()));
     let tablet = region(&engine);
-    assert_eq!(tablet, layout::PagePreview::Tablet.fit(full, 1.0));
+    assert_eq!(tablet, layout::PagePreview::TABLET.fit(full, 1.0));
     shell.handle(Command::Run("zoom.in".into()));
     let (_, scale, request) = engine.last_zoom_request();
     assert_eq!(region(&engine), tablet);
@@ -138,13 +164,13 @@ fn preview_follows_applied_zoom_and_fits_the_resized_window() {
     }));
     assert_eq!(
         region(&engine),
-        layout::PagePreview::Tablet.fit(full, scale)
+        layout::PagePreview::TABLET.fit(full, scale)
     );
     shell.handle(Command::Engine(EngineEvent::ZoomGesture {
         id,
         scale: 1.25,
     }));
-    assert_eq!(region(&engine), layout::PagePreview::Tablet.fit(full, 1.25));
+    assert_eq!(region(&engine), layout::PagePreview::TABLET.fit(full, 1.25));
     shell.handle(Command::SetWindowSize(Size::new(800.0, 600.0)));
     let small = region(&engine);
     shell.handle(Command::Run("page.togglePreview".into()));
@@ -171,6 +197,6 @@ fn a_refused_layout_or_a_browser_page_cannot_change_a_preview() {
     );
     assert_eq!(
         shell.items.tab(id).unwrap().page_preview,
-        Some(layout::PagePreview::Phone)
+        Some(layout::PagePreview::PHONE)
     );
 }

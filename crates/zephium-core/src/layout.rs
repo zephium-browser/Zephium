@@ -92,26 +92,51 @@ pub struct Layout {
 
 /// A tab-local viewport in CSS pixels. It never changes the site's zoom.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PagePreview {
-    Phone,
-    LargePhone,
-    Tablet,
+pub struct PagePreview {
+    width: u16,
+    height: u16,
 }
 
 impl PagePreview {
+    pub const PHONE: Self = Self {
+        width: 390,
+        height: 844,
+    };
+    pub const LARGE_PHONE: Self = Self {
+        width: 412,
+        height: 915,
+    };
+    pub const TABLET: Self = Self {
+        width: 768,
+        height: 1024,
+    };
+
+    /// One setting for both dimensions so the shortcut never applies half an edit.
+    pub fn from_setting(value: &str) -> Option<Self> {
+        fn pixels(raw: &str) -> Option<u16> {
+            if raw.len() > 4
+                || raw.starts_with('0')
+                || !raw.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return None;
+            }
+            raw.parse().ok()
+        }
+        let (width, height) = value.split_once('x')?;
+        Some(Self {
+            width: pixels(width)?,
+            height: pixels(height)?,
+        })
+    }
+
     /// Keep each dimension that fits, even when the window is too short
     /// for the whole device. The sidebar and title band stay outside it.
     pub fn fit(self, region: Rect, zoom: f64) -> Rect {
         if !zoom.is_finite() || zoom <= 0.0 {
             return region;
         }
-        let (width, height) = match self {
-            Self::Phone => (390.0, 844.0),
-            Self::LargePhone => (412.0, 915.0),
-            Self::Tablet => (768.0, 1024.0),
-        };
-        let width = region.width.min(width * zoom);
-        let height = region.height.min(height * zoom);
+        let width = region.width.min(f64::from(self.width) * zoom);
+        let height = region.height.min(f64::from(self.height) * zoom);
         Rect::new(
             region.x + (region.width - width) / 2.0,
             region.y + (region.height - height) / 2.0,
@@ -202,19 +227,19 @@ mod tests {
     fn preview_centers_css_pixels_in_the_page_at_the_applied_zoom() {
         let region = Rect::new(256.0, 8.0, 1216.0, 1344.0);
         assert_eq!(
-            PagePreview::Phone.fit(region, 1.0),
+            PagePreview::PHONE.fit(region, 1.0),
             Rect::new(669.0, 258.0, 390.0, 844.0)
         );
         assert_eq!(
-            PagePreview::LargePhone.fit(region, 1.25),
+            PagePreview::LARGE_PHONE.fit(region, 1.25),
             Rect::new(606.5, 108.125, 515.0, 1143.75)
         );
         assert_eq!(
-            PagePreview::Tablet.fit(region, 1.0),
+            PagePreview::TABLET.fit(region, 1.0),
             Rect::new(480.0, 168.0, 768.0, 1024.0)
         );
         for zoom in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            assert_eq!(PagePreview::Phone.fit(region, zoom), region);
+            assert_eq!(PagePreview::PHONE.fit(region, zoom), region);
         }
     }
 
@@ -222,11 +247,11 @@ mod tests {
     fn preview_never_expands_a_small_window_or_scales_away_its_width() {
         let short = Rect::new(8.0, 8.0, 800.0, 600.0);
         assert_eq!(
-            PagePreview::Phone.fit(short, 1.0),
+            PagePreview::PHONE.fit(short, 1.0),
             Rect::new(213.0, 8.0, 390.0, 600.0)
         );
         let narrow = Rect::new(256.0, 8.0, 320.0, 500.0);
-        assert_eq!(PagePreview::Tablet.fit(narrow, 1.0), narrow);
+        assert_eq!(PagePreview::TABLET.fit(narrow, 1.0), narrow);
     }
 
     #[test]

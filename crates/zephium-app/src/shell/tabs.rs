@@ -80,6 +80,7 @@ pub(super) struct TabPreferences {
     /// the default; a link no mini window can take still opens as a tab.
     pub(super) external_mini: bool,
     pub(super) archive_after: ArchiveAfter,
+    pub(super) preview_size: layout::PagePreview,
     pub(super) after_close: AfterClose,
     /// Opening an address already open in this space goes to that tab.
     pub(super) switch_to_open: bool,
@@ -102,6 +103,7 @@ impl Default for TabPreferences {
             external_position: None,
             external_mini: true,
             archive_after: ArchiveAfter::default(),
+            preview_size: layout::PagePreview::PHONE,
             after_close: AfterClose::default(),
             switch_to_open: true,
             automatic_pip: true,
@@ -133,6 +135,7 @@ impl TabPreferences {
             "tabs.new-page",
             "tabs.external-position",
             "tabs.archive",
+            "tabs.preview-size",
         ] {
             if let Some(value) = store.app_setting(key) {
                 preferences.apply(key, &value);
@@ -180,6 +183,11 @@ impl TabPreferences {
             ("tabs.external-position", "mini") => {
                 self.external_position = None;
                 self.external_mini = true;
+            }
+            ("tabs.preview-size", size) => {
+                if let Some(preview) = layout::PagePreview::from_setting(size) {
+                    self.preview_size = preview;
+                }
             }
             ("tabs.archive", "never") => self.archive_after = ArchiveAfter::Never,
             ("tabs.archive", "12h") => self.archive_after = ArchiveAfter::HalfDay,
