@@ -8,14 +8,24 @@ import type {
 import { commands } from "$shared/ipc/bindings";
 
 const SEARCH_DEBOUNCE_MS = 160;
-
-function boundedQuery(value: string) {
-  // Native bookmark searches accept up to 512 UTF-8 bytes.
-  const { read } = new TextEncoder().encodeInto(value, new Uint8Array(512));
-  return value.slice(0, read);
-}
+/** Native bounds a search query by its UTF-8 length (MAX_QUERY_BYTES). */
+const MAX_QUERY_BYTES = 512;
 /** An index past any folder's end: native places the bookmark last. */
 const APPEND = 0xffff_ffff;
+
+/** Cuts `value` to the byte bound native enforces, keeping whole characters. */
+function clipQuery(value: string): string {
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  let kept = "";
+  for (const char of value) {
+    const size = encoder.encode(char).length;
+    if (bytes + size > MAX_QUERY_BYTES) break;
+    bytes += size;
+    kept += char;
+  }
+  return kept;
+}
 
 /** One profile's Bookmarks panel: the folder in view, or search results, and
  *  the writes made from it. Native owns the tree; every change is read back. */
@@ -95,7 +105,7 @@ export class BookmarksSession {
   /** The first view: a search already in the field seeds its request, so the
    *  panel never shows the unfiltered list first. */
   start(query: string) {
-    const initial = boundedQuery(query);
+    const initial = clipQuery(query);
     if (!initial.trim()) return this.open(null);
     clearTimeout(this.searchTimer);
     this.query = initial;
@@ -118,7 +128,7 @@ export class BookmarksSession {
 
   search(value: string) {
     this.reads += 1;
-    this.query = boundedQuery(value);
+    this.query = clipQuery(value);
     clearTimeout(this.searchTimer);
     if (!this.searching) {
       void this.read({ kind: "list", folder: this.folder });

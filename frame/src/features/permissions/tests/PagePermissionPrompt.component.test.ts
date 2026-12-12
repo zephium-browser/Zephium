@@ -145,3 +145,15 @@ test("the card leaves keys and focus with whatever else has them", async () => {
   expect(native.respond).not.toHaveBeenCalled();
   field.remove();
 });
+
+test("the applying note speaks from a region that is already there", async () => {
+  const idle = await render(PagePermissionPrompt, { prompt: prompt(true) });
+  const region = idle.getByRole("status");
+  await expect.element(region).toBeInTheDocument();
+  expect(region.element().textContent?.trim()).toBe("");
+  idle.unmount();
+
+  native.busy = true;
+  const applying = await render(PagePermissionPrompt, { prompt: prompt(true) });
+  await expect.element(applying.getByRole("status")).toHaveTextContent("Saving…");
+});
