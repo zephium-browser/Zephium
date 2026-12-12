@@ -1406,6 +1406,7 @@
   "note_read_only_body": "Ela não é texto UTF-8 simples. Ela permanece intacta na sua pasta de notas.",
   "note_too_large": "Esta nota é grande demais para abrir aqui",
   "note_too_large_body": "Abra-a na sua pasta de notas com outro app.",
+  "note_trash_unconfirmed": "Não foi possível confirmar se a nota foi movida para Excluídas recentemente.",
   "note_trashed": "Esta nota está em Excluídas recentemente",
   "note_open_failed": "Não foi possível abrir esta nota",
   "note_unavailable": "As notas não estão disponíveis agora",

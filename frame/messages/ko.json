@@ -1406,6 +1406,7 @@
   "note_read_only_body": "UTF-8 일반 텍스트가 아니에요. 메모 폴더에 그대로 보관돼요.",
   "note_too_large": "이 메모는 여기에서 열기에 너무 커요",
   "note_too_large_body": "메모 폴더에서 다른 앱으로 여세요.",
+  "note_trash_unconfirmed": "메모가 최근 삭제된 항목으로 이동했는지 확인할 수 없어요.",
   "note_trashed": "이 메모는 최근 삭제된 항목에 있어요",
   "note_open_failed": "이 메모를 열 수 없었어요",
   "note_unavailable": "지금은 메모를 사용할 수 없어요",

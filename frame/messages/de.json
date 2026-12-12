@@ -1406,6 +1406,7 @@
   "note_read_only_body": "Sie ist kein einfacher UTF-8-Text. Sie bleibt in deinem Notizordner unberührt.",
   "note_too_large": "Diese Notiz ist zu groß, um sie hier zu öffnen",
   "note_too_large_body": "Öffne sie aus deinem Notizordner mit einer anderen App.",
+  "note_trash_unconfirmed": "Das Löschen dieser Notiz konnte nicht bestätigt werden.",
   "note_trashed": "Diese Notiz befindet sich in Zuletzt gelöscht",
   "note_open_failed": "Diese Notiz konnte nicht geöffnet werden",
   "note_unavailable": "Notizen sind im Moment nicht verfügbar",

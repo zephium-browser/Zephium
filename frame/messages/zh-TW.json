@@ -1406,6 +1406,7 @@
   "note_read_only_body": "它不是純 UTF-8 文字。它會保持原樣，留在你的備忘錄資料夾中。",
   "note_too_large": "此備忘錄太大，無法在這裡開啟",
   "note_too_large_body": "請用其他 App 從你的備忘錄資料夾開啟。",
+  "note_trash_unconfirmed": "無法確認備忘錄是否已移至「最近刪除的項目」。",
   "note_trashed": "這則備忘錄位於最近刪除的項目中",
   "note_open_failed": "無法開啟此備忘錄",
   "note_unavailable": "備忘錄目前無法使用",

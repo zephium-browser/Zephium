@@ -1406,6 +1406,7 @@
   "note_read_only_body": "プレーンなUTF-8テキストではありません。メモのフォルダ内で、そのまま残ります。",
   "note_too_large": "このメモは大きすぎて、ここでは開けません",
   "note_too_large_body": "メモのフォルダから、別のアプリで開いてください。",
+  "note_trash_unconfirmed": "メモが「最近削除した項目」に移動したか確認できませんでした。",
   "note_trashed": "このメモは最近削除した項目にあります",
   "note_open_failed": "このメモを開けませんでした",
   "note_unavailable": "現在、メモは利用できません",

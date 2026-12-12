@@ -1406,6 +1406,7 @@
   "note_read_only_body": "它不是纯 UTF-8 文本。它会保持不变，保存在你的备忘录文件夹中。",
   "note_too_large": "此备忘录过大，无法在此打开",
   "note_too_large_body": "请在备忘录文件夹中用其他 App 打开。",
+  "note_trash_unconfirmed": "无法确认备忘录是否已移至“最近删除”。",
   "note_trashed": "此备忘录位于“最近删除”中",
   "note_open_failed": "无法打开此备忘录",
   "note_unavailable": "备忘录暂时不可用",

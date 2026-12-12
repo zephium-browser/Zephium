@@ -1406,6 +1406,7 @@
   "note_read_only_body": "No es texto UTF-8 simple. Se mantiene intacta en la carpeta de notas.",
   "note_too_large": "Esta nota es demasiado grande para abrirla aquí",
   "note_too_large_body": "Ábrela desde la carpeta de notas con otra app.",
+  "note_trash_unconfirmed": "No se pudo confirmar si la nota se movió a Eliminadas recientemente.",
   "note_trashed": "Esta nota está en Eliminadas recientemente",
   "note_open_failed": "No se pudo abrir esta nota",
   "note_unavailable": "Las notas no están disponibles ahora mismo",

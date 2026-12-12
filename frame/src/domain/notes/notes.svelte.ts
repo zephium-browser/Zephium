@@ -1,4 +1,4 @@
-import { SvelteMap } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type {
   NoteCall,
   NoteError,
@@ -85,6 +85,8 @@ export class NoteSession {
   notice = $state.raw<NoteNotice | null>(null);
   /** Why the chosen note could not be opened, when it could not. */
   openError = $state<NoteError | null>(null);
+  trashUnconfirmed = $state<string | null>(null);
+  #trashing = new SvelteSet<string>();
   backlinks = $state.raw<NoteSummary[]>([]);
   /** Increments when link targets may resolve differently. */
   linksRevision = $state(0);
@@ -191,6 +193,8 @@ export class NoteSession {
   stop(): void {
     this.#active = false;
     ++this.#epoch;
+    this.#trashing.clear();
+    this.trashUnconfirmed = null;
     ++this.#listing;
     clearTimeout(this.#refreshTimer);
     clearTimeout(this.#searchTimer);
@@ -413,7 +417,7 @@ export class NoteSession {
     if (!(await this.settle())) return false;
     if (this.note !== note && this.note?.id !== note.id) return true;
     const id = this.note?.id;
-    const empty = id && note.editable && blank(this.#read());
+    const empty = id && !this.#trashing.has(id) && note.editable && blank(this.#read());
     this.#release();
     // An emptied note is not worth a file; it goes where deleted notes go.
     if (empty) {
@@ -425,7 +429,7 @@ export class NoteSession {
 
   async open(id: string): Promise<boolean> {
     if (this.note?.id === id) return true;
-    if (!(await this.close())) return false;
+    if (this.#trashing.has(id) || !(await this.close())) return false;
     const epoch = this.#epoch;
     const document = this.#document;
     const result = await this.#call({ kind: "get", id });
@@ -775,19 +779,45 @@ export class NoteSession {
     this.#upsert(result.summary);
   }
 
+  trashPending(id: string | null): boolean {
+    return id !== null && this.#trashing.has(id);
+  }
+
   async moveToTrash(id: string): Promise<boolean> {
-    const title =
-      this.items.find((item) => item.id === id)?.title ?? this.note?.summary?.title ?? "";
-    if (this.note?.id === id) {
-      if (!(await this.flush())) return false;
-      this.#release();
+    if (this.#trashing.has(id)) return false;
+    const epoch = this.#epoch;
+    this.#trashing.add(id);
+    if (this.trashUnconfirmed === id) this.trashUnconfirmed = null;
+    try {
+      if (this.note?.id === id) {
+        const document = this.#document;
+        if (!(await this.flush()) || epoch !== this.#epoch || document !== this.#document)
+          return false;
+      }
+      const result = await this.#call({ kind: "trash", id });
+      if (epoch !== this.#epoch) return false;
+      let summary = result.kind === "applied" ? result.summary : null;
+      if (result.kind === "error" && result.error === "outcome_unknown") {
+        // The move may have completed before the reply was lost. Read it back once.
+        const check = await this.#call({ kind: "get", id });
+        if (epoch !== this.#epoch) return false;
+        if (check.kind === "record") summary = check.record.summary;
+      }
+      if (!summary?.trashed || summary.id !== id) {
+        this.trashUnconfirmed = id;
+        return false;
+      }
+      if (this.note?.id === id && this.saveState === "saved") this.#release();
+      if (this.trash) this.#scheduleRefresh(0);
+      else {
+        this.items = this.items.filter((item) => item.id !== id);
+        this.#listEdits++;
+      }
+      this.#notify({ kind: "trashed", id, title: summary.title, at: Date.now() });
+      return true;
+    } finally {
+      if (epoch === this.#epoch) this.#trashing.delete(id);
     }
-    const result = await this.#call({ kind: "trash", id });
-    if (result.kind !== "applied") return false;
-    this.items = this.items.filter((item) => item.id !== id);
-    this.#listEdits++;
-    this.#notify({ kind: "trashed", id, title, at: Date.now() });
-    return true;
   }
 
   async restore(id: string): Promise<boolean> {
