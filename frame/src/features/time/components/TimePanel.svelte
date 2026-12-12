@@ -139,6 +139,7 @@
     />
 
     <FocusCard
+      {profile}
       suggestions={(report?.sites ?? []).map((entry) => ({ site: entry.site, icon: entry.icon }))}
     />
 

@@ -635,7 +635,10 @@
             loadingLabel={m.surface_loading()}
             failureLabel={m.surface_render_failed()}
             retryLabel={m.surface_retry()}
-            >{#snippet children(View)}<View site={focus.cover() ?? ""} />{/snippet}</LazyView
+            >{#snippet children(View)}<View
+                site={focus.cover() ?? ""}
+                profile={tabs.profile()?.id ?? "unbound"}
+              />{/snippet}</LazyView
           >
         </div>
       </main>

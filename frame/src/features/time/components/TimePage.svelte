@@ -311,6 +311,7 @@
           <aside class="side">
             <FocusCard
               size="page"
+              {profile}
               onmanage={() =>
                 shutSection?.scrollIntoView({
                   behavior: reducedMotion() ? "instant" : "smooth",
