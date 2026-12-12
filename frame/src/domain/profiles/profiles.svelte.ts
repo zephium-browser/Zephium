@@ -89,8 +89,12 @@ export const create = async (name: string, avatar: AvatarDraft, andSwitch = fals
   // the profile itself was inserted and projected before that.
   return applied(result) || result.outcome === "deferred";
 };
-export const switchTo = async (id: string) =>
-  applied(await settle(commands.profilesSwitch(id), 8000));
+export const switchTo = async (id: string) => {
+  const result = await settle(commands.profilesSwitch(id), 8000);
+  // A switch asked for while a browser page shows is queued for that page to
+  // return first; native reports the queue as deferred, then switches.
+  return applied(result) || result.outcome === "deferred";
+};
 export const rename = async (id: string, name: string) =>
   applied(await settle(commands.profilesRename(id, name)));
 export const setAvatar = async (id: string, avatar: AvatarDraft) =>
