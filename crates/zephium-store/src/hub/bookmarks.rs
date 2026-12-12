@@ -481,12 +481,9 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
             if words.is_empty() && url.is_none() && title.is_none() {
                 return Ok(Ok(BookmarkReply::Entries(Vec::new())));
             }
-            // Words match links, as a search does; an exact title can name a
-            // folder too.
+            // Words match a folder's title too, as Chrome searches folders
+            // and links alike; an exact title can name a folder as well.
             let mut clauses = String::new();
-            if !words.is_empty() || url.is_some() {
-                clauses.push_str(" AND b.url IS NOT NULL");
-            }
             let mut values: Vec<String> = Vec::new();
             for word in words {
                 values.push(word);
@@ -1891,6 +1888,50 @@ mod tests {
                 (Some(folder), "Inside"),
                 (Some(folder), "Second"),
             ]
+        );
+    }
+
+    #[test]
+    fn a_search_finds_folders_by_title_as_chrome_does() {
+        let (mut hub, profile) = hub();
+        let folder = added(hub.bookmarks(
+            profile,
+            BookmarkRequest::AddFolder {
+                parent: None,
+                title: "Rust Docs".into(),
+            },
+        ));
+        let page = added(hub.bookmarks(profile, link(None, "Rust", "https://rust.example/")));
+        let found = |hub: &mut Hub, request| match hub.bookmarks(profile, request) {
+            BookmarkReply::Entries(entries) => entries
+                .into_iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>(),
+            other => panic!("expected entries, got {other:?}"),
+        };
+        let mut words = found(
+            &mut hub,
+            BookmarkRequest::Find {
+                query: Some("rust".into()),
+                url: None,
+                title: None,
+            },
+        );
+        words.sort();
+        let mut expected = vec![folder, page];
+        expected.sort();
+        assert_eq!(words, expected);
+        // An address still names only a link.
+        assert_eq!(
+            found(
+                &mut hub,
+                BookmarkRequest::Find {
+                    query: None,
+                    url: Some("https://rust.example/".into()),
+                    title: None,
+                }
+            ),
+            vec![page]
         );
     }
 }
