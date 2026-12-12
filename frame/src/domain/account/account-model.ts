@@ -16,8 +16,10 @@ export const stagedAvatarUrl = (token: string) =>
 /** One or two letters for the avatar, from the name or else the address. */
 export function initials(email: string | null | undefined, name?: string | null): string {
   const words = (name ?? "").trim().split(/\s+/u).filter(Boolean);
-  if (words.length >= 2) return (words[0]![0]! + words.at(-1)![0]!).toUpperCase();
-  if (words.length === 1) return words[0]![0]!.toUpperCase();
+  // Whole code points: an emoji or other astral letter must not be cut in half.
+  const first = (word: string) => [...word][0] ?? "";
+  if (words.length >= 2) return (first(words[0]!) + first(words.at(-1)!)).toUpperCase();
+  if (words.length === 1) return first(words[0]!).toUpperCase();
   const local = (email ?? "").split("@")[0] ?? "";
   const letter = [...local].find((c) => /\p{L}|\p{N}/u.test(c));
   return letter ? letter.toUpperCase() : "";

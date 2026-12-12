@@ -51,6 +51,8 @@
 
   const uid = $props.id();
   let leaving = $state(false);
+  let hovered = $state(false);
+  let focused = $state(false);
 
   function leave() {
     if (leaving) return;
@@ -63,6 +65,15 @@
     action.onclick();
     if (action.dismisses) leave();
   }
+
+  // The draining hairline is also the card's clock, and reduced motion does
+  // not draw it. Time the passing notice out here so it still leaves (and is
+  // still acknowledged) for someone who asked for less motion.
+  $effect(() => {
+    if (!(expires > 0) || !ondismiss || !reducedMotion() || hovered || focused) return;
+    const timer = setTimeout(leave, expires);
+    return () => clearTimeout(timer);
+  });
 </script>
 
 {#if variant === "pill"}
@@ -81,7 +92,17 @@
     <span class="pill-label">{title}</span>
   </button>
 {:else}
-  <div class="sidebar-card" data-variant="card" class:leaving role="group" aria-labelledby={uid}>
+  <div
+    class="sidebar-card"
+    data-variant="card"
+    class:leaving
+    onpointerenter={() => (hovered = true)}
+    onpointerleave={() => (hovered = false)}
+    onfocusin={() => (focused = true)}
+    onfocusout={() => (focused = false)}
+    role="group"
+    aria-labelledby={uid}
+  >
     <div class="head">
       <div class="copy">
         <strong id={uid}>{title}</strong>
@@ -353,6 +374,18 @@
       animation: none;
       opacity: 0.6;
     }
+  }
+
+  /* Zephium's own switch asks for the same, on a system that leaves motion on. */
+  :global(:root[data-reduce-motion="true"]) .sidebar-card,
+  :global(:root[data-reduce-motion="true"]) .sidebar-card.leaving {
+    animation: none;
+    transition: none;
+  }
+
+  :global(:root[data-reduce-motion="true"]) .orbit {
+    animation: none;
+    opacity: 0.6;
   }
 
   @media (forced-colors: active) {

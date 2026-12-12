@@ -392,6 +392,26 @@ fn http_failures_classify_without_provider_text() {
 }
 
 #[test]
+fn a_request_timeout_is_a_retryable_provider_wait_not_a_bad_request() {
+    // A 408 says the server gave up waiting, not that the request was
+    // malformed: Cloud reads it with the server errors, and the retry loop
+    // repeats only a rate limit or an overload.
+    let error = classify(StatusCode::REQUEST_TIMEOUT, b"");
+    assert_eq!(error, WorkModelError::Overloaded);
+    let mut headers = HeaderMap::new();
+    headers.insert(RETRY_AFTER, HeaderValue::from_static("7"));
+    let failed = Failure {
+        error,
+        retry_after: retry_after(&headers),
+    };
+    assert_eq!(failed.retry_wait(0), Some(Duration::from_secs(7)));
+    assert_eq!(
+        Failure::retryable(classify(StatusCode::BAD_REQUEST, b"")).retry_wait(0),
+        None
+    );
+}
+
+#[test]
 fn cost_follows_the_catalog_price_and_search_fees() {
     let client = LeadClient::new(
         LeadTarget::direct(WorkModelProvider::Anthropic).unwrap(),

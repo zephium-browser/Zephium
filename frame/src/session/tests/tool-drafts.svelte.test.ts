@@ -27,4 +27,20 @@ describe("shared tool views with independent session state", () => {
     expect(toolSession("in-use", "notes").draft).toBe("Still being written");
     expect(toolSession("other-0", "notes").draft).toBe("");
   });
+  it("keeps a character whole at a field's bound", () => {
+    const state = toolSession("bounds", "ai");
+    editTool(state, {
+      draft: "a".repeat(16383) + "😀",
+      query: "a".repeat(1023) + "😀",
+      title: "a".repeat(255) + "😀",
+      filter: "a".repeat(31) + "😀",
+    });
+    expect(state.draft).toBe("a".repeat(16383));
+    expect(state.query).toBe("a".repeat(1023));
+    expect(state.title).toBe("a".repeat(255));
+    expect(state.filter).toBe("a".repeat(31));
+    // A character that fits is kept whole.
+    editTool(state, { draft: "a".repeat(16382) + "😀" });
+    expect(state.draft).toBe("a".repeat(16382) + "😀");
+  });
 });

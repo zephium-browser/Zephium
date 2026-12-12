@@ -40,5 +40,5 @@ const MARKS: Readonly<Record<string, BrandArt>> = {
 /** A browser's own mark, by the id an import source reports. A browser this
  *  build has no artwork for gets none, never another brand's. */
 export function browserMark(id: string): BrandArt | null {
-  return MARKS[id] ?? null;
+  return Object.hasOwn(MARKS, id) ? (MARKS[id] ?? null) : null;
 }
