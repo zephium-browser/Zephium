@@ -172,9 +172,11 @@ export function normalizeSite(input: string): string | null {
   try {
     const url = new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    let host = url.hostname.replace(/\.$/u, "");
+    let host = url.hostname.replace(/\.+$/u, "");
     if (host.startsWith("[") || /^\d+(\.\d+){3}$/u.test(host)) return null;
-    if (host.startsWith("www.")) host = host.slice(4);
+    // Native admits a stored site only when it is already in this form, so
+    // every leading `www.` goes, not just the first.
+    while (host.startsWith("www.")) host = host.slice(4);
     return host.includes(".") && host.length <= 253 ? host : null;
   } catch {
     return null;
