@@ -80,6 +80,8 @@ test("axis ticks step in human amounts and include zero unless asked not to", ()
   expect(axisTicks(0, 0)).toEqual([0]);
   expect(axisTicks(120, 150, 4, false)).toEqual([120, 130, 140, 150]);
   expect(durationTicks(0, 5000)).toEqual([0, 1800, 3600, 5400]);
+  // The top tick is at or above the largest value: 21 s reads up to 30 s.
+  expect(durationTicks(0, 21)).toEqual([0, 10, 20, 30]);
   expect(tickLabel(40_000)).toBe("40K");
   expect(tickLabel(3600, { format: "duration" })).toBe("1h");
   expect(tickLabel(1500, { format: "money", currency: "USD" })).toBe("$1.5K");

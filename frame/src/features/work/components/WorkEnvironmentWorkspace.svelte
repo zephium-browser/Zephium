@@ -820,6 +820,8 @@
     return () => window.removeEventListener("zephium:work-tool", toolAsked);
   });
   let attachKind = $state<AttachKind>("tabs");
+  // Reopening the panel or swapping toolbars mounts a new form, even for the same kind.
+  const attachmentForm = $derived({ panel, kind: attachKind, aiEnabled });
   let objectivePending = $state(false);
   let composerElement = $state<HTMLElement>();
   let composerSurface = $state<HTMLElement>();
@@ -930,6 +932,9 @@
     }
   }
   const snapshot = $derived(session.snapshot);
+  const pickerWork = $derived(snapshot?.id);
+  // An outgoing picker can stay mounted until the panel animation finishes.
+  const pickerScope = $derived({ panel, attachKind, aiEnabled, pickerWork });
   provideLeadLook(() => session.snapshot?.id);
   // A resource that is neither a note nor a file is one of the person's objects: read it.
   $effect(() => {
@@ -2008,14 +2013,18 @@
     });
   });
   async function attach(ids: string[]) {
+    const current = session.captureWork();
     for (const tab of ids) {
+      if (!current()) return;
       if (!tabs.some((candidate) => candidate.id === tab)) continue;
       if (!(await session.edit({ kind: "add", reference: { kind: "browser", tab }, area: null })))
         break;
     }
   }
   async function attachResources(ids: string[]) {
+    const current = session.captureWork();
     for (const resource of ids) {
+      if (!current()) return false;
       if (
         snapshot?.elements.some(
           (e) => e.reference.kind === "resource" && e.reference.resource === resource,
@@ -2029,9 +2038,15 @@
           area: null,
         }))
       )
-        break;
+        return false;
     }
-    panel = null;
+    return current();
+  }
+  async function closeAfterPlacement(placement: Promise<boolean>) {
+    const form = attachmentForm;
+    const placed = await placement;
+    if (placed && form === attachmentForm) panel = null;
+    return placed;
   }
   /** A new note joins the canvas and opens over it, ready to write in. */
   async function createNote() {
@@ -2449,20 +2464,9 @@
     bind:kind={attachKind}
     {busy}
     folderPending={placing.folderPending}
-    onaddlink={(raw: string) =>
-      placing.addLink(raw).then((placed) => {
-        if (placed) panel = null;
-        return placed;
-      })}
-    onaddfolder={(path: string) =>
-      placing.addFolder(path).then((placed) => {
-        if (placed) panel = null;
-        return placed;
-      })}
-    onchoosefolder={() =>
-      void placing.chooseFolder().then((placed) => {
-        if (placed) panel = null;
-      })}
+    onaddlink={(raw: string) => closeAfterPlacement(placing.addLink(raw))}
+    onaddfolder={(path: string) => closeAfterPlacement(placing.addFolder(path))}
+    onchoosefolder={() => void closeAfterPlacement(placing.chooseFolder())}
     >{#snippet picker()}<WorkTabPicker
         {tabs}
         {openTabs}
@@ -2477,11 +2481,12 @@
       />{/snippet}{#snippet media(kind: "document" | "image")}<WorkMediaPicker
         profile={session.profile}
         {kind}
+        scope={() => pickerScope}
         attachedIds={snapshot?.elements.flatMap((element) =>
           element.reference.kind === "resource" ? [element.reference.resource] : [],
         ) ?? []}
         pending={busy}
-        onattach={(ids) => void attachResources(ids)}
+        onattach={(ids) => void closeAfterPlacement(attachResources(ids))}
       />{/snippet}</AttachPanel
   >{/snippet}
 {#snippet notesList(back: () => void)}{#if notes}<NotePanel

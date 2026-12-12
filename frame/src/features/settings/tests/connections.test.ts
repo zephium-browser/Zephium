@@ -33,6 +33,17 @@ describe("the server form", () => {
     ]);
   });
 
+  test("a quoted path keeps its separators even without a drive letter", () => {
+    expect(splitCommand(String.raw`"bin\tools\server.exe" --headless`)).toEqual([
+      String.raw`bin\tools\server.exe`,
+      "--headless",
+    ]);
+    expect(splitCommand(String.raw`"\$HOME"`)).toEqual(["$HOME"]);
+    expect(splitCommand(String.raw`"a\ b"`)).toEqual([String.raw`a\ b`]);
+    expect(splitCommand(String.raw`"a\"b"`)).toEqual([`a"b`]);
+    expect(splitCommand(String.raw`"a\\b"`)).toEqual([String.raw`a\b`]);
+  });
+
   test("command lines split and join the way a shell reads them", () => {
     expect(splitCommand(`npx -y "@scope/server" ~/My\\ Files 'a b'`)).toEqual([
       "npx",

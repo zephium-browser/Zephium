@@ -152,9 +152,15 @@ export function sidebarDisplayUnits(
   const ids = new Set<string>();
   const members: SidebarTabEntry[] = [];
   let insertionIndex = entries.length;
+  let parent: string | null | undefined;
   for (const id of splitGroup.members) {
     const member = positions.get(id);
     if (member === undefined || ids.has(id)) return [...entries];
+    // A split is drawn as one row, so its members must share one place in
+    // the tree: grouping across folders would draw a tab inside a folder it
+    // does not belong to, and folding that folder would hide it.
+    if (parent !== undefined && member.entry.node.parent_id !== parent) return [...entries];
+    parent = member.entry.node.parent_id;
     ids.add(id);
     members.push(member.entry);
     insertionIndex = Math.min(insertionIndex, member.index);

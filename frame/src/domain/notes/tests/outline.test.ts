@@ -51,3 +51,27 @@ test("heading emphasis preserves identifiers, long link labels and literal runs"
   expect(outline("# _outer _inner_ tail_").heading).toBe("outer inner tail");
   expect(outline("# [Guide](https://example.test/" + "a".repeat(800) + ")").heading).toBe("Guide");
 });
+
+test("a setext heading underlines the title too", () => {
+  expect(outline("Trip\n=====\n\nBook the train.")).toEqual({
+    heading: "Trip",
+    preview: "Book the train.",
+  });
+  expect(outline("Trip *planning*\r\n---\r\n\r\nBook the train.")).toEqual({
+    heading: "Trip planning",
+    preview: "Book the train.",
+  });
+});
+
+test("an underline after another block does not make it a title", () => {
+  expect(outline("- item\n---\n").heading).toBeNull();
+  expect(outline("> quote\n===\n").heading).toBeNull();
+  expect(outline("<div>\n---\n").heading).toBeNull();
+});
+
+test("setext indentation uses spaces and inline links can open a title", () => {
+  expect(outline("Trip\n\t===\n").heading).toBeNull();
+  expect(outline("Trip\n\u00a0===\n").heading).toBeNull();
+  expect(outline("<https://example.com>\n===\n").heading).not.toBeNull();
+  expect(outline("a".repeat(4000) + "\n===\n").heading).toHaveLength(720);
+});

@@ -154,6 +154,33 @@ test("a typed time shows what it will become and is kept on Enter", async () => 
     .toBe("16:30");
 });
 
+test("a typed time is kept when a day is picked", async () => {
+  await page.viewport(900, 800);
+  const profile = "00000000000000000000000087";
+  const server = await seed(profile);
+  const screen = await render(TaskHost, { profile, scope: "today" });
+
+  await screen.getByText("Renew the domain").hover();
+  await screen.getByRole("button", { name: "Schedule" }).last().click();
+  const time = screen.getByRole("textbox", { name: "Time" });
+  await time.click();
+  await userEvent.keyboard("4:30pm");
+
+  // Picking a day closes the panel, which keeps a typed time rather than
+  // discarding the hour the field already showed.
+  const day = addDays(today, 2);
+  document.querySelector<HTMLElement>(`.due-day[data-day="${day}"]`)!.click();
+  await expect
+    .poll(() => {
+      const record = [...server.records.values()].find(
+        (entry) => entry.draft.title === "Renew the domain",
+      );
+      const content = record?.draft.content;
+      return content?.kind === "task" ? [content.due_date, content.due_time] : undefined;
+    })
+    .toEqual([day, "16:30"]);
+});
+
 test("a task is dragged into place, and the keyboard can move it too", async () => {
   await page.viewport(900, 800);
   const profile = "00000000000000000000000086";

@@ -186,13 +186,21 @@ export function calculate(query: string, locale?: string): Calculation | null {
         (isFunction((token as { value: string }).value) ||
           isConstant((token as { value: string }).value))),
   );
-  if (!computes || !tokens.some((token) => token.kind === "number")) return null;
+  // A single number or word is a search, not a question: "2024" is a year and
+  // "e" is a letter. Constants and functions together are still arithmetic.
+  if (!computes || tokens.length === 1) return null;
   // "-5" is a number with a sign, not a sum to work out.
   if (tokens.length === 2 && "+-".includes(tokens[0]!.kind)) return null;
   const raw = parse(tokens);
   if (raw === null || !Number.isFinite(raw)) return null;
-  // Twelve significant digits hide binary noise: 0.1 + 0.2 is 0.3.
-  const value = Number(raw.toPrecision(12));
+  // Twelve significant digits hide binary noise: 0.1 + 0.2 is 0.3. Snap to
+  // them only when that is all the difference is - a few ulps - so an exact
+  // integer or a large answer's real fraction is never rounded away.
+  const rounded = Number(raw.toPrecision(12));
+  const value =
+    !Number.isInteger(raw) && Math.abs(rounded - raw) <= Math.abs(raw) * Number.EPSILON * 8
+      ? rounded
+      : raw;
   return {
     expression,
     value,
