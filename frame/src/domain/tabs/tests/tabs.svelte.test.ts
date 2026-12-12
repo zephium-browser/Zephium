@@ -211,6 +211,29 @@ describe("Svelte tab state lifecycle", () => {
     state.dispose();
   });
 
+  it("keeps a return that a newer tab delta passed", async () => {
+    const state = await import("../tabs.svelte");
+    await state.init();
+    const items = (value: number, tabs: TabView[], active: string | null): ItemsState => ({
+      projection_revision: revision(value),
+      profile: { id: "profile-a", name: "Personal", kind: "default" },
+      spaces: [spaceFixture("space-a", "Main")],
+      active_space_id: "space-a",
+      nodes: [],
+      tabs,
+      active,
+      split_group: null,
+    });
+    harness.listeners.items?.({ payload: items(3, [tab("a", 1), tab("b", 2)], "a") });
+    harness.listeners.tab?.({ payload: tab("b", 8, "Changed") });
+    harness.listeners.restore?.({
+      payload: items(7, [tab("a", 5, "Returned"), tab("b", 2)], "a"),
+    });
+    expect(state.tabs().find((candidate) => candidate.id === "a")?.title).toBe("Returned");
+    expect(state.tabs().find((candidate) => candidate.id === "b")?.title).toBe("Changed");
+    state.dispose();
+  });
+
   it("offers a split only where native would take one", async () => {
     const state = await import("../tabs.svelte");
     await state.init();
