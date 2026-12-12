@@ -29,6 +29,16 @@ test("a notice sits flush with the column's edges", async () => {
   flush(screen.getByRole("status").element(), screen.container);
 });
 
+test("a longer warning wraps within a narrow sidebar", async () => {
+  const screen = await render(SidebarNotice);
+  screen.container.style.width = "190px";
+  notices.show("Couldn’t confirm the tab reopened", "warning");
+  const status = screen.getByRole("status");
+  await expect.element(status).toHaveTextContent("Couldn’t confirm the tab reopened");
+  const text = status.element().querySelector<HTMLElement>(".text")!;
+  expect(text.scrollWidth).toBeLessThanOrEqual(text.clientWidth);
+});
+
 test("the way back to the private window sits flush with the column's edges", async () => {
   const screen = await render(PrivateReturn);
   const button = screen.getByRole("button", { name: /Back to private window/u });

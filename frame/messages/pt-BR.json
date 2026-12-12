@@ -3059,6 +3059,7 @@
   "download_dismiss": "Dispensar",
   "download_open_named": "Abrir {name}",
   "notice_link_copied": "Link copiado",
+  "notice_tab_reopen_unconfirmed": "Reabertura da guia não confirmada",
   "navigation_error_title": "Não é possível abrir {host}",
   "navigation_error_insecure_title": "{host} não tem uma conexão segura",
   "navigation_error_offline": "Você não está conectado à internet. Verifique o Wi-Fi ou a rede e tente de novo.",

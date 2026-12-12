@@ -3059,6 +3059,7 @@
   "download_dismiss": "Ausblenden",
   "download_open_named": "{name} öffnen",
   "notice_link_copied": "Link kopiert",
+  "notice_tab_reopen_unconfirmed": "Wiederöffnen nicht bestätigt",
   "navigation_error_title": "{host} kann nicht geöffnet werden",
   "navigation_error_insecure_title": "{host} ist keine sichere Verbindung",
   "navigation_error_offline": "Du bist nicht mit dem Internet verbunden. Prüfe dein WLAN oder dein Netzwerk und versuche es erneut.",

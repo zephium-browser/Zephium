@@ -3059,6 +3059,7 @@
   "download_dismiss": "닫기",
   "download_open_named": "{name} 열기",
   "notice_link_copied": "링크 복사됨",
+  "notice_tab_reopen_unconfirmed": "탭을 다시 열었는지 확인할 수 없어요",
   "navigation_error_title": "{host} 페이지를 열 수 없어요",
   "navigation_error_insecure_title": "{host} 연결은 안전하지 않아요",
   "navigation_error_offline": "인터넷에 연결되어 있지 않아요. Wi-Fi 또는 네트워크를 확인한 뒤 다시 시도하세요.",

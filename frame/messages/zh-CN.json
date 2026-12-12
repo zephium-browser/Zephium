@@ -3059,6 +3059,7 @@
   "download_dismiss": "忽略",
   "download_open_named": "打开 {name}",
   "notice_link_copied": "链接已拷贝",
+  "notice_tab_reopen_unconfirmed": "无法确认标签页是否已重新打开",
   "navigation_error_title": "无法打开 {host}",
   "navigation_error_insecure_title": "{host} 的连接不安全",
   "navigation_error_offline": "你未连接到互联网。请检查 Wi-Fi 或网络，然后重试。",

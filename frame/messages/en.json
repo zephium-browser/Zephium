@@ -3098,6 +3098,7 @@
   "download_dismiss": "Dismiss",
   "download_open_named": "Open {name}",
   "notice_link_copied": "Link copied",
+  "notice_tab_reopen_unconfirmed": "Couldn’t confirm the tab reopened",
   "navigation_error_title": "Can't open {host}",
   "navigation_error_insecure_title": "{host} isn't a secure connection",
   "navigation_error_offline": "You're not connected to the internet. Check your Wi-Fi or network, then try again.",

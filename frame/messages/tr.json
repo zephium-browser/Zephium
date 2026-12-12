@@ -3059,6 +3059,7 @@
   "download_dismiss": "Kapat",
   "download_open_named": "{name} dosyasını aç",
   "notice_link_copied": "Bağlantı kopyalandı",
+  "notice_tab_reopen_unconfirmed": "Sekmenin yeniden açıldığı doğrulanamadı",
   "navigation_error_title": "{host} açılamıyor",
   "navigation_error_insecure_title": "{host} güvenli bir bağlantı değil",
   "navigation_error_offline": "İnternete bağlı değilsiniz. Wi-Fi'nizi ya da ağınızı kontrol edip yeniden deneyin.",

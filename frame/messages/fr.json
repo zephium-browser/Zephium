@@ -3059,6 +3059,7 @@
   "download_dismiss": "Ignorer",
   "download_open_named": "Ouvrir {name}",
   "notice_link_copied": "Lien copié",
+  "notice_tab_reopen_unconfirmed": "Impossible de confirmer la réouverture de l’onglet",
   "navigation_error_title": "Impossible d’ouvrir {host}",
   "navigation_error_insecure_title": "La connexion à {host} n’est pas sécurisée",
   "navigation_error_offline": "Vous n’êtes pas connecté à Internet. Vérifiez votre Wi-Fi ou votre réseau, puis réessayez.",
