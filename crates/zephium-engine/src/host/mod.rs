@@ -187,6 +187,8 @@ struct Spare {
 struct ObservedView {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     automatic_pip_sequence: Rc<Cell<u64>>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    automatic_pip_return: automatic_pip::PendingReturn,
     // A tab left while its page was still leaving element fullscreen offers
     // its video once the page is out.
     #[cfg(any(target_os = "macos", target_os = "windows"))]

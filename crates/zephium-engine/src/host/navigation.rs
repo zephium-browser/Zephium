@@ -491,6 +491,21 @@ impl EngineHost {
                 url,
             },
         );
+        // A failed navigation can restore the page that still owns automatic PiP.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if self.views.get(&id).is_some_and(|view| {
+            view.automatic_pip_return.is_pending()
+                && navigation_callback_matches(
+                    &view.event_permit,
+                    &view.navigation,
+                    source_permit,
+                    source_navigation,
+                    epoch,
+                )
+                && view.automatic_pip_return.take_for(&view.navigation, epoch)
+        }) {
+            self.automatic_pip(id, false);
+        }
     }
 
     fn present_navigation_epoch(

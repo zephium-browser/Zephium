@@ -1,12 +1,42 @@
 //! The browser requests automatic video PiP on tab or app switches.
 use super::EngineHost;
 use crate::fullscreen::NativeFullscreen;
-use crate::navigation_epoch::NavigationEpochTracker;
+use crate::navigation_epoch::{NavigationEpoch, NavigationEpochTracker};
 use std::cell::Cell;
 use std::rc::Rc;
 use zephium_core::ids::ItemId;
 
 const SCRIPT: &str = include_str!("../platform/automatic_pip.js");
+
+// A provisional load can leave the video document in place. Remember only
+// which document needs a return. A leave must never survive a navigation.
+#[derive(Default)]
+pub(super) struct PendingReturn(Cell<Option<NavigationEpoch>>);
+
+impl PendingReturn {
+    fn target(&self, navigation: &NavigationEpochTracker, background: bool) -> Option<String> {
+        self.0.set(None);
+        if let Some((_, url)) = navigation.committed_snapshot() {
+            return Some(url);
+        }
+        if !background {
+            self.0.set(navigation.resident_media_epoch());
+        }
+        None
+    }
+
+    pub(super) fn is_pending(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    pub(super) fn take_for(
+        &self,
+        navigation: &NavigationEpochTracker,
+        epoch: NavigationEpoch,
+    ) -> bool {
+        navigation.current_committed() == Some(epoch) && self.0.take() == Some(epoch)
+    }
+}
 
 fn request_guard(
     permit: super::permits::EventPermit,
@@ -39,7 +69,10 @@ impl EngineHost {
             return;
         };
         view.automatic_pip_sequence.set(sequence);
-        let Some((_, url)) = view.navigation.committed_snapshot() else {
+        let Some(url) = view
+            .automatic_pip_return
+            .target(&view.navigation, background)
+        else {
             return;
         };
         if background
@@ -134,6 +167,71 @@ mod tests {
                 url: url.into(),
             });
         }
+    }
+
+    #[test]
+    fn a_provisional_return_waits_for_the_video_document_to_be_restored() {
+        for phase in [
+            NavigationEventPhase::Failed,
+            NavigationEventPhase::Cancelled,
+        ] {
+            let navigation = NavigationEpochTracker::new();
+            let pending = PendingReturn::default();
+            let video = "https://video.example/a";
+            let next = "https://other.example/b";
+            commit(&navigation, 1, video);
+            let visible = navigation.current_committed().unwrap();
+            navigation.begin(next).unwrap();
+            navigation.observe_navigation(&NavigationEvent {
+                id: NavigationId::from_raw(2),
+                phase: NavigationEventPhase::Started,
+                url: next.into(),
+            });
+            assert!(pending.target(&navigation, false).is_none());
+            assert!(!pending.take_for(&navigation, visible));
+            assert!(pending.is_pending());
+            navigation.observe_navigation(&NavigationEvent {
+                id: NavigationId::from_raw(2),
+                phase,
+                url: next.into(),
+            });
+            let restored = navigation.current_committed().unwrap();
+            assert_eq!(restored, visible);
+            assert!(pending.take_for(&navigation, restored));
+            assert_eq!(pending.target(&navigation, false).as_deref(), Some(video));
+            assert!(!pending.take_for(&navigation, restored));
+        }
+    }
+
+    #[test]
+    fn a_return_cannot_follow_a_reload_or_override_a_newer_leave() {
+        let navigation = NavigationEpochTracker::new();
+        let pending = PendingReturn::default();
+        let video = "https://video.example/a";
+        commit(&navigation, 1, video);
+        navigation.begin(video).unwrap();
+        assert!(pending.target(&navigation, false).is_none());
+        for phase in [
+            NavigationEventPhase::Started,
+            NavigationEventPhase::Committed,
+        ] {
+            navigation.observe_navigation(&NavigationEvent {
+                id: NavigationId::from_raw(2),
+                phase,
+                url: video.into(),
+            });
+        }
+        let replacement = navigation.current_committed().unwrap();
+        assert!(!pending.take_for(&navigation, replacement));
+        assert!(!pending.is_pending());
+
+        let next = navigation.begin("https://other.example/b").unwrap();
+        assert!(pending.target(&navigation, false).is_none());
+        assert!(pending.target(&navigation, true).is_none());
+        assert!(!pending.is_pending());
+        assert!(navigation.fail_synchronous(next));
+        assert_eq!(navigation.current_committed(), Some(replacement));
+        assert!(!pending.take_for(&navigation, replacement));
     }
 
     #[test]
