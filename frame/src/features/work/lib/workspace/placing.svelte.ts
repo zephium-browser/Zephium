@@ -41,6 +41,18 @@ export function appendDroppedFile(draft: string, path: string): string {
   return !draft || /\s$/u.test(draft) ? draft + path : `${draft} ${path}`;
 }
 
+function pastedLink(text: string): string | null {
+  if (text.length > 4096 || !/^https:\/\/[^\s#]+$/iu.test(text)) return null;
+  try {
+    const url = new URL(text);
+    if (url.username || url.password || url.hostname.includes("%20") || url.href.length > 4096)
+      return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
 type Deps = {
   session: () => WorkEnvironmentSession;
   /** Something else is in flight: nothing new is placed meanwhile. */
@@ -199,14 +211,12 @@ export class CanvasPlacing {
   async pasteLink(event: ClipboardEvent) {
     const data = event.clipboardData;
     if (!data || data.files.length || this.#deps.busy()) return;
-    const text = data.getData("text/plain").trim();
-    if (text.length > 4096 || !/^https:\/\/[^\s#]+$/iu.test(text)) return;
-    const url = URL.parse(text);
-    if (!url || url.username || url.password || url.href.length > 4096) return;
+    const href = pastedLink(data.getData("text/plain").trim());
+    if (!href) return;
     event.preventDefault();
     const request = ++this.#paste;
     const here = this.#captureCanvas();
-    const placed = await this.addLink(url.href).catch(() => false);
+    const placed = await this.addLink(href).catch(() => false);
     if (request !== this.#paste || !here()) return;
     if (!placed) this.#refuse("link");
     else if (this.refused === "link") this.#refusal = null;
