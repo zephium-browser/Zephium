@@ -9,6 +9,20 @@ const press = (element: Element, init: KeyboardEventInit) =>
     new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init }),
   );
 
+test("an engine without URL.parse can add a link", async () => {
+  class WebViewURL extends URL {}
+  Object.defineProperty(WebViewURL, "parse", { value: undefined });
+  vi.stubGlobal("URL", WebViewURL);
+  try {
+    const { field, read } = await openLink();
+    await field.fill("docs.example.test/hello");
+    await userEvent.keyboard("{Enter}");
+    expect(read()).toContain("[See the desk](https://docs.example.test/hello)");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 async function openLink(source = "See the desk", select = true) {
   const change = vi.fn<(read: NoteReader) => void>();
   const screen = await render(NoteEditor, {

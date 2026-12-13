@@ -7,8 +7,11 @@ export function parseLinkAddress(raw: string) {
   const text = raw.trim();
   if (!text) return null;
   const href = SCHEME.test(text) && !HOST_PORT.test(text) ? text : `https://${text}`;
-  const url = URL.parse(href);
-  // Chromium can accept a space in the host and encode it as %20.
-  if (!url || url.hostname.includes("%20")) return null;
-  return { href, url };
+  try {
+    const url = new URL(href);
+    // Chromium can accept a space in the host and encode it as %20.
+    return url.hostname.includes("%20") ? null : { href, url };
+  } catch {
+    return null;
+  }
 }
