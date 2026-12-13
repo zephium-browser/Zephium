@@ -149,6 +149,27 @@ test("a press that does not travel stays a click, not a drag", async () => {
   await expect.poll(() => stateOf(server.records, id)?.status).toBe("open");
 });
 
+test("Move up can put a card before the first text position with one write", async () => {
+  await page.viewport(1100, 800);
+  const profile = "00000000000000000000000038";
+  const server = resourceTestServer(profile);
+  native.call.mockImplementation(server.call);
+  const first = seed(server.records, "First", "open", "a");
+  const second = seed(server.records, "Second", "open", "b");
+  const screen = await render(BoardHost, { profile });
+  await expect.element(screen.getByText("Second")).toBeVisible();
+  await screen.getByRole("button", { name: "More actions", exact: true }).nth(1).click();
+  await screen.getByRole("menuitem", { name: "Move up", exact: true }).click();
+
+  await expect.poll(() => stateOf(server.records, second)?.sort_key).toMatch(/^\d{12}$/u);
+  expect(stateOf(server.records, first)?.sort_key).toBe("a");
+  expect(server.records.get(first)?.revision).toBe("1");
+  expect(server.records.get(second)?.revision).toBe("2");
+  expect(screen.container.querySelector("[data-task-card]")?.getAttribute("data-task-card")).toBe(
+    second,
+  );
+});
+
 test("columns order their cards by the place a drag gave them", async () => {
   await page.viewport(1100, 800);
   const profile = "00000000000000000000000034";

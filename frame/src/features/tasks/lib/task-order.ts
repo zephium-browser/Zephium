@@ -24,19 +24,33 @@ export function orderValue(key: string | null): number | null {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
+const LIMIT = 10 ** WIDTH;
+
+/** For a nonstandard position, find the gap it occupies in the ordered
+ *  set of 12-digit keys. A short "1", for instance, precedes "100000000000". */
+function decimalBound(key: string | null, side: "before" | "after"): number {
+  if (key === null) return side === "before" ? 0 : LIMIT;
+  if (key.length === WIDTH && /^\d+$/u.test(key)) return Number(key);
+
+  let low = 0;
+  let high = LIMIT;
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2);
+    if (orderKey(mid) < key) low = mid;
+    else high = mid;
+  }
+  return side === "before" ? low : high;
+}
+
 /** A key that sorts between two neighbours, or null when the gap is spent. */
 export function orderBetween(before: string | null, after: string | null): string | null {
-  if (before === null && after === null) return orderKey(BASE);
-  const low = before === null ? 0 : orderValue(before);
-  const high = after === null ? 10 ** WIDTH : orderValue(after);
-  if (low === null || high === null || high - low < 2) return null;
-
-  let value = Math.floor((low + high) / 2);
-  if (before === null && high - STEP > low) value = high - STEP;
-  if (after === null && low + STEP < high) value = low + STEP;
-  const key = orderKey(value);
-  // A stored "1" sorts after "000000000002", despite its numeric value.
-  return (before === null || before < key) && (after === null || key < after) ? key : null;
+  const low = decimalBound(before, "before");
+  const high = decimalBound(after, "after");
+  if (high - low < 2) return null;
+  if (low === 0 && high === LIMIT) return orderKey(BASE);
+  if (low === 0 && high > STEP) return orderKey(high - STEP);
+  if (high === LIMIT && low + STEP < high) return orderKey(low + STEP);
+  return orderKey(Math.floor((low + high) / 2));
 }
 
 /** Where a card lands when dropped onto `over` within `ids`.

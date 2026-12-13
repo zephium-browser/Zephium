@@ -43,9 +43,24 @@ test("an edge gap can still hold a single key", () => {
 });
 
 test.each([
+  [null, "a"],
+  [orderKey(12), "a"],
+  ["!", orderKey(12)],
+  ["1", "3"],
+  ["000000000001a", "000000000003"],
+  ["000000000001", "000000000002a"],
+])("a decimal key fits between the text positions %s and %s", (before, after) => {
+  const key = orderBetween(before, after);
+  expect(key).toMatch(/^\d{12}$/u);
+  expect(before === null || before < key!).toBe(true);
+  expect(key! < after!).toBe(true);
+});
+
+test.each([
   ["m", "n"],
   ["m", null],
-  ["1", "3"],
+  [null, "!"],
+  ["000000000001a", "000000000002"],
   ["000000000001", "0000000000002"],
   ["000000001000", "000000000001"],
 ])("a midpoint must sort between %s and %s as text", (before, after) => {
