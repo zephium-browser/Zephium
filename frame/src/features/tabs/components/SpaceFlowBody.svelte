@@ -10,6 +10,23 @@
     failureLabel: m.panel_load_failed(),
     retryLabel: m.panel_retry(),
   });
+
+  // Listen from the moment the panel opens, including while its list loads.
+  let ctrl = $state(false);
+  $effect(() => {
+    if (!flow.open) return;
+    const read = (event: KeyboardEvent) => (ctrl = event.ctrlKey);
+    const clear = () => (ctrl = false);
+    window.addEventListener("keydown", read, true);
+    window.addEventListener("keyup", read, true);
+    window.addEventListener("blur", clear);
+    return () => {
+      window.removeEventListener("keydown", read, true);
+      window.removeEventListener("keyup", read, true);
+      window.removeEventListener("blur", clear);
+      clear();
+    };
+  });
 </script>
 
 {#if flow.editing !== null}
@@ -33,6 +50,7 @@
         spaces={flow.spaces}
         active={flow.active?.id ?? null}
         open={flow.open}
+        {ctrl}
         making={flow.making !== null}
         failed={flow.makeFailed}
         onchoose={(id) => flow.choose(id)}

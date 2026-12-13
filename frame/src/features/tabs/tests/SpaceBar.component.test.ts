@@ -245,6 +245,7 @@ test("a row is a name, with the icons of its first tabs and a count of the rest,
 test("holding Control names the keys on every row", async () => {
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await expect.element(screen.getByRole("menuitemradio").first()).toBeVisible();
   const list = screen.container.querySelector<HTMLElement>(".switcher")!;
   expect(list.dataset.keys).toBeUndefined();
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true }));

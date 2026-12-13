@@ -1,6 +1,7 @@
 import "$styles/global.css";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
+import { tick } from "svelte";
 import { spaceFixture } from "$shared/testing/fixtures";
 import { loadEditor, loadSwitcher } from "../components/space-views";
 import SpaceFlowBody from "../components/SpaceFlowBody.svelte";
@@ -38,6 +39,42 @@ beforeEach(() => {
 afterEach(() => {
   stop();
   vi.clearAllMocks();
+});
+
+async function holdingControlWhileOpening() {
+  let finish!: () => void;
+  vi.mocked(loadSwitcher).mockImplementationOnce(async () => {
+    await new Promise<void>((resolve) => (finish = resolve));
+    return import("../components/SpaceSwitcher.svelte");
+  });
+  const screen = await render(SpaceFlowBody, { flow });
+  await expect.element(screen.getByRole("status")).toHaveTextContent("Opening view");
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true }));
+  return { finish, menu: screen.getByRole("menu") };
+}
+
+test("releasing Control while the switcher loads keeps the keys hidden", async () => {
+  const { finish, menu } = await holdingControlWhileOpening();
+  window.dispatchEvent(new KeyboardEvent("keyup", { key: "Control" }));
+  finish();
+  await expect.element(menu).toBeVisible();
+  expect(menu.element().hasAttribute("data-keys")).toBe(false);
+});
+
+test("holding Control while the switcher loads reveals the keys as soon as it opens", async () => {
+  const { finish, menu } = await holdingControlWhileOpening();
+  finish();
+  await expect.element(menu).toBeVisible();
+  expect(menu.element().hasAttribute("data-keys")).toBe(true);
+  window.dispatchEvent(new Event("blur"));
+  await expect.poll(() => menu.element().hasAttribute("data-keys")).toBe(false);
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true }));
+  await expect.poll(() => menu.element().hasAttribute("data-keys")).toBe(true);
+  flow.dismiss();
+  await tick();
+  flow.show();
+  await tick();
+  expect(menu.element().hasAttribute("data-keys")).toBe(false);
 });
 
 test("a failed switcher can load again without reopening the panel", async () => {
