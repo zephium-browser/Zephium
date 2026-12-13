@@ -134,6 +134,68 @@ describe("pin readback", () => {
     expect(webext.named(row.id)?.pinned).toBe(true);
   });
 
+  test.each([true, false])(
+    "a stalled pin releases the button and rereads the registry on a late reply (saved: %s)",
+    async (saved) => {
+      const { webext, row } = await unpinned();
+      let finish!: () => void;
+      native.setPinned.mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          finish = () =>
+            saved ? resolve({ status: "ok", data: null }) : reject(new Error("lost"));
+        }),
+      );
+      const pending = webext.setPinned(row.id, true);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(webext.isPinning(row)).toBe(false);
+      expect(await pending).toEqual({ kind: "unconfirmed" });
+      expect(webext.named(row.id)?.pinned).toBe(false);
+      expect(native.list).toHaveBeenCalledTimes(2);
+
+      native.list.mockResolvedValueOnce({ status: "ok", data: [{ ...row, pinned: saved }] });
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(native.list).toHaveBeenCalledTimes(3);
+      expect(webext.named(row.id)?.pinned).toBe(saved);
+      expect(native.setPinned).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  test("a late acknowledgement cannot undo a newer unpin", async () => {
+    const { webext, row } = await unpinned();
+    let finish!: (result: { status: "ok"; data: null }) => void;
+    native.setPinned.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    native.list.mockResolvedValueOnce({ status: "ok", data: [{ ...row, pinned: true }] });
+    const first = webext.setPinned(row.id, true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await first).toBeNull();
+    expect(webext.named(row.id)?.pinned).toBe(true);
+    await webext.setPinned(row.id, false);
+    finish({ status: "ok", data: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(webext.named(row.id)?.pinned).toBe(false);
+    expect(native.setPinned).toHaveBeenCalledTimes(2);
+    expect(native.list).toHaveBeenCalledTimes(3);
+  });
+
+  test("a late pin reply does not refresh a replacement installation", async () => {
+    const { webext, row } = await unpinned();
+    let finish!: (result: { status: "ok"; data: null }) => void;
+    native.setPinned.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const pending = webext.setPinned(row.id, true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(webext.isPinning(row)).toBe(false);
+    expect(await pending).toEqual({ kind: "unconfirmed" });
+    const next = { ...row, install_id: "replacement" };
+    native.list.mockResolvedValueOnce({ status: "ok", data: [next] });
+    await webext.refresh();
+    finish({ status: "ok", data: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(native.list).toHaveBeenCalledTimes(3);
+    expect(webext.named(row.id)).toEqual(next);
+  });
+
   test("a missing readback releases the pin without repeating the write", async () => {
     const { webext, row } = await unpinned();
     native.setPinned.mockRejectedValueOnce(new Error("lost"));
@@ -146,6 +208,23 @@ describe("pin readback", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+test.each(["throw", "unknown", "invalid"])(
+  "an invalid pin reply (%s) cannot move the extension without a saved value",
+  async (kind) => {
+    const { webext, row } = await unpinned();
+    native.setPinned.mockImplementationOnce(() => {
+      if (kind === "throw") throw new Error("offline");
+      return Promise.resolve(
+        kind === "unknown" ? { status: "pending" } : { status: "ok", data: true },
+      );
+    });
+    await expect(webext.setPinned(row.id, true)).resolves.toEqual({ kind: "unconfirmed" });
+    expect(webext.named(row.id)?.pinned).toBe(false);
+    expect(webext.isPinning(row)).toBe(false);
+    expect(native.list).toHaveBeenCalledTimes(2);
+  },
+);
 
 test("losing both replies leaves the previous pin and releases the button", async () => {
   const { webext, row } = await unpinned();

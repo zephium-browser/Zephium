@@ -1,4 +1,5 @@
 import { SvelteSet } from "svelte/reactivity";
+import { writePin } from "./pin";
 import {
   commands,
   type WebExtensionAccessRequestView,
@@ -229,10 +230,14 @@ export async function setPinned(id: string, pinned: boolean): Promise<PinFailure
 
   pinning.add(key);
   try {
-    const result = await commands.webExtensionSetPinned(id, pinned).catch(() => null);
+    const result = await writePin(id, pinned, async () => {
+      if (current()) await refresh();
+    });
     if (!current()) return null;
-    if (result?.status === "error") return { kind: "refused", message: result.error };
-    if (result) {
+    if (result?.status === "error" && typeof result.error === "string" && result.error.trim()) {
+      return { kind: "refused", message: result.error };
+    }
+    if (result?.status === "ok" && result.data === null) {
       // Native returns success only after saving the registry.
       installed = installed.map((item) => (item.id === id ? { ...item, pinned } : item));
       if (publishedList === listRead) return null;
