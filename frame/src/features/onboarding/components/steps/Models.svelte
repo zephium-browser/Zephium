@@ -32,7 +32,9 @@
         if (live) hosted = account.available && account.hosted_models !== false;
       })
       .catch(() => {});
-    if (!discovering) discovering = true;
+    // Back keeps the choice of a local model. Rediscover its server on each visit.
+    server = null;
+    discovering = true;
     // Asks only this computer's own ports.
     void Promise.resolve()
       .then(() => commands.workLocalServers())

@@ -406,6 +406,49 @@ for (const failure of ["fault", "invoke"] as const) {
   );
 }
 
+test(
+  "returning to local models drops the old server if discovery fails",
+  { timeout: 30_000 },
+  async () => {
+    render(OnboardingApp);
+    await formed();
+    await page.getByRole("button", { name: /Get started/u }).click();
+    for (let step = 0; step < 4; step++) await next();
+    await expect.element(page.getByText("Ollama is running")).toBeVisible();
+    await page.getByRole("radio", { name: /A local model/u }).click();
+    await next();
+
+    let reject!: (error: Error) => void;
+    native.discovery = new Promise((_, fail) => {
+      reject = fail;
+    });
+    const back = page.getByRole("button", { name: "Back" });
+    await back.click();
+    await expect.element(page.getByRole("status")).toHaveTextContent("Looking for local models…");
+    await expect.element(page.getByText("Ollama is running")).not.toBeInTheDocument();
+    reject(new Error("discovery failed"));
+    await expect.element(page.getByRole("button", { name: /^Continue/u })).toBeEnabled();
+    await next();
+    const start = page.getByRole("button", { name: /Start browsing/u });
+    await start.click();
+    await expect
+      .element(page.getByText("The local model could not be saved. Try again."))
+      .toBeVisible();
+    expect(native.finished).toBe(0);
+    expect(native.endpoint).toBeNull();
+
+    native.discovery = Promise.resolve([
+      { kind: "lm_studio", base: "http://localhost:1234/v1", models: 1 },
+    ]);
+    await back.click();
+    await expect.element(page.getByText("LM Studio is running")).toBeVisible();
+    await next();
+    await start.click();
+    await expect.poll(() => native.finished, { timeout: 4000 }).toBe(1);
+    expect(native.endpoint).toBe("http://localhost:1234/v1");
+  },
+);
+
 for (const result of ["found", "empty", "failed"] as const) {
   test(`local choice waits for ${result} discovery`, { timeout: 30_000 }, async () => {
     let resolve!: (servers: WorkLocalServerV1[]) => void;
