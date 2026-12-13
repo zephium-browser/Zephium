@@ -4,16 +4,17 @@
   import { Add01Icon } from "@hugeicons/core-free-icons";
   import { tabs } from "$domain/tabs";
   import Icon from "$shared/ui/Icon";
+  import LazyView from "$shared/ui/LazyView";
   import type { SidebarEntry } from "../lib/sidebar-model";
   import TabList from "./TabList.svelte";
-  import TabSelectionBar from "./TabSelectionBar.svelte";
+  import { loadSelectionBar } from "./selection-view";
   import { TabSelection } from "../lib/tab-selection.svelte";
   import SpaceBar from "./SpaceBar.svelte";
   import SpacePeek from "./SpacePeek.svelte";
   import { remember } from "../lib/space-memory";
   import { arrive, spaceSwipe, stepSpace } from "../lib/space-swipe";
   import { openOnBackgroundMiddleClick } from "../lib/middle-click";
-  import { onDestroy, untrack, type Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
 
   let {
     pinned,
@@ -31,7 +32,7 @@
   } = $props();
 
   const selection = new TabSelection();
-  onDestroy(() => selection.leave());
+  $effect(() => () => selection.leave());
   const backgroundClick = openOnBackgroundMiddleClick(tabs.open);
   export function clearSelection() {
     selection.clear();
@@ -151,7 +152,18 @@
         </div>
       {/if}
     </div>
-    <TabSelectionBar {selection} />
+    {#if selection.value.ids.length >= 2}
+      <LazyView
+        loader={loadSelectionBar}
+        loadingLabel={m.tab_selection_count({ count: selection.value.ids.length })}
+        failureLabel={m.panel_load_failed()}
+        retryLabel={m.panel_retry()}
+      >
+        {#snippet children(TabSelectionBar)}
+          <TabSelectionBar {selection} />
+        {/snippet}
+      </LazyView>
+    {/if}
     {#if peeking && after}<SpacePeek space={after} side="next" />{/if}
   </div>
 </div>
