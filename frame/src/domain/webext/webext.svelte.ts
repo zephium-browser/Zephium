@@ -7,6 +7,7 @@ import {
   type WebExtensionStoreButtonState,
   type WebExtensionView,
 } from "$shared/ipc/bindings";
+import { readRegistry } from "./registry-list";
 import { events } from "$shared/ipc/native-events";
 
 let available = $state<boolean | null>(null);
@@ -15,7 +16,7 @@ let pendingReview = $state<WebExtensionReview | null>(null);
 let preparing = $state(false);
 let confirming = $state(false);
 // The extension just added, until it has started.
-let settling = $state<string | null>(null);
+let settling = $state<{ id: string; firstRead: number } | null>(null);
 let failure = $state<string | null>(null);
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 // The Shell answers each list read with the registry as it was when the read
@@ -111,17 +112,8 @@ export async function refresh(): Promise<void> {
     await request;
   } finally {
     if (read === listRead) {
-      // A missed or malformed startup poll leaves the last valid rows in place.
-      if (publishedList !== read) followStartup();
       for (const finish of awaitingList) finish();
     }
-  }
-}
-
-function followStartup() {
-  clearTimeout(refreshTimer);
-  if (settling !== null || installed.some((row) => row.state === "starting")) {
-    refreshTimer = setTimeout(() => void refresh().catch(() => {}), 600);
   }
 }
 
@@ -129,39 +121,34 @@ async function readExtensions() {
   // Only the newest read may publish, whole: a slower, older answer must not
   // replace a newer list or restart its follow-up from stale rows.
   const read = ++listRead;
-  const result = await commands.webExtensionList();
+  const result = await readRegistry();
+  // Give an incomplete first snapshot after confirmation exactly one more poll.
+  if (result.status === "incomplete" && settling?.firstRead === read) {
+    if (read === listRead) followStartup();
+    return;
+  }
   if (read !== listRead) return;
   if (result.status === "ok") {
     available = true;
-    // An unusable list cannot confirm an in-flight write.
-    if (
-      !Array.isArray(result.data) ||
-      result.data.some(
-        (row) =>
-          !row ||
-          typeof row.id !== "string" ||
-          typeof row.install_id !== "string" ||
-          typeof row.profile_id !== "string" ||
-          typeof row.enabled !== "boolean" ||
-          typeof row.pinned !== "boolean" ||
-          typeof row.state !== "string",
-      )
-    )
-      return;
-    installed = result.data;
     publishedList = read;
-    if (settling !== null && named(settling)?.state !== "starting") settling = null;
-    // Extensions start in the background after a change; follow them until
-    // every one has settled.
-    followStartup();
+    installed = result.data;
+    if (settling !== null && named(settling.id)?.state !== "starting") settling = null;
   } else {
     settling = null;
     if (available === null) available = false;
   }
+  followStartup();
 }
 
 type Reviewed =
   { status: "ok"; data: WebExtensionReview | null } | { status: "error"; error: string };
+
+function followStartup() {
+  clearTimeout(refreshTimer);
+  if (settling !== null || installed.some((row) => row.state === "starting")) {
+    refreshTimer = setTimeout(() => void refresh().catch(() => {}), 600);
+  }
+}
 
 // Every way of installing ends in the same review; one runs at a time.
 async function reviewing(request: () => Promise<Reviewed>): Promise<void> {
@@ -199,7 +186,7 @@ export async function confirm(reviewId: string): Promise<void> {
       pendingReview = null;
       failure = null;
     }
-    settling = current.id;
+    settling = { id: current.id, firstRead: listRead + 1 };
     await refresh();
   } else if (pendingReview?.review_id === current.review_id) {
     failure = result.error;

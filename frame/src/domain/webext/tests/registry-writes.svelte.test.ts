@@ -49,6 +49,19 @@ beforeEach(() => {
   native.setPinned.mockResolvedValue({ status: "ok", data: null });
 });
 
+test("an incomplete first list cannot enable store actions", async () => {
+  const webext = await import("../webext.svelte");
+  const row = extension("a", false);
+  native.list.mockResolvedValueOnce({ status: "ok", data: [{ ...row, pinned: null }] });
+  await webext.refresh();
+  expect(webext.isAvailable()).toBe(false);
+  expect(webext.list()).toEqual([]);
+  native.list.mockResolvedValueOnce({ status: "ok", data: [row] });
+  await webext.refresh();
+  expect(webext.isAvailable()).toBe(true);
+  expect(webext.named(row.id)).toEqual(row);
+});
+
 async function unpinned() {
   const webext = await import("../webext.svelte");
   const row = extension("a", false);
