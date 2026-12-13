@@ -1,18 +1,22 @@
 import { surface } from "$domain/surface";
+import { tabs } from "$domain/tabs";
 import { expandBriefly } from "$session/sidebar-mode.svelte";
 import * as tools from "$session/tools.svelte";
 
 /** The spaces list, "New Space…" or "Edit Space…" asked for from a menu,
  *  waiting for the switcher, with the release of a column expanded only to show it. */
-type Request = { kind: "list" | "new" | "edit"; release: (() => void) | null };
+type Request = { profile: string; kind: "list" | "new" | "edit"; release: (() => void) | null };
 
 let request = $state.raw<Request | null>(null);
 let handled = 0;
 
 export const pending = () => request;
-export function ask(kind: Request["kind"], release: (() => void) | null = null) {
-  request?.release?.();
-  request = { kind, release };
+export function ask(kind: Request["kind"], release: Request["release"] = request?.release ?? null) {
+  const profile = tabs.profile()?.id;
+  // A second menu command can arrive before the full column mounts.
+  if (request?.release !== release) request?.release?.();
+  request = profile ? { profile, kind, release } : null;
+  if (!profile) release?.();
 }
 export function take(): Request | null {
   const taken = request;
@@ -31,5 +35,5 @@ export function claim(seq: number): boolean {
 export function openInColumn(kind: Request["kind"]) {
   tools.close();
   if (surface.currentPage() !== null) void surface.close();
-  ask(kind, expandBriefly());
+  ask(kind, request?.release ?? expandBriefly());
 }

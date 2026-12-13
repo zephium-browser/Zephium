@@ -6,6 +6,7 @@ import type { SpaceView } from "$shared/ipc/bindings";
 
 const native = vi.hoisted(() => ({
   spaces: [] as SpaceView[],
+  profile: "p" as string | null,
   active: null as SpaceView | null,
   create: vi.fn<() => Promise<Settlement>>(() => new Promise<never>(() => {})),
   switchTo: vi.fn(),
@@ -13,7 +14,7 @@ const native = vi.hoisted(() => ({
 
 vi.mock("$domain/tabs", () => ({
   tabs: {
-    profile: () => ({ id: "p" }),
+    profile: () => (native.profile === null ? null : { id: native.profile }),
     spaces: () => native.spaces,
     activeSpace: () => native.active,
     createSpace: native.create,
@@ -45,6 +46,7 @@ afterEach(() => {
   requests.take();
   stop();
   native.active = null;
+  native.profile = "p";
   native.spaces = [];
   native.create.mockReset();
   vi.useRealTimers();
@@ -59,6 +61,40 @@ test("a later request does not drop the column release the first took", () => {
   flushSync();
   flow.dismiss();
   expect(native.create).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
+});
+
+test("a replacement command keeps the column until the picker takes the request", () => {
+  const release = vi.fn();
+  requests.ask("new", release);
+  requests.ask("edit");
+  expect(release).not.toHaveBeenCalled();
+  flushSync();
+  expect(native.create).not.toHaveBeenCalled();
+  expect(flow.editing?.id).toBe("home");
+  flow.dismiss();
+  expect(release).toHaveBeenCalledOnce();
+});
+
+test("a menu request cannot create a space in the profile that just took over", () => {
+  const release = vi.fn();
+  requests.ask("new", release);
+  native.profile = "other";
+  flushSync();
+  expect(native.create).not.toHaveBeenCalled();
+  expect(flow.open).toBe(false);
+  expect(requests.pending()).toBeNull();
+  expect(release).toHaveBeenCalledOnce();
+});
+
+test("without an active profile the column is released without queuing a write", () => {
+  const release = vi.fn();
+  native.profile = null;
+  requests.ask("new", release);
+  flushSync();
+  expect(native.create).not.toHaveBeenCalled();
+  expect(flow.open).toBe(false);
+  expect(requests.pending()).toBeNull();
   expect(release).toHaveBeenCalledOnce();
 });
 

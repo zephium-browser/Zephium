@@ -73,7 +73,12 @@ export class SpaceFlow {
     // A menu asked for this before there was room for it.
     $effect(() => {
       const request = requests.pending();
-      if (!request || !this.active) return;
+      if (!request) return;
+      if (request.profile !== tabs.profile()?.id) {
+        untrack(() => requests.take()?.release?.());
+        return;
+      }
+      if (!this.active) return;
       untrack(() => {
         requests.take();
         // A request from the expanded column has no release of its own: the
