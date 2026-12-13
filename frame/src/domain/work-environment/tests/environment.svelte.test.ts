@@ -117,6 +117,45 @@ function memory(): Storage {
   };
 }
 
+test.each([
+  ["open", false],
+  ["open", true],
+  ["reopen", false],
+  ["reopen", true],
+  ["create", false],
+  ["create", true],
+] as const)(
+  "%s does not outlive the visit while saving the view (restarted: %s)",
+  async (kind, restart) => {
+    const { WorkEnvironmentSession } = await import("../environment.svelte");
+    const opened = response({
+      kind: "environment",
+      reply: { kind: "snapshot", snapshot: snapshot() },
+    });
+    native.call.mockImplementation((_profile: string, call: WorkCallV1) =>
+      call.kind === "environment" && call.request.kind === "list" ? page() : opened,
+    );
+    const session = new WorkEnvironmentSession(profile, space);
+    try {
+      await session.start("New work");
+      native.call.mockClear();
+      const leaving =
+        kind === "create"
+          ? session.create("Other work")
+          : session.open(kind === "reopen" ? id : "other");
+      session.stopObserving();
+      if (restart) await session.start("New work");
+      expect(await leaving).toBe(false);
+      expect(session.loading).toBe(false);
+      expect(native.call.mock.calls.map(([, call]) => call.request)).toEqual(
+        restart ? [expect.objectContaining({ kind: "list" }), { kind: "open", id }] : [],
+      );
+    } finally {
+      session.dispose();
+    }
+  },
+);
+
 test("reopens persisted selection without creating an objective or a second Work", async () => {
   const { WorkEnvironmentSession } = await import("../environment.svelte");
   native.call.mockImplementation((_profile: string, call: WorkCallV1) => {
