@@ -231,6 +231,7 @@
   "keymap_reset": "Redefinir",
   "keymap_reset_all": "Restaurar atalhos padrão",
   "keymap_reset_all_help": "Todos os atalhos voltam ao padrão original do Zephium.",
+  "keymap_restore_failed": "Não foi possível restaurar os atalhos padrão. Tente novamente.",
   "command_browser_settings": "Ajustes",
   "command_tab_new": "Nova aba",
   "command_window_new_private": "Nova janela privativa",

@@ -231,6 +231,7 @@
   "keymap_reset": "Сбросить",
   "keymap_reset_all": "Вернуть сочетания по умолчанию",
   "keymap_reset_all_help": "Все сочетания вернутся к исходным значениям Zephium.",
+  "keymap_restore_failed": "Не удалось вернуть сочетания по умолчанию. Попробуйте ещё раз.",
   "command_browser_settings": "Настройки",
   "command_tab_new": "Новая вкладка",
   "command_window_new_private": "Новое приватное окно",

@@ -254,6 +254,7 @@
   "keymap_reset": "Reset",
   "keymap_reset_all": "Restore default shortcuts",
   "keymap_reset_all_help": "Every shortcut goes back to how Zephium ships.",
+  "keymap_restore_failed": "Couldn't restore default shortcuts. Try again.",
   "command_browser_settings": "Settings",
   "command_tab_new": "New tab",
   "command_window_new_private": "New private window",

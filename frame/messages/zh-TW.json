@@ -231,6 +231,7 @@
   "keymap_reset": "重設",
   "keymap_reset_all": "還原預設快速鍵",
   "keymap_reset_all_help": "所有快速鍵都會恢復為 Zephium 出廠的設定。",
+  "keymap_restore_failed": "無法還原預設快速鍵，請再試一次。",
   "command_browser_settings": "設定",
   "command_tab_new": "新增分頁",
   "command_window_new_private": "新增私密視窗",

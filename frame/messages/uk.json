@@ -231,6 +231,7 @@
   "keymap_reset": "Скинути",
   "keymap_reset_all": "Відновити типові комбінації клавіш",
   "keymap_reset_all_help": "Кожна комбінація повернеться до початкового стану Zephium.",
+  "keymap_restore_failed": "Не вдалося відновити типові комбінації клавіш. Спробуйте ще раз.",
   "command_browser_settings": "Налаштування",
   "command_tab_new": "Нова вкладка",
   "command_window_new_private": "Нове приватне вікно",

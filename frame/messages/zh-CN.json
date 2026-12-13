@@ -231,6 +231,7 @@
   "keymap_reset": "重置",
   "keymap_reset_all": "恢复默认快捷键",
   "keymap_reset_all_help": "所有快捷键都将恢复为 Zephium 的初始设置。",
+  "keymap_restore_failed": "无法恢复默认快捷键，请重试。",
   "command_browser_settings": "设置",
   "command_tab_new": "新建标签页",
   "command_window_new_private": "新建隐私窗口",
