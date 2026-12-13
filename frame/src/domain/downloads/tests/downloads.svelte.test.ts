@@ -256,6 +256,18 @@ describe("download indicators", () => {
   const last = { ...entry, received: "100", state: "finalizing" } satisfies DownloadView;
   const done = { ...last, revision: "00000002", state: "completed" } satisfies DownloadView;
 
+  test("an empty snapshot leaves the indicator idle until the next event", async () => {
+    const { DownloadSession } = await import("../downloads.svelte");
+    const session = new DownloadSession(profile);
+    host.call.mockResolvedValue({ ...snapshot(entry), entries: [] });
+    await session.start(false);
+    expect(session.hasSnapshot).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(host.call).toHaveBeenCalledExactlyOnceWith(profile, { kind: "updates" });
+    session.stop();
+  });
+
   test.each(["capacity", "unavailable", "rejection", "invalid", "incomplete"])(
     "the final change is recovered after a failed read (%s) without another event",
     async (problem) => {
