@@ -104,11 +104,15 @@
           class="create"
           onsubmit={(event) => {
             event.preventDefault();
+            event.stopPropagation();
             void addLink();
           }}
         >
           <Field
-            type="url"
+            inputmode="url"
+            autocapitalize="off"
+            spellcheck="false"
+            oninput={() => (linkFailed = false)}
             label={m.work_env_link_placeholder()}
             labelHidden
             placeholder={m.work_env_link_placeholder()}

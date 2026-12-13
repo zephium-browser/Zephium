@@ -1,22 +1,13 @@
 import { commands, type WorkEnvironmentReference } from "$shared/ipc/bindings";
 import type { WorkEnvironmentSession } from "$domain/work-environment";
+import { parseLinkAddress } from "$shared/lib/link-address";
 import { defaultSize, type CanvasItem, type CanvasPosition } from "../canvas-model";
 import { elementFor } from "../organize";
 
-// Only unambiguous host names override a scheme with a numeric payload.
-const HOST_PORT = /^(?:localhost|[\w-]+(?:\.[\w-]+)+):\d+(?:[/?#]|$)/iu;
-const SCHEME = /^[a-z][a-z0-9+.-]*:/iu;
-
 /** Only an explicit https or http address; anything else is not a link. */
 function linkUrl(raw: string): string | null {
-  const text = raw.trim();
-  if (!text) return null;
-  try {
-    const url = new URL(SCHEME.test(text) && !HOST_PORT.test(text) ? text : `https://${text}`);
-    return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
-  } catch {
-    return null;
-  }
+  const url = parseLinkAddress(raw)?.url;
+  return url?.protocol === "https:" || url?.protocol === "http:" ? url.href : null;
 }
 
 const hostOf = (url: string) => {
