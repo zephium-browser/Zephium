@@ -1,4 +1,4 @@
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { WebExtensionView } from "$shared/ipc/bindings";
 
 const native = vi.hoisted(() => ({ list: vi.fn(), setPinned: vi.fn() }));
@@ -81,6 +81,71 @@ test.each([true, false])(
     expect(native.list).toHaveBeenCalledTimes(2);
   },
 );
+
+describe("pin readback", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test.each([true, false])(
+    "a superseded readback waits for the current list (saved: %s)",
+    async (saved) => {
+      const { webext, row } = await unpinned();
+      native.setPinned.mockRejectedValueOnce(new Error("lost"));
+      let first!: (result: { status: "ok"; data: WebExtensionView[] }) => void;
+      let last!: typeof first;
+      native.list.mockReturnValueOnce(new Promise((resolve) => (first = resolve)));
+      native.list.mockReturnValueOnce(new Promise((resolve) => (last = resolve)));
+
+      const pending = webext.setPinned(row.id, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(native.list).toHaveBeenCalledTimes(2);
+      const refresh = webext.refresh();
+      first({ status: "ok", data: [row] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(webext.isPinning(row)).toBe(true);
+      last({ status: "ok", data: [{ ...row, pinned: saved }] });
+      await refresh;
+      expect(await pending).toEqual(saved ? null : { kind: "unconfirmed" });
+      expect(webext.named(row.id)?.pinned).toBe(saved);
+      expect(webext.isPinning(row)).toBe(false);
+      expect(native.setPinned).toHaveBeenCalledOnce();
+      expect(native.list).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  test("a newer list can confirm the pin while the first readback is still pending", async () => {
+    const { webext, row } = await unpinned();
+    native.setPinned.mockRejectedValueOnce(new Error("lost"));
+    let finish!: (result: { status: "ok"; data: WebExtensionView[] }) => void;
+    native.list.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const pending = webext.setPinned(row.id, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(native.list).toHaveBeenCalledTimes(2);
+    native.list.mockResolvedValueOnce({ status: "ok", data: [{ ...row, pinned: true }] });
+    await webext.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(webext.isPinning(row)).toBe(false);
+    finish({ status: "ok", data: [row] });
+    expect(await pending).toBeNull();
+    expect(webext.named(row.id)?.pinned).toBe(true);
+  });
+
+  test("a missing readback releases the pin without repeating the write", async () => {
+    const { webext, row } = await unpinned();
+    native.setPinned.mockRejectedValueOnce(new Error("lost"));
+    native.list.mockReturnValueOnce(new Promise(() => {}));
+    const pending = webext.setPinned(row.id, true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(webext.isPinning(row)).toBe(false);
+    expect(await pending).toEqual({ kind: "unconfirmed" });
+    expect(native.setPinned).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
 
 test("losing both replies leaves the previous pin and releases the button", async () => {
   const { webext, row } = await unpinned();

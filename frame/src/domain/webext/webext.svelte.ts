@@ -101,7 +101,21 @@ export async function answerAccess(allowed: boolean): Promise<void> {
   }
 }
 
+const awaitingList = new SvelteSet<() => void>();
+
 export async function refresh(): Promise<void> {
+  const request = readExtensions();
+  const read = listRead;
+  try {
+    await request;
+  } finally {
+    if (read === listRead) {
+      for (const finish of awaitingList) finish();
+    }
+  }
+}
+
+async function readExtensions() {
   // Only the newest read may publish, whole: a slower, older answer must not
   // replace a newer list or restart its follow-up from stale rows.
   const read = ++listRead;
@@ -183,6 +197,21 @@ export async function setEnabled(id: string, enabled: boolean): Promise<void> {
   await refresh();
 }
 
+// A startup poll can overtake our read. Wait for the current list even if
+// the older request never returns. A timeout does not retry the write.
+function readAfterPin(): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      awaitingList.delete(finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, 5_000);
+    awaitingList.add(finish);
+    void refresh().catch(() => {});
+  });
+}
+
 const pinning = new SvelteSet<string>();
 const pinKey = (row: WebExtensionView) => `${row.profile_id}/${row.install_id}`;
 export const isPinning = (row: WebExtensionView) => pinning.has(pinKey(row));
@@ -210,7 +239,7 @@ export async function setPinned(id: string, pinned: boolean): Promise<PinFailure
     }
     // A reply was lost or an older list is still in flight. Read after the
     // write so a stale snapshot cannot move the button back.
-    await refresh().catch(() => {});
+    await readAfterPin();
     const item = current();
     return item && item.pinned !== pinned ? { kind: "unconfirmed" } : null;
   } finally {
