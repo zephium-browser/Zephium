@@ -79,6 +79,62 @@ beforeEach(() => {
   native.setPinned.mockResolvedValue({ status: "ok", data: null });
 });
 
+test("a prepared review is retired when the profile changes", async () => {
+  const webext = await import("../webext.svelte");
+  await webext.refreshProfile("first");
+  native.prepare.mockResolvedValueOnce({ status: "ok", data: review("old") });
+  await webext.prepare("tab");
+  await webext.refreshProfile("other");
+  expect(webext.review()).toBeNull();
+  expect(native.cancel).toHaveBeenCalledExactlyOnceWith("old");
+  await webext.confirm("old");
+  expect(native.confirm).not.toHaveBeenCalled();
+});
+
+test("a late preparation cannot open its sheet after switching away and back", async () => {
+  const webext = await import("../webext.svelte");
+  await webext.refreshProfile("first");
+  let finish!: () => void;
+  native.prepare.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve({ status: "ok", data: review("late") });
+    }),
+  );
+  const pending = webext.prepare("tab");
+  await webext.refreshProfile("other");
+  await webext.refreshProfile("first");
+  native.cancel.mockRejectedValueOnce(new Error("offline"));
+  finish();
+  await pending;
+  expect(webext.review()).toBeNull();
+  expect(webext.isInstalling()).toBe(false);
+  expect(native.cancel).toHaveBeenCalledExactlyOnceWith("late");
+  expect(webext.error()).toBeNull();
+});
+
+test("a late confirmation cannot mark the next profile as installing", async () => {
+  const webext = await import("../webext.svelte");
+  await webext.refreshProfile("first");
+  native.prepare.mockResolvedValueOnce({ status: "ok", data: review("old") });
+  await webext.prepare("tab");
+  let finish!: () => void;
+  native.confirm.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve({ status: "ok", data: null });
+    }),
+  );
+  const pending = webext.confirm("old");
+  await webext.refreshProfile("other");
+  native.list.mockRejectedValueOnce(new Error("offline"));
+  finish();
+  await pending;
+  expect(native.cancel).not.toHaveBeenCalled();
+  expect(webext.review()).toBeNull();
+  expect(webext.isInstalling()).toBe(false);
+  expect(webext.error()).toBeNull();
+  expect(webext.listFailed()).toBe(false);
+});
+
 test("a rejected review releases preparation and allows a second attempt", async () => {
   const webext = await import("../webext.svelte");
   native.prepare

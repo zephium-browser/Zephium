@@ -118,7 +118,8 @@
   // nothing; read again once the profile is known, and when it changes.
   let extensionProfile = $derived(tabs.profile()?.id);
   $effect(() => {
-    void webext.refreshProfile(extensionProfile ?? null);
+    const profile = extensionProfile ?? null;
+    untrack(() => void webext.refreshProfile(profile));
   });
   // The listing in front shows the browser's own install button in the page.
   let frontTab = $derived(tabs.activeTab()?.id);

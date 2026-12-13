@@ -16,6 +16,7 @@ let listing = $state(false);
 let registryFailed = $state(false);
 // Undefined before the first profile projection, null after it is retired.
 let listProfile: string | null | undefined;
+let profileEpoch = 0;
 let installed = $state<WebExtensionView[]>([]);
 let pendingReview = $state<WebExtensionReview | null>(null);
 let preparing = $state(false);
@@ -68,7 +69,10 @@ export const settleRemovalRequest = () => (removalRequested = null);
 export async function refreshProfile(profile: string | null): Promise<void> {
   if (listProfile !== profile) {
     listProfile = profile;
+    ++profileEpoch;
     ++listRead;
+    if (pendingReview && !confirming) discardReview(pendingReview.review_id);
+    pendingReview = null;
     clearTimeout(refreshTimer);
     clearTimeout(removalTimer);
     available = false;
@@ -181,16 +185,21 @@ type Reviewed =
 // Every way of installing ends in the same review; one runs at a time.
 async function reviewing(request: () => Promise<Reviewed>): Promise<void> {
   if (preparing) return;
+  const epoch = profileEpoch;
   preparing = true;
   failure = null;
   try {
     const result = await request();
+    if (epoch !== profileEpoch) {
+      if (result.status === "ok" && result.data) discardReview(result.data.review_id);
+      return;
+    }
     if (result.status === "ok") {
       pendingReview = result.data;
       failure = null;
     } else failure = result.error;
   } catch {
-    failure = panel_action_failed();
+    if (epoch === profileEpoch) failure = panel_action_failed();
   } finally {
     preparing = false;
   }
@@ -211,6 +220,7 @@ export function listenForDrops(accept: () => boolean = () => true): Promise<() =
 export async function confirm(reviewId: string): Promise<void> {
   const current = pendingReview;
   if (current === null || current.review_id !== reviewId || confirming) return;
+  const epoch = profileEpoch;
   confirming = true;
   let result;
   try {
@@ -225,6 +235,7 @@ export async function confirm(reviewId: string): Promise<void> {
   } finally {
     confirming = false;
   }
+  if (epoch !== profileEpoch) return;
   if (result.status === "ok") {
     if (pendingReview?.review_id === current.review_id) {
       pendingReview = null;
@@ -241,7 +252,12 @@ export function cancel(reviewId: string): void {
   if (pendingReview?.review_id !== reviewId || confirming) return;
   pendingReview = null;
   failure = null;
-  void commands.webExtensionCancel(reviewId);
+  discardReview(reviewId);
+}
+
+function discardReview(reviewId: string): void {
+  // Dismissal grants nothing. A late cleanup failure must not reopen an old sheet.
+  void commands.webExtensionCancel(reviewId).catch(() => {});
 }
 
 export async function setEnabled(id: string, enabled: boolean): Promise<void> {
