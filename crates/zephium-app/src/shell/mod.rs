@@ -529,7 +529,6 @@ impl Shell {
             chrome,
             emit,
         } = ports;
-        let horizontal_tabs = crate::store_reads::read_horizontal_tabs(&*store);
         Self {
             profiles: Profiles::default(),
             spaces: Spaces::default(),
@@ -538,11 +537,8 @@ impl Shell {
             windows: Windows::default(),
             mini: mini::MiniState::default(),
             pending_size: Size::default(),
-            pending_metrics: layout::Metrics {
-                caption: layout::tab_strip_height(horizontal_tabs.unwrap_or(false)),
-                ..layout::Metrics::default()
-            },
-            tab_layout_pending: horizontal_tabs.is_none(),
+            pending_metrics: layout::Metrics::default(),
+            tab_layout_pending: true,
             favicons: FaviconState::default(),
             history: history::HistoryState::default(),
             bookmarks: bookmarks::BookmarkState::default(),

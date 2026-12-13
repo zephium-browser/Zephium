@@ -350,6 +350,24 @@ fn record_tab_layout(shell: &mut Shell) -> Arc<Mutex<Vec<String>>> {
 }
 
 #[test]
+fn tab_layout_uses_the_preference_at_first_bootstrap() {
+    let store = Arc::new(FakeStore::default());
+    let (mut shell, _, _) = setup_with(store.clone());
+    let seen = record_tab_layout(&mut shell);
+    store
+        .settings
+        .lock()
+        .unwrap()
+        .insert("ui.tab-layout".into(), "horizontal".into());
+
+    shell.handle(Command::Bootstrap);
+
+    assert_eq!(seen.lock().unwrap().as_slice(), ["horizontal"]);
+    assert_eq!(shell.windows.focused().unwrap().metrics.caption, 40.0);
+    assert!(!shell.tab_layout_pending);
+}
+
+#[test]
 fn unavailable_tab_layout_retries_off_the_shell_and_refreshes_the_frame() {
     let store = Arc::new(FakeStore::default());
     store
@@ -403,9 +421,9 @@ fn a_late_tab_layout_read_cannot_override_a_new_choice_even_if_the_inset_is_unch
 #[test]
 fn bootstrap_projects_the_effective_tab_layout_again_when_the_frame_reloads() {
     let (mut shell, _, _) = setup();
-    assert!(!shell.tab_layout_pending);
     let seen = record_tab_layout(&mut shell);
     shell.handle(Command::Bootstrap);
+    assert!(!shell.tab_layout_pending);
     shell.handle(Command::SetAppSetting {
         key: "ui.tab-layout".into(),
         value: "horizontal".into(),
