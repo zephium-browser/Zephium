@@ -207,13 +207,16 @@ test("space on a row menu opens it without completing the task", async () => {
   const screen = await render(TaskHost, { profile });
   await expect.element(screen.getByText("Draft the memo")).toBeVisible();
 
-  // Select the row from the keyboard, as a reader would, then step to the
-  // trailing menu: its trigger takes Space itself to open the menu.
+  // Select the row first so an unhandled Space would complete it.
   await screen.getByRole("textbox", { name: "New task", exact: true }).click();
   await userEvent.keyboard("{Escape}");
   await userEvent.keyboard("{ArrowDown}");
-  await userEvent.keyboard("{Tab}");
-  await userEvent.keyboard("{Tab}");
+  await expect.element(screen.getByRole("button", { name: "Draft the memo" })).toHaveFocus();
+  // Tab can skip buttons on macOS. Space must go to the row's own trigger.
+  const more = screen.getByRole("button", { name: "More actions" });
+  expect(more.element().tabIndex).toBe(0);
+  more.element().focus();
+  await expect.element(more).toHaveFocus();
   await userEvent.keyboard(" ");
 
   await expect.element(screen.getByRole("menu")).toBeVisible();

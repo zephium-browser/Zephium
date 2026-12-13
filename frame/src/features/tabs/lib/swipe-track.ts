@@ -13,7 +13,7 @@ const PROBE = 6;
 const DOMINANCE = 2;
 /** A gap this long between wheel events separates two gestures; momentum arrives every frame or so. */
 const QUIET = 100;
-/** Fast enough that lifting commits however short the travel. */
+/** Fast enough that a short flick commits; native waits for the lift, the wheel fallback does not. */
 const FLICK = 0.45;
 const FLICK_TRAVEL = 14;
 const COMMIT_RATIO = 0.3;
@@ -41,7 +41,8 @@ type Options = {
  * A trackpad swipe. Fingers travel is positive to the right. The first few
  * pixels judge the axis, and only a clearly sideways gesture is ours; the list
  * then follows the fingers one to one and commits once it has travelled far
- * enough, or when the fingers lift at speed.
+ * enough. A short flick commits when the fingers lift at speed; without native
+ * lift events, the wheel fallback commits as soon as that speed is measured.
  *
  * Native reports the fingers themselves: `begin` when they land, `move` for
  * their travel and `lift` when they leave. Momentum never reaches here, and
@@ -60,6 +61,7 @@ export class SwipeTracker {
   #velocity = 0;
   #time = 0;
   #magnitude = 0;
+  #wheelNeedsQuiet = false;
 
   constructor(options: Options) {
     this.#options = options;
@@ -95,20 +97,40 @@ export class SwipeTracker {
     return this.idle();
   }
 
-  wheel(dx: number, dy: number, time: number): Reading {
+  wheel(dx: number, dy: number, time: number, held = false): Reading {
     const gap = time - this.#time;
     const previous = this.#magnitude;
     this.#time = time;
+    if (held) return NONE;
     this.#magnitude = Math.abs(dx);
 
-    if (this.#phase !== "idle" && gap > QUIET) this.#phase = "idle";
-    if (this.#phase === "spent" || this.#phase === "ignored") {
+    if (gap > QUIET) {
+      this.#phase = "idle";
+      this.#wheelNeedsQuiet = false;
+    }
+    // The tail can still accelerate after an early flick commit.
+    if (this.#wheelNeedsQuiet) return NONE;
+    // A decaying tail can jump again in the same direction. Only a
+    // deliberate reversal can begin another swipe before quiet.
+    if (this.#phase === "ignored") return NONE;
+    if (this.#phase === "spent") {
+      if (Math.sign(dx) === Math.sign(this.#offset)) return NONE;
       const sideways = Math.abs(dx) >= DOMINANCE * Math.abs(dy);
       if (!sideways || Math.abs(dx) <= previous * 2.2 + 8) return NONE;
       this.#phase = "idle";
     }
     if (this.#phase === "idle") this.begin();
-    return this.#advance(dx, dy, gap);
+    const reading = this.#advance(dx, dy, gap);
+    if (reading.kind === "cancel") this.#wheelNeedsQuiet = true;
+    if (reading.kind !== "track") return reading;
+    const offset = this.#offset;
+    const step: SwipeStep = offset < 0 ? 1 : -1;
+    if (this.#options.canStep(step) && this.#flicked(offset, this.#velocity)) {
+      this.#phase = "spent";
+      this.#wheelNeedsQuiet = true;
+      return { kind: "commit", step, offset, velocity: this.#velocity };
+    }
+    return reading;
   }
 
   #advance(dx: number, dy: number, gap: number): Reading {
@@ -124,6 +146,15 @@ export class SwipeTracker {
       this.#offset = this.#sx;
       return this.#reading(gap, this.#sx, false);
     }
+    this.#sy += dy;
+    const sideways = Math.abs(this.#offset + dx);
+    if (
+      (Math.abs(dy) >= PROBE && Math.abs(dx) < DOMINANCE * Math.abs(dy)) ||
+      (Math.abs(this.#sy) >= PROBE && sideways < DOMINANCE * Math.abs(this.#sy))
+    ) {
+      this.#phase = "ignored";
+      return { kind: "cancel", offset: this.#shown(this.#offset) };
+    }
     this.#offset += dx;
     return this.#reading(gap, dx, true);
   }
@@ -137,11 +168,8 @@ export class SwipeTracker {
     this.#velocity = 0;
     if (phase !== "track") return NONE;
     const step: SwipeStep = offset < 0 ? 1 : -1;
-    const flicked =
-      Math.abs(velocity) >= FLICK &&
-      Math.sign(velocity) === Math.sign(offset) &&
-      Math.abs(offset) >= FLICK_TRAVEL;
-    if (this.#options.canStep(step) && flicked) return { kind: "commit", step, offset, velocity };
+    if (this.#options.canStep(step) && this.#flicked(offset, velocity))
+      return { kind: "commit", step, offset, velocity };
     return { kind: "cancel", offset: this.#shown(offset) };
   }
 
@@ -158,6 +186,14 @@ export class SwipeTracker {
   #shown(offset: number) {
     const step: SwipeStep = offset < 0 ? 1 : -1;
     return this.#options.canStep(step) ? offset : rubberBand(offset, this.#options.extent());
+  }
+
+  #flicked(offset: number, velocity: number) {
+    return (
+      Math.abs(velocity) >= FLICK &&
+      Math.sign(velocity) === Math.sign(offset) &&
+      Math.abs(offset) >= FLICK_TRAVEL
+    );
   }
 
   #reading(gap: number, dx: number, measured: boolean): Reading {
