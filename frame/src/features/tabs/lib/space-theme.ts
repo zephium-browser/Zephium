@@ -14,6 +14,7 @@ export function spaceThemeValues(
 
 let shownSpace: string | null = null;
 let shownKey = "";
+let revision = 0;
 
 /**
  * Applies the window's customization. Moving to a space that wears another
@@ -34,6 +35,18 @@ export function applySpaceTheme(space: string | null, key: string, apply: () => 
   shownSpace = space;
   shownKey = key;
   if (!first && moved && !changed) return;
-  if (crossfade) document.startViewTransition(apply);
-  else apply();
+  const request = ++revision;
+  if (!crossfade) return apply();
+
+  let transition: ViewTransition;
+  try {
+    transition = document.startViewTransition(() => {
+      // Appearance can change while the browser captures the old window.
+      if (request === revision) apply();
+    });
+  } catch {
+    return apply();
+  }
+  // Skipping the animation rejects ready but still runs the update.
+  void transition.ready.catch(() => undefined);
 }
