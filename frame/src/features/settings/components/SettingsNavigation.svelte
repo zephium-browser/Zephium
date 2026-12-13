@@ -2,7 +2,13 @@
   import * as m from "$shared/i18n/messages";
   import { surface as browser } from "$domain/surface";
   import * as settings from "../lib/settings-state.svelte";
-  import { extensionLink, groups, shownSections } from "../lib/settings-sections";
+  import {
+    extensionLink,
+    groups,
+    shownSections,
+    type SettingsSection,
+  } from "../lib/settings-sections";
+  import { loadIdentity, loadSectionIcons } from "./navigation-views";
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
   import { Cancel01Icon, Search01Icon } from "@hugeicons/core-free-icons";
@@ -11,8 +17,9 @@
   import { IS_MAC } from "$shared/platform";
   import { fullscreen } from "$shared/lib/fullscreen.svelte";
 
-  // The account mirror stays out of the browser's startup graph.
-  const identity = import("./SettingsIdentity.svelte");
+  // Keep the labels and keyboard targets available while the artwork loads.
+  const glyphs = loadSectionIcons().catch(() => null);
+  let identity = $state.raw(loadIdentity());
 
   // The current page's plate travels to the next one, as a tab's does.
   let nav = $state<HTMLElement>();
@@ -36,6 +43,12 @@
   });
 </script>
 
+{#snippet glyph(id: SettingsSection | typeof extensionLink.id)}
+  <span class="glyph" aria-hidden="true">
+    {#await glyphs then art}{#if art}<Icon icon={art.icons[id]} size={16} />{/if}{/await}
+  </span>
+{/snippet}
+
 <nav
   bind:this={nav}
   class="settings-sidebar-navigation"
@@ -52,7 +65,21 @@
       onclick={() => void browser.close()}
     />
   </header>
-  {#await identity then { default: SettingsIdentity }}<SettingsIdentity />{/await}
+  {#await identity then { default: SettingsIdentity }}
+    <SettingsIdentity />
+  {:catch}
+    <div role="alert">
+      <button
+        type="button"
+        class="settings-nav-item"
+        title={m.panel_load_failed()}
+        onclick={() => (identity = loadIdentity())}
+      >
+        <span>{m.settings_identity_account()}</span>
+        <span>{m.panel_retry()}</span>
+      </button>
+    </div>
+  {/await}
   <div class="settings-sidebar-search">
     <Icon icon={Search01Icon} size={14} /><input
       type="search"
@@ -71,15 +98,23 @@
             data-plate
             aria-current={settings.section() === item.id && !settings.query() ? "page" : undefined}
             onclick={() => settings.select(item.id)}
-            ><Icon icon={item.icon} size={16} /><span>{item.title()}</span></button
+            >{@render glyph(item.id)}<span>{item.title()}</span></button
           >{/each}
         {#if group.id === "browser"}<button
             type="button"
             class="settings-nav-item"
             onclick={() => void browser.open("extensions")}
-            ><Icon icon={extensionLink.icon} size={16} /><span>{extensionLink.title()}</span
-            ></button
+            >{@render glyph(extensionLink.id)}<span>{extensionLink.title()}</span></button
           >{/if}
       </div>{/each}
   </div>
 </nav>
+
+<style>
+  .glyph {
+    display: flex;
+    flex: none;
+    width: 16px;
+    height: 16px;
+  }
+</style>
