@@ -64,9 +64,13 @@ function fixture({other=false, metadata=true, duplicate=false, changedUrl=false,
     getComputedStyle(node,pseudo){return {display:'block',visibility:'visible',backgroundImage:pseudo?'none':node.attrs.background||'none',content:''};}};
   if (negotiated) {
     const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0XkAAAAASUVORK5CYII=','base64');
-    context.Blob=Blob;
+    // Supply matching dimensions to the header check and the mock bitmap decoder.
+    const {width=1,height=1,clock,close=()=>{}}=negotiated;
+    png.writeUInt32BE(width,16);png.writeUInt32BE(height,20);
+    Object.assign(context,clock);
+    context.Blob=Blob;context.atob=atob;
     context.btoa=value=>Buffer.from(value,'binary').toString('base64');
-    context.createImageBitmap=async()=>({width:1,height:1,close(){}});
+    context.createImageBitmap=async()=>({width,height,close});
     document.createElement=()=>({width:0,height:0,getContext:()=>({drawImage(){}}),toBlob:reply=>reply(new Blob([png],{type:'image/png'}))});
     context.fetch=async(url,options)=>{
       // The cached page-image variant omitted Vary: Accept.
@@ -243,3 +247,49 @@ const negotiatedResult=JSON.parse(await negotiated.api.invoke('M1:{"i":1,"g":1,"
 assert.equal(negotiatedResult.s,'fetch','supported-format negotiation must retrieve the asset before crop fallback');
 assert.equal(attemptedCrop,false,'a usable fetched image must not depend on screenshot authority');
 console.log('image content negotiation preserves native fetch without pixel capture');
+
+// Hold the async PNG callback while the page is busy. The test clock never
+// advances the request deadline unless explicitly asked to.
+async function stalledThumbnail(mode) {
+  const timers=new Map(),drawing=Promise.withResolvers(),sizes=[];
+  let closed=0,attemptedCrop=false;
+  const clock={
+    setTimeout(run,delay){timers.set(run,delay);return run;},
+    clearTimeout(run){timers.delete(run);}
+  };
+  const page=fixture({negotiated:{width:640,height:480,clock,close(){closed++;}}});
+  const canvas={
+    getContext:()=>({drawImage(){}}),
+    toBlob(reply){drawing.resolve(reply);},
+    toDataURL(type){
+      sizes.push([this.width,this.height,type]);
+      if(mode==='stale')page.photo.currentSrc='https://images.example.test/different.png';
+      if(mode==='malformed')return 'data:image/png;base64,%%%';
+      if(this.width===240)return 'data:,';
+      const size=this.width===160 && mode!=='oversize'?65536:65537;
+      return 'data:image/png;base64,'+Buffer.alloc(size,7).toString('base64');
+    }
+  };
+  page.document.createElement=()=>canvas;
+  const result=page.api.invoke('M1:{"i":1,"g":1,"k":2,"n":1}',()=>{attemptedCrop=true;throw Error('no screenshot authority');});
+  const complete=await drawing.promise;
+  const deadline=[...timers].find(([,delay])=>delay===1500);
+  const retry=[...timers].find(([,delay])=>delay>0 && delay<1500);
+  assert(deadline && retry,'a stalled PNG must not use the whole request');
+  if(mode==='abort')deadline[0]();
+  retry[0]();
+  const reply=JSON.parse(await result);
+  complete(null);
+  assert.equal(closed,1);assert.deepEqual([canvas.width,canvas.height],[1,1]);
+  assert.equal(timers.size,0);
+  if(mode==='abort')assert.equal(sizes.length,0);
+  if(mode!=='fit') {
+    assert.equal(reply.s,'unavailable');assert.equal(reply.bytes,undefined);return;
+  }
+  assert.equal(attemptedCrop,false);
+  assert.deepEqual(sizes,[[320,240,'image/png'],[240,180,'image/png'],[160,120,'image/png']]);
+  assert.equal(reply.s,'fetch');
+  assert.equal(Buffer.from(reply.bytes,'base64').length,65536);
+}
+for(const mode of ['fit','abort','stale','malformed','oversize'])await stalledThumbnail(mode);
+console.log('thumbnail fallback, size bound, cancellation and source revalidation passed');
