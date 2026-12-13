@@ -1,17 +1,15 @@
 <script lang="ts">
   const loadWorkWorkspace = () => import("./WorkWorkspace.svelte");
   // Loaded on the first visit to Work, the only place it shows.
-  let accountButton: ReturnType<typeof importAccountButton> | null = null;
-  function importAccountButton() {
-    return import("$features/account").then((account) => account.loadAccountButton());
-  }
-  const loadAccountButton = () => (accountButton ??= importAccountButton());
+  const loadAccountButton = () =>
+    import("$features/account").then((account) => account.loadAccountButton());
   // Dynamic like the panel's own path to Notes, so the feature's entry is
   // never a startup request.
   const loadNotesPage = () => import("$features/notes").then((notes) => notes.loadNotesPage());
   import LazyView from "$shared/ui/LazyView";
   import { commands, type TabView } from "$shared/ipc/bindings";
   import { newTabImage } from "$session/newtab-background.svelte";
+  import SidebarAction from "./SidebarAction.svelte";
   import SkyLight from "./SkyLight.svelte";
   import RenderBoundary from "$shared/ui/RenderBoundary";
   import { loadClearSiteData, loadSettings } from "$features/settings";
@@ -443,11 +441,12 @@
 
 <!-- The player of a tab playing behind the page in front; its code loads the
      first time there is one. -->
-{#snippet player(
-  compact: boolean,
-)}{#if mediaPlayer.view()}{#await loadMediaPlayer() then { default: MediaPlayer }}<MediaPlayer
-        {compact}
-      />{/await}{/if}{/snippet}
+{#snippet player(compact: boolean)}{#if mediaPlayer.view()}<SidebarAction
+      loader={loadMediaPlayer}
+      label={m.media_player()}
+    >
+      {#snippet children(Player)}<Player {compact} />{/snippet}
+    </SidebarAction>{/if}{/snippet}
 
 <!-- The chrome view starts at the window's corner in every shape and draws
      the gutter itself, which stays a place to drag the window by. -->
@@ -542,11 +541,14 @@
             {@render player(false)}
           {/if}
         </div>{/key}
-    {/snippet}{#snippet dock(
-      compact,
-    )}{#snippet accountFoot()}{#await loadAccountButton() then { default: AccountButton }}<AccountButton
-            name={tabs.profile()?.name ?? ""}
-          />{/await}{/snippet}{#if compact && incognito}{@render player(true)}<PrivateBar
+    {/snippet}{#snippet dock(compact)}{#snippet accountFoot()}<SidebarAction
+          loader={loadAccountButton}
+          label={m.account_menu()}
+        >
+          {#snippet children(AccountButton)}<AccountButton
+              name={tabs.profile()?.name ?? ""}
+            />{/snippet}
+        </SidebarAction>{/snippet}{#if compact && incognito}{@render player(true)}<PrivateBar
           compact
         />{:else if compact}{@render player(true)}{#if tabs.profile()?.id && !inWork}<DownloadPulse
             profile={tabs.profile()?.id ?? ""}
