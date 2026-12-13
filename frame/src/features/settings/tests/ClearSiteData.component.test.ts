@@ -194,3 +194,21 @@ test("a delayed close from a cancelled prompt leaves its replacement open", asyn
   await page.getByRole("button", { name: "Cancel" }).click();
   expect(native.call).not.toHaveBeenCalled();
 });
+
+test("a detached dialog cannot dismiss a confirmation in a new view", async () => {
+  const view = await render(ClearSiteData);
+  clearRequest.ask("https://first.example/");
+  await expect.element(page.getByRole("dialog")).toBeVisible();
+  const dialog = page.getByRole("dialog").element() as HTMLDialogElement;
+  const closed = new Promise((resolve) =>
+    dialog.addEventListener("close", resolve, { once: true }),
+  );
+  clearRequest.dismiss();
+  await tick();
+  await view.unmount();
+  expect(dialog.isConnected).toBe(false);
+  clearRequest.ask("https://next.example/");
+  await closed;
+  expect(clearRequest.pending()?.host).toBe("next.example");
+  expect(native.call).not.toHaveBeenCalled();
+});
