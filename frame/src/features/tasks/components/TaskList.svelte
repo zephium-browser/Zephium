@@ -406,6 +406,9 @@
   }
 
   function keydown(event: KeyboardEvent) {
+    // A row control that took the key (a menu trigger opening on Space or
+    // Enter) has already said so; the list must not act on it again.
+    if (event.defaultPrevented) return;
     const target = event.target as HTMLElement | null;
     if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.isContentEditable)
       return;

@@ -163,3 +163,25 @@ test.each(["forget", "clear"] as const)(
     session.stop();
   },
 );
+
+test("a multibyte search is cut to the byte bound the IPC accepts", async () => {
+  vi.useFakeTimers();
+  native.call.mockResolvedValue({ kind: "page", visits: [], next: null });
+  const session = new HistorySession("profile");
+  const sent = () => native.call.mock.lastCall?.[1];
+
+  // 300 emoji are 300 UTF-16 units but 1200 UTF-8 bytes: a unit slice would
+  // keep all of them and the IPC would refuse the query.
+  await session.start("😀".repeat(300));
+  expect(sent()).toMatchObject({ kind: "page", query: "😀".repeat(128) });
+
+  session.search("漢".repeat(300));
+  await vi.advanceTimersByTimeAsync(180);
+  expect(sent()).toMatchObject({ kind: "page", query: "漢".repeat(170) });
+
+  // Short ASCII stays whole; long ASCII is cut at the same bound.
+  session.search("a".repeat(600));
+  await vi.advanceTimersByTimeAsync(180);
+  expect(sent()).toMatchObject({ kind: "page", query: "a".repeat(512) });
+  session.stop();
+});

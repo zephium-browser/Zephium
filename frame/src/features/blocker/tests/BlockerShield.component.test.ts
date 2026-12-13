@@ -17,6 +17,7 @@ const native = vi.hoisted(() => ({
     disposition: { outcome: "applied" },
   })),
   hide: vi.fn(async (..._args: unknown[]) => true),
+  hidingActive: vi.fn(() => false),
   stats: vi.fn(async () => ({
     status: "ok" as const,
     data: { today: 12345, last7Days: 0, days: [] },
@@ -27,7 +28,7 @@ vi.mock("$domain/blocker", async (original) => ({
   ...(await original<typeof import("$domain/blocker")>()),
   blocker: { status: () => native.status, refresh: native.refresh, setEnabled: native.setEnabled },
   blockerSites: { setProtected: native.setProtected, changeSite: native.changeSite },
-  hiding: { start: native.hide },
+  hiding: { start: native.hide, isActive: native.hidingActive },
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -176,6 +177,13 @@ test("Hide elements starts the picker for this page and leaves the panel", async
   expect(hide.element().getBoundingClientRect().height).toBe(34);
   await hide.click();
   expect(native.hide).toHaveBeenCalledExactlyOnceWith(CONTEXT);
+});
+
+test("Hide elements while hiding is on leaves the picking session alone", async () => {
+  native.hidingActive.mockReturnValueOnce(true);
+  const screen = await shield({ open: true });
+  await screen.getByRole("button", { name: "Hide elements…" }).click();
+  expect(native.hide).not.toHaveBeenCalled();
 });
 
 test("a row the keyboard is on has a ring", async () => {

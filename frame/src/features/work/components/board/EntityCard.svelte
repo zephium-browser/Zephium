@@ -24,6 +24,10 @@
   } = $props();
   const picture = $derived(entity.image ? pictureUrl(entity.image) : null);
   let failed = $state(false);
+  $effect.pre(() => {
+    void picture;
+    failed = false;
+  });
   const host = $derived.by(() => {
     const first = entity.sources?.[0];
     const address = entity.homepage ?? (first ? sources[first]?.url : undefined) ?? "";
@@ -49,10 +53,12 @@
   const typed = $derived(entity.facts.filter((fact) => fact.label));
   const said = $derived(entity.facts.filter((fact) => !fact.label));
   let open = $state(false);
+  let face = $state<HTMLButtonElement>();
 </script>
 
 <div class="entity" class:wide class:chosen={entity.chosen} class:marked={!picture || failed}>
   <button
+    bind:this={face}
     type="button"
     class="face nodrag nopan"
     aria-expanded={open}
@@ -68,7 +74,9 @@
           draggable="false"
           width={wide ? 320 : 216}
           height={wide ? 200 : 136}
-          onerror={() => (failed = true)}
+          onerror={(event) => {
+            if (event.currentTarget.isConnected) failed = true;
+          }}
         /></span
       >{:else}<span class="logo"><HostGlyph host={logo} size={28} /></span>{/if}
     <span class="words">
@@ -98,7 +106,12 @@
       ><Icon icon={Tick02Icon} size={13} /></button
     >{/if}
   {#if open}
-    <Popover label={entity.name} side={wide ? "right" : "below"} onclose={() => (open = false)}>
+    <Popover
+      label={entity.name}
+      side={wide ? "right" : "below"}
+      anchor={face}
+      onclose={() => (open = false)}
+    >
       <p class="pop-name">{entity.name}</p>
       {#if entity.descriptor}<p class="pop-descriptor">{entity.descriptor}</p>{/if}
       {#if entity.price || entity.time}<p class="pop-money">

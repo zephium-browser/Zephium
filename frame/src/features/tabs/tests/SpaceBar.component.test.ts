@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
+import { flushSync } from "svelte";
 import "$styles/global.css";
 import type { ItemsState, SidebarNodeView } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
@@ -9,6 +10,7 @@ import { tabs } from "$domain/tabs";
 import { uiCommands } from "$domain/ui-commands";
 import SidebarBody from "../components/SidebarBody.svelte";
 import { sidebarTree } from "../lib/sidebar-model";
+import * as requests from "../lib/space-requests.svelte";
 
 const native = vi.hoisted(() => ({
   open: vi.fn(),
@@ -19,6 +21,9 @@ const native = vi.hoisted(() => ({
   update: vi.fn(),
   remove: vi.fn(),
   reorder: vi.fn(),
+  setEssential: vi.fn(),
+  leaveSplit: vi.fn(),
+  dragOver: vi.fn(),
 }));
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -34,6 +39,9 @@ vi.mock("$shared/ipc/bindings", async () => {
     spacesUpdate: native.update.mockImplementation(ok),
     spacesDelete: native.remove.mockImplementation(ok),
     spacesReorder: native.reorder.mockImplementation(ok),
+    tabsSetEssential: native.setEssential.mockImplementation(ok),
+    tabsLeaveSplit: native.leaveSplit.mockImplementation(ok),
+    tabDragOver: native.dragOver.mockImplementation(async () => undefined),
     keymapEntries: async () => [],
   });
 });
@@ -302,6 +310,18 @@ test("Escape puts the space back as it was", async () => {
   await expect.element(screen.getByRole("menuitemradio").first()).toBeVisible();
 });
 
+test("stepping back from the editor returns focus to its row", async () => {
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await userEvent.click(screen.getByRole("menuitemradio", { name: "Studio" }), {
+    button: "right",
+  });
+  await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  // The editor gave up the focus it took: the row that opened it takes it back.
+  await expect.element(screen.getByRole("menuitemradio", { name: "Studio" })).toHaveFocus();
+});
+
 test("an IME Escape leaves the space editor open", async () => {
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
@@ -324,6 +344,19 @@ test("an IME Escape leaves the space editor open", async () => {
 
   await userEvent.keyboard("{Escape}");
   await expect.element(screen.getByRole("menuitemradio", { name: "Studio" })).toBeVisible();
+});
+
+test("a space deleted under its editor closes the flow and gives focus back", async () => {
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("button", { name: "Edit Studio" }).click();
+  await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Studio");
+  // Another surface deleted the space being edited: the editor has no space
+  // left to save to, so the flow leaves and the chip takes the focus back.
+  project({ spaces: [HOME], active_space_id: "home" });
+  const chip = screen.getByRole("button", { name: "Spaces — Home" });
+  await expect.element(chip).toHaveFocus();
+  await expect.element(chip).toHaveAttribute("aria-expanded", "false");
 });
 
 test("deleting asks first and says how many tabs will close", async () => {
@@ -356,6 +389,22 @@ test("New Space makes one at once, with no icon, and opens it to be named", asyn
   await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Space 3");
 });
 
+test("a make that fails after the switcher was put away leaves no error behind", async () => {
+  let answer!: (value: { accepted: boolean; operation_id: string | null }) => void;
+  native.create.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("menuitem", { name: "New Space" }).click();
+  // Put the switcher away while native is still making the space.
+  await userEvent.keyboard("{Escape}");
+  answer({ accepted: false, operation_id: null });
+  // Let the refused answer settle into the flow before opening it again.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await expect.element(screen.getByRole("menuitemradio", { name: "Home" })).toBeVisible();
+  expect(screen.container.querySelector(".switch-error")).toBeNull();
+});
+
 test("a space with nothing listed draws no empty state; the row's plus still opens a tab", async () => {
   const screen = await mount(true);
   await expect.element(screen.getByRole("button", { name: "Spaces — Home" })).toBeVisible();
@@ -374,6 +423,34 @@ const swipe = (target: HTMLElement, deltaX: number, count = 6, deltaY = 0, natur
     target.dispatchEvent(wheel);
   }
 };
+
+test("scrolling an overflow pin strip does not switch spaces", async () => {
+  const screen = await mount();
+  const stage = screen.container.querySelector<HTMLElement>(".space-stage")!;
+  const strip = document.createElement("div");
+  strip.dataset.pinsOverflow = "";
+  strip.style.cssText =
+    "position:fixed;inset:10px auto auto 10px;width:80px;height:32px;z-index:100";
+  const pin = document.createElement("button");
+  pin.textContent = "Pin";
+  strip.append(pin);
+  stage.append(strip);
+  try {
+    await userEvent.hover(pin);
+    swipe(pin, 100);
+    emitNativeEvent("swipeScroll", { phase: "began", dx: -10, dy: 0, time: 0 });
+    emitNativeEvent("swipeScroll", { phase: "changed", dx: -100, dy: 0, time: 16 });
+    emitNativeEvent("swipeScroll", { phase: "lifted", dx: 0, dy: 0, time: 32 });
+    await frame();
+    expect(native.step).not.toHaveBeenCalled();
+    strip.remove();
+    await frame();
+    emitNativeEvent("swipeScroll", { phase: "began", dx: -100, dy: 0, time: 48 });
+    await expect.poll(() => native.step.mock.calls.length).toBe(1);
+  } finally {
+    strip.remove();
+  }
+});
 
 test("a sideways swipe moves the spaces as one sheet and settles on the next one", async () => {
   const screen = await mount();
@@ -467,25 +544,67 @@ test("a swipe the native side refuses brings the sheet back", async () => {
   await expect.poll(() => sheetOf(screen).style.transform, { timeout: 2000 }).toBe("");
 });
 
+test("an early wheel flick waits for quiet before another switch", async () => {
+  const screen = await mount();
+  const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
+  const spaces = [HOME, STUDIO, spaceFixture("reading", "Reading")];
+  project({ spaces });
+  await frame();
+
+  let time = performance.now();
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => time);
+  const wheel = (delta: number) => {
+    time += 16;
+    swipe(list, delta, 1);
+  };
+  try {
+    [9, 12, 14].forEach(wheel);
+    expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+
+    // The stream outlasts the quiet interval while the first switch is pending.
+    for (let index = 0; index < 8; index += 1) wheel(14);
+    project({ spaces, active_space_id: "studio" });
+    await frame();
+    [14, 14, 14, 40, 40].forEach(wheel);
+    expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+
+    time += 100;
+    [9, 12, 14].forEach(wheel);
+    expect(native.step.mock.calls).toEqual([[1], [1]]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 test("reduced motion admits only one swipe until the space arrives", async () => {
   const screen = await mount();
   const root = document.documentElement;
   const previous = root.dataset.reduceMotion;
+  const start = performance.now();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(start);
   root.dataset.reduceMotion = "true";
   try {
     const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
-    swipe(list, 30);
-    // The wheel fallback can recognize a sharp increase as a fresh gesture.
-    swipe(list, 100);
+    swipe(list, 100, 1);
+    // Even a fresh gesture after a quiet interval must wait for the pending switch.
+    clock.mockReturnValue(start + 150);
+    swipe(list, 100, 1);
     expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
     expect(sheetOf(screen).style.transform).toBe("");
 
     project({ active_space_id: "studio" });
     await frame();
-    swipe(list, -100);
+    // Arrival releases the request, but the wheel's momentum still belongs to it.
+    clock.mockReturnValue(start + 166);
+    swipe(list, -100, 1);
+    expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+
+    clock.mockReturnValue(start + 300);
+    swipe(list, -100, 1);
     expect(native.step.mock.calls).toEqual([[1], [-1]]);
     expect(sheetOf(screen).style.transform).toBe("");
   } finally {
+    clock.mockRestore();
     if (previous === undefined) delete root.dataset.reduceMotion;
     else root.dataset.reduceMotion = previous;
   }
@@ -507,9 +626,103 @@ test("the fingers decide the direction whichever way the wheel is set to run", a
   expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
 });
 
+test("unmounting the column releases the space request that expanded it", async () => {
+  const screen = await mount();
+  const release = vi.fn();
+  requests.ask("list", release);
+  await expect
+    .poll(() => screen.container.querySelector(".space-panel")?.getAttribute("data-open"))
+    .toBe("true");
+  expect(release).not.toHaveBeenCalled();
+  await screen.unmount();
+  expect(release).toHaveBeenCalledOnce();
+});
+
 test("a private window has one space and no switcher", async () => {
   const screen = await mount();
   project({ profile: { id: "x", name: "Private", kind: "incognito" }, spaces: [HOME] });
   await expect.element(screen.getByRole("button", { name: "New tab" })).toBeVisible();
   expect(screen.container.querySelector(".space-bar")).toBeNull();
+});
+
+async function mountPrivate() {
+  await page.viewport(420, 760);
+  await tabs.init();
+  await uiCommands.init();
+  const open = ["a", "b", "c"].map((id) => tabFixture({ id, title: `Tab ${id}` }));
+  const node = (id: string, section: "pinned" | "today"): SidebarNodeView => ({
+    id,
+    parent_id: null,
+    section,
+    kind: { type: "tab", tab_id: id },
+  });
+  project({
+    profile: { id: "x", name: "Private", kind: "incognito" },
+    spaces: [],
+    active_space_id: null,
+    nodes: [node("a", "pinned"), node("b", "today"), node("c", "today")],
+    tabs: open,
+    active: "b",
+  });
+  flushSync();
+  const tree = sidebarTree(tabs.sidebarNodes(), tabs.tabs());
+  return render(SidebarBody, {
+    pinned: tree.pinned,
+    today: tree.today,
+    splitting: false,
+    onSelect: () => {},
+  });
+}
+
+test("without spaces New tab follows the last row, with pinned tabs still above the rule", async () => {
+  const screen = await mountPrivate();
+  screen.container.style.cssText = "display:flex;flex-direction:column;block-size:600px";
+  const scroller = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
+  const button = screen.getByRole("button", { name: "New tab", exact: true }).element();
+  expect(scroller.contains(button)).toBe(true);
+  expect(button.closest(".new-tab-slot")?.parentElement).toBe(scroller);
+  expect(screen.container.querySelector(".space-bar")).toBeNull();
+
+  const sections = [...scroller.children]
+    .filter(
+      (child) => child.classList.contains("tab-list") || child.classList.contains("tab-divider"),
+    )
+    .map((child) =>
+      child.classList.contains("tab-divider") ? "divider" : child.getAttribute("aria-label"),
+    );
+  expect(sections).toEqual(["Pinned tabs", "divider", "Open tabs"]);
+  const rows = [...scroller.querySelectorAll<HTMLElement>("[data-zephium-tab-id]")];
+  expect(rows.map((row) => row.dataset.zephiumTabId)).toEqual(["a", "b", "c"]);
+  expect(button.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+    rows.at(-1)!.getBoundingClientRect().bottom,
+  );
+
+  await screen.getByRole("button", { name: "New tab", exact: true }).click();
+  expect(native.open).toHaveBeenCalledOnce();
+});
+
+test("dropping a tab in the room below the last row appends it in a private window", async () => {
+  const screen = await mountPrivate();
+  screen.container.style.cssText = "display:flex;flex-direction:column;block-size:600px";
+  const scroller = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
+  const handle = screen.container.querySelector<HTMLElement>(
+    '.browse-tab[data-zephium-tab-id="b"] .tab-open',
+  )!;
+  const from = handle.getBoundingClientRect();
+  const init = { bubbles: true, pointerId: 1, button: 0, isPrimary: true };
+  const start = { x: from.left + 20, y: from.top + from.height / 2 };
+  handle.dispatchEvent(
+    new PointerEvent("pointerdown", { ...init, clientX: start.x, clientY: start.y }),
+  );
+  handle.dispatchEvent(
+    new PointerEvent("pointermove", { ...init, clientX: start.x, clientY: start.y + 8 }),
+  );
+  const room = scroller.getBoundingClientRect();
+  const to = { x: room.left + 40, y: room.bottom - 8 };
+  handle.dispatchEvent(new PointerEvent("pointermove", { ...init, clientX: to.x, clientY: to.y }));
+  await frame();
+  handle.dispatchEvent(new PointerEvent("pointerup", { ...init, clientX: to.x, clientY: to.y }));
+  await expect.poll(() => native.setEssential.mock.calls.length).toBe(1);
+  expect(native.setEssential).toHaveBeenCalledExactlyOnceWith("b", false, null);
+  expect(screen.container.querySelectorAll(".tab-divider")).toHaveLength(1);
 });
