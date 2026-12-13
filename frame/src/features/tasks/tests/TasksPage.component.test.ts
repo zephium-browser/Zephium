@@ -40,6 +40,14 @@ afterEach(() => {
   delete document.documentElement.dataset.theme;
 });
 
+function nextProfile() {
+  native.profile = String(BigInt(native.profile) + 1n).padStart(26, "0");
+  const server = resourceTestServer(native.profile);
+  native.call.mockImplementation(server.call);
+  native.switchProfile(native.profile);
+  return server;
+}
+
 async function setup(scope: "today" | "all" = "today") {
   const server = nextProfile();
   setPageView({ scope, trashed: false, board: false, list: null }, native.profile);
@@ -135,13 +143,42 @@ test("search leaves navigation counts intact and narrow detail returns to the li
     .toBeVisible();
 });
 
-function nextProfile() {
-  native.profile = String(BigInt(native.profile) + 1n).padStart(26, "0");
-  const server = resourceTestServer(native.profile);
-  native.call.mockImplementation(server.call);
-  native.switchProfile(native.profile);
-  return server;
-}
+test("a refused task and its linked page return to the profile that sent them", async () => {
+  await page.viewport(1200, 900);
+  const { screen, session, server } = await setup();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let waiting = false;
+  native.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate" && call.command.intent.kind === "create") {
+      waiting = true;
+      await held;
+      return { profile: owner, response: { kind: "error", error: "unavailable" } };
+    }
+    return server.call(owner, call);
+  });
+  const field = screen.getByRole("textbox", { name: "New task", exact: true });
+  try {
+    await field.click();
+    await screen.getByRole("button", { name: "Attach this page" }).click();
+    await field.fill("Research");
+    await field.click();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => waiting).toBe(true);
+    nextProfile();
+    const next = taskSession(native.profile, "page");
+    await expect.poll(() => next.active).toBe(true);
+    release();
+    await expect.poll(() => session.failure).toBe("unavailable");
+    expect(next.captureDraft).toBe("");
+    expect(next.captureContext).toBeNull();
+    await expect.element(field).toHaveValue("");
+    expect(session.captureDraft).toBe("Research");
+    expect(session.captureContext?.title).toBe("Zephium on GitHub");
+  } finally {
+    release();
+  }
+});
 
 test("a list name being edited does not follow a profile change", async () => {
   await page.viewport(1200, 900);
