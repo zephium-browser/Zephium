@@ -1,3 +1,4 @@
+import { untrack } from "svelte";
 import { surface } from "$domain/surface";
 import { tabs } from "$domain/tabs";
 import { expandBriefly } from "$session/sidebar-mode.svelte";
@@ -11,6 +12,10 @@ let request = $state.raw<Request | null>(null);
 let handled = 0;
 
 export const pending = () => request;
+/** A profile switch can happen before the column and its first space are ready. */
+export function discardStale() {
+  if (request && request.profile !== tabs.profile()?.id) untrack(() => take()?.release?.());
+}
 export function ask(kind: Request["kind"], release: Request["release"] = request?.release ?? null) {
   const profile = tabs.profile()?.id;
   // A second menu command can arrive before the full column mounts.
