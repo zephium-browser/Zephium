@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import "$styles/global.css";
@@ -35,9 +35,18 @@ const extension: WebExtensionView = {
   pinned: false,
 };
 
+beforeEach(async () => {
+  vi.resetAllMocks();
+  // Unmounting the manager keeps the current profile's registry alive.
+  const { webext } = await import("$domain/webext");
+  native.list.mockResolvedValueOnce({ status: "ok", data: [] });
+  await webext.refresh();
+  native.list.mockClear();
+});
+
 test("an unanswered list is not an empty registry", async () => {
   let finish!: (value: { status: "ok"; data: [] }) => void;
-  native.list.mockReset().mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  native.list.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
   render(WebExtensionManager);
   await expect.element(page.getByText("Loading…")).toBeVisible();
   expect(page.getByText("Add your first extension").query()).toBeNull();
@@ -46,7 +55,6 @@ test("an unanswered list is not an empty registry", async () => {
 });
 
 test.each(["refused", "rejected"])("reload reads the registry after a %s list", async (reason) => {
-  native.list.mockReset();
   if (reason === "refused")
     native.list.mockResolvedValueOnce({ status: "error", error: "internal" });
   else native.list.mockRejectedValueOnce(new Error("internal"));
@@ -70,7 +78,6 @@ test.each(["refused", "rejected"])("reload reads the registry after a %s list", 
 test("a failed refresh keeps the last registry until a retry succeeds", async () => {
   const { webext } = await import("$domain/webext");
   native.list
-    .mockReset()
     .mockResolvedValueOnce({ status: "ok", data: [{ ...extension, state: "running" }] })
     .mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValueOnce({ status: "ok", data: [] });
@@ -88,7 +95,7 @@ test("a failed refresh keeps the last registry until a retry succeeds", async ()
 test("startup preparation failure becomes visible and retry retains the displayed installation", async () => {
   const message =
     "The extension package could not be prepared. Retry, or reinstall it from its original source.";
-  native.list.mockReset().mockResolvedValueOnce({ status: "ok", data: [extension] });
+  native.list.mockResolvedValueOnce({ status: "ok", data: [extension] });
   native.list.mockResolvedValue({
     status: "ok",
     data: [{ ...extension, state: "failed", error: message }],
