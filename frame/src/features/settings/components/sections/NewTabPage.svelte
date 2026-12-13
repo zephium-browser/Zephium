@@ -121,7 +121,11 @@
   </PreferenceRow>
   {#if ownImage || unreadImage}
     <SettingsRow title={m.ntp_own_image()}>
-      <PreferenceControl preference="ui.newtab-image" label={m.ntp_own_image()}>
+      <PreferenceControl
+        preference="ui.newtab-image"
+        label={m.ntp_own_image()}
+        focusFallback="ntp.background"
+      >
         <Button size="compact" disabled={busy} onclick={() => void importImage()}
           >{m.ntp_choose_image()}</Button
         >

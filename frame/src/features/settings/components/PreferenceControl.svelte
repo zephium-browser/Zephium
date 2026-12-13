@@ -3,12 +3,15 @@
   import { preferences, type PreferenceKey } from "$domain/preferences";
   import * as m from "$shared/i18n/messages";
   import Button from "$shared/ui/Button";
+  import type { FieldId } from "../lib/catalog";
 
   let {
     preference,
     label,
+    focusFallback,
     children,
-  }: { preference: PreferenceKey; label: string; children: Snippet } = $props();
+  }: { preference: PreferenceKey; label: string; focusFallback?: FieldId; children: Snippet } =
+    $props();
 
   $effect(() => {
     const key = preference;
@@ -18,17 +21,23 @@
   async function retry(button: HTMLButtonElement) {
     const key = preference;
     const control = button.parentElement;
+    // Some recovery rows disappear once the saved value is available.
+    const fallback = focusFallback
+      ? button.closest("section")?.querySelector(`[data-setting="${focusFallback}"]`)
+      : null;
     const focused = document.activeElement === button;
     await preferences.retryRead(key);
     await tick();
     if (
       focused &&
       key === preference &&
-      control?.isConnected &&
       document.hasFocus() &&
       document.activeElement === document.body
-    )
-      control.querySelector<HTMLElement>("input, button")?.focus({ preventScroll: true });
+    ) {
+      const row = control?.isConnected ? control : fallback;
+      if (row?.isConnected)
+        row.querySelector<HTMLElement>("input, button")?.focus({ preventScroll: true });
+    }
   }
 </script>
 

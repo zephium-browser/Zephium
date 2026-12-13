@@ -131,6 +131,46 @@ test("an unavailable image never prevents returning to the sky", async () => {
   expect(native.import).not.toHaveBeenCalled();
 });
 
+test("keyboard recovery returns to Background when the sky no longer needs the image row", async () => {
+  const missing = await unavailable({ "ui.newtab-image": "a".repeat(64) });
+  const screen = await render(NewTabPage);
+  const background = screen.getByRole("button", { name: "Background", exact: true });
+  const retry = screen.getByRole("button", { name: "Try again · Your own image" });
+  await expect.element(retry).toBeEnabled();
+  expect(background.element()).toHaveTextContent("Zephium sky");
+  missing.clear();
+  (retry.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(retry).not.toBeInTheDocument();
+  await expect.element(background, { timeout: 2000 }).toHaveFocus();
+  expect(native.set).not.toHaveBeenCalled();
+  expect(native.import).not.toHaveBeenCalled();
+});
+
+test("image recovery does not move focus back after the user leaves the row", async () => {
+  await unavailable({ "ui.newtab-image": "a".repeat(64) });
+  const screen = await render(NewTabPage);
+  const retry = screen.getByRole("button", { name: "Try again · Your own image" });
+  await expect.element(retry).toBeEnabled();
+  let resolve!: (value: string) => void;
+  native.get.mockImplementationOnce(
+    () =>
+      new Promise<string>((done) => {
+        resolve = done;
+      }),
+  );
+  (retry.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(retry).toBeDisabled();
+  const next = screen.getByRole("switch", { name: "Wordmark" });
+  (next.element() as HTMLButtonElement).focus();
+  resolve("a".repeat(64));
+  await expect.element(retry).not.toBeInTheDocument();
+  await expect.element(next).toHaveFocus();
+  expect(native.set).not.toHaveBeenCalled();
+  expect(native.import).not.toHaveBeenCalled();
+});
+
 test("an unread image can be retried without replacing the existing wallpaper", async () => {
   const missing = await unavailable({
     "ui.newtab-background": "image",
@@ -146,8 +186,10 @@ test("an unread image can be retried without replacing the existing wallpaper", 
   const retry = screen.getByRole("button", { name: "Try again · Your own image" });
   await expect.element(retry).toBeEnabled();
   missing.clear();
-  await retry.click();
+  (retry.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
   await expect.element(choose).toBeEnabled();
+  await expect.element(choose).toHaveFocus();
   expect(native.set).not.toHaveBeenCalled();
   expect(native.import).not.toHaveBeenCalled();
 });
