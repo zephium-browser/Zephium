@@ -1,5 +1,5 @@
 import { SvelteSet } from "svelte/reactivity";
-import { writePin } from "./pin";
+import { writeRegistry, type WriteFailure } from "./registry-write";
 import {
   commands,
   type WebExtensionAccessRequestView,
@@ -124,6 +124,21 @@ async function readExtensions() {
   if (read !== listRead) return;
   if (result.status === "ok") {
     available = true;
+    // An unusable list cannot confirm an in-flight write.
+    if (
+      !Array.isArray(result.data) ||
+      result.data.some(
+        (row) =>
+          !row ||
+          typeof row.id !== "string" ||
+          typeof row.install_id !== "string" ||
+          typeof row.profile_id !== "string" ||
+          typeof row.enabled !== "boolean" ||
+          typeof row.pinned !== "boolean" ||
+          typeof row.state !== "string",
+      )
+    )
+      return;
     installed = result.data;
     publishedList = read;
     if (settling !== null && named(settling)?.state !== "starting") settling = null;
@@ -192,15 +207,9 @@ export function cancel(reviewId: string): void {
   void commands.webExtensionCancel(reviewId);
 }
 
-export async function setEnabled(id: string, enabled: boolean): Promise<void> {
-  const result = await commands.webExtensionSetEnabled(id, enabled);
-  failure = result.status === "ok" ? null : result.error;
-  await refresh();
-}
-
 // A startup poll can overtake our read. Wait for the current list even if
 // the older request never returns. A timeout does not retry the write.
-function readAfterPin(): Promise<void> {
+function readAfterWrite(): Promise<void> {
   return new Promise((resolve) => {
     const finish = () => {
       clearTimeout(timer);
@@ -213,39 +222,92 @@ function readAfterPin(): Promise<void> {
   });
 }
 
+const installation = (row: WebExtensionView) => `${row.profile_id}/${row.install_id}`;
+function current(row: WebExtensionView) {
+  const item = named(row.id);
+  return item && installation(item) === installation(row) ? item : null;
+}
+
+function write(
+  row: WebExtensionView,
+  issue: () => ReturnType<typeof commands.webExtensionSetEnabled>,
+) {
+  return writeRegistry(issue, async () => {
+    if (current(row)) await refresh();
+  });
+}
+
+const changing = new SvelteSet<string>();
+let retrying = $state(false);
+export const isChanging = (row: WebExtensionView) => changing.has(installation(row));
+export const isRetrying = () => retrying;
+
+export function setEnabled(row: WebExtensionView, enabled: boolean) {
+  return changeState(row, enabled);
+}
+
+export function retry(row: WebExtensionView) {
+  return changeState(row, "retry");
+}
+
+async function changeState(
+  row: WebExtensionView,
+  target: boolean | "retry",
+): Promise<WriteFailure | null> {
+  const item = current(row);
+  if (!item || isChanging(row)) return null;
+  if (target === "retry") {
+    // Native can only prepare one retry at a time, across installations.
+    if (retrying || item.state !== "failed") return null;
+    retrying = true;
+  } else if (item.enabled === target || item.enabled !== row.enabled) return null;
+
+  const key = installation(row);
+  changing.add(key);
+  try {
+    const problem = await write(row, () =>
+      target === "retry"
+        ? commands.webExtensionRetry(row.profile_id, row.install_id)
+        : commands.webExtensionSetEnabled(row.id, target),
+    );
+    if (!current(row)) return null;
+    // The registry supplies the new runtime state, including startup errors.
+    const before = publishedList;
+    await readAfterWrite();
+    const updated = current(row);
+    if (!updated) return null;
+    if (problem?.kind === "refused") return problem;
+    if (publishedList === before) return { kind: "unconfirmed" };
+    if (target === "retry")
+      return updated.state === "running" || updated.state === "starting" ? null : problem;
+    return updated.enabled === target ? null : { kind: "unconfirmed" };
+  } finally {
+    changing.delete(key);
+    if (target === "retry") retrying = false;
+  }
+}
+
 const pinning = new SvelteSet<string>();
-const pinKey = (row: WebExtensionView) => `${row.profile_id}/${row.install_id}`;
-export const isPinning = (row: WebExtensionView) => pinning.has(pinKey(row));
+export const isPinning = (row: WebExtensionView) => pinning.has(installation(row));
 
-type PinFailure = { kind: "refused"; message: string } | { kind: "unconfirmed" };
-
-export async function setPinned(id: string, pinned: boolean): Promise<PinFailure | null> {
+export async function setPinned(id: string, pinned: boolean): Promise<WriteFailure | null> {
   const row = named(id);
   if (!row || row.pinned === pinned || isPinning(row)) return null;
-  const key = pinKey(row);
-  const current = () => {
-    const item = named(id);
-    return item && pinKey(item) === key ? item : null;
-  };
-
+  const key = installation(row);
   pinning.add(key);
   try {
-    const result = await writePin(id, pinned, async () => {
-      if (current()) await refresh();
-    });
-    if (!current()) return null;
-    if (result?.status === "error" && typeof result.error === "string" && result.error.trim()) {
-      return { kind: "refused", message: result.error };
-    }
-    if (result?.status === "ok" && result.data === null) {
+    const problem = await write(row, () => commands.webExtensionSetPinned(id, pinned));
+    if (!current(row)) return null;
+    if (problem?.kind === "refused") return problem;
+    if (!problem) {
       // Native returns success only after saving the registry.
       installed = installed.map((item) => (item.id === id ? { ...item, pinned } : item));
       if (publishedList === listRead) return null;
     }
     // A reply was lost or an older list is still in flight. Read after the
     // write so a stale snapshot cannot move the button back.
-    await readAfterPin();
-    const item = current();
+    await readAfterWrite();
+    const item = current(row);
     return item && item.pinned !== pinned ? { kind: "unconfirmed" } : null;
   } finally {
     pinning.delete(key);
@@ -261,12 +323,6 @@ export async function setAccess(id: string, mode: string, sites: string[] = []):
 export async function openOptions(id: string): Promise<void> {
   const result = await commands.webExtensionOpenOptions(id);
   if (result.status !== "ok") failure = result.error;
-}
-
-export async function retry(extension: WebExtensionView): Promise<void> {
-  const result = await commands.webExtensionRetry(extension.profile_id, extension.install_id);
-  failure = result.status === "ok" ? null : result.error;
-  await refresh();
 }
 
 export async function uninstall(id: string): Promise<void> {

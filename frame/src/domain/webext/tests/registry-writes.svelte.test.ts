@@ -1,13 +1,20 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { WebExtensionView } from "$shared/ipc/bindings";
 
-const native = vi.hoisted(() => ({ list: vi.fn(), setPinned: vi.fn() }));
+const native = vi.hoisted(() => ({
+  list: vi.fn(),
+  setPinned: vi.fn(),
+  enable: vi.fn(),
+  retry: vi.fn(),
+}));
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
     webExtensionList: native.list,
     webExtensionSetPinned: native.setPinned,
+    webExtensionSetEnabled: native.enable,
+    webExtensionRetry: native.retry,
   });
 });
 
@@ -49,6 +56,115 @@ async function unpinned() {
   await webext.refresh();
   return { webext, row };
 }
+
+test.each(["throw", "rejection", "malformed"])(
+  "losing an enable reply (%s) reads the saved state without a second write",
+  async (kind) => {
+    const { webext, row } = await unpinned();
+    native.enable.mockImplementationOnce(() => {
+      if (kind === "throw") throw new Error("offline");
+      if (kind === "rejection") return Promise.reject(new Error("lost reply"));
+      return Promise.resolve({ status: "ok", data: true });
+    });
+    native.list.mockResolvedValueOnce({
+      status: "ok",
+      data: [{ ...row, enabled: false, state: "off" }],
+    });
+    await expect(webext.setEnabled(row, false)).resolves.toBeNull();
+    expect(webext.named(row.id)?.enabled).toBe(false);
+    expect(native.enable).toHaveBeenCalledExactlyOnceWith(row.id, false);
+    expect(native.list).toHaveBeenCalledTimes(2);
+  },
+);
+
+test("a stale switch or retry cannot change a replacement installation", async () => {
+  const { webext, row } = await unpinned();
+  const old = { ...row, state: "failed" };
+  const next = { ...old, install_id: "new" };
+  native.list.mockResolvedValue({ status: "ok", data: [next] });
+  await webext.refresh();
+  await webext.setEnabled(old, false);
+  await webext.retry(old);
+  expect(native.enable).not.toHaveBeenCalled();
+  expect(native.retry).not.toHaveBeenCalled();
+});
+
+test.each([{ profile_id: "other" }, { install_id: "replacement" }])(
+  "a late refusal cannot follow the previous installation into %o",
+  async (change) => {
+    const { webext, row } = await unpinned();
+    let refuse!: (result: { status: "error"; error: string }) => void;
+    native.enable.mockReturnValueOnce(new Promise((resolve) => (refuse = resolve)));
+    const write = webext.setEnabled(row, false);
+    native.list.mockResolvedValueOnce({ status: "ok", data: [{ ...row, ...change }] });
+    await webext.refresh();
+    refuse({ status: "error", error: "Old request" });
+    expect(await write).toBeNull();
+    expect(webext.error()).toBeNull();
+    expect(webext.named(row.id)).toMatchObject(change);
+    expect(native.list).toHaveBeenCalledTimes(2);
+  },
+);
+
+test.each([
+  { data: null },
+  { data: [null] },
+  { data: [{}] },
+  { data: "bad list" },
+  { data: [{ ...extension("a", false), enabled: "yes" }] },
+  { data: [{ ...extension("a", false), pinned: 1 }] },
+  { data: [{ ...extension("a", false), state: null }] },
+])("a malformed readback (%j) preserves the old row", async ({ data }) => {
+  const { webext, row } = await unpinned();
+  native.enable.mockResolvedValueOnce({ status: "ok", data: null });
+  native.list.mockResolvedValueOnce({ status: "ok", data });
+  await expect(webext.setEnabled(row, false)).resolves.toEqual({ kind: "unconfirmed" });
+  expect(webext.named(row.id)).toEqual(row);
+  expect(webext.isChanging(row)).toBe(false);
+});
+
+test("a retry can recover a lost reply from the current installation", async () => {
+  const { webext, row } = await unpinned();
+  const failed = { ...row, state: "failed" };
+  native.list.mockResolvedValueOnce({ status: "ok", data: [failed] });
+  await webext.refresh();
+  native.retry.mockRejectedValueOnce(new Error("reply lost"));
+  await expect(webext.retry(failed)).resolves.toBeNull();
+  expect(native.retry).toHaveBeenCalledExactlyOnceWith(row.profile_id, row.install_id);
+  expect(webext.named(row.id)?.state).toBe("running");
+  await webext.retry(failed);
+  expect(native.retry).toHaveBeenCalledOnce();
+});
+
+test("a dropped retry response and a stuck read leave the row usable", async () => {
+  vi.useFakeTimers();
+  try {
+    const { webext, row } = await unpinned();
+    const failed = { ...row, state: "failed" };
+    native.list.mockResolvedValueOnce({ status: "ok", data: [failed] });
+    await webext.refresh();
+    let finish!: () => void;
+    native.retry.mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)));
+    native.list.mockReturnValueOnce(new Promise(() => {}));
+    const retry = webext.retry(failed);
+    expect(webext.isChanging(failed)).toBe(true);
+    await webext.setEnabled(failed, false);
+    await webext.retry(failed);
+    expect(native.enable).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await retry).toEqual({ kind: "unconfirmed" });
+    expect(webext.isChanging(failed)).toBe(false);
+    expect(webext.isRetrying()).toBe(false);
+    expect(webext.named(row.id)?.state).toBe("failed");
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(webext.named(row.id)?.state).toBe("running");
+    expect(native.retry).toHaveBeenCalledOnce();
+    expect(native.list).toHaveBeenCalledTimes(4);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("pinning waits for the registry, ignores a second click and allows retry", async () => {
   const { webext, row } = await unpinned();

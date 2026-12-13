@@ -4,11 +4,14 @@ import { page, userEvent } from "vitest/browser";
 import "$styles/global.css";
 import type { WebExtensionView } from "$shared/ipc/bindings";
 import ExtensionRow from "../components/ExtensionRow.svelte";
+import { extension } from "./extension";
 
 const actions = vi.hoisted(() => ({
   setEnabled: vi.fn(async () => {}),
   setAccess: vi.fn(async () => {}),
   retry: vi.fn(async () => {}),
+  isChanging: vi.fn<(row: WebExtensionView) => boolean>(() => false),
+  isRetrying: () => false,
   reviewUpdate: vi.fn(async () => {}),
   openOptions: vi.fn(async () => {}),
   uninstall: vi.fn(async () => {}),
@@ -25,31 +28,6 @@ afterEach(() => {
   vi.clearAllMocks();
   actions.requested = null;
 });
-
-function extension(overrides: Partial<WebExtensionView> = {}): WebExtensionView {
-  return {
-    profile_id: "profile-a",
-    install_id: "install-a",
-    id: "eimadpbcbfnmbkopoojfekhnkhdbieeh",
-    name: "Dark Reader",
-    version: "4.9.130",
-    description: "",
-    enabled: true,
-    icon: null,
-    state: "running",
-    error: null,
-    warnings: [],
-    limitations: [],
-    access: "all",
-    sites: [],
-    site_scoped: true,
-    has_options: true,
-    held_update: null,
-    sideloaded: false,
-    pinned: false,
-    ...overrides,
-  };
-}
 
 test("a running extension shows its version and site access", async () => {
   render(ExtensionRow, { extension: extension({ access: "sites", sites: ["github.com"] }) });
@@ -85,7 +63,14 @@ test("an update waiting for approval can be reviewed", async () => {
 test("the switch turns the extension off", async () => {
   render(ExtensionRow, { extension: extension() });
   await userEvent.click(page.getByRole("switch", { name: "Turn Dark Reader on or off" }));
-  expect(actions.setEnabled).toHaveBeenCalledWith("eimadpbcbfnmbkopoojfekhnkhdbieeh", false);
+  expect(actions.setEnabled).toHaveBeenCalledWith(
+    expect.objectContaining({
+      profile_id: "profile-a",
+      install_id: "install-a",
+      id: "eimadpbcbfnmbkopoojfekhnkhdbieeh",
+    }),
+    false,
+  );
 });
 
 test("removing asks first", async () => {
