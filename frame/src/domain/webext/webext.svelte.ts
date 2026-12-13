@@ -16,7 +16,8 @@ let pendingReview = $state<WebExtensionReview | null>(null);
 let preparing = $state(false);
 let confirming = $state(false);
 // The extension just added, until it has started.
-let settling = $state<{ id: string; firstRead: number } | null>(null);
+let settling = $state<string | null>(null);
+let confirmationRead = 0;
 let failure = $state<string | null>(null);
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 // The Shell answers each list read with the registry as it was when the read
@@ -123,7 +124,7 @@ async function readExtensions() {
   const read = ++listRead;
   const result = await readRegistry();
   // Give an incomplete first snapshot after confirmation exactly one more poll.
-  if (result.status === "incomplete" && settling?.firstRead === read) {
+  if (result.status === "incomplete" && read === confirmationRead) {
     if (read === listRead) followStartup();
     return;
   }
@@ -132,12 +133,14 @@ async function readExtensions() {
     available = true;
     publishedList = read;
     installed = result.data;
-    if (settling !== null && named(settling.id)?.state !== "starting") settling = null;
+    if (settling !== null && named(settling)?.state !== "starting") settling = null;
+    // Extensions start in the background after a change; follow them until
+    // every one has settled.
+    followStartup();
   } else {
     settling = null;
-    if (available === null) available = false;
+    followStartup();
   }
-  followStartup();
 }
 
 type Reviewed =
@@ -186,7 +189,8 @@ export async function confirm(reviewId: string): Promise<void> {
       pendingReview = null;
       failure = null;
     }
-    settling = { id: current.id, firstRead: listRead + 1 };
+    settling = current.id;
+    confirmationRead = listRead + 1;
     await refresh();
   } else if (pendingReview?.review_id === current.review_id) {
     failure = result.error;
