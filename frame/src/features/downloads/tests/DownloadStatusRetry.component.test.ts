@@ -2,7 +2,7 @@ import { expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import type { DownloadCall, DownloadView } from "$shared/ipc/bindings";
-import DownloadStatus from "../components/DownloadStatus.svelte";
+import { DownloadStatus } from "../index";
 
 const native = vi.hoisted(() => ({
   call: vi.fn(),
