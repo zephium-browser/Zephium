@@ -29,11 +29,14 @@
   });
   /** The whole list, or the pages that would not open, over the canvas: the card never grows. */
   let sheet = $state<"all" | "looked" | "missed" | null>(null);
+  /** The control that opened the sheet, so a press on it is not an outside press. */
+  let opener = $state<HTMLElement | null>(null);
   const shown = $derived(rows.slice(0, SOURCE_ROWS));
   /** All on one site: it is said once above the rows, and the rows are titles. */
   const site = $derived(sharedSite(rows));
   const toggle = (which: "all" | "looked" | "missed") => (event: MouseEvent) => {
     event.stopPropagation();
+    opener = event.currentTarget as HTMLElement;
     sheet = sheet === which ? null : which;
   };
 
@@ -149,6 +152,7 @@
                 : m.work_sources()}
             side="below"
             width={440}
+            anchor={opener}
             onclose={() => (sheet = null)}
           >
             <ul

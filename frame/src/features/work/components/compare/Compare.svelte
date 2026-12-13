@@ -120,6 +120,7 @@
                 {:else if cell.value.kind === "mark"}<span
                     class="glyph"
                     class:yes={cell.value.yes}
+                    role="img"
                     aria-label={cell.value.yes ? m.work_yes() : m.work_no()}
                     ><Icon icon={cell.value.yes ? Tick02Icon : Cancel01Icon} size={15} /></span
                   >
