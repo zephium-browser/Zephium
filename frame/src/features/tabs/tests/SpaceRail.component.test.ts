@@ -79,7 +79,7 @@ async function rail(
       { id: "a", parent_id: null, section: "today", kind: { type: "tab", tab_id: "a" } },
     ],
     tabs: open,
-    active: "a",
+    active: open.at(-1)?.id ?? null,
     split_group: null,
   });
   sidebar.setMode("compact");
@@ -182,7 +182,7 @@ test("the rail offers a close only where the expanded list does", async () => {
   expect(closeTab).toHaveBeenCalledExactlyOnceWith("a");
 });
 
-test("a lone new tab has no rail close, by badge or by middle click", async () => {
+test("a lone new tab allows Undo but cannot be closed from the rail", async () => {
   const open = [tabFixture({ id: "new", title: "New Tab", url: null })];
   const nodes: SidebarNodeView[] = [
     { id: "new", parent_id: null, section: "today", kind: { type: "tab", tab_id: "new" } },
@@ -192,8 +192,16 @@ test("a lone new tab has no rail close, by badge or by middle click", async () =
   const screen = await rail({ open, nodes, closable: new Set(["new"]) });
   const row = screen.container.querySelector<HTMLElement>('[data-zephium-tab-id="new"]')!;
   expect(row.querySelector(".rail-close")).toBeNull();
-  await userEvent.click(row.querySelector<HTMLElement>(".rail-item")!, { button: "middle" });
+  const item = row.querySelector<HTMLButtonElement>(".rail-item")!;
+  expect(item.getAttribute("aria-current")).toBe("page");
+  await userEvent.click(item, { button: "middle" });
   expect(closeTab).not.toHaveBeenCalled();
+
+  const operation_id = "00000000000000f1";
+  runCommand.mockResolvedValueOnce({ accepted: true, operation_id });
+  expect(undo(screen)).toBe(false);
+  await vi.waitFor(() => expect(acknowledge).toHaveBeenCalledWith(operation_id));
+  expect(runCommand).toHaveBeenCalledExactlyOnceWith("tab.reopen");
 });
 
 test("the spaces button opens a stack beside the rail and switching happens there", async () => {
