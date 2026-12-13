@@ -45,11 +45,12 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function project(profile: string, version: number) {
+let version = 0;
+function project(profile: string) {
   const tab = tabFixture();
   const other = tabFixture({ id: "other", url: "https://second.example/doc" });
   emitNativeEvent("itemsChanged", {
-    projection_revision: revision(version),
+    projection_revision: revision(++version),
     profile: { id: profile, name: profile, kind: "default" },
     spaces: [spaceFixture("space", "Home")],
     active_space_id: "space",
@@ -60,15 +61,34 @@ function project(profile: string, version: number) {
   });
 }
 
-async function open() {
+async function mountShell() {
   await uiCommands.init();
   await surface.init();
   await tabs.init();
-  project("first", 1);
+  project("first");
   await render(Shell);
+}
+
+async function open() {
+  await mountShell();
   emitNativeEvent("uiCommand", "page.clearSiteData");
   await expect.poll(() => native.load.mock.calls.length).toBe(1);
 }
+
+test("a late tab menu action cannot open a prompt after leaving its profile", async () => {
+  await mountShell();
+  tabs.openTabMenu("other", 0, 0);
+  project("next");
+  project("first");
+  emitNativeEvent("uiCommand", "tab.clearSiteData");
+  await tick();
+  expect(clearRequest.pending()).toBeNull();
+  expect(native.load).not.toHaveBeenCalled();
+
+  tabs.openTabMenu("other", 0, 0);
+  tabs.dispose();
+  expect(tabs.takeMenuTargetUrl()).toBeNull();
+});
 
 test("a failed confirmation load leaves the next tab command available", async () => {
   native.load.mockRejectedValueOnce(new Error("unavailable"));
@@ -101,7 +121,7 @@ test("an earlier load failure cannot dismiss a replacement, even for the same si
   expect(notices.notice()).toBeNull();
   await expect.element(dialog).toBeVisible();
 
-  project("next", 2);
+  project("next");
   await expect.element(dialog).not.toBeInTheDocument();
   expect(native.clear).not.toHaveBeenCalled();
 });
@@ -114,7 +134,7 @@ test("a profile switch retires a confirmation before its view has loaded", async
     }),
   );
   await open();
-  project("next", 2);
+  project("next");
   await tick();
   finish();
   await expect.poll(clearRequest.pending).toBeNull();
