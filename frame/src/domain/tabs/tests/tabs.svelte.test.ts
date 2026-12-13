@@ -158,7 +158,7 @@ describe("Svelte tab state lifecycle", () => {
       await vi.advanceTimersByTimeAsync(5000);
       expect(harness.tabsBootstrap).toHaveBeenCalledTimes(20);
       await failed;
-      expect(harness.stops.map((stop) => stop.mock.calls.length)).toEqual([1, 1, 1, 1]);
+      for (const stop of harness.stops) expect(stop).toHaveBeenCalledOnce();
 
       harness.tabsBootstrap.mockReset();
       await state.init();
@@ -187,7 +187,7 @@ describe("Svelte tab state lifecycle", () => {
       await vi.advanceTimersByTimeAsync(5000);
       await Promise.all([first, next]);
       expect(harness.tabsBootstrap).toHaveBeenCalledTimes(2);
-      expect(harness.stops.map((stop) => stop.mock.calls.length)).toEqual([1, 1, 1, 1]);
+      for (const stop of harness.stops) expect(stop).toHaveBeenCalledOnce();
     });
 
     it("waits for a fresh session even if bootstrap returned or a tab arrived first", async () => {
