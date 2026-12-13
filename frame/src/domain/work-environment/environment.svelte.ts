@@ -362,7 +362,9 @@ export class WorkEnvironmentSession {
     );
   }
   async open(id: string): Promise<boolean> {
+    const generation = this.generation;
     if (this.pending || !(await this.flushView())) return false;
+    if (!this.active || generation !== this.generation) return false;
     const request = ++this.reads;
     this.opening = true;
     const reply = await this.call({ kind: "open", id });
@@ -422,7 +424,9 @@ export class WorkEnvironmentSession {
   }
   /** A new work: the one untouched draft when there is one, so empty works never pile up. */
   async create(title: string) {
+    const generation = this.generation;
     if (!(await this.flushView())) return false;
+    if (!this.active || generation !== this.generation) return false;
     const draft = this.draft(title);
     if (draft) return draft.id === this.snapshot?.id || this.open(draft.id);
     return this.mutate({ kind: "create", space: this.space, title });
