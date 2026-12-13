@@ -123,6 +123,32 @@ test.each([
   expect(webext.isChanging(row)).toBe(false);
 });
 
+test.each(["malformed", "error", "rejection"])(
+  "a missed startup poll (%s) keeps the last row and follows it until it settles",
+  async (failure) => {
+    vi.useFakeTimers();
+    try {
+      const { webext, row } = await unpinned();
+      const starting = { ...row, state: "starting" };
+      native.list.mockResolvedValueOnce({ status: "ok", data: [starting] });
+      if (failure === "rejection") native.list.mockRejectedValueOnce(new Error("reply lost"));
+      else if (failure === "error")
+        native.list.mockResolvedValueOnce({ status: "error", error: "busy" });
+      else native.list.mockResolvedValueOnce({ status: "ok", data: [{ ...row, enabled: null }] });
+      await webext.refresh();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(webext.named(row.id)).toEqual(starting);
+      expect(native.list).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(webext.named(row.id)).toEqual(row);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(native.list).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 test("a retry can recover a lost reply from the current installation", async () => {
   const { webext, row } = await unpinned();
   const failed = { ...row, state: "failed" };

@@ -75,6 +75,30 @@ test("a retry locks only the affected switch and releases both controls after re
   await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
 });
 
+test("a refusal remains visible when startup finished while disabling the extension", async () => {
+  const running = extension({ name: "Reader" });
+  native.list
+    .mockReset()
+    .mockResolvedValue({ status: "ok", data: [{ ...running, state: "starting" }] });
+  native.enable
+    .mockReset()
+    .mockResolvedValue({ status: "error", error: "Could not disable Reader." });
+  const screen = await render(WebExtensionManager);
+  const toggle = screen.getByRole("switch", { name: "Turn Reader on or off" });
+  await expect.element(toggle).toBeVisible();
+  native.list.mockResolvedValue({ status: "ok", data: [running] });
+  (toggle.element() as HTMLButtonElement).click();
+  await expect.element(toggle).toBeEnabled();
+  await expect.element(toggle).toHaveAttribute("aria-checked", "true");
+  await expect.element(screen.getByRole("alert")).toHaveTextContent("Could not disable Reader.");
+  expect(native.enable).toHaveBeenCalledExactlyOnceWith(running.id, false);
+
+  const { webext } = await import("$domain/webext");
+  native.list.mockResolvedValueOnce({ status: "ok", data: [{ ...running, state: "failed" }] });
+  await webext.refresh();
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+});
+
 test("an unconfirmed switch change stays visible and can be retried", async () => {
   const row = extension({ name: "Recorder" });
   native.list.mockReset().mockResolvedValue({ status: "ok", data: [row] });

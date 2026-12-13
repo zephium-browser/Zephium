@@ -111,8 +111,17 @@ export async function refresh(): Promise<void> {
     await request;
   } finally {
     if (read === listRead) {
+      // A missed or malformed startup poll leaves the last valid rows in place.
+      if (publishedList !== read) followStartup();
       for (const finish of awaitingList) finish();
     }
+  }
+}
+
+function followStartup() {
+  clearTimeout(refreshTimer);
+  if (settling !== null || installed.some((row) => row.state === "starting")) {
+    refreshTimer = setTimeout(() => void refresh().catch(() => {}), 600);
   }
 }
 
@@ -144,10 +153,7 @@ async function readExtensions() {
     if (settling !== null && named(settling)?.state !== "starting") settling = null;
     // Extensions start in the background after a change; follow them until
     // every one has settled.
-    clearTimeout(refreshTimer);
-    if (installed.some((extension) => extension.state === "starting")) {
-      refreshTimer = setTimeout(() => void refresh(), 600);
-    }
+    followStartup();
   } else {
     settling = null;
     if (available === null) available = false;

@@ -56,6 +56,26 @@ test("confirmation identifies the exact displayed review", async () => {
   expect(native.confirm).toHaveBeenCalledExactlyOnceWith("same-extension", "review-a");
 });
 
+test("a malformed first list after confirmation does not leave installation pending", async () => {
+  const webext = await import("../webext.svelte");
+  vi.useFakeTimers();
+  try {
+    native.prepare.mockResolvedValue({ status: "ok", data: review("review-a") });
+    native.list.mockResolvedValueOnce({ status: "ok", data: [{ id: "same-extension" }] });
+    await webext.prepare("tab");
+    await webext.confirm("review-a");
+    expect(webext.isInstalling()).toBe(true);
+    expect(webext.list()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(webext.isInstalling()).toBe(false);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(native.list).toHaveBeenCalledTimes(2);
+    expect(native.confirm).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a stale displayed review cannot confirm or cancel a newer review of the same extension", async () => {
   const webext = await import("../webext.svelte");
   native.prepare.mockResolvedValue({ status: "ok", data: review("review-b") });

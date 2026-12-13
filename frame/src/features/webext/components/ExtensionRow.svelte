@@ -16,15 +16,20 @@
   let editingSites = $state(false);
 
   let startupIssue = $state.raw<{ row: WebExtensionView; message: string } | null>(null);
+  function sameInstallation(row: WebExtensionView) {
+    return (
+      row.id === extension.id &&
+      row.install_id === extension.install_id &&
+      row.profile_id === extension.profile_id
+    );
+  }
+
   // A poll for another extension can replace the row without changing its state.
   $effect.pre(() => {
     const row = startupIssue?.row;
     if (
       row &&
-      (row.profile_id !== extension.profile_id ||
-        row.install_id !== extension.install_id ||
-        row.enabled !== extension.enabled ||
-        row.state !== extension.state)
+      (!sameInstallation(row) || row.enabled !== extension.enabled || row.state !== extension.state)
     )
       startupIssue = null;
   });
@@ -33,9 +38,10 @@
     const row = extension;
     startupIssue = null;
     const problem = await (target === "retry" ? webext.retry(row) : webext.setEnabled(row, target));
-    if (problem) {
+    if (problem && sameInstallation(row)) {
+      // Startup can finish while the registry is saving this change.
       startupIssue = {
-        row,
+        row: extension,
         message: problem.kind === "refused" ? problem.message : m.settings_save_error(),
       };
     }
