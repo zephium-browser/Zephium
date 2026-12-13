@@ -515,11 +515,17 @@
       need.kind === "check" ||
       need.kind === "sign_in" ||
       (need.kind === "retry" && need.reason === "blocked_by_check" && !!need.target);
+    const owner = session;
+    const here = owner.captureWork();
+    const recipient = current.captureRecipient();
+    const canRetry = () =>
+      here() && owner === session && current === objectiveSession && recipient();
     const again = (
       text = checked
         ? m.work_need_again_site_request({ part: part.title, site: need.target })
         : m.work_need_again_request({ part: part.title }),
     ) => {
+      if (!canRetry()) return;
       // A closed wall requires a fresh execution; steering the blocked one
       // cannot recreate the retained page or grant a retry.
       if (
@@ -528,7 +534,10 @@
       )
         void current.enqueue(text);
       else if (activeExecution)
-        void current.steer(text).then((taken) => taken || current.enqueue(text));
+        void current.steer(text).then((taken) => {
+          // A lost reply can still settle. Don't queue a second copy or send it to a new run.
+          if (!taken && !current.pending && canRetry()) current.enqueue(text);
+        });
       else void current.continueWith(text);
     };
     if (how === "again") return again();

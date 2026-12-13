@@ -1184,6 +1184,72 @@ test.each(["settled", "refused"] as const)(
   },
 );
 
+test.each(["refused", "unknown", "other work", "other run", "other canvas"])(
+  "retrying a part only queues a known refusal on the same visit (%s)",
+  async (change) => {
+    const { screen, composer, environment, objective } = await mountCanvas();
+    const { projection } = await import("./environment-fixtures");
+    const run = {
+      ...projection.executions[0]!,
+      id: "run",
+      status: "running" as const,
+      parts: [
+        {
+          id: "research",
+          title: "Sources",
+          helper: "research" as const,
+          goal: "Compare sources",
+          state: "failed" as const,
+          need: { kind: "retry" as const, reason: "not_found" as const },
+        },
+      ],
+    };
+    const active = { ...projection, work: { ...projection.work, profile }, executions: [run] };
+    const enqueue = vi.spyOn(objective, "enqueue").mockReturnValue(true);
+    const call = native.call.getMockImplementation()!;
+    const attempts: string[] = [];
+    native.call.mockImplementation(async (owner: string, input: WorkCallV1) => {
+      if (input.kind === "query" && input.request.query.kind === "projection")
+        return { version: 1, profile, reply: { kind: "projection", projection: active } };
+      if (input.kind !== "execute" || input.command.intent.kind !== "steer")
+        return call(owner, input);
+      attempts.push(input.command.intent.text);
+      if (change === "other work") {
+        objective.selected = "other";
+        objective.projection = { ...active, work: { ...active.work, id: "other" } };
+      }
+      if (change === "other run")
+        objective.projection = { ...active, executions: [{ ...run, id: "next" }] };
+      if (change === "other canvas")
+        environment.snapshot = { ...environment.snapshot!, id: "elsewhere" };
+      return {
+        version: 1,
+        profile,
+        reply: { kind: "error", error: change === "unknown" ? "outcome_unknown" : "conflict" },
+      };
+    });
+    try {
+      await composer.fill("Compare sources");
+      await screen.getByRole("button", { name: "Send", exact: true }).click();
+      await expect.poll(() => environment.composer).toBe("");
+      objective.projection = active;
+      await screen.getByRole("button", { name: "Try again", exact: true }).click();
+      await expect
+        .poll(() => objective.delivery)
+        .toBe(change === "unknown" ? "unknown" : "conflict");
+      expect(attempts).toEqual(["Try Sources again"]);
+      if (change === "refused")
+        expect(enqueue).toHaveBeenCalledExactlyOnceWith("Try Sources again");
+      else expect(enqueue).not.toHaveBeenCalled();
+    } finally {
+      enqueue.mockRestore();
+      await screen.unmount();
+      environment.dispose();
+      objective.pending = null;
+    }
+  },
+);
+
 test.each(["blocks", "composer"])(
   "restoring the same words during the %s save needs a visible second Send",
   async (step) => {
