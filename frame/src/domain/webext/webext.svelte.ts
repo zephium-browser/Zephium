@@ -24,6 +24,7 @@ let confirming = $state(false);
 // The extension just added, until it has started.
 let settling = $state<string | null>(null);
 let confirmationRead = 0;
+let retryableStartupRead = 0;
 let failure = $state<string | null>(null);
 let startUnknown = $state(false);
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -144,6 +145,7 @@ export async function refresh(): Promise<void> {
   if (listProfile === null) return;
   listing = true;
   const read = ++listRead;
+  clearTimeout(refreshTimer);
   const result = await readRegistry();
   // Give an incomplete first snapshot after confirmation exactly one more poll.
   if (result.status === "incomplete" && read === confirmationRead) {
@@ -162,13 +164,16 @@ export async function refresh(): Promise<void> {
     available = true;
     installed = result.data;
     if (settling !== null && named(settling)?.state !== "starting") settling = null;
-    // Extensions start in the background after a change; follow them until
-    // every one has settled.
-    followStartup();
+    // A fresh starting row can survive one missed poll. A retained row
+    // must not keep scheduling reads while the registry is unavailable.
+    if (installed.some((row) => row.state === "starting")) {
+      retryableStartupRead = read + 1;
+      followStartup();
+    }
   } else {
     if (settling !== null) startUnknown = true;
     settling = null;
-    followStartup();
+    if (read === retryableStartupRead) followStartup();
   }
 }
 
@@ -176,10 +181,7 @@ type Reviewed =
   { status: "ok"; data: WebExtensionReview | null } | { status: "error"; error: string };
 
 function followStartup() {
-  clearTimeout(refreshTimer);
-  if (settling !== null || installed.some((row) => row.state === "starting")) {
-    refreshTimer = setTimeout(() => void refresh().catch(() => {}), 600);
-  }
+  refreshTimer = setTimeout(() => void refresh().catch(() => {}), 600);
 }
 
 // Every way of installing ends in the same review; one runs at a time.
