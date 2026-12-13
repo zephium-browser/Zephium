@@ -28,6 +28,7 @@ const native = vi.hoisted(() => ({
   consume: vi.fn((_revision: string) => true),
   open: vi.fn(async (_page: string) => {}),
   pinned: [] as string[],
+  pendingPin: null as string | null,
   setPinned: vi.fn(async (_id: string, _pinned: boolean) => {}),
 }));
 vi.mock("$domain/webext", () => ({
@@ -35,10 +36,12 @@ vi.mock("$domain/webext", () => ({
     isAvailable: () => native.available,
     byInstall: (install: string) => ({
       id: `ext-${install}`,
+      profile_id: "profile",
+      install_id: install,
       name: `Extension ${install}`,
       pinned: native.pinned.includes(install),
     }),
-    pinnedCount: () => native.pinned.length,
+    isPinning: (extension: { install_id: string }) => native.pendingPin === extension.install_id,
     setPinned: native.setPinned,
   },
 }));
@@ -74,6 +77,7 @@ beforeEach(() => {
   native.actions = [];
   native.shortcut = null;
   native.pinned = [];
+  native.pendingPin = null;
 });
 afterEach(() => vi.clearAllMocks());
 
@@ -177,6 +181,18 @@ test("the way to manage them heads a row for each extension", async () => {
     if (index > 0) expect(rect(item).top).toBeGreaterThanOrEqual(rect(items[index - 1]!).bottom);
     expect(item.textContent).toContain(`Extension ${["a", "b", "c"][index]}`);
   }
+});
+
+test("one pending pin leaves other actions and pins available", async () => {
+  native.actions = [action("a"), action("b")];
+  native.pinned = ["b"];
+  native.pendingPin = "a";
+  const screen = await render(ExtensionsSection);
+  const pin = screen.getByRole("button", { name: "Pin to sidebar" });
+  await expect.element(pin).toBeDisabled();
+  await expect.element(pin).toHaveAttribute("aria-pressed", "false");
+  await expect.element(screen.getByRole("button", { name: "Extension a" })).toBeEnabled();
+  await expect.element(screen.getByRole("button", { name: "Unpin from sidebar" })).toBeEnabled();
 });
 
 test("a row pins its extension however many are already pinned", async () => {

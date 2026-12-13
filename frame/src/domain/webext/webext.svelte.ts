@@ -1,3 +1,4 @@
+import { SvelteSet } from "svelte/reactivity";
 import {
   commands,
   type WebExtensionAccessRequestView,
@@ -19,6 +20,7 @@ let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 // The Shell answers each list read with the registry as it was when the read
 // ran, so a read that settles late can be older than one already applied.
 let listRead = 0;
+let publishedList = 0;
 // Extensions ask for access one request at a time; later ones wait.
 let accessQueue = $state<WebExtensionAccessRequestView[]>([]);
 let answering = $state(false);
@@ -108,6 +110,7 @@ export async function refresh(): Promise<void> {
   if (result.status === "ok") {
     available = true;
     installed = result.data;
+    publishedList = read;
     if (settling !== null && named(settling)?.state !== "starting") settling = null;
     // Extensions start in the background after a change; follow them until
     // every one has settled.
@@ -180,14 +183,38 @@ export async function setEnabled(id: string, enabled: boolean): Promise<void> {
   await refresh();
 }
 
-export async function setPinned(id: string, pinned: boolean): Promise<void> {
-  installed = installed.map((extension) =>
-    extension.id === id ? { ...extension, pinned } : extension,
-  );
-  const result = await commands.webExtensionSetPinned(id, pinned);
-  if (result.status !== "ok") {
-    failure = result.error;
-    await refresh();
+const pinning = new SvelteSet<string>();
+const pinKey = (row: WebExtensionView) => `${row.profile_id}/${row.install_id}`;
+export const isPinning = (row: WebExtensionView) => pinning.has(pinKey(row));
+
+type PinFailure = { kind: "refused"; message: string } | { kind: "unconfirmed" };
+
+export async function setPinned(id: string, pinned: boolean): Promise<PinFailure | null> {
+  const row = named(id);
+  if (!row || row.pinned === pinned || isPinning(row)) return null;
+  const key = pinKey(row);
+  const current = () => {
+    const item = named(id);
+    return item && pinKey(item) === key ? item : null;
+  };
+
+  pinning.add(key);
+  try {
+    const result = await commands.webExtensionSetPinned(id, pinned).catch(() => null);
+    if (!current()) return null;
+    if (result?.status === "error") return { kind: "refused", message: result.error };
+    if (result) {
+      // Native returns success only after saving the registry.
+      installed = installed.map((item) => (item.id === id ? { ...item, pinned } : item));
+      if (publishedList === listRead) return null;
+    }
+    // A reply was lost or an older list is still in flight. Read after the
+    // write so a stale snapshot cannot move the button back.
+    await refresh().catch(() => {});
+    const item = current();
+    return item && item.pinned !== pinned ? { kind: "unconfirmed" } : null;
+  } finally {
+    pinning.delete(key);
   }
 }
 
