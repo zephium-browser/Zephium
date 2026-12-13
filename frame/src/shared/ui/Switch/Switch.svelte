@@ -4,7 +4,7 @@
     label,
     description,
     labelHidden = false,
-    checked = false,
+    checked: supplied,
     disabled = false,
     onchange,
   }: {
@@ -16,6 +16,9 @@
     onchange?: (checked: boolean) => void;
   } = $props();
   const uid = $props.id();
+  // A controlled switch may have to wait for confirmation or a saved setting.
+  let local = $state(false);
+  const checked = $derived(supplied ?? local);
 
   // Apple's proportions: a long, low track with the thumb at four fifths of
   // its height and half again as wide as it is tall. Ours was too square in
@@ -30,7 +33,7 @@
   const position = new Spring(checked ? travel : 0, { stiffness: 0.18, damping: 0.82 });
   const grab = new Spring(0, { stiffness: 0.16, damping: 0.75 });
 
-  let pointer: number | null = null;
+  let pointer = $state<number | null>(null);
   let startX = 0;
   let startPosition = 0;
   let dragging = false;
@@ -58,13 +61,15 @@
 
   function commit(next: boolean) {
     if (next !== checked) {
-      checked = next;
+      if (supplied === undefined) local = next;
       onchange?.(next);
     }
-    void position.set(next ? travel : 0, { instant: reduce() });
+    void position.set(checked ? travel : 0, { instant: reduce() });
   }
   function down(event: PointerEvent) {
-    if (disabled || (event.pointerType === "mouse" && event.button !== 0)) return;
+    if (disabled || pointer !== null || (event.pointerType === "mouse" && event.button !== 0))
+      return;
+    suppressClick = false;
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     pointer = event.pointerId;
     startX = event.clientX;
@@ -88,20 +93,19 @@
     if (!dragging) return;
     dragging = false;
     suppressClick = true;
-    commit(position.target >= travel / 2);
+    if (!disabled) commit(position.target >= travel / 2);
   }
   function cancel() {
     pointer = null;
     dragging = false;
     void grab.set(0);
-    void position.set(checked ? travel : 0);
+    void position.set(checked ? travel : 0, { instant: reduce() });
   }
-  function click() {
-    if (disabled) return;
-    if (suppressClick) {
-      suppressClick = false;
-      return;
-    }
+  function click(event: MouseEvent) {
+    // Disabled controls may never receive the click paired with a drag.
+    const dragged = suppressClick && event.detail > 0;
+    suppressClick = false;
+    if (disabled || dragged) return;
     commit(!checked);
   }
 </script>

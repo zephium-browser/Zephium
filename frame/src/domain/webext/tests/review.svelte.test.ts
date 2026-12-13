@@ -1,5 +1,9 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import type { WebExtensionAccessRequestView, WebExtensionReview } from "$shared/ipc/bindings";
+import type {
+  WebExtensionAccessRequestView,
+  WebExtensionReview,
+  WebExtensionView,
+} from "$shared/ipc/bindings";
 
 const native = vi.hoisted(() => ({
   prepare: vi.fn(),
@@ -7,6 +11,7 @@ const native = vi.hoisted(() => ({
   cancel: vi.fn(),
   list: vi.fn(),
   answer: vi.fn(),
+  setPinned: vi.fn(),
   accessListen: vi.fn(),
 }));
 
@@ -18,12 +23,37 @@ vi.mock("$shared/ipc/bindings", async () => {
     webExtensionCancel: native.cancel,
     webExtensionList: native.list,
     webExtensionAnswerAccess: native.answer,
+    webExtensionSetPinned: native.setPinned,
   });
 });
 
 vi.mock("$shared/ipc/native-events", () => ({
   events: { webExtensionAccessRequested: { listen: native.accessListen } },
 }));
+
+function extension(id: string, pinned: boolean): WebExtensionView {
+  return {
+    profile_id: "profile",
+    install_id: `install-${id}`,
+    id: `extension-${id}`,
+    name: `Extension ${id}`,
+    version: "1.0",
+    description: "",
+    enabled: true,
+    icon: null,
+    state: "running",
+    error: null,
+    warnings: [],
+    limitations: [],
+    access: "all",
+    sites: [],
+    site_scoped: false,
+    has_options: false,
+    held_update: null,
+    sideloaded: false,
+    pinned,
+  };
+}
 
 function review(reviewId: string): WebExtensionReview {
   return {
@@ -46,6 +76,7 @@ beforeEach(() => {
   native.confirm.mockResolvedValue({ status: "ok", data: null });
   native.cancel.mockResolvedValue(undefined);
   native.list.mockResolvedValue({ status: "ok", data: [] });
+  native.setPinned.mockResolvedValue({ status: "ok", data: null });
 });
 
 test("confirmation identifies the exact displayed review", async () => {
@@ -165,4 +196,23 @@ test("access approval can be retried after a failed save", async () => {
   expect(native.answer).toHaveBeenLastCalledWith(request, true);
   expect(webext.accessRequest()).toBeNull();
   expect(webext.accessError()).toBeNull();
+});
+
+test("a fourth enabled extension can be pinned and native is notified", async () => {
+  const webext = await import("../webext.svelte");
+  native.list.mockResolvedValueOnce({
+    status: "ok",
+    data: [extension("a", true), extension("b", true), extension("c", true), extension("d", false)],
+  });
+  await webext.refresh();
+
+  await webext.setPinned("extension-d", true);
+
+  expect(
+    webext
+      .list()
+      .filter((item) => item.pinned)
+      .map((item) => item.id),
+  ).toEqual(["extension-a", "extension-b", "extension-c", "extension-d"]);
+  expect(native.setPinned).toHaveBeenCalledExactlyOnceWith("extension-d", true);
 });
