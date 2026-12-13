@@ -127,6 +127,158 @@ async function editingSession(name: string) {
   return { server, session, id };
 }
 
+test("renaming a list deleted elsewhere cannot create a replacement", async () => {
+  const { session } = await editingSession("Read notes");
+  const list = (await session.saveList("Research"))!;
+  expect(await session.deleteList(list.id)).toBe(true);
+  host.call.mockClear();
+  expect(await session.saveList("Books", list.id)).toBeNull();
+  expect(session.failure).toBe("not_found");
+  expect(host.call.mock.calls.some(([, call]) => call.kind === "mutate")).toBe(false);
+  expect(session.lists).toHaveLength(0);
+  session.stop();
+});
+
+test("a new list cannot retry an earlier deletion in place of its own save", async () => {
+  const { session, server } = await editingSession("Read notes");
+  const list = (await session.saveList("Archived"))!;
+  const requests: string[] = [];
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate" && call.command.intent.kind === "delete_task_list") {
+      requests.push(call.command.request_id);
+      if (requests.length === 1)
+        return { profile, response: { kind: "error", error: "unavailable" } };
+    }
+    return server.call(owner, call);
+  });
+  expect(await session.deleteList(list.id)).toBe(false);
+  expect(await session.saveList("Books")).toBeNull();
+  expect(requests).toHaveLength(1);
+  expect(session.lists[0]?.id).toBe(list.id);
+  await session.retry();
+  expect(requests).toEqual([requests[0], requests[0]]);
+  expect(session.lists).toHaveLength(0);
+  expect((await session.saveList("Books"))?.title).toBe("Books");
+  session.stop();
+});
+
+test.each([true, false])(
+  "a conflict retry respects discard during reload (discard: %s)",
+  async (discard) => {
+    const { session, server } = await editingSession("Read notes");
+    const list = (await session.saveList("Research"))!;
+    server.lists.set(list.id, { ...list, revision: "2", title: "From another window" });
+    expect(await session.saveList("Reading", list.id)).toBeNull();
+    expect(session.failure).toBe("conflict");
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    host.call.mockImplementation(async (owner, call) => {
+      if (call.kind === "list_tasks") await held;
+      return server.call(owner, call);
+    });
+    const retrying = session.retry();
+    const discarding = discard ? session.discard() : null;
+    release();
+    await Promise.all([retrying, discarding]);
+    expect(session.failure).toBeNull();
+    expect(session.lists[0]?.title).toBe(discard ? "From another window" : "Reading");
+    expect(await session.flush()).toBe(true);
+    session.stop();
+  },
+);
+
+test("a discarded list receipt cannot settle a different save", async () => {
+  const { session, server } = await editingSession("Read notes");
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const names: string[] = [];
+  host.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "mutate" && call.command.intent.kind === "create_task_list") {
+      names.push(call.command.intent.title);
+      if (names.length === 1) await held;
+    }
+    return server.call(owner, call);
+  });
+  const first = session.saveList("One");
+  await session.discard();
+  const next = session.saveList("Two");
+  release();
+  expect(await first).toBeNull();
+  expect((await next)?.title).toBe("Two");
+  expect(names).toEqual(["One", "Two"]);
+  expect(await session.flush()).toBe(true);
+  session.stop();
+});
+
+test("a page started before a list save cannot put the old name back", async () => {
+  const { session, server } = await editingSession("Read notes");
+  const list = (await session.saveList("Research"))!;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let captured!: () => void;
+  const ready = new Promise<void>((resolve) => (captured = resolve));
+  host.call.mockImplementation(async (owner, call) => {
+    const reply = await server.call(owner, call);
+    if (call.kind === "list_tasks") {
+      captured();
+      await held;
+    }
+    return reply;
+  });
+  const before = session.reload();
+  await ready;
+  await session.saveList("Reading", list.id);
+  release();
+  await before;
+  expect(session.lists).toMatchObject([{ id: list.id, title: "Reading" }]);
+  session.stop();
+});
+
+test("a replay can report a list removed after the original rename", async () => {
+  const { session, server } = await editingSession("Read notes");
+  const list = (await session.saveList("Research"))!;
+  let lost = true;
+  host.call.mockImplementation(async (owner, call) => {
+    const reply = await server.call(owner, call);
+    if (reply.response.kind === "task_list_applied") {
+      if (lost) {
+        lost = false;
+        return { profile, response: { kind: "error", error: "unavailable" } };
+      }
+      // On replay the store reads the current list, including any later deletion.
+      reply.response.list = { ...reply.response.list, revision: "3", deleted: true };
+    }
+    return reply;
+  });
+  expect(await session.saveList("Reading", list.id)).toBeNull();
+  expect(await session.saveList("Reading", list.id)).toBeNull();
+  expect(session.lists).toHaveLength(0);
+  expect(await session.flush()).toBe(true);
+  session.stop();
+});
+
+test.each(["different list", "missing", "no revision"] as const)(
+  "a malformed rename receipt is not a confirmation (%s)",
+  async (fault) => {
+    const { session, server } = await editingSession("Read notes");
+    const list = (await session.saveList("Research"))!;
+    host.call.mockImplementation(async (owner, call) => {
+      const result = await server.call(owner, call);
+      const reply = result.response;
+      if (reply.kind === "task_list_applied") {
+        if (fault === "different list") reply.list.id = "other";
+        else if (fault === "no revision") reply.list.revision = "";
+        else Reflect.deleteProperty(reply, "list");
+      }
+      return result;
+    });
+    expect(await session.saveList("Reading", list.id)).toBeNull();
+    expect(session.failure).toBe("outcome_unknown");
+    expect(session.lists).toMatchObject([{ id: list.id, title: "Research" }]);
+    session.stop();
+  },
+);
+
 test("undoing a date change consumes history instead of recording its inverse", async () => {
   const { session, id } = await editingSession("Schedule");
   await session.schedule(id, "2026-09-25");

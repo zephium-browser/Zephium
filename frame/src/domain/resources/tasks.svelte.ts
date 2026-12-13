@@ -22,6 +22,23 @@ import type {
   TaskPriority,
 } from "$shared/ipc/bindings";
 
+function confirmsList(intent: ResourceIntent, list: TaskList): boolean {
+  if (
+    typeof list?.id !== "string" ||
+    !list.id ||
+    typeof list.title !== "string" ||
+    typeof list.revision !== "string" ||
+    !/^[1-9][0-9]{0,18}$/u.test(list.revision) ||
+    !Number.isSafeInteger(list.count) ||
+    list.count < 0 ||
+    typeof list.deleted !== "boolean"
+  )
+    return false;
+  if (intent.kind === "create_task_list") return true;
+  if (intent.kind === "rename_task_list") return list.id === intent.id;
+  return intent.kind === "delete_task_list" && list.id === intent.id && list.deleted;
+}
+
 const PAGE_SIZE = 100;
 const SEARCH_DEBOUNCE_MS = 180;
 const REFRESH_DEBOUNCE_MS = 100;
@@ -300,7 +317,8 @@ export class TaskSession {
   #metadata = new SvelteMap<string, TaskMetadata>();
   #listMutation = $state.raw<ResourceCommand | null>(null);
   #listFailure = $state<string | null>(null);
-  #listBusy: Promise<TaskList | null> | null = null;
+  #listBusy: { command: ResourceCommand; promise: Promise<TaskList | null> } | null = null;
+  #listWrites = 0;
   day = $state("");
   trash = $state(false);
   loading = $state(false);
@@ -487,7 +505,7 @@ export class TaskSession {
     await Promise.allSettled([
       ...this.#chain.values(),
       ...(this.#creating ? [this.#creating] : []),
-      ...(this.#listBusy ? [this.#listBusy] : []),
+      ...(this.#listBusy ? [this.#listBusy.promise] : []),
     ]);
     return (
       this.#jobs.size === 0 &&
@@ -520,22 +538,7 @@ export class TaskSession {
   async retry() {
     this.error = null;
     if (this.#creation) await this.#saveCreation();
-    if (this.#listMutation) {
-      if (this.#listFailure === "conflict") {
-        await this.reload();
-        const intent = this.#listMutation.intent;
-        if (intent.kind === "rename_task_list" || intent.kind === "delete_task_list") {
-          const found = this.lists.find((list) => list.id === intent.id);
-          if (found)
-            this.#listMutation = {
-              ...this.#listMutation,
-              request_id: crypto.randomUUID(),
-              intent: { ...intent, expected_revision: found.revision },
-            };
-        }
-      }
-      await this.#saveList();
-    }
+    if (this.#listMutation && !this.#listBusy) await this.#retryList(this.#listMutation);
     for (const [id, jobs] of this.#jobs) {
       // Explicit retry after a conflict means saving the retained local version.
       // An uncertain write instead replays its exact command and request ID.
@@ -573,6 +576,7 @@ export class TaskSession {
     clearTimeout(this.#refreshTimer);
     if (!this.#active || (more && (!this.next || this.loading))) return;
     const generation = ++this.#listing;
+    const writes = this.#listWrites;
     this.loading = true;
     const today = this.day || localDay();
     const searching = this.query.trim();
@@ -612,7 +616,7 @@ export class TaskSession {
     this.error = null;
     this.loading = false;
     this.counts = page.counts;
-    this.lists = page.lists;
+    if (writes === this.#listWrites) this.lists = page.lists;
     const revisions = new SvelteMap(page.items.map((row) => [row.id, row.revision]));
     for (const meta of page.metadata) {
       const current = this.#index.get(meta.id);
@@ -1136,11 +1140,23 @@ export class TaskSession {
     for (const id of [...this.#bodies.keys()]) if (!listed.has(id)) this.#bodies.delete(id);
   }
 
+  hasListEdit(title: string, id?: string) {
+    const pending = this.#listMutation?.intent;
+    if (pending?.kind !== "create_task_list" && pending?.kind !== "rename_task_list") return false;
+    const target = pending.kind === "rename_task_list" ? pending.id : undefined;
+    return target === id && pending.title === title.trim().slice(0, 64);
+  }
+
   async saveList(title: string, id?: string): Promise<TaskList | null> {
-    if (this.#listMutation) return this.#saveList();
-    const found = this.lists.find((list) => list.id === id);
+    // Only the same edit can reuse its request ID. A delete needs explicit retry.
+    if (this.#listMutation) return this.hasListEdit(title, id) ? this.#saveList() : null;
     const value = title.trim().slice(0, 64);
     if (!value) return null;
+    const found = this.lists.find((list) => list.id === id);
+    if (id !== undefined && !found) {
+      this.error = "not_found";
+      return null;
+    }
     this.#listMutation = {
       version: 1,
       request_id: crypto.randomUUID(),
@@ -1168,27 +1184,68 @@ export class TaskSession {
     return (await this.#saveList()) !== null;
   }
 
+  async #retryList(command: ResourceCommand) {
+    const { intent } = command;
+    if (
+      this.#listFailure === "conflict" &&
+      (intent.kind === "rename_task_list" || intent.kind === "delete_task_list")
+    ) {
+      await this.reload();
+      if (this.#listMutation !== command || this.#listBusy || this.error) return;
+      const found = this.lists.find((list) => list.id === intent.id);
+      if (!found) {
+        this.#listFailure = "not_found";
+        return;
+      }
+      this.#listMutation = {
+        ...command,
+        request_id: crypto.randomUUID(),
+        intent: { ...intent, expected_revision: found.revision },
+      };
+    }
+    await this.#saveList();
+  }
+
   #saveList(): Promise<TaskList | null> {
-    if (this.#listBusy) return this.#listBusy;
     const command = this.#listMutation;
     if (!command) return Promise.resolve(null);
-    this.#listBusy = (async () => {
-      const response = await this.#mutate(command);
-      if (response.kind !== "task_list_applied" || response.request_id !== command.request_id) {
-        this.#listFailure = response.kind === "error" ? response.error : "outcome_unknown";
+    if (this.#listBusy) {
+      // Discard can release the editor while the previous write still has a reply due.
+      const busy = this.#listBusy;
+      if (busy.command === command) return busy.promise;
+      return busy.promise.then(() => (this.#listMutation === command ? this.#saveList() : null));
+    }
+    const promise = (async () => {
+      const response = await this.#mutate(command).catch(() => null);
+      if (
+        response?.kind !== "task_list_applied" ||
+        response.request_id !== command.request_id ||
+        !confirmsList(command.intent, response.list)
+      ) {
+        if (this.#listMutation === command)
+          this.#listFailure = response?.kind === "error" ? response.error : "outcome_unknown";
         return null;
       }
       this.#ack(command.request_id);
+      if (this.#listMutation !== command) {
+        this.#scheduleRefresh();
+        return null;
+      }
       this.#listFailure = null;
       this.#listMutation = null;
-      this.lists = this.lists.filter((list) => list.id !== response.list.id);
-      if (!response.list.deleted)
-        this.lists = [...this.lists, response.list].sort((a, b) => a.title.localeCompare(b.title));
-      // Deleting a list moves its tasks, which only a reload can show.
-      if (response.list.deleted) this.#scheduleRefresh();
-      return response.list;
+      ++this.#listWrites;
+      const list = response.list;
+      this.lists = this.lists.filter((item) => item.id !== list.id);
+      if (!list.deleted) {
+        this.lists = [...this.lists, list].sort((a, b) => a.title.localeCompare(b.title));
+        return list;
+      }
+      // A replay reads the current list. It may have been deleted after a rename.
+      this.#scheduleRefresh();
+      return command.intent.kind === "delete_task_list" ? list : null;
     })().finally(() => (this.#listBusy = null));
-    return this.#listBusy;
+    this.#listBusy = { command, promise };
+    return promise;
   }
 
   /** A busy or unanswered write is sent again as the same request, which
@@ -1224,13 +1281,14 @@ export class TaskSession {
     const generation = ++this.#overview;
     this.#overviewTimer = setTimeout(async () => {
       const epoch = this.#epoch;
+      const writes = this.#listWrites;
       const response = await this.#call({ kind: "task_overview", today: this.day || localDay() });
       // Two refreshes can be asked for before the first answers; the older
       // answer describes an older state and may not put its counts back.
       if (epoch !== this.#epoch || generation !== this.#overview) return;
       if (response.kind !== "task_overview") return;
       this.counts = response.counts;
-      this.lists = response.lists;
+      if (writes === this.#listWrites) this.lists = response.lists;
     }, REFRESH_DEBOUNCE_MS);
   }
 

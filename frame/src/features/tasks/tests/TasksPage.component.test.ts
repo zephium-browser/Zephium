@@ -8,24 +8,30 @@ import browserCSS from "../../../styles/browser.css?raw";
 import { resourceTestServer } from "$shared/testing/resources/server";
 import { taskSession } from "$domain/resources";
 import { dayKey } from "../lib/task-sections";
-import { setPageView } from "../lib/page-view.svelte";
+import { pageView, setPageView } from "../lib/page-view.svelte";
 import PageHost from "./PageHost.svelte";
 
 const native = vi.hoisted(() => ({
   call: vi.fn(),
   open: vi.fn(),
   profile: "00000000000000000000000071",
+  switchProfile: (_id: string) => {},
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({ resourceCall: native.call, browserOpenUrl: native.open });
 });
-vi.mock("$domain/tabs", () => ({
-  tabs: {
-    profile: () => ({ id: native.profile }),
-    activeTab: () => ({ url: "https://github.com/zephium/browser", title: "Zephium on GitHub" }),
-  },
-}));
+vi.mock("$domain/tabs", async () => {
+  const { SvelteMap } = await import("svelte/reactivity");
+  const active = new SvelteMap([["id", native.profile]]);
+  native.switchProfile = (id) => active.set("id", id);
+  return {
+    tabs: {
+      profile: () => ({ id: active.get("id") }),
+      activeTab: () => ({ url: "https://github.com/zephium/browser", title: "Zephium on GitHub" }),
+    },
+  };
+});
 vi.mock("$domain/surface", () => ({ surface: { open: vi.fn() } }));
 const style = document.createElement("style");
 style.textContent = primitives + tokens.replace("@theme static", ":root") + browserCSS;
@@ -35,9 +41,7 @@ afterEach(() => {
 });
 
 async function setup(scope: "today" | "all" = "today") {
-  native.profile = String(BigInt(native.profile) + 1n).padStart(26, "0");
-  const server = resourceTestServer(native.profile);
-  native.call.mockImplementation(server.call);
+  const server = nextProfile();
   setPageView({ scope, trashed: false, board: false, list: null }, native.profile);
   const session = taskSession(native.profile, "page");
   await session.create({
@@ -130,6 +134,94 @@ test("search leaves navigation counts intact and narrow detail returns to the li
     )
     .toBeVisible();
 });
+
+function nextProfile() {
+  native.profile = String(BigInt(native.profile) + 1n).padStart(26, "0");
+  const server = resourceTestServer(native.profile);
+  native.call.mockImplementation(server.call);
+  native.switchProfile(native.profile);
+  return server;
+}
+
+test("a list name being edited does not follow a profile change", async () => {
+  await page.viewport(1200, 900);
+  const { screen, session } = await setup("all");
+  await screen.getByRole("button", { name: "New list", exact: true }).first().click();
+  const field = screen.getByRole("textbox", { name: "List name" });
+  await field.fill("Research");
+  nextProfile();
+  await expect.poll(() => session.active).toBe(false);
+  await expect.element(field).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "New list", exact: true }).first().click();
+  await expect.element(field).toHaveValue("");
+});
+
+test.each(["profile", "view"] as const)(
+  "a late list reply cannot change the current %s",
+  async (change) => {
+    await page.viewport(1200, 900);
+    const { screen, session } = await setup("all");
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const save = session.saveList.bind(session);
+    const pending = vi.spyOn(session, "saveList").mockImplementationOnce(async (...args) => {
+      const result = await save(...args);
+      await held;
+      return result;
+    });
+    try {
+      await screen.getByRole("button", { name: "New list", exact: true }).first().click();
+      const field = screen.getByRole("textbox", { name: "List name" });
+      await field.fill("Research");
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => session.lists.length).toBe(1);
+      expect(pending).toHaveBeenCalledOnce();
+      await expect.element(field).toBeDisabled();
+      if (change === "profile") {
+        nextProfile();
+        await expect.poll(() => session.active).toBe(false);
+      } else {
+        await screen.getByRole("button", { name: /^Today\b/ }).click();
+      }
+      expect(pageView().scope).toBe("today");
+      release();
+      await pending.mock.results[0]!.value;
+      await expect.element(field).not.toBeInTheDocument();
+      expect(pageView()).toMatchObject({ scope: "today", list: null });
+    } finally {
+      release();
+      pending.mockRestore();
+    }
+  },
+);
+
+test.each([false, true])(
+  "retry only closes the list name that was submitted (changed: %s)",
+  async (changed) => {
+    await page.viewport(1200, 900);
+    const { screen, session, server } = await setup("all");
+    let refused = false;
+    native.call.mockImplementation(async (owner, call) => {
+      if (!refused && call.kind === "mutate" && call.command.intent.kind === "create_task_list") {
+        refused = true;
+        return { profile: owner, response: { kind: "error", error: "unavailable" } };
+      }
+      return server.call(owner, call);
+    });
+    await screen.getByRole("button", { name: "New list", exact: true }).first().click();
+    const field = screen.getByRole("textbox", { name: "List name" });
+    await field.fill("Research");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    await expect.element(field).toHaveValue("Research");
+    if (changed) await field.fill("Next");
+    await screen.getByRole("button", { name: "Try again" }).click();
+    await expect.poll(() => session.lists.map((list) => list.title)).toEqual(["Research"]);
+    await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+    if (changed) await expect.element(field).toHaveValue("Next");
+    else await expect.element(field).not.toBeInTheDocument();
+  },
+);
 
 test("list editing leaves IME Escape to the input method", async () => {
   await page.viewport(1200, 900);
