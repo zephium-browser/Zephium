@@ -38,20 +38,10 @@ function failingOnce(href: string): {
   };
 }
 
-function rejections(): { reported: unknown[]; stop: () => void } {
-  const reported: unknown[] = [];
-  const onRejection = (event: PromiseRejectionEvent) => {
-    reported.push(event.reason);
-    event.preventDefault();
-  };
-  window.addEventListener("unhandledrejection", onRejection);
-  return { reported, stop: () => window.removeEventListener("unhandledrejection", onRejection) };
-}
-
 it("a retried view waits for the stylesheet that failed to load", async () => {
   const { loader, sheet } = failingOnce("data:text/css,.slot-sheet{}");
-  loadView(loader);
-  await vi.waitFor(() => expect(loadedView(loader)).toBe(view), { timeout: 3000 });
+  await loadView(loader);
+  expect(loadedView(loader)).toBe(view);
   expect(sheet()?.isConnected).toBe(false);
   const again = [...document.head.querySelectorAll("link[data-test-sheet]")];
   expect(again).toHaveLength(1);
@@ -59,26 +49,19 @@ it("a retried view waits for the stylesheet that failed to load", async () => {
 });
 
 it("after retries run out, the next row still waits for the missing stylesheet", async () => {
-  const { reported, stop } = rejections();
-  try {
-    const { loader, sheet } = failingOnce("/__missing__/slot-sheet.css");
-    loadView(loader);
-    await vi.waitFor(() => expect(reported).toHaveLength(1), { timeout: 5000 });
-    expect(String(reported[0])).toContain("slot-sheet.css");
-    expect(loadedView(loader)).toBeNull();
+  const { loader, sheet } = failingOnce("/__missing__/slot-sheet.css");
+  await expect(loadView(loader)).rejects.toThrow("slot-sheet.css");
+  expect(loadedView(loader)).toBeNull();
 
-    // A later row asks for the same module once the sheet is available again.
-    const failed = sheet()!;
-    failed.remove();
-    failed.href = "data:text/css,.recovered-sheet{}";
-    loadView(loader);
-    await vi.waitFor(() => expect(loadedView(loader)).toBe(view));
-    const links = document.head.querySelectorAll<HTMLLinkElement>("link[data-test-sheet]");
-    expect(links).toHaveLength(1);
-    expect(links[0]!.sheet).not.toBeNull();
-  } finally {
-    stop();
-  }
+  // A later row asks for the same module once the sheet is available again.
+  const failed = sheet()!;
+  failed.remove();
+  failed.href = "data:text/css,.recovered-sheet{}";
+  await loadView(loader);
+  expect(loadedView(loader)).toBe(view);
+  const links = document.head.querySelectorAll<HTMLLinkElement>("link[data-test-sheet]");
+  expect(links).toHaveLength(1);
+  expect(links[0]!.sheet).not.toBeNull();
 });
 
 it("a synchronous failure stops observing stylesheets before the retry", async () => {
@@ -87,24 +70,19 @@ it("a synchronous failure stops observing stylesheets before the retry", async (
     .mockImplementationOnce(() => {
       throw new Error("module unavailable");
     });
-  loadView(loader);
+  const request = loadView(loader);
   const other = failedSheet("data:text/css,.unrelated{}");
-  await vi.waitFor(() => expect(loadedView(loader)).toBe(view), { timeout: 3000 });
+  await request;
+  expect(loadedView(loader)).toBe(view);
   expect(other.isConnected).toBe(true);
 });
 
 it("another view's failing stylesheet does not hold a view back", async () => {
-  const { reported, stop } = rejections();
-  try {
-    const broken = failingOnce("/__missing__/other-sheet.css");
-    loadView(broken.loader);
-    const fine = failingOnce("data:text/css,.fine-sheet{}");
-    loadView(fine.loader);
-    await vi.waitFor(() => expect(loadedView(fine.loader)).toBe(view), { timeout: 3000 });
-    await vi.waitFor(() => expect(reported).toHaveLength(1), { timeout: 5000 });
-    expect(String(reported[0])).toContain("other-sheet.css");
-    expect(loadedView(broken.loader)).toBeNull();
-  } finally {
-    stop();
-  }
+  const broken = failingOnce("/__missing__/other-sheet.css");
+  const failed = expect(loadView(broken.loader)).rejects.toThrow("other-sheet.css");
+  const fine = failingOnce("data:text/css,.fine-sheet{}");
+  await loadView(fine.loader);
+  expect(loadedView(fine.loader)).toBe(view);
+  await failed;
+  expect(loadedView(broken.loader)).toBeNull();
 });

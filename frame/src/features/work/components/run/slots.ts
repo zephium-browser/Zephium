@@ -45,7 +45,8 @@ export function askCard(): Loader<Record<string, unknown>> | null {
  * row's height flickered with it.
  */
 const loaded = new SvelteMap<() => Promise<unknown>, unknown>();
-const loading = new Set<() => Promise<unknown>>();
+type Source = () => Promise<{ default: unknown }>;
+const loading = new Map<Source, Promise<void>>();
 
 /** The view a loader gives, once it has loaded; null until then. */
 export function loadedView<P extends Record<string, unknown>>(
@@ -118,34 +119,32 @@ function reloadSheets(loader: () => Promise<unknown>): Promise<unknown> {
   );
 }
 
-/**
- * Starts loading a view, once. A failed load is retried on its own, since a
- * mounted row asks again only when its loader changes; after the last retry a
- * later row can try again.
- */
-export function loadView<P extends Record<string, unknown>>(loader: Loader<P> | null): void {
-  if (!loader || loaded.has(loader) || loading.has(loader)) return;
+/** Every row waiting on the same module gets the same result, including the last failure. */
+export function loadView(loader: Source | null): Promise<void> {
+  if (!loader || loaded.has(loader)) return Promise.resolve();
+  const current = loading.get(loader);
+  if (current) return current;
   watchSheets();
-  loading.add(loader);
-  const attempt = async (tries: number): Promise<void> => {
+  const request = importView(loader).finally(() => loading.delete(loader));
+  loading.set(loader, request);
+  return request;
+}
+
+async function importView(loader: Source): Promise<void> {
+  for (let tries = 0; ; tries++) {
     try {
       // A new row starts at attempt zero even when a previous row exhausted its retries.
       if (failedSheets.has(loader)) await reloadSheets(loader);
       importing.add(loader);
       const module = await loader();
       failedSheets.delete(loader);
-      loading.delete(loader);
       loaded.set(loader, module.default);
+      return;
     } catch (error) {
-      const wait = RETRY_MS[tries];
-      if (wait === undefined) {
-        loading.delete(loader);
-        throw error;
-      }
-      setTimeout(() => void attempt(tries + 1), wait);
+      if (RETRY_MS[tries] === undefined) throw error;
     } finally {
       importing.delete(loader);
     }
-  };
-  void attempt(0);
+    await new Promise<void>((resolve) => setTimeout(resolve, RETRY_MS[tries]));
+  }
 }
