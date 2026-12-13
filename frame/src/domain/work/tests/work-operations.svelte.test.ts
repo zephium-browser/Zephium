@@ -127,6 +127,100 @@ test("a failed status read keeps the operation until its actual refusal is obser
   }
 });
 
+test("a missed status recovers the original run without another submit", async () => {
+  const { WorkOperations } = await import("../work-operations.svelte");
+  vi.useFakeTimers();
+  native.begin.mockImplementation((_profile: string, id: string) =>
+    response(id, { kind: "pending", work }),
+  );
+  native.status
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockImplementation((_profile: string, _work: string, id: string) =>
+      response(id, { kind: "refused", error: "conflict" }),
+    );
+  const owner = new WorkOperations(profile, async () => {});
+  try {
+    const job = await owner.begin(input);
+    owner.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(owner.latest(work, "run")?.state.kind).toBe("unknown");
+    expect(await owner.begin(input)).toBeNull();
+    expect(native.status).toHaveBeenCalledExactlyOnceWith(profile, work, job!.id, false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(owner.latest(work, "run")?.state).toEqual({ kind: "refused", error: "conflict" });
+    expect(owner.busy(work)).toBe(false);
+    expect(native.begin).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(native.status.mock.calls).toEqual([
+      [profile, work, job!.id, false],
+      [profile, work, job!.id, false],
+      [profile, work, job!.id, true],
+    ]);
+  } finally {
+    owner.stop();
+    vi.useRealTimers();
+  }
+});
+
+test("repeated missing statuses back off without reloading the canvas or outliving it", async () => {
+  const { WorkOperations } = await import("../work-operations.svelte");
+  vi.useFakeTimers();
+  native.begin.mockImplementation((_profile: string, id: string) =>
+    response(id, { kind: "pending", work }),
+  );
+  native.status.mockImplementation((_profile: string, _work: string, id: string) =>
+    response(id, { kind: "unknown" }),
+  );
+  const changed = vi.fn(async () => {});
+  const owner = new WorkOperations(profile, changed);
+  try {
+    const job = await owner.begin(input);
+    owner.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    // Initial read, then 1, 3, 7, 15 and 31 seconds. The next delay caps at 30.
+    expect(native.status).toHaveBeenCalledTimes(6);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(native.status).toHaveBeenCalledTimes(7);
+    expect(changed).toHaveBeenCalledOnce();
+    expect(owner.busy(work)).toBe(true);
+    owner.stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(native.status).toHaveBeenCalledTimes(7);
+    expect(native.begin).toHaveBeenCalledOnce();
+    for (const call of native.status.mock.calls)
+      expect(call).toEqual([profile, work, job!.id, false]);
+  } finally {
+    owner.stop();
+    vi.useRealTimers();
+  }
+});
+
+test("refresh bypasses the delay and a pending run resumes its usual cadence", async () => {
+  const { WorkOperations } = await import("../work-operations.svelte");
+  vi.useFakeTimers();
+  native.begin.mockRejectedValue(new Error("lost response"));
+  let state: WorkOperationResponseV1["state"] = { kind: "unknown" };
+  native.status.mockImplementation((_profile: string, _work: string, id: string) =>
+    response(id, state),
+  );
+  const owner = new WorkOperations(profile, async () => {});
+  try {
+    await owner.begin(input);
+    owner.start();
+    await vi.advanceTimersByTimeAsync(7_000);
+    state = { kind: "pending", work };
+    await owner.reconcile();
+    expect(owner.latest(work, "run")?.state.kind).toBe("pending");
+    state = { kind: "refused", error: "conflict" };
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(owner.busy(work)).toBe(false);
+    expect(native.begin).toHaveBeenCalledOnce();
+  } finally {
+    owner.stop();
+    vi.useRealTimers();
+  }
+});
+
 test("an unknown run reconciles the same operation without a new command or dispatch", async () => {
   const { WorkOperations } = await import("../work-operations.svelte");
   native.begin.mockRejectedValue(new Error("Lost response"));
