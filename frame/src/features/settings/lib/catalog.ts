@@ -292,6 +292,12 @@ export const fields = {
       { value: "after-current", label: m.pref_tabs_new_position_option_0 },
     ],
   },
+  "tabs.preview-size": {
+    section: "tabs",
+    label: m.native_responsive_preview,
+    description: m.pref_tabs_preview_help,
+    initial: "390x844",
+  },
   "tabs.close": {
     section: "tabs",
     label: m.pref_tabs_close,
@@ -348,12 +354,6 @@ export const fields = {
       { value: "1d", label: m.pref_tabs_archive_option_2 },
       { value: "7d", label: m.pref_tabs_archive_option_3 },
     ],
-  },
-  "tabs.preview-size": {
-    section: "tabs",
-    label: m.native_responsive_preview,
-    description: m.pref_tabs_preview_help,
-    initial: "390x844",
   },
   "search.provider": {
     section: "search",

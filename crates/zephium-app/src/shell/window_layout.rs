@@ -2,12 +2,6 @@
 
 use super::*;
 
-pub(super) enum PreviewChange {
-    Toggle,
-    Rotate,
-    Preset(layout::PagePreview),
-}
-
 #[derive(Clone, Debug)]
 pub(super) struct GrabbedDivider {
     window: WindowId,
@@ -18,6 +12,12 @@ pub(super) struct GrabbedDivider {
     anchor: (f64, f64),
     /// The ratio the guide shows; applied to the panes once, on release.
     ratio: Option<f64>,
+}
+
+pub(super) enum PreviewChange {
+    Toggle,
+    Rotate,
+    Preset(layout::PagePreview),
 }
 
 impl Shell {

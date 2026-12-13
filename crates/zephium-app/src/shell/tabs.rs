@@ -133,9 +133,9 @@ impl TabPreferences {
             "tabs.startup-pages",
             "tabs.home",
             "tabs.new-page",
+            "tabs.preview-size",
             "tabs.external-position",
             "tabs.archive",
-            "tabs.preview-size",
         ] {
             if let Some(value) = store.app_setting(key) {
                 preferences.apply(key, &value);
@@ -168,6 +168,11 @@ impl TabPreferences {
                 self.new_page = zephium_core::preferences::new_tab_page(value)
                     .and_then(|page| url::Url::parse(&page).ok());
             }
+            ("tabs.preview-size", size) => {
+                if let Some(preview) = layout::PagePreview::from_setting(size) {
+                    self.preview_size = preview;
+                }
+            }
             ("tabs.external-position", "new-tab") => {
                 self.external_position = None;
                 self.external_mini = false;
@@ -183,11 +188,6 @@ impl TabPreferences {
             ("tabs.external-position", "mini") => {
                 self.external_position = None;
                 self.external_mini = true;
-            }
-            ("tabs.preview-size", size) => {
-                if let Some(preview) = layout::PagePreview::from_setting(size) {
-                    self.preview_size = preview;
-                }
             }
             ("tabs.archive", "never") => self.archive_after = ArchiveAfter::Never,
             ("tabs.archive", "12h") => self.archive_after = ArchiveAfter::HalfDay,
