@@ -21,6 +21,7 @@ const TITLES: Record<string, () => string> = {
   "page.print": m.command_page_print,
   "page.viewSource": m.command_page_view_source,
   "page.togglePreview": m.native_toggle_responsive_preview,
+  "page.rotatePreview": m.native_rotate_responsive_preview,
   "page.previewPhone": m.native_preview_phone_390_844,
   "page.previewLargePhone": m.native_preview_large_phone_412_915,
   "page.previewTablet": m.native_preview_tablet_768_1024,

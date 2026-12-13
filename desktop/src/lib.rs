@@ -6553,6 +6553,7 @@ fn build_menu(
         .build()?;
     let responsive = SubmenuBuilder::new(handle, menu_text::label("Responsive Preview"))
         .item(&item("page.togglePreview")?)
+        .item(&item("page.rotatePreview")?)
         .separator()
         .item(&item("page.previewPhone")?)
         .item(&item("page.previewLargePhone")?)

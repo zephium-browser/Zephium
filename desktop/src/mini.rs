@@ -87,6 +87,7 @@ fn routed(id: &str) -> Option<Routed> {
         "url.focus" => Routed::EditAddress,
         // A preview cannot resize the main tab behind this window.
         "page.togglePreview"
+        | "page.rotatePreview"
         | "page.previewPhone"
         | "page.previewLargePhone"
         | "page.previewTablet" => Routed::Unavailable,
@@ -761,6 +762,7 @@ mod tests {
         assert_eq!(routed("url.focus"), Some(Routed::EditAddress));
         for id in [
             "page.togglePreview",
+            "page.rotatePreview",
             "page.previewPhone",
             "page.previewLargePhone",
             "page.previewTablet",

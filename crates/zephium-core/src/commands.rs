@@ -292,6 +292,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         Group::View,
     ),
     command(
+        "page.rotatePreview",
+        "Rotate Responsive Preview",
+        Keys::NONE,
+        Group::View,
+    ),
+    command(
         "page.previewPhone",
         "Preview Phone (390 × 844)",
         Keys::NONE,

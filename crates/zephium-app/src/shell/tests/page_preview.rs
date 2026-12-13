@@ -69,6 +69,40 @@ fn the_toggle_uses_the_saved_size_on_its_next_activation_only() {
 }
 
 #[test]
+fn rotate_uses_the_current_tab_and_leaves_the_saved_size_alone() {
+    let (mut shell, engine, _) = page();
+    let full = region(&engine);
+    let _ = shell.operation_set_app_setting("tabs.preview-size".into(), "375x812".into());
+    shell.handle(Command::Run("page.rotatePreview".into()));
+    let landscape = region(&engine);
+    assert_eq!((landscape.width, landscape.height), (812.0, 375.0));
+    shell.handle(Command::Run("page.previewTablet".into()));
+    shell.handle(Command::Run("page.rotatePreview".into()));
+    let tablet = region(&engine);
+    assert_eq!((tablet.width, tablet.height), (1024.0, 768.0));
+    shell.handle(Command::Run("page.rotatePreview".into()));
+    assert_eq!(region(&engine), layout::PagePreview::TABLET.fit(full, 1.0));
+    shell.handle(Command::Run("page.togglePreview".into()));
+    assert_eq!(region(&engine), full);
+    shell.handle(Command::Run("page.togglePreview".into()));
+    let saved = region(&engine);
+    assert_eq!((saved.width, saved.height), (375.0, 812.0));
+}
+
+#[test]
+fn rotating_a_square_does_not_dispatch_another_layout() {
+    let (mut shell, engine, _) = page();
+    let _ = shell.operation_set_app_setting("tabs.preview-size".into(), "620x620".into());
+    shell.handle(Command::Run("page.togglePreview".into()));
+    let count = engine.layout_regions.lock().unwrap().len();
+    assert_eq!(
+        shell.operation_run_command("page.rotatePreview").outcome,
+        OperationOutcome::NoOp
+    );
+    assert_eq!(engine.layout_regions.lock().unwrap().len(), count);
+}
+
+#[test]
 fn the_preview_and_drop_targets_move_together_and_toggle_back() {
     let (mut shell, engine, id) = page();
     let full = region(&engine);
@@ -121,6 +155,10 @@ fn a_preview_stays_with_its_tab_and_yields_to_splits_and_fullscreen() {
     assert_eq!(region(&engine), full);
     assert_eq!(
         shell.operation_run_command("page.previewTablet").outcome,
+        OperationOutcome::NoOp
+    );
+    assert_eq!(
+        shell.operation_run_command("page.rotatePreview").outcome,
         OperationOutcome::NoOp
     );
     shell.handle(Command::Unsplit);
@@ -187,6 +225,10 @@ fn a_refused_layout_or_a_browser_page_cannot_change_a_preview() {
         .store(true, std::sync::atomic::Ordering::Release);
     let rejected = shell.handle_operation(Command::Run("page.previewTablet".into()));
     assert_eq!(rejected.outcome, OperationOutcome::NativeAdmissionFailed);
+    assert_eq!(
+        shell.operation_run_command("page.rotatePreview").outcome,
+        OperationOutcome::NativeAdmissionFailed
+    );
     engine
         .reject_native_dispatch
         .store(false, std::sync::atomic::Ordering::Release);

@@ -129,6 +129,15 @@ impl PagePreview {
         })
     }
 
+    /// Rotate the requested viewport before fitting it to the available space.
+    #[must_use]
+    pub const fn rotated(self) -> Self {
+        Self {
+            width: self.height,
+            height: self.width,
+        }
+    }
+
     /// Keep each dimension that fits, even when the window is too short
     /// for the whole device. The sidebar and title band stay outside it.
     pub fn fit(self, region: Rect, zoom: f64) -> Rect {
@@ -241,6 +250,21 @@ mod tests {
         for zoom in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert_eq!(PagePreview::PHONE.fit(region, zoom), region);
         }
+    }
+
+    #[test]
+    fn rotating_a_clipped_preview_preserves_the_requested_dimensions() {
+        let short = Rect::new(8.0, 8.0, 800.0, 600.0);
+        let phone = PagePreview::PHONE;
+        assert_eq!(
+            phone.rotated().fit(short, 1.0),
+            Rect::new(8.0, 113.0, 800.0, 390.0)
+        );
+        assert_eq!(phone.rotated().rotated(), phone);
+        assert_eq!(
+            phone.rotated(),
+            PagePreview::from_setting("844x390").unwrap()
+        );
     }
 
     #[test]

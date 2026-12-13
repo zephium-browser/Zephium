@@ -16,6 +16,7 @@ describe("keymap model", () => {
   it("lists the responsive preview shortcut and presets under View", () => {
     const sections = keymapSections([
       entry("page.togglePreview", "view"),
+      entry("page.rotatePreview", "view"),
       entry("page.previewPhone", "view"),
       entry("page.previewLargePhone", "view"),
       entry("page.previewTablet", "view"),
@@ -23,6 +24,7 @@ describe("keymap model", () => {
     expect(sections.map((section) => section.id)).toEqual(["view"]);
     expect(sections[0]!.entries.map(commandTitle)).toEqual([
       "Toggle Responsive Preview",
+      "Rotate Responsive Preview",
       "Preview Phone (390 × 844)",
       "Preview Large Phone (412 × 915)",
       "Preview Tablet (768 × 1024)",

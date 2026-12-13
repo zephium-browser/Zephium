@@ -2,6 +2,12 @@
 
 use super::*;
 
+pub(super) enum PreviewChange {
+    Toggle,
+    Rotate,
+    Preset(layout::PagePreview),
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct GrabbedDivider {
     window: WindowId,
@@ -74,11 +80,7 @@ impl Shell {
             .map_or(region, |preview| preview.fit(region, tab.zoom))
     }
 
-    /// The toggle returns any preview to normal, or starts at the configured size.
-    pub(super) fn operation_page_preview(
-        &mut self,
-        preset: Option<layout::PagePreview>,
-    ) -> OperationDisposition {
+    pub(super) fn operation_page_preview(&mut self, change: PreviewChange) -> OperationDisposition {
         let target = self
             .pane_tree()
             .as_ref()
@@ -99,10 +101,11 @@ impl Shell {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         }
         let previous = tab.page_preview;
-        let next = match preset {
-            Some(size) => Some(size),
-            None if previous.is_none() => Some(self.tab_preferences.preview_size),
-            None => None,
+        let configured = self.tab_preferences.preview_size;
+        let next = match change {
+            PreviewChange::Toggle => previous.is_none().then_some(configured),
+            PreviewChange::Rotate => Some(previous.unwrap_or(configured).rotated()),
+            PreviewChange::Preset(size) => Some(size),
         };
         if next == previous {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
