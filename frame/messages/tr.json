@@ -3656,7 +3656,7 @@
   "space_theme_none": "Yok",
   "space_emoji_short": "Emoji",
   "space_done": "Bitti",
-  "space_new_failed": "Yeni alan oluşturulamadı. Lütfen tekrar deneyin.",
+  "space_new_failed": "Alan oluşturma işlemi doğrulanamadı. Tekrar denemeden önce listeyi kontrol edin.",
   "browse_profile_settings": "Profil Ayarları",
   "browse_incognito_window": "Yeni Gizli Pencere",
   "model_effort_low_hint": "En hızlı yanıtlar",

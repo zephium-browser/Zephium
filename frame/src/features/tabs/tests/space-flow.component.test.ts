@@ -1,16 +1,19 @@
-import { expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Settlement } from "$domain/operations";
+import { spaceFixture } from "$shared/testing/fixtures";
 import { flushSync } from "svelte";
 import type { SpaceView } from "$shared/ipc/bindings";
 
 const native = vi.hoisted(() => ({
   spaces: [] as SpaceView[],
   active: null as SpaceView | null,
-  create: vi.fn(() => new Promise<never>(() => {})),
+  create: vi.fn<() => Promise<Settlement>>(() => new Promise<never>(() => {})),
   switchTo: vi.fn(),
 }));
 
 vi.mock("$domain/tabs", () => ({
   tabs: {
+    profile: () => ({ id: "p" }),
     spaces: () => native.spaces,
     activeSpace: () => native.active,
     createSpace: native.create,
@@ -26,31 +29,69 @@ import { SpaceFlow } from "../lib/space-flow.svelte";
 import * as requests from "../lib/space-requests.svelte";
 import { effectRoot } from "./effect-root.svelte";
 
-function space(id: string): SpaceView {
-  return { id, name: id, icon: null, color: 0, theme: null, tabs: 0, previews: [] };
-}
+let flow: SpaceFlow;
+let stop: () => void;
 
-test("a later request does not drop the column release the first took", () => {
-  native.active = space("home");
+beforeEach(() => {
+  native.active = spaceFixture("home", "Home");
   native.spaces = [native.active];
-  const release = vi.fn();
-  let flow!: SpaceFlow;
-  const stop = effectRoot(() => {
+  stop = effectRoot(() => {
     flow = new SpaceFlow();
   });
-  try {
-    flushSync();
-    requests.ask("new", release);
-    flushSync();
-    // The expanded column asks again, with no release of its own.
-    requests.ask("new");
-    flushSync();
-    flow.dismiss();
-    expect(release).toHaveBeenCalledOnce();
-  } finally {
-    requests.take();
-    stop();
-    native.active = null;
-    native.spaces = [];
-  }
+  flushSync();
+});
+
+afterEach(() => {
+  requests.take();
+  stop();
+  native.active = null;
+  native.spaces = [];
+  native.create.mockReset();
+  vi.useRealTimers();
+});
+
+test("a later request does not drop the column release the first took", () => {
+  const release = vi.fn();
+  requests.ask("new", release);
+  flushSync();
+  // The expanded column asks again, with no release of its own.
+  requests.ask("new");
+  flushSync();
+  flow.dismiss();
+  expect(native.create).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
+});
+
+test("creation without a matching list releases New Space without another write", async () => {
+  vi.useFakeTimers();
+  native.create.mockResolvedValueOnce({ outcome: "applied", disposition: null });
+  await flow.make();
+  flushSync();
+  expect(flow.making).not.toBeNull();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(flow.making).toBeNull();
+  expect(flow.makeFailed).toBe(true);
+  expect(native.create).toHaveBeenCalledOnce();
+
+  native.create.mockResolvedValueOnce({ outcome: "deferred", disposition: null });
+  await flow.make();
+  flushSync();
+  expect(flow.makeFailed).toBe(false);
+  flow.dismiss();
+  flushSync();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a broken admission reply releases New Space", async () => {
+  native.create.mockRejectedValueOnce(new Error("missing admission"));
+  await flow.make();
+  expect(flow.making).toBeNull();
+  expect(flow.makeFailed).toBe(true);
+});
+
+test("a no-op never waits for a new row", async () => {
+  native.create.mockResolvedValueOnce({ outcome: "no_op", disposition: null });
+  await flow.make();
+  expect(flow.making).toBeNull();
+  expect(flow.makeFailed).toBe(true);
 });

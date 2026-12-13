@@ -389,6 +389,69 @@ test("New Space makes one at once, with no icon, and opens it to be named", asyn
   await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Space 3");
 });
 
+test("New Space waits for the active addition instead of editing the first new row", async () => {
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("menuitem", { name: "New Space" }).click();
+  const added = spaceFixture("elsewhere", "Elsewhere");
+  const made = spaceFixture("mine", "Space 4");
+  project({ spaces: [HOME, STUDIO, added, made], active_space_id: made.id });
+  await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Space 4");
+});
+
+test("a profile change cancels a pending rename before the next space list arrives", async () => {
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("menuitem", { name: "New Space" }).click();
+  project({
+    profile: { id: "other", name: "Work", kind: "default" },
+    spaces: [spaceFixture("work", "Office")],
+    active_space_id: "work",
+  });
+  const button = screen.getByRole("button", { name: "Spaces — Office" });
+  await expect.element(button).toHaveAttribute("aria-expanded", "false");
+  expect(screen.container.querySelector(".editor")).toBeNull();
+  expect(native.update).not.toHaveBeenCalled();
+});
+
+test("the space being edited keeps its draft when a previous creation arrives", async () => {
+  const screen = await mount();
+  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("menuitem", { name: "New Space" }).click();
+  await screen.getByRole("button", { name: "Edit Studio" }).click();
+  const name = screen.getByRole("textbox", { name: "Name" });
+  await name.fill("Atelier");
+  project({ spaces: [HOME, STUDIO, spaceFixture("made", "Space 3")], active_space_id: "made" });
+  await expect.element(screen.getByRole("button", { name: "Spaces — Space 3" })).toBeVisible();
+  expect(name.element()).toHaveValue("Atelier");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(() => native.update.mock.calls.at(-1)?.slice(0, 2))
+    .toEqual(["studio", "Atelier"]);
+});
+
+test.each([true, false])(
+  "a list arriving before creation settles waits for acceptance (%s)",
+  async (accepted) => {
+    let answer!: (result: { accepted: boolean; operation_id: null }) => void;
+    native.create.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const screen = await mount();
+    await screen.getByRole("button", { name: "Spaces — Home" }).click();
+    await screen.getByRole("menuitem", { name: "New Space" }).click();
+    project({ spaces: [HOME, STUDIO, spaceFixture("other", "Other")], active_space_id: "other" });
+    await expect.element(screen.getByRole("button", { name: "Spaces — Other" })).toBeVisible();
+    expect(screen.container.querySelector(".editor")).toBeNull();
+    answer({ accepted, operation_id: null });
+    if (accepted) {
+      await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Other");
+    } else {
+      await expect.element(screen.getByRole("alert")).toBeVisible();
+      expect(screen.container.querySelector(".editor")).toBeNull();
+    }
+    expect(native.create).toHaveBeenCalledOnce();
+  },
+);
+
 test("a make that fails after the switcher was put away leaves no error behind", async () => {
   let answer!: (value: { accepted: boolean; operation_id: string | null }) => void;
   native.create.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));

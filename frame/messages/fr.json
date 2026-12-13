@@ -3656,7 +3656,7 @@
   "space_theme_none": "Aucun",
   "space_emoji_short": "Emoji",
   "space_done": "OK",
-  "space_new_failed": "Impossible de créer un nouvel espace. Réessayez.",
+  "space_new_failed": "Création de l’espace non confirmée. Vérifiez la liste avant de réessayer.",
   "browse_profile_settings": "Réglages du profil",
   "browse_incognito_window": "Nouvelle fenêtre de navigation privée",
   "model_effort_low_hint": "Répond le plus vite",

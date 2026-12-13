@@ -3656,7 +3656,7 @@
   "space_theme_none": "無",
   "space_emoji_short": "表情符號",
   "space_done": "完成",
-  "space_new_failed": "無法建立新空間，請再試一次。",
+  "space_new_failed": "無法確認新空間是否已建立。請先查看清單再試一次。",
   "browse_profile_settings": "設定檔設定",
   "browse_incognito_window": "新增無痕式視窗",
   "model_effort_low_hint": "回答最快",

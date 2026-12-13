@@ -3656,7 +3656,7 @@
   "space_theme_none": "なし",
   "space_emoji_short": "絵文字",
   "space_done": "完了",
-  "space_new_failed": "新しいスペースを作成できませんでした。もう一度お試しください。",
+  "space_new_failed": "新しいスペースが作成されたか確認できませんでした。再試行する前に一覧を確認してください。",
   "browse_profile_settings": "プロファイル設定",
   "browse_incognito_window": "新規シークレットウインドウ",
   "model_effort_low_hint": "最も速く回答",

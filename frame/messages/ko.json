@@ -3656,7 +3656,7 @@
   "space_theme_none": "없음",
   "space_emoji_short": "이모지",
   "space_done": "완료",
-  "space_new_failed": "새 공간을 만들 수 없습니다. 다시 시도해 주세요.",
+  "space_new_failed": "새 공간이 만들어졌는지 확인할 수 없습니다. 다시 시도하기 전에 목록을 확인하세요.",
   "browse_profile_settings": "프로필 설정",
   "browse_incognito_window": "새 시크릿 창",
   "model_effort_low_hint": "가장 빠르게 답변",
