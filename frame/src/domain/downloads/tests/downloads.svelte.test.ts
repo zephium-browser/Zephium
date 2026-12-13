@@ -1,4 +1,4 @@
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { DownloadCall, DownloadResponse, DownloadView } from "$shared/ipc/bindings";
 
 const host = vi.hoisted(() => ({
@@ -234,6 +234,150 @@ test("the status indicator reads a bounded snapshot on subscribe and ignores ano
   await vi.waitFor(() => expect(session.entries).toHaveLength(1));
   expect(host.call).toHaveBeenCalledWith(profile, { kind: "updates" });
   session.stop();
+});
+
+describe("download indicators", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function snapshot(item: DownloadView) {
+    return {
+      kind: "updates",
+      cleanup: { running: false, error: null },
+      entries: [item],
+      removed: [],
+    };
+  }
+
+  const last = { ...entry, received: "100", state: "finalizing" } satisfies DownloadView;
+  const done = { ...last, revision: "00000002", state: "completed" } satisfies DownloadView;
+
+  test.each(["capacity", "unavailable", "rejection", "invalid", "incomplete"])(
+    "the final change is recovered after a failed read (%s) without another event",
+    async (problem) => {
+      const { DownloadSession } = await import("../downloads.svelte");
+      const session = new DownloadSession(profile);
+      host.call
+        .mockResolvedValueOnce(snapshot(last))
+        .mockImplementationOnce(async () => {
+          if (problem === "rejection") throw new Error("offline");
+          if (problem === "invalid") return { kind: "accepted" };
+          if (problem === "incomplete") return { ...snapshot(done), cleanup: null };
+          return { kind: "error", error: problem };
+        })
+        .mockResolvedValue(snapshot(done));
+      await session.start(false);
+      host.listener?.({ payload: { profile } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(session.entries).toEqual([last]);
+      expect(session.cleanup).toEqual({ running: false, error: null });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(session.entries).toEqual([done]);
+      expect(session.error).toBeNull();
+      expect(host.call.mock.calls).toEqual(Array(3).fill([profile, { kind: "updates" }]));
+      session.stop();
+    },
+  );
+
+  test("a lost reply cannot block the next event or overwrite its result", async () => {
+    const { DownloadSession } = await import("../downloads.svelte");
+    const session = new DownloadSession(profile);
+    const lost = deferred();
+    host.call
+      .mockResolvedValueOnce(snapshot(last))
+      .mockReturnValueOnce(lost.promise)
+      .mockResolvedValue(snapshot(done));
+    await session.start(false);
+    host.listener?.({ payload: { profile } });
+    host.listener?.({ payload: { profile } });
+    expect(host.call).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(session.entries).toEqual([done]);
+    lost.resolve({
+      kind: "updates",
+      cleanup: { running: false, error: null },
+      entries: [],
+      removed: [entry.id],
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(session.entries).toEqual([done]);
+    expect(host.call).toHaveBeenCalledTimes(3);
+    session.stop();
+  });
+
+  test("a fresh event replaces a scheduled read, and stopping clears the next one", async () => {
+    const { DownloadSession } = await import("../downloads.svelte");
+    const session = new DownloadSession(profile);
+    host.call
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(snapshot(done))
+      .mockRejectedValue(new Error("offline"));
+    await session.start(false);
+    expect(vi.getTimerCount()).toBe(1);
+    host.listener?.({ payload: { profile } });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(session.entries).toEqual([done]);
+    expect(host.call).toHaveBeenCalledTimes(2);
+    host.listener?.({ payload: { profile } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    session.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(host.call).toHaveBeenCalledTimes(3);
+  });
+
+  test("stopping an indicator retires a pending update and its deadline", async () => {
+    const { DownloadSession } = await import("../downloads.svelte");
+    const session = new DownloadSession(profile);
+    const late = deferred();
+    host.call.mockResolvedValueOnce(snapshot(last)).mockReturnValueOnce(late.promise);
+    await session.start(false);
+    host.listener?.({ payload: { profile } });
+    session.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    late.resolve({ kind: "error", error: "capacity" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(host.call).toHaveBeenCalledTimes(2);
+    expect(session.entries).toEqual([]);
+    expect(session.error).toBeNull();
+  });
+
+  test("an actual transfer action is never retried", async () => {
+    const { DownloadSession } = await import("../downloads.svelte");
+    const session = new DownloadSession(profile);
+    host.call
+      .mockResolvedValueOnce(snapshot(entry))
+      .mockResolvedValue({ kind: "error", error: "capacity" });
+    await session.start(false);
+    await session.perform({ kind: "pause", id: entry.id });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(host.call.mock.calls).toEqual([
+      [profile, { kind: "updates" }],
+      [profile, { kind: "pause", id: entry.id }],
+    ]);
+    expect(session.error).toBe("capacity");
+    session.stop();
+  });
+
+  test.each([
+    { error: "capacity", calls: 3 },
+    { error: "unsupported", calls: 1 },
+  ])("read retries stop after $calls calls for $error", async ({ error, calls }) => {
+    const { DownloadSession } = await import("../downloads.svelte");
+    const session = new DownloadSession(profile);
+    host.call.mockResolvedValue({ kind: "error", error });
+    await session.start(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(session.error).toBe(error);
+    expect(host.call).toHaveBeenCalledTimes(calls);
+    expect(vi.getTimerCount()).toBe(0);
+    session.stop();
+  });
 });
 
 test("a late history page cannot roll back newer native progress", async () => {
