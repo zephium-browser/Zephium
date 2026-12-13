@@ -525,9 +525,10 @@
     steering = true;
     try {
       const submitted = await prepareDraft();
+      if (session !== owner || !current()) return;
       const text = submitted?.text.trim();
-      if (!submitted || !text || session !== owner || !current()) return;
-      if (await owner.steer(text)) await submitted.clear();
+      if (!submitted || !text) return;
+      if (await session.steer(text)) await submitted.clear();
     } finally {
       steering = false;
     }
