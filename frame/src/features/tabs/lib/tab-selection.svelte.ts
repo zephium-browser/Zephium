@@ -11,6 +11,31 @@ import {
 export class TabSelection {
   value = $state.raw(emptySelection());
   #scope: string | undefined;
+  #pending = $state<symbol>();
+
+  get busy() {
+    return this.#pending !== undefined;
+  }
+
+  beginBatch() {
+    if (this.busy) return;
+    const token = Symbol();
+    this.#pending = token;
+    const current = () => this.#pending === token;
+    return {
+      current,
+      finish: () => {
+        if (current()) this.#pending = undefined;
+      },
+    };
+  }
+
+  // Removing the last selected row can be the result of the action itself.
+  // Only leaving the space or sidebar retires an in-flight batch.
+  leave() {
+    this.#pending = undefined;
+    this.clear();
+  }
 
   clear() {
     this.value = emptySelection();
@@ -29,7 +54,7 @@ export class TabSelection {
   }
 
   reconcile(scope: string, ids: readonly string[]) {
-    if (scope !== this.#scope) this.clear();
+    if (scope !== this.#scope) this.leave();
     this.#scope = scope;
     this.value = pruneSelection(this.value, new SvelteSet(ids));
   }

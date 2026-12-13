@@ -13,7 +13,7 @@
   import { remember } from "../lib/space-memory";
   import { arrive, spaceSwipe, stepSpace } from "../lib/space-swipe";
   import { openOnBackgroundMiddleClick } from "../lib/middle-click";
-  import { untrack, type Snippet } from "svelte";
+  import { onDestroy, untrack, type Snippet } from "svelte";
 
   let {
     pinned,
@@ -31,6 +31,7 @@
   } = $props();
 
   const selection = new TabSelection();
+  onDestroy(() => selection.leave());
   const backgroundClick = openOnBackgroundMiddleClick(tabs.open);
   export function clearSelection() {
     selection.clear();
