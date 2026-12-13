@@ -424,6 +424,34 @@ const swipe = (target: HTMLElement, deltaX: number, count = 6, deltaY = 0, natur
   }
 };
 
+test("scrolling an overflow pin strip does not switch spaces", async () => {
+  const screen = await mount();
+  const stage = screen.container.querySelector<HTMLElement>(".space-stage")!;
+  const strip = document.createElement("div");
+  strip.dataset.pinsOverflow = "";
+  strip.style.cssText =
+    "position:fixed;inset:10px auto auto 10px;width:80px;height:32px;z-index:100";
+  const pin = document.createElement("button");
+  pin.textContent = "Pin";
+  strip.append(pin);
+  stage.append(strip);
+  try {
+    await userEvent.hover(pin);
+    swipe(pin, 100);
+    emitNativeEvent("swipeScroll", { phase: "began", dx: -10, dy: 0, time: 0 });
+    emitNativeEvent("swipeScroll", { phase: "changed", dx: -100, dy: 0, time: 16 });
+    emitNativeEvent("swipeScroll", { phase: "lifted", dx: 0, dy: 0, time: 32 });
+    await frame();
+    expect(native.step).not.toHaveBeenCalled();
+    strip.remove();
+    await frame();
+    emitNativeEvent("swipeScroll", { phase: "began", dx: -100, dy: 0, time: 48 });
+    await expect.poll(() => native.step.mock.calls.length).toBe(1);
+  } finally {
+    strip.remove();
+  }
+});
+
 test("a sideways swipe moves the spaces as one sheet and settles on the next one", async () => {
   const screen = await mount();
   const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
@@ -552,22 +580,31 @@ test("reduced motion admits only one swipe until the space arrives", async () =>
   const screen = await mount();
   const root = document.documentElement;
   const previous = root.dataset.reduceMotion;
+  const start = performance.now();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(start);
   root.dataset.reduceMotion = "true";
   try {
     const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
-    // Commit by distance, then send a jump large enough to start another gesture.
     swipe(list, 100, 1);
-    swipe(list, 250, 1);
-    swipe(list, 5, 1);
+    // Even a fresh gesture after a quiet interval must wait for the pending switch.
+    clock.mockReturnValue(start + 150);
+    swipe(list, 100, 1);
     expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
     expect(sheetOf(screen).style.transform).toBe("");
 
     project({ active_space_id: "studio" });
     await frame();
-    swipe(list, -100);
+    // Arrival releases the request, but the wheel's momentum still belongs to it.
+    clock.mockReturnValue(start + 166);
+    swipe(list, -100, 1);
+    expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+
+    clock.mockReturnValue(start + 300);
+    swipe(list, -100, 1);
     expect(native.step.mock.calls).toEqual([[1], [-1]]);
     expect(sheetOf(screen).style.transform).toBe("");
   } finally {
+    clock.mockRestore();
     if (previous === undefined) delete root.dataset.reduceMotion;
     else root.dataset.reduceMotion = previous;
   }
