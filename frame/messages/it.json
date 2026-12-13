@@ -1900,6 +1900,7 @@
   "work_request_paused": "Questa richiesta è in attesa.",
   "work_request_set_aside": "Metti da parte",
   "work_request_waiting": "In attesa di conferma. Puoi modificare la bozza o lavorare su un’altra area di lavoro.",
+  "work_request_run_changed": "L’esecuzione attiva è cambiata. Controlla il messaggio prima di inviarlo di nuovo.",
   "work_request_changed": "La bozza è cambiata. Inviala di nuovo quando è pronta.",
   "work_request_items_missing": "Alcuni elementi selezionati sono cambiati o non sono disponibili.",
   "work_request_links_kept": "Alcuni collegamenti potrebbero essere stati modificati altrove. Resteranno sull’area di lavoro.",

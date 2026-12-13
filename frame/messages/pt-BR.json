@@ -1900,6 +1900,7 @@
   "work_request_paused": "Esta solicitação está em espera.",
   "work_request_set_aside": "Deixar de lado",
   "work_request_waiting": "Aguardando confirmação. Você pode editar o rascunho ou trabalhar em outra tela.",
+  "work_request_run_changed": "A execução em andamento mudou. Confira a mensagem antes de enviá-la novamente.",
   "work_request_changed": "O rascunho mudou. Envie de novo quando estiver pronto.",
   "work_request_items_missing": "Alguns itens selecionados mudaram ou estão indisponíveis.",
   "work_request_links_kept": "Algumas conexões podem ter sido alteradas em outro lugar. Elas permanecerão na tela.",

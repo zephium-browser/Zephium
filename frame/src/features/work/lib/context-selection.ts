@@ -6,7 +6,7 @@ import type {
   NoteSummary,
 } from "$shared/ipc/bindings";
 
-const MAX_CONTEXT_ITEMS = 16;
+export const MAX_CONTEXT_ITEMS = 16;
 
 /**
  * The selection as displayed, with the identity token Rust will recompute:

@@ -584,6 +584,56 @@ test("a settled unknown outcome still holds the first run", async () => {
   session.dispose();
 });
 
+test("refresh during startup checks a held run after the reader starts", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  const { AGENT_GRANT, AGENT_LIMITS } = await import("../work-model");
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));
+  native.begin.mockImplementation((_profile: string, id: string) =>
+    operationResponse(id, { kind: "pending", work }),
+  );
+  native.status.mockImplementation((_profile: string, _work: string, id: string) =>
+    operationResponse(id, { kind: "refused", error: "conflict" }),
+  );
+  const session = new WorkSession(profile);
+  try {
+    const held = await session.operations.begin({
+      kind: "run",
+      command: {
+        version: 1,
+        work,
+        expected_revision: "1",
+        command: "00000000000000000000000003",
+        intent: { kind: "begin_agent", grant: AGENT_GRANT, limits: AGENT_LIMITS },
+      },
+    });
+    const first = session.start();
+    const refresh = session.start().then(() => session.reconcileRun(work, held!));
+    const [, result] = await Promise.all([first, refresh]);
+    expect(result.kind).toBe("refused");
+    expect(native.status).toHaveBeenCalledWith(profile, work, held!.id, false);
+    expect(native.begin).toHaveBeenCalledOnce();
+    expect(session.selected).toBeNull();
+  } finally {
+    session.dispose();
+  }
+});
+
+test("leaving during the first list read cannot restart status polling", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  const session = new WorkSession(profile);
+  const poll = vi.spyOn(session.operations, "start");
+  vi.spyOn(session, "reload").mockImplementationOnce(async () => session.stopObserving());
+  try {
+    await session.start();
+    expect(poll).not.toHaveBeenCalled();
+    native.call.mockImplementation((_profile: string, call: WorkCallV1) => reads(call));
+    await session.start();
+    expect(poll).toHaveBeenCalledOnce();
+  } finally {
+    session.dispose();
+  }
+});
+
 test("a failed subscription can be retried before checking a held start", async () => {
   const { WorkSession } = await import("../work.svelte");
   const { events } = await import("$shared/ipc/native-events");

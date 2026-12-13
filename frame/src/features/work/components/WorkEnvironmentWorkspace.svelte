@@ -64,7 +64,11 @@
   import WorksMenu from "./top/WorksMenu.svelte";
   import ContextManifest from "./composer/ContextManifest.svelte";
   import OpenTabsChip from "./composer/OpenTabsChip.svelte";
-  import { contextSelection, referencesCanvasBlock } from "../lib/context-selection";
+  import {
+    contextSelection,
+    MAX_CONTEXT_ITEMS,
+    referencesCanvasBlock,
+  } from "../lib/context-selection";
   import {
     connectRequest,
     keepsOtherLinks,
@@ -230,6 +234,7 @@
     followAgent: () => boolean;
   }>();
   let selectedIds = $state.raw<string[]>([]);
+  const overLimit = $derived(selectedIds.length > MAX_CONTEXT_ITEMS);
   /** The person's consent to list their open tabs, for the next request only. */
   let openTabs = $state(false);
   function selectContext(ids: readonly string[], includeTabs = false, includeBlocks = false) {
@@ -2024,10 +2029,15 @@
     });
     untrack(() => context.trackUrls(urls));
   });
-  $effect(() => {
-    const current = session;
-    untrack(() => current.snapshot?.id);
-    return () => objectiveSession?.stopObserving();
+  // A set-aside start still belongs to the profile when the canvas we
+  // return to has no objective. Watching it must not select its Work.
+  onMount(() => {
+    const held = session.waitingStarts.size > 0 || !!session.objectiveSubmission?.operation;
+    if (held) void draftSession.start().catch(observationFailed);
+    return () => {
+      objectiveSession?.stopObserving();
+      if (held && objectiveSession !== draftSession) draftSession.stopObserving();
+    };
   });
   // Leaving Work unmounts this workspace, so a return starts with no objective
   // session and the canvas loses the agent's line and its page frames. Reattach
@@ -2050,7 +2060,13 @@
         ? resumed.selected!
         : objectives.at(-1)!;
       objectiveSession = resumed;
-      void resumed.start().then(() => resumed.open(wanted));
+      const here = session.captureWork();
+      void resumed
+        .start()
+        .then(() => {
+          if (here() && objectiveSession === resumed) return resumed.open(wanted);
+        })
+        .catch(observationFailed);
     });
   });
   async function attach(ids: string[]) {
@@ -2240,15 +2256,28 @@
   /** One field, one meaning: the first message starts the work, the rest continue it. */
   let blockSaveFailed = $state(false);
   let preparing = $state(false);
-  let changedDraft = $state.raw<(() => boolean) | null>(null);
+  let changedDraft = $state.raw<(() => string | null) | null>(null);
+  const draftNotice = $derived(changedDraft?.());
+  function askAgain(
+    owner: WorkEnvironmentSession,
+    here: () => boolean,
+    message: () => string = m.work_request_changed,
+  ) {
+    const updated = owner.composer;
+    const unchanged = owner.captureComposer();
+    changedDraft = () =>
+      owner === session && here() && owner.composer === updated && unchanged() ? message() : null;
+  }
   async function send() {
     const owner = session;
     const draft = owner.composer;
     const text = draft.trim();
-    if (!text || busy || preparing || owner.objectiveSubmission || waitingStart) return;
+    if (!text || busy || preparing || owner.objectiveSubmission || waitingStart || overLimit)
+      return;
     const here = owner.captureWork();
+    const unchanged = owner.captureComposer();
     const current = runningObjective ? objectiveSession : null;
-    const objective = current?.selected;
+    const recipient = current?.captureRecipient();
     const steering = activeExecution;
     const includeTabs = openTabs;
     const selection = selectedIds;
@@ -2259,10 +2288,6 @@
       return [{ id, tab: ref.tab, url }];
     });
     const skill = startSkill;
-    const askAgain = () => {
-      const updated = owner.composer;
-      changedDraft = () => owner === session && here() && owner.composer === updated;
-    };
     const canSend = () => {
       if (
         owner !== session ||
@@ -2274,20 +2299,24 @@
       )
         return false;
       if (
+        !unchanged() ||
         draft !== owner.composer ||
         includeTabs !== openTabs ||
         skill !== startSkill ||
         selection.length !== selectedIds.length ||
         selection.some((id, index) => id !== selectedIds[index])
       ) {
-        askAgain();
+        askAgain(owner, here);
         return false;
       }
-      return (
-        current === (runningObjective ? objectiveSession : null) &&
-        current?.selected === objective &&
-        (!current || activeExecution === steering)
-      );
+      if (
+        current !== (runningObjective ? objectiveSession : null) ||
+        (recipient && (!recipient() || activeExecution !== steering))
+      ) {
+        askAgain(owner, here, m.work_request_run_changed);
+        return false;
+      }
+      return true;
     };
     changedDraft = null;
     preparing = true;
@@ -2297,7 +2326,11 @@
       blockSaveFailed = !saved;
       if (!saved) return;
       const submitted = await owner.prepareComposer();
-      if (!canSend() || !submitted || submitted.text !== draft) return;
+      if (!canSend()) return;
+      if (!submitted || submitted.text !== draft) {
+        if (!owner.composerFailure) askAgain(owner, here);
+        return;
+      }
       // Resolve revisions after saves, using only the cards selected at Send.
       const context = selectContext(selection, includeTabs, referencesCanvasBlock(draft));
       if (
@@ -2312,7 +2345,7 @@
           );
         })
       )
-        return askAgain();
+        return askAgain(owner, here);
       if (current) {
         openTabs = false;
         // Only native admission permits clearing these durable words.
@@ -2375,7 +2408,11 @@
   const waitingStart = $derived.by(() => {
     const starts = [...session.waitingStarts.values()];
     return (
-      starts.find((entry) => entry.composer.text.trim() === session.composer.trim()) ??
+      starts.find(
+        (entry) =>
+          (!runningObjective || !activeExecution || entry.work === objectiveSession?.selected) &&
+          entry.composer.text.trim() === session.composer.trim(),
+      ) ??
       starts.find((entry) =>
         runningObjective
           ? entry.work === objectiveSession?.selected && !activeExecution
@@ -2393,6 +2430,9 @@
   });
   let checkingStart = $state(false);
   let failedCheck = $state<string | null>(null);
+  function observationFailed() {
+    failedCheck = waitingStart?.operation.id ?? null;
+  }
   async function checkWaitingStart() {
     const owner = session;
     const entry = waitingStart;
@@ -2400,7 +2440,6 @@
     checkingStart = true;
     failedCheck = null;
     try {
-      objectiveSession = draftSession;
       await draftSession.start();
       const result = await draftSession.reconcileRun(entry.work, entry.operation);
       owner.finishStart(entry.operation, result);
@@ -2533,8 +2572,7 @@
         if (basis.objective !== submission.objective || current.projection?.executions.length) {
           owner.objectiveToAttach = null;
           owner.objectiveSubmission = null;
-          const updated = owner.composer;
-          changedDraft = () => owner === session && here() && owner.composer === updated;
+          askAgain(owner, here);
           return;
         }
         // The held request owns these choices even if admission outlives this canvas.
@@ -2839,7 +2877,9 @@
         agents={agents.items}
         working={workingParts}
         ended={runEnded}
-        draft={session.objectiveSubmission || waitingStart ? "" : session.composer}
+        draft={session.objectiveSubmission || waitingStart || preparing || overLimit
+          ? ""
+          : session.composer}
         onreview={(step: string) => {
           panel = null;
           inspected = null;
@@ -2862,19 +2902,32 @@
           canvasRef?.focusCard(pageEntries.get(card)?.part ?? card);
         }}
         onfocusagent={(id) => canvasRef?.center(id)}
+        bind:steering={preparing}
         prepareDraft={async () => {
           const owner = session;
-          if (owner.objectiveSubmission || waitingStart) return null;
+          if (owner.objectiveSubmission || waitingStart || busy || !aiEnabled || overLimit)
+            return null;
           const here = owner.captureWork();
+          const recipient = objectiveSession?.captureRecipient();
           const submitted = await owner.prepareComposer();
           if (
-            !submitted ||
             owner !== session ||
             !here() ||
             owner.objectiveSubmission ||
-            waitingStart
+            waitingStart ||
+            busy ||
+            !aiEnabled ||
+            overLimit
           )
             return null;
+          if (!recipient?.()) {
+            askAgain(owner, here, m.work_request_run_changed);
+            return null;
+          }
+          if (!submitted) {
+            if (!owner.composerFailure) askAgain(owner, here);
+            return null;
+          }
           return { text: submitted.text, clear: () => owner.clearComposer(submitted) };
         }}
         {human}
@@ -2941,8 +2994,10 @@
         {m.work_reconcile()}
       </Button>
     </div>
-  {:else if changedDraft?.()}
-    <div class="held-request" role="status">{m.work_request_changed()}</div>
+  {:else if overLimit}
+    <div class="held-request" role="status">{m.work_context_too_large()}</div>
+  {:else if draftNotice}
+    <div class="held-request" role="status">{draftNotice}</div>
   {/if}
 {/snippet}
 {#snippet composerContext()}
@@ -3439,7 +3494,7 @@
         bind:surface={composerSurface}
         bind:value={() => (steerWhilePending ? "" : session.composer), writeComposer}
         above={!objectivePending &&
-        (session.objectiveSubmission || waitingStart || changedDraft?.())
+        (session.objectiveSubmission || waitingStart || overLimit || draftNotice)
           ? heldRequest
           : undefined}
         placeholder={lineRunning
@@ -3448,7 +3503,7 @@
             ? m.work_composer_continue()
             : m.work_composer_start()}
         disabled={objectivePending || (!!session.objectiveSubmission && !steerWhilePending)}
-        busy={busy || preparing || !!waitingStart}
+        busy={busy || preparing || !!waitingStart || overLimit}
         holding={panel === "attach"}
         {model}
         tools={barTools}

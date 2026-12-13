@@ -1900,6 +1900,7 @@
   "work_request_paused": "Esta solicitud está en espera.",
   "work_request_set_aside": "Dejar aparte",
   "work_request_waiting": "Aún falta la confirmación. Puedes editar el borrador o trabajar en otro lienzo.",
+  "work_request_run_changed": "La ejecución activa ha cambiado. Revisa el mensaje antes de volver a enviarlo.",
   "work_request_changed": "El borrador ha cambiado. Vuelve a enviarlo cuando esté listo.",
   "work_request_items_missing": "Algunos elementos seleccionados han cambiado o no están disponibles.",
   "work_request_links_kept": "Es posible que algunas conexiones hayan cambiado en otro lugar. Se conservarán en el lienzo.",

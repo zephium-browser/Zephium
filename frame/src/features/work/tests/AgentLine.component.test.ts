@@ -287,6 +287,37 @@ test("an accepted steer reaches the running execution without queueing", async (
   session.dispose();
 });
 
+test("Steer keeps the draft when the execution changes during its save", async () => {
+  const session = new WorkSession("profile");
+  session.selected = "objective";
+  const first = agentRun("running");
+  session.projection = { ...structuredClone(projection), executions: [first] };
+  const steer = vi.spyOn(session, "steer").mockResolvedValue(true);
+  const clear = vi.fn(async () => true);
+  const screen = await render(AgentLine, {
+    session,
+    draft: "Check the totals",
+    prepareDraft: async () => {
+      session.projection = {
+        ...session.projection!,
+        executions: [
+          { ...first, status: "completed" },
+          { ...first, id: "another" },
+        ],
+      };
+      return { text: "Check the totals", clear };
+    },
+  });
+  try {
+    await screen.getByRole("button", { name: "Steer", exact: true }).click();
+    expect(steer).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+  } finally {
+    await screen.unmount();
+    session.dispose();
+  }
+});
+
 test("a failed draft preparation never steers or clears unacknowledged words", async () => {
   const session = new WorkSession("profile");
   session.selected = "objective";

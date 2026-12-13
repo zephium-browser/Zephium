@@ -1900,6 +1900,7 @@
   "work_request_paused": "此请求已暂停。",
   "work_request_set_aside": "暂时搁置",
   "work_request_waiting": "仍在等待确认。你可以编辑草稿或在其他画布上工作。",
+  "work_request_run_changed": "正在执行的任务已更改。请检查消息后再重新发送。",
   "work_request_changed": "草稿已更改。准备好后请重新发送。",
   "work_request_items_missing": "部分所选项目已更改或不可用。",
   "work_request_links_kept": "某些连接可能已在别处更改。这些连接将保留在画布上。",

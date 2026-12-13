@@ -5,6 +5,7 @@ import { page, userEvent } from "vitest/browser";
 import { WorkEnvironmentSession } from "$domain/work-environment";
 import type { WorkCallV1, WorkEnvironmentSnapshot } from "$shared/ipc/bindings";
 import { tabFixture } from "$shared/testing/fixtures";
+import { marquee } from "./marquee";
 import WorkEnvironmentWorkspace from "../components/WorkEnvironmentWorkspace.svelte";
 const native = vi.hoisted(() => ({ call: vi.fn(), begin: vi.fn(), status: vi.fn() }));
 vi.mock("$shared/ipc/bindings", async () => {
@@ -136,7 +137,7 @@ async function mountCanvas() {
         relations: [
           ...(current.relations ?? []),
           {
-            id: "relation",
+            id: current.relations?.length ? `relation-${current.relations.length + 1}` : "relation",
             from: edit.from,
             to: edit.to,
             kind: edit.relation,
@@ -269,6 +270,84 @@ test.each(["navigation", "closed tab", "title change"] as const)(
       await expect.element(screen.getByText("Draft changed. Send again when ready.")).toBeVisible();
     } finally {
       finish();
+      await screen.unmount();
+      environment.dispose();
+    }
+  },
+);
+
+test.each([16, 17])(
+  "a request with %i selected pages respects the context limit",
+  async (count) => {
+    const { screen, composer, environment, snapshot, create, run } = await mountCanvas();
+    const tabs = Array.from({ length: count }, (_, n) =>
+      tabFixture({
+        id: `tab-${n + 1}`,
+        title: `Page ${n + 1}`,
+        url: "https://app.notion.com/p/Sprint-42",
+      }),
+    );
+    const elements = tabs.map((tab, n) => ({
+      id: String(n + 4).padStart(26, "0"),
+      area: null,
+      reference: { kind: "browser" as const, tab: tab.id },
+    }));
+    environment.snapshot = {
+      ...snapshot,
+      elements,
+      revision: "2",
+      view: {
+        ...snapshot.view,
+        revision: "2",
+        placements: elements.map(({ id }, n) => ({
+          element: id,
+          x: 80 + (n % 5) * 195,
+          y: 120 + Math.floor(n / 5) * 126,
+          width: 184,
+          height: 96,
+        })),
+      },
+    };
+    try {
+      await screen.rerender({ tabs });
+      await expect
+        .poll(() => screen.container.querySelectorAll(".work-drag-handle").length, {
+          timeout: 10_000,
+        })
+        .toBe(count);
+      const flow = screen.container.querySelector(".svelte-flow")!.getBoundingClientRect();
+      await userEvent.keyboard("{Shift>}");
+      try {
+        await marquee(
+          screen.container,
+          [flow.left + 50, flow.top + 95],
+          [flow.left + 1070, flow.top + 620],
+        );
+      } finally {
+        await userEvent.keyboard("{/Shift}");
+      }
+      await expect
+        .element(screen.getByRole("toolbar", { name: `${count} selected` }))
+        .toBeVisible();
+      await composer.fill("Compare the selected pages");
+      const send = screen.getByRole("button", { name: "Send", exact: true });
+      if (count === 16) {
+        await send.click();
+        await expect.poll(() => run.mock.calls[0]?.[0]?.items.length).toBe(count);
+        return;
+      }
+      await userEvent.keyboard("{Enter}");
+      await expect
+        .element(
+          screen.getByText("The selection is too large for one request. Select fewer objects."),
+        )
+        .toBeVisible();
+      await expect.element(send).toBeDisabled();
+      expect(create).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+      await expect.element(composer).toHaveValue("Compare the selected pages");
+      expect(screen.getByText("Draft changed. Send again when ready.").query()).toBeNull();
+    } finally {
       await screen.unmount();
       environment.dispose();
     }
@@ -562,6 +641,57 @@ test("a start set aside is confirmed in the background without another send", as
   }
 });
 
+test("returning to an empty canvas checks a start set aside elsewhere", async () => {
+  const { screen, composer, environment, objective, operation, snapshot } = await mountCanvas();
+  operation.mockRestore();
+  native.begin.mockReset().mockImplementation((_owner, id) => ({
+    version: 1,
+    profile,
+    operation: id,
+    state: { kind: "pending", work: "objective" },
+  }));
+  native.status.mockReset().mockImplementation((_owner, _work, id) => ({
+    version: 1,
+    profile,
+    operation: id,
+    state: { kind: "refused", error: "conflict" },
+  }));
+  try {
+    await composer.fill("Run once");
+    await screen.getByRole("button", { name: "Send", exact: true }).click();
+    await screen.getByRole("button", { name: "Set aside" }).click();
+    await screen.unmount();
+    const [id] = environment.waitingStarts.keys();
+    expect(id).toBeTruthy();
+    const another = "00000000000000000000000008";
+    environment.snapshot = { ...snapshot, id: another, elements: [] };
+    environment.selected = another;
+    objective.selected = null;
+    vi.mocked(objective.start).mockRestore();
+    const reopened = await render(WorkEnvironmentWorkspace, {
+      session: environment,
+      tabs: [],
+      spaceName: "Personal",
+      aiEnabled: true,
+      onopen: vi.fn(),
+      onnewtab: vi.fn(),
+    });
+    try {
+      await expect.poll(() => environment.waitingStarts.size).toBe(0);
+      expect(native.status).toHaveBeenCalledWith(profile, "objective", id, false);
+      expect(environment.selected).toBe(another);
+      expect(objective.selected).toBeNull();
+      expect(environment.composer).toBe("Run once");
+      expect(native.begin).toHaveBeenCalledOnce();
+    } finally {
+      await reopened.unmount();
+    }
+  } finally {
+    objective.stopObserving();
+    environment.dispose();
+  }
+});
+
 test("a refusal after queueing keeps the card and lets the user cancel without losing edits", async () => {
   const { screen, composer, environment, objective, operation, create } = await mountCanvas();
   operation.mockRestore();
@@ -735,6 +865,129 @@ test("a failed subscription before sending leaves a draft that can be cancelled"
     environment.dispose();
   }
 });
+
+test("Steer keeps Send from dispatching the same follow-up while saving", async () => {
+  const { screen, composer, environment, objective, create, operation } = await mountCanvas();
+  const { projection } = await import("./environment-fixtures");
+  const steer = vi.spyOn(objective, "steer").mockResolvedValue(true).mockClear();
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => (release = resolve));
+  try {
+    await composer.fill("Start a report");
+    const send = screen.getByRole("button", { name: "Send", exact: true });
+    await send.click();
+    await expect.poll(() => environment.composer).toBe("");
+    objective.projection = {
+      ...projection,
+      work: { ...projection.work, profile, id: "objective" },
+      executions: [{ ...projection.executions[0]!, id: "live", status: "running" }],
+    };
+    const followup = screen.getByRole("textbox", { name: "Add to this…" });
+    await followup.fill("Check the totals");
+    const prepare = environment.prepareComposer.bind(environment);
+    const saving = vi.spyOn(environment, "prepareComposer").mockImplementationOnce(async () => {
+      const submitted = await prepare();
+      await wait;
+      return submitted;
+    });
+    await screen.getByRole("button", { name: "Steer", exact: true }).click();
+    expect(saving).toHaveBeenCalledOnce();
+    await followup.click();
+    await userEvent.keyboard("{Enter}");
+    expect(saving).toHaveBeenCalledOnce();
+    await expect.element(send).toBeDisabled();
+    expect(steer).not.toHaveBeenCalled();
+    release();
+    await expect.poll(() => environment.composer).toBe("");
+    expect(steer).toHaveBeenCalledExactlyOnceWith("Check the totals");
+    expect(create).toHaveBeenCalledOnce();
+    expect(operation).toHaveBeenCalledOnce();
+  } finally {
+    release();
+    steer.mockRestore();
+    await screen.unmount();
+    environment.dispose();
+  }
+});
+
+test.each(["same", "replaced"])(
+  "a follow-up stays with the %s execution while saving",
+  async (change) => {
+    const { screen, composer, environment, snapshot, objective, create, operation } =
+      await mountCanvas();
+    const { projection } = await import("./environment-fixtures");
+    const steer = vi.spyOn(objective, "steer").mockResolvedValue(true).mockClear();
+    const text = "Check the totals";
+    operation.mockImplementationOnce(async (input) => ({
+      id: "waiting",
+      profile,
+      input,
+      state: { kind: "unknown" },
+    }));
+    try {
+      await composer.fill(text);
+      const send = screen.getByRole("button", { name: "Send", exact: true });
+      await send.click();
+      await screen.getByRole("button", { name: "Set aside" }).click();
+      const another = "00000000000000000000000007";
+      environment.snapshot = {
+        ...snapshot,
+        id: another,
+        elements: [
+          { id: "other-card", area: null, reference: { kind: "objective", objective: "other" } },
+        ],
+      };
+      environment.selected = another;
+      objective.selected = "other";
+      const run = { ...projection.executions[0]!, id: "live", status: "running" as const };
+      const current = {
+        ...projection,
+        work: { ...projection.work, profile, id: "other" },
+        executions: [run],
+      };
+      objective.projection = current;
+      // Identical words can be a follow-up on another live Work.
+      if (change === "replaced") environment.composer = "An unrelated follow-up";
+      await expect.element(send).toBeEnabled();
+      const prepare = environment.prepareComposer.bind(environment);
+      vi.spyOn(environment, "prepareComposer").mockImplementationOnce(async () => {
+        const draft = await prepare();
+        objective.projection = {
+          ...current,
+          work: { ...current.work, revision: "9" },
+          executions:
+            change === "same"
+              ? [{ ...run }]
+              : [
+                  { ...run, status: "completed" },
+                  { ...run, id: "later" },
+                ],
+        };
+        return draft;
+      });
+      await send.click();
+      if (change === "same") {
+        await expect.poll(() => environment.composer).toBe("");
+        expect(steer).toHaveBeenCalledExactlyOnceWith(text);
+      } else {
+        await expect
+          .element(
+            screen.getByText("The active run changed. Check your message before sending again."),
+          )
+          .toBeVisible();
+        expect(steer).not.toHaveBeenCalled();
+        expect(environment.composer).toBe("An unrelated follow-up");
+      }
+      expect(environment.waitingStarts.has("waiting")).toBe(true);
+      expect(operation).toHaveBeenCalledOnce();
+      expect(create).toHaveBeenCalledOnce();
+    } finally {
+      steer.mockRestore();
+      await screen.unmount();
+      environment.dispose();
+    }
+  },
+);
 
 test("setting aside a missing start lets another canvas send without repeating the request", async () => {
   const { screen, composer, environment, snapshot, objective, create, operation } =
@@ -928,6 +1181,48 @@ test.each(["settled", "refused"] as const)(
     expect(environment.objectiveSubmission).toBeNull();
     await screen.unmount();
     environment.dispose();
+  },
+);
+
+test.each(["blocks", "composer"])(
+  "restoring the same words during the %s save needs a visible second Send",
+  async (step) => {
+    const { screen, composer, environment, run } = await mountCanvas();
+    const { OwnedObjects } = await import("$domain/resources");
+    const save = vi.spyOn(OwnedObjects.prototype, "flushAll");
+    const prepare = environment.prepareComposer.bind(environment);
+    const restore = () => {
+      environment.composer = "Changed";
+      environment.composer = "Original";
+    };
+    if (step === "blocks") {
+      save.mockImplementationOnce(async () => {
+        restore();
+        return true;
+      });
+    } else {
+      vi.spyOn(environment, "prepareComposer").mockImplementationOnce(() => {
+        const pending = prepare();
+        restore();
+        return pending;
+      });
+    }
+    try {
+      await composer.fill("Original");
+      const send = screen.getByRole("button", { name: "Send", exact: true });
+      await send.click();
+      await expect.element(send).toBeEnabled();
+      expect(save).toHaveBeenCalledOnce();
+      expect(run).not.toHaveBeenCalled();
+      await expect.element(composer).toHaveValue("Original");
+      await expect.element(screen.getByText("Draft changed. Send again when ready.")).toBeVisible();
+      await send.click();
+      await expect.poll(() => run.mock.calls.length).toBe(1);
+    } finally {
+      save.mockRestore();
+      await screen.unmount();
+      environment.dispose();
+    }
   },
 );
 

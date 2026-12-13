@@ -105,6 +105,9 @@ export class WorkEnvironmentSession {
   get composerFailure() {
     return this.words.failure;
   }
+  captureComposer() {
+    return this.words.capture();
+  }
   flushComposer() {
     return this.words.flush();
   }

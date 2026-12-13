@@ -96,6 +96,7 @@ export class WorkSession {
   private activityRefresh: ReturnType<typeof setTimeout> | undefined;
   private readonly artifacts = new SvelteMap<string, ArtifactDraft>();
   private active = false;
+  private starting: Promise<void> | null = null;
   private generation = 0;
   private reads = 0;
   private listing = 0;
@@ -120,11 +121,19 @@ export class WorkSession {
       return this.pending ? await this.retry() : true;
     });
   }
-  async start() {
-    if (this.active) return;
+  start(): Promise<void> {
+    // Refresh needs a live status reader, even if another caller began startup.
+    if (this.starting) return this.starting;
+    if (this.active) return Promise.resolve();
     this.active = true;
     const generation = ++this.generation;
     this.lifetime = new AbortController();
+    this.starting = this.connect(generation).finally(() => {
+      if (generation === this.generation) this.starting = null;
+    });
+    return this.starting;
+  }
+  private async connect(generation: number) {
     let stop: () => void;
     try {
       stop = await events.workChanged.listen(({ payload }) => {
@@ -145,10 +154,12 @@ export class WorkSession {
     }
     this.stop = stop;
     await this.reload();
+    if (!this.active || generation !== this.generation) return;
     if (this.selected) await this.open(this.selected);
-    this.operations.start();
+    if (this.active && generation === this.generation) this.operations.start();
   }
   stopObserving() {
+    this.starting = null;
     this.operations.stop();
     this.active = false;
     ++this.generation;
@@ -594,6 +605,13 @@ export class WorkSession {
         ["running", "approved"].includes(entry.status) &&
         !this.projection?.interrupted.includes(entry.id),
     );
+  }
+  /** A newer projection of the same execution can still receive a follow-up.
+   *  A replacement execution on the same Work cannot. */
+  captureRecipient() {
+    const scope = this.continuationScope();
+    const id = this.running?.id;
+    return () => !!scope && this.sameContinuation(scope) && this.running?.id === id;
   }
   /** Hands a message to the agent at its next move; refused when no run is live. */
   async steer(text: string): Promise<boolean> {

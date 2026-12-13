@@ -1900,6 +1900,7 @@
   "work_request_paused": "Diese Anfrage wartet auf Fortsetzung.",
   "work_request_set_aside": "Zurückstellen",
   "work_request_waiting": "Die Bestätigung steht noch aus. Du kannst den Entwurf bearbeiten oder auf einer anderen Arbeitsfläche weiterarbeiten.",
+  "work_request_run_changed": "Der aktive Durchlauf hat sich geändert. Prüfe deine Nachricht, bevor du sie erneut sendest.",
   "work_request_changed": "Der Entwurf wurde geändert. Wenn er fertig ist, sende ihn erneut.",
   "work_request_items_missing": "Einige ausgewählte Elemente wurden geändert oder sind nicht verfügbar.",
   "work_request_links_kept": "Einige Verbindungen wurden möglicherweise an anderer Stelle geändert. Sie bleiben auf der Arbeitsfläche.",

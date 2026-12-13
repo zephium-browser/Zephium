@@ -66,6 +66,10 @@ export class WorkComposer {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.flush(), 500);
   }
+  capture() {
+    const generation = this.generation;
+    return () => !this.retired && this.generation === generation;
+  }
   get disposable() {
     return (
       this.retired ||

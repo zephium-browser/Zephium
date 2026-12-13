@@ -272,10 +272,12 @@ for (const file of ["AgentLine", "WorkEnvironmentWorkspace"]) {
       const clear = vi.fn((submitted: Awaited<ReturnType<typeof composer.prepare>>) =>
         composer.clear(submitted!),
       );
-      const objective = { steer, enqueue };
+      const objective = { steer, enqueue, captureRecipient: () => () => true };
       if (file === "AgentLine") {
         await handler(file, "steer", {
           session: objective,
+          steering: false,
+          blocked: false,
           prepareDraft: async () => {
             const submitted = await composer.prepare();
             return submitted ? { text: submitted.text, clear: () => clear(submitted) } : null;
@@ -288,6 +290,7 @@ for (const file of ["AgentLine", "WorkEnvironmentWorkspace"]) {
               return composer.text;
             },
             captureWork: () => () => true,
+            captureComposer: () => composer.capture(),
             prepareComposer: () => composer.prepare(),
             clearComposer: clear,
           },
@@ -297,6 +300,7 @@ for (const file of ["AgentLine", "WorkEnvironmentWorkspace"]) {
           preparing: false,
           changedDraft: null,
           waitingStart: undefined,
+          overLimit: false,
           owned: { flushAll: async () => true },
           objectiveSession: objective,
           runningObjective: true,

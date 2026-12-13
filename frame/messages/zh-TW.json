@@ -1900,6 +1900,7 @@
   "work_request_paused": "這項請求已暫停。",
   "work_request_set_aside": "暫時擱置",
   "work_request_waiting": "仍在等待確認。你可以編輯草稿或在其他畫布上工作。",
+  "work_request_run_changed": "執行中的工作已變更。請確認訊息後再重新傳送。",
   "work_request_changed": "草稿已變更。準備好後請重新傳送。",
   "work_request_items_missing": "部分所選項目已變更或無法使用。",
   "work_request_links_kept": "部分連線可能已在其他地方變更。這些連線將保留在畫布上。",

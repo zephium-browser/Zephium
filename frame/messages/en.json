@@ -1931,6 +1931,7 @@
   "work_request_paused": "This request is on hold.",
   "work_request_set_aside": "Set aside",
   "work_request_waiting": "Still waiting for confirmation. You can edit the draft or work on another canvas.",
+  "work_request_run_changed": "The active run changed. Check your message before sending again.",
   "work_request_changed": "Draft changed. Send again when ready.",
   "work_request_items_missing": "Some selected items changed or are unavailable.",
   "work_request_links_kept": "Some connections may have changed elsewhere. They will stay on the canvas.",
