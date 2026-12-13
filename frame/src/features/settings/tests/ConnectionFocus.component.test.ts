@@ -41,27 +41,33 @@ afterEach(() => {
   settings.select("general");
 });
 
+function saved(id: string, name: string, url: string): WorkServerRowV1 {
+  return {
+    server: { id, name, enabled: false, transport: { kind: "http", url, auth: "oauth" } },
+    signed_in: false,
+    secrets: [],
+  };
+}
+
 test("Work focuses a saved server even when its label has changed", async () => {
   vi.mocked(commands.workConnections).mockResolvedValueOnce(
     list([
-      {
-        server: {
-          id: "issues",
-          name: "Team issues",
-          enabled: false,
-          transport: { kind: "http", url: "https://mcp.linear.app/mcp", auth: "oauth" },
-        },
-        signed_in: false,
-        secrets: [],
-      },
+      saved("invalid", "Legacy", "not a URL"),
+      saved("case", "Other path", "https://mcp.linear.app/MCP"),
+      saved("nested", "Subpath", "https://mcp.linear.app/mcp/other"),
+      saved("issues", "Team issues", "https://MCP.LINEAR.APP:443/mcp"),
+      saved("billing", "Billing", "https://mcp.stripe.com/"),
     ]),
   );
   settings.handleNativeSection("settings.section.connections.Linear");
   const screen = await render(Settings);
   await expect.element(screen.getByText("Team issues")).toBeVisible();
-  const row = screen.container.querySelector(".server-row");
+  const row = screen.getByText("Team issues").element().closest(".server-row");
   await expect.poll(() => document.activeElement === row).toBe(true);
   expect(row?.hasAttribute("data-highlighted")).toBe(true);
+  settings.handleNativeSection("settings.section.connections.Stripe");
+  const billing = screen.getByText("Billing").element().closest(".server-row");
+  await expect.poll(() => document.activeElement === billing).toBe(true);
   settings.handleNativeSection("settings.section.connections.Todoist");
   await expect.poll(() => document.activeElement?.classList.contains("server-add")).toBe(true);
   expect(row?.hasAttribute("data-highlighted")).toBe(false);

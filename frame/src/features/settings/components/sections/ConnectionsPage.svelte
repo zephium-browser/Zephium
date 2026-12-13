@@ -36,10 +36,16 @@
     if (!requested?.startsWith("connection.")) return;
     const key = requested.slice("connection.".length);
     const preset = PRESETS.find(({ name }) => name.toLowerCase() === key);
+    const endpoint = preset && new URL(preset.url).href;
     return (
-      servers.find(
-        ({ server }) => server.transport.kind === "http" && server.transport.url === preset?.url,
-      ) ??
+      servers.find(({ server }) => {
+        if (!endpoint || server.transport.kind !== "http") return false;
+        try {
+          return new URL(server.transport.url).href === endpoint;
+        } catch {
+          return false;
+        }
+      }) ??
       servers.find(
         ({ server }) => server.id.toLowerCase() === key || server.name.toLowerCase() === key,
       )
