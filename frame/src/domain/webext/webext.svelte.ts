@@ -14,6 +14,8 @@ import { settings_save_error } from "$shared/i18n/messages/settings_save_error.j
 let available = $state(false);
 let listing = $state(false);
 let registryFailed = $state(false);
+// Undefined before the first profile projection, null after it is retired.
+let listProfile: string | null | undefined;
 let installed = $state<WebExtensionView[]>([]);
 let pendingReview = $state<WebExtensionReview | null>(null);
 let preparing = $state(false);
@@ -40,7 +42,7 @@ let removalRequested = $state<string | null>(null);
 
 export const isAvailable = () => available;
 // Opening the manager can retry a failed read without enabling store actions.
-export const canManage = () => available || (registryFailed && (IS_MAC || IS_WINDOWS));
+export const canManage = () => available || ((listing || registryFailed) && (IS_MAC || IS_WINDOWS));
 export const isListing = () => listing;
 export const listFailed = () => registryFailed;
 export const list = () => installed;
@@ -61,6 +63,26 @@ export const settleRemovalAsk = () => (removalAsked = null);
 export const requestRemoval = (id: string) => (removalRequested = id);
 export const isRemovalRequested = (id: string) => removalRequested === id;
 export const settleRemovalRequest = () => (removalRequested = null);
+
+// Only a confirmed list from this profile can survive a failed reload.
+export async function refreshProfile(profile: string | null): Promise<void> {
+  if (listProfile !== profile) {
+    listProfile = profile;
+    ++listRead;
+    clearTimeout(refreshTimer);
+    clearTimeout(removalTimer);
+    available = false;
+    listing = false;
+    registryFailed = false;
+    installed = [];
+    settling = null;
+    startUnknown = false;
+    failure = null;
+    removalAsked = null;
+    removalRequested = null;
+  }
+  if (profile !== null) await refresh();
+}
 
 /** What the store's in-page button shows on the listing `extensionId` in
  * `tabId`; native shows it only on that listing in front. */
@@ -114,6 +136,7 @@ export async function answerAccess(allowed: boolean): Promise<void> {
 export async function refresh(): Promise<void> {
   // Only the newest read may publish, whole: a slower, older answer must not
   // replace a newer list or restart its follow-up from stale rows.
+  if (listProfile === null) return;
   const read = ++listRead;
   listing = true;
   let result;
@@ -125,6 +148,15 @@ export async function refresh(): Promise<void> {
   }
   if (read !== listRead) return;
   listing = false;
+  if (
+    result?.status === "ok" &&
+    (!Array.isArray(result.data) ||
+      result.data.some(
+        (row) => !row || (listProfile !== undefined && row.profile_id !== listProfile),
+      ))
+  ) {
+    result = null;
+  }
   registryFailed = result?.status !== "ok";
   if (result?.status === "ok") {
     startUnknown = false;
