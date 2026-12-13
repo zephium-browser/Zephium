@@ -102,11 +102,16 @@ afterEach(() => {
 
 test("the row names the space and its plus opens a tab, with no pager beside them", async () => {
   const screen = await mount();
-  await expect.element(screen.getByRole("button", { name: "Spaces — Home" })).toBeVisible();
+  const chip = screen.getByRole("button", { name: "Spaces — Home" });
+  await expect.element(chip).toBeVisible();
+  // Hover can preload the closed switcher before the plus is pressed.
+  await chip.hover();
+  await expect.poll(() => screen.container.querySelector(".switcher")).not.toBeNull();
   await screen.getByRole("button", { name: "New tab", exact: true }).click();
   expect(native.open).toHaveBeenCalledOnce();
   expect(screen.container.querySelector(".space-dots, .space-dot")).toBeNull();
-  expect(screen.container.querySelectorAll(".space-bar button")).toHaveLength(2);
+  await expect.element(chip).toHaveAttribute("aria-expanded", "false");
+  expect(screen.container.querySelectorAll(".space-bar button:not([inert] *)")).toHaveLength(2);
 });
 
 test("middle-click opens a tab only on the empty list background", async () => {
@@ -245,6 +250,7 @@ test("a row is a name, with the icons of its first tabs and a count of the rest,
 test("holding Control names the keys on every row", async () => {
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await expect.element(screen.getByRole("menuitemradio").first()).toBeVisible();
   const list = screen.container.querySelector<HTMLElement>(".switcher")!;
   expect(list.dataset.keys).toBeUndefined();
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true }));
@@ -488,6 +494,116 @@ test("a sideways swipe moves the spaces as one sheet and settles on the next one
   expect(list.style.opacity).toBe("");
   await expect.poll(() => screen.container.querySelector(".peek")).toBeNull();
 });
+
+test.each(["vertical", "sideways"])(
+  "a %s wheel gesture can start before the last idle timer runs",
+  async (direction) => {
+    const screen = await mount();
+    const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
+    const sheet = sheetOf(screen);
+    const start = performance.now();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(start);
+    try {
+      swipe(list, 24, 1);
+      await frame();
+      expect(sheet.style.transform).toContain("-24px");
+      // The next input ran before the queued timer on a busy frame.
+      clock.mockReturnValue(start + 160);
+      if (direction === "vertical") swipe(list, 0, 1, 80);
+      else {
+        swipe(list, 12, 1);
+        await frame();
+        expect(sheet.style.transform).toContain("-36px");
+      }
+    } finally {
+      clock.mockRestore();
+    }
+    await expect.poll(() => sheet.style.transform, { timeout: 2000 }).toBe("");
+    await expect.poll(() => screen.container.querySelector(".peek")).toBeNull();
+    expect(native.step).not.toHaveBeenCalled();
+  },
+);
+
+test.each([
+  [85, 1],
+  [95, 0],
+])("two 50px wheel moves %ims apart cause %i steps", async (gap, steps) => {
+  const screen = await mount();
+  const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
+  const start = performance.now();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(start);
+  try {
+    swipe(list, 50, 1);
+    clock.mockReturnValue(start + gap);
+    swipe(list, 50, 1);
+    expect(native.step).toHaveBeenCalledTimes(steps);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("a new touch without sideways travel releases a sheet whose lift was lost", async () => {
+  const screen = await mount();
+  const sheet = sheetOf(screen);
+  emitNativeEvent("swipeScroll", { phase: "began", dx: -24, dy: 0, time: 0 });
+  await frame();
+  expect(sheet.style.transform).toContain("-24px");
+  emitNativeEvent("swipeScroll", { phase: "began", dx: 0, dy: 0, time: 60 });
+  emitNativeEvent("swipeScroll", { phase: "lifted", dx: 0, dy: 0, time: 80 });
+  await expect.poll(() => sheet.style.transform, { timeout: 2000 }).toBe("");
+  await expect.poll(() => screen.container.querySelector(".peek")).toBeNull();
+  expect(native.step).not.toHaveBeenCalled();
+  emitNativeEvent("swipeScroll", { phase: "began", dx: -100, dy: 0, time: 700 });
+  expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+});
+
+test("a fresh sideways touch picks up the offset of a gesture without a lift", async () => {
+  const screen = await mount();
+  emitNativeEvent("swipeScroll", { phase: "began", dx: -24, dy: 0, time: 0 });
+  await frame();
+  emitNativeEvent("swipeScroll", { phase: "began", dx: -12, dy: 0, time: 60 });
+  await frame();
+  expect(sheetOf(screen).style.transform).toContain("-36px");
+  emitNativeEvent("swipeScroll", { phase: "lifted", dx: 0, dy: 0, time: 80 });
+  await expect.poll(() => sheetOf(screen).style.transform, { timeout: 2000 }).toBe("");
+  expect(native.step).not.toHaveBeenCalled();
+});
+
+test.each(["tracking", "waiting"])(
+  "reducing motion while %s releases the peek without a second step",
+  async (phase) => {
+    const screen = await mount();
+    const list = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
+    const sheet = sheetOf(screen);
+    const root = document.documentElement;
+    const previous = root.dataset.reduceMotion;
+    try {
+      swipe(list, 24, 1);
+      await frame();
+      expect(sheet.style.transform).toContain("-24px");
+      if (phase === "tracking") root.dataset.reduceMotion = "true";
+      swipe(list, 100, 1);
+      await frame();
+      if (phase === "waiting") {
+        expect(sheet.style.transform).not.toBe("");
+        root.dataset.reduceMotion = "true";
+      } else {
+        expect(sheet.style.transform).toBe("");
+        expect(screen.container.querySelector(".peek")).toBeNull();
+      }
+      swipe(list, 100, 1);
+      expect(native.step).toHaveBeenCalledExactlyOnceWith(1);
+      project({ active_space_id: "studio" });
+      await frame();
+      expect(sheet.style.transform).toBe("");
+      expect(sheet.style.willChange).toBe("");
+      expect(screen.container.querySelector(".peek")).toBeNull();
+    } finally {
+      if (previous === undefined) delete root.dataset.reduceMotion;
+      else root.dataset.reduceMotion = previous;
+    }
+  },
+);
 
 test("a neighbour the window has shown is drawn as it was, its own tab lit", async () => {
   const screen = await mount();
