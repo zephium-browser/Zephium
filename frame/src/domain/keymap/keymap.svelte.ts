@@ -11,6 +11,8 @@ let entries = $state.raw<KeymapEntry[]>([]);
 let epoch = 0;
 let stop: (() => void) | null = null;
 let initializing: Promise<void> | null = null;
+const RETRY_DELAYS = [500, 1500, 4000];
+let retry: ReturnType<typeof setTimeout> | undefined;
 
 export const all = () => entries;
 
@@ -19,7 +21,21 @@ async function refresh(generation: number) {
     const next = await commands.keymapEntries();
     if (generation === epoch) entries = next;
   } catch {
-    // The last known keymap stands; native retries on the next change.
+    return false;
+  }
+  return true;
+}
+
+// Only retry reads. An empty native result is authoritative.
+async function sync(generation: number, attempt = 0) {
+  if (generation !== epoch) return;
+  const previous = entries;
+  const received = await refresh(generation);
+  if (generation !== epoch || (!received && entries !== previous)) return;
+  clearTimeout(retry);
+  const delay = RETRY_DELAYS[attempt];
+  if (!received && delay !== undefined) {
+    retry = setTimeout(() => void sync(generation, attempt + 1), delay);
   }
 }
 
@@ -27,19 +43,20 @@ export function init(): Promise<void> {
   if (initializing) return initializing;
   const generation = ++epoch;
   initializing = (async () => {
-    const unsubscribe = await events.keymapChanged.listen(() => void refresh(epoch));
+    const unsubscribe = await events.keymapChanged.listen(() => void sync(generation));
     if (generation !== epoch) {
       unsubscribe();
       return;
     }
     stop = unsubscribe;
-    await refresh(generation);
+    await sync(generation);
   })();
   return initializing;
 }
 
 export function dispose() {
   epoch += 1;
+  clearTimeout(retry);
   stop?.();
   stop = null;
   initializing = null;
@@ -86,9 +103,10 @@ export async function bind(
   accelerator: string | null,
   replace = false,
 ): Promise<KeymapOutcome> {
+  const generation = epoch;
   try {
     const outcome = await commands.keymapBind(id, accelerator, replace);
-    if (outcome.kind === "applied") await refresh(epoch);
+    if (outcome.kind === "applied") await sync(generation);
     return outcome;
   } catch {
     return { kind: "unavailable" };
@@ -96,9 +114,10 @@ export async function bind(
 }
 
 export async function reset(id: string | null): Promise<boolean> {
+  const generation = epoch;
   try {
     const done = await commands.keymapReset(id);
-    if (done) await refresh(epoch);
+    if (done) await sync(generation);
     return done;
   } catch {
     return false;
