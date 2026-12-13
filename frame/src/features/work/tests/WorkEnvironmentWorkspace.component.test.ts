@@ -396,12 +396,27 @@ test("prompt submission keeps work on canvas and clarification choices above the
   const prompt = screen.container.querySelector<HTMLTextAreaElement>(".work-bar textarea")!;
   await expect.element(prompt).toBeEnabled();
   await expect.element(prompt).toHaveValue("");
+  // The live execution can accept a follow-up, but it doesn't prove which window started it.
+  expect(environment.composer).toBe(longObjective);
+  expect(environment.objectiveSubmission?.operation?.id).toBe("operation");
   expect(question.compareDocumentPosition(prompt) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(question.getBoundingClientRect().bottom).toBeLessThan(prompt.getBoundingClientRect().top);
   const answerStep = vi.spyOn(objective, "answerStep").mockResolvedValue(true);
   await screen.getByRole("button", { name: "Under 150", exact: true }).click();
   await expect.poll(() => answerStep.mock.calls.length).toBe(1);
   expect(answerStep).toHaveBeenCalledExactlyOnceWith("execution", "ask-1", "Under 150");
+  const add = screen.getByRole("textbox", { name: "Add to this…", exact: true });
+  const steer = vi.spyOn(objective, "steer").mockResolvedValue(true);
+  await add.fill(longObjective);
+  await userEvent.keyboard("{Enter}");
+  await environment.flushComposer();
+  expect(steer).not.toHaveBeenCalled();
+  expect(environment.waitingStarts.get("operation")?.composer.text).toBe(longObjective);
+  await add.fill("Only wired keyboards");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(prompt).toHaveValue("");
+  expect(steer).toHaveBeenCalledExactlyOnceWith("Only wired keyboards");
+  expect(environment.waitingStarts.has("operation")).toBe(true);
   expect(planning).toHaveBeenCalledTimes(1);
   const link = { extraction_id: "provider-record", source_id: 1 };
   const completed = structuredClone(projection.executions[0]!);

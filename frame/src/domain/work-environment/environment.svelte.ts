@@ -118,13 +118,14 @@ export class WorkEnvironmentSession {
     return (
       !!this.objectiveSubmission?.operation &&
       !!this.objectiveToAttach &&
+      this.pending?.kind !== "command" &&
       this.waitingStarts.size < 16
     );
   }
   setAside() {
     const held = this.objectiveSubmission;
     const work = this.objectiveToAttach;
-    if (!work || !held?.operation || this.pending || !this.canSetAside) return;
+    if (!work || !held?.operation || !this.canSetAside) return;
     this.waitingStarts.set(held.operation.id, {
       work,
       environment: held.environment,

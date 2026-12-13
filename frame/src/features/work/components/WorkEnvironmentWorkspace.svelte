@@ -2603,6 +2603,34 @@
     const projection = objectiveSession?.projection;
     return !!projection?.executions.some((execution) => isLive(projection, execution));
   });
+  // A live agent can take another message before our start has settled.
+  // Keep the first draft intact until the person actually edits the follow-up.
+  const steerWhilePending = $derived.by(() => {
+    const held = session.objectiveSubmission;
+    const job = held?.operation;
+    const projection = objectiveSession?.projection;
+    return (
+      !!held &&
+      held.environment === snapshot?.id &&
+      job?.profile === session.profile &&
+      job.state.kind === "pending" &&
+      job.state.work === objectiveSession?.selected &&
+      job.state.work === session.objectiveToAttach &&
+      job.state.work === projection?.work.id &&
+      projection.work.profile === session.profile &&
+      runningObjective &&
+      session.canSetAside &&
+      session.composer === held.composer.text &&
+      projection.executions.some(
+        (run) => run.status === "running" && isLive(projection, run) && isAgentExecution(run),
+      )
+    );
+  });
+  function writeComposer(text: string) {
+    if (steerWhilePending && text) session.setAside();
+    if (!session.objectiveSubmission) session.composer = text;
+  }
+
   // The sidebar marks the project whose run is live; a run keeps its project when the canvas moves on.
   $effect(() => {
     const live = activeExecution;
@@ -2862,7 +2890,8 @@
         <span
           >{session.objectiveSubmission.operation.state.kind === "pending"
             ? m.work_env_pending()
-            : m.work_request_failed()}</span
+            : m.work_request_failed()}
+          {#if steerWhilePending}{clipText(session.objectiveSubmission.objective, 48)}{/if}</span
         >
         <Button size="compact" disabled={busy || !!session.pending} onclick={resumeRequest}>
           {m.work_reconcile()}
@@ -3408,7 +3437,7 @@
     {#if aiEnabled}<WorkBar
         bind:ref={composerElement}
         bind:surface={composerSurface}
-        bind:value={session.composer}
+        bind:value={() => (steerWhilePending ? "" : session.composer), writeComposer}
         above={!objectivePending &&
         (session.objectiveSubmission || waitingStart || changedDraft?.())
           ? heldRequest
@@ -3418,7 +3447,7 @@
           : runningObjective
             ? m.work_composer_continue()
             : m.work_composer_start()}
-        disabled={objectivePending || !!session.objectiveSubmission}
+        disabled={objectivePending || (!!session.objectiveSubmission && !steerWhilePending)}
         busy={busy || preparing || !!waitingStart}
         holding={panel === "attach"}
         {model}
@@ -3595,6 +3624,7 @@
   .held-request {
     display: flex;
     flex-wrap: wrap;
+    overflow-wrap: anywhere;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
