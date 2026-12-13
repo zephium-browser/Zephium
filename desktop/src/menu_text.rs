@@ -145,12 +145,20 @@ mod tests {
     }
 
     #[test]
-    fn the_unsaved_changes_dialog_is_translated_into_every_language() {
+    fn shutdown_and_update_prompts_are_translated_into_every_language() {
         for (locale, text) in DICTIONARIES {
             let strings: HashMap<String, String> = serde_json::from_str(text).unwrap();
             for key in [
                 "native_unsaved_changes",
                 "native_unsaved_changes_message",
+                "shutdown_saving_session",
+                "native_relaunch_to_update",
+                "native_relaunch",
+                "native_relaunch_stops_downloads_work",
+                "native_relaunch_stops_downloads",
+                "native_relaunch_stops_work",
+                "native_zephium_update_postponed",
+                "native_update_postponed_message",
                 "native_quit_anyway",
                 "native_cancel",
                 "native_recently_closed",
