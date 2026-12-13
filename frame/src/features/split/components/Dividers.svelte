@@ -1,17 +1,15 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { DividerView } from "$shared/ipc/bindings";
-  import { commands } from "$shared/ipc/bindings";
   import { layout } from "$domain/layout";
 
   const KEYBOARD_STEP = 12;
   const KEYBOARD_LARGE_STEP = 36;
 
   let animationFrame = 0;
-  let activePointer: number | null = null;
-  let captureTarget: HTMLElement | null = null;
-  let previousCursor = "";
-  let keyboardBusy = false;
+  type Drag = { id: number; target: HTMLElement; cursor: string };
+  let drag: Drag | null = null;
+  let keyboard: { grabbing: boolean } | null = null;
 
   const coordinate = (value: number | null): number => value ?? 0;
 
@@ -30,41 +28,40 @@
     return Math.round(Math.min(100, Math.max(0, (position / total) * 100)));
   }
 
-  function restorePointerState(): void {
-    const target = captureTarget;
-    const pointer = activePointer;
-    activePointer = null;
-    captureTarget = null;
-    // Releasing capture can deliver lostpointercapture synchronously.
-    if (target && pointer != null && target.hasPointerCapture(pointer)) {
-      target.releasePointerCapture(pointer);
-    }
-    document.body.style.cursor = previousCursor;
-  }
-
   function handleMove(event: PointerEvent): void {
-    if (event.pointerId !== activePointer || animationFrame !== 0) return;
+    const current = drag;
+    if (!current || event.pointerId !== current.id || animationFrame !== 0) return;
 
     const { clientX: x, clientY: y } = event;
     animationFrame = requestAnimationFrame(() => {
+      if (drag !== current) return;
       animationFrame = 0;
-      layout.drag(x, y);
+      void layout.drag(x, y).catch(() => cancelDrag(current));
     });
   }
 
+  function cancelDrag(current: Drag) {
+    // A mouse can reuse its pointer ID before an earlier call rejects.
+    if (drag === current) finishPointer(null, null);
+  }
+
   function finishPointer(x: number | null, y: number | null): void {
-    if (activePointer == null) return;
+    if (!drag) return;
+    const { target, id, cursor } = drag;
+    // Releasing capture can deliver lostpointercapture synchronously.
+    drag = null;
     if (animationFrame !== 0) {
       cancelAnimationFrame(animationFrame);
       animationFrame = 0;
     }
 
-    layout.release(x, y);
-    restorePointerState();
+    void layout.release(x, y);
+    document.body.style.cursor = cursor;
+    if (target.hasPointerCapture(id)) target.releasePointerCapture(id);
   }
 
   function handleUp(event: PointerEvent): void {
-    if (event.pointerId !== activePointer) return;
+    if (event.pointerId !== drag?.id) return;
 
     // The final coordinate and release remain one ordered native command.
     // Separate fire-and-forget drag/release calls could persist the previous
@@ -75,18 +72,32 @@
     );
   }
 
-  const handleBlur = () => finishPointer(null, null);
+  function handleBlur() {
+    finishPointer(null, null);
+    if (keyboard?.grabbing) {
+      keyboard = null;
+      void layout.release(null, null);
+    }
+  }
 
   function handleDown(event: PointerEvent, vertical: boolean): void {
-    if (activePointer != null || event.button !== 0) return;
-
+    if (event.button !== 0) return;
     event.preventDefault();
-    activePointer = event.pointerId;
-    captureTarget = event.currentTarget as HTMLElement;
-    previousCursor = document.body.style.cursor;
-    captureTarget.setPointerCapture(event.pointerId);
-    layout.grab(event.clientX, event.clientY);
+    if (drag || keyboard) return;
+    const target = event.currentTarget as HTMLElement;
+    const id = event.pointerId;
+    try {
+      target.setPointerCapture(id);
+      if (!target.hasPointerCapture(id)) return;
+    } catch {
+      // The pointer ended before this event reached the divider.
+      return;
+    }
+
+    const current = { id, target, cursor: document.body.style.cursor };
+    drag = current;
     document.body.style.cursor = vertical ? "col-resize" : "row-resize";
+    void layout.grab(event.clientX, event.clientY).catch(() => cancelDrag(current));
   }
 
   async function handleKeydown(event: KeyboardEvent, divider: DividerView): Promise<void> {
@@ -95,27 +106,32 @@
     if (divider.vertical && event.key === "ArrowRight") direction = 1;
     if (!divider.vertical && event.key === "ArrowUp") direction = -1;
     if (!divider.vertical && event.key === "ArrowDown") direction = 1;
-    if (direction === 0 || keyboardBusy) return;
-
+    if (direction === 0) return;
     event.preventDefault();
+    // Native has one captured divider, shared by pointer and keyboard input.
+    if (drag || keyboard) return;
+    const handle = event.currentTarget as HTMLElement;
     const step = event.shiftKey ? KEYBOARD_LARGE_STEP : KEYBOARD_STEP;
     const point = center(divider);
-    keyboardBusy = true;
+    const current = { grabbing: true };
+    keyboard = current;
 
     try {
-      // Awaiting admission preserves command order for keyboard interaction;
-      // the native protocol and its authoritative captured divider stay the
-      // same as for pointer dragging.
-      await commands.dividerGrab(point.x, point.y);
-      await commands.dividerRelease(
+      await layout.grab(point.x, point.y);
+      if (keyboard !== current) return;
+      current.grabbing = false;
+      if (!handle.isConnected) {
+        await layout.release(null, null);
+        return;
+      }
+      await layout.release(
         divider.vertical ? point.x + direction * step : point.x,
         divider.vertical ? point.y : point.y + direction * step,
       );
     } catch {
-      // Native owns admission and diagnostics. A disappearing split or window
-      // during the gesture is a benign no-op for this transient control.
+      // The window can close before the grab reaches native.
     } finally {
-      keyboardBusy = false;
+      if (keyboard === current) keyboard = null;
     }
   }
 
@@ -133,7 +149,7 @@
       window.removeEventListener("lostpointercapture", handleUp);
       window.removeEventListener("blur", handleBlur);
 
-      finishPointer(null, null);
+      handleBlur();
     };
   });
 </script>

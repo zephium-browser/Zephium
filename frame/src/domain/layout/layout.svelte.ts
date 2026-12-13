@@ -86,6 +86,12 @@ export function dispose() {
   workPaneState = null;
 }
 
-export const grab = (x: number, y: number) => void commands.dividerGrab(x, y);
-export const drag = (x: number, y: number) => void commands.dividerDrag(x, y);
-export const release = (x: number | null, y: number | null) => void commands.dividerRelease(x, y);
+export const grab = (x: number, y: number) => commands.dividerGrab(x, y);
+export const drag = (x: number, y: number) => commands.dividerDrag(x, y);
+export async function release(x: number | null, y: number | null) {
+  try {
+    await commands.dividerRelease(x, y);
+  } catch {
+    // The projected layout stays authoritative even if the window closes mid-gesture.
+  }
+}
