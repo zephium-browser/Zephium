@@ -62,7 +62,8 @@ impl Items {
         self.items.get(&id).and_then(Item::tab)
     }
 
-    /// Settings tabs in a restored session, including earlier QA snapshots.
+    /// Legacy QA Settings tabs are decoded so durable snapshots remain
+    /// canonical. The list includes both legacy and current Settings tabs.
     pub fn settings_tab_ids(&self) -> Vec<ItemId> {
         let mut ids = self
             .items

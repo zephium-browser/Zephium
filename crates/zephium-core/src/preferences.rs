@@ -393,16 +393,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_tab_accepts_only_an_explicit_boolean() {
-        let key = "tabs.settings-tab";
-        assert!(KEYS.contains(&key));
-        assert!(value_allowed(key, "true") && value_allowed(key, "false"));
-        for value in ["", "tab", "TRUE", "1", " true"] {
-            assert!(!value_allowed(key, value));
-        }
-    }
-
-    #[test]
     fn smartscreen_defaults_on_and_accepts_only_explicit_boolean_choices() {
         assert!(KEYS.contains(&"privacy.smartscreen"));
         for value in [None, Some("true"), Some("off"), Some("")] {
@@ -616,6 +606,16 @@ mod tests {
         assert!(!value_allowed("ui.font-size", "16"));
         assert!(value_allowed("ui.code-font", "jetbrains-mono"));
         assert!(!value_allowed("ui.code-font", "\"Fira Code\", serif"));
+    }
+
+    #[test]
+    fn settings_tab_accepts_only_an_explicit_boolean() {
+        let key = "tabs.settings-tab";
+        assert!(KEYS.contains(&key));
+        assert!(value_allowed(key, "true") && value_allowed(key, "false"));
+        for value in ["", "tab", "TRUE", "1", " true"] {
+            assert!(!value_allowed(key, value));
+        }
     }
 
     #[test]
