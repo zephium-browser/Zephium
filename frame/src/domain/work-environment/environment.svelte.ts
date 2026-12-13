@@ -365,16 +365,17 @@ export class WorkEnvironmentSession {
   private async beforeSwitch(target?: string) {
     if (target && this.snapshot?.id === target) return this.flushView();
     const visit = ++this.visit;
-    const generation = this.generation;
     this.leaving++;
     try {
-      return (await this.flushView()) && generation === this.generation && visit === this.visit;
+      return (await this.flushView()) && visit === this.visit;
     } finally {
       this.leaving--;
     }
   }
   async open(id: string): Promise<boolean> {
+    const generation = this.generation;
     if (this.pending?.kind === "command" || !(await this.beforeSwitch(id))) return false;
+    if (!this.active || generation !== this.generation) return false;
     const request = ++this.reads;
     this.loading = true;
     const reply = await this.call({ kind: "open", id });
@@ -435,7 +436,9 @@ export class WorkEnvironmentSession {
   }
   /** A new work: the one untouched draft when there is one, so empty works never pile up. */
   async create(title: string) {
+    const generation = this.generation;
     if (!(await this.beforeSwitch(this.draft(title)?.id))) return false;
+    if (!this.active || generation !== this.generation) return false;
     const draft = this.draft(title);
     if (draft) return draft.id === this.snapshot?.id || this.open(draft.id);
     return this.mutate({ kind: "create", space: this.space, title });
