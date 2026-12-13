@@ -1,9 +1,8 @@
 /** Manual position within a column.
  *
- * `orderKey` pads to at least 12 characters. Only its 12-digit decimal keys
- * round-trip through `orderValue` and preserve numeric order in text
- * comparisons; longer results are rejected by `orderValue`. A midpoint
- * normally lets a moved task change position with one write.
+ * The frame writes 12-digit decimal keys so text and numeric order agree.
+ * Stored positions can also be arbitrary printable ASCII. Only use a
+ * midpoint when it sorts correctly against the original strings.
  *
  * Gaps are finite. `orderBetween` returns null when no midpoint is available;
  * board insertion then keeps the current order and reports the unavailable
@@ -27,13 +26,17 @@ export function orderValue(key: string | null): number | null {
 
 /** A key that sorts between two neighbours, or null when the gap is spent. */
 export function orderBetween(before: string | null, after: string | null): string | null {
-  const low = orderValue(before);
-  const high = orderValue(after);
-  if (low === null && high === null) return orderKey(BASE);
-  if (low === null) return high! > STEP ? orderKey(high! - STEP) : null;
-  if (high === null) return orderKey(low + STEP);
-  if (high - low < 2) return null;
-  return orderKey(Math.floor((low + high) / 2));
+  if (before === null && after === null) return orderKey(BASE);
+  const low = before === null ? 0 : orderValue(before);
+  const high = after === null ? 10 ** WIDTH : orderValue(after);
+  if (low === null || high === null || high - low < 2) return null;
+
+  let value = Math.floor((low + high) / 2);
+  if (before === null && high - STEP > low) value = high - STEP;
+  if (after === null && low + STEP < high) value = low + STEP;
+  const key = orderKey(value);
+  // A stored "1" sorts after "000000000002", despite its numeric value.
+  return (before === null || before < key) && (after === null || key < after) ? key : null;
 }
 
 /** Where a card lands when dropped onto `over` within `ids`.

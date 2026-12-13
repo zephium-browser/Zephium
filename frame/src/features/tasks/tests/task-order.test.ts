@@ -36,6 +36,39 @@ test("the gap runs out honestly rather than silently colliding", () => {
   expect(orderBetween(null, orderKey(1))).toBeNull();
 });
 
+test("an edge gap can still hold a single key", () => {
+  expect(orderBetween(null, orderKey(2))).toBe(orderKey(1));
+  expect(orderBetween(orderKey(999_999_999_998), null)).toBe("999999999999");
+  expect(orderBetween("999999999999", null)).toBeNull();
+});
+
+test.each([
+  ["m", "n"],
+  ["m", null],
+  ["1", "3"],
+  ["000000000001", "0000000000002"],
+  ["000000001000", "000000000001"],
+])("a midpoint must sort between %s and %s as text", (before, after) => {
+  expect(orderBetween(before, after)).toBeNull();
+});
+
+test.each([
+  ["m", "n"],
+  ["1", "3"],
+  ["999999999999", null],
+])("reordering at %s and %s preserves the requested order after saving", (left, right) => {
+  const ordered = [
+    { id: "a", sortKey: left },
+    { id: "c", sortKey: null },
+    { id: "b", sortKey: right },
+  ];
+  const keys = reorderKeys(ordered, "c");
+  const saved = ordered.map(({ id, sortKey }) => keys[id] ?? sortKey);
+  expect(saved).toEqual([...saved].sort());
+  expect(new Set(saved).size).toBe(3);
+  expect(saved.every((key) => orderValue(key) !== null)).toBe(true);
+});
+
 test("a drop reads as before or after the card it landed on", () => {
   const ids = ["a", "b", "c"];
   expect(placement(ids, "c", "a", false)).toEqual({ before: null, after: "a" });

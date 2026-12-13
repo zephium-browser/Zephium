@@ -181,6 +181,33 @@ test("a typed time is kept when a day is picked", async () => {
     .toEqual([day, "16:30"]);
 });
 
+test("the keyboard can move a task between two stored text positions", async () => {
+  await page.viewport(900, 800);
+  const profile = "00000000000000000000000088";
+  const server = resourceTestServer(profile);
+  native.call.mockImplementation(server.call);
+  const session = taskSession(profile, "sidebar");
+  for (const [title, key] of [
+    ["Alpha", "a"],
+    ["Bravo", "m"],
+    ["Charlie", "n"],
+  ] as const) {
+    const id = (await session.create({ title }))!;
+    await session.setPosition(id, key);
+  }
+  const screen = await render(TaskHost, { profile, scope: "all" });
+  const order = () =>
+    [...screen.container.querySelectorAll(".task-label")].map((node) => node.textContent);
+  await expect.poll(order).toEqual(["Alpha", "Bravo", "Charlie"]);
+  screen.container.querySelector<HTMLElement>(".task-scroller")!.focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await userEvent.keyboard("{Alt>}{Meta>}{ArrowDown}{/Meta}{/Alt}");
+  await expect.poll(order).toEqual(["Bravo", "Alpha", "Charlie"]);
+  expect(await session.flush()).toBe(true);
+  await session.reload();
+  expect(order()).toEqual(["Bravo", "Alpha", "Charlie"]);
+});
+
 test("a task is dragged into place, and the keyboard can move it too", async () => {
   await page.viewport(900, 800);
   const profile = "00000000000000000000000086";
