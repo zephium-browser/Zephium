@@ -1,5 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import type { WebExtensionStoreClicked, WebExtensionView } from "$shared/ipc/bindings";
+import { extensionFixture as extension } from "$shared/testing/fixtures";
 
 const native = vi.hoisted(() => ({
   list: vi.fn(),
@@ -18,30 +19,6 @@ vi.mock("$shared/ipc/native-events", () => ({
     webExtensionStoreClicked: { listen: native.storeListen },
   },
 }));
-
-function extension(id: string): WebExtensionView {
-  return {
-    profile_id: "profile",
-    install_id: `install-${id}`,
-    id,
-    name: id,
-    version: "1.0",
-    description: "",
-    enabled: true,
-    icon: null,
-    state: "running",
-    error: null,
-    warnings: [],
-    limitations: [],
-    access: "all",
-    sites: [],
-    site_scoped: false,
-    has_options: false,
-    held_update: null,
-    sideloaded: false,
-    pinned: false,
-  };
-}
 
 type Listed = { status: "ok"; data: WebExtensionView[] };
 

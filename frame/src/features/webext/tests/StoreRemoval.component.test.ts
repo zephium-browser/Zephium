@@ -2,6 +2,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { tick } from "svelte";
 import { webext } from "$domain/webext";
+import { extensionFixture } from "$shared/testing/fixtures";
 import StoreInstallRail from "../components/StoreInstallRail.svelte";
 
 const native = vi.hoisted(() => ({ list: vi.fn(), uninstall: vi.fn() }));
@@ -23,7 +24,11 @@ vi.mock("$domain/surface", async (original) => ({
   surface: { currentPage: () => null },
 }));
 
-const row = { id: "a".repeat(32), profile_id: "one", install_id: "first", name: "Reader" };
+const row = extensionFixture("a".repeat(32), {
+  name: "Reader",
+  profile_id: "one",
+  install_id: "first",
+});
 
 async function publish(entry: typeof row) {
   native.list.mockResolvedValue({ status: "ok", data: [entry] });

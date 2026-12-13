@@ -1,4 +1,4 @@
-import type { SpaceView, TabView } from "../ipc/bindings";
+import type { SpaceView, TabView, WebExtensionView } from "../ipc/bindings";
 
 export const revision = (value: number): string => value.toString(16).padStart(32, "0");
 export function tabFixture(overrides: Partial<TabView> = {}): TabView {
@@ -21,4 +21,32 @@ export function spaceFixture(
   overrides: Partial<SpaceView> = {},
 ): SpaceView {
   return { id, name, icon: null, color: 0, theme: null, tabs: 0, previews: [], ...overrides };
+}
+
+export function extensionFixture(
+  id: string,
+  overrides: Partial<WebExtensionView> = {},
+): WebExtensionView {
+  return {
+    profile_id: "profile",
+    install_id: `install-${id}`,
+    id,
+    name: id,
+    version: "1.0",
+    description: "",
+    enabled: true,
+    icon: null,
+    state: "running",
+    error: null,
+    warnings: [],
+    limitations: [],
+    access: "all",
+    sites: [],
+    site_scoped: false,
+    has_options: false,
+    held_update: null,
+    sideloaded: false,
+    pinned: false,
+    ...overrides,
+  };
 }

@@ -3,7 +3,7 @@ import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import { tick } from "svelte";
 import { emitNativeEvent } from "$shared/testing/native-events";
-import { revision, tabFixture } from "$shared/testing/fixtures";
+import { extensionFixture, revision, tabFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
 import { webext } from "$domain/webext";
 import { preferences } from "$domain/preferences";
@@ -100,7 +100,11 @@ async function field(
 }
 
 test("a store removal belongs to the installation that asked for confirmation", async () => {
-  const item = { id: "a".repeat(32), name: "Reader", profile_id: "one", install_id: "first" };
+  const item = extensionFixture("a".repeat(32), {
+    name: "Reader",
+    profile_id: "one",
+    install_id: "first",
+  });
   native.list.mockResolvedValue({ status: "ok", data: [item] });
   await webext.refresh();
   const { screen } = await field(
