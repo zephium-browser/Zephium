@@ -97,19 +97,6 @@ function tab(id: string, value: number, title = `Tab ${id}`): TabView {
   };
 }
 
-function session(value: number): ItemsState {
-  return {
-    projection_revision: revision(value),
-    profile: { id: "p", name: "Personal", kind: "default" },
-    spaces: [spaceFixture("home", "Home")],
-    active_space_id: "home",
-    nodes: [],
-    tabs: [],
-    active: null,
-    split_group: null,
-  };
-}
-
 describe("Svelte tab state lifecycle", () => {
   beforeEach(() => {
     vi.resetModules();
@@ -139,6 +126,19 @@ describe("Svelte tab state lifecycle", () => {
   });
 
   describe("the first session", () => {
+    function session(value: number): ItemsState {
+      return {
+        projection_revision: revision(value),
+        profile: { id: "p", name: "Personal", kind: "default" },
+        spaces: [spaceFixture("home", "Home")],
+        active_space_id: "home",
+        nodes: [],
+        tabs: [],
+        active: null,
+        split_group: null,
+      };
+    }
+
     let state: typeof import("../tabs.svelte");
 
     beforeEach(async () => {
