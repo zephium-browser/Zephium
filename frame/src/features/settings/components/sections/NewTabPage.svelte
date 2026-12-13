@@ -10,7 +10,6 @@
   import Select from "$shared/ui/Select";
   import PreferenceControl from "../PreferenceControl.svelte";
   import PreferenceRow from "../PreferenceRow.svelte";
-  import PreferenceSelect from "../PreferenceSelect.svelte";
   import PreferenceSwitch from "../PreferenceSwitch.svelte";
   import SettingsGroup from "$shared/ui/SettingsGroup";
   import SettingsRow from "$shared/ui/SettingsRow";
@@ -82,7 +81,7 @@
     if (value === "image" && !preferences.value("ui.newtab-image")) void importImage();
     else {
       retryImage();
-      void preferences.set("ui.newtab-background", value);
+      set("ui.newtab-background", value);
     }
   }
   async function reset() {
@@ -99,6 +98,8 @@
       resetting = false;
     }
   }
+
+  const set = (key: preferences.PreferenceKey, value: string) => void preferences.set(key, value);
 </script>
 
 <SettingsGroup title={m.ntp_destination()}>
@@ -137,11 +138,22 @@
   <PreferenceSwitch id="ntp.greeting" preference="ui.newtab-greeting" disabled={busy} />
   <PreferenceSwitch id="ntp.personalize" preference="ui.newtab-name" disabled={busy || !greeting} />
   <PreferenceSwitch id="ntp.clock" preference="ui.newtab-clock" disabled={busy} />
-  <PreferenceSelect
-    id="ntp.clock-format"
-    preference="ui.newtab-clock-format"
-    disabled={busy || !clock}
-  />
+  <PreferenceRow id="ntp.clock-format" preference="ui.newtab-clock-format">
+    <Select
+      label={m.pref_ntp_clock_format()}
+      labelHidden
+      bind:value={
+        () => preferences.value("ui.newtab-clock-format"),
+        (value) => set("ui.newtab-clock-format", value)
+      }
+      disabled={busy || !clock}
+      options={[
+        { value: "system", label: m.pref_ntp_clock_format_option_0() },
+        { value: "12h", label: m.pref_ntp_clock_format_option_1() },
+        { value: "24h", label: m.pref_ntp_clock_format_option_2() },
+      ]}
+    />
+  </PreferenceRow>
 </SettingsGroup>
 
 <SettingsGroup title={m.ntp_figures()}>

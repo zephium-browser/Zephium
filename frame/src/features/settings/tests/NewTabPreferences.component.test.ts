@@ -83,6 +83,20 @@ test("the clock format stays disabled until the saved clock setting is known", a
   expect(native.set).not.toHaveBeenCalled();
 });
 
+test("a refused format change keeps the clock on the recovered choice", async () => {
+  const missing = await unavailable({ "ui.newtab-clock-format": "24h" });
+  missing.clear();
+  native.set.mockResolvedValueOnce({ accepted: false });
+  const screen = await render(NewTabPage);
+  const format = screen.getByRole("button", { name: "Clock format" });
+  await expect.element(format).toHaveTextContent("24-hour");
+  await format.click();
+  await page.getByRole("option", { name: "12-hour" }).click();
+  await expect.poll(() => preferences.saveFailed()).toBe(true);
+  expect(native.set).toHaveBeenCalledExactlyOnceWith("ui.newtab-clock-format", "12h");
+  expect(format.element()).toHaveTextContent("24-hour");
+});
+
 test("choosing a saved image after a failed read does not open the file picker", async () => {
   const missing = await unavailable({ "ui.newtab-image": "a".repeat(64) });
   missing.clear();
