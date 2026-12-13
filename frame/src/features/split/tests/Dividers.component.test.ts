@@ -30,12 +30,16 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function divider() {
-  await layout.init();
+function showDivider(visible: boolean) {
   emitNativeEvent("layoutChanged", {
-    dividers: [{ x: 500, y: 8, width: 8, height: 600, vertical: true }],
+    dividers: visible ? [{ x: 500, y: 8, width: 8, height: 600, vertical: true }] : [],
     work_pane: null,
   });
+}
+
+async function divider() {
+  await layout.init();
+  showDivider(true);
   const screen = await render(Dividers);
   const handle = screen.getByRole("slider", { name: "Split position" }).element();
   vi.spyOn(handle, "setPointerCapture").mockImplementation(() => {});
@@ -127,7 +131,7 @@ test.each(["blur", "unmount", "removed"])("%s cancels a pending keyboard step", 
   key();
   if (event === "blur") window.dispatchEvent(new Event("blur"));
   else if (event === "removed") {
-    emitNativeEvent("layoutChanged", { dividers: [], work_pane: null });
+    showDivider(false);
     await expect.element(screen.getByRole("slider")).not.toBeInTheDocument();
   } else screen.unmount();
   grab.resume();
