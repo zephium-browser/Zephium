@@ -8,6 +8,7 @@ import type {
   ResourceDraft_Deserialize as ResourceDraft,
   ResourceIntent_Deserialize as ResourceIntent,
   ResourceRecord_Serialize as ResourceRecord,
+  ResourceResponse_Serialize as ResourceResponse,
   ResourceSummary,
   ResourceCommand_Deserialize as ResourceCommand,
   TaskCounts,
@@ -323,6 +324,8 @@ export class TaskSession {
   #listFailure = $state<string | null>(null);
   #listBusy: { command: ResourceCommand; promise: Promise<TaskList | null> } | null = null;
   #listWrites = 0;
+  #totalsRead = 0;
+  #totalsApplied = $state(0);
   day = $state("");
   trash = $state(false);
   loading = $state(false);
@@ -434,6 +437,11 @@ export class TaskSession {
   get undoable() {
     return this.#undo.length > 0;
   }
+  /** Only a successful read can establish that the selected list has gone. */
+  get missingList() {
+    const id = this.listId;
+    return this.#totalsApplied && id && !this.lists.some((list) => list.id === id) ? id : null;
+  }
   get empty() {
     return !this.loading && this.rows.length === 0 && this.failure === null;
   }
@@ -459,6 +467,7 @@ export class TaskSession {
   async start(query = "") {
     if (this.#active) return;
     this.query = query.slice(0, 512);
+    this.#totalsApplied = 0;
     this.#active = true;
     const epoch = ++this.#epoch;
     try {
@@ -577,9 +586,11 @@ export class TaskSession {
   }
 
   async reload(more = false, reset = false) {
-    clearTimeout(this.#refreshTimer);
     if (!this.#active || (more && (!this.next || this.loading))) return;
+    // Loading the next page cannot refresh rows already on screen.
+    if (!more) clearTimeout(this.#refreshTimer);
     const generation = ++this.#listing;
+    const order = ++this.#totalsRead;
     const writes = this.#listWrites;
     this.loading = true;
     const today = this.day || localDay();
@@ -619,8 +630,7 @@ export class TaskSession {
     }
     this.error = null;
     this.loading = false;
-    this.counts = page.counts;
-    if (writes === this.#listWrites) this.lists = page.lists;
+    this.#applyTotals(order, writes, page, more);
     const revisions = new SvelteMap(page.items.map((row) => [row.id, row.revision]));
     for (const meta of page.metadata) {
       const current = this.#index.get(meta.id);
@@ -1239,9 +1249,12 @@ export class TaskSession {
       this.#listMutation = null;
       ++this.#listWrites;
       const list = response.list;
-      // A newer page may have arrived while native was returning this receipt.
+      // A replay can report deletion after a rename. Members moved to Inbox
+      // even if an overview has already removed the list from navigation.
+      if (list.deleted) this.#scheduleRefresh();
       const current = this.lists.find((item) => item.id === list.id);
-      if (current && newerRevision(current.revision, list.revision))
+      // Membership changes the count without advancing the list revision.
+      if (current && !newerRevision(list.revision, current.revision))
         return list.deleted ? null : current;
       if (!current && command.intent.kind === "rename_task_list") return null;
       this.lists = this.lists.filter((item) => item.id !== list.id);
@@ -1249,8 +1262,6 @@ export class TaskSession {
         this.lists = [...this.lists, list].sort((a, b) => a.title.localeCompare(b.title));
         return list;
       }
-      // A replay reads the current list. It may have been deleted after a rename.
-      this.#scheduleRefresh();
       return command.intent.kind === "delete_task_list" ? list : null;
     })().finally(() => (this.#listBusy = null));
     this.#listBusy = { command, promise };
@@ -1283,6 +1294,28 @@ export class TaskSession {
     this.#refreshTimer = setTimeout(() => void this.reload(), REFRESH_DEBOUNCE_MS);
   }
 
+  // Page and overview reads share the same totals, but only a full page
+  // refresh can move the members of a deleted list back to Inbox.
+  #applyTotals(
+    order: number,
+    writes: number,
+    reply: Extract<ResourceResponse, { kind: "task_overview" | "task_page" }>,
+    more = false,
+  ) {
+    if (order < this.#totalsApplied) return;
+    if (writes !== this.#listWrites) {
+      this.#scheduleOverview();
+      return;
+    }
+    if (more || reply.kind === "task_overview") {
+      const remaining = new SvelteSet(reply.lists.map((list) => list.id));
+      if (this.lists.some((list) => !remaining.has(list.id))) this.#scheduleRefresh();
+    }
+    this.#totalsApplied = order;
+    this.counts = reply.counts;
+    this.lists = reply.lists;
+  }
+
   /** Counts and lists only: a settled write already carries its own record. */
   #scheduleOverview() {
     if (!this.#active) return;
@@ -1290,14 +1323,14 @@ export class TaskSession {
     const generation = ++this.#overview;
     this.#overviewTimer = setTimeout(async () => {
       const epoch = this.#epoch;
+      const order = ++this.#totalsRead;
       const writes = this.#listWrites;
       const response = await this.#call({ kind: "task_overview", today: this.day || localDay() });
       // Two refreshes can be asked for before the first answers; the older
       // answer describes an older state and may not put its counts back.
       if (epoch !== this.#epoch || generation !== this.#overview) return;
       if (response.kind !== "task_overview") return;
-      this.counts = response.counts;
-      if (writes === this.#listWrites) this.lists = response.lists;
+      this.#applyTotals(order, writes, response);
     }, REFRESH_DEBOUNCE_MS);
   }
 

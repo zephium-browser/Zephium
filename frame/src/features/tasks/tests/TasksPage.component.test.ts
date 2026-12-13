@@ -143,6 +143,57 @@ test("search leaves navigation counts intact and narrow detail returns to the li
     .toBeVisible();
 });
 
+test("a failed first read keeps the selected list until membership is known", async () => {
+  const server = nextProfile();
+  const session = taskSession(native.profile, "page");
+  const list = {
+    id: "00000000000000000000000036",
+    title: "Research",
+    revision: "1",
+    count: 0,
+    deleted: false,
+  };
+  server.lists.set(list.id, list);
+  setPageView({ scope: "all", trashed: false, board: false, list: list.id }, native.profile);
+  native.call.mockImplementation(async (owner, call) =>
+    call.kind === "list_tasks"
+      ? { profile: owner, response: { kind: "error", error: "unavailable" } }
+      : server.call(owner, call),
+  );
+  const screen = await render(PageHost);
+  await expect.poll(() => session.error).toBe("unavailable");
+  expect(pageView().list).toBe(list.id);
+  native.call.mockImplementation(server.call);
+  await session.reload();
+  await expect.element(screen.getByRole("heading", { name: "Research" })).toBeVisible();
+  expect(pageView().list).toBe(list.id);
+});
+
+test("removing the selected list in another window shows its tasks in Inbox", async () => {
+  await page.viewport(1200, 900);
+  const { screen, server, session } = await setup("all");
+  const list = (await session.saveList("Reading"))!;
+  await session.create({ title: "Read later", list: list.id });
+  await screen.getByRole("button", { name: /^Reading(?:\s*1)?$/ }).click();
+  await expect.element(screen.getByText("Read later", { exact: true })).toBeVisible();
+  expect(pageView().list).toBe(list.id);
+  await server.call(native.profile, {
+    kind: "mutate",
+    command: {
+      version: 1,
+      request_id: "delete",
+      intent: { kind: "delete_task_list", id: list.id, expected_revision: list.revision },
+    },
+  });
+  await session.reload();
+  await expect.poll(() => pageView()).toMatchObject({ scope: "inbox", list: null });
+  await expect.element(screen.getByText("Read later", { exact: true })).toBeVisible();
+  expect(session.rows.find((row) => row.title === "Read later")).toMatchObject({
+    list: null,
+    inbox: true,
+  });
+});
+
 test("a refused task and its linked page return to the profile that sent them", async () => {
   await page.viewport(1200, 900);
   const { screen, session, server } = await setup();
