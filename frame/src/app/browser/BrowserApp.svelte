@@ -169,7 +169,7 @@
     // Rasters are emitted immediately before the projection that references
     // them, so this listener must exist before tabs asks native to bootstrap.
     const faviconsReady = favicons.init();
-    const tabsReady = tabs.init();
+    const tabsReady = tabs.init().then(tabs.waitForSession);
     const sidebarReady = sidebar.init();
     const uiEventsReady = ui.init();
     void keymap.init();
