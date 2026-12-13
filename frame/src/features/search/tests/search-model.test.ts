@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   sameSearch,
   resultIdentity,
@@ -106,6 +106,20 @@ describe("result presentation", () => {
 });
 
 describe("inline completion", () => {
+  it("can pick a completed tab without the static URL parser", () => {
+    class WebViewURL extends URL {}
+    Object.defineProperty(WebViewURL, "parse", { value: undefined });
+    vi.stubGlobal("URL", WebViewURL);
+    try {
+      const bad = { result: { ...tab("a"), detail: "app.example.com:99999" } };
+      const target = { result: { ...tab("b"), detail: "WWW.Example.com:8443" } };
+      expect(completionTarget([bad, target], "example.com")).toBe(target);
+      expect(completionTarget([bad], "app.example.com")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("resolves the row a visible completion stands for", () => {
     const rows = [
       { result: { ...tab("a"), kind: "search", detail: "DuckDuckGo" } as SearchResult },
