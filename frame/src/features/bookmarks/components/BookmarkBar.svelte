@@ -28,12 +28,12 @@
     return () => current.stop();
   });
 
-  let seen = untrack(() => uiCommands.uiCommand().seq);
+  let seen = untrack(uiCommands.bookmarkChanges);
   $effect(() => {
-    const command = uiCommands.uiCommand();
-    if (command.seq === seen) return;
-    seen = command.seq;
-    if (command.id === "bookmark.changed") untrack(() => void session.storeChanged());
+    const revision = uiCommands.bookmarkChanges();
+    if (revision === seen) return;
+    seen = revision;
+    untrack(() => void session.storeChanged());
   });
 
   function label(item: BookmarkView) {

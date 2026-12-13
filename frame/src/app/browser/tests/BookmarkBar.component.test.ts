@@ -2,6 +2,8 @@ import "$styles/global.css";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
+import { flushSync } from "svelte";
+import { bookmarkReveal } from "$features/bookmarks";
 import { preferences } from "$domain/preferences";
 import { surface } from "$domain/surface";
 import { tabs } from "$domain/tabs";
@@ -93,6 +95,7 @@ function enabled(on: boolean) {
 
 afterEach(() => {
   tools.close();
+  bookmarkReveal.take();
   adoptMode("default");
   adoptResizeWidth(240);
   const notice = notices.notice();
@@ -154,6 +157,39 @@ test("a folder opens its contents and All bookmarks opens the full list despite 
   expect(native.bookmarks).toHaveBeenLastCalledWith("personal", { kind: "list", folder: null });
   expect(native.open).not.toHaveBeenCalled();
 });
+
+test("closing a shell cannot cancel a later request for the same folder", async () => {
+  const { screen, bar } = await setup();
+  enabled(true);
+  const reading = bar.getByRole("button", { name: "Reading" });
+  await expect.element(reading).toBeVisible();
+  (reading.element() as HTMLButtonElement).click();
+  flushSync();
+  bookmarkReveal.requestFolder("personal", "1");
+  await screen.unmount();
+  expect(bookmarkReveal.take()).toEqual({ profile: "personal", folder: "1" });
+});
+
+test.each(["close", "unmount", "unmount before render"])(
+  "a folder waiting for the panel is forgotten on %s",
+  async (action) => {
+    const { screen, bar } = await setup();
+    enabled(true);
+    const reading = bar.getByRole("button", { name: "Reading" });
+    await expect.element(reading).toBeVisible();
+    (reading.element() as HTMLButtonElement).click();
+    expect(tools.activeTool()).toBe("bookmarks");
+    expect(bookmarkReveal.requested()).toEqual({ profile: "personal", folder: "1" });
+    if (action === "close") {
+      tools.close();
+      flushSync();
+    } else {
+      if (action === "unmount") flushSync();
+      await screen.unmount();
+    }
+    expect(bookmarkReveal.requested()).toBeNull();
+  },
+);
 
 test("a failed read can be retried once at a time and refused navigation is reported", async () => {
   const { bar } = await setup();
@@ -239,6 +275,25 @@ test("an external edit replaces the old link and a deletion removes it", async (
   emitNativeEvent("uiCommand", "bookmark.changed");
   await expect.element(updated).not.toBeInTheDocument();
   expect(native.bookmarks).toHaveBeenCalledTimes(3);
+});
+
+test("a later UI command cannot hide a bookmark edit from the bar", async () => {
+  const { bar } = await setup();
+  enabled(true);
+  const old = bar.getByRole("button", { name: "Docs" });
+  await expect.element(old).toBeVisible();
+  native.bookmarks.mockResolvedValueOnce({
+    kind: "listing",
+    folder: null,
+    path: [],
+    items: [entry("2", "Updated", "https://updated.example.test/")],
+  });
+  emitNativeEvent("uiCommand", "bookmark.changed");
+  emitNativeEvent("uiCommand", "preference.ui.newtab-clock=false");
+  await expect.element(old, { timeout: 3000 }).not.toBeInTheDocument();
+  await bar.getByRole("button", { name: "Updated" }).click();
+  expect(native.open).toHaveBeenCalledExactlyOnceWith("https://updated.example.test/", false);
+  expect(native.bookmarks).toHaveBeenCalledTimes(2);
 });
 
 test("changes during a refresh queue one more read and cannot open the stale URL", async () => {

@@ -21,6 +21,7 @@
   import { Dock } from "$features/dock";
   import { DownloadPulse, DownloadStatus } from "$features/downloads";
   import { loadMediaPlayer } from "$features/media";
+  import { loadBookmarkBar } from "$features/bookmarks";
   import { mediaPlayer } from "$domain/media-player";
   import { UpdateNotice } from "$features/updates";
   import { EssentialsRail } from "$features/essentials";
@@ -48,13 +49,13 @@
   import { surface as browserPage } from "$domain/surface";
   import { loadToolSlot } from "$features/tools";
   import * as toolHost from "$session/tools.svelte";
+  import { editTool, toolSession } from "$session/tool-drafts.svelte";
   import * as notices from "$session/notice.svelte";
   import { SettingsNavigation } from "$features/settings";
   import { loadLibraryPage } from "$features/library";
   import { loadHistoryPage } from "$features/history";
   import { loadSourcePage } from "$features/source";
-  import { bookmarkReveal, loadBookmarkBar } from "$features/bookmarks";
-  import { editTool, toolSession } from "$session/tool-drafts.svelte";
+  import { bookmarkReveal } from "$features/bookmarks";
   import { loadTasksPage } from "$features/tasks";
   import { loadFocusCover, loadTimePage } from "$features/time";
   import { focus } from "$domain/time";
@@ -254,15 +255,22 @@
       : null,
   );
 
+  let cancelFolder: (() => void) | undefined;
   function showBookmarks(profile: string, folder: string | null) {
     if (profile !== bookmarkProfile) return;
     editTool(toolSession(profile, "bookmarks"), { query: "", scrollTop: 0 });
-    bookmarkReveal.requestFolder(profile, folder);
+    cancelFolder = bookmarkReveal.requestFolder(profile, folder);
     toolHost.open("bookmarks");
   }
 
+  // The tool can close before the lazy panel takes its folder.
+  function dismissFolder() {
+    cancelFolder?.();
+    cancelFolder = undefined;
+  }
+  onDestroy(dismissFolder);
   $effect(() => {
-    if (toolHost.activeTool() !== "bookmarks") untrack(bookmarkReveal.dismissFolder);
+    if (toolHost.activeTool() !== "bookmarks") untrack(dismissFolder);
   });
 
   // The column's body settles in only when the environment changes, never on launch.

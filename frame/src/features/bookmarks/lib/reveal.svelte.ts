@@ -9,11 +9,11 @@ export function request(id: string) {
 }
 
 export function requestFolder(profile: string, folder: string | null) {
-  pending = folder === null ? null : { profile, folder };
-}
-
-export function dismissFolder() {
-  if (pending && "folder" in pending) pending = null;
+  const target = folder === null ? null : { profile, folder };
+  pending = target;
+  return () => {
+    if (pending === target) pending = null;
+  };
 }
 
 export function take() {
