@@ -1,3 +1,4 @@
+import { SvelteSet } from "svelte/reactivity";
 import { commands } from "$shared/ipc/bindings";
 import type { ZoomCall, ZoomLevelView } from "$shared/ipc/bindings";
 import { observe } from "$shared/lib/observe";
@@ -9,11 +10,15 @@ const TIMEOUT = 8000;
 export class ZoomLevelsSession {
   levels = $state.raw<ZoomLevelView[]>([]);
   loaded = $state(false);
-  unavailable = $state(false);
+  failure = $state<"load" | "reset" | null>(null);
   busy = $state(false);
   private lifetime = new AbortController();
 
   constructor(readonly profile: string) {}
+
+  get unavailable() {
+    return this.failure !== null;
+  }
 
   load() {
     return this.run({ kind: "levels" });
@@ -32,36 +37,51 @@ export class ZoomLevelsSession {
     this.lifetime.abort();
   }
 
-  private async run(call: ZoomCall) {
-    if (this.busy) return false;
-    this.busy = true;
+  private async read(call: ZoomCall) {
+    const { signal } = this.lifetime;
     const answer = await observe(
-      Promise.resolve().then(() => commands.zoomCall(this.profile, call)),
+      Promise.resolve().then(() => (signal.aborted ? null : commands.zoomCall(this.profile, call))),
       TIMEOUT,
-      this.lifetime.signal,
+      signal,
     );
-    if (answer.state === "aborted") return false;
-    if (answer.state !== "received" || answer.value.kind !== "levels") {
-      if (call.kind !== "levels") {
-        const refreshed = await observe(
-          Promise.resolve().then(() => commands.zoomCall(this.profile, { kind: "levels" })),
-          TIMEOUT,
-          this.lifetime.signal,
-        );
-        if (refreshed.state === "aborted") return false;
-        if (refreshed.state === "received" && refreshed.value.kind === "levels") {
-          this.loaded = true;
-          this.levels = refreshed.value.levels;
-        }
-      }
-      this.busy = false;
-      this.unavailable = true;
-      return false;
+    if (answer.state !== "received" || answer.value?.kind !== "levels") return null;
+    const { levels } = answer.value;
+    if (!Array.isArray(levels)) return null;
+    const sites = new SvelteSet<string>();
+    for (const row of levels) {
+      if (
+        !row ||
+        typeof row.site !== "string" ||
+        !row.site ||
+        sites.has(row.site) ||
+        !Number.isInteger(row.percent) ||
+        row.percent <= 0
+      )
+        return null;
+      sites.add(row.site);
     }
-    this.busy = false;
-    this.unavailable = false;
-    this.loaded = true;
-    this.levels = answer.value.levels;
-    return true;
+    return levels;
+  }
+
+  private async run(call: ZoomCall) {
+    const { signal } = this.lifetime;
+    if (signal.aborted || this.busy) return false;
+    this.busy = true;
+    try {
+      const result = await this.read(call);
+      if (signal.aborted) return false;
+      // Reset all may have changed only some sites. Read back once, never replay the reset.
+      const current =
+        result ?? (call.kind === "levels" ? null : await this.read({ kind: "levels" }));
+      if (signal.aborted) return false;
+      if (current !== null) {
+        this.levels = current;
+        this.loaded = true;
+      }
+      this.failure = current === null ? "load" : result === null ? "reset" : null;
+      return result !== null;
+    } finally {
+      this.busy = false;
+    }
   }
 }
