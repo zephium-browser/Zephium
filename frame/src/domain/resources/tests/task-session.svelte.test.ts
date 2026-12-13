@@ -257,7 +257,28 @@ test("a replay can report a list removed after the original rename", async () =>
   session.stop();
 });
 
-test.each(["different list", "missing", "no revision"] as const)(
+test.each([true, false])(
+  "a later list change wins over a delayed rename receipt (deleted: %s)",
+  async (deleted) => {
+    const { session, server } = await editingSession("Read notes");
+    const list = (await session.saveList("Research"))!;
+    host.call.mockImplementation(async (owner, call) => {
+      const result = await server.call(owner, call);
+      if (result.response.kind === "task_list_applied") {
+        server.lists.set(list.id, { ...list, revision: "3", title: "Current", deleted });
+        await session.reload();
+      }
+      return result;
+    });
+    const result = await session.saveList("Previous", list.id);
+    expect(result?.title).toBe(deleted ? undefined : "Current");
+    expect(session.lists.map((row) => row.title)).toEqual(deleted ? [] : ["Current"]);
+    expect(await session.flush()).toBe(true);
+    session.stop();
+  },
+);
+
+test.each(["different list", "missing", "no revision", "unchanged revision"] as const)(
   "a malformed rename receipt is not a confirmation (%s)",
   async (fault) => {
     const { session, server } = await editingSession("Read notes");
@@ -268,6 +289,7 @@ test.each(["different list", "missing", "no revision"] as const)(
       if (reply.kind === "task_list_applied") {
         if (fault === "different list") reply.list.id = "other";
         else if (fault === "no revision") reply.list.revision = "";
+        else if (fault === "unchanged revision") reply.list.revision = list.revision;
         else Reflect.deleteProperty(reply, "list");
       }
       return result;

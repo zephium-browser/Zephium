@@ -2,7 +2,7 @@ import { SvelteDate, SvelteMap, SvelteSet } from "svelte/reactivity";
 import { registerCloseTask } from "$shared/lib/close";
 import { events } from "$shared/ipc/native-events";
 import { resourceCall } from "./transport";
-import { mergePage, newerRevision, settleInto } from "./resource-model";
+import { mergePage, newerRevision, settleInto, validRevision } from "./resource-model";
 import type {
   ResourceCall_Deserialize as ResourceCall,
   ResourceDraft_Deserialize as ResourceDraft,
@@ -27,18 +27,22 @@ function confirmsList(intent: ResourceIntent, list: TaskList): boolean {
     typeof list?.id !== "string" ||
     !list.id ||
     typeof list.title !== "string" ||
-    typeof list.revision !== "string" ||
-    !/^[1-9][0-9]{0,18}$/u.test(list.revision) ||
+    !validRevision(list.revision) ||
     !Number.isSafeInteger(list.count) ||
     list.count < 0 ||
     typeof list.deleted !== "boolean"
   )
     return false;
   if (intent.kind === "create_task_list") return true;
-  if (intent.kind === "rename_task_list") return list.id === intent.id;
-  return intent.kind === "delete_task_list" && list.id === intent.id && list.deleted;
+  if (intent.kind !== "rename_task_list" && intent.kind !== "delete_task_list") return false;
+  return (
+    list.id === intent.id &&
+    newerRevision(list.revision, intent.expected_revision) &&
+    (intent.kind !== "delete_task_list" || list.deleted)
+  );
 }
 
+const listTitle = (title: string) => title.trim().slice(0, 64);
 const PAGE_SIZE = 100;
 const SEARCH_DEBOUNCE_MS = 180;
 const REFRESH_DEBOUNCE_MS = 100;
@@ -1144,13 +1148,13 @@ export class TaskSession {
     const pending = this.#listMutation?.intent;
     if (pending?.kind !== "create_task_list" && pending?.kind !== "rename_task_list") return false;
     const target = pending.kind === "rename_task_list" ? pending.id : undefined;
-    return target === id && pending.title === title.trim().slice(0, 64);
+    return target === id && pending.title === listTitle(title);
   }
 
   async saveList(title: string, id?: string): Promise<TaskList | null> {
     // Only the same edit can reuse its request ID. A delete needs explicit retry.
     if (this.#listMutation) return this.hasListEdit(title, id) ? this.#saveList() : null;
-    const value = title.trim().slice(0, 64);
+    const value = listTitle(title);
     if (!value) return null;
     const found = this.lists.find((list) => list.id === id);
     if (id !== undefined && !found) {
@@ -1235,6 +1239,11 @@ export class TaskSession {
       this.#listMutation = null;
       ++this.#listWrites;
       const list = response.list;
+      // A newer page may have arrived while native was returning this receipt.
+      const current = this.lists.find((item) => item.id === list.id);
+      if (current && newerRevision(current.revision, list.revision))
+        return list.deleted ? null : current;
+      if (!current && command.intent.kind === "rename_task_list") return null;
       this.lists = this.lists.filter((item) => item.id !== list.id);
       if (!list.deleted) {
         this.lists = [...this.lists, list].sort((a, b) => a.title.localeCompare(b.title));
