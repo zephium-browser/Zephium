@@ -35,7 +35,9 @@ vi.mock("$domain/permissions", async (original) => ({
 }));
 vi.mock("$domain/webext", async (original) => {
   const { webext } = await original<typeof import("$domain/webext")>();
-  return { webext: { ...webext, isAvailable: () => native.extensions } };
+  return {
+    webext: { ...webext, isAvailable: () => native.extensions, canManage: () => native.extensions },
+  };
 });
 vi.mock("$domain/blocker", async (original) => ({
   ...(await original<typeof import("$domain/blocker")>()),

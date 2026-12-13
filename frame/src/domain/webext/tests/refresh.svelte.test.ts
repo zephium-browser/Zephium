@@ -63,3 +63,47 @@ test("a slower older list read cannot replace a newer one", async () => {
   await older;
   expect(webext.list().map((entry) => entry.id)).toEqual(["newer"]);
 });
+test.each(["windows", "mac", "unsupported"])(
+  "a failed initial read keeps only the management link on supported platforms (%s)",
+  async (platform) => {
+    vi.doMock("$shared/platform", () => ({
+      IS_WINDOWS: platform === "windows",
+      IS_MAC: platform === "mac",
+    }));
+    try {
+      const webext = await import("../webext.svelte");
+      native.list.mockResolvedValueOnce({ status: "error", error: "offline" });
+      await webext.refresh();
+      expect(webext.canManage()).toBe(platform !== "unsupported");
+      expect(webext.isAvailable()).toBe(false);
+      expect(webext.listFailed()).toBe(true);
+      native.list.mockResolvedValueOnce({ status: "ok", data: [] });
+      await webext.refresh();
+      expect(webext.listFailed()).toBe(false);
+      expect(webext.isAvailable()).toBe(true);
+    } finally {
+      vi.doUnmock("$shared/platform");
+    }
+  },
+);
+
+test("a timed out registry read cannot replace the retry when it eventually returns", async () => {
+  const webext = await import("../webext.svelte");
+  vi.useFakeTimers();
+  try {
+    let finish!: (value: Listed) => void;
+    native.list.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const pending = webext.refresh();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(webext.listFailed()).toBe(true);
+    await pending;
+    native.list.mockResolvedValueOnce({ status: "ok", data: [extension("new")] });
+    await webext.refresh();
+    finish({ status: "ok", data: [extension("old")] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(webext.listFailed()).toBe(false);
+    expect(webext.list().map((row) => row.id)).toEqual(["new"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -5,6 +5,7 @@
   import { webext } from "$domain/webext";
   import { commands } from "$shared/ipc/bindings";
   import { IS_WINDOWS } from "$shared/platform";
+  import Button from "$shared/ui/Button";
   import EmptyState from "$shared/ui/EmptyState";
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
@@ -55,14 +56,26 @@
     {#if failure !== null}
       <p class="failure" role="alert">{failure}</p>
     {/if}
-
-    {#if extensions.length === 0}
-      <div class="empty">
-        <EmptyState title={m.webext_empty_title()} description={m.webext_empty_help()}>
-          {#snippet icon()}<Icon icon={PuzzleIcon} size={28} />{/snippet}
-        </EmptyState>
+    {#if webext.listFailed()}
+      <div class="failure" role="alert">
+        {m.panel_load_failed()}
+        <Button size="compact" pending={webext.isListing()} onclick={() => void webext.refresh()}>
+          {m.ui_reload()}
+        </Button>
       </div>
-    {:else}
+    {/if}
+
+    {#if extensions.length === 0 && !webext.listFailed()}
+      {#if webext.isListing() || !webext.isAvailable()}
+        <p class="note" role="status">{m.surface_loading()}</p>
+      {:else}
+        <div class="empty">
+          <EmptyState title={m.webext_empty_title()} description={m.webext_empty_help()}>
+            {#snippet icon()}<Icon icon={PuzzleIcon} size={28} />{/snippet}
+          </EmptyState>
+        </div>
+      {/if}
+    {:else if extensions.length > 0}
       <h2 class="heading">
         {m.webext_installed()} <span class="count">{extensions.length}</span>
       </h2>
@@ -132,6 +145,10 @@
   }
 
   .failure {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
     margin: 0 0 12px;
     font-size: var(--text-label);
     color: var(--color-danger);

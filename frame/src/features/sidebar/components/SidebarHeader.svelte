@@ -93,7 +93,7 @@
       canHide,
       canClearData,
       listed,
-      webext.isAvailable(),
+      webext.canManage(),
     );
   }
 

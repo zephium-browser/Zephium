@@ -6,10 +6,14 @@ import {
   type WebExtensionView,
 } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
+import { observe } from "$shared/lib/observe";
+import { IS_MAC, IS_WINDOWS } from "$shared/platform";
 import { panel_action_failed } from "$shared/i18n/messages/panel_action_failed.js";
 import { settings_save_error } from "$shared/i18n/messages/settings_save_error.js";
 
-let available = $state<boolean | null>(null);
+let available = $state(false);
+let listing = $state(false);
+let registryFailed = $state(false);
 let installed = $state<WebExtensionView[]>([]);
 let pendingReview = $state<WebExtensionReview | null>(null);
 let preparing = $state(false);
@@ -34,7 +38,11 @@ let removalTimer: ReturnType<typeof setTimeout> | undefined;
 // the Extensions page asks to confirm.
 let removalRequested = $state<string | null>(null);
 
-export const isAvailable = () => available === true;
+export const isAvailable = () => available;
+// Opening the manager can retry a failed read without enabling store actions.
+export const canManage = () => available || (registryFailed && (IS_MAC || IS_WINDOWS));
+export const isListing = () => listing;
+export const listFailed = () => registryFailed;
 export const list = () => installed;
 export const review = () => pendingReview;
 export const isPreparing = () => preparing;
@@ -107,13 +115,17 @@ export async function refresh(): Promise<void> {
   // Only the newest read may publish, whole: a slower, older answer must not
   // replace a newer list or restart its follow-up from stale rows.
   const read = ++listRead;
+  listing = true;
   let result;
   try {
-    result = await commands.webExtensionList();
+    const response = await observe(commands.webExtensionList(), 10_000);
+    result = response.state === "received" ? response.value : null;
   } catch {
     result = null;
   }
   if (read !== listRead) return;
+  listing = false;
+  registryFailed = result?.status !== "ok";
   if (result?.status === "ok") {
     startUnknown = false;
     available = true;
@@ -128,7 +140,6 @@ export async function refresh(): Promise<void> {
   } else {
     if (settling !== null) startUnknown = true;
     settling = null;
-    if (available === null) available = false;
   }
 }
 
