@@ -6,6 +6,34 @@ import type {
   BookmarkView,
 } from "$shared/ipc/bindings";
 import { commands } from "$shared/ipc/bindings";
+import { observe } from "$shared/lib/observe";
+
+type ReadCall = Extract<BookmarkCall, { kind: "list" | "search" | "reveal" }>;
+// Leave room for the eight-second native deadline.
+const RESPONSE_DEADLINE_MS = 9000;
+
+function validRows(rows: BookmarkCrumb[]) {
+  return (
+    Array.isArray(rows) &&
+    rows.every(
+      (row) => typeof row?.id === "string" && row.id !== "" && typeof row.title === "string",
+    ) &&
+    new Set(rows.map((row) => row.id)).size === rows.length
+  );
+}
+
+function matches(call: BookmarkCall, response: BookmarkResponse) {
+  if (response.kind === "error") return true;
+  if (call.kind === "search") return response.kind === "results" && validRows(response.items);
+  if (call.kind === "list" || call.kind === "reveal")
+    return (
+      response.kind === "listing" &&
+      (call.kind !== "list" || response.folder === call.folder) &&
+      validRows(response.path) &&
+      validRows(response.items)
+    );
+  return response.kind === "saved";
+}
 
 const SEARCH_DEBOUNCE_MS = 160;
 /** Native bounds a search query by its UTF-8 length (MAX_QUERY_BYTES). */
@@ -42,6 +70,8 @@ export class BookmarksSession {
   highlighted = $state<string | null>(null);
 
   private reads = 0;
+  private readonly lifetime = new AbortController();
+  private failedRead: ReadCall | null = null;
   /** Writes native has answered; a read begun after one already shows it. */
   private settled = 0;
   private refreshPending = false;
@@ -61,14 +91,28 @@ export class BookmarksSession {
 
   private async call(call: BookmarkCall): Promise<BookmarkResponse> {
     try {
-      return await commands.bookmarkCall(this.profile, call);
+      if (this.lifetime.signal.aborted) return { kind: "error", error: "unavailable" };
+      const result = await observe(
+        commands.bookmarkCall(this.profile, call),
+        RESPONSE_DEADLINE_MS,
+        this.lifetime.signal,
+      );
+      return result.state === "received" && result.value && matches(call, result.value)
+        ? result.value
+        : { kind: "error", error: "unavailable" };
     } catch {
       return { kind: "error", error: "unavailable" };
     }
   }
 
+  /** Retry a read only. A timed-out write may already have reached the store. */
+  retry() {
+    if (this.loading || this.lifetime.signal.aborted) return;
+    return this.failedRead ? this.read(this.failedRead) : this.refresh();
+  }
+
   /** Applies a listing or results, unless a newer read has started since. */
-  private async read(call: BookmarkCall) {
+  private async read(call: ReadCall) {
     const read = ++this.reads;
     // What this read can already show: a write answered before it began is in
     // native, so its reply needs no refresh.
@@ -77,6 +121,7 @@ export class BookmarksSession {
     const response = await this.call(call);
     if (read !== this.reads) return;
     this.loading = false;
+    this.failedRead = null;
     if (response.kind === "listing") {
       this.error = null;
       this.folder = response.folder;
@@ -95,14 +140,14 @@ export class BookmarksSession {
           return;
         }
       }
-      this.error = response.error;
+      this.failedRead = call;
+      this.error = response.error === "capacity" ? "capacity" : "unavailable";
     }
     if (this.refreshPending) {
       this.refreshPending = false;
       // The read that landed covers every write it began after; an older read
       // is refreshed so the settled write still shows.
-      if ((response.kind === "listing" || response.kind === "results") && basis !== this.settled)
-        await this.refresh();
+      if (!this.failedRead && basis !== this.settled) await this.refresh();
     }
   }
 
@@ -132,6 +177,7 @@ export class BookmarksSession {
 
   search(value: string) {
     this.reads += 1;
+    this.failedRead = null;
     this.query = clipQuery(value);
     clearTimeout(this.searchTimer);
     if (!this.searching) {
@@ -233,6 +279,8 @@ export class BookmarksSession {
 
   stop() {
     this.reads += 1;
+    this.lifetime.abort();
+    this.failedRead = null;
     this.refreshPending = false;
     clearTimeout(this.searchTimer);
   }
