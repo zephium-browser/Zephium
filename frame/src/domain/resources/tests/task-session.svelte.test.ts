@@ -389,33 +389,67 @@ test.each(["rename replay", "another window"])(
   },
 );
 
-test("loading another page cannot cancel the refresh for a deleted list", async () => {
-  vi.useFakeTimers();
-  const { session, server, id } = await editingSession("Read notes");
-  try {
-    const list = (await session.saveList("Research"))!;
-    const member = (await session.create({ title: "Inside", list: list.id }))!;
-    const fixture = server.records.get(id)!;
-    for (let n = 100; n < 200; n++) {
-      const key = String(n).padStart(26, "0");
-      server.records.set(key, { ...fixture, id: key });
+test.each(["fast", "pending", "refused", "stopped"])(
+  "loading another page cannot cancel the refresh for a deleted list (%s)",
+  async (step) => {
+    vi.useFakeTimers();
+    const { session, server, id } = await editingSession("Read notes");
+    let release!: () => void;
+    const wait = new Promise<void>((done) => (release = done));
+    try {
+      const list = (await session.saveList("Research"))!;
+      const member = (await session.create({ title: "Inside", list: list.id }))!;
+      const fixture = server.records.get(id)!;
+      for (let n = 100; n < 200; n++) {
+        const key = String(n).padStart(26, "0");
+        server.records.set(key, { ...fixture, id: key });
+      }
+      await session.reload(false, true);
+      expect(session.next).not.toBeNull();
+      expect(session.rows.find((row) => row.id === member)?.list).toBe(list.id);
+      expect(await session.deleteList(list.id)).toBe(true);
+      let firstPages = 0;
+      let more = 0;
+      host.call.mockImplementation(async (owner, call) => {
+        if (call.kind === "list_tasks") {
+          if (!call.query.after) firstPages++;
+          else if (++more === 1 && step !== "fast") {
+            await wait;
+            if (step === "refused")
+              return { profile, response: { kind: "error", error: "unavailable" } };
+          }
+        }
+        return server.call(owner, call);
+      });
+      const listing = session.reload(true);
+      if (step !== "fast") {
+        await vi.advanceTimersByTimeAsync(200);
+        expect(more).toBe(1);
+        expect(firstPages).toBe(0);
+        if (step === "stopped") session.stop();
+      }
+      release();
+      await listing;
+      if (step === "refused") expect(session.error).toBe("unavailable");
+      await vi.advanceTimersByTimeAsync(250);
+      if (step === "stopped") {
+        expect(firstPages).toBe(0);
+        return;
+      }
+      expect(firstPages).toBe(1);
+      expect(session.rows).toHaveLength(step === "refused" ? 100 : 102);
+      expect(!!session.next).toBe(step === "refused");
+      expect(session.rows.find((row) => row.id === member)).toMatchObject({
+        list: null,
+        inbox: true,
+      });
+    } finally {
+      release();
+      session.stop();
+      vi.useRealTimers();
     }
-    await session.reload(false, true);
-    expect(session.next).not.toBeNull();
-    expect(session.rows.find((row) => row.id === member)?.list).toBe(list.id);
-    expect(await session.deleteList(list.id)).toBe(true);
-    await session.reload(true);
-    await vi.advanceTimersByTimeAsync(200);
-    expect(session.rows).toHaveLength(102);
-    expect(session.rows.find((row) => row.id === member)).toMatchObject({
-      list: null,
-      inbox: true,
-    });
-  } finally {
-    session.stop();
-    vi.useRealTimers();
-  }
-});
+  },
+);
 
 test("a replay can report a list removed after the original rename", async () => {
   const { session, server } = await editingSession("Read notes");

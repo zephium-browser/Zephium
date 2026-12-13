@@ -357,6 +357,7 @@ export class TaskSession {
   #listing = 0;
   #stop: (() => void) | null = null;
   #refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  #refreshAfterRead = false;
   #overviewTimer: ReturnType<typeof setTimeout> | undefined;
   /** The newest totals request: a slower, older answer may not replace it. */
   #overview = 0;
@@ -588,11 +589,25 @@ export class TaskSession {
   async reload(more = false, reset = false) {
     if (!this.#active || (more && (!this.next || this.loading))) return;
     // Loading the next page cannot refresh rows already on screen.
-    if (!more) clearTimeout(this.#refreshTimer);
+    if (!more) {
+      clearTimeout(this.#refreshTimer);
+      this.#refreshAfterRead = false;
+    }
     const generation = ++this.#listing;
+    this.loading = true;
+    try {
+      await this.#readPage(generation, more, reset);
+    } finally {
+      if (generation === this.#listing) {
+        this.loading = false;
+        if (this.#refreshAfterRead) this.#scheduleRefresh();
+      }
+    }
+  }
+
+  async #readPage(generation: number, more: boolean, reset: boolean) {
     const order = ++this.#totalsRead;
     const writes = this.#listWrites;
-    this.loading = true;
     const today = this.day || localDay();
     const searching = this.query.trim();
     const query = {
@@ -608,7 +623,6 @@ export class TaskSession {
     });
     if (generation !== this.#listing || !this.#active) return;
     if (response.kind !== "task_page") {
-      this.loading = false;
       this.error = response.kind === "error" ? response.error : "unavailable";
       return;
     }
@@ -618,7 +632,6 @@ export class TaskSession {
       response = await this.#call({ kind: "list_tasks", query: { ...query, after: page.next } });
       if (generation !== this.#listing || !this.#active) return;
       if (response.kind !== "task_page") {
-        this.loading = false;
         this.error = response.kind === "error" ? response.error : "unavailable";
         return;
       }
@@ -629,7 +642,6 @@ export class TaskSession {
       page.metadata = [...page.metadata, ...response.metadata];
     }
     this.error = null;
-    this.loading = false;
     this.#applyTotals(order, writes, page, more);
     const revisions = new SvelteMap(page.items.map((row) => [row.id, row.revision]));
     for (const meta of page.metadata) {
@@ -1291,7 +1303,11 @@ export class TaskSession {
   #scheduleRefresh() {
     if (!this.#active) return;
     clearTimeout(this.#refreshTimer);
-    this.#refreshTimer = setTimeout(() => void this.reload(), REFRESH_DEBOUNCE_MS);
+    this.#refreshTimer = setTimeout(() => {
+      // A full refresh must include the page the user is still waiting for.
+      if (this.loading) this.#refreshAfterRead = true;
+      else void this.reload();
+    }, REFRESH_DEBOUNCE_MS);
   }
 
   // Page and overview reads share the same totals, but only a full page
