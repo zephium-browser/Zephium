@@ -34,8 +34,8 @@ pub const KEYS: &[&str] = &[
     "tabs.new-position",
     "tabs.after-close",
     "tabs.switch-to-open",
-    "tabs.automatic-pip",
     "tabs.app-pip",
+    "tabs.automatic-pip",
     "tabs.startup",
     "tabs.startup-pages",
     "tabs.home",
@@ -341,8 +341,8 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         | "ui.contrast"
         | "search.history"
         | "tabs.switch-to-open"
-        | "tabs.automatic-pip"
         | "tabs.app-pip"
+        | "tabs.automatic-pip"
         | "time.track"
         | "performance.sleep"
         | "updates.auto-check"

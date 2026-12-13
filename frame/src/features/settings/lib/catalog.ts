@@ -309,17 +309,17 @@ export const fields = {
     description: m.pref_tabs_duplicates_help,
     initial: true,
   },
-  "tabs.automatic-pip": {
-    section: "tabs",
-    label: m.pref_tabs_automatic_pip,
-    description: m.pref_tabs_automatic_pip_help,
-    initial: true,
-  },
   "tabs.app-pip": {
     section: "tabs",
     label: m.pref_tabs_app_pip,
     description: m.pref_tabs_app_pip_help,
     initial: false,
+  },
+  "tabs.automatic-pip": {
+    section: "tabs",
+    label: m.pref_tabs_automatic_pip,
+    description: m.pref_tabs_automatic_pip_help,
+    initial: true,
   },
   "tabs.external": {
     section: "tabs",

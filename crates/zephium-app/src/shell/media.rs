@@ -11,6 +11,40 @@ use zephium_core::ports::engine::MediaAction;
 use zephium_ipc::{MediaPlayerAction, MediaPlayerView};
 
 impl Shell {
+    /// A tab began making sound: its media may be worth a player.
+    pub(super) fn watch_tab_media(&self, id: ItemId) {
+        if self
+            .items
+            .tab(id)
+            .is_some_and(|tab| tab.content == TabContent::Web && tab.has_view())
+        {
+            let _ = self.engine.watch_media(id);
+        }
+    }
+
+    pub(super) fn on_media_changed(&mut self, id: ItemId, media: Option<MediaSnapshot>) {
+        let live = self
+            .items
+            .tab(id)
+            .is_some_and(|tab| tab.content == TabContent::Web && tab.has_view());
+        let media = media.filter(|_| live);
+        let was_running = self.keeps_running(id);
+        if self.media.observe(id, media, std::time::Instant::now()) {
+            self.project_media_player();
+        }
+        self.follow_running(id, was_running);
+    }
+
+    /// The tab closed, or its page went away with its media.
+    pub(super) fn forget_tab_media(&mut self, id: ItemId) {
+        if self.app_pip_source == Some(id) {
+            self.app_pip_source = None;
+        }
+        if self.media.forget(id) {
+            self.project_media_player();
+        }
+    }
+
     pub(super) fn start_app_pip(&mut self) {
         if !self.tab_preferences.app_pip
             || !self.window_visible
@@ -53,40 +87,6 @@ impl Shell {
     pub(super) fn cancel_automatic_pip(&mut self) {
         self.app_pip_source = None;
         self.engine.cancel_automatic_pip();
-    }
-
-    /// A tab began making sound: its media may be worth a player.
-    pub(super) fn watch_tab_media(&self, id: ItemId) {
-        if self
-            .items
-            .tab(id)
-            .is_some_and(|tab| tab.content == TabContent::Web && tab.has_view())
-        {
-            let _ = self.engine.watch_media(id);
-        }
-    }
-
-    pub(super) fn on_media_changed(&mut self, id: ItemId, media: Option<MediaSnapshot>) {
-        let live = self
-            .items
-            .tab(id)
-            .is_some_and(|tab| tab.content == TabContent::Web && tab.has_view());
-        let media = media.filter(|_| live);
-        let was_running = self.keeps_running(id);
-        if self.media.observe(id, media, std::time::Instant::now()) {
-            self.project_media_player();
-        }
-        self.follow_running(id, was_running);
-    }
-
-    /// The tab closed, or its page went away with its media.
-    pub(super) fn forget_tab_media(&mut self, id: ItemId) {
-        if self.app_pip_source == Some(id) {
-            self.app_pip_source = None;
-        }
-        if self.media.forget(id) {
-            self.project_media_player();
-        }
     }
 
     fn on_screen(&self, id: ItemId) -> bool {

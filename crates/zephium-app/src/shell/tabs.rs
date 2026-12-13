@@ -83,8 +83,8 @@ pub(super) struct TabPreferences {
     pub(super) after_close: AfterClose,
     /// Opening an address already open in this space goes to that tab.
     pub(super) switch_to_open: bool,
-    pub(super) automatic_pip: bool,
     pub(super) app_pip: bool,
+    pub(super) automatic_pip: bool,
     /// Launch puts a new tab in front instead of the one left there.
     pub(super) start_with_new_tab: bool,
     /// Launch opens these pages instead, when there are any.
@@ -105,8 +105,8 @@ impl Default for TabPreferences {
             archive_after: ArchiveAfter::default(),
             after_close: AfterClose::default(),
             switch_to_open: true,
-            automatic_pip: true,
             app_pip: false,
+            automatic_pip: true,
             start_with_new_tab: true,
             start_with_pages: false,
             startup_pages: Vec::new(),
@@ -128,8 +128,8 @@ impl TabPreferences {
             "tabs.new-position",
             "tabs.after-close",
             "tabs.switch-to-open",
-            "tabs.automatic-pip",
             "tabs.app-pip",
+            "tabs.automatic-pip",
             "tabs.startup",
             "tabs.startup-pages",
             "tabs.home",
@@ -155,8 +155,8 @@ impl TabPreferences {
             ("tabs.after-close", "previous") => self.after_close = AfterClose::Previous,
             ("tabs.after-close", "recent") => self.after_close = AfterClose::Recent,
             ("tabs.switch-to-open", value) => self.switch_to_open = value == "true",
-            ("tabs.automatic-pip", value) => self.automatic_pip = value == "true",
             ("tabs.app-pip", value) => self.app_pip = value == "true",
+            ("tabs.automatic-pip", value) => self.automatic_pip = value == "true",
             ("tabs.startup", value) => {
                 self.start_with_new_tab = value == "new-tab";
                 self.start_with_pages = value == "pages";
