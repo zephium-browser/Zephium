@@ -6,7 +6,7 @@ import { page, userEvent } from "vitest/browser";
 import { flushSync } from "svelte";
 import type { SidebarNodeView } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
-import { tabFixture, revision, spaceFixture } from "$shared/testing/fixtures";
+import { tabFixture, revision as formatRevision, spaceFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
 import Shell from "../Shell.svelte";
@@ -14,6 +14,16 @@ import Shell from "../Shell.svelte";
 const native = vi.hoisted(() => ({
   activate: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
 }));
+
+// tabs.dispose() drops listeners but keeps the last projection. Each test
+// starts above that revision and can still send stale events within the test.
+let baseRevision = 0;
+let latestRevision = 0;
+function revision(step: number) {
+  const value = baseRevision + step;
+  latestRevision = Math.max(latestRevision, value);
+  return formatRevision(value);
+}
 
 // The new tab is drawn here as on macOS; NewTabMaterial covers Windows' caption band.
 vi.mock("$shared/platform", () => ({ IS_MAC: true, IS_WINDOWS: false }));
@@ -33,8 +43,9 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 afterEach(() => {
-  preferences.dispose();
   surface.dispose();
+  preferences.dispose();
+  baseRevision = latestRevision;
   tabs.dispose();
   vi.clearAllMocks();
 });
@@ -49,7 +60,7 @@ test("top tabs follow the confirmed layout and keep a single native presentation
     tabFixture({ id: "second", title: "Second" }),
   ];
   const items = {
-    projection_revision: revision(38),
+    projection_revision: revision(1),
     profile: null,
     spaces: [],
     active_space_id: null,
@@ -82,11 +93,15 @@ test("top tabs follow the confirmed layout and keep a single native presentation
   expect(strip()).toBeNull();
   emitNativeEvent("browserReturn", {
     ...items,
-    projection_revision: revision(39),
+    projection_revision: revision(2),
     active: "second",
   });
   flushSync();
-  expect(strip()!.querySelector('[aria-current="page"]')?.textContent?.trim()).toBe("Second");
+  const selected = strip()!.querySelectorAll('[aria-current="page"]');
+  expect(selected).toHaveLength(1);
+  expect(selected[0]?.textContent?.trim()).toBe("Second");
+  expect(screen.container.querySelectorAll('[data-zephium-tab-id="second"]')).toHaveLength(1);
+  expect(strip()!.querySelector("[data-zephium-tab-url]")).toBeNull();
   emitNativeEvent("uiCommand", "preference.ui.tab-layout=vertical");
   flushSync();
   expect(strip()).toBeNull();
@@ -106,7 +121,7 @@ test("activating either Essentials list clears the sidebar selection before nati
     kind: { type: "tab", tab_id: tab.id },
   }));
   emitNativeEvent("itemsChanged", {
-    projection_revision: revision(40),
+    projection_revision: revision(1),
     profile: null,
     spaces: [],
     active_space_id: null,
@@ -149,7 +164,7 @@ test("Settings takes the whole column and returns to the same web tab", async ()
   await tabs.init();
   const tab = tabFixture();
   const items = {
-    projection_revision: revision(41),
+    projection_revision: revision(1),
     profile: null,
     spaces: [],
     active_space_id: null,
@@ -166,7 +181,7 @@ test("Settings takes the whole column and returns to the same web tab", async ()
   // Settings is the column's only content: no tab rail beside it.
   expect(screen.container.querySelector(`[data-zephium-tab-id="${tab.id}"]`)).toBeNull();
   expect(screen.container.querySelector("aside")!.style.width).not.toBe("56px");
-  emitNativeEvent("browserReturn", { ...items, projection_revision: revision(42) });
+  emitNativeEvent("browserReturn", { ...items, projection_revision: revision(2) });
   expect(screen.container.querySelector('[data-zephium-surface="browse"]')).not.toBeNull();
   const tabRows = () => screen.container.querySelectorAll(`[data-zephium-tab-id="${tab.id}"]`);
   await expect.poll(() => tabRows().length).toBe(1);
@@ -182,7 +197,7 @@ test("Work keeps the column as the rail of tabs, and a tab chosen there opens ov
   await tabs.init();
   const tab = tabFixture();
   emitNativeEvent("itemsChanged", {
-    projection_revision: revision(43),
+    projection_revision: revision(1),
     profile: { id: "profile", name: "Personal", kind: "default" },
     spaces: [spaceFixture("space", "Home")],
     active_space_id: "space",
@@ -230,7 +245,7 @@ test("leaving Work or Settings gives back the column the window had", async () =
   await tabs.init();
   const tab = tabFixture();
   const items = {
-    projection_revision: revision(44),
+    projection_revision: revision(1),
     profile: { id: "profile", name: "Personal", kind: "default" as const },
     spaces: [spaceFixture("space", "Home")],
     active_space_id: "space",
@@ -263,19 +278,20 @@ test("leaving Work or Settings gives back the column the window had", async () =
   await expect
     .poll(() => screen.container.querySelector(".settings-sidebar-navigation"))
     .not.toBeNull();
-  emitNativeEvent("browserReturn", { ...items, projection_revision: revision(45) });
+  emitNativeEvent("browserReturn", { ...items, projection_revision: revision(2) });
   await expect.poll(shown).toEqual(browse);
   expect(screen.container.querySelector(".settings-sidebar-navigation")).toBeNull();
 });
 
 test("the new tab settings button opens General after another section was selected", async () => {
+  await page.viewport(680, 480);
   await surface.init();
   await tabs.init();
   const { handleNativeSection } = await import("$features/settings");
   handleNativeSection("settings.section.newtab");
   const tab = tabFixture({ id: "new-tab", url: null });
   emitNativeEvent("itemsChanged", {
-    projection_revision: revision(50),
+    projection_revision: revision(1),
     profile: null,
     spaces: [],
     active_space_id: null,
