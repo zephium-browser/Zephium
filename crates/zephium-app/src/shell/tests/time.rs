@@ -59,6 +59,7 @@ fn sleep_stops_the_clock_and_work_counts_apart_from_sites() {
     shell.handle(Command::Bootstrap);
     let id = active_id(&screen);
     navigate_and_commit(&mut shell, id, "https://github.com/");
+    shell.handle(Command::SetAppActive(true));
     shell.handle(Command::SetMainAttention(true));
 
     shell.handle(Command::SetSystemAwake(false));
@@ -95,6 +96,7 @@ fn turning_tracking_off_counts_nothing() {
     });
     let id = active_id(&screen);
     navigate_and_commit(&mut shell, id, "https://github.com/");
+    shell.handle(Command::SetAppActive(true));
     shell.handle(Command::SetMainAttention(true));
     pause();
     shell.handle(Command::Tick);
@@ -289,9 +291,11 @@ fn time_and_focus_off_records_nothing_ends_a_round_and_refuses_new_ones() {
 
     let id = active_id(&screen);
     navigate_and_commit(&mut shell, id, "https://github.com/");
+    shell.handle(Command::SetAppActive(true));
     shell.handle(Command::SetMainAttention(true));
     pause();
     shell.handle(Command::SetMainAttention(false));
+    shell.handle(Command::SetAppActive(false));
     shell.handle(Command::Tick);
     assert!(spent(&store).is_empty());
 }
