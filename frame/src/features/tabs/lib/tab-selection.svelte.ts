@@ -1,4 +1,4 @@
-import { SvelteSet } from "svelte/reactivity";
+import type { TabView } from "$shared/ipc/bindings";
 import {
   emptySelection,
   plainSelection,
@@ -53,9 +53,9 @@ export class TabSelection {
     this.value = rangeSelection(this.value, id, active, order);
   }
 
-  reconcile(scope: string, ids: readonly string[]) {
+  reconcile(scope: string, order: readonly string[], open: readonly TabView[]) {
     if (scope !== this.#scope) this.leave();
     this.#scope = scope;
-    this.value = pruneSelection(this.value, new SvelteSet(ids));
+    this.value = pruneSelection(this.value, order, open);
   }
 }
