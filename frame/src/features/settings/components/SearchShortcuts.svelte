@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick, untrack } from "svelte";
   import * as m from "$shared/i18n/messages";
   import { preferences } from "$domain/preferences";
   import { favicons } from "$domain/favicons";
@@ -17,8 +18,31 @@
   let invalid = $state(false);
   let adding = $state(false);
   let more = $state(false);
-  let entries = $derived(preferences.searchShortcuts());
-  const canAdd = $derived(!preferences.saving() && entries.length < 64);
+  const unavailable = $derived(preferences.unread("search.shortcuts"));
+  let entries = $derived(unavailable ? [] : preferences.searchShortcuts());
+  const canAdd = $derived(!unavailable && !preferences.saving() && entries.length < 64);
+
+  $effect(() => {
+    if (unavailable) untrack(() => void preferences.retryRead("search.shortcuts"));
+  });
+
+  async function addOrRetry(button: HTMLButtonElement) {
+    if (!unavailable) {
+      adding = true;
+      return;
+    }
+    const focused = document.activeElement === button;
+    await preferences.retryRead("search.shortcuts");
+    await tick();
+    if (
+      focused &&
+      button.isConnected &&
+      document.hasFocus() &&
+      document.activeElement === document.body
+    )
+      button.focus({ preventScroll: true });
+  }
+
   // What is on comes first; the rest wait under one row, so the list is as
   // long as what is used. A row switched here stays where it is.
   const touched = new SvelteSet<string>();
@@ -136,7 +160,7 @@
   {#if invalid}<p class="invalid" role="alert">
       {m.search_shortcut_invalid({ query: "{query}" })}
     </p>{/if}
-  {#if adding}
+  {#if adding && !unavailable}
     <form class="add" onsubmit={add}>
       <Field
         name="name"
@@ -180,13 +204,21 @@
           ? m.search_shortcuts_fewer()
           : m.search_shortcuts_more({ count: off.length })}</Button
       >{/if}
-    {#if !adding}<Button variant="ghost" onclick={() => (adding = true)}
-        >{m.search_shortcut_add()}</Button
-      >{/if}
-    <span class="spacer"></span>
-    <Button variant="ghost" disabled={preferences.saving()} onclick={() => void save("")}
-      >{m.search_shortcuts_reset()}</Button
-    >
+    {#if !adding || unavailable}
+      <Button
+        variant="ghost"
+        pending={unavailable && preferences.retrying("search.shortcuts")}
+        onclick={(event) => void addOrRetry(event.currentTarget)}
+      >
+        {unavailable ? m.surface_retry() : m.search_shortcut_add()}
+      </Button>
+    {/if}
+    {#if !unavailable}
+      <span class="spacer"></span>
+      <Button variant="ghost" disabled={preferences.saving()} onclick={() => void save("")}
+        >{m.search_shortcuts_reset()}</Button
+      >
+    {/if}
   </div>
 </SettingsGroup>
 

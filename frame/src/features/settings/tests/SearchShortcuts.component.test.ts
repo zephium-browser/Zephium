@@ -7,30 +7,38 @@ import SearchShortcuts from "../components/SearchShortcuts.svelte";
 const native = vi.hoisted(() => ({
   stored: "",
   reject: false,
+  unavailable: null as "saved" | "defaults" | null,
   pending: null as Promise<void> | null,
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
-    settingGet: async (key: string) => (key === "search.shortcuts" ? native.stored : null),
+    settingGet: async (key: string) => {
+      if (key !== "search.shortcuts") return null;
+      if (native.unavailable === "saved") throw new Error("offline");
+      return native.stored;
+    },
     settingSet: async (_key: string, value: string) => {
       if (native.pending) await native.pending;
       if (native.reject) return { accepted: false, operation_id: null };
       native.stored = value;
       return { accepted: true, operation_id: null };
     },
-    searchShortcutDefaults: async () => [
-      {
-        id: "youtube",
-        name: "YouTube",
-        keywords: ["yt"],
-        domain: "youtube.com",
-        enabled: true,
-        search_url: "https://youtube.com/?q={query}",
-        home_url: "https://youtube.com/",
-        suggestions: null,
-      },
-    ],
+    searchShortcutDefaults: async () => {
+      if (native.unavailable === "defaults") throw new Error("offline");
+      return [
+        {
+          id: "youtube",
+          name: "YouTube",
+          keywords: ["yt"],
+          domain: "youtube.com",
+          enabled: true,
+          search_url: "https://youtube.com/?q={query}",
+          home_url: "https://youtube.com/",
+          suggestions: null,
+        },
+      ];
+    },
   });
 });
 vi.mock("$domain/operations", () => ({
@@ -43,6 +51,7 @@ afterEach(() => {
   native.stored = "";
   native.pending = null;
   native.reject = false;
+  native.unavailable = null;
 });
 
 async function addExample(screen: Awaited<ReturnType<typeof render>>, keyword: string) {
@@ -55,6 +64,58 @@ async function addExample(screen: Awaited<ReturnType<typeof render>>, keyword: s
   );
   await userEvent.click(screen.getByRole("button", { name: "Add", exact: true }));
 }
+
+test("adding after a failed read keeps the saved shortcuts instead of copying the defaults", async () => {
+  native.stored = JSON.stringify([
+    {
+      id: "custom:kept",
+      name: "Kept",
+      keywords: ["keep"],
+      domain: "kept.example",
+      enabled: true,
+      search_url: "https://kept.example/?q={query}",
+      home_url: "https://kept.example/",
+      suggestions: null,
+    },
+  ]);
+  native.unavailable = "saved";
+  await preferences.init();
+  native.unavailable = null;
+  const screen = await render(SearchShortcuts);
+  await addExample(screen, "ex");
+  await expect.poll(() => preferences.searchShortcuts().length).toBe(2);
+  expect(preferences.searchShortcuts().map((entry) => entry.name)).toEqual(["Kept", "Example"]);
+  expect(JSON.parse(native.stored)).toEqual(preferences.searchShortcuts());
+});
+
+test.each(["saved", "defaults"] as const)(
+  "a missing %s list cannot be edited or reset until it loads",
+  async (missing) => {
+    native.unavailable = missing;
+    await preferences.init();
+    const screen = await render(SearchShortcuts);
+    expect(screen.getByRole("button", { name: "Add shortcut" }).query()).toBeNull();
+    expect(screen.getByRole("button", { name: "Reset shortcuts to defaults" }).query()).toBeNull();
+    expect(screen.getByRole("switch", { name: "Enable YouTube" }).query()).toBeNull();
+    const retry = screen.getByRole("button", { name: /Try again/ });
+    await expect.element(retry).toBeEnabled();
+    native.unavailable = null;
+    (retry.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(screen.getByRole("switch", { name: "Enable YouTube" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Add shortcut" })).toHaveFocus();
+    expect(native.stored).toBe("");
+  },
+);
+
+test("an explicitly empty saved list stays editable if the defaults cannot load", async () => {
+  native.unavailable = "defaults";
+  native.stored = "[]";
+  await preferences.init();
+  const screen = await render(SearchShortcuts);
+  await expect.element(screen.getByRole("button", { name: "Add shortcut" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: /Try again/ }).query()).toBeNull();
+});
 
 test("search can target the controls when the shortcut list is empty", async () => {
   native.stored = "[]";
