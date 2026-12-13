@@ -62,11 +62,37 @@ describe("bookmarks session", () => {
     expect(session.items.map((row) => row.id)).toEqual(["2"]);
   });
 
+  it("retries a search that returned a breadcrumb instead of a bookmark", async () => {
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    const item = view("2", "Essay", "https://example.test/essay");
+    native.call
+      .mockResolvedValueOnce({ kind: "results", items: [{ id: item.id, title: item.title }] })
+      .mockResolvedValueOnce({ kind: "results", items: [item] });
+    await session.start("Essay");
+    expect(session.error).toBe("unavailable");
+    expect(session.items).toEqual([]);
+    await session.retry();
+    expect(session.items).toEqual([item]);
+    expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "search", query: "Essay" });
+    session.stop();
+  });
+
   it.each([
     null,
     { kind: "saved", id: null },
     { kind: "listing", folder: null, path: null, items: [] },
     listing("different", []),
+    { kind: "listing", folder: null, path: [], items: [{ id: "2", title: "Folder" }] },
+    { kind: "listing", folder: null, path: [], items: [{ ...view("2", "Folder"), parent: 4 }] },
+    { kind: "listing", folder: null, path: [], items: [{ ...view("2", "Folder"), url: false }] },
+    listing(null, [{ ...view("2", "Folder"), children: -1 }]),
+    {
+      kind: "listing",
+      folder: null,
+      path: [],
+      items: [{ ...view("2", "Page"), icon: { origin: "site" } }],
+    },
     listing(null, [view("2", "Essay"), view("2", "Duplicate")]),
   ])("a malformed reply does not turn a failed read into an empty folder (%#)", async (bad) => {
     const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");

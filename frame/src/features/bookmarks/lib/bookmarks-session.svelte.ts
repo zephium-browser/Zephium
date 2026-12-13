@@ -22,15 +22,32 @@ function validRows(rows: BookmarkCrumb[]) {
   );
 }
 
+function validItems(items: BookmarkView[]) {
+  return (
+    validRows(items) &&
+    items.every(
+      ({ url, icon, children, parent }) =>
+        (url === null || (typeof url === "string" && url !== "")) &&
+        (icon === null ||
+          (typeof icon?.origin === "string" && typeof icon.revision === "string")) &&
+        Number.isSafeInteger(children) &&
+        children >= 0 &&
+        (parent === null || (typeof parent === "string" && parent !== "")),
+    )
+  );
+}
+
 function matches(call: BookmarkCall, response: BookmarkResponse) {
   if (response.kind === "error") return true;
-  if (call.kind === "search") return response.kind === "results" && validRows(response.items);
+  if (call.kind === "search") return response.kind === "results" && validItems(response.items);
   if (call.kind === "list" || call.kind === "reveal")
     return (
       response.kind === "listing" &&
       (call.kind !== "list" || response.folder === call.folder) &&
+      (response.folder === null ||
+        (typeof response.folder === "string" && response.folder !== "")) &&
       validRows(response.path) &&
-      validRows(response.items)
+      validItems(response.items)
     );
   return response.kind === "saved";
 }
