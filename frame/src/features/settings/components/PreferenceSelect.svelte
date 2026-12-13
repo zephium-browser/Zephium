@@ -6,7 +6,11 @@
 
   /** `id` names the row (labels, options, search); `preference` is what it
    *  changes. The catalog's option values are the preference's own values. */
-  let { id, preference }: { id: FieldId; preference: PreferenceKey } = $props();
+  let {
+    id,
+    preference,
+    disabled = false,
+  }: { id: FieldId; preference: PreferenceKey; disabled?: boolean } = $props();
   let field = $derived(fields[id]);
   let options = $derived(
     "options" in field
@@ -20,7 +24,7 @@
     label={field.label()}
     labelHidden
     value={preferences.value(preference)}
-    disabled={preferences.saving()}
+    disabled={disabled || preferences.saving()}
     {options}
     onchange={(value) => void preferences.set(preference, value)}
   /></SettingsRow
