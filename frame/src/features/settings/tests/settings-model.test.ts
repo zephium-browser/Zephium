@@ -106,6 +106,9 @@ it("takes each feature's pages out of navigation and search while its switch is 
   const { shownSections, searchSettings, searchSections } = await import("../lib/settings-model");
   const shown = () => shownSections().map((section) => section.id);
   expect(shown()).toEqual(expect.arrayContaining(["work", "ai", "focus", "features"]));
+  expect(searchSettings("Focused").some((field) => field.target === "ntp.focus")).toBe(true);
+  expect(searchSettings("today's tasks").some((field) => field.target === "ntp.tasks")).toBe(true);
+  expect(searchSections("today's tasks").some((section) => section.id === "newtab")).toBe(true);
   off.add("ai");
   const gone = new Set(["ai", "skills", "memory", "sites", "mcp"]);
   expect(shown().filter((id) => gone.has(id))).toEqual([]);
@@ -117,6 +120,10 @@ it("takes each feature's pages out of navigation and search while its switch is 
   off.add("time");
   expect(shown()).not.toContain("work");
   expect(shown()).not.toContain("focus");
+  off.add("tasks");
+  expect(searchSettings("Focused").some((field) => field.target === "ntp.focus")).toBe(false);
+  expect(searchSettings("today's tasks").some((field) => field.target === "ntp.tasks")).toBe(false);
+  expect(searchSections("today's tasks").some((section) => section.id === "newtab")).toBe(false);
   expect(searchSettings("AI").map((result) => result.target)).toContain("ai.enabled");
   vi.doUnmock("$domain/preferences");
 });
@@ -134,6 +141,21 @@ it("offers SmartScreen search results only on Windows", async () => {
     );
   }
   vi.doUnmock("$shared/platform");
+});
+
+it.each([true, false])("offers Window tint only on macOS (mac=%s)", async (mac) => {
+  vi.resetModules();
+  vi.doMock("$shared/platform", () => ({ IS_MAC: mac, IS_WINDOWS: !mac }));
+  try {
+    const { searchSettings, searchSections } = await import("../lib/settings-model");
+    expect(searchSettings("Window tint").some((field) => field.target === "appearance.tint")).toBe(
+      mac,
+    );
+    expect(searchSections("Window tint").some((section) => section.id === "appearance")).toBe(mac);
+  } finally {
+    vi.doUnmock("$shared/platform");
+    vi.resetModules();
+  }
 });
 
 it.each([true, false])(

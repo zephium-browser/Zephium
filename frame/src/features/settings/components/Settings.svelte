@@ -6,6 +6,7 @@
   import { surface as browser } from "$domain/surface";
   import {
     EXTENSIONS_TARGET,
+    parentSetting,
     sections,
     searchSettings,
     shownSections,
@@ -51,19 +52,24 @@
   let loader = $derived(current.id in loaders ? loaders[current.id as keyof typeof loaders] : null);
   let results = $derived(searchSettings(state.query()));
   let content: HTMLElement;
+  function findRow(target: string) {
+    const rows = [...content.querySelectorAll<HTMLElement>("[data-setting]")];
+    const parent = parentSetting.get(target);
+    return (
+      rows.find((row) => row.dataset.setting === target) ??
+      (parent && rows.find((row) => row.dataset.setting === parent))
+    );
+  }
+
   let focusedRevision = -1;
   async function focusTarget() {
     const revision = state.selectionRevision();
     if (focusedRevision === revision) return;
     await tick();
+    if (!content || revision !== state.selectionRevision() || focusedRevision === revision) return;
     const target = state.highlighted();
-    const row = target
-      ? [...content.querySelectorAll<HTMLElement>("[data-setting]")].find(
-          (element) => element.dataset.setting === target,
-        )
-      : null;
+    const row = target ? findRow(target) : null;
     if (target && !row) return;
-    if (revision !== state.selectionRevision()) return;
     focusedRevision = revision;
     if (row) {
       content
