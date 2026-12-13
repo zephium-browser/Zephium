@@ -3,6 +3,7 @@ import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import "$shared/ui/Menu/surface.css";
 import ExtensionsSection from "../components/ExtensionsSection.svelte";
+import PinnedExtensions from "../components/PinnedExtensions.svelte";
 
 type Action = {
   runtime: { install_id: string; generation: string };
@@ -38,7 +39,6 @@ vi.mock("$domain/webext", () => ({
       pinned: native.pinned.includes(install),
     }),
     pinnedCount: () => native.pinned.length,
-    MAX_PINNED: 3,
     setPinned: native.setPinned,
   },
 }));
@@ -114,6 +114,26 @@ test("pressing an action opens it from the page's tab, and leaves the panel", as
   );
 });
 
+test("a tray action falls back to its own anchor when its pin is scrolled out of view", async () => {
+  native.actions = ["a", "b", "c"].map((id) => action(id));
+  native.pinned = ["a", "b", "c"];
+  const pins = await render(PinnedExtensions);
+  pins.container.style.inlineSize = "64px";
+  const strip = pins.container.querySelector<HTMLElement>(".pins")!;
+  const pin = pins.getByRole("button", { name: "Extension c" }).element();
+  expect(rect(pin).left).toBeGreaterThanOrEqual(rect(strip).right);
+
+  const screen = await render(ExtensionsSection);
+  const button = screen.getByRole("button", { name: "Extension c" }).last();
+  await button.click();
+  expect(native.invoke).toHaveBeenCalledExactlyOnceWith(
+    "profile",
+    "tab",
+    native.actions[2],
+    button.element().getBoundingClientRect(),
+  );
+});
+
 test("an extension's key opens its action without the panel ever being opened", async () => {
   native.actions = [action("a")];
   native.shortcut = {
@@ -159,15 +179,16 @@ test("the way to manage them heads a row for each extension", async () => {
   }
 });
 
-test("a row pins its extension to the address field, up to three", async () => {
-  native.actions = [action("a"), action("b"), action("c"), action("d")];
-  native.pinned = ["b", "c", "d"];
+test("a row pins its extension however many are already pinned", async () => {
+  native.actions = ["a", "b", "c", "d", "e", "f"].map((id) => action(id));
+  native.pinned = ["b", "c", "d", "e", "f"];
   const screen = await render(ExtensionsSection);
-  await expect.element(screen.getByRole("button", { name: "Pin to sidebar" })).toBeDisabled();
+  await screen.getByRole("button", { name: "Pin to sidebar" }).click();
+  expect(native.setPinned).toHaveBeenNthCalledWith(1, "ext-a", true);
   const unpin = screen.getByRole("button", { name: "Unpin from sidebar" }).first();
   await expect.element(unpin).toHaveAttribute("aria-pressed", "true");
   await unpin.click();
-  expect(native.setPinned).toHaveBeenCalledExactlyOnceWith("ext-b", false);
+  expect(native.setPinned).toHaveBeenNthCalledWith(2, "ext-b", false);
 });
 
 test("many extensions stay inside the panel", async () => {

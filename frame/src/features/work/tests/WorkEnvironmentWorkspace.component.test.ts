@@ -119,6 +119,11 @@ test("the production manual environment attaches a real tab, opens it in the pan
   root.style.height = "720px";
   root.style.width = "1100px";
   await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
+  const newTab = screen.getByRole("button", { name: "New tab", exact: true });
+  await screen.rerender({ browsing: true });
+  await expect.element(newTab).toBeDisabled();
+  await screen.rerender({ browsing: false });
+  await expect.element(newTab).toBeEnabled();
   await screen.getByRole("checkbox", { name: /Research tab/ }).click();
   await screen.getByRole("button", { name: "Add to Work (1)" }).click();
   await expect
@@ -144,6 +149,9 @@ test("the production manual environment attaches a real tab, opens it in the pan
   const handoff = screen
     .getByRole("region", { name: "Browser pane", exact: true })
     .getByRole("button", { name: "Open in Browse", exact: true });
+  await screen.rerender({ browsing: true });
+  await expect.element(handoff).toBeDisabled();
+  await screen.rerender({ browsing: false });
   await expect.element(handoff).toBeEnabled();
   await handoff.click();
   await expect.poll(() => onopen.mock.calls).toEqual([["retained-tab"]]);
@@ -156,6 +164,46 @@ test("the production manual environment attaches a real tab, opens it in the pan
     .not.toBeInTheDocument();
   await screen.unmount();
   session.dispose();
+});
+
+test("the rest of a tab selection cannot land in a different Work", async () => {
+  const { snapshot } = await import("./environment-fixtures");
+  await page.viewport(1200, 800);
+  const session = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
+  session.snapshot = { ...snapshot, elements: [] };
+  session.selected = snapshot.id;
+  const edit = vi.spyOn(session, "edit").mockImplementation(async () => {
+    session.snapshot = { ...session.snapshot!, id: "00000000000000000000000009" };
+    session.selected = session.snapshot.id;
+    return true;
+  });
+  const screen = await render(WorkEnvironmentWorkspace, {
+    session,
+    tabs: [
+      tabFixture({ id: "a", title: "First page" }),
+      tabFixture({ id: "b", title: "Second page" }),
+    ],
+    spaceName: "Personal",
+    aiEnabled: false,
+    onopen: vi.fn(),
+    onnewtab: vi.fn(),
+  });
+  try {
+    const root = screen.container.querySelector<HTMLElement>(".environment")!;
+    root.style.height = "720px";
+    root.style.width = "1100px";
+    await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
+    await screen.getByRole("checkbox", { name: /First page/ }).click();
+    await screen.getByRole("checkbox", { name: /Second page/ }).click();
+    await screen.getByRole("button", { name: "Add to Work (2)" }).click();
+    await expect
+      .element(screen.getByRole("checkbox", { name: /First page/ }))
+      .not.toBeInTheDocument();
+    expect(edit).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.unmount();
+    session.dispose();
+  }
 });
 
 test("opening an objective lifts it over the canvas and returns on close", async () => {

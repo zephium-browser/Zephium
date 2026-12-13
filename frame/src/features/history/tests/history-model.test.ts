@@ -63,6 +63,9 @@ describe("history rows", () => {
     );
 
     expect(rows.filter((row) => row.kind === "day")).toHaveLength(3);
+    // The list keys its rows by id, and a keyed each rejects duplicate keys,
+    // so a reopened day needs a heading id of its own.
+    expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
   });
 
   it("reads seconds, not milliseconds, from the wire", () => {

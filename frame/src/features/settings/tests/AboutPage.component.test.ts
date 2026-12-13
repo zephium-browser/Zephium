@@ -22,6 +22,8 @@ const native = vi.hoisted(() => ({
   softwareUpdate: vi.fn(async () => true),
   report: vi.fn(async (): Promise<string | null> => REPORT),
   logs: vi.fn(async () => true),
+  resetSettings: vi.fn<() => Promise<boolean>>(),
+  resetKeys: vi.fn(async () => true),
 }));
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -37,6 +39,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     openSoftwareUpdate: native.softwareUpdate,
     diagnosticsReport: native.report,
     diagnosticsShowLogs: native.logs,
+    keymapReset: native.resetKeys,
   });
 });
 
@@ -45,6 +48,8 @@ vi.mock("$domain/preferences", () => ({
     value: (key: string) => ({ "updates.auto-check": "true" })[key],
     aiEnabled: () => true,
     enabled: () => true,
+    unread: () => false,
+    resetAll: native.resetSettings,
     saving: () => false,
     saveFailed: () => false,
     set: vi.fn().mockResolvedValue(undefined),
@@ -59,6 +64,23 @@ beforeEach(async () => {
 afterEach(() => {
   updates.dispose();
   runtime.dispose();
+});
+
+test("a failed preference reset leaves keyboard shortcuts alone until retry", async () => {
+  native.resetSettings.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const screen = await render(AboutPage);
+  const reset = async () => {
+    await screen.getByRole("button", { name: "Reset…" }).click();
+    await screen.getByRole("button", { name: "Reset Settings" }).click();
+  };
+  await reset();
+  await expect
+    .element(screen.getByText("Some settings could not be reset. Try again."))
+    .toBeVisible();
+  expect(native.resetKeys).not.toHaveBeenCalled();
+  await reset();
+  await expect.element(screen.getByText("Settings are back to how Zephium ships.")).toBeVisible();
+  expect(native.resetKeys).toHaveBeenCalledExactlyOnceWith(null);
 });
 
 test("updates are checked, downloaded and relaunched from About", async () => {

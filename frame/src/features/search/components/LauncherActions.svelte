@@ -35,6 +35,8 @@
   // The field keeps focus throughout, so the sheet reads keys from the window
   // rather than taking focus and handing it back.
   function keydown(event: KeyboardEvent) {
+    // A composing key belongs to the input method, not to the sheet.
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.defaultPrevented || !actions.length) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();

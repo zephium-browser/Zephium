@@ -1,7 +1,9 @@
 import { describe, expect, test } from "vitest";
 import type { WorkModelEntry, WorkModelsV1 } from "$shared/ipc/bindings";
 import {
+  compatiblePresets,
   contextSize,
+  keyedProviders,
   dollars,
   effortLevels,
   locked,
@@ -93,6 +95,7 @@ describe("the picker's details", () => {
     expect(contextSize(1_050_000)).toBe("1M");
     expect(contextSize(200_000)).toBe("200K");
     expect(contextSize(131_072)).toBe("128K");
+    expect(contextSize(128_000)).toBe("128K");
     expect(dollars(2_000_000)).toBe("$2");
     expect(dollars(1_320_000)).toBe("$1.32");
     expect(dollars(100_000)).toBe("$0.1");
@@ -102,6 +105,21 @@ describe("the picker's details", () => {
     expect(priceTier({ input: 4_000_000, cached_input: 200_000, output: 20_000_000 })).toBe(3);
     expect(priceTier({ input: 10_000_000, cached_input: 1_000_000, output: 50_000_000 })).toBe(4);
     expect(priceTier(null)).toBeNull();
+  });
+
+  test("keeps a nonzero price off zero", () => {
+    // As native's cost line reads micro-dollars: two significant digits,
+    // so a cheap model never shows as free.
+    for (const [micros, expected] of [
+      [0, "$0"],
+      [1, "$0.000001"],
+      [4_000, "$0.004"],
+      [4_321, "$0.0043"],
+      [120_000, "$0.12"],
+      [999_999, "$1"],
+      [1_234_567, "$1.23"],
+    ] as const)
+      expect(dollars(micros), `${micros}`).toBe(expected);
   });
 
   test("search finds models across providers by name, maker or id", () => {
@@ -121,5 +139,39 @@ describe("the picker's details", () => {
     expect(effortLevels(view, "deepseek/deepseek-v4-pro")).toEqual(["low", "high"]);
     expect(effortLevels(view, "nobody/none")).toEqual([]);
     expect(view.effort).toBe("high");
+  });
+
+  test("a half-cent price rounds up, as native's cost line reads it", () => {
+    // `zephium-page-assist::cost::usd` rounds the exact micro-dollars half up;
+    // a binary float rounds some exact halves down instead.
+    expect(dollars(105_000)).toBe("$0.11");
+    expect(dollars(145_000)).toBe("$0.15");
+    expect(dollars(2_675_000)).toBe("$2.68");
+    expect(dollars(1_005_000)).toBe("$1.01");
+  });
+});
+
+describe("OpenAI-compatible endpoint presets", () => {
+  test("the requested gateways are clearly labelled with https addresses and model ids", () => {
+    expect(compatiblePresets.map((preset) => preset.label)).toEqual([
+      "z.ai / GLM",
+      "Alibaba / Qwen",
+      "OrcaRouter",
+    ]);
+    for (const preset of compatiblePresets) {
+      expect(new URL(preset.base).protocol).toBe("https:");
+      expect(preset.models.length).toBeGreaterThan(0);
+      expect(preset.models.every((id) => id.trim().length > 0)).toBe(true);
+    }
+  });
+
+  test("presets carry no credentials and stay inside the existing Custom provider", () => {
+    for (const preset of compatiblePresets) {
+      expect(JSON.stringify(preset)).not.toMatch(/api[_-]?key|token|password/iu);
+    }
+    expect(keyedProviders).toContain("compatible");
+    expect(keyedProviders).not.toContain("z_ai");
+    expect(keyedProviders).not.toContain("qwen");
+    expect(keyedProviders).not.toContain("orcarouter");
   });
 });

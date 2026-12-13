@@ -3,6 +3,7 @@
   import { tabs } from "$domain/tabs";
   import * as m from "$shared/i18n/messages";
   import { acceleratorKeys } from "$shared/lib/accelerator";
+  import { isComposing } from "$shared/lib/keyboard";
   import { IS_MAC } from "$shared/platform";
 
   const undoHint = acceleratorKeys("CmdOrCtrl+Z", IS_MAC).join(IS_MAC ? "" : "+");
@@ -18,7 +19,9 @@
   });
 
   function onkeydown(event: KeyboardEvent) {
-    if (!hiding.isActive()) return;
+    // A key an input method is composing belongs to it: Escape there
+    // cancels the composition, not hiding.
+    if (!hiding.isActive() || isComposing(event)) return;
     const target = event.target;
     const editing =
       target instanceof Element &&
@@ -167,5 +170,9 @@
     .hiding {
       animation: none;
     }
+  }
+
+  :global(:root[data-reduce-motion="true"]) .hiding {
+    animation: none;
   }
 </style>
