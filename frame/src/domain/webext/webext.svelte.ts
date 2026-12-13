@@ -44,10 +44,19 @@ export const accessError = () => accessFailure;
 export const named = (id: string) => installed.find((extension) => extension.id === id) ?? null;
 export const byInstall = (install: string) =>
   installed.find((extension) => extension.install_id === install) ?? null;
-export const isRemovalAsked = (id: string) => removalAsked === id;
+export const installationKey = (row: WebExtensionView | null) =>
+  row && `${row.profile_id}:${row.install_id}:${row.id}`;
+
+function keepRemoval(key: string | null) {
+  return key && installed.some((row) => installationKey(row) === key) ? key : null;
+}
+
+export const isRemovalAsked = (id: string) =>
+  removalAsked !== null && removalAsked === installationKey(named(id));
 export const settleRemovalAsk = () => (removalAsked = null);
-export const requestRemoval = (id: string) => (removalRequested = id);
-export const isRemovalRequested = (id: string) => removalRequested === id;
+export const requestRemoval = (id: string) => (removalRequested = installationKey(named(id)));
+export const isRemovalRequested = (id: string) =>
+  removalRequested !== null && removalRequested === installationKey(named(id));
 export const settleRemovalRequest = () => (removalRequested = null);
 
 /** What the store's in-page button shows on the listing `extensionId` in
@@ -66,11 +75,12 @@ export function showStoreButton(
  * field's, or asks to confirm removal in the browser's own controls. */
 export function listenForStoreClicks(): Promise<() => void> {
   return events.webExtensionStoreClicked.listen(({ payload }) => {
-    if (named(payload.extension_id) === null) {
+    const extension = named(payload.extension_id);
+    if (extension === null) {
       void prepare(payload.tab_id);
       return;
     }
-    removalAsked = payload.extension_id;
+    removalAsked = installationKey(extension);
     clearTimeout(removalTimer);
     removalTimer = setTimeout(() => (removalAsked = null), 3000);
   });
@@ -109,6 +119,8 @@ export async function refresh(): Promise<void> {
     available = true;
     installed = result.data;
     if (settling !== null && named(settling)?.state !== "starting") settling = null;
+    removalAsked = keepRemoval(removalAsked);
+    removalRequested = keepRemoval(removalRequested);
     // Extensions start in the background after a change; follow them until
     // every one has settled.
     clearTimeout(refreshTimer);

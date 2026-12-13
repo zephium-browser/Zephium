@@ -5,6 +5,7 @@ import { tick } from "svelte";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, tabFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
+import { webext } from "$domain/webext";
 import { preferences } from "$domain/preferences";
 import { uiCommands } from "$domain/ui-commands";
 import * as attention from "$session/attention.svelte";
@@ -12,6 +13,8 @@ import AddressFieldHost from "./AddressFieldHost.svelte";
 
 const native = vi.hoisted(() => ({
   defaultZoom: "100",
+  list: vi.fn(),
+  uninstall: vi.fn(),
   page: null as string | null,
   edit: vi.fn(async () => true),
   run: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
@@ -46,6 +49,8 @@ vi.mock("$shared/ipc/bindings", async () => {
       },
     ],
     tabsBootstrap: async () => {},
+    webExtensionList: native.list,
+    webExtensionUninstall: native.uninstall,
     runCommand: native.run,
     launcherEdit: native.edit,
     tabsAnswerPageRequest: native.answer as never,
@@ -93,6 +98,34 @@ async function field(
   const input = screen.container.querySelector<HTMLInputElement>("[data-zephium-address]")!;
   return { screen, input };
 }
+
+test("a store removal belongs to the installation that asked for confirmation", async () => {
+  const item = { id: "a".repeat(32), name: "Reader", profile_id: "one", install_id: "first" };
+  native.list.mockResolvedValue({ status: "ok", data: [item] });
+  await webext.refresh();
+  const { screen } = await field(
+    {},
+    { url: "https://chromewebstore.google.com/detail/" + item.id },
+  );
+  const button = screen.getByRole("button", { name: "Remove from Zephium" });
+  const confirm = screen.getByRole("group", { name: "Remove Reader and its data?" });
+  await button.click();
+  await expect.element(confirm).toBeVisible();
+
+  await webext.refresh();
+  await tick();
+  expect(confirm.query()).not.toBeNull();
+
+  for (const change of [{ profile_id: "two" }, { profile_id: "two", install_id: "other" }]) {
+    native.list.mockResolvedValue({ status: "ok", data: [{ ...item, ...change }] });
+    await webext.refresh();
+    await tick();
+    expect(confirm.query()).toBeNull();
+    await button.click();
+  }
+  expect(native.uninstall).not.toHaveBeenCalled();
+  await screen.getByRole("button", { name: "Keep" }).click();
+});
 
 test("a click on a page's address edits it here, and only the shortcut opens the launcher", async () => {
   const { screen, input } = await field();
