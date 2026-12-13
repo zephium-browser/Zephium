@@ -515,13 +515,18 @@
       want = null;
     }
   }
+  let steering = $state(false);
   async function steer() {
-    if (!prepareDraft) return;
-    const submitted = await prepareDraft();
-    const text = submitted?.text.trim();
-    if (!submitted || !text) return;
-    if (!(await session.steer(text))) return;
-    await submitted.clear();
+    if (!prepareDraft || steering || blocked) return;
+    steering = true;
+    try {
+      const submitted = await prepareDraft();
+      const text = submitted?.text.trim();
+      if (!submitted || !text) return;
+      if (await session.steer(text)) await submitted.clear();
+    } finally {
+      steering = false;
+    }
   }
   async function stop() {
     if (!execution || blocked) return;
@@ -719,6 +724,7 @@
             <button
               type="button"
               class="action"
+              disabled={steering || blocked}
               title={m.work_line_steer_hint()}
               onclick={() => void steer()}>{m.work_line_steer()}</button
             >
