@@ -235,6 +235,8 @@ for (const file of ["AgentLine", "WorkEnvironmentWorkspace"]) {
         await handler(file, "steer", {
           workTextTooLong,
           session: objective,
+          steering: false,
+          blocked: false,
           prepareDraft: async () => {
             const submitted = await composer.prepare();
             return submitted ? { text: submitted.text, clear: () => clear(submitted) } : null;
