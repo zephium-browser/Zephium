@@ -20,8 +20,8 @@
   import { SidebarPagePermission } from "$features/permissions";
   import { Dock } from "$features/dock";
   import { DownloadPulse, DownloadStatus } from "$features/downloads";
-  import { loadMediaPlayer } from "$features/media";
   import { loadBookmarkBar } from "$features/bookmarks";
+  import { loadMediaPlayer } from "$features/media";
   import { mediaPlayer } from "$domain/media-player";
   import { UpdateNotice } from "$features/updates";
   import { EssentialsRail } from "$features/essentials";

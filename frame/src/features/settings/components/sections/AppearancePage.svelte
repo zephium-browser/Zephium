@@ -154,6 +154,7 @@
       </div>
     </SettingsRow>
   {/if}
+  <PreferenceSwitch id="appearance.bookmarks-bar" preference="sidebar.bookmarks" />
   <SettingsRow
     settingId="appearance.sidebar"
     title={m.settings_sidebar()}
@@ -173,7 +174,6 @@
       onchange={(v) => void preferences.set("sidebar.mode", v)}
     />
   </SettingsRow>
-  <PreferenceSwitch id="appearance.bookmarks-bar" preference="sidebar.bookmarks" />
 </SettingsGroup>
 
 <SettingsGroup title={m.look_typography()}>
