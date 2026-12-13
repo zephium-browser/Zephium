@@ -118,6 +118,63 @@ test("a card dropped into Done is completed, not merely filed", async () => {
     .toEqual(["done", true]);
 });
 
+async function dragOverFirst(profile: string) {
+  await page.viewport(1100, 800);
+  const server = resourceTestServer(profile);
+  native.call.mockImplementation(server.call);
+  const first = seed(server.records, "Alpha", "open", "000100000000");
+  const second = seed(server.records, "Beta", "open", "000200000000");
+  const moving = seed(server.records, "Gamma", "active", "000300000000");
+  const screen = await render(BoardHost, { profile });
+  await expect.element(screen.getByText("Gamma")).toBeVisible();
+
+  const card = (id: string) => screen.container.querySelector(`[data-task-card="${id}"]`)!;
+  const from = card(moving);
+  const pointer = (type: string, target: Element, offset: number) => {
+    const box = target.getBoundingClientRect();
+    from.dispatchEvent(
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 1,
+        button: 0,
+        clientX: box.left + box.width / 2,
+        clientY: box.top + box.height * offset,
+      }),
+    );
+  };
+
+  pointer("pointerdown", from, 0.5);
+  pointer("pointermove", card(first), 0.25);
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  return { screen, server, card, first, second, moving, pointer };
+}
+
+test("a fast release chooses the half under the pointer at pointerup", async () => {
+  const { server, card, first, moving, pointer } = await dragOverFirst(
+    "00000000000000000000000044",
+  );
+  pointer("pointermove", card(first), 0.75);
+  pointer("pointerup", card(first), 0.75);
+  await expect.poll(() => stateOf(server.records, moving)?.status).toBe("open");
+  const key = orderValue(stateOf(server.records, moving)?.sort_key ?? null);
+  expect(key).toBeGreaterThan(100_000_000);
+  expect(key).toBeLessThan(200_000_000);
+});
+
+test("the marker follows the last move without another event and clears on cancel", async () => {
+  const { screen, server, card, first, second, moving, pointer } = await dragOverFirst(
+    "00000000000000000000000045",
+  );
+  const marker = () => screen.container.querySelector(".board-marker");
+  expect(marker()?.nextElementSibling).toBe(card(first));
+  pointer("pointermove", card(first), 0.75);
+  await expect.poll(() => marker()?.nextElementSibling).toBe(card(second));
+  pointer("pointercancel", card(first), 0.75);
+  await expect.poll(marker).toBeNull();
+  expect(stateOf(server.records, moving)?.status).toBe("active");
+});
+
 test("a press that does not travel stays a click, not a drag", async () => {
   await page.viewport(1100, 800);
   const profile = "00000000000000000000000033";

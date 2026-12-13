@@ -64,13 +64,9 @@
     })),
   );
 
-  /** Where the card under the pointer would land, drawn as a line. */
-  let marker = $state<{ column: TaskStatus; before: string | null } | null>(null);
-
   const drag = createPointerDrag<TaskRow>({
-    ondrop(task, target) {
-      const landing = resolve(target);
-      marker = null;
+    ondrop(task, target, at) {
+      const landing = resolve(target, at.y);
       if (!landing) return;
       const { status, over, after } = landing;
       const ids = columns.find((column) => column.id === status)!.rows.map((row) => row.id);
@@ -124,6 +120,7 @@
   /** Reads the element under the pointer as a column, and where within it. */
   function resolve(
     target: Element | null,
+    y: number,
   ): { status: TaskStatus; over: string | null; after: boolean } | null {
     const column = target?.closest<HTMLElement>("[data-task-column]");
     const status = column?.dataset.taskColumn as TaskStatus | undefined;
@@ -134,21 +131,22 @@
     return {
       status,
       over: card.dataset.taskCard ?? null,
-      after: drag.at.y > box.top + box.height / 2,
+      after: y > box.top + box.height / 2,
     };
   }
 
-  function hover(event: PointerEvent) {
-    drag.move(event);
-    if (!drag.item) return;
-    const landing = resolve(document.elementFromPoint(drag.at.x, drag.at.y));
-    marker = landing
+  /** The preview follows the frame that moves the ghost. */
+  let marker = $derived.by(() => {
+    if (!drag.item) return null;
+    const { x, y } = drag.at;
+    const landing = resolve(document.elementFromPoint(x, y), y);
+    return landing
       ? {
           column: landing.status,
           before: landing.over === null ? null : landing.after ? nextOf(landing) : landing.over,
         }
       : null;
-  }
+  });
 
   function nextOf(landing: { status: TaskStatus; over: string | null }): string | null {
     const ids = columns.find((column) => column.id === landing.status)!.rows.map((row) => row.id);
@@ -163,7 +161,7 @@
     <section
       class="board-column"
       data-task-column={column.id}
-      data-over={drag.item !== null && marker?.column === column.id}
+      data-over={marker?.column === column.id}
     >
       <header class="board-heading" data-status={column.id}>
         <Icon icon={column.icon} size={14} /><span>{column.label()}</span><small
@@ -184,7 +182,7 @@
             onpointerenter={() => armed.add(task.id)}
             onfocusin={() => armed.add(task.id)}
             onpointerdown={(event) => drag.begin(event, task)}
-            onpointermove={hover}
+            onpointermove={drag.move}
             onpointerup={drag.end}
             onpointercancel={drag.cancel}
           >
