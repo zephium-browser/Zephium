@@ -19,8 +19,9 @@ export async function readRegistry() {
   try {
     const read = await observe(commands.webExtensionList(), 10_000);
     const result = read.state === "received" ? read.value : null;
-    if (result?.status === "ok" && Array.isArray(result.data) && result.data.every(usable)) {
-      return result;
+    if (result?.status === "ok") {
+      if (Array.isArray(result.data) && result.data.every(usable)) return result;
+      return { status: "incomplete" } as const;
     }
   } catch {
     // The bridge can fail before returning a promise.

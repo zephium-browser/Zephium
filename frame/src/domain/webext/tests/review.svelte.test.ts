@@ -182,6 +182,28 @@ test("an older confirmation rejection does not put an error on the new review", 
   expect(webext.isConfirming()).toBe(false);
 });
 
+test("switching profiles cancels the follow-up to an incomplete installation list", async () => {
+  const webext = await import("../webext.svelte");
+  vi.useFakeTimers();
+  try {
+    await webext.refreshProfile("first");
+    native.prepare.mockResolvedValueOnce({ status: "ok", data: review("review-a") });
+    native.list.mockResolvedValueOnce({ status: "ok", data: [null] });
+    await webext.prepare("tab");
+    await webext.confirm("review-a");
+    expect(webext.isInstalling()).toBe(true);
+    await webext.refreshProfile("other");
+    expect(webext.isInstalling()).toBe(false);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(native.list).toHaveBeenCalledTimes(3);
+    expect(native.confirm).toHaveBeenCalledOnce();
+    expect(webext.error()).toBeNull();
+    expect(webext.listFailed()).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a lost list reply after confirmation does not keep the store in Adding", async () => {
   const webext = await import("../webext.svelte");
   native.prepare.mockResolvedValueOnce({ status: "ok", data: review("review-a") });

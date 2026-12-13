@@ -112,20 +112,24 @@ test("a new profile never inherits a list or removal request, even if its read f
   expect(webext.isRemovalRequested(old.id)).toBe(false);
 });
 
-test.each([{ data: null }, { data: {} }, { data: [null] }])(
-  "a malformed list stays retryable (%j)",
-  async ({ data }) => {
-    const webext = await import("../webext.svelte");
-    native.list.mockResolvedValueOnce({ status: "ok", data });
-    await webext.refreshProfile("profile");
-    expect(webext.listFailed()).toBe(true);
-    expect(webext.list()).toEqual([]);
-    native.list.mockResolvedValueOnce({ status: "ok", data: [extension("a")] });
-    await webext.refresh();
-    expect(webext.listFailed()).toBe(false);
-    expect(webext.isAvailable()).toBe(true);
-  },
-);
+test.each([
+  { data: null },
+  { data: {} },
+  { data: [null] },
+  { data: [extension("a"), { ...extension("b"), install_id: null }] },
+  { data: [{ ...extension("a"), enabled: null }] },
+])("a malformed list stays retryable (%j)", async ({ data }) => {
+  const webext = await import("../webext.svelte");
+  native.list.mockResolvedValueOnce({ status: "ok", data });
+  await webext.refreshProfile("profile");
+  expect(webext.listFailed()).toBe(true);
+  expect(webext.isAvailable()).toBe(false);
+  expect(webext.list()).toEqual([]);
+  native.list.mockResolvedValueOnce({ status: "ok", data: [extension("a")] });
+  await webext.refresh();
+  expect(webext.listFailed()).toBe(false);
+  expect(webext.isAvailable()).toBe(true);
+});
 
 test("a mismatched profile cannot publish a partial registry", async () => {
   const webext = await import("../webext.svelte");
