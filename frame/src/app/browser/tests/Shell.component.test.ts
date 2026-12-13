@@ -4,12 +4,12 @@ import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import { flushSync } from "svelte";
 import type { SidebarNodeView } from "$shared/ipc/bindings";
+import { notice as currentNotice, dismiss } from "$session/notice.svelte";
+import * as m from "$shared/i18n/messages";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { tabFixture, revision, spaceFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
-import * as notices from "$session/notice.svelte";
-import * as m from "$shared/i18n/messages";
 import Shell from "../Shell.svelte";
 
 const native = vi.hoisted(() => ({
@@ -281,15 +281,18 @@ test("focus follows the only surviving tab when closing a row reveals a folded f
 test("a deferred reopen refusal survives the return to Browse", async () => {
   await surface.init();
   await tabs.init();
-  await render(Shell);
+  const screen = await render(Shell);
   flushSync(() => {
     emitNativeEvent("uiCommand", "tab.reopen-unconfirmed");
     emitNativeEvent("uiCommand", "browser.return");
   });
-  const notice = notices.notice();
+  const notice = currentNotice();
   try {
     expect(notice).toMatchObject({ text: m.notice_tab_reopen_unconfirmed(), kind: "warning" });
+    await expect
+      .element(screen.getByRole("status"))
+      .toHaveTextContent(m.notice_tab_reopen_unconfirmed());
   } finally {
-    if (notice) notices.dismiss(notice.id);
+    if (notice) dismiss(notice.id);
   }
 });
