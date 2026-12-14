@@ -17,8 +17,7 @@
   import TaskNotice from "./TaskNotice.svelte";
   import TaskFailure from "./TaskFailure.svelte";
   import * as detailMotion from "../lib/detail-motion";
-  const loadBoard = () => import("./TaskBoard.svelte");
-  const loadDetail = () => import("./TaskDetail.svelte");
+  import { loadBoard, loadDetail } from "./task-views";
 
   let profile = $derived(tabs.profile()?.id ?? "unbound");
   let session = $state.raw(untrack(() => taskSession(profile, "page")));
@@ -87,7 +86,11 @@
     });
   });
   // The first task opened must not wait on its own code.
-  $effect(() => void loadDetail());
+  $effect(() => {
+    void loadDetail().catch(() => {
+      // LazyView retries the preload when a task opens and reports any lasting failure.
+    });
+  });
   let searching = $derived(query.trim().length > 0);
   // A status board only means something where finished work is part of the
   // view: date views hold open tasks only, so their Done column is always empty.

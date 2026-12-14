@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import type { Component } from "svelte";
+import { withStyleRetry } from "../load";
 import Harness from "./Harness.svelte";
 import Loaded from "./Loaded.svelte";
 
@@ -17,13 +18,13 @@ test("load failures are bounded presentation text and retry the actual loader", 
   expect(loader).toHaveBeenCalledTimes(2);
 });
 
-test("retry waits for the view's missing stylesheet, even after reopening", async () => {
+test.each(["direct", "nested", "preload"])("%s restores styles on retry", async (mode) => {
   const failed = document.createElement("link");
   failed.rel = "stylesheet";
   failed.dataset.viewSheet = "";
   failed.href = "/__missing__/lazy-view.css";
   const loader = vi
-    .fn()
+    .fn<() => Promise<{ default: typeof Loaded }>>()
     .mockImplementationOnce(
       () =>
         new Promise((_resolve, reject) => {
@@ -35,7 +36,14 @@ test("retry waits for the view's missing stylesheet, even after reopening", asyn
     )
     .mockResolvedValue({ default: Loaded });
   const section = {};
-  const first = await render(Harness, { loader, loaderKey: section });
+  const load = withStyleRetry(loader);
+  if (mode === "preload") await expect(load()).rejects.toThrow("Unable to preload CSS");
+  const visit = () => {
+    if (mode === "preload") return { loader: load };
+    if (mode === "nested") return { loader: () => Promise.resolve().then(load) };
+    return { loader: () => loader(), loaderKey: section };
+  };
+  const first = await render(Harness, visit());
   try {
     await expect.element(first.getByRole("alert")).toBeVisible();
     await first.getByRole("button", { name: "Retry" }).click();
@@ -52,7 +60,7 @@ test("retry waits for the view's missing stylesheet, even after reopening", asyn
     await other.unmount();
     failed.remove();
     failed.href = "data:text/css,.recovered-view{}";
-    const next = await render(Harness, { loader: () => loader(), loaderKey: section });
+    const next = await render(Harness, visit());
     await expect.element(next.getByText("Ready")).toBeVisible();
     const sheets = document.head.querySelectorAll<HTMLLinkElement>("link[data-view-sheet]");
     expect(sheets).toHaveLength(1);

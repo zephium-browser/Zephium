@@ -1,3 +1,7 @@
+<script lang="ts" module>
+  const loadEditor = () => import("./editor/NoteEditor.svelte");
+</script>
+
 <script lang="ts">
   import type { NoteSession } from "$domain/notes";
   import { commands } from "$shared/ipc/bindings";
@@ -12,8 +16,6 @@
     density,
     autofocus = false,
   }: { session: NoteSession; density: "panel" | "page"; autofocus?: boolean } = $props();
-
-  const loadEditor = () => import("./editor/NoteEditor.svelte");
 
   let note = $derived(session.note);
   let blocked = $derived(session.openError === "too_large" || session.openError === "unavailable");
