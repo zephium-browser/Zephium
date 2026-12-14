@@ -196,28 +196,34 @@ test("a detailed picture is reduced to fit the note without stretching", async (
 test("a second picture fits the remaining bytes without rewriting the first", async () => {
   const note = await openNote();
   const file = await detailedPng(392, 294);
-  const widths = () =>
+  const widths = (body: HTMLElement) =>
     Array.from(
-      note.body.querySelectorAll<HTMLImageElement>(".note-picture img"),
+      body.querySelectorAll<HTMLImageElement>(".note-picture img"),
       (img) => img.naturalWidth,
     );
   paste(note.body, file);
-  await expect.poll(widths).toEqual([392]);
+  await expect.poll(() => widths(note.body)).toEqual([392]);
   const first = note.read();
   expect(first.length).toBeGreaterThan(512 * 1024);
   paste(note.body, file);
-  await expect.poll(widths).toEqual([392, 320]);
-  expect(note.read().startsWith(first.trimEnd())).toBe(true);
-  expect(new TextEncoder().encode(note.read()).byteLength).toBeLessThanOrEqual(1024 * 1024);
+  await expect.poll(() => widths(note.body)).toEqual([392, 320]);
+  const both = note.read();
+  expect(both.startsWith(first.trimEnd())).toBe(true);
+  expect(new TextEncoder().encode(both).byteLength).toBeLessThanOrEqual(1024 * 1024);
 
   // Replacing both pictures frees their space before the next encode.
   await userEvent.keyboard(
     navigator.platform.includes("Mac") ? "{Meta>}a{/Meta}" : "{Control>}a{/Control}",
   );
   paste(note.body, file);
-  await expect.poll(widths).toEqual([392]);
+  await expect.poll(() => widths(note.body)).toEqual([392]);
   expect(note.read()).not.toContain("Before");
   await note.screen.unmount();
+
+  const reopened = await openNote(both, false);
+  await expect.poll(() => widths(reopened.body)).toEqual([392, 320]);
+  expect(reopened.change).not.toHaveBeenCalled();
+  await reopened.screen.unmount();
 });
 
 test("read-only notes and code blocks leave image data out of the document", async () => {

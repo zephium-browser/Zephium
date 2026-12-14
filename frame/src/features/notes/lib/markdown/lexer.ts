@@ -40,9 +40,20 @@ const footnoteDefinition: TokenizerExtension = {
   },
 };
 
+// On WebKit, Marked can read a long data URL back as plain text. Recognize
+// only the form the editor writes. The node view still validates the PNG.
+const pastedPng: TokenizerExtension = {
+  name: "pastedPng",
+  level: "inline",
+  tokenizer(source) {
+    const match = /^!\[\]\(data:image\/png;base64,[A-Za-z0-9+/]+={0,2}\)/u.exec(source);
+    return match ? { type: "pastedPng", raw: match[0] } : undefined;
+  },
+};
+
 const marked = new Marked({
   gfm: true,
-  extensions: [wikiLink, footnoteReference, footnoteDefinition],
+  extensions: [wikiLink, footnoteReference, footnoteDefinition, pastedPng],
 });
 
 export function lex(source: string): Token[] {
