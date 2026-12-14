@@ -19,6 +19,7 @@ vi.mock("$domain/favicons", () => ({ favicons: { forPage: () => null } }));
 vi.mock("$domain/preferences", () => ({
   preferences: {
     value: (key: string) => (key === "zoom.default" ? "125" : undefined),
+    unread: () => false,
     saving: () => false,
     saveFailed: () => false,
     set: vi.fn().mockResolvedValue(undefined),
