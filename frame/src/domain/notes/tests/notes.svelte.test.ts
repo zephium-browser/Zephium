@@ -289,6 +289,142 @@ test("a note emptied and left goes to the trash, and trash can be undone", async
   expect(session.items.some((item) => item.id === kept.id)).toBe(true);
 });
 
+test("an unconfirmed move with the file still present keeps the note open", async () => {
+  const note = server.seed("# Keep");
+  const session = await started();
+  await session.open(note.id);
+  const calls: string[] = [];
+  host.call = async (owner, call) => {
+    calls.push(call.kind);
+    if (call.kind === "trash") throw new Error("offline");
+    return server.call(owner, call);
+  };
+  expect(await session.moveToTrash(note.id)).toBe(false);
+  expect(calls).toEqual(["trash", "get"]);
+  expect(session.note?.id).toBe(note.id);
+  expect(session.trashUnconfirmed).toBe(note.id);
+  expect(session.notice).toBeNull();
+});
+
+test("a previous host's reply cannot settle a new move of the same note", async () => {
+  const note = server.seed("# Kept");
+  const session = await started();
+  await session.open(note.id);
+  const releases: (() => void)[] = [];
+  host.call = async (owner, call) => {
+    if (call.kind === "trash") {
+      const index = releases.length;
+      await new Promise<void>((resolve) => releases.push(resolve));
+      if (index === 0) return { profile: owner, response: { kind: "error", error: "read_only" } };
+    }
+    return server.call(owner, call);
+  };
+  const old = session.moveToTrash(note.id);
+  await settle();
+  session.stop();
+  await session.start();
+  const next = session.moveToTrash(note.id);
+  await settle();
+  releases[0]!();
+  expect(await old).toBe(false);
+  expect(releases).toHaveLength(2);
+  expect(session.trashPending(note.id)).toBe(true);
+  expect(session.trashUnconfirmed).toBeNull();
+  releases[1]!();
+  expect(await next).toBe(true);
+  expect(session.trashPending(note.id)).toBe(false);
+  expect(session.notice?.id).toBe(note.id);
+});
+
+test("a refused trash keeps the saved editor open and leaves the previous Undo available", async () => {
+  const prior = server.seed("# Earlier");
+  const kept = server.seed("# Draft");
+  const session = await started();
+  await session.moveToTrash(prior.id);
+  await session.open(kept.id);
+  const version = session.note?.version;
+  session.edit("# Draft\n\nLast edit");
+  host.call = async (owner, call) =>
+    call.kind === "trash"
+      ? { profile: owner, response: { kind: "error", error: "read_only" } }
+      : server.call(owner, call);
+  expect(await session.moveToTrash(kept.id)).toBe(false);
+  expect(session.note?.id).toBe(kept.id);
+  expect(session.note?.version).toBe(version);
+  expect(session.markdown).toBe("# Draft\n\nLast edit");
+  expect(server.notes.get(kept.id)?.markdown).toBe(session.markdown);
+  expect(session.notice?.id).toBe(prior.id);
+  await session.undo();
+  expect(server.notes.get(prior.id)?.summary.trashed).toBe(false);
+  session.edit("Still editable");
+  await session.flush();
+  expect(server.notes.get(kept.id)?.markdown).toBe("Still editable");
+});
+
+test("repeated Delete submits once and a late success leaves the next editor alone", async () => {
+  const a = server.seed("# A");
+  const b = server.seed("# B");
+  const session = await started();
+  await session.open(a.id);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let moves = 0;
+  host.call = async (owner, call) => {
+    if (call.kind === "trash") {
+      moves++;
+      await gate;
+    }
+    return server.call(owner, call);
+  };
+  const first = session.moveToTrash(a.id);
+  const again = session.moveToTrash(a.id);
+  await settle();
+  expect(moves).toBe(1);
+  expect(session.note?.id).toBe(a.id);
+  await session.open(b.id);
+  session.edit("# B\n\nDraft");
+  release();
+  expect(await first).toBe(true);
+  expect(await again).toBe(false);
+  expect(session.note?.id).toBe(b.id);
+  expect(session.markdown).toBe("# B\n\nDraft");
+  expect(session.saveState).toBe("unsaved");
+  expect(session.notice?.id).toBe(a.id);
+});
+
+test("a lost trash reply is checked against the file without repeating the move", async () => {
+  const note = server.seed("# Already moved");
+  const session = await started();
+  await session.open(note.id);
+  let moves = 0;
+  host.call = async (owner, call) => {
+    const reply = await server.call(owner, call);
+    if (call.kind !== "trash") return reply;
+    moves++;
+    throw new Error("reply lost");
+  };
+  expect(await session.moveToTrash(note.id)).toBe(true);
+  expect(moves).toBe(1);
+  expect(session.note).toBeNull();
+  expect(session.notice?.id).toBe(note.id);
+  await session.undo();
+  expect(server.notes.get(note.id)?.summary.trashed).toBe(false);
+});
+
+test("a reply for a different file cannot dismiss the requested note", async () => {
+  const note = server.seed("# Keep");
+  const other = server.seed("# Another", { trashed: true });
+  const session = await started();
+  await session.open(note.id);
+  host.call = async (owner, call) =>
+    call.kind === "trash"
+      ? { profile: owner, response: { kind: "applied", request_id: "", summary: other } }
+      : server.call(owner, call);
+  expect(await session.moveToTrash(note.id)).toBe(false);
+  expect(session.note?.id).toBe(note.id);
+  expect(session.notice).toBeNull();
+});
+
 test("hiding the host saves pending text before letting go", async () => {
   const session = await started();
   const note = server.seed("# Hidden\n");
