@@ -30,15 +30,23 @@
     title={m.pref_downloads_path()}
     description={session.preferences?.directory
       ? displayDirectory(session.preferences.directory)
-      : session.preferences || session.error
+      : session.preferences
         ? m.download_default_directory()
-        : m.download_settings_loading()}
+        : session.error
+          ? undefined
+          : m.download_settings_loading()}
   >
-    <Button
-      disabled={session.busy || !session.preferences || !session.supported}
-      onclick={() => void session.perform({ kind: "choose_directory" })}
-      >{m.settings_choose_folder()}</Button
-    >
+    {#if !session.preferences && session.error && session.error !== "unsupported"}
+      <Button disabled={session.busy} onclick={() => void session.perform({ kind: "preferences" })}
+        >{m.surface_retry()}</Button
+      >
+    {:else}
+      <Button
+        disabled={session.busy || !session.preferences || !session.supported}
+        onclick={() => void session.perform({ kind: "choose_directory" })}
+        >{m.settings_choose_folder()}</Button
+      >
+    {/if}
   </SettingsRow>
   <SettingsRow
     settingId="downloads.ask"

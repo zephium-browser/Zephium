@@ -431,6 +431,42 @@ const base: DownloadView = {
   insecure: false,
 };
 
+test("retrying a failed older page keeps the loaded downloads and the cursor", async () => {
+  const profile = "00000000000000000000000001";
+  const first = { ...base, filename: "recent.zip" };
+  const middle = { ...base, id: "00000000000000000000000006", filename: "middle.zip" };
+  const last = { ...base, id: "00000000000000000000000005", filename: "old.zip" };
+  const pageOf = (item: DownloadView, next: string | null) => ({
+    kind: "page",
+    entries: [item],
+    next,
+    supported: true,
+    cleanup: { running: false, error: null },
+  });
+  native.call
+    .mockReset()
+    .mockResolvedValueOnce(pageOf(first, first.id))
+    .mockResolvedValueOnce(pageOf(middle, middle.id))
+    .mockRejectedValueOnce(new Error("download history unavailable"))
+    .mockResolvedValueOnce(pageOf(last, null));
+  const screen = await render(DownloadsList, { profile });
+  const more = screen.getByRole("button", { name: "Load more" });
+  await more.click();
+  await expect.element(screen.getByText(middle.filename, { exact: true })).toBeVisible();
+  await more.click();
+  await screen.getByRole("button", { name: "Try again" }).click();
+  await expect.element(screen.getByText(last.filename, { exact: true })).toBeVisible();
+  expect(native.call).toHaveBeenLastCalledWith(profile, {
+    kind: "list",
+    before: middle.id,
+    limit: 50,
+  });
+  await expect.element(screen.getByText(first.filename, { exact: true })).toBeVisible();
+  await expect.element(screen.getByText(middle.filename, { exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+  await screen.unmount();
+});
+
 test("a receiving download can be paused and then resumed, and a pause is not shown as a problem", async () => {
   const profile = "00000000000000000000000001";
   serving({ ...base, filename: "movie.mp4" }, (call) =>

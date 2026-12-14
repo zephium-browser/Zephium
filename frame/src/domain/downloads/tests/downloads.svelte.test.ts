@@ -110,6 +110,111 @@ test.each([false, true])(
   },
 );
 
+test("a lost history reply releases Load more and cannot undo a successful retry", async () => {
+  const { DownloadSession } = await import("../downloads.svelte");
+  const session = new DownloadSession(profile);
+  const old = deferred();
+  const older = { ...entry, id: "00000000000000000000000001" };
+  const page = {
+    kind: "page",
+    supported: true,
+    entries: [entry],
+    next: entry.id,
+    cleanup: { running: false, error: null },
+  } as const;
+  host.call
+    .mockResolvedValueOnce(page)
+    .mockReturnValueOnce(old.promise)
+    .mockResolvedValueOnce({ ...page, entries: [older], next: null });
+  vi.useFakeTimers();
+  try {
+    await session.start();
+    const waiting = session.reload(true);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(session.loading).toBe(false);
+    await waiting;
+    expect(session.error).toBe("unavailable");
+    expect(session.entries).toEqual([entry]);
+    await session.retry();
+    expect(host.call).toHaveBeenLastCalledWith(profile, {
+      kind: "list",
+      before: entry.id,
+      limit: 50,
+    });
+    old.resolve({ ...page, entries: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.entries).toEqual([entry, older]);
+    expect(session.error).toBeNull();
+    expect(session.next).toBeNull();
+  } finally {
+    session.stop();
+    old.resolve({ kind: "error", error: "unavailable" });
+    vi.useRealTimers();
+  }
+});
+
+test("a preferences read can time out but the system folder picker stays interactive", async () => {
+  const { DownloadSession } = await import("../downloads.svelte");
+  const session = new DownloadSession(profile);
+  const lost = deferred();
+  const dialog = deferred();
+  host.call.mockReturnValueOnce(lost.promise).mockReturnValueOnce(dialog.promise);
+  vi.useFakeTimers();
+  try {
+    const read = session.perform({ kind: "preferences" });
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(session.busy).toBe(false);
+    await read;
+    expect(session.error).toBe("unavailable");
+    const choosing = session.perform({ kind: "choose_directory" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(session.busy).toBe(true);
+    dialog.resolve({ kind: "error", error: "cancelled" });
+    await choosing;
+    lost.resolve({
+      kind: "preferences",
+      preferences: { directory: "/Old", ask_destination: true },
+      supported: true,
+      site_downloads_require_confirmation: false,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.preferences).toBeNull();
+    expect(session.error).toBeNull();
+    expect(host.call).toHaveBeenCalledTimes(2);
+  } finally {
+    session.stop();
+    lost.resolve({ kind: "error", error: "unavailable" });
+    dialog.resolve({ kind: "error", error: "cancelled" });
+    vi.useRealTimers();
+  }
+});
+
+test.each([
+  { kind: "error", error: "cancelled" },
+  { kind: "preferences" },
+  { kind: "preferences", preferences: { directory: 5, ask_destination: true } },
+])("an incomplete or cancelled folder read stays retryable (%j)", async (reply) => {
+  const { DownloadSession } = await import("../downloads.svelte");
+  const session = new DownloadSession(profile);
+  host.call.mockResolvedValueOnce(reply);
+  await session.perform({ kind: "preferences" });
+  expect(session.preferences).toBeNull();
+  expect(session.error).toBe("unavailable");
+  expect(session.busy).toBe(false);
+});
+
+test("an unrelated reply cannot count as a successful history or folder read", async () => {
+  const { DownloadSession } = await import("../downloads.svelte");
+  const session = new DownloadSession(profile);
+  host.call.mockResolvedValue({ kind: "accepted" });
+  await session.reload();
+  expect(session.error).toBe("unavailable");
+  expect(session.loading).toBe(false);
+  await session.perform({ kind: "preferences" });
+  expect(session.error).toBe("unavailable");
+  expect(session.busy).toBe(false);
+});
+
 test("loading an older page cannot exceed the history limit", async () => {
   const { DownloadSession } = await import("../downloads.svelte");
   const session = new DownloadSession(profile);
