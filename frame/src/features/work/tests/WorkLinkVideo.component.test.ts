@@ -259,16 +259,21 @@ test.each([
 test("the link form reports invalid input before sending a canvas edit", async () => {
   const { screen, environment } = await workspace(true);
   try {
+    vi.spyOn(environment, "flushView").mockResolvedValue(true);
     const edit = vi.spyOn(environment, "edit").mockResolvedValue(false);
     await screen.getByRole("button", { name: "Add to canvas", exact: true }).first().click();
     await page.getByRole("button", { name: "Links", exact: true }).click();
     const field = page.getByPlaceholder("Paste a link");
     const error = page.getByText("That link could not be added.");
+    const limit = "https://example.com/".padEnd(4096, "a");
     for (const input of [
       "not a url",
       "https://not%20a%20url",
       "example.com:90000",
       "mailto:reader@example.com",
+      "http://example.com/",
+      "https://example.com/#section",
+      limit + "a",
     ]) {
       await field.fill(input);
       await expect.element(error).not.toBeInTheDocument();
@@ -277,6 +282,10 @@ test("the link form reports invalid input before sending a canvas edit", async (
       await expect.element(field).toHaveValue(input);
       expect(edit).not.toHaveBeenCalled();
     }
+    await field.fill(limit);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => edit.mock.calls.length).toBe(1);
+    expect(edit.mock.calls[0]![0]).toMatchObject({ reference: { url: limit } });
   } finally {
     await screen.unmount();
     environment.dispose();
