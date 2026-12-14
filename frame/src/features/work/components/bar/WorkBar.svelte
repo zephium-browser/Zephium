@@ -4,6 +4,7 @@
   import { keymap } from "$domain/keymap";
   import { uiCommands } from "$domain/ui-commands";
   import { acceleratorKeys } from "$shared/lib/accelerator";
+  import { isComposing } from "$shared/lib/keyboard";
   import { IS_MAC } from "$shared/platform";
   import { ArrowUp02Icon, Mic01Icon } from "../../lib/icons";
   import * as m from "$shared/i18n/messages";
@@ -159,7 +160,7 @@
     return keys.length ? `${m.voice_start()} (${keys.join(IS_MAC ? "" : "+")})` : m.voice_start();
   });
   function keydown(event: KeyboardEvent) {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey && !isComposing(event)) {
       event.preventDefault();
       submit();
     }
@@ -211,13 +212,7 @@
         </div>
       </div>
     {/if}
-    <form
-      class="field"
-      onsubmit={(event) => {
-        event.preventDefault();
-        submit();
-      }}
-    >
+    <div class="field">
       {#if dictating}<div class="row">
           {#await loadVoice() then view}<view.default
               bind:this={voice}
@@ -233,6 +228,7 @@
         <label class="sr-only" for={id}>{placeholder}</label>
         <textarea
           {id}
+          form={`${id}-request`}
           bind:this={textarea}
           bind:value
           rows="1"
@@ -244,7 +240,16 @@
           {#if trailing && engaged}{@render trailing()}
           {:else if model && engaged}<span class="model" title={m.work_bar_model()}>{model}</span
             >{/if}
-          <div class="action" data-send={writing}>
+          <!-- The attachment picker has forms of its own. Only the textarea and Send share this one. -->
+          <form
+            id={`${id}-request`}
+            class="action"
+            data-send={writing}
+            onsubmit={(event) => {
+              event.preventDefault();
+              submit();
+            }}
+          >
             <button
               type="button"
               class="mic"
@@ -265,10 +270,10 @@
             >
               <Icon icon={ArrowUp02Icon} size={16} strokeWidth={2.2} />
             </button>
-          </div>
+          </form>
         </div>
       </div>
-    </form>
+    </div>
     <svg class="edge" aria-hidden="true">
       <defs>
         <linearGradient id="{id}-edge" x1="0" y1="0" x2="0" y2="1">
