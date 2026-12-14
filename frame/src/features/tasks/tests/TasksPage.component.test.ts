@@ -54,7 +54,7 @@ async function setup(scope: "today" | "all" = "today") {
 test("full page opens the selected task from board and preserves editing", async () => {
   await page.viewport(1440, 900);
   document.documentElement.dataset.theme = "dark";
-  const { screen, server } = await setup();
+  const { screen, server, session } = await setup();
   await page.screenshot({ path: "../../../../../target/tasks-qa/page-list-dark.png" });
   // Date views hold open tasks only, so the board is offered where Done can fill.
   expect(screen.container.querySelector("[role=radiogroup]")).toBeNull();
@@ -66,17 +66,18 @@ test("full page opens the selected task from board and preserves editing", async
   await expect
     .element(screen.getByRole("textbox", { name: "Rename", exact: true }))
     .toHaveValue("Review the browser task experience");
-  await screen
-    .getByRole("textbox", { name: "Description", exact: true })
-    .fill("Check narrow panels, keyboard navigation, and recovery after failed saves.");
-  await expect
-    .poll(() =>
-      [...server.records.values()].some(
-        (r) =>
-          r.draft.content.kind === "task" && r.draft.content.description.startsWith("Check narrow"),
-      ),
-    )
-    .toBe(true);
+  const id = session.selectedId!;
+  const stored = () => server.records.get(id)?.draft.content;
+  const description = "Check narrow panels, keyboard navigation, and recovery after failed saves.";
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await screen.getByRole("textbox", { name: "Description", exact: true }).fill(description);
+    expect(stored()).toMatchObject({ kind: "task", description: "" });
+    await vi.advanceTimersByTimeAsync(1000);
+  } finally {
+    vi.useRealTimers();
+  }
+  await expect.poll(stored).toMatchObject({ kind: "task", description });
   await page.screenshot({ path: "../../../../../target/tasks-qa/page-dark.png" });
   await screen.getByRole("button", { name: "Close task details" }).click();
   await expect
