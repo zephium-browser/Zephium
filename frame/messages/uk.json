@@ -1434,6 +1434,8 @@
   "note_code_block": "Блок коду",
   "note_divider": "Розділювач",
   "note_check": "Відмічено",
+  "note_image": "Зображення",
+  "note_image_paste_failed": "Не вдалося вставити зображення. Спробуйте PNG меншого розміру.",
   "note_markdown_kept": "Збережено як Markdown",
   "note_document": "Нотатка",
   "note_reveal_explorer": "Показати в Провіднику файлів",

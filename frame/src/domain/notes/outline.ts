@@ -35,16 +35,23 @@ function emphasis(text: string, tail: string): string {
 }
 
 function plain(line: string): string {
-  // A destination can extend beyond the preview. Skip it before looking
-  // for closing underscores so the URL cannot supply a delimiter.
-  let end = 4 * PREVIEW_CHARS;
-  const clipped = line.slice(0, end);
-  const text = clipped.replace(/!?\[([^[\]]*)\]\([^)]*$/u, (match, label: string) => {
-    const close = line.indexOf(")", end);
-    if (close === -1) return match;
+  // A destination may be larger than the preview (e.g. an embedded image).
+  // Skip it without losing the caption that follows it on the same line.
+  const limit = 4 * PREVIEW_CHARS;
+  let end = 0;
+  let text = "";
+  while (end < line.length && text.length < limit) {
+    const clipped = line.slice(end, end + limit - text.length);
+    end += clipped.length;
+    const link = /!?\[([^[\]]*)\]\([^)]*$/u.exec(clipped);
+    const close = link ? line.indexOf(")", end) : -1;
+    if (!link || close < 0) {
+      text += clipped;
+      break;
+    }
+    text += clipped.slice(0, link.index) + link[1]!;
     end = close + 1;
-    return label;
-  });
+  }
   return emphasis(
     text
       .replace(

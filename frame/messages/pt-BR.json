@@ -1434,6 +1434,8 @@
   "note_code_block": "Bloco de código",
   "note_divider": "Divisor",
   "note_check": "Marcado",
+  "note_image": "Imagem",
+  "note_image_paste_failed": "Não foi possível colar a imagem. Tente um PNG menor.",
   "note_markdown_kept": "Mantido como Markdown",
   "note_document": "Nota",
   "note_reveal_explorer": "Mostrar no Explorador de Arquivos",

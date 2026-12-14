@@ -1434,6 +1434,8 @@
   "note_code_block": "Codeblock",
   "note_divider": "Trennlinie",
   "note_check": "Abgehakt",
+  "note_image": "Bild",
+  "note_image_paste_failed": "Das Bild konnte nicht eingefügt werden. Versuche es mit einer kleineren PNG-Datei.",
   "note_markdown_kept": "Als Markdown belassen",
   "note_document": "Notiz",
   "note_reveal_explorer": "Im Explorer anzeigen",

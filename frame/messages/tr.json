@@ -1434,6 +1434,8 @@
   "note_code_block": "Kod bloğu",
   "note_divider": "Ayırıcı",
   "note_check": "İşaretli",
+  "note_image": "Görsel",
+  "note_image_paste_failed": "Görsel yapıştırılamadı. Daha küçük bir PNG dosyası deneyin.",
   "note_markdown_kept": "Markdown olarak tutuldu",
   "note_document": "Not",
   "note_reveal_explorer": "Dosya Gezgini'nde göster",

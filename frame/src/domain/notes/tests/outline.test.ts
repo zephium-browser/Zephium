@@ -52,6 +52,20 @@ test("heading emphasis preserves identifiers, long link labels and literal runs"
   expect(outline("# [Guide](https://example.test/" + "a".repeat(800) + ")").heading).toBe("Guide");
 });
 
+test("live titles and previews keep the words after inline pictures", () => {
+  const png = "data:image/png;base64," + "A".repeat(32_768);
+  expect(outline(`# ![](${png})Trip\n\nSee ![map](${png}) and ![key](${png}) _here_.`)).toEqual({
+    heading: "Trip",
+    preview: "See map and key here.",
+  });
+});
+
+test("a missing closing parenthesis leaves the Markdown as text", () => {
+  expect(outline("![photo](unfinished" + "a".repeat(800)).preview).toMatch(
+    /^!\[photo\]\(unfinished/u,
+  );
+});
+
 test("the preview can close emphasis beyond its cleanup limit", () => {
   const body = "a".repeat(719);
   const preview = (text: string) => outline("# Title\n\n" + text).preview;

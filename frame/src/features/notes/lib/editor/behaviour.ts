@@ -134,7 +134,7 @@ function looksLikeMarkdown(text: string): boolean {
   );
 }
 
-function markdownSlice(schema: Schema, text: string): Slice | null {
+export function markdownSlice(schema: Schema, text: string): Slice | null {
   try {
     const doc = schema.nodeFromJSON(new MarkdownDocument(text).json);
     // A single paragraph pastes into the line it lands on rather than as a block.

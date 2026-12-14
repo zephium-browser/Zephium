@@ -1434,6 +1434,8 @@
   "note_code_block": "Blocco di codice",
   "note_divider": "Separatore",
   "note_check": "Spuntata",
+  "note_image": "Immagine",
+  "note_image_paste_failed": "Impossibile incollare l’immagine. Prova con un PNG più piccolo.",
   "note_markdown_kept": "Mantenuto come Markdown",
   "note_document": "Nota",
   "note_reveal_explorer": "Mostra in Esplora file",

@@ -1434,6 +1434,8 @@
   "note_code_block": "코드 블록",
   "note_divider": "구분선",
   "note_check": "체크됨",
+  "note_image": "이미지",
+  "note_image_paste_failed": "이미지를 붙여넣을 수 없습니다. 더 작은 PNG 파일로 시도해 보세요.",
   "note_markdown_kept": "Markdown으로 보관됨",
   "note_document": "메모",
   "note_reveal_explorer": "파일 탐색기에서 보기",

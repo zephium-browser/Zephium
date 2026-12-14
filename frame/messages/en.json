@@ -1463,6 +1463,8 @@
   "note_code_block": "Code Block",
   "note_divider": "Divider",
   "note_check": "Checked",
+  "note_image": "Image",
+  "note_image_paste_failed": "Couldn’t paste this image. Try a smaller PNG.",
   "note_markdown_kept": "Kept as Markdown",
   "note_document": "Note",
   "note_reveal_explorer": "Show in File Explorer",
