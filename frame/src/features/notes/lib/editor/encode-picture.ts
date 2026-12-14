@@ -1,5 +1,4 @@
-export const IMAGE_BYTES = 512 * 1024;
-export const LONG_EDGE = 1024;
+import { LONG_EDGE } from "$shared/lib/note-picture";
 
 export type EncodedPicture = Blob | "size" | null;
 

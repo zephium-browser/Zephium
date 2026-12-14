@@ -1,7 +1,7 @@
 import type { Node } from "@tiptap/pm/model";
 import type { NodeView, NodeViewConstructor } from "@tiptap/pm/view";
 import { lex } from "../markdown/lexer";
-import { embeddedPicture } from "./pictures";
+import { embeddedPicture } from "$shared/lib/note-picture";
 
 type Labels = { check: string; kept: string; image: string };
 

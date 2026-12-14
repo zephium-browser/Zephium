@@ -1,29 +1,4 @@
-/** Bound the raster before giving either clipboard or note bytes to a decoder. */
-export function staticPng(bytes: Uint8Array, limit: number) {
-  if (bytes.length < 33) return false;
-  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (
-    data.getUint32(0) !== 0x89504e47 ||
-    data.getUint32(4) !== 0x0d0a1a0a ||
-    data.getUint32(8) !== 13 ||
-    data.getUint32(12) !== 0x49484452
-  )
-    return false;
-  const width = data.getUint32(16);
-  const height = data.getUint32(20);
-  if (!width || !height || width > limit || height > limit) return false;
-  let pixels = false;
-  for (let at = 33; at + 12 <= bytes.length;) {
-    const length = data.getUint32(at);
-    if (length > bytes.length - at - 12) return false;
-    const type = data.getUint32(at + 4);
-    if (type === 0x6163544c) return false; // acTL, animated PNG
-    if (type === 0x49444154 && length) pixels = true; // IDAT
-    if (type === 0x49454e44) return pixels && !length && at + 12 === bytes.length; // IEND
-    at += 12 + length;
-  }
-  return false;
-}
+import { staticPng } from "$shared/lib/note-picture";
 
 /** Read dimensions from a sequential or progressive JPEG frame, past any metadata. */
 function jpeg(bytes: Uint8Array, limit: number) {

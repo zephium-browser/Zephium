@@ -3,31 +3,11 @@ import type { Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { MarkdownDocument } from "../markdown/document";
 import { markdownSlice } from "./behaviour";
-import { type EncodedPicture, encodePicture, IMAGE_BYTES, LONG_EDGE } from "./encode-picture";
-import { pictureHeaders, staticPng } from "./picture-header";
+import { type EncodedPicture, encodePicture } from "./encode-picture";
+import { pictureHeaders } from "./picture-header";
+import { IMAGE_BYTES, NOTE_BYTES } from "$shared/lib/note-picture";
 
-// A note is one Markdown file. The native limit covers the entire UTF-8 file,
-// including the base64 expansion (zephium-core/src/notes.rs).
-const NOTE_BYTES = 1024 * 1024;
 const PREFIX = "data:image/png;base64,";
-
-/** Only inline PNG data can render. Local paths and remote Markdown images stay literal. */
-export function embeddedPicture(source: string) {
-  if (!source.startsWith("![") || source.length > NOTE_BYTES) return null;
-  const match =
-    /^!\[([^\]\r\n]{0,200})\]\((data:image\/png;base64,([A-Za-z0-9+/]+={0,2}))\)$/u.exec(source);
-  if (!match || match[3]!.length > Math.ceil(IMAGE_BYTES / 3) * 4) return null;
-  try {
-    const raw = atob(match[3]!);
-    if (raw.length > IMAGE_BYTES) return null;
-    const bytes = new Uint8Array(raw.length);
-    for (let i = 0; i < bytes.length; i++) bytes[i] = raw.charCodeAt(i);
-    if (staticPng(bytes, LONG_EDGE)) return { alt: match[1]!, src: match[2]! };
-  } catch {
-    // Invalid base64 is still the person's Markdown.
-  }
-  return null;
-}
 
 function readData(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {

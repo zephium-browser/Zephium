@@ -105,7 +105,7 @@
     fileEvidence,
     viewPlacements,
   } from "../lib/project-environment";
-  import { canvasOpenTasks, canvasProbe } from "../lib/canvas-context";
+  import { canvasNoteCover, canvasOpenTasks, canvasProbe } from "../lib/canvas-context";
   import {
     environmentRequests,
     requestDress,
@@ -148,6 +148,7 @@
     onnewtab: () => void;
   } = $props();
   const context = untrack(() => new WorkEnvironmentContext(session.profile));
+  setContext(canvasNoteCover, (id: string) => context.noteCovers.get(id));
   const draftSession = untrack(() => workSession(session.profile));
   onMount(() => {
     void context.start();

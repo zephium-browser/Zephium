@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { getContext } from "svelte";
+  import type { NotePicture } from "$shared/lib/note-picture";
+  import { canvasNoteCover } from "../../lib/canvas-context";
   import CardFrame from "./CardFrame.svelte";
   import { Note01Icon } from "../../lib/icons";
   import type { CanvasItem } from "../../lib/canvas-model";
@@ -6,6 +9,8 @@
   import * as m from "$shared/i18n/messages";
   /** One of the person's notes on the canvas: a sheet in its own soft hue, its title and first words. */
   let { item, selected }: { item: CanvasItem; selected: boolean } = $props();
+  const coverFor = getContext<(id: string) => NotePicture | undefined>(canvasNoteCover);
+  const cover = $derived(item.note && !item.unavailable ? coverFor?.(item.note.id) : undefined);
   const updated = $derived.by(() => {
     // Notes say when as milliseconds since the epoch, in decimal.
     const date = new Date(/^\d+$/u.test(item.detail) ? Number(item.detail) : item.detail);
@@ -34,6 +39,20 @@
     style:--note-ink="var(--color-soft-{hue}-ink)"
   >
     <h3>{item.title}</h3>
+    {#if cover}
+      {#key cover}
+        <img
+          src={cover.src}
+          alt={cover.alt || m.note_image()}
+          draggable="false"
+          decoding="async"
+          loading="lazy"
+          onerror={(event) => {
+            event.currentTarget.setAttribute("hidden", "");
+          }}
+        />
+      {/key}
+    {/if}
     {#if item.note.preview}<p>{item.note.preview}</p>{/if}
     <footer>
       <span class="when">{updated}</span>
@@ -102,6 +121,15 @@
     line-clamp: 2;
   }
 
+  img {
+    flex: 1 1 0;
+    inline-size: 100%;
+    min-block-size: 0;
+    border-radius: var(--radius-control);
+    object-fit: contain;
+    pointer-events: none;
+  }
+
   p {
     display: -webkit-box;
     margin: 0;
@@ -112,6 +140,11 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 4;
     line-clamp: 4;
+  }
+
+  img:not([hidden]) + p {
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
   }
 
   footer {
