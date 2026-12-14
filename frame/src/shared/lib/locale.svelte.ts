@@ -26,12 +26,20 @@ const translated = (tag: string) => tag === baseLocale || loaders.has(tag);
 
 /** The first of the system's languages this build is translated into. */
 export function systemLocale(): string {
-  for (const raw of navigator.languages ?? [navigator.language]) {
-    // Apple names Chinese by script; the dictionaries are named by region.
-    const tag = raw.replace(/^zh-Hant\b.*/iu, "zh-TW").replace(/^zh-Hans\b.*/iu, "zh-CN");
-    if (translated(tag)) return tag;
-    const base = tag.split("-")[0];
-    if (base && translated(base)) return base;
+  const ids = interfaceLanguages();
+  const preferred = navigator.languages?.length ? navigator.languages : [navigator.language];
+  for (const raw of preferred) {
+    if (!raw) continue;
+    // Try the region before falling back to the base language or the next choice.
+    const parts = raw.toLowerCase().split(/[-_]/u);
+    while (parts.length) {
+      const tag = parts.join("-");
+      if (tag === "zh-hant") return "zh-TW";
+      if (tag === "zh-hans") return "zh-CN";
+      const id = ids.find((candidate) => candidate.toLowerCase() === tag);
+      if (id) return id;
+      parts.pop();
+    }
   }
   return baseLocale;
 }

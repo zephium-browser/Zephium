@@ -13,13 +13,14 @@
   import ShortcutField from "../ShortcutField.svelte";
   import { commandTitle, keymapSections } from "../../lib/keymap-model";
 
-  type Notice = { id: string; text: string; replace?: string };
+  type Notice = { id: string | null; text: string; replace?: string };
 
   let sections = $derived(keymapSections(keymap.all(), preferences.commandOffered));
   let anyCustomized = $derived(keymap.all().some((entry) => entry.customized));
   let recordingId = $state<string | null>(null);
   let held = $state<string[]>([]);
   let notice = $state<Notice | null>(null);
+  let saving = $state(false);
 
   function titleOf(id: string) {
     const entry = keymap.all().find((candidate) => candidate.id === id);
@@ -48,17 +49,33 @@
   }
 
   async function bind(id: string, accelerator: string | null, replace = false) {
-    const outcome = await keymap.bind(id, accelerator, replace);
-    const problem = explain(outcome, accelerator);
-    notice = problem ? { id, ...problem } : null;
+    if (saving) return;
+    saving = true;
+    try {
+      const outcome = await keymap.bind(id, accelerator, replace);
+      const problem = explain(outcome, accelerator);
+      notice = problem ? { id, ...problem } : null;
+    } finally {
+      saving = false;
+    }
   }
 
   async function reset(id: string | null) {
+    if (saving) return;
+    end();
     notice = null;
-    if (!(await keymap.reset(id))) notice = id ? { id, text: m.keymap_failed() } : null;
+    saving = true;
+    try {
+      if (!(await keymap.reset(id))) {
+        notice = { id, text: id === null ? m.keymap_restore_failed() : m.keymap_failed() };
+      }
+    } finally {
+      saving = false;
+    }
   }
 
   function begin(id: string) {
+    if (saving) return;
     notice = null;
     held = [];
     recordingId = id;
@@ -136,13 +153,16 @@
           {#if replace !== undefined && !recording}<Button
               variant="secondary"
               size="compact"
+              disabled={saving}
               onclick={() => void bind(entry.id, replace, true)}>{m.keymap_replace()}</Button
             >{:else if entry.customized && !recording}<Button
               variant="ghost"
               size="compact"
+              disabled={saving}
               onclick={() => void reset(entry.id)}>{m.keymap_reset()}</Button
             >{/if}
           <ShortcutField
+            disabled={saving}
             keys={entry.accelerator ? acceleratorKeys(entry.accelerator, IS_MAC) : []}
             {held}
             {recording}
@@ -160,11 +180,12 @@
 {#if sections.length > 0}
   <!-- Out of the cards, like a system Restore Defaults: present, never loud. -->
   <div class="restore">
+    {#if notice?.id === null}<span role="alert">{notice.text}</span>{/if}
     <Button
       size="compact"
       variant="ghost"
       title={m.keymap_reset_all_help()}
-      disabled={!anyCustomized}
+      disabled={saving || !anyCustomized}
       onclick={() => void reset(null)}>{m.keymap_reset_all()}</Button
     >
   </div>
@@ -177,7 +198,15 @@
   .restore {
     display: flex;
     justify-content: flex-end;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
     margin: -22px 0 34px;
+  }
+
+  .restore [role="alert"] {
+    color: var(--color-danger);
+    font-size: var(--text-label);
   }
 
   .shortcut {

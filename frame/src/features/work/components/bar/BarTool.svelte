@@ -39,6 +39,7 @@
     onclick?: () => void;
   } = $props();
   let button = $state<HTMLElement | null>(null);
+  let panel = $state<HTMLElement | null>(null);
   /** The panel stands above the sheet the tool is on, whatever height the field has grown to. */
   const sheet = $derived(button?.closest<HTMLElement>(".surface") ?? undefined);
   /** The icon turns in only when it changes, never as the bar first draws. */
@@ -82,6 +83,14 @@
       {#snippet child({ props })}{@render face(props)}{/snippet}
     </Popover.Trigger>
     <Popover.Content
+      bind:ref={panel}
+      onOpenAutoFocus={(event) => {
+        const search = panel?.querySelector<HTMLInputElement>('input[type="search"]');
+        if (!search) return;
+        // A delayed focus on the first checkbox can take keystrokes away from search.
+        event.preventDefault();
+        if (!panel?.contains(document.activeElement)) search.focus({ preventScroll: true });
+      }}
       class={["work-popover", "ui-shine-sheet", wide && "work-popover-wide"]
         .filter(Boolean)
         .join(" ")}
