@@ -394,6 +394,12 @@ impl std::fmt::Debug for WorkAdmittedContext {
     }
 }
 
+/// A pair of backslashes escapes itself, leaving the following marker active.
+fn escapes_next(text: &str) -> bool {
+    let slashes = text.bytes().rev().take_while(|&b| b == b'\\').count();
+    !slashes.is_multiple_of(2)
+}
+
 /// Keep a note's words in Work's text budget. Only match the inline PNG form
 /// used by Notes. Never decode the image or follow a destination.
 pub fn note_text(markdown: &str) -> Cow<'_, str> {
@@ -409,6 +415,10 @@ pub fn note_text(markdown: &str) -> Cow<'_, str> {
             continue;
         };
         if alt.contains([']', '\r', '\n']) || alt.encode_utf16().count() > MAX_ALT {
+            continue;
+        }
+        let open = close - alt.len() - 2;
+        if escapes_next(&markdown[..open]) || escapes_next(alt) {
             continue;
         }
         let start = close + DESTINATION.len();
@@ -436,7 +446,7 @@ pub fn note_text(markdown: &str) -> Cow<'_, str> {
         if !data[..size].ends_with(trailer) || !data[size..].starts_with(end) {
             continue;
         }
-        output.push_str(&markdown[copied..close - alt.len() - 2]);
+        output.push_str(&markdown[copied..open]);
         output.push_str("[image omitted");
         if !alt.is_empty() {
             output.push_str(" (");
@@ -685,6 +695,16 @@ mod tests {
         .unwrap();
         assert_eq!(admitted.bodies[0].text, literal);
         assert!(!admitted.disclosure.items[0].truncated);
+    }
+
+    #[test]
+    fn escaped_bangs_and_brackets_keep_the_literal_destination() {
+        for slashes in ["\\", "\\\\\\"] {
+            let text = format!("{slashes}![a]({PIXEL}) ![b{slashes}]({PIXEL})");
+            assert_eq!(note_text(&text), text.as_str());
+        }
+        let text = format!(r"\\![cat\\]({PIXEL})");
+        assert_eq!(note_text(&text), r"\\[image omitted (cat\\)]");
     }
 
     #[test]
