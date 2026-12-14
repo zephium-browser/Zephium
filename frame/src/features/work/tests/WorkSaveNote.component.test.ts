@@ -115,6 +115,44 @@ function refuseOneWrite(notes: Awaited<ReturnType<typeof workspace>>["notes"]) {
   });
 }
 
+test.each(["Blocks", "Notes"])(
+  "Back keeps %s open when a new note finishes saving",
+  async (view) => {
+    const { screen, environment, editor, notes, close } = await workspace();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      const add = vi.spyOn(environment, "edit").mockResolvedValue(false);
+      const button = await newNoteButton(screen);
+      native.note.mockImplementation(async (profile: string, call: NoteCall) => {
+        const result = await notes.call(profile, call);
+        if (call.kind === "create") await pending;
+        return result;
+      });
+      button.click();
+      await expect.poll(() => notes.notes.size).toBe(1);
+      screen.container.querySelector<HTMLButtonElement>(".note-panel .back")!.click();
+      const note = page.getByRole("button", { name: /^Note/u });
+      await expect.element(note).toBeVisible();
+      if (view === "Notes") await note.click();
+
+      release();
+      expect(await editor.flush()).toBe(true);
+      await new Promise(requestAnimationFrame);
+      expect(editor.note?.id).toBeTruthy();
+      expect(add).not.toHaveBeenCalled();
+      const current =
+        view === "Blocks" ? note : screen.getByRole("button", { name: "New note", exact: true });
+      await expect.element(current).toBeEnabled();
+    } finally {
+      release();
+      await close();
+    }
+  },
+);
+
 test("New note cannot place an older note when leaving its editor needs a retry", async () => {
   const { screen, environment, editor, notes, close } = await workspace();
   try {
@@ -126,7 +164,7 @@ test("New note cannot place an older note when leaving its editor needs a retry"
     editor.edit("# Previous\n\nStill mine.");
     button.click();
     await expect
-      .element(screen.getByText("Couldn’t confirm the note was saved. Try again."))
+      .element(screen.getByText("Couldn’t confirm the save. Check Notes before trying again."))
       .toBeVisible();
     expect(add).not.toHaveBeenCalled();
     expect(editor.note?.id).toBe(previous.id);
@@ -162,7 +200,7 @@ test("a retried New note places the original file if the first reply went missin
     button.click();
     button.click();
     await expect
-      .element(screen.getByText("Couldn’t confirm the note was saved. Try again."))
+      .element(screen.getByText("Couldn’t confirm the save. Check Notes before trying again."))
       .toBeVisible();
     expect(add).not.toHaveBeenCalled();
     // A background retry gets the receipt before the user tries again.
