@@ -98,6 +98,40 @@ test("only a frameless window draws its own minimize and close", async () => {
   expect(onAction.mock.calls).toEqual([["minimize"], ["close"]]);
 });
 
+test.each(["controls", "lights"] as const)(
+  "the %s toolbar fits the minimum mini window width",
+  async (frame) => {
+    const page = { ...tab, title: "A long page title ".repeat(20) };
+    const onAction = vi.fn();
+    const onSpaceMenu = vi.fn();
+    const screen = await render(MiniToolbar, {
+      ...props(),
+      tab: page,
+      spaces: 2,
+      frame,
+      onAction,
+      onSpaceMenu,
+    });
+    // MINI_WINDOW_MIN_SIZE.width and MINI_TOOLBAR_HEIGHT in the native shell.
+    screen.container.style.cssText = "width:360px;height:40px;overflow:hidden";
+    const bar = screen.container.querySelector("header")!;
+    expect(bar.clientWidth).toBe(360);
+    expect(bar.scrollWidth).toBeLessThanOrEqual(bar.clientWidth);
+    expect(nativeCheck(screen.container, page)).toBe(true);
+    await screen.getByRole("button", { name: "Open in Zephium" }).click();
+    await screen.getByRole("button", { name: "Choose a space" }).click();
+    expect(onSpaceMenu).toHaveBeenCalledOnce();
+    expect(onAction).toHaveBeenCalledExactlyOnceWith("open_in_main");
+    if (frame === "controls") {
+      await screen.getByRole("button", { name: "Close" }).click();
+      expect(onAction).toHaveBeenLastCalledWith("close");
+    }
+
+    screen.container.style.width = "760px";
+    await expect.element(screen.getByText("Open in Zephium", { exact: true })).toBeVisible();
+  },
+);
+
 test("a loading page shows a progress line, and nothing once it loaded", async () => {
   const loading = await render(MiniToolbar, { ...props(), tab: { ...tab, loading: true } });
   await expect.element(loading.getByRole("progressbar")).toBeInTheDocument();
