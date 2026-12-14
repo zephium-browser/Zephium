@@ -186,8 +186,17 @@ test("native completion replaces cancellation with ID-scoped open and reveal act
   await expect
     .element(page.getByRole("button", { name: "Remove from list", exact: true }))
     .not.toBeInTheDocument();
-  entry = { ...entry, revision: "00000003", state: "completed", received: "100" };
-  native.listener?.({ payload: { profile } });
+  // Completion arrives while the previous progress read has no reply.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    native.call.mockReturnValueOnce(new Promise<never>(() => {}));
+    native.listener?.({ payload: { profile } });
+    entry = { ...entry, revision: "00000003", state: "completed", received: "100" };
+    native.listener?.({ payload: { profile } });
+    await vi.advanceTimersByTimeAsync(16_000);
+  } finally {
+    vi.useRealTimers();
+  }
   const open = page.getByRole("button", { name: "Open fixture.txt", exact: true });
   await expect.element(open).toBeVisible();
   await expect

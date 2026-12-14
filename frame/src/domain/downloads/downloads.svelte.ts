@@ -45,9 +45,9 @@ export class DownloadSession {
   private stopListening: (() => void) | null = null;
   private refreshAgain = false;
   private reconcileAgain = false;
-  private indicator?: AbortController;
+  private indicator = false;
   private updateTimer?: ReturnType<typeof setTimeout>;
-  private updating = false;
+  private updateRead?: AbortController;
   private updateAgain = false;
   private removedDuringLoad = new SvelteSet<string>();
   private cleanupUpdatedDuringLoad = false;
@@ -69,7 +69,7 @@ export class DownloadSession {
     if (this.active) return;
     this.active = true;
     const generation = ++this.generation;
-    if (!initial) this.indicator = new AbortController();
+    this.indicator = !initial;
     try {
       const stop = await events.downloadsChanged.listen(({ payload }) => {
         if (!this.active || generation !== this.generation || payload.profile !== this.profile)
@@ -102,8 +102,9 @@ export class DownloadSession {
     this.active = false;
     this.generation++;
     clearTimeout(this.updateTimer);
-    this.indicator?.abort();
-    this.indicator = undefined;
+    this.updateRead?.abort();
+    this.updateRead = undefined;
+    this.indicator = false;
     this.stopListening?.();
     this.stopListening = null;
     this.entries = [];
@@ -117,7 +118,6 @@ export class DownloadSession {
     this.loading = false;
     this.refreshAgain = false;
     this.reconcileAgain = false;
-    this.updating = false;
     this.updateAgain = false;
     this.busy = false;
   }
@@ -126,24 +126,22 @@ export class DownloadSession {
     return this.readUpdates(0);
   }
 
-  private async requestUpdates() {
-    const pending = commands.downloadCall(this.profile, { kind: "updates" });
-    if (!this.indicator) return pending;
-    const read = await observe(pending, UPDATE_TIMEOUT_MS, this.indicator.signal);
-    return read.state === "received" ? read.value : null;
-  }
-
   private async readUpdates(attempt: number) {
     clearTimeout(this.updateTimer);
-    if (this.updating) {
+    if (this.updateRead) {
       this.updateAgain = true;
       return;
     }
     const generation = this.generation;
-    this.updating = true;
+    this.updateRead = new AbortController();
     try {
-      const response = await this.requestUpdates();
+      const read = await observe(
+        commands.downloadCall(this.profile, { kind: "updates" }),
+        UPDATE_TIMEOUT_MS,
+        this.updateRead.signal,
+      );
       if (generation !== this.generation) return;
+      const response = read.state === "received" ? read.value : null;
       if (
         response?.kind === "updates" &&
         Array.isArray(response.entries) &&
@@ -184,7 +182,7 @@ export class DownloadSession {
       if (generation === this.generation) this.updateError = "unavailable";
     } finally {
       if (generation === this.generation) {
-        this.updating = false;
+        this.updateRead = undefined;
         if (this.updateAgain && this.active) {
           this.updateAgain = false;
           void this.refresh();

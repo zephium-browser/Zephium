@@ -236,7 +236,7 @@ test("the status indicator reads a bounded snapshot on subscribe and ignores ano
   session.stop();
 });
 
-describe("download indicators", () => {
+describe("live download updates", () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -318,6 +318,44 @@ describe("download indicators", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(session.entries).toEqual([done]);
     expect(host.call).toHaveBeenCalledTimes(3);
+    session.stop();
+  });
+
+  test("history can retry a lost progress read without polling or accepting a late removal", async () => {
+    const { DownloadSession } = await import("../downloads.svelte");
+    const session = new DownloadSession(profile);
+    const lost = deferred();
+    const page = {
+      kind: "page",
+      entries: [last],
+      supported: true,
+      next: null,
+      cleanup: { running: false, error: null },
+    };
+    host.call
+      .mockResolvedValueOnce(page)
+      .mockReturnValueOnce(lost.promise)
+      .mockResolvedValueOnce({ ...page, entries: [done] })
+      .mockResolvedValue(snapshot(done));
+    await session.start();
+    host.listener?.({ payload: { profile } });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(session.error).toBe("unavailable");
+    expect(session.entries).toEqual([last]);
+    expect(host.call).toHaveBeenCalledTimes(2);
+
+    await session.retry();
+    expect(session.entries).toEqual([done]);
+    expect(session.error).toBeNull();
+    lost.resolve({ kind: "updates", cleanup: page.cleanup, entries: [], removed: [last.id] });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(session.entries).toEqual([done]);
+    expect(host.call.mock.calls.map(([, call]) => call.kind)).toEqual([
+      "list",
+      "updates",
+      "list",
+      "updates",
+    ]);
     session.stop();
   });
 
