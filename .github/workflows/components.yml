@@ -22,8 +22,8 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ui-tests') }}
     runs-on: macos-15
     timeout-minutes: 40
-    # Bound each headless WebKit worker to roughly thirty real UI files.
-    # Longer batches can stop progressing late in the run.
+    # Long WebKit sessions can stop making progress. Split each job across
+    # two browser processes without adding macOS runners.
     strategy:
       fail-fast: false
       matrix:
@@ -40,4 +40,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir frame run i18n
       - run: pnpm --dir frame exec playwright install webkit
-      - run: pnpm --dir frame run test:component --retry=1 --shard=${{ matrix.shard }}/8
+      - name: Run two WebKit batches
+        env:
+          FIRST: ${{ matrix.shard }}
+        run: |
+          # Run the second batch even if the first fails, and fail the job for either.
+          status=0
+          for batch in "$FIRST" "$((FIRST + 8))"; do
+            pnpm --dir frame run test:component --retry=1 --shard="$batch/16" || status=$?
+          done
+          exit "$status"

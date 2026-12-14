@@ -73,6 +73,30 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("if: ${{ !inputs.emergency }}", job(workflow, 'components'))
         self.assertIn('--retry=1', (ROOT / '.github/workflows/components.yml').read_text())
 
+    def test_component_jobs_run_every_batch_once_and_keep_failures(self):
+        workflow = (ROOT / '.github/workflows/components.yml').read_text()
+        jobs = json.loads(re.search(r'^        shard: (\[.*\])$', workflow, re.M).group(1))
+        marker = 'FIRST: ${{ matrix.shard }}\n        run: |\n'
+        self.assertIn(marker, workflow)
+        script = textwrap.dedent(workflow.split(marker, 1)[1].split('\n      - ', 1)[0])
+        stub = 'pnpm() { echo "$*"; [[ "$*" != *"--shard=$FAIL" ]]; }\n'
+
+        def run(first, fail=''):
+            return subprocess.run(['bash', '-e', '-c', stub + script], capture_output=True, text=True,
+                                  env=dict(os.environ, FIRST=str(first), FAIL=fail))
+
+        calls = []
+        for first in jobs:
+            result = run(first)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls.extend(result.stdout.splitlines())
+        self.assertCountEqual(calls, [
+            f'--dir frame run test:component --retry=1 --shard={i}/16' for i in range(1, 17)
+        ])
+        for failure in ('1/16', '9/16'):
+            result = run(1, failure)
+            self.assertNotEqual(result.returncode, 0, failure)
+            self.assertEqual(len(result.stdout.splitlines()), 2)
 
     def test_draft_gates_all_required_jobs_including_skipped_component_cases(self):
         publish = job(WORKFLOW.read_text(), 'publish')
