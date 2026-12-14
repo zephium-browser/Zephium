@@ -75,6 +75,23 @@ describe("interface language", () => {
     expect(root).toMatchObject({ lang: "en", dir: "ltr" });
   });
 
+  it("keeps dynamic labels and the literal search placeholder when switching languages", async () => {
+    const { locale } = await load(["fr-CA"]);
+    const { webext_access_prompt_title } =
+      await import("$shared/i18n/messages/webext_access_prompt_title.js");
+    const { search_shortcut_url } = await import("$shared/i18n/messages/search_shortcut_url.js");
+    const { tab_selection_count } = await import("$shared/i18n/messages/tab_selection_count.js");
+
+    await locale.applyLanguage("system");
+    expect(webext_access_prompt_title({ name: "Lens" })).toMatch(/Lens.*autorisations/u);
+    expect(search_shortcut_url({ query: "{query}" })).toBe("URL de recherche avec {query}");
+    expect(tab_selection_count({ count: 3 })).toBe("Onglets sélectionnés (3)");
+
+    await locale.applyLanguage("en");
+    expect(search_shortcut_url({ query: "{query}" })).toBe("Search URL with {query}");
+    expect(tab_selection_count({ count: 3 })).toBe("3 tabs selected");
+  });
+
   it(
     "loads a translated language on demand and shows its messages in place",
     { timeout: 30_000 },
