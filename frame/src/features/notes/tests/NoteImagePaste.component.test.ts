@@ -27,16 +27,26 @@ async function openNote(source = "Before\n", editable = true) {
   return { screen, change, body, read: () => change.mock.calls.at(-1)?.[0]() ?? source };
 }
 
-async function png(width = 40, height = 20) {
+async function photo(type: string, width = 40, height = 20) {
+  if (type === "image/webp") {
+    // A solid 40 × 20 lossless WebP. WebKit's canvas can't always write WebP.
+    const bytes = Uint8Array.from(atob("UklGRhwAAABXRUJQVlA4TBAAAAAvJ8AEAAdQuChw/wMR0f8A"), (c) =>
+      c.charCodeAt(0),
+    );
+    return new File([bytes], "photo.webp", { type });
+  }
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext("2d")!;
   context.fillStyle = "#0070c0";
   context.fillRect(0, 0, width, height);
-  const bytes = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve));
-  return new File([bytes!], "photo.png", { type: "image/png" });
+  const bytes = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type));
+  expect(bytes?.type).toBe(type);
+  return new File([bytes!], `photo.${type.slice(6)}`, { type });
 }
+
+const png = (width = 40, height = 20) => photo("image/png", width, height);
 
 function imageIn(body: HTMLElement) {
   return body.querySelector<HTMLImageElement>("img:not(.ProseMirror-separator)");
@@ -55,26 +65,30 @@ function clipboard(body: HTMLElement, type: "copy" | "paste", data: DataTransfer
   return event.defaultPrevented;
 }
 
-test("a pasted image survives a Markdown save and reopen and can be undone", async () => {
-  const note = await openNote();
-  expect(paste(note.body, await png())).toBe(true);
-  await expect.poll(() => imageIn(note.body)?.naturalWidth).toBe(40);
-  const saved = note.read();
-  expect(saved).toMatch(/^Before!\[\]\(data:image\/png;base64,[A-Za-z0-9+/=]+\)\n$/u);
-  expect(saved).not.toContain("photo.png");
-  // The keymap uses navigator.platform, which can differ from WebKit's user agent.
-  await userEvent.keyboard(
-    navigator.platform.includes("Mac") ? "{Meta>}z{/Meta}" : "{Control>}z{/Control}",
-  );
-  await expect.poll(note.read).toBe("Before\n");
-  expect(imageIn(note.body)).toBeNull();
-  await note.screen.unmount();
+test.each(["image/png", "image/jpeg", "image/webp"])(
+  "a pasted %s survives save, undo and reopen as a PNG",
+  async (type) => {
+    const note = await openNote();
+    const file = await photo(type);
+    expect(paste(note.body, file)).toBe(true);
+    await expect.poll(() => imageIn(note.body)?.naturalWidth).toBe(40);
+    const saved = note.read();
+    expect(saved).toMatch(/^Before!\[\]\(data:image\/png;base64,[A-Za-z0-9+/=]+\)\n$/u);
+    expect(saved).not.toContain(file.name);
+    // The keymap uses navigator.platform, which can differ from WebKit's user agent.
+    await userEvent.keyboard(
+      navigator.platform.includes("Mac") ? "{Meta>}z{/Meta}" : "{Control>}z{/Control}",
+    );
+    await expect.poll(note.read).toBe("Before\n");
+    expect(imageIn(note.body)).toBeNull();
+    await note.screen.unmount();
 
-  const reopened = await openNote(saved, false);
-  await expect.poll(() => imageIn(reopened.body)?.naturalHeight).toBe(20);
-  expect(reopened.change).not.toHaveBeenCalled();
-  await reopened.screen.unmount();
-});
+    const reopened = await openNote(saved, false);
+    await expect.poll(() => imageIn(reopened.body)?.naturalHeight).toBe(20);
+    expect(reopened.change).not.toHaveBeenCalled();
+    await reopened.screen.unmount();
+  },
+);
 
 test("copying the paragraph to another note keeps the picture", async () => {
   const original = await openNote();

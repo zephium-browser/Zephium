@@ -4,38 +4,12 @@ import type { EditorView } from "@tiptap/pm/view";
 import type { MarkdownDocument } from "../markdown/document";
 import { markdownSlice } from "./behaviour";
 import { type EncodedPicture, encodePicture, IMAGE_BYTES, LONG_EDGE } from "./encode-picture";
+import { pictureHeaders, staticPng } from "./picture-header";
 
 // A note is one Markdown file. The native limit covers the entire UTF-8 file,
 // including the base64 expansion (zephium-core/src/notes.rs).
 const NOTE_BYTES = 1024 * 1024;
 const PREFIX = "data:image/png;base64,";
-
-/** Bound the raster before giving either clipboard or note bytes to a decoder. */
-function staticPng(bytes: Uint8Array, limit: number) {
-  if (bytes.length < 33) return false;
-  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (
-    data.getUint32(0) !== 0x89504e47 ||
-    data.getUint32(4) !== 0x0d0a1a0a ||
-    data.getUint32(8) !== 13 ||
-    data.getUint32(12) !== 0x49484452
-  )
-    return false;
-  const width = data.getUint32(16);
-  const height = data.getUint32(20);
-  if (!width || !height || width > limit || height > limit) return false;
-  let pixels = false;
-  for (let at = 33; at + 12 <= bytes.length;) {
-    const length = data.getUint32(at);
-    if (length > bytes.length - at - 12) return false;
-    const type = data.getUint32(at + 4);
-    if (type === 0x6163544c) return false; // acTL, animated PNG
-    if (type === 0x49444154 && length) pixels = true; // IDAT
-    if (type === 0x49454e44) return pixels && !length && at + 12 === bytes.length; // IEND
-    at += 12 + length;
-  }
-  return false;
-}
 
 /** Only inline PNG data can render. Local paths and remote Markdown images stay literal. */
 export function embeddedPicture(source: string) {
@@ -85,7 +59,7 @@ async function background(bitmap: ImageBitmap, limit: number) {
 async function picture(file: File, limit: number, current: () => boolean) {
   if (
     file.size > 8 * 1024 * 1024 ||
-    !staticPng(new Uint8Array(await file.arrayBuffer()), 4096) ||
+    !pictureHeaders.get(file.type)?.(new Uint8Array(await file.arrayBuffer()), 4096) ||
     !current()
   )
     return null;
@@ -150,7 +124,7 @@ export function picturePaste(
       else report(text.length > NOTE_BYTES ? "size" : "image");
       return true;
     }
-    if (file?.type !== "image/png") return false;
+    if (!file || !pictureHeaders.has(file.type)) return false;
     report(null);
     const session = editingSession();
     const current = () =>
