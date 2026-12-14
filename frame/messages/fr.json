@@ -231,6 +231,7 @@
   "keymap_reset": "Réinitialiser",
   "keymap_reset_all": "Rétablir les raccourcis par défaut",
   "keymap_reset_all_help": "Chaque raccourci revient à sa configuration d'origine dans Zephium.",
+  "keymap_restore_failed": "Impossible de rétablir les raccourcis par défaut. Réessayez.",
   "command_browser_settings": "Réglages",
   "command_tab_new": "Nouvel onglet",
   "command_window_new_private": "Nouvelle fenêtre privée",

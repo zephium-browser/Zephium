@@ -231,6 +231,7 @@
   "keymap_reset": "Zurücksetzen",
   "keymap_reset_all": "Standard-Tastenkombinationen wiederherstellen",
   "keymap_reset_all_help": "Jede Tastenkombination kehrt zum Auslieferungszustand von Zephium zurück.",
+  "keymap_restore_failed": "Die Standard-Tastenkombinationen konnten nicht wiederhergestellt werden. Versuch es erneut.",
   "command_browser_settings": "Einstellungen",
   "command_tab_new": "Neuer Tab",
   "command_window_new_private": "Neues privates Fenster",

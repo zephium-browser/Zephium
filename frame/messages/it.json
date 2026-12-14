@@ -231,6 +231,7 @@
   "keymap_reset": "Ripristina",
   "keymap_reset_all": "Ripristina le scorciatoie predefinite",
   "keymap_reset_all_help": "Ogni scorciatoia torna a quella predefinita di Zephium.",
+  "keymap_restore_failed": "Impossibile ripristinare le scorciatoie predefinite. Riprova.",
   "command_browser_settings": "Impostazioni",
   "command_tab_new": "Nuova scheda",
   "command_window_new_private": "Nuova finestra privata",

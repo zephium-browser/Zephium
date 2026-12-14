@@ -231,6 +231,7 @@
   "keymap_reset": "リセット",
   "keymap_reset_all": "デフォルトのショートカットを復元",
   "keymap_reset_all_help": "すべてのショートカットが、Zephiumの初期設定に戻ります。",
+  "keymap_restore_failed": "デフォルトのショートカットを復元できませんでした。もう一度お試しください。",
   "command_browser_settings": "設定",
   "command_tab_new": "新規タブ",
   "command_window_new_private": "新規プライベートウインドウ",

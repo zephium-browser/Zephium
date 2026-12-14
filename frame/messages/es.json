@@ -231,6 +231,7 @@
   "keymap_reset": "Restablecer",
   "keymap_reset_all": "Restaurar atajos predeterminados",
   "keymap_reset_all_help": "Cada atajo vuelve a su configuración original de Zephium.",
+  "keymap_restore_failed": "No se pudieron restaurar los atajos predeterminados. Inténtalo de nuevo.",
   "command_browser_settings": "Ajustes",
   "command_tab_new": "Nueva pestaña",
   "command_window_new_private": "Nueva ventana privada",

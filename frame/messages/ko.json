@@ -231,6 +231,7 @@
   "keymap_reset": "재설정",
   "keymap_reset_all": "기본 단축키 복원",
   "keymap_reset_all_help": "모든 단축키가 Zephium의 기본값으로 돌아가요.",
+  "keymap_restore_failed": "기본 단축키를 복원하지 못했어요. 다시 시도해 주세요.",
   "command_browser_settings": "설정",
   "command_tab_new": "새 탭",
   "command_window_new_private": "새 비공개 창",

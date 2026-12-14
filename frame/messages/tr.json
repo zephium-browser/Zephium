@@ -231,6 +231,7 @@
   "keymap_reset": "Sıfırla",
   "keymap_reset_all": "Varsayılan kısayolları geri yükle",
   "keymap_reset_all_help": "Her kısayol, Zephium'un ilk halindeki ayarına döner.",
+  "keymap_restore_failed": "Varsayılan kısayollar geri yüklenemedi. Yeniden deneyin.",
   "command_browser_settings": "Ayarlar",
   "command_tab_new": "Yeni sekme",
   "command_window_new_private": "Yeni gizli pencere",
