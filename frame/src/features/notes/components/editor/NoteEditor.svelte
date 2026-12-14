@@ -8,7 +8,7 @@
   import { noteSchemaExtensions } from "../../lib/markdown/schema";
   import { behaviour, triggerKey, type Trigger } from "../../lib/editor/behaviour";
   import { applyBlock, commandsFor } from "../../lib/editor/blocks";
-  import { picturePaste } from "../../lib/editor/pictures";
+  import { picturePaste, type PictureError } from "../../lib/editor/pictures";
   import { nodeViews, wikiTargets } from "../../lib/editor/views";
   import FormatBar from "./FormatBar.svelte";
   import Suggestions, { type Suggestion } from "./Suggestions.svelte";
@@ -47,7 +47,7 @@
   let host: HTMLDivElement;
   let editor = $state.raw<Editor | null>(null);
   let revision = $state(0);
-  let pictureFailed = $state(false);
+  let pictureError = $state<PictureError>(null);
   let editingSession = 0;
   let focused = $state(false);
   let selecting = $state(false);
@@ -197,7 +197,7 @@
         handlePaste: picturePaste(
           document,
           () => editingSession,
-          (failed) => (pictureFailed = failed),
+          (error) => (pictureError = error),
         ),
         attributes: {
           class: "note-document",
@@ -216,7 +216,7 @@
         },
       },
       onUpdate: ({ editor: current }) => {
-        pictureFailed = false;
+        pictureError = null;
         // A document never changes once made, so reading it later, after
         // more typing or after this editor is gone, still gives this text.
         const doc = current.state.doc;
@@ -278,7 +278,7 @@
   $effect(() => {
     if (!editable) {
       editingSession++;
-      pictureFailed = false;
+      pictureError = null;
     }
     editor?.setEditable(editable, false);
   });
@@ -289,8 +289,8 @@
 </script>
 
 <div class="note-editor" data-density={density} data-editable={editable} bind:this={host}>
-  {#if pictureFailed}<p class="note-picture-error" role="alert">
-      {m.note_image_paste_failed()}
+  {#if pictureError}<p class="note-picture-error" role="alert">
+      {pictureError === "size" ? m.note_image_no_room() : m.note_image_paste_failed()}
     </p>{/if}
 </div>
 {#if editor && showBar}<FormatBar {editor} {revision} bind:linking />{/if}

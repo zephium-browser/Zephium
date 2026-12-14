@@ -1435,6 +1435,7 @@
   "note_divider": "Divisor",
   "note_check": "Marcado",
   "note_image": "Imagem",
+  "note_image_no_room": "A imagem não cabe nesta nota. Encurte a nota ou tente usar um PNG menor.",
   "note_image_paste_failed": "Não foi possível colar a imagem. Tente um PNG menor.",
   "note_markdown_kept": "Mantido como Markdown",
   "note_document": "Nota",

@@ -136,7 +136,9 @@ test("ordinary Markdown images remain literal and never request an external file
 test("a corrupt picture leaves the note intact and can be followed by a valid paste", async () => {
   const note = await openNote();
   paste(note.body, new File(["invalid"], "bad.png", { type: "image/png" }));
-  await expect.element(note.screen.getByRole("alert")).toBeVisible();
+  await expect
+    .element(note.screen.getByRole("alert"))
+    .toHaveTextContent("Couldn’t paste this image.");
   expect(note.change).not.toHaveBeenCalled();
   paste(note.body, await png(1500, 750));
   await expect.poll(() => imageIn(note.body)?.naturalWidth).toBe(1024);
@@ -206,10 +208,67 @@ test("pasting cannot push the full Markdown file past the native limit", async (
   const source = "Before" + "\n".repeat(1024 * 1024 - 20);
   const note = await openNote(source);
   paste(note.body, await png());
-  await expect.element(note.screen.getByRole("alert")).toBeVisible();
+  await expect
+    .element(note.screen.getByRole("alert"))
+    .toHaveTextContent("The image won’t fit in this note.");
   expect(note.change).not.toHaveBeenCalled();
   expect(imageIn(note.body)).toBeNull();
   await note.screen.unmount();
+});
+
+test("an unavailable worker falls back to the original file and releases the worker", async () => {
+  const note = await openNote();
+  const file = await png(52, 26);
+  const terminate = vi.fn();
+  const started = vi.fn();
+  class UnavailableWorker {
+    onerror?: () => void;
+    terminate = terminate;
+    postMessage(bitmap: ImageBitmap) {
+      started();
+      bitmap.close();
+      queueMicrotask(() => this.onerror?.());
+    }
+  }
+  vi.stubGlobal("OffscreenCanvas", class {});
+  vi.stubGlobal("Worker", UnavailableWorker);
+  try {
+    paste(note.body, file);
+    await expect.poll(() => imageIn(note.body)?.naturalWidth).toBe(52);
+    expect(started).toHaveBeenCalledTimes(1);
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(note.change).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+    await note.screen.unmount();
+  }
+});
+
+test("a second paste waits for a retired decode and uses the new caret", async () => {
+  const note = await openNote();
+  const first = await png();
+  const second = await png(60, 30);
+  const bitmap = await createImageBitmap(first);
+  let finish!: (bitmap: ImageBitmap) => void;
+  const pending = new Promise<ImageBitmap>((resolve) => {
+    finish = resolve;
+  });
+  const decode = vi.spyOn(window, "createImageBitmap").mockReturnValueOnce(pending);
+  try {
+    expect(paste(note.body, first)).toBe(true);
+    await expect.poll(() => decode.mock.calls.length).toBe(1);
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(paste(note.body, second)).toBe(true);
+    expect(decode).toHaveBeenCalledTimes(1);
+    finish(bitmap);
+    await expect.poll(() => imageIn(note.body)?.naturalWidth).toBe(60);
+    expect(note.read()).toMatch(/^Befor!\[\]\(data:image\/png;base64,[A-Za-z0-9+/=]+\)e\n$/u);
+    expect(note.change).toHaveBeenCalledTimes(1);
+  } finally {
+    finish(bitmap);
+    decode.mockRestore();
+    await note.screen.unmount();
+  }
 });
 
 test.each(["typing", "caret", "blur", "read only", "closed"] as const)(

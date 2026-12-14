@@ -3,12 +3,11 @@ import type { Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { MarkdownDocument } from "../markdown/document";
 import { markdownSlice } from "./behaviour";
+import { encodePicture, IMAGE_BYTES, LONG_EDGE } from "./encode-picture";
 
 // A note is one Markdown file. The native limit covers the entire UTF-8 file,
 // including the base64 expansion (zephium-core/src/notes.rs).
 const NOTE_BYTES = 1024 * 1024;
-const IMAGE_BYTES = NOTE_BYTES / 2;
-const LONG_EDGE = 1024;
 const PREFIX = "data:image/png;base64,";
 
 /** Bound the raster before giving either clipboard or note bytes to a decoder. */
@@ -65,6 +64,24 @@ function readData(blob: Blob): Promise<string> {
   });
 }
 
+// On a busy page each main-thread PNG encode can wait a second for an
+// idle slot. Transfer the bitmap once for the whole resize loop.
+async function background(bitmap: ImageBitmap) {
+  const worker = new Worker(new URL("./picture.worker.ts", import.meta.url), { type: "module" });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise<Blob | null>((resolve) => {
+      timer = setTimeout(() => resolve(null), 3000);
+      worker.onmessage = ({ data }: MessageEvent<Blob | null>) => resolve(data);
+      worker.onerror = worker.onmessageerror = () => resolve(null);
+      worker.postMessage(bitmap, [bitmap]);
+    });
+  } finally {
+    clearTimeout(timer);
+    worker.terminate();
+  }
+}
+
 async function picture(file: File, current: () => boolean) {
   if (
     file.size > 8 * 1024 * 1024 ||
@@ -72,36 +89,35 @@ async function picture(file: File, current: () => boolean) {
     !current()
   )
     return null;
-  const bitmap = await createImageBitmap(file);
-  const canvas = document.createElement("canvas");
+  let bitmap = await createImageBitmap(file);
   try {
-    const context = canvas.getContext("2d");
-    if (!context) return null;
-    const longest = Math.max(bitmap.width, bitmap.height);
-    for (const edge of [LONG_EDGE, 768, 512, 320]) {
-      if (edge < LONG_EDGE && edge >= longest) continue;
-      if (!current()) return null;
-      const scale = Math.min(1, edge / longest);
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-      if (!blob?.size || blob.type !== "image/png") return null;
-      if (blob.size <= IMAGE_BYTES) return readData(blob);
+    if (!current()) return null;
+    let blob: Blob | null = null;
+    if (typeof Worker !== "undefined" && typeof OffscreenCanvas !== "undefined") {
+      // Some hosts expose the canvas but cannot start a module worker.
+      blob = await background(bitmap).catch(() => null);
     }
-    return null;
+    if (!blob && current()) {
+      if (!bitmap.width) bitmap = await createImageBitmap(file);
+      blob = await encodePicture(bitmap, document.createElement("canvas"), current);
+    }
+    return blob && current() ? readData(blob) : null;
   } finally {
-    canvas.width = canvas.height = 1;
     bitmap.close();
   }
 }
 
+export type PictureError = "image" | "size" | null;
+
 export function picturePaste(
   markdown: MarkdownDocument,
   editingSession: () => number,
-  report: (failed: boolean) => void,
+  report: (error: PictureError) => void,
 ) {
+  // Keep one decode in flight. A newer paste replaces the waiting one and
+  // retires the active result, even if the caret has not moved.
   let reading = false;
+  let queued: (() => void) | null = null;
   return (view: EditorView, event: ClipboardEvent) => {
     const files = event.clipboardData?.files;
     const file = files?.length === 1 ? files[0] : null;
@@ -115,11 +131,9 @@ export function picturePaste(
     )
       return false;
     const insert = (tr: Transaction) => {
-      if (
-        !tr.docChanged ||
-        new TextEncoder().encode(markdown.serialize(tr.doc)).byteLength > NOTE_BYTES
-      )
-        return report(true);
+      if (!tr.docChanged) return report("image");
+      if (new TextEncoder().encode(markdown.serialize(tr.doc)).byteLength > NOTE_BYTES)
+        return report("size");
       view.dispatch(tr.setMeta("paste", true).setMeta("uiEvent", "paste").scrollIntoView());
     };
 
@@ -131,33 +145,41 @@ export function picturePaste(
       if (html && !html.includes("data-raw-inline")) return false;
       const slice = text.length <= NOTE_BYTES && markdownSlice(state.schema, text);
       if (slice) insert(closeHistory(state.tr).replaceSelection(slice));
-      else report(true);
+      else report(text.length > NOTE_BYTES ? "size" : "image");
       return true;
     }
     if (file?.type !== "image/png") return false;
-    if (reading) return true;
-    reading = true;
-    report(false);
+    report(null);
     const session = editingSession();
     const current = () =>
+      !queued &&
       !view.isDestroyed &&
       view.editable &&
       !view.composing &&
       view.state === state &&
       editingSession() === session;
-    void picture(file, current)
-      .then((url) => {
-        if (!current()) return;
-        if (!url?.startsWith(PREFIX)) return report(true);
-        const node = view.state.schema.nodes.rawInline!.create({ source: `![](${url})` });
-        insert(closeHistory(view.state.tr).replaceSelectionWith(node, false));
-      })
-      .catch(() => {
-        if (current()) report(true);
-      })
-      .finally(() => {
-        reading = false;
-      });
+    const start = () => {
+      if (!current()) return;
+      reading = true;
+      void picture(file, current)
+        .then((url) => {
+          if (!current()) return;
+          if (!url?.startsWith(PREFIX)) return report("image");
+          const node = view.state.schema.nodes.rawInline!.create({ source: `![](${url})` });
+          insert(closeHistory(view.state.tr).replaceSelectionWith(node, false));
+        })
+        .catch(() => {
+          if (current()) report("image");
+        })
+        .finally(() => {
+          reading = false;
+          const next = queued;
+          queued = null;
+          next?.();
+        });
+    };
+    if (reading) queued = start;
+    else start();
     return true;
   };
 }

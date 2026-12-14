@@ -1435,6 +1435,7 @@
   "note_divider": "Separatore",
   "note_check": "Spuntata",
   "note_image": "Immagine",
+  "note_image_no_room": "Non c’è spazio per l’immagine. Accorcia la nota o prova con un PNG più piccolo.",
   "note_image_paste_failed": "Impossibile incollare l’immagine. Prova con un PNG più piccolo.",
   "note_markdown_kept": "Mantenuto come Markdown",
   "note_document": "Nota",

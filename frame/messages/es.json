@@ -1435,6 +1435,7 @@
   "note_divider": "Separador",
   "note_check": "Marcada",
   "note_image": "Imagen",
+  "note_image_no_room": "La imagen no cabe en esta nota. Acorta la nota o prueba con un PNG más pequeño.",
   "note_image_paste_failed": "No se pudo pegar la imagen. Prueba con un PNG más pequeño.",
   "note_markdown_kept": "Conservado como Markdown",
   "note_document": "Nota",

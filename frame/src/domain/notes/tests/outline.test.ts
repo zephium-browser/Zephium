@@ -60,6 +60,14 @@ test("live titles and previews keep the words after inline pictures", () => {
   });
 });
 
+test("a complete image near the preview limit leaves room for the rest of the line", () => {
+  const image = "![](data:image/png;base64," + "A".repeat(684) + ")";
+  expect(outline(`# ${image}Trip planning\n\nBefore ${image}after`)).toEqual({
+    heading: "Trip planning",
+    preview: "Before after",
+  });
+});
+
 test("a missing closing parenthesis leaves the Markdown as text", () => {
   expect(outline("![photo](unfinished" + "a".repeat(800)).preview).toMatch(
     /^!\[photo\]\(unfinished/u,

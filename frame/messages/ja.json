@@ -1435,6 +1435,7 @@
   "note_divider": "区切り線",
   "note_check": "チェック済み",
   "note_image": "画像",
+  "note_image_no_room": "このノートに画像を挿入する空きがありません。ノートを短くするか、より小さい PNG 画像をお試しください。",
   "note_image_paste_failed": "この画像を貼り付けられませんでした。より小さい PNG 画像をお試しください。",
   "note_markdown_kept": "Markdownとして保持",
   "note_document": "メモ",

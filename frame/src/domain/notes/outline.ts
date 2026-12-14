@@ -42,11 +42,11 @@ function plain(line: string): string {
   let text = "";
   while (end < line.length && text.length < limit) {
     const clipped = line.slice(end, end + limit - text.length);
-    end += clipped.length;
-    const link = /!?\[([^[\]]*)\]\([^)]*$/u.exec(clipped);
-    const close = link ? line.indexOf(")", end) : -1;
+    const link = /!?\[([^[\]]*)\]\(/u.exec(clipped);
+    const close = link ? line.indexOf(")", end + link.index + link[0].length) : -1;
     if (!link || close < 0) {
       text += clipped;
+      end += clipped.length;
       break;
     }
     text += clipped.slice(0, link.index) + link[1]!;
@@ -58,7 +58,6 @@ function plain(line: string): string {
         /!?\[\[([^\]|]*)\|?([^\]]*)\]\]/gu,
         (_all, target: string, alias: string) => alias || target,
       )
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
       .replace(/^\s{0,3}(?:[-+*]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?/u, "")
       .replace(/^\s{0,3}>\s?/u, ""),
     line.slice(end),

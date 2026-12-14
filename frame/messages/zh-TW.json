@@ -1435,6 +1435,7 @@
   "note_divider": "分隔線",
   "note_check": "已勾選",
   "note_image": "圖片",
+  "note_image_no_room": "這則筆記的剩餘空間不足以容納這張圖片。請縮短筆記內容或改用較小的 PNG 圖片。",
   "note_image_paste_failed": "無法貼上這張圖片。請改用較小的 PNG 圖片。",
   "note_markdown_kept": "保留為 Markdown",
   "note_document": "備忘錄",
