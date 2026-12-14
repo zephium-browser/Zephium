@@ -100,8 +100,10 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 return
             self.send_attachment("zephium-authenticated.txt", b"Cookie-authenticated fixture\n")
             return
-        if self.path == base + "/resumable":
-            value = self.headers.get("Range", "")
+        if self.path in (base + "/resumable", base + "/restart"):
+            resumable = self.path.endswith("/resumable")
+            filename = "zephium-resumable.bin" if resumable else "zephium-restart.txt"
+            value = self.headers.get("Range", "") if resumable else ""
             start = 0
             if value:
                 if not value.startswith("bytes=") or not value.endswith("-") or not value[6:-1].isdigit():
@@ -112,13 +114,14 @@ class FixtureHandler(BaseHTTPRequestHandler):
                     self.send_body(416, "text/plain", b"Invalid fixture range")
                     return
             with self.server.resume_lock:
-                interrupt = not value and not self.server.resume_interrupted
-                self.server.resume_interrupted = True
+                interrupt = not value and filename not in self.server.interrupted
+                self.server.interrupted.add(filename)
             self.send_response(206 if value else 200)
             self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Content-Disposition", 'attachment; filename="zephium-resumable.bin"')
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("ETag", '"zephium-resume-v1"')
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            if resumable:
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("ETag", '"zephium-resume-v1"')
             self.send_header("Content-Length", str(len(RESUME_BYTES) - start))
             self.send_header("Connection", "close")
             if value:
@@ -185,6 +188,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
 <p><a href="__BASE__/empty">Empty file</a> · <a href="__BASE__/unknown-length">Unknown length</a> · <a href="__BASE__/truncated">Truncated response (must fail)</a></p>
 <p><a href="__BASE__/authenticated">Cookie-authenticated text attachment</a></p>
 <p><a href="__BASE__/resumable">Interrupted download with native resume</a> · <a href="__BASE__/gzip">Gzip-encoded text attachment</a></p>
+<p><a href="__BASE__/restart">Interrupted download without range support</a> (first request only)</p>
 <form method="POST" action="__BASE__/export"><input type="hidden" name="fixture" value="generated"><button>Download POST export</button></form>
 <form id="upload">
 <label>Single file <input type="file" name="single" id="single"></label>
@@ -270,6 +274,14 @@ drop.ondrop = event => {event.preventDefault();const data=new FormData();for(con
             self.send_body(400, "application/json", b'{"ok":false,"error":"Invalid upload"}')
 
 
+def create_server():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
+    server.token = secrets.token_hex(18)
+    server.resume_lock = threading.Lock()
+    server.interrupted = set()
+    return server
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--files", type=Path, required=True)
@@ -281,13 +293,10 @@ def main():
         if target.exists() and target.read_bytes() != data:
             raise SystemExit(f"Refusing to replace an existing file: {target}")
         target.write_bytes(data)
-    server = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
-    server.token = secrets.token_hex(18)
-    server.resume_lock = threading.Lock()
-    server.resume_interrupted = False
+    server = create_server()
     print(f"Fixture: http://127.0.0.1:{server.server_port}/{server.token}", flush=True)
     print(f"Select files from: {args.files.resolve()}", flush=True)
-    for label, data in (("Resumable", RESUME_BYTES), ("Decoded gzip", GZIP_BYTES)):
+    for label, data in (("Resume and restart", RESUME_BYTES), ("Decoded gzip", GZIP_BYTES)):
         print(f"{label}: {len(data)} bytes; SHA-256 {hashlib.sha256(data).hexdigest()}", flush=True)
     try:
         server.serve_forever()
