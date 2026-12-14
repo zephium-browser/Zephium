@@ -9,6 +9,7 @@
   import Switch from "$shared/ui/Switch";
   let profile = $derived(tabs.profile()?.id ?? "unbound");
   let session = $state.raw(untrack(() => new DownloadSession(profile)));
+  let error = $derived(session.busy ? null : session.error);
   $effect(() => {
     const next = new DownloadSession(profile);
     session = next;
@@ -19,9 +20,9 @@
 
 <SettingsGroup
   title={m.section_downloads()}
-  description={session.error === "unsupported"
+  description={error === "unsupported"
     ? m.download_error_unsupported()
-    : session.error
+    : error
       ? m.download_error_unavailable()
       : undefined}
 >
@@ -32,7 +33,7 @@
       ? displayDirectory(session.preferences.directory)
       : session.preferences
         ? m.download_default_directory()
-        : session.error
+        : error
           ? undefined
           : m.download_settings_loading()}
   >

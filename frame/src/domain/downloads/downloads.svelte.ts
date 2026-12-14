@@ -88,9 +88,16 @@ export class DownloadSession {
   }
 
   async retry() {
-    if (!this.active) await this.start();
-    else if (!this.requestError && this.updateError) await this.reconcileHistory();
-    else if (!this.loading) await this.reload(this.retryMore && this.canLoadMore);
+    if (!this.active) return this.start();
+    if (!this.requestError && this.updateError) return this.reconcileHistory();
+    if (this.loading) return;
+    if (this.retryMore && !this.canLoadMore) {
+      // A live update filled the last slot. Keep the cursor for when space opens up.
+      this.retryMore = false;
+      this.requestError = null;
+      return;
+    }
+    await this.reload(this.retryMore);
   }
 
   stop() {
@@ -337,7 +344,7 @@ export class DownloadSession {
     const generation = this.generation;
     this.busy = true;
     this.retryMore = false;
-    this.requestError = null;
+    if (call.kind !== "preferences") this.requestError = null;
     try {
       const response =
         call.kind === "preferences"
@@ -347,6 +354,7 @@ export class DownloadSession {
       if (response.kind === "error") {
         if (response.error !== "cancelled") this.requestError = response.error;
       } else if (response.kind === "preferences") {
+        this.requestError = null;
         this.preferences = response.preferences;
         this.siteDownloadsRequireConfirmation = response.site_downloads_require_confirmation;
         this.supported = response.supported;

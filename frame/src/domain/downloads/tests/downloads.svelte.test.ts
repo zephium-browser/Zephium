@@ -215,6 +215,40 @@ test("an unrelated reply cannot count as a successful history or folder read", a
   expect(session.busy).toBe(false);
 });
 
+test("retry keeps the history when a live entry has filled the last slot", async () => {
+  const { DownloadSession } = await import("../downloads.svelte");
+  const session = new DownloadSession(profile);
+  const item = (id: number) => ({ ...entry, id: String(id).padStart(26, "0") });
+  const cleanup = { running: false, error: null };
+  const page = {
+    kind: "page",
+    entries: [item(2000)],
+    next: item(2000).id,
+    supported: true,
+    cleanup,
+  };
+  host.call
+    .mockResolvedValueOnce(page)
+    .mockResolvedValueOnce({ kind: "error", error: "unavailable" })
+    .mockResolvedValueOnce({ kind: "updates", entries: [item(2001)], removed: [], cleanup })
+    .mockResolvedValueOnce(page);
+  await session.start();
+  session.entries = Array.from({ length: 1999 }, (_, at) => item(2000 - at));
+  session.next = item(2).id;
+  await session.reload(true);
+  expect(session.error).toBe("unavailable");
+  await session.refresh();
+  expect(session.canLoadMore).toBe(false);
+
+  await session.retry();
+  expect(host.call).toHaveBeenCalledTimes(3);
+  expect(session.error).toBeNull();
+  expect(session.entries).toHaveLength(2000);
+  expect(session.entries.at(-1)?.id).toBe(item(2).id);
+  expect(session.next).toBe(item(2).id);
+  session.stop();
+});
+
 test("loading an older page cannot exceed the history limit", async () => {
   const { DownloadSession } = await import("../downloads.svelte");
   const session = new DownloadSession(profile);
