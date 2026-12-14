@@ -2255,7 +2255,7 @@
   "work_save_note": "메모로 저장",
   "work_saving_note": "저장하는 중…",
   "work_open_note": "메모 열기",
-  "work_note_failed": "메모가 저장되지 않았어요. 준비되면 다시 저장하세요.",
+  "work_note_failed": "메모가 저장됐는지 확인할 수 없어요. 다시 시도하세요.",
   "work_line_write_note": "이 내용을 메모로 정리하기",
   "work_compare_best": "이 행에서 가장 좋음",
   "work_compare_lowest": "가장 낮은 가격",

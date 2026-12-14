@@ -2255,7 +2255,7 @@
   "work_save_note": "Save as note",
   "work_saving_note": "Saving…",
   "work_open_note": "Open note",
-  "work_note_failed": "The note was not saved. Save it again when you are ready.",
+  "work_note_failed": "Couldn’t confirm the note was saved. Try again.",
   "work_line_write_note": "Write this up as a note",
   "work_compare_best": "Best in this row",
   "work_compare_lowest": "Lowest price",

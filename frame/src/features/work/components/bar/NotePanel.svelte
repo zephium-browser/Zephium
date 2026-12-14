@@ -11,6 +11,7 @@
     notes,
     placed,
     busy = false,
+    createFailed = false,
     oncreate,
     onpick,
     onback,
@@ -19,6 +20,7 @@
     /** Notes already on this canvas: shown, not offered twice. */
     placed: readonly string[];
     busy?: boolean;
+    createFailed?: boolean;
     oncreate: () => void;
     onpick: (id: string) => void;
     /** Back to the kinds of block this opened from. */
@@ -70,6 +72,7 @@
       {m.work_note_new()}
     </button>
   </div>
+  {#if createFailed}<div class="empty" role="alert">{m.work_note_failed()}</div>{/if}
   <div class="ui-menu-separator" role="presentation"></div>
   <div class="search">
     <SearchField

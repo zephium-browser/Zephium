@@ -2075,20 +2075,30 @@
     if (placed && form === attachmentForm) panel = null;
     return placed;
   }
+  let creatingNote = $state(false);
+  let failedNoteForm = $state.raw<typeof pickerScope>();
   /** A new note joins the canvas and opens over it, ready to write in. */
   async function createNote() {
-    const current = notes;
-    const environment = session.snapshot?.id;
-    if (!current || busy) return;
-    await current.start();
-    // A note has no file, and so no identity to attach, until it has text.
-    await current.create(`# ${m.note_untitled()}\n`);
-    const id = current.note?.id;
-    if (!id || !(await current.flush()) || environment !== session.snapshot?.id) return;
-    const reference = { kind: "resource" as const, resource: id };
-    if (!(await placing.place(reference, "note", clearSpot(null, NOTE_SIZE)))) return;
-    const element = session.snapshot ? elementFor(session.snapshot, reference) : undefined;
-    if (element) lift(element.id);
+    const here = session.captureWork();
+    if (!notes || creatingNote || busy || !here()) return;
+    const form = pickerScope;
+    creatingNote = true;
+    failedNoteForm = undefined;
+    try {
+      const id = await workNotes.create(form, `# ${m.note_untitled()}\n`, notes);
+      if (!here() || !notes.active || form !== pickerScope) return;
+      if (!id) {
+        failedNoteForm = form;
+        return;
+      }
+      panel = null;
+      const reference = { kind: "resource" as const, resource: id };
+      if (!(await placing.place(reference, "note", clearSpot(null, NOTE_SIZE))) || !here()) return;
+      const element = session.snapshot ? elementFor(session.snapshot, reference) : undefined;
+      if (element) lift(element.id);
+    } finally {
+      creatingNote = false;
+    }
   }
   const NOTE_SIZE = { width: 360, height: 304 } as const;
   /** A block the person puts down: an empty table, checklist or calendar of their own, ready to fill. */
@@ -2528,11 +2538,9 @@
           placed={snapshot?.elements.flatMap((element) =>
             element.reference.kind === "resource" ? [element.reference.resource] : [],
           ) ?? []}
-          {busy}
-          oncreate={() => {
-            panel = null;
-            void createNote();
-          }}
+          busy={busy || creatingNote}
+          createFailed={failedNoteForm === pickerScope}
+          oncreate={() => void createNote()}
           onpick={(id) => void placeNote(id)}
           onback={back}
         />{/snippet}</LazyView
