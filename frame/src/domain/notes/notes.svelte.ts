@@ -880,15 +880,22 @@ export class NoteSession {
     if (notice?.kind === "trashed") await this.restore(notice.id);
   }
 
-  // Links
-
-  /** Notes matching a partly typed `[[` link, most recent first. */
-  async find(query: string): Promise<NoteSummary[]> {
+  /** The canvas can also place the note open in the editor. A failed list
+   *  is distinct from a successful search with no matches. */
+  async matchingNotes(query: string): Promise<NoteSummary[] | null> {
     const result = await this.#call({
       kind: "list",
       query: { search: query.slice(0, 512), trashed: false, after: null, limit: 8 },
     });
-    return result.kind === "page" ? result.items.filter((item) => item.id !== this.note?.id) : [];
+    return result.kind === "page" ? result.items : null;
+  }
+
+  // Links
+
+  /** Notes matching a partly typed `[[` link, most recent first. */
+  async find(query: string): Promise<NoteSummary[]> {
+    const items = await this.matchingNotes(query);
+    return items?.filter((item) => item.id !== this.note?.id) ?? [];
   }
 
   /** What each `[[target]]` currently points at; cached until notes appear
