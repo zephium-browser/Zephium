@@ -68,6 +68,15 @@ test("a complete image near the preview limit leaves room for the rest of the li
   });
 });
 
+test("escaped brackets stay inside the labels of links and images", () => {
+  const url = "https://example.test/" + "x".repeat(900);
+  expect(outline(`# [a\\[b](${url})\n\n![c\\]d](${url}) after`)).toEqual({
+    heading: "a[b",
+    preview: "c]d after",
+  });
+  expect(outline("[a\\[b](short) and ![c\\]d](pic.png)").preview).toBe("a[b and c]d");
+});
+
 test("a missing closing parenthesis leaves the Markdown as text", () => {
   expect(outline("![photo](unfinished" + "a".repeat(800)).preview).toMatch(
     /^!\[photo\]\(unfinished/u,

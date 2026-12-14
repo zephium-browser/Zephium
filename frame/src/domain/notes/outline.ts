@@ -42,7 +42,7 @@ function plain(line: string): string {
   let text = "";
   while (end < line.length && text.length < limit) {
     const clipped = line.slice(end, end + limit - text.length);
-    const link = /!?\[([^[\]]*)\]\(/u.exec(clipped);
+    const link = /!?\[((?:\\.|[^[\]\\])*)\]\(/u.exec(clipped);
     const close = link ? line.indexOf(")", end + link.index + link[0].length) : -1;
     if (!link || close < 0) {
       text += clipped;
