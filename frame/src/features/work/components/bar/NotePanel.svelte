@@ -26,25 +26,32 @@
   } = $props();
 
   let query = $state("");
-  let items = $state.raw<NoteSummary[]>([]);
-  let loaded = $state(false);
+  let items = $state.raw<NoteSummary[] | null>();
   let field = $state<HTMLInputElement>();
   let asked = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  async function look(text: string) {
+  function search(text: string, debounce = false) {
+    // Retire both the buttons and Enter's target before the debounce starts.
+    clearTimeout(timer);
+    items = undefined;
     const request = ++asked;
-    await notes.start();
-    const found = await notes.find(text);
-    if (request !== asked) return;
-    items = found;
-    loaded = true;
+    const session = notes;
+    async function look() {
+      const found = await session.matchingNotes(text.trim());
+      if (request === asked && session === notes) items = found;
+    }
+    if (debounce) timer = setTimeout(() => void look(), 160);
+    else void look();
   }
 
   onMount(() => {
-    void look("");
+    search("");
     field?.focus();
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      asked++;
+    };
   });
 </script>
 
@@ -70,18 +77,16 @@
       placeholder={m.work_note_search()}
       bind:value={query}
       bind:ref={field}
-      oninput={(text) => {
-        clearTimeout(timer);
-        timer = setTimeout(() => void look(text.trim()), 160);
-      }}
+      oninput={(text) => search(text, true)}
       onsubmit={() => {
-        const first = items.find((item) => !placed.includes(item.id));
+        if (busy) return;
+        const first = items?.find((item) => !placed.includes(item.id));
         if (first) onpick(first.id);
       }}
     />
   </div>
-  <ul class="list" aria-label={m.work_note_existing()}>
-    {#each items as note (note.id)}
+  <ul class="list" aria-label={m.work_note_existing()} aria-busy={items === undefined}>
+    {#each items ?? [] as note (note.id)}
       {@const here = placed.includes(note.id)}
       <li>
         <button
@@ -100,9 +105,23 @@
             >{/if}
         </button>
       </li>
-    {:else}{#if loaded}<li class="empty">
-          {query.trim() ? m.work_note_none_match() : m.work_note_none()}
-        </li>{/if}{/each}
+    {:else}
+      {#if items === null}
+        <li>
+          <div class="empty" role="status">{m.note_unavailable()}</div>
+          <button
+            type="button"
+            class="ui-menu-item"
+            onclick={() => {
+              field?.focus();
+              search(query);
+            }}>{m.surface_retry()}</button
+          >
+        </li>
+      {:else if items}
+        <li class="empty">{query.trim() ? m.work_note_none_match() : m.work_note_none()}</li>
+      {/if}
+    {/each}
   </ul>
 </div>
 

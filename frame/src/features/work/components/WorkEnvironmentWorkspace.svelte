@@ -53,7 +53,6 @@
   } from "./asks/asks";
   import BarTool from "./bar/BarTool.svelte";
   import { preferences } from "$domain/preferences";
-  import NotePanel from "./bar/NotePanel.svelte";
   import TasksPanel from "./bar/TasksPanel.svelte";
   import BlocksPanel, { type BlockKind } from "./bar/BlocksPanel.svelte";
   import AttachPanel, { type AttachKind } from "./bar/AttachPanel.svelte";
@@ -1851,6 +1850,7 @@
   const loadFile = () => import("./WorkFileInspector.svelte");
   /** A new work's first screen, fetched only when a work is empty. */
   const loadStart = () => import("./start/WorkStart.svelte");
+  const loadNotePanel = () => import("./bar/NotePanel.svelte");
   const loadCentre = () => import("./objects/ObjectCentre.svelte");
   const loadModels = () => import("./bar/ModelPicker.svelte");
   const loadSubject = () => import("./WorkSubjectInspector.svelte");
@@ -2517,19 +2517,27 @@
         onattach={(ids) => void closeAfterPlacement(attachResources(ids))}
       />{/snippet}</AttachPanel
   >{/snippet}
-{#snippet notesList(back: () => void)}{#if notes}<NotePanel
-      {notes}
-      placed={snapshot?.elements.flatMap((element) =>
-        element.reference.kind === "resource" ? [element.reference.resource] : [],
-      ) ?? []}
-      {busy}
-      oncreate={() => {
-        panel = null;
-        void createNote();
-      }}
-      onpick={(id) => void placeNote(id)}
-      onback={back}
-    />{/if}{/snippet}
+{#snippet notesList(back: () => void)}{#if notes}
+    <LazyView
+      loader={loadNotePanel}
+      loadingLabel={m.surface_loading()}
+      failureLabel={m.surface_render_failed()}
+      retryLabel={m.surface_retry()}
+      >{#snippet children(NotePanel)}<NotePanel
+          {notes}
+          placed={snapshot?.elements.flatMap((element) =>
+            element.reference.kind === "resource" ? [element.reference.resource] : [],
+          ) ?? []}
+          {busy}
+          oncreate={() => {
+            panel = null;
+            void createNote();
+          }}
+          onpick={(id) => void placeNote(id)}
+          onback={back}
+        />{/snippet}</LazyView
+    >
+  {/if}{/snippet}
 {#snippet barTools()}
   {@const hand = pointerTool() === "hand"}
   <BarTool
