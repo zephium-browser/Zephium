@@ -296,6 +296,25 @@ test("an unavailable worker falls back to the original file and releases the wor
   }
 });
 
+test("a paste retired before the image reader loads never reads the file", async () => {
+  const note = await openNote();
+  const first = await png();
+  const second = await png(60);
+  const read = vi.spyOn(File.prototype, "arrayBuffer");
+  try {
+    expect(paste(note.body, first)).toBe(true);
+    note.body.blur();
+    note.body.focus();
+    expect(paste(note.body, second)).toBe(true);
+    await expect.poll(() => imageIn(note.body)?.naturalWidth).toBe(60);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(note.change).toHaveBeenCalledTimes(1);
+  } finally {
+    read.mockRestore();
+    await note.screen.unmount();
+  }
+});
+
 test("a second paste waits for a retired decode and uses the new caret", async () => {
   const note = await openNote();
   const first = await png();
