@@ -1,5 +1,5 @@
 import "$styles/global.css";
-import { expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import type { WorkModelReasoning, WorkModelsReadyV1 } from "$shared/ipc/bindings";
@@ -41,6 +41,15 @@ vi.mock("$shared/ipc/bindings", async () => {
       return { accepted: true, operation_id: null };
     },
   });
+});
+
+beforeEach(() => {
+  native.account.mockResolvedValue({
+    account: accountFixture({ hosted_models: false }),
+    fault: null,
+    retry_after: null,
+  });
+  native.settings = {};
 });
 
 const view = (lead: string, chosen: string | null = null, effort?: WorkModelReasoning) =>
