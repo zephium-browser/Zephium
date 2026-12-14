@@ -203,7 +203,11 @@ test("switching profiles hides the old controls and ignores a late change failur
   expect(native.set).toHaveBeenCalledTimes(1);
 });
 
-test("reopening settings waits for the previous instance's permissions read", async () => {
+test("reopening settings waits for the previous instance's permissions read", async ({
+  onTestFinished,
+}) => {
+  const warning = vi.spyOn(console, "warn");
+  onTestFinished(() => warning.mockRestore());
   let finish!: (reply: SitePermissionsView) => void;
   const first = new Promise<SitePermissionsView>((resolve) => (finish = resolve));
   native.list.mockReturnValueOnce(first).mockResolvedValueOnce({ ...saved, entries: [] });
@@ -221,6 +225,7 @@ test("reopening settings waits for the previous instance's permissions read", as
   await expect.element(page.getByText("Sites you allow or block will appear here.")).toBeVisible();
   await expect.element(page.getByText("https://meet.example")).not.toBeInTheDocument();
   expect(native.list).toHaveBeenCalledTimes(2);
+  expect(warning.mock.calls.flat().join(" ")).not.toContain("derived_inert");
 });
 
 test("an empty, a private and an unreadable profile each say why there is no list", async () => {
