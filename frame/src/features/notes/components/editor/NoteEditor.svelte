@@ -63,7 +63,7 @@
 
   /** Replaces the trigger's text with what was chosen. */
   function replaceTrigger(apply: () => void) {
-    if (!editor || !trigger) return;
+    if (!editable || !editor || !trigger) return;
     editor.chain().focus().deleteRange({ from: trigger.from, to: trigger.to }).run();
     apply();
   }
@@ -122,7 +122,7 @@
 
   // Notes matching a `[[` query, a moment after typing stops.
   $effect(() => {
-    if (trigger?.kind !== "link") return;
+    if (!editable || trigger?.kind !== "link") return;
     const query = trigger.query;
     let live = true;
     const timer = setTimeout(() => {
@@ -273,7 +273,7 @@
 
 <div class="note-editor" data-density={density} data-editable={editable} bind:this={host}></div>
 {#if editor && showBar}<FormatBar {editor} {revision} bind:linking />{/if}
-{#if editor && trigger}<Suggestions
+{#if editable && editor && trigger}<Suggestions
     {editor}
     at={trigger.from}
     items={suggestions}
