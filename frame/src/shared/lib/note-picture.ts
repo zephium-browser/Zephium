@@ -1,3 +1,5 @@
+import { noteOpening } from "./note-opening";
+
 export const IMAGE_BYTES = 512 * 1024;
 export const LONG_EDGE = 1024;
 
@@ -68,12 +70,7 @@ const leadingSpace = /^(?:[ \t]*\r?\n)* {0,3}/u;
 /** Only the start of the title or the first paragraph may supply a cover. */
 export function noteCover(markdown: string) {
   if (typeof markdown !== "string" || markdown.length > NOTE_BYTES) return null;
-  const first = markdown.replace(leadingSpace, "");
-  const title = /^#{1,6}[ \t]+/u.exec(first);
-  if (!title) return inlinePicture(first, true);
-  const heading = first.slice(title[0].length);
-  const picture = inlinePicture(heading, true);
-  const end = heading.indexOf("\n");
-  if (picture || end < 0) return picture;
-  return inlinePicture(heading.slice(end + 1).replace(leadingSpace, ""), true);
+  const { title, body } = noteOpening(markdown);
+  const picture = title && inlinePicture(title, true);
+  return picture || inlinePicture(markdown.slice(body).replace(leadingSpace, ""), true);
 }

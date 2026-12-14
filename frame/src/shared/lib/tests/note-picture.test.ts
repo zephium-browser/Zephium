@@ -24,11 +24,28 @@ test("a cover can follow the title without consuming the caption", () => {
   expect(embeddedPicture(withCaption)).toBeNull();
 });
 
+test.each([
+  "#\n\n",
+  "   ######\r\n\r\n",
+  "Plans\n=====\n\n",
+  "Plans\r\n  ---  \r\n\r\n",
+  "---\ntags: [work]\n---\n\nPlans\n---\n",
+])("the first paragraph after %j can supply the cover", (title) => {
+  expect(noteCover(title + picture + " East wing")).toEqual(embeddedPicture(picture));
+});
+
 test("code, later images, external sources and invalid PNGs have no cover", () => {
   for (const note of [
     `    ${picture}`,
     `~~~\n${picture}\n~~~`,
     `Text\n\n${picture}`,
+    `#No space\n\n${picture}`,
+    `    # Title\n\n${picture}`,
+    `Title\n\t===\n${picture}`,
+    `- List\n---\n${picture}`,
+    `> Quoted\n===\n${picture}`,
+    `    Code\n---\n${picture}`,
+    `Title\n---\n\n    ${picture}`,
     "![photo](https://example.test/a.png)",
     "![photo](file:///a.png)",
     "![photo](data:image/svg+xml;base64,YQ==)",

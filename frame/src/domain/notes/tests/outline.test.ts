@@ -92,6 +92,13 @@ test("the preview can close emphasis beyond its cleanup limit", () => {
   expect(preview("_" + body + "_id")).toBe("_" + "a".repeat(179) + "…");
 });
 
+test("an empty heading stays out of the preview and a literal hash stays in the title", () => {
+  expect(outline("#\n\nCaption")).toEqual({ heading: null, preview: "Caption" });
+  expect(outline("######\r\n\r\nCaption").preview).toBe("Caption");
+  expect(outline("# Notes on C#\n\nCode").heading).toBe("Notes on C#");
+  expect(outline("# Notes on C# ###\n\nCode").heading).toBe("Notes on C#");
+});
+
 test("a setext heading underlines the title too", () => {
   expect(outline("Trip\n=====\n\nBook the train.")).toEqual({
     heading: "Trip",
