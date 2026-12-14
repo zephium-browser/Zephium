@@ -48,7 +48,7 @@ async function holdingControlWhileOpening() {
     return import("../components/SpaceSwitcher.svelte");
   });
   const screen = await render(SpaceFlowBody, { flow });
-  await expect.element(screen.getByRole("status")).toHaveTextContent("Opening view");
+  await expect.element(screen.getByRole("status")).toHaveTextContent("Opening view…");
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true }));
   return { finish, menu: screen.getByRole("menu") };
 }
@@ -94,7 +94,7 @@ test("a late editor failure cannot replace the list after Escape", async () => {
   );
   flow.edit("studio", true);
   const screen = await render(SpaceFlowBody, { flow });
-  await expect.element(screen.getByRole("status")).toHaveTextContent("Opening view");
+  await expect.element(screen.getByRole("status")).toHaveTextContent("Opening view…");
   flow.escape();
   const row = screen.getByRole("menuitemradio", { name: "Studio" });
   await expect.element(row).toHaveFocus();

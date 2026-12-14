@@ -265,10 +265,16 @@ test("a right-click on a row opens its name to be typed over", async () => {
   await expect.element(name).toHaveFocus();
 });
 
-test("a space changes as it is edited, and Done keeps it", async () => {
+async function editStudio() {
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("menuitemradio", { name: "Studio" }).hover();
   await screen.getByRole("button", { name: "Edit Studio" }).click();
+  return screen;
+}
+
+test("a space changes as it is edited, and Done keeps it", async () => {
+  const screen = await editStudio();
   const look = {
     icon: { kind: "emoji", text: "🎨" },
     color: 4,
@@ -294,9 +300,7 @@ test("a space changes as it is edited, and Done keeps it", async () => {
 });
 
 test("Escape puts the space back as it was", async () => {
-  const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
-  await screen.getByRole("button", { name: "Edit Studio" }).click();
+  const screen = await editStudio();
   await screen.getByRole("radio", { name: "Color 7" }).click();
   await screen.getByRole("radio", { name: "No icon" }).click();
   await userEvent.keyboard("{Escape}");
@@ -348,9 +352,7 @@ test("an IME Escape leaves the space editor open", async () => {
 });
 
 test("a space deleted under its editor closes the flow and gives focus back", async () => {
-  const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
-  await screen.getByRole("button", { name: "Edit Studio" }).click();
+  const screen = await editStudio();
   await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Studio");
   // Another surface deleted the space being edited: the editor has no space
   // left to save to, so the flow leaves and the chip takes the focus back.
@@ -361,9 +363,7 @@ test("a space deleted under its editor closes the flow and gives focus back", as
 });
 
 test("deleting asks first and says how many tabs will close", async () => {
-  const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
-  await screen.getByRole("button", { name: "Edit Studio" }).click();
+  const screen = await editStudio();
   await screen.getByRole("button", { name: "Delete…" }).click();
   await expect.element(screen.getByText("Its 3 tabs will close.")).toBeVisible();
   expect(native.remove).not.toHaveBeenCalled();
@@ -419,6 +419,7 @@ test("the space being edited keeps its draft when a previous creation arrives", 
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
   await screen.getByRole("menuitem", { name: "New Space" }).click();
+  await screen.getByRole("menuitemradio", { name: "Studio" }).hover();
   await screen.getByRole("button", { name: "Edit Studio" }).click();
   const name = screen.getByRole("textbox", { name: "Name" });
   await name.fill("Atelier");
