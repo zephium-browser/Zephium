@@ -1,11 +1,14 @@
 export const IMAGE_BYTES = 512 * 1024;
 export const LONG_EDGE = 1024;
 
+export type EncodedPicture = Blob | "size" | null;
+
 export async function encodePicture(
   bitmap: ImageBitmap,
   canvas: HTMLCanvasElement | OffscreenCanvas,
+  limit: number,
   current: () => boolean = () => true,
-) {
+): Promise<EncodedPicture> {
   try {
     const context = canvas.getContext("2d");
     if (!context || !("drawImage" in context)) return null;
@@ -22,9 +25,9 @@ export async function encodePicture(
           ? await canvas.convertToBlob({ type: "image/png" })
           : await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
       if (!blob?.size || blob.type !== "image/png") return null;
-      if (blob.size <= IMAGE_BYTES) return blob;
+      if (blob.size <= limit) return blob;
     }
-    return null;
+    return "size";
   } finally {
     canvas.width = canvas.height = 1;
   }

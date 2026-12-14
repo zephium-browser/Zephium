@@ -163,13 +163,12 @@ test("an oversized bitmap header is refused before decode", async () => {
   }
 });
 
-test("a detailed picture is reduced to fit the note without stretching", async () => {
-  const note = await openNote();
+async function detailedPng(width: number, height: number) {
   const canvas = document.createElement("canvas");
-  canvas.width = 640;
-  canvas.height = 480;
+  canvas.width = width;
+  canvas.height = height;
   const context = canvas.getContext("2d")!;
-  const pixels = context.createImageData(640, 480);
+  const pixels = context.createImageData(width, height);
   // Reproducible noise keeps the PNG from compressing to a few bytes.
   let seed = 42;
   for (let index = 0; index < pixels.data.length; index++) {
@@ -178,13 +177,46 @@ test("a detailed picture is reduced to fit the note without stretching", async (
   }
   context.putImageData(pixels, 0, 0);
   const bytes = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve));
-  expect(bytes!.size).toBeGreaterThan(512 * 1024);
-  paste(note.body, new File([bytes!], "large.png", { type: "image/png" }));
+  return new File([bytes!], "large.png", { type: "image/png" });
+}
+
+test("a detailed picture is reduced to fit the note without stretching", async () => {
+  const note = await openNote();
+  const file = await detailedPng(640, 480);
+  expect(file.size).toBeGreaterThan(512 * 1024);
+  paste(note.body, file);
   await expect.poll(() => imageIn(note.body)?.naturalWidth).toBeGreaterThan(0);
   const image = imageIn(note.body)!;
   expect(image.naturalWidth).toBeLessThan(640);
   expect(image.naturalWidth * 3).toBe(image.naturalHeight * 4);
   expect(atob(image.src.split(",")[1]!).length).toBeLessThanOrEqual(512 * 1024);
+  await note.screen.unmount();
+});
+
+test("a second picture fits the remaining bytes without rewriting the first", async () => {
+  const note = await openNote();
+  const file = await detailedPng(392, 294);
+  const widths = () =>
+    Array.from(
+      note.body.querySelectorAll<HTMLImageElement>(".note-picture img"),
+      (img) => img.naturalWidth,
+    );
+  paste(note.body, file);
+  await expect.poll(widths).toEqual([392]);
+  const first = note.read();
+  expect(first.length).toBeGreaterThan(512 * 1024);
+  paste(note.body, file);
+  await expect.poll(widths).toEqual([392, 320]);
+  expect(note.read().startsWith(first.trimEnd())).toBe(true);
+  expect(new TextEncoder().encode(note.read()).byteLength).toBeLessThanOrEqual(1024 * 1024);
+
+  // Replacing both pictures frees their space before the next encode.
+  await userEvent.keyboard(
+    navigator.platform.includes("Mac") ? "{Meta>}a{/Meta}" : "{Control>}a{/Control}",
+  );
+  paste(note.body, file);
+  await expect.poll(widths).toEqual([392]);
+  expect(note.read()).not.toContain("Before");
   await note.screen.unmount();
 });
 
@@ -203,11 +235,11 @@ test("read-only notes and code blocks leave image data out of the document", asy
   }
 });
 
-test("pasting cannot push the full Markdown file past the native limit", async () => {
+test.each([20, 512])("refusing a paste with %i bytes free keeps the note", async (room) => {
   // The editor keeps the file's line endings even when only one paragraph is visible.
-  const source = "Before" + "\n".repeat(1024 * 1024 - 20);
+  const source = "Before" + "\n".repeat(1024 * 1024 - 6 - room);
   const note = await openNote(source);
-  paste(note.body, await png());
+  paste(note.body, await detailedPng(48, 36));
   await expect
     .element(note.screen.getByRole("alert"))
     .toHaveTextContent("The image won’t fit in this note.");
@@ -224,7 +256,7 @@ test("an unavailable worker falls back to the original file and releases the wor
   class UnavailableWorker {
     onerror?: () => void;
     terminate = terminate;
-    postMessage(bitmap: ImageBitmap) {
+    postMessage({ bitmap }: { bitmap: ImageBitmap }) {
       started();
       bitmap.close();
       queueMicrotask(() => this.onerror?.());

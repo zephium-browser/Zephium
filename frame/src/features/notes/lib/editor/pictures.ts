@@ -3,7 +3,7 @@ import type { Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { MarkdownDocument } from "../markdown/document";
 import { markdownSlice } from "./behaviour";
-import { encodePicture, IMAGE_BYTES, LONG_EDGE } from "./encode-picture";
+import { type EncodedPicture, encodePicture, IMAGE_BYTES, LONG_EDGE } from "./encode-picture";
 
 // A note is one Markdown file. The native limit covers the entire UTF-8 file,
 // including the base64 expansion (zephium-core/src/notes.rs).
@@ -66,15 +66,15 @@ function readData(blob: Blob): Promise<string> {
 
 // On a busy page each main-thread PNG encode can wait a second for an
 // idle slot. Transfer the bitmap once for the whole resize loop.
-async function background(bitmap: ImageBitmap) {
+async function background(bitmap: ImageBitmap, limit: number) {
   const worker = new Worker(new URL("./picture.worker.ts", import.meta.url), { type: "module" });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await new Promise<Blob | null>((resolve) => {
+    return await new Promise<EncodedPicture>((resolve) => {
       timer = setTimeout(() => resolve(null), 3000);
-      worker.onmessage = ({ data }: MessageEvent<Blob | null>) => resolve(data);
+      worker.onmessage = ({ data }: MessageEvent<EncodedPicture>) => resolve(data);
       worker.onerror = worker.onmessageerror = () => resolve(null);
-      worker.postMessage(bitmap, [bitmap]);
+      worker.postMessage({ bitmap, limit }, [bitmap]);
     });
   } finally {
     clearTimeout(timer);
@@ -82,7 +82,7 @@ async function background(bitmap: ImageBitmap) {
   }
 }
 
-async function picture(file: File, current: () => boolean) {
+async function picture(file: File, limit: number, current: () => boolean) {
   if (
     file.size > 8 * 1024 * 1024 ||
     !staticPng(new Uint8Array(await file.arrayBuffer()), 4096) ||
@@ -92,15 +92,16 @@ async function picture(file: File, current: () => boolean) {
   let bitmap = await createImageBitmap(file);
   try {
     if (!current()) return null;
-    let blob: Blob | null = null;
+    let blob: EncodedPicture = null;
     if (typeof Worker !== "undefined" && typeof OffscreenCanvas !== "undefined") {
       // Some hosts expose the canvas but cannot start a module worker.
-      blob = await background(bitmap).catch(() => null);
+      blob = await background(bitmap, limit).catch(() => null);
     }
     if (!blob && current()) {
       if (!bitmap.width) bitmap = await createImageBitmap(file);
-      blob = await encodePicture(bitmap, document.createElement("canvas"), current);
+      blob = await encodePicture(bitmap, document.createElement("canvas"), limit, current);
     }
+    if (blob === "size") return "size";
     return blob && current() ? readData(blob) : null;
   } finally {
     bitmap.close();
@@ -130,10 +131,11 @@ export function picturePaste(
       selection.$from.marks().some((mark) => mark.type.spec.code)
     )
       return false;
+    const bytes = (tr: Transaction) =>
+      new TextEncoder().encode(markdown.serialize(tr.doc)).byteLength;
     const insert = (tr: Transaction) => {
       if (!tr.docChanged) return report("image");
-      if (new TextEncoder().encode(markdown.serialize(tr.doc)).byteLength > NOTE_BYTES)
-        return report("size");
+      if (bytes(tr) > NOTE_BYTES) return report("size");
       view.dispatch(tr.setMeta("paste", true).setMeta("uiEvent", "paste").scrollIntoView());
     };
 
@@ -158,15 +160,24 @@ export function picturePaste(
       !view.composing &&
       view.state === state &&
       editingSession() === session;
+    const withPicture = (url: string) => {
+      const node = state.schema.nodes.rawInline!.create({ source: `![](${url})` });
+      return closeHistory(state.tr).replaceSelectionWith(node, false);
+    };
     const start = () => {
       if (!current()) return;
+      // Measure the replacement with an empty payload. Each four base64
+      // characters leave room for three bytes of PNG data.
+      const remaining = NOTE_BYTES - bytes(withPicture(PREFIX));
+      const limit = Math.min(IMAGE_BYTES, 3 * Math.floor(remaining / 4));
+      if (limit <= 0) return report("size");
       reading = true;
-      void picture(file, current)
+      void picture(file, limit, current)
         .then((url) => {
           if (!current()) return;
+          if (url === "size") return report("size");
           if (!url?.startsWith(PREFIX)) return report("image");
-          const node = view.state.schema.nodes.rawInline!.create({ source: `![](${url})` });
-          insert(closeHistory(view.state.tr).replaceSelectionWith(node, false));
+          insert(withPicture(url));
         })
         .catch(() => {
           if (current()) report("image");
