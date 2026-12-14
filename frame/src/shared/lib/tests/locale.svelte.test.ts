@@ -22,6 +22,36 @@ describe("interface language", () => {
     expect(root.lang).toBe("en");
   });
 
+  it.each([
+    { tags: ["pt-br", "fr"], expected: "pt-BR" },
+    { tags: ["pt-BR-u-nu-latn", "fr"], expected: "pt-BR" },
+    { tags: ["zh-cn", "de"], expected: "zh-CN" },
+    { tags: ["ZH_hAnT_HK", "it"], expected: "zh-TW" },
+    { tags: ["zh-Hans-SG", "en"], expected: "zh-CN" },
+    { tags: ["DE-at", "fr"], expected: "de" },
+    { tags: ["EN-us", "fr"], expected: "en" },
+    { tags: ["enochian", "uk"], expected: "uk" },
+    { tags: ["pt-PT", "fr-CA"], expected: "fr" },
+    { tags: ["zh-Hantish", "fr"], expected: "fr" },
+    { tags: ["es-419", "en"], expected: "es" },
+  ])("selects $expected from $tags in system order", async ({ tags, expected }) => {
+    const { locale } = await load(tags);
+    expect(locale.systemLocale()).toBe(expected);
+  });
+
+  it("uses the primary language when the preferred list is empty", async () => {
+    const { locale } = await load([]);
+    vi.stubGlobal("navigator", { languages: [], language: "fr-CA" });
+    expect(locale.systemLocale()).toBe("fr");
+  });
+
+  it("loads the dictionary under its shipped name", async () => {
+    const { locale, runtime, root } = await load(["pt-br", "fr"]);
+    await locale.applyLanguage("system");
+    expect(runtime.getLocale()).toBe("pt-BR");
+    expect(root.lang).toBe("pt-BR");
+  });
+
   it("falls back to the base language for anything untranslated", async () => {
     const { locale, runtime } = await load(["xx"]);
     locale.applyLanguage("system");
