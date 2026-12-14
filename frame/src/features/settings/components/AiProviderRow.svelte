@@ -7,9 +7,7 @@
   import ProviderMark from "$shared/ui/ProviderMark";
   import Button from "$shared/ui/Button";
   import Field from "$shared/ui/Field";
-  import Icon from "$shared/ui/Icon";
-  import Menu from "$shared/ui/Menu";
-  import MoreHorizontalIcon from "@hugeicons/core-free-icons/MoreHorizontalIcon";
+  import RowOptions from "./RowOptions.svelte";
   import * as m from "$shared/i18n/messages";
 
   let { session, provider }: { session: ModelsSession; provider: WorkModelProvider } = $props();
@@ -203,10 +201,8 @@
               disabled={!!session.busy}
               onclick={() => void test()}>{m.ai_key_test()}</Button
             >{/if}
-          <Menu
+          <RowOptions
             label={m.ai_key_options({ provider: name })}
-            triggerClass="ai-row-more"
-            align="end"
             entries={[
               {
                 kind: "item",
@@ -221,9 +217,7 @@
               },
             ]}
             onselect={(id) => (id === "replace" ? void edit() : void remove())}
-          >
-            {#snippet trigger()}<Icon icon={MoreHorizontalIcon} size={16} />{/snippet}
-          </Menu>
+          />
         {/if}
       </div>
     {/if}
@@ -409,30 +403,6 @@
     flex: none;
     align-items: center;
     gap: 4px;
-  }
-
-  :global(.ai-row-more) {
-    display: grid;
-    inline-size: 28px;
-    block-size: 28px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: transparent;
-    color: var(--color-muted);
-    place-items: center;
-    transition: background-color var(--motion-instant) var(--ease-smooth);
-  }
-
-  :global(.ai-row-more:hover),
-  :global(.ai-row-more[data-state="open"]) {
-    background: var(--color-fill-hover);
-    color: var(--color-text);
-  }
-
-  :global(.ai-row-more:focus-visible) {
-    outline: 2px solid var(--color-ring);
-    outline-offset: 1px;
   }
 
   .editor {
