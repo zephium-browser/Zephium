@@ -17,6 +17,53 @@ test("load failures are bounded presentation text and retry the actual loader", 
   expect(loader).toHaveBeenCalledTimes(2);
 });
 
+test("retry waits for the view's missing stylesheet, even after reopening", async () => {
+  const failed = document.createElement("link");
+  failed.rel = "stylesheet";
+  failed.dataset.viewSheet = "";
+  failed.href = "/__missing__/lazy-view.css";
+  const loader = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          failed.addEventListener("error", () => reject(new Error("Unable to preload CSS")), {
+            once: true,
+          });
+          document.head.append(failed);
+        }),
+    )
+    .mockResolvedValue({ default: Loaded });
+  const section = {};
+  const first = await render(Harness, { loader, loaderKey: section });
+  try {
+    await expect.element(first.getByRole("alert")).toBeVisible();
+    await first.getByRole("button", { name: "Retry" }).click();
+    await expect.element(first.getByRole("alert")).toBeVisible();
+    expect(loader).toHaveBeenCalledTimes(1);
+    await first.unmount();
+
+    // A different section can load while the first one's stylesheet is missing.
+    const other = await render(Harness, {
+      loader: async () => ({ default: Loaded }),
+      loaderKey: {},
+    });
+    await expect.element(other.getByText("Ready")).toBeVisible();
+    await other.unmount();
+    failed.remove();
+    failed.href = "data:text/css,.recovered-view{}";
+    const next = await render(Harness, { loader: () => loader(), loaderKey: section });
+    await expect.element(next.getByText("Ready")).toBeVisible();
+    const sheets = document.head.querySelectorAll<HTMLLinkElement>("link[data-view-sheet]");
+    expect(sheets).toHaveLength(1);
+    expect(sheets[0]!.sheet).not.toBeNull();
+    expect(loader).toHaveBeenCalledTimes(2);
+    await next.unmount();
+  } finally {
+    for (const link of document.head.querySelectorAll("link[data-view-sheet]")) link.remove();
+  }
+});
+
 test("a stale loader result cannot replace the newer view", async () => {
   let finish!: (module: { default: Component<{ label: string }> }) => void;
   const old = new Promise<{ default: Component<{ label: string }> }>((resolve) => {

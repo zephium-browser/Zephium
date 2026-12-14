@@ -1,5 +1,6 @@
 import type { Component } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
+import { retryStylesheet } from "$shared/lib/stylesheet";
 import type { PartView } from "../../lib/canvas-model";
 
 /**
@@ -88,33 +89,13 @@ function reloadSheets(loader: () => Promise<unknown>): Promise<unknown> {
   const sheets = failedSheets.get(loader);
   if (!sheets) return Promise.resolve();
   return Promise.all(
-    [...sheets].map(
-      (failed) =>
-        new Promise<void>((resolve, reject) => {
-          const link = failed.cloneNode() as HTMLLinkElement;
-          link.addEventListener(
-            "load",
-            () => {
-              for (const [owner, owned] of failedSheets) {
-                owned.delete(failed);
-                if (owned.size === 0) failedSheets.delete(owner);
-              }
-              failed.remove();
-              resolve();
-            },
-            { once: true },
-          );
-          link.addEventListener(
-            "error",
-            () => {
-              link.remove();
-              reject(new Error(`Unable to load ${link.href}`));
-            },
-            { once: true },
-          );
-          document.head.append(link);
-        }),
-    ),
+    [...sheets].map(async (failed) => {
+      await retryStylesheet(failed);
+      for (const [owner, owned] of failedSheets) {
+        owned.delete(failed);
+        if (owned.size === 0) failedSheets.delete(owner);
+      }
+    }),
   );
 }
 
