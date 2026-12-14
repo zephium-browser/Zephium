@@ -1436,6 +1436,7 @@
   "note_read_only_body": "It isn’t plain UTF-8 text. It stays untouched in your notes folder.",
   "note_too_large": "This note is too large to open here",
   "note_too_large_body": "Open it from your notes folder with another app.",
+  "note_trash_unconfirmed": "Couldn’t confirm the note was moved to Recently Deleted.",
   "note_trashed": "This note is in Recently Deleted",
   "note_open_failed": "This note couldn’t be opened",
   "note_unavailable": "Notes are unavailable right now",

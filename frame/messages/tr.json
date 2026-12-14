@@ -1436,6 +1436,7 @@
   "note_read_only_body": "Düz UTF-8 metni değil. Notlar klasörünüzde olduğu gibi kalır.",
   "note_too_large": "Bu not burada açılamayacak kadar büyük",
   "note_too_large_body": "Notlar klasörünüzden başka bir uygulamayla açın.",
+  "note_trash_unconfirmed": "Notun Son Silinenler’e taşındığı doğrulanamadı.",
   "note_trashed": "Bu not Son Silinenler'de",
   "note_open_failed": "Bu not açılamadı",
   "note_unavailable": "Notlar şu anda kullanılamıyor",
