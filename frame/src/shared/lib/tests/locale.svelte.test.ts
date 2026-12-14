@@ -50,16 +50,18 @@ describe("interface language", () => {
     { timeout: 30_000 },
     async () => {
       const { locale, runtime, root } = await load(["fr-CA", "en"]);
-      // Exercise translation of one message without transforming the entire
-      // generated message graph in this unbundled test runtime.
-      const m = await import("$shared/i18n/messages/new_tab.js");
+      // Exercise both generated signatures without loading the entire catalog.
+      const { new_tab } = await import("$shared/i18n/messages/new_tab.js");
+      const { close_named_tab } = await import("$shared/i18n/messages/close_named_tab.js");
       expect(locale.interfaceLanguages()).toContain("fr");
       await locale.applyLanguage("system");
       expect(runtime.getLocale()).toBe("fr");
       expect(root.lang).toBe("fr");
-      expect(m.new_tab()).toBe("Nouvel onglet");
+      expect(new_tab()).toBe("Nouvel onglet");
+      expect(close_named_tab({ title: "Agenda" })).toBe("Fermer Agenda");
       await locale.applyLanguage("en");
-      expect(m.new_tab()).toBe("New tab");
+      expect(new_tab()).toBe("New tab");
+      expect(close_named_tab({ title: "Agenda" })).toBe("Close Agenda");
     },
   );
 });

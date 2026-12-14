@@ -2,6 +2,25 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import type { Plugin } from "vite";
 
+// Paraglide 2 calls an English helper. Version 3 inlines the same fallback
+// and renames the first parameter for messages with placeholders. Keep the
+// locale read before the return so a language change still redraws the UI.
+export function localizeMessage(code: string, key: string, at: number): string {
+  const start = code.indexOf(`export const ${key} = `);
+  const message = start < 0 ? "" : code.slice(start);
+  const input = /\(\((\w+)(?: = \{\})?, options\b/u.exec(message)?.[1];
+  const result = /^[ \t]*return /mu.exec(message);
+  if (!input || !result) throw new Error(`Unrecognized Paraglide output for ${key}`);
+
+  const fallback = start + result.index + result[0].length;
+  return (
+    `import { translated } from "$shared/lib/translations";\n` +
+    code.slice(0, fallback) +
+    `translated(${at}, ${input}) ?? ` +
+    code.slice(fallback)
+  );
+}
+
 /**
  * Paraglide compiles English only, so no screen carries every language. Each
  * message is rewritten to read the loaded translation first, by its index in
@@ -38,14 +57,7 @@ export function i18nLocales(): Plugin {
       const key = /[\\/]src[\\/]shared[\\/]i18n[\\/]messages[\\/](\w+)\.js$/u.exec(id)?.[1];
       const at = key === undefined ? undefined : indexOf(key);
       if (key === undefined || at === undefined) return null;
-      const call = `return en_${key}(inputs)`;
-      if (!code.includes(call)) return null;
-      return {
-        code:
-          `import { translated } from "$shared/lib/translations";\n` +
-          code.replace(call, `return translated(${at}, inputs) ?? en_${key}(inputs)`),
-        map: null,
-      };
+      return { code: localizeMessage(code, key, at), map: null };
     },
   };
 }
