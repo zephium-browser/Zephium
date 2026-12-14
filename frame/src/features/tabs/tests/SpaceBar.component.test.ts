@@ -714,7 +714,10 @@ async function mountPrivate() {
   await page.viewport(420, 760);
   await tabs.init();
   await uiCommands.init();
-  const open = ["a", "b", "c"].map((id) => tabFixture({ id, title: `Tab ${id}` }));
+  // The projection reuses a tab while its ID and revision stay the same.
+  const open = ["private-a", "private-b", "private-c"].map((id) =>
+    tabFixture({ id, title: `Tab ${id}` }),
+  );
   const node = (id: string, section: "pinned" | "today"): SidebarNodeView => ({
     id,
     parent_id: null,
@@ -725,9 +728,9 @@ async function mountPrivate() {
     profile: { id: "x", name: "Private", kind: "incognito" },
     spaces: [],
     active_space_id: null,
-    nodes: [node("a", "pinned"), node("b", "today"), node("c", "today")],
+    nodes: [node("private-a", "pinned"), node("private-b", "today"), node("private-c", "today")],
     tabs: open,
-    active: "b",
+    active: "private-b",
   });
   flushSync();
   const tree = sidebarTree(tabs.sidebarNodes(), tabs.tabs());
@@ -757,7 +760,11 @@ test("without spaces New tab follows the last row, with pinned tabs still above 
     );
   expect(sections).toEqual(["Pinned tabs", "divider", "Open tabs"]);
   const rows = [...scroller.querySelectorAll<HTMLElement>("[data-zephium-tab-id]")];
-  expect(rows.map((row) => row.dataset.zephiumTabId)).toEqual(["a", "b", "c"]);
+  expect(rows.map((row) => row.dataset.zephiumTabId)).toEqual([
+    "private-a",
+    "private-b",
+    "private-c",
+  ]);
   expect(button.getBoundingClientRect().top).toBeGreaterThanOrEqual(
     rows.at(-1)!.getBoundingClientRect().bottom,
   );
@@ -770,9 +777,7 @@ test("dropping a tab in the room below the last row appends it in a private wind
   const screen = await mountPrivate();
   screen.container.style.cssText = "display:flex;flex-direction:column;block-size:600px";
   const scroller = screen.container.querySelector<HTMLElement>(".tab-scroller")!;
-  const handle = screen.container.querySelector<HTMLElement>(
-    '.browse-tab[data-zephium-tab-id="b"] .tab-open',
-  )!;
+  const handle = screen.getByRole("button", { name: "Tab private-b", exact: true }).element();
   const from = handle.getBoundingClientRect();
   const init = { bubbles: true, pointerId: 1, button: 0, isPrimary: true };
   const start = { x: from.left + 20, y: from.top + from.height / 2 };
@@ -788,6 +793,6 @@ test("dropping a tab in the room below the last row appends it in a private wind
   await frame();
   handle.dispatchEvent(new PointerEvent("pointerup", { ...init, clientX: to.x, clientY: to.y }));
   await expect.poll(() => native.setEssential.mock.calls.length).toBe(1);
-  expect(native.setEssential).toHaveBeenCalledExactlyOnceWith("b", false, null);
+  expect(native.setEssential).toHaveBeenCalledExactlyOnceWith("private-b", false, null);
   expect(screen.container.querySelectorAll(".tab-divider")).toHaveLength(1);
 });
