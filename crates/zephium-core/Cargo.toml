@@ -11,6 +11,7 @@ ipc-types = []
 ulid.workspace = true
 url.workspace = true
 psl = "=2.1.220"
+pulldown-cmark = { version = "=0.13.6", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true

@@ -394,59 +394,68 @@ impl std::fmt::Debug for WorkAdmittedContext {
     }
 }
 
-/// A pair of backslashes escapes itself, leaving the following marker active.
-fn escapes_next(text: &str) -> bool {
-    let slashes = text.bytes().rev().take_while(|&b| b == b'\\').count();
-    !slashes.is_multiple_of(2)
+const NOTE_PNG: &str = "data:image/png;base64,";
+
+/// Match only the single-line form Notes writes, without decoding the image.
+fn picture_label<'a>(image: &'a str, url: &str) -> Option<&'a str> {
+    let data = url.strip_prefix(NOTE_PNG)?;
+    if !data.starts_with("iVBORw0KGgoAAAANSUhEU") {
+        return None;
+    }
+    let alt = image
+        .strip_prefix("![")?
+        .strip_suffix(')')?
+        .strip_suffix(url)?
+        .strip_suffix("](")?;
+    if alt.contains([']', '\r', '\n']) || alt.encode_utf16().count() > 200 {
+        return None;
+    }
+    let body = data.trim_end_matches('=');
+    // PNG's final IEND chunk at each base64 alignment. An unfinished
+    // destination stays literal, even if it starts with the PNG header.
+    let (trailer, padding) = match body.len() % 4 {
+        0 => ("AAAAAElFTkSuQmCC", ""),
+        2 => ("AAAABJRU5ErkJggg", "=="),
+        3 => ("AAAAASUVORK5CYII", "="),
+        _ => return None,
+    };
+    if !body.ends_with(trailer)
+        || (data.len() != body.len() && &data[body.len()..] != padding)
+        || !body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+    {
+        return None;
+    }
+    Some(alt)
 }
 
-/// Keep a note's words in Work's text budget. Only match the inline PNG form
-/// used by Notes. Never decode the image or follow a destination.
+/// Keep the note's original Markdown outside inline pictures, including image
+/// examples in code and ordinary links whose labels contain image markers.
 pub fn note_text(markdown: &str) -> Cow<'_, str> {
-    const DESTINATION: &str = "](data:image/png;base64,";
-    const MAX_ALT: usize = 200;
+    use pulldown_cmark::{Event, LinkType, Parser, Tag};
+
+    if !markdown.contains(NOTE_PNG) {
+        return Cow::Borrowed(markdown);
+    }
     let mut output = String::new();
-    let mut copied = 0usize;
-    for (close, _) in markdown.match_indices(DESTINATION) {
-        // Bound the look-back even for many destinations without a label.
-        let from = copied.max(close.saturating_sub(2 + 4 * MAX_ALT));
-        let before = &markdown[markdown.ceil_char_boundary(from)..close];
-        let Some((_, alt)) = before.rsplit_once("![") else {
+    let mut copied = 0;
+    for (event, span) in Parser::new(markdown).into_offset_iter() {
+        let Event::Start(Tag::Image {
+            link_type: LinkType::Inline,
+            dest_url,
+            ..
+        }) = event
+        else {
             continue;
         };
-        if alt.contains([']', '\r', '\n']) || alt.encode_utf16().count() > MAX_ALT {
+        if span.start < copied {
             continue;
         }
-        let open = close - alt.len() - 2;
-        if escapes_next(&markdown[..open]) || escapes_next(alt) {
+        let Some(alt) = picture_label(&markdown[span.clone()], &dest_url) else {
             continue;
-        }
-        let start = close + DESTINATION.len();
-        let data = &markdown[start..];
-        if !data.starts_with("iVBORw0KGgoAAAANSUhEU") {
-            continue;
-        }
-        let size = data
-            .bytes()
-            .take_while(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
-            .count();
-        // PNG's final IEND chunk at each base64 alignment. An unfinished
-        // destination stays literal, even if it starts with the PNG header.
-        let (trailer, padded) = match size % 4 {
-            0 => ("AAAAAElFTkSuQmCC", ")"),
-            2 => ("AAAABJRU5ErkJggg", "==)"),
-            3 => ("AAAAASUVORK5CYII", "=)"),
-            _ => continue,
         };
-        let end = if data[size..].starts_with(')') {
-            ")"
-        } else {
-            padded
-        };
-        if !data[..size].ends_with(trailer) || !data[size..].starts_with(end) {
-            continue;
-        }
-        output.push_str(&markdown[copied..open]);
+        output.push_str(&markdown[copied..span.start]);
         output.push_str("[image omitted");
         if !alt.is_empty() {
             output.push_str(" (");
@@ -454,7 +463,7 @@ pub fn note_text(markdown: &str) -> Cow<'_, str> {
             output.push(')');
         }
         output.push(']');
-        copied = start + size + end.len();
+        copied = span.end;
     }
     if copied == 0 {
         return Cow::Borrowed(markdown);
@@ -705,6 +714,28 @@ mod tests {
         }
         let text = format!(r"\\![cat\\]({PIXEL})");
         assert_eq!(note_text(&text), r"\\[image omitted (cat\\)]");
+    }
+
+    #[test]
+    fn code_examples_and_link_labels_cannot_open_an_inline_picture() {
+        let image = format!("![map]({PIXEL})");
+        for example in [
+            format!("[`![ref`]({PIXEL})"),
+            format!("`{image}`"),
+            format!("``one ` {image} ` two``"),
+            format!("`before\n{image}\nafter`"),
+            format!("    {image}"),
+            format!("```markdown\n{image}\n```"),
+            format!("~~~\n{image}\n~~~"),
+            format!("> ```\n> {image}\n> ```"),
+        ] {
+            assert!(matches!(note_text(&example), Cow::Borrowed(_)));
+            let note = format!("{example}\n\n{image}\nCaption");
+            assert_eq!(
+                note_text(&note),
+                format!("{example}\n\n[image omitted (map)]\nCaption")
+            );
+        }
     }
 
     #[test]
