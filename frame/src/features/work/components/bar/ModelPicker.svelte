@@ -91,6 +91,14 @@
   let field = $state<HTMLInputElement>();
 
   const models = $derived(session?.models ?? null);
+  let retryButton = $state<HTMLButtonElement>();
+  $effect.pre(() => {
+    if (!models || !retryButton || document.activeElement !== retryButton) return;
+    // Keep the keyboard on this control only if the user waited here.
+    void tick().then(() => {
+      if (document.activeElement === document.body) trigger?.focus({ preventScroll: true });
+    });
+  });
   const current = $derived(entryOf(models, models?.effective[role]));
   const chosen = $derived(models?.effective[role] ?? null);
   const groups = $derived(pickerGroups(models, role, session?.endpoint ?? []));
@@ -575,8 +583,25 @@
   );
 </script>
 
-{#if keyless}
-  <button type="button" class="model-trigger add-key ui-shine ui-shine-press" onclick={settings}>
+{#if session?.unavailable && !models}
+  <button
+    bind:this={retryButton}
+    type="button"
+    class="model-trigger ui-shine ui-shine-press"
+    aria-label={`${m.ai_unavailable()} ${m.surface_retry()}`}
+    aria-busy={session.reading}
+    aria-disabled={session.reading}
+    onclick={() => void session?.retry()}
+  >
+    <span class="trigger-name">{m.surface_retry()}</span>
+  </button>
+{:else if keyless}
+  <button
+    bind:this={trigger}
+    type="button"
+    class="model-trigger add-key ui-shine ui-shine-press"
+    onclick={settings}
+  >
     <span class="trigger-mark" aria-hidden="true"><Icon icon={Key01Icon} size={14} /></span>
     <span class="trigger-name"
       >{hostedOffer ? m.work_model_start() : m.work_model_add_model_key()}</span
