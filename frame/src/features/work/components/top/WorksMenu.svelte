@@ -10,10 +10,10 @@
     Add01Icon,
     ArrowDown01Icon,
     ArrowRight01Icon,
+    ArrowReloadHorizontalIcon,
     MoreHorizontalIcon,
     Tick02Icon,
   } from "../../lib/icons";
-  import WorkRowMenu from "./WorkRowMenu.svelte";
   import { defaultTitle, listedName, workedAt } from "../../lib/work-name";
   import { ulidTime } from "../../lib/ulid-time";
   import * as m from "$shared/i18n/messages";
@@ -77,7 +77,40 @@
         : "",
   );
 
-  async function opened(next: boolean) {
+  let RowMenu = $state.raw<typeof import("./WorkRowMenu.svelte").default>();
+  let options = $state.raw<{ id: string; x: number; y: number; trigger: HTMLButtonElement } | null>(
+    null,
+  );
+  let failed = $state(false);
+  $effect(() => {
+    const target = options;
+    if (!target) return;
+    const work = listed.find((work) => work.id === target.id);
+    if (!open || busy || !work || (work.lifecycle === "archived" && !showArchived && !needle))
+      options = null;
+  });
+
+  async function showOptions(
+    work: WorkEnvironmentSummary,
+    trigger: HTMLButtonElement,
+    x: number,
+    y: number,
+  ) {
+    if (busy || (options?.trigger === trigger && !failed && !RowMenu)) return;
+    trigger.focus({ preventScroll: true });
+    const target = { id: work.id, x, y, trigger };
+    options = target;
+    failed = false;
+    if (RowMenu) return;
+    try {
+      const menu = await import("./WorkRowMenu.svelte");
+      if (options === target) RowMenu = menu.default;
+    } catch {
+      if (options === target) failed = true;
+    }
+  }
+
+  function opened(next: boolean) {
     open = next;
     if (!next) {
       renaming = null;
@@ -85,8 +118,6 @@
     }
     query = "";
     showArchived = false;
-    await tick();
-    field?.focus();
   }
 
   function choose(work: WorkEnvironmentSummary) {
@@ -191,52 +222,72 @@
         />
       </div>
     {:else}
-      <WorkRowMenu
-        archived={work.lifecycle === "archived"}
-        disabled={busy}
-        onrename={() => void beginRename(work)}
-        onarchive={() => void archive(work)}
-        onrestore={() => restore(work)}
-        >{#snippet children(openAt)}
-          <div class="row-shell">
-            <button
-              type="button"
-              class="ui-menu-item row"
-              data-work-row
-              aria-current={selected ? "page" : undefined}
-              disabled={busy && !selected}
-              onclick={() => (work.lifecycle === "archived" ? restore(work) : choose(work))}
-              ondblclick={() => void beginRename(work)}
-            >
-              <span class="words">
-                <span class="name">{shown(work)}</span>
-                {#if asked(work)}<span class="asked">{asked(work)}</span>{/if}
-              </span>
-              {#if selected}<span class="mark" aria-hidden="true"
-                  ><Icon icon={Tick02Icon} size={14} strokeWidth={2} /></span
-                >{:else if touched(work)}<span class="when">{workedAt(touched(work), now)}</span
-                >{/if}
-            </button>
-            <button
-              type="button"
-              class="options"
-              aria-label={m.work_row_options({ title: shown(work) })}
-              tabindex="-1"
-              onclick={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect();
-                openAt(rect.left, rect.bottom);
-              }}
-            >
-              <Icon icon={MoreHorizontalIcon} size={15} />
-            </button>
-          </div>
-        {/snippet}</WorkRowMenu
+      {@const currentOptions = options?.id === work.id ? options : null}
+      {@const label = m.work_row_options({ title: shown(work) })}
+      <div
+        class="row-shell"
+        role="presentation"
+        oncontextmenu={(event) => {
+          event.preventDefault();
+          const trigger = event.currentTarget.querySelector<HTMLButtonElement>(".options");
+          if (trigger) void showOptions(work, trigger, event.clientX, event.clientY);
+        }}
       >
+        <button
+          type="button"
+          class="ui-menu-item row"
+          data-work-row
+          aria-current={selected ? "page" : undefined}
+          disabled={busy && !selected}
+          onclick={() => (work.lifecycle === "archived" ? restore(work) : choose(work))}
+          ondblclick={() => void beginRename(work)}
+        >
+          <span class="words">
+            <span class="name">{shown(work)}</span>
+            {#if asked(work)}<span class="asked">{asked(work)}</span>{/if}
+          </span>
+          {#if selected}<span class="mark" aria-hidden="true"
+              ><Icon icon={Tick02Icon} size={14} strokeWidth={2} /></span
+            >{:else if touched(work)}<span class="when">{workedAt(touched(work), now)}</span>{/if}
+        </button>
+        <button
+          type="button"
+          class="options"
+          aria-haspopup="menu"
+          aria-expanded={!!currentOptions && !!RowMenu}
+          aria-busy={!!currentOptions && !RowMenu && !failed}
+          aria-label={currentOptions && failed ? `${label} · ${m.surface_retry()}` : label}
+          disabled={busy}
+          onclick={(event) => {
+            const trigger = event.currentTarget;
+            const rect = trigger.getBoundingClientRect();
+            void showOptions(work, trigger, rect.left, rect.bottom);
+          }}
+          onblur={() => {
+            if (currentOptions && !RowMenu) options = null;
+          }}
+        >
+          <Icon
+            icon={currentOptions && failed ? ArrowReloadHorizontalIcon : MoreHorizontalIcon}
+            size={15}
+          />
+        </button>
+      </div>
+      {#if currentOptions && RowMenu && !busy}
+        <RowMenu
+          point={currentOptions}
+          archived={work.lifecycle === "archived"}
+          onrename={() => void beginRename(work)}
+          onarchive={() => void archive(work)}
+          onrestore={() => restore(work)}
+          onclose={() => (options = null)}
+        />
+      {/if}
     {/if}
   </li>
 {/snippet}
 
-<Popover.Root {open} onOpenChange={(next) => void opened(next)}>
+<Popover.Root {open} onOpenChange={opened}>
   <Popover.Trigger class="works-trigger" aria-label={m.work_menu_label()}>
     {#if live}<span class="live" aria-hidden="true"></span>{/if}
     <span class="title" class:untitled={!heading}>{heading || m.work_untitled()}</span>
@@ -250,6 +301,11 @@
       sideOffset={6}
       collisionPadding={12}
       aria-label={m.work_menu_label()}
+      onOpenAutoFocus={(event) => {
+        event.preventDefault();
+        if (!field?.closest(".works-menu")?.contains(document.activeElement))
+          field?.focus({ preventScroll: true });
+      }}
       onkeydown={move}
     >
       <div class="search">
@@ -479,6 +535,11 @@
     opacity: 0;
     place-items: center;
     transition: opacity var(--motion-fast) var(--ease-out);
+  }
+
+  .options:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 1px;
   }
 
   .row-shell:hover .options,
