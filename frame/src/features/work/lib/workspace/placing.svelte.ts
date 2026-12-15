@@ -127,6 +127,14 @@ export class CanvasPlacing {
     return true;
   }
 
+  /** A replay can confirm the add after the original reply was lost. */
+  clearPlacedLink() {
+    const refusal = this.#refusal;
+    if (!refusal?.link || !refusal.current()) return;
+    const snapshot = this.#deps.session().snapshot;
+    if (snapshot && elementFor(snapshot, refusal.link)) this.#refusal = null;
+  }
+
   /** One quiet line, and it goes away on its own. */
   #refuse(kind: "folder" | "link", link?: WorkEnvironmentReference) {
     this.#refusal = { kind, current: this.#captureCanvas(), link };
@@ -218,13 +226,6 @@ export class CanvasPlacing {
    * file's path joins the request being written.
    */
   listen(): () => void {
-    // A replay can confirm the add after the original reply was lost.
-    $effect(() => {
-      const refusal = this.#refusal;
-      if (!refusal?.link || !refusal.current()) return;
-      const snapshot = this.#deps.session().snapshot;
-      if (snapshot && elementFor(snapshot, refusal.link)) this.#refusal = null;
-    });
     const dropped = (event: Event) => {
       const detail = (event as CustomEvent<{ paths?: unknown; x?: unknown; y?: unknown }>).detail;
       const paths = Array.isArray(detail?.paths)

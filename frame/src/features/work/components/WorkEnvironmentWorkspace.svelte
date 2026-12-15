@@ -950,6 +950,7 @@
     },
   });
   onMount(() => placing.listen());
+  $effect(() => placing.clearPlacedLink());
   function host(url: string): string {
     try {
       return new URL(url).host.replace(/^www\./u, "");
