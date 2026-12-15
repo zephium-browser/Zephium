@@ -1,4 +1,5 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { applyLanguage } from "$shared/lib/locale.svelte";
 import type { TaskRow } from "$domain/resources";
 import {
   compareRows,
@@ -26,6 +27,24 @@ const LABELS = {
 };
 const DUE = { today: "Today", tomorrow: "Tomorrow", yesterday: "Yesterday" };
 const TODAY = "2026-09-20";
+
+test("due dates and wall times follow the chosen language and keep a matching region", async () => {
+  vi.stubGlobal("document", { documentElement: {} });
+  vi.stubGlobal("navigator", { language: "en-GB" });
+  const upcoming = () => dueLabel("2026-09-22", TODAY, DUE, "17:05");
+  try {
+    expect(upcoming()).toBe("Tuesday 17:05");
+    await applyLanguage("fr");
+    expect(upcoming()).toBe("mardi 17:05");
+    expect(dueLabel("2025-08-19", TODAY, DUE)).toBe("19 août 2025");
+    await applyLanguage("en");
+    expect(upcoming()).toBe("Tuesday 17:05");
+    expect(dueLabel("2025-08-19", TODAY, DUE)).toBe("19 Aug 2025");
+  } finally {
+    await applyLanguage("en");
+    vi.unstubAllGlobals();
+  }
+});
 
 function row(patch: Partial<TaskRow> & { id: string }): TaskRow {
   return {

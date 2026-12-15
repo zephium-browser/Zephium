@@ -1,3 +1,4 @@
+import { numberFormatter } from "$shared/lib/format-locale";
 import type { DownloadView } from "$shared/ipc/bindings";
 
 export function downloadProgress(entry: DownloadView): number | undefined {
@@ -8,8 +9,8 @@ export function downloadProgress(entry: DownloadView): number | undefined {
     : undefined;
 }
 
-const integers = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
-const fractions = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const integers = numberFormatter({ maximumFractionDigits: 0 });
+const fractions = numberFormatter({ maximumFractionDigits: 1 });
 
 export function formatDownloadBytes(value: string | null): string {
   if (value === null) return "—";
@@ -24,7 +25,7 @@ export function formatDownloadBytes(value: string | null): string {
     size /= 1024;
     at += 1;
   }
-  return `${(at === 0 ? integers : fractions).format(size)} ${units[at]}`;
+  return `${(at === 0 ? integers : fractions)(size)} ${units[at]}`;
 }
 
 export type DownloadKind =

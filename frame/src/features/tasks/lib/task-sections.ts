@@ -1,3 +1,4 @@
+import { dateFormatter } from "$shared/lib/format-locale";
 import type { TaskRow } from "$domain/resources";
 
 /** What the list is asking about. Scope narrows the day; it never filters by
@@ -18,19 +19,19 @@ export type TaskSection = {
 export type DueTone = "overdue" | "today" | "soon" | "later";
 
 const DAY_MS = 86_400_000;
-const WEEKDAY = new Intl.DateTimeFormat(undefined, { weekday: "long", timeZone: "UTC" });
-const SHORT_DAY = new Intl.DateTimeFormat(undefined, {
+const weekday = dateFormatter({ weekday: "long", timeZone: "UTC" });
+const shortDay = dateFormatter({
   day: "numeric",
   month: "short",
   timeZone: "UTC",
 });
-const SHORT_DAY_WITH_YEAR = new Intl.DateTimeFormat(undefined, {
+const dayWithYear = dateFormatter({
   day: "numeric",
   month: "short",
   year: "numeric",
   timeZone: "UTC",
 });
-const CLOCK = new Intl.DateTimeFormat(undefined, {
+const clockTime = dateFormatter({
   hour: "numeric",
   minute: "2-digit",
   timeZone: "UTC",
@@ -40,7 +41,7 @@ const CLOCK = new Intl.DateTimeFormat(undefined, {
 export function timeLabel(time: string): string {
   const parts = /^(\d{2}):(\d{2})$/u.exec(time);
   if (!parts) return time;
-  return CLOCK.format(new Date(Date.UTC(2026, 0, 1, Number(parts[1]), Number(parts[2]))));
+  return clockTime(new Date(Date.UTC(2026, 0, 1, Number(parts[1]), Number(parts[2]))));
 }
 
 /** Right now, as a calendar day. */
@@ -95,10 +96,10 @@ export function dueLabel(
   if (days === 1) return labels.tomorrow + clock;
   if (days === -1) return labels.yesterday + clock;
   const date = new Date(at);
-  if (days > 1 && days <= 6) return WEEKDAY.format(date) + clock;
+  if (days > 1 && days <= 6) return weekday(date) + clock;
   const origin = midday(today);
   const sameYear = origin !== null && new Date(origin).getUTCFullYear() === date.getUTCFullYear();
-  return (sameYear ? SHORT_DAY : SHORT_DAY_WITH_YEAR).format(date) + clock;
+  return (sameYear ? shortDay : dayWithYear)(date) + clock;
 }
 
 /** The day a task is next answerable for: its planned day or its deadline,

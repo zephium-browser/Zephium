@@ -7,6 +7,7 @@ import type {
   DownloadResponse,
   DownloadView,
 } from "$shared/ipc/bindings";
+import { applyLanguage } from "$shared/lib/locale.svelte";
 import DownloadsList from "../components/DownloadsList.svelte";
 
 const native = vi.hoisted(() => ({
@@ -500,6 +501,32 @@ test("deleting a held download sends the discard and no keep", async () => {
   expect(native.call).not.toHaveBeenCalledWith(profile, { kind: "keep", id: base.id });
   await expect.element(page.getByText("Cancelled · example.com")).toBeVisible();
   await screen.unmount();
+});
+
+test("an open download keeps its date and size in the interface language", async () => {
+  const created = new Date(2025, 7, 19, 12);
+  serving(
+    {
+      ...base,
+      state: "completed",
+      received: "1536",
+      total: "1536",
+      created_at: String(created.getTime() / 1000),
+    },
+    () => null,
+  );
+  const screen = await render(DownloadsList, { profile: "00000000000000000000000001" });
+  try {
+    await expect.element(page.getByText("1.5 KB · example.com")).toBeVisible();
+    await applyLanguage("fr");
+    await expect.element(page.getByText("19 août 2025")).toBeVisible();
+    await expect.element(page.getByText("1,5 KB · example.com")).toBeVisible();
+    await applyLanguage("en");
+    await expect.element(page.getByText("1.5 KB · example.com")).toBeVisible();
+  } finally {
+    await applyLanguage("en");
+    await screen.unmount();
+  }
 });
 
 test("day headings follow the clock while the list stays open", async () => {

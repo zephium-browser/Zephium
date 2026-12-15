@@ -21,6 +21,7 @@
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
+  import { dateFormatter } from "$shared/lib/format-locale";
   import { everyWhileVisible } from "$shared/lib/visible-interval";
   import FileGlyph from "./FileGlyph.svelte";
   import { TransferRate, transferLine } from "../lib/transfer";
@@ -55,7 +56,7 @@
     error === "file_too_large";
 
   const rates = new TransferRate();
-  const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+  const day = dateFormatter({ dateStyle: "medium" });
   /** The day the labels are written against; a list left open past midnight relabels. */
   let today = $state(new Date());
   $effect(() =>
@@ -70,7 +71,7 @@
     const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
     if (at.toDateString() === today.toDateString()) return m.history_today();
     if (at.toDateString() === yesterday.toDateString()) return m.history_yesterday();
-    return day.format(at);
+    return day(at);
   }
 
   /** Newest first, under the day each began. */
