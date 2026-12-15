@@ -2259,6 +2259,8 @@
   "work_saving_note": "Enregistrement…",
   "work_open_note": "Ouvrir la note",
   "work_note_failed": "Enregistrement non confirmé. Vérifiez dans Notes avant de réessayer.",
+  "work_paste_picture": "Enregistrer cette image dans Notes et l’ajouter au canevas ?",
+  "work_picture_saved": "La note est enregistrée, mais son ajout au canevas a échoué.",
   "work_line_write_note": "Rédiger ceci sous forme de note",
   "work_compare_best": "Meilleur de cette ligne",
   "work_compare_lowest": "Prix le plus bas",

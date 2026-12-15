@@ -2259,6 +2259,8 @@
   "work_saving_note": "Wird gesichert…",
   "work_open_note": "Notiz öffnen",
   "work_note_failed": "Speichern nicht bestätigt. Sieh vor einem neuen Versuch in „Notizen“ nach.",
+  "work_paste_picture": "Dieses Bild in „Notizen“ sichern und zum Canvas hinzufügen?",
+  "work_picture_saved": "Die Notiz wurde gesichert, konnte aber nicht zum Canvas hinzugefügt werden.",
   "work_line_write_note": "Als Notiz ausformulieren",
   "work_compare_best": "Bester in dieser Zeile",
   "work_compare_lowest": "Niedrigster Preis",

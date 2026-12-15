@@ -40,6 +40,7 @@
     CheckListIcon,
   } from "../lib/icons";
   import WorkBar from "./bar/WorkBar.svelte";
+  import PastePicture from "./PastePicture.svelte";
   import { composerEdge, composerHole } from "../lib/composer-hole";
   import { centreSize, picksSheet } from "./objects/centre";
   import { partAsks } from "./asks/actions";
@@ -203,6 +204,7 @@
   let canvasRef = $state<{
     screenRect: (id: string) => DOMRect | null;
     flowPosition: (clientX: number, clientY: number) => CanvasPosition | null;
+    acceptsPaste: (event: ClipboardEvent) => boolean;
     selectionBounds: (only?: readonly string[]) => {
       x: number;
       y: number;
@@ -2076,6 +2078,31 @@
     if (placed && form === attachmentForm) panel = null;
     return placed;
   }
+  let pasting = $state.raw<{ file: File; here: () => boolean } | null>(null);
+  function pastePicture(event: ClipboardEvent) {
+    if (panel || busy || creatingNote || pasting) return;
+    const files = event.clipboardData?.files;
+    const file = files?.length === 1 ? files[0] : null;
+    if (!file || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) return;
+    if (!canvasRef?.acceptsPaste(event)) return;
+    const current = session.captureWork();
+    const here = () =>
+      current() &&
+      !!notes?.active &&
+      preferences.enabled("notes") &&
+      !pane &&
+      !panel &&
+      !lifted &&
+      !takeover;
+    if (!here()) return;
+    event.preventDefault();
+    pasting = { file, here };
+  }
+
+  $effect(() => {
+    if (pasting && !pasting.here()) pasting = null;
+  });
+
   let creatingNote = $state(false);
   let failedNoteForm = $state.raw<typeof pickerScope>();
   /** A new note joins the canvas and opens over it, ready to write in. */
@@ -2204,7 +2231,7 @@
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target instanceof HTMLElement ? event.target : null;
     if (target?.closest("input, textarea, select, [contenteditable], [role='dialog']")) return;
-    if (!snapshot || pane || lifted || takeover) return;
+    if (!snapshot || pane || lifted || takeover || pasting) return;
     const key = event.key.toLowerCase();
     if (key === "v" || key === "h") setPointerTool(key === "v" ? "select" : "hand");
     else if (key === "n" && preferences.enabled("notes")) {
@@ -2661,8 +2688,22 @@
     <ContextManifest profile={session.profile} selection={contextSel} purpose="agent" />
   {/if}
 {/snippet}
-<svelte:window onbeforeunload={abandonTakeover} onkeydown={toolKeys} />
+<svelte:window onbeforeunload={abandonTakeover} onkeydown={toolKeys} onpaste={pastePicture} />
 <div class="environment">
+  {#if pasting}
+    {@const request = pasting}
+    <PastePicture
+      file={request.file}
+      {busy}
+      here={() => request === pasting && request.here()}
+      create={(source, markdown) => workNotes.create(source, markdown, notes)}
+      place={(id) =>
+        placing.place({ kind: "resource", resource: id }, "note", clearSpot(null, NOTE_SIZE))}
+      onclose={() => {
+        if (pasting === request) pasting = null;
+      }}
+    />
+  {/if}
   <div class="canvas-card" bind:this={cardHost}>
     {#if snapshot}{#key snapshot.id}
         <LazyView

@@ -583,6 +583,7 @@
   type CanvasApi = {
     screenRect: (id: string) => DOMRect | null;
     flowPosition: (clientX: number, clientY: number) => CanvasPosition | null;
+    acceptsPaste: (event: ClipboardEvent) => boolean;
     selectionBounds: (
       only?: readonly string[],
     ) => (CanvasPosition & CanvasSize & { ids: string[] }) | null;
@@ -634,6 +635,7 @@
     expose?.({
       screenRect,
       flowPosition,
+      acceptsPaste,
       selectionBounds,
       placeArea,
       center,
@@ -797,6 +799,16 @@
   }
   let marquee = $state(false);
   let engaged = false;
+  function acceptsPaste(event: ClipboardEvent) {
+    if (still || !host?.isConnected || event.defaultPrevented) return false;
+    const active = document.activeElement;
+    if (active === document.body ? !engaged : !host.contains(active)) return false;
+    // A window paste may target the body while a card editor still owns the keyboard.
+    const editor = "input, textarea, select, [contenteditable], [role='textbox'], [role='dialog']";
+    return (
+      !active?.closest(editor) && !(event.target instanceof Element && event.target.closest(editor))
+    );
+  }
   const selectedItems = $derived(
     nodes.flatMap((node) => (node.selected && isItemNode(node) ? [node.id] : [])),
   );

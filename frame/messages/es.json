@@ -2259,6 +2259,8 @@
   "work_saving_note": "Guardando…",
   "work_open_note": "Abrir nota",
   "work_note_failed": "No se pudo confirmar el guardado. Revisa Notas antes de volver a intentarlo.",
+  "work_paste_picture": "¿Guardar esta imagen en Notas y añadirla al lienzo?",
+  "work_picture_saved": "La nota se guardó, pero no se pudo añadir al lienzo.",
   "work_line_write_note": "Redactar esto como nota",
   "work_compare_best": "Mejor de esta fila",
   "work_compare_lowest": "Precio más bajo",
