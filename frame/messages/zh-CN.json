@@ -2258,7 +2258,7 @@
   "work_save_note": "存为备忘录",
   "work_saving_note": "正在保存…",
   "work_open_note": "打开备忘录",
-  "work_note_failed": "备忘录未能保存。请在准备好后再次保存。",
+  "work_note_failed": "无法确认是否已保存。请先查看「备忘录」，再重试。",
   "work_line_write_note": "将此整理为备忘录",
   "work_compare_best": "此行中最佳",
   "work_compare_lowest": "最低价格",

@@ -2258,7 +2258,7 @@
   "work_save_note": "メモとして保存",
   "work_saving_note": "保存しています…",
   "work_open_note": "メモを開く",
-  "work_note_failed": "メモを保存できませんでした。準備ができたら再度保存してください。",
+  "work_note_failed": "保存を確認できませんでした。再試行する前に「メモ」を確認してください。",
   "work_line_write_note": "この内容をメモにまとめる",
   "work_compare_best": "この行で最良",
   "work_compare_lowest": "最安値",
