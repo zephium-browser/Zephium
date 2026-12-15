@@ -1,31 +1,27 @@
 import { commands, type WorkEnvironmentReference } from "$shared/ipc/bindings";
 import type { WorkEnvironmentSession } from "$domain/work-environment";
+import { parseLinkAddress } from "$shared/lib/link-address";
 import { defaultSize, type CanvasItem, type CanvasPosition } from "../canvas-model";
 import { elementFor } from "../organize";
 
-// Only unambiguous host names override a scheme with a numeric payload.
-const HOST_PORT = /^(?:localhost|[\w-]+(?:\.[\w-]+)+):\d+(?:[/?#]|$)/iu;
-const SCHEME = /^[a-z][a-z0-9+.-]*:/iu;
+// WorkEnvironmentEdit::Add validates the serialized URL in bytes.
+export const WORK_LINK_URL_LIMIT = 4096;
 
-/** Only an explicit https or http address; anything else is not a link. */
-function linkUrl(raw: string): string | null {
-  const text = raw.trim();
-  if (!text) return null;
-  try {
-    const url = new URL(SCHEME.test(text) && !HOST_PORT.test(text) ? text : `https://${text}`);
-    return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
-  } catch {
+function linkReference(raw: string): WorkEnvironmentReference | null {
+  if (raw.length > WORK_LINK_URL_LIMIT) return null;
+  const url = parseLinkAddress(raw)?.url;
+  if (
+    !url ||
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.href.includes("#") ||
+    url.href.length > WORK_LINK_URL_LIMIT
+  )
     return null;
-  }
+  const title = url.host.replace(/^www\./u, "");
+  return title && title.length <= 512 ? { kind: "link", url: url.href, title } : null;
 }
-
-const hostOf = (url: string) => {
-  try {
-    return new URL(url).host.replace(/^www\./u, "");
-  } catch {
-    return "";
-  }
-};
 
 /** A path may itself contain spaces. Only its outer boundaries separate it from the request. */
 export function appendDroppedFile(draft: string, path: string): string {
@@ -202,9 +198,9 @@ export class CanvasPlacing {
 
   /** A pasted link becomes a card of its own; it opens in the pane, like a source. */
   async addLink(raw: string): Promise<boolean> {
-    const url = linkUrl(raw);
-    if (!url || this.#deps.busy()) return false;
-    return this.place({ kind: "link", url, title: hostOf(url) }, "link", null);
+    const link = linkReference(raw);
+    if (!link || this.#deps.busy()) return false;
+    return this.place(link, "link", null);
   }
 
   /** Only claim a single explicit link. The edit still goes through Work's URL checks. */
