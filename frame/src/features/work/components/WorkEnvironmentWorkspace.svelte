@@ -366,13 +366,20 @@
   } | null>(null);
   let paneRequest: Promise<void> | null = null;
   let paneRect: WorkPaneRect | null = null;
-  let paneSent: WorkPaneTarget | null = null;
+  let paneSent = $state.raw<{ target: WorkPaneTarget; previous: number | undefined } | null>(null);
   let paneDeadline: ReturnType<typeof setTimeout> | undefined;
-  let paneSeen = false;
   const paneLayout = $derived(layout.workPane());
+  // An old layout can still be visible while the next selection waits its turn.
+  const appliedPane = $derived.by(() => {
+    const sent = paneSent;
+    const layout = paneLayout;
+    if (!sent || !layout || sent.target !== pane?.target || layout.generation === sent.previous)
+      return null;
+    return sent.target.kind === "tab" && layout.tab !== sent.target.id ? null : layout;
+  });
   const paneTab = $derived.by(() => {
     const current = pane;
-    const id = paneLayout?.tab ?? (current?.target.kind === "tab" ? current.target.id : null);
+    const id = appliedPane?.tab ?? (current?.target.kind === "tab" ? current.target.id : null);
     return id ? tabs.find((tab) => tab.id === id) : undefined;
   });
   const paneAdded = $derived(
@@ -381,20 +388,23 @@
         (element) => element.reference.kind === "browser" && element.reference.tab === paneTab.id,
       ),
   );
-  onMount(() => void layout.init());
-  $effect(() => {
-    const applied = paneLayout;
-    const current = pane;
-    if (applied) {
-      paneSeen = true;
+  onMount(() => {
+    void layout.init();
+    return () => {
       clearTimeout(paneDeadline);
-      if (current && current.phase === "opening") pane = { ...current, phase: "shown" };
-      return;
-    }
-    if (paneSeen && current?.phase === "shown") {
+      pane = null;
+    };
+  });
+  $effect(() => {
+    const current = pane;
+    if (!current) return;
+    if (appliedPane && current.phase === "opening") {
+      clearTimeout(paneDeadline);
+      pane = { ...current, phase: "shown" };
+    } else if (!paneLayout && current.phase === "shown") {
       // Rust cleared the pane (return, tab close, scope change): drop the frame with it.
-      paneSeen = false;
       paneSent = null;
+      paneRect = null;
       pane = null;
       current.restore?.focus({ preventScroll: true });
     }
@@ -419,7 +429,7 @@
       pane?.restore ??
       (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const origin = originId ? (canvasRef?.screenRect(originId) ?? null) : null;
-    const rect = paneRect;
+    clearTimeout(paneDeadline);
     pane = {
       target,
       origin: pane ? pane.origin : origin,
@@ -427,11 +437,11 @@
       restore,
       ...(account ? { account } : {}),
     };
-    if (rect && paneLayout) void requestPane(target, rect);
+    if (paneRect) void requestPane(target, paneRect);
   }
   async function requestPane(target: WorkPaneTarget, rect: WorkPaneRect) {
-    if (paneRequest || paneSent === target) return;
-    paneSent = target;
+    if (paneRequest || paneSent?.target === target) return;
+    paneSent = { target, previous: paneLayout?.generation };
     const request = (async () => {
       const okay = await workPane.show(target, rect).then(
         (result) =>
@@ -441,7 +451,7 @@
         () => false,
       );
       const current = pane;
-      if (!current || current.target !== target) return;
+      if (!current || current.target !== target || current.phase !== "opening") return;
       if (!okay) failPane(current);
       else {
         // Admission is not presentation: the layout projection confirms the hole.
@@ -455,13 +465,16 @@
     try {
       await request;
     } finally {
-      if (paneRequest === request) paneRequest = null;
+      paneRequest = null;
+      // Coalesce intermediate clicks without dropping the latest selection.
+      if (pane && pane.target !== target && paneRect) void requestPane(pane.target, paneRect);
     }
   }
   function failPane(current: NonNullable<typeof pane>) {
     pane = { ...current, phase: "failed" };
-    setTimeout(() => {
-      if (pane?.phase === "failed") closePane();
+    clearTimeout(paneDeadline);
+    paneDeadline = setTimeout(() => {
+      if (pane?.target === current.target && pane.phase === "failed") closePane();
     }, 1600);
   }
   function paneMeasured(rect: WorkPaneRect) {
@@ -469,12 +482,12 @@
     const current = pane;
     if (!current) return;
     if (current.phase === "opening") void requestPane(current.target, rect);
-    else if (paneLayout) workPane.setRect(rect, paneLayout.generation);
+    else if (appliedPane) workPane.setRect(rect, appliedPane.generation);
   }
   function closePane() {
     const current = pane;
     pane = null;
-    paneSeen = false;
+    paneRect = null;
     paneSent = null;
     clearTimeout(paneDeadline);
     if (paneLayout) void workPane.hide();
@@ -3063,7 +3076,7 @@
       tab={paneTab}
       {browsing}
       account={pane.account}
-      applied={paneLayout}
+      applied={appliedPane}
       bounds={cardBounds}
       origin={pane.origin}
       phase={pane.phase}
