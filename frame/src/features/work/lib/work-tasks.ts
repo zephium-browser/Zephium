@@ -140,11 +140,9 @@ export class WorkTasks {
 
   async #retry() {
     if (this.#stopped || this.session.loading) return;
-    if (!this.#more) {
-      await this.session.reload();
-      if (this.session.error) return;
-    }
-    await this.#fill();
+    // A cursor issued before midnight no longer matches today's query.
+    await this.session.reload();
+    if (!this.session.error) await this.#fill();
   }
 
   /** Each step's task, by its title in the lane's Work, in the plan's order. */

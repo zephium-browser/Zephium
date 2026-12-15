@@ -185,7 +185,7 @@ test.each(["refused", "repeated", "available"] as const)(
 );
 
 test.each([1, 2])(
-  "retrying refused page %i finds the existing step without creating a duplicate",
+  "retrying refused page %i the next day finds the existing step without creating a duplicate",
   async (failedPage) => {
     const { resourceTestServer } = await import("$shared/testing/resources/server");
     const profile = "step-retry";
@@ -207,6 +207,7 @@ test.each([1, 2])(
       server.records.set(key, { ...record, id: key, draft: { ...record.draft, pinned: true } });
     }
     let reads = 0;
+    let cursorDay: string | undefined;
     let release!: () => void;
     const pending = new Promise<void>((done) => (release = done));
     native.resource.mockImplementation(async (owner, call) => {
@@ -215,6 +216,10 @@ test.each([1, 2])(
         if (reads === failedPage || reads === failedPage + 1)
           return { profile, response: { kind: "error", error: "unavailable" } };
         if (reads === failedPage + 2) await pending;
+        // Native cursors are valid only for the day that issued them.
+        if (call.query.after && call.query.today !== cursorDay)
+          return { profile, response: { kind: "error", error: "invalid" } };
+        cursorDay = call.query.today;
       }
       return server.call(owner, call);
     });
@@ -226,6 +231,7 @@ test.each([1, 2])(
     };
     const session = new TaskSession(profile);
     const tasks = new WorkTasks(profile, session, () => new Map([["plan", plan]]), vi.fn());
+    session.day = "2026-03-28";
     const opening = tasks.start();
     expect(await tasks.make("plan")).toBe(false);
     await opening;
@@ -244,13 +250,16 @@ test.each([1, 2])(
       await retry.click();
       await expect.element(retry).toBeEnabled();
       expect(reads).toBe(failedPage + 1);
+      session.day = "2026-03-29";
       await retry.click();
       await expect.element(screen.getByRole("button", { name: "Loading tasks…" })).toBeDisabled();
       expect(await tasks.make("plan")).toBe(false);
       release();
+      await expect.poll(() => session.loading).toBe(false);
+      expect(session.error).toBeNull();
       await expect.poll(() => tasks.state("plan")).toBe("made");
       expect(tasks.tasks("plan")[0]?.id).toBe(id);
-      expect(reads).toBe(4);
+      expect(reads).toBe(failedPage + 3);
       expect(server.records.size).toBe(101);
     } finally {
       release();
