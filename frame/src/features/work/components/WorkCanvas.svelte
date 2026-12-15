@@ -799,6 +799,16 @@
   }
   let marquee = $state(false);
   let engaged = false;
+  function acceptsPaste(event: ClipboardEvent) {
+    if (still || !host?.isConnected || event.defaultPrevented) return false;
+    const active = document.activeElement;
+    if (active === document.body ? !engaged : !host.contains(active)) return false;
+    // A window paste may target the body while a card editor still owns the keyboard.
+    const editor = "input, textarea, select, [contenteditable], [role='textbox'], [role='dialog']";
+    return (
+      !active?.closest(editor) && !(event.target instanceof Element && event.target.closest(editor))
+    );
+  }
   const selectedItems = $derived(
     nodes.flatMap((node) => (node.selected && isItemNode(node) ? [node.id] : [])),
   );
@@ -858,17 +868,14 @@
       onareaedit?.(id.slice("area:".length), { kind: "rename", title }),
     remove: (id: string) => onareaedit?.(id.slice("area:".length), { kind: "remove" }),
   });
-  function canvasHasKeyboard(event: Event) {
-    const active = document.activeElement;
-    const inside = !!active && !!host?.contains(active);
-    if (!inside && !(engaged && (!active || active === document.body))) return false;
-    const target = event.target instanceof HTMLElement ? event.target : null;
-    return !target?.closest("input, textarea, select, [contenteditable]");
-  }
-  /** V and H pick the tool, Escape clears the selection. */
+  /** V and H pick the tool, Escape clears the selection, while the canvas holds the keyboard. */
   function canvasKeys(event: KeyboardEvent) {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (!canvasHasKeyboard(event)) return;
+    const active = document.activeElement;
+    const inside = !!active && !!host?.contains(active);
+    if (!inside && !(engaged && (!active || active === document.body))) return;
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    if (target?.closest("input, textarea, select, [contenteditable]")) return;
     const key = event.key.toLowerCase();
     if (key === "v" || key === "h") {
       setPointerTool(key === "v" ? "select" : "hand");
@@ -881,7 +888,7 @@
   onpointerdowncapture={(event) => (engaged = !!host?.contains(event.target as Node))}
   onkeydown={canvasKeys}
   onpaste={(event) => {
-    if (!event.defaultPrevented && !still && canvasHasKeyboard(event)) onpaste?.(event);
+    if (acceptsPaste(event)) onpaste?.(event);
   }}
 />
 

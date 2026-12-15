@@ -2697,7 +2697,7 @@
               onopen={openLift}
               onopenlink={openCitation}
               onpaste={(event: ClipboardEvent) => {
-                if (!panel) void placing.pasteLink(event);
+                if (!panel && !pane && !lifted && !takeover) void placing.pasteLink(event);
               }}
               onselectionchange={(ids: string[]) => {
                 selectedIds = ids.filter((id) => authoritative.has(id));

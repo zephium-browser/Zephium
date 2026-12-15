@@ -98,7 +98,13 @@ describe("CanvasPlacing", () => {
     try {
       const { edits, placing } = setup();
       const preventDefault = vi.fn();
-      for (const text of ["https://[", "https://not%20a%20host", "https://example.test/guide"]) {
+      for (const text of [
+        "https://[",
+        "https://not%20a%20host",
+        `https://${"example.".repeat(65)}org/`,
+        `https://example.test/${"\u00e9".repeat(740)}`,
+        "https://example.test/guide",
+      ]) {
         await placing.pasteLink({
           clipboardData: { files: [], getData: () => text },
           preventDefault,

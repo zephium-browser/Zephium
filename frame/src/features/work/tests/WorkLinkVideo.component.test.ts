@@ -172,8 +172,9 @@ test("only a single link pasted onto the active canvas asks Work to add a card",
     const canvas = screen.container.querySelector<HTMLElement>(".work-canvas")!;
     vi.spyOn(environment, "flushView").mockResolvedValue(true);
     const edit = vi.spyOn(environment, "edit").mockResolvedValue(false);
-    const paste = (target: HTMLElement, text: string) => {
+    const paste = (target: HTMLElement, text: string, file?: File) => {
       const clipboardData = new DataTransfer();
+      if (file) clipboardData.items.add(file);
       clipboardData.setData("text/plain", text);
       const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData });
       target.dispatchEvent(event);
@@ -186,7 +187,9 @@ test("only a single link pasted onto the active canvas asks Work to add a card",
     canvas.append(editor);
     editor.focus();
     expect(paste(editor, url)).toBe(false);
+    expect(paste(document.body, url)).toBe(false);
     editor.remove();
+    expect(paste(document.body, url, new File(["text"], "note.txt"))).toBe(false);
     for (const other of [
       "plain text",
       "file:///example",
@@ -195,6 +198,7 @@ test("only a single link pasted onto the active canvas asks Work to add a card",
       `${url}#fragment`,
       `${url}\n${url}`,
       `${url}/${"a".repeat(4096)}`,
+      `https://${"example.".repeat(65)}org/`,
     ]) {
       expect(paste(document.body, other)).toBe(false);
     }
