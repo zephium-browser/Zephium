@@ -389,6 +389,38 @@ test.each(["rename replay", "another window"])(
   },
 );
 
+test("a repeated page cannot keep a refresh of the loaded tasks running", async () => {
+  const { session, server, id } = await editingSession("Read notes");
+  try {
+    const record = server.records.get(id)!;
+    for (let n = 2; n <= 201; n++) {
+      const key = String(n).padStart(26, "0");
+      server.records.set(key, { ...record, id: key });
+    }
+    await session.reload();
+    await session.reload(true);
+    expect(session.items).toHaveLength(200);
+    const held = session.items;
+    const next = session.next;
+    let reads = 0;
+    host.call.mockImplementation(async (owner, call) => {
+      if (call.kind === "list_tasks" && ++reads === 2)
+        return server.call(owner, { ...call, query: { ...call.query, after: null } });
+      return server.call(owner, call);
+    });
+    await session.reload();
+    expect(reads).toBe(2);
+    expect(session.error).toBe("unavailable");
+    expect(session.items).toBe(held);
+    expect(session.next).toBe(next);
+    await session.retry();
+    expect(session.error).toBeNull();
+    expect(session.items).toHaveLength(200);
+  } finally {
+    session.stop();
+  }
+});
+
 test.each(["fast", "pending", "refused", "stopped"])(
   "loading another page cannot cancel the refresh for a deleted list (%s)",
   async (step) => {

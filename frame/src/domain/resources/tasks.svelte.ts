@@ -617,30 +617,30 @@ export class TaskSession {
       search: searching,
       limit: PAGE_SIZE,
     } as const;
-    let response = await this.#call({
-      kind: "list_tasks",
-      query: { ...query, after: more ? this.next : null },
-    });
-    if (generation !== this.#listing || !this.#active) return;
-    if (response.kind !== "task_page") {
-      this.error = response.kind === "error" ? response.error : "unavailable";
-      return;
-    }
-    const page = response;
     const target = more || reset ? PAGE_SIZE : Math.max(PAGE_SIZE, this.items.length);
-    while (page.next && page.items.length < target) {
-      response = await this.#call({ kind: "list_tasks", query: { ...query, after: page.next } });
+    let after = more ? this.next : null;
+    let page: Extract<ResourceResponse, { kind: "task_page" }> | undefined;
+    do {
+      const response = await this.#call({ kind: "list_tasks", query: { ...query, after } });
       if (generation !== this.#listing || !this.#active) return;
       if (response.kind !== "task_page") {
         this.error = response.kind === "error" ? response.error : "unavailable";
         return;
       }
-      page.items = mergePage(page.items, response.items);
-      page.next = response.next;
-      page.counts = response.counts;
-      page.lists = response.lists;
-      page.metadata = [...page.metadata, ...response.metadata];
-    }
+      const items = page ? mergePage(page.items, response.items) : response.items;
+      // Keep the last complete listing if a refresh stops making progress.
+      if (
+        response.next &&
+        (response.next === after || items.length === (page?.items.length ?? 0))
+      ) {
+        this.error = "unavailable";
+        return;
+      }
+      page = page
+        ? { ...response, items, metadata: [...page.metadata, ...response.metadata] }
+        : response;
+      after = response.next;
+    } while (after && page.items.length < target);
     this.error = null;
     this.#applyTotals(order, writes, page, more);
     const revisions = new SvelteMap(page.items.map((row) => [row.id, row.revision]));

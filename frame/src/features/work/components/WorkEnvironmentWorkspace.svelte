@@ -181,8 +181,17 @@
     let live = true;
     void stepTaskSession.start().then(async () => {
       // A lane's tasks may sit past the first page; a few pages cover a working list.
-      while (live && stepTaskSession.next && stepTaskSession.items.length < 500)
+      while (
+        live &&
+        !stepTaskSession.error &&
+        stepTaskSession.next &&
+        stepTaskSession.items.length < 500
+      ) {
+        const before = stepTaskSession.items.length;
         await stepTaskSession.reload(true);
+        // A refused or superseded read leaves the same page available for retry.
+        if (stepTaskSession.items.length <= before) break;
+      }
     });
     return () => {
       live = false;
