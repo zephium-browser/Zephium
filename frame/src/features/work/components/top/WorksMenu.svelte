@@ -1,5 +1,6 @@
 <script lang="ts">
   import { isComposing } from "$shared/lib/keyboard";
+  import { untilTomorrow } from "$shared/lib/recent-date";
   import { Popover } from "bits-ui";
   import { tick } from "svelte";
   import type { WorkEnvironmentSummary } from "$shared/ipc/bindings";
@@ -55,7 +56,12 @@
   );
   const active = $derived(listed.filter((work) => work.lifecycle === "active"));
   const archived = $derived(listed.filter((work) => work.lifecycle === "archived"));
-  const now = $derived(open ? Date.now() : 0);
+  let now = $state(0);
+  $effect(() => {
+    if (!open) return;
+    const timer = setTimeout(() => (now = Date.now()), untilTomorrow(now) + 1000);
+    return () => clearTimeout(timer);
+  });
 
   function touched(work: WorkEnvironmentSummary) {
     return Number(work.touched_ms) || ulidTime(work.id)?.getTime() || 0;
@@ -83,6 +89,7 @@
       renaming = null;
       return;
     }
+    now = Date.now();
     query = "";
     showArchived = false;
     await tick();
