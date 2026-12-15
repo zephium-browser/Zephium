@@ -3,7 +3,7 @@
   import * as m from "$shared/i18n/messages";
   import { tabs } from "$domain/tabs";
   import { favicons } from "$domain/favicons";
-  import { loadModelPicker, loadVoice } from "$features/work";
+  import { Dictation, loadModelPicker } from "$features/work";
   import FavIcon from "$shared/ui/FavIcon";
   import Icon from "$shared/ui/Icon";
   import { MESSAGE_LIMIT, type AssistSession } from "../lib/assist-session.svelte";
@@ -119,6 +119,12 @@
     }
   }
 
+  async function closeVoice() {
+    dictating = false;
+    await tick();
+    if (!dictating) focus();
+  }
+
   function commit(text: string) {
     const before = draft.trimEnd();
     ondraft(before ? `${before} ${text}` : text);
@@ -212,11 +218,7 @@
   {/if}
   {#if dictating}
     <div class="voice">
-      {#await loadVoice() then view}<view.default
-          bind:this={voice}
-          oncommit={commit}
-          onclose={() => (dictating = false)}
-        />{/await}
+      <Dictation bind:this={voice} oncommit={commit} onclose={closeVoice} />
     </div>
   {:else}
     <textarea
@@ -414,6 +416,8 @@
   }
 
   .voice {
+    display: flex;
+    align-items: center;
     min-block-size: 40px;
     padding: 4px 4px 0;
   }

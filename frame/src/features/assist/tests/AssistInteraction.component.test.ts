@@ -24,6 +24,7 @@ import {
 const native = vi.hoisted(() => ({
   status: null as PageAssistStatusV1 | null,
   statusCalls: 0,
+  cancelVoice: vi.fn(async () => true),
   ask: vi.fn(async () => ({ reply: 2, fault: null })),
   stop: vi.fn(async () => true),
   focus: vi.fn(async () => true),
@@ -61,6 +62,8 @@ vi.mock("$shared/ipc/bindings", async () => {
       native.statusCalls++;
       return native.status!;
     },
+    voiceStart: async () => ({ take: 7, engine: "on_device", fault: null }),
+    voiceCancel: native.cancelVoice,
     pageAssistAsk: native.ask,
     pageAssistStop: native.stop,
     pageAssistFocus: native.focus,
@@ -155,6 +158,19 @@ test("a suggestion sends itself with the page", async () => {
       attachments: [{ kind: "page", tab: TAB }],
     }),
   );
+});
+
+test("Escape cancels dictation before it closes the panel", async () => {
+  const { screen, field, onclose } = await open(status());
+  await screen.getByRole("button", { name: "Dictate", exact: true }).click();
+  await expect.element(screen.getByRole("button", { name: "Stop and insert" })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => native.cancelVoice.mock.calls.length).toBe(1);
+  await expect.element(field).toHaveFocus();
+  expect(onclose).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Escape}");
+  expect(onclose).toHaveBeenCalledOnce();
+  await screen.unmount();
 });
 
 test("Escape closes the panel when chrome focus is outside its content", async () => {

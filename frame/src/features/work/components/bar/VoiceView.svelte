@@ -11,12 +11,14 @@
   let {
     oncommit,
     onclose,
+    toggleTake = $bindable(),
     take: provided,
   }: {
     /** The words, once, when a take is done. */
     oncommit: (text: string) => void;
     /** The view has nothing left to show. */
     onclose: () => void;
+    toggleTake?: () => void;
     /** A take to drive instead of a new one, for tests. */
     take?: VoiceTake;
   } = $props();
@@ -27,7 +29,7 @@
   let now = $state(performance.now());
 
   /** The bar's mic and the shortcut: stop while listening, else close. */
-  export function toggle() {
+  function toggle() {
     if (take.phase === "listening" || take.phase === "starting") take.stop();
     else if (take.phase === "failed") {
       take.cancel();
@@ -36,9 +38,13 @@
   }
 
   onMount(() => {
+    toggleTake = toggle;
     if (!untrack(() => provided)) void take.start();
     stopButton?.focus();
-    return () => take.dispose();
+    return () => {
+      toggleTake = undefined;
+      take.dispose();
+    };
   });
 
   // The view closes itself once the words have gone to the bar or the take
@@ -112,15 +118,6 @@
                   : null,
   );
 </script>
-
-<svelte:window
-  onkeydown={(event) => {
-    if (event.key !== "Escape" || event.isComposing || take.phase === "idle") return;
-    event.preventDefault();
-    event.stopPropagation();
-    cancel();
-  }}
-/>
 
 <div class="voice" data-phase={take.phase} role="group" aria-label={m.voice_label()}>
   {#if take.phase === "listening" && take.partial}<p class="partial">{take.partial}</p>{/if}
