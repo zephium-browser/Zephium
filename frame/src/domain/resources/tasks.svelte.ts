@@ -470,6 +470,7 @@ export class TaskSession {
     this.query = query.slice(0, 512);
     this.#totalsApplied = 0;
     this.#active = true;
+    this.loading = true;
     const epoch = ++this.#epoch;
     try {
       const stop = await events.resourceChanged.listen(({ payload }) => {
@@ -484,6 +485,8 @@ export class TaskSession {
       this.#stop = stop;
       await this.reload();
     } catch {
+      if (!this.#active || epoch !== this.#epoch) return;
+      this.loading = false;
       this.error = "unavailable";
     }
   }

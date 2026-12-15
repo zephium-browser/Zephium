@@ -6,6 +6,7 @@ import { taskSession, TaskSession } from "$domain/resources";
 import { WorkEnvironmentSession } from "$domain/work-environment";
 import WorkEnvironmentWorkspace from "../components/WorkEnvironmentWorkspace.svelte";
 import WorkCanvas from "../components/WorkCanvas.svelte";
+import MakeTasks from "../components/board/MakeTasks.svelte";
 // Prepare the lazy renderer before timing task interaction on the canvas.
 import "../components/objects/Plan.svelte";
 import { environmentBoards, environmentItems } from "../lib/project-environment";
@@ -178,6 +179,83 @@ test.each(["refused", "repeated", "available"] as const)(
     } finally {
       await screen.unmount();
       session.dispose();
+      native.resource.mockReset();
+    }
+  },
+);
+
+test.each([1, 2])(
+  "retrying refused page %i finds the existing step without creating a duplicate",
+  async (failedPage) => {
+    const { resourceTestServer } = await import("$shared/testing/resources/server");
+    const profile = "step-retry";
+    const server = resourceTestServer(profile);
+    native.resource.mockImplementation(server.call);
+    const seed = new TaskSession(profile);
+    await seed.start();
+    const id = (await seed.create({ title: "Check the dates" }))!;
+    seed.stop();
+    const record = server.records.get(id)!;
+    const content = record.draft.content;
+    if (content.kind !== "task") throw new Error("expected task");
+    server.records.set(id, {
+      ...record,
+      draft: { ...record.draft, content: { ...content, work: "lane", origin: "agent" } },
+    });
+    for (let n = 1; n <= 100; n++) {
+      const key = String(n + 100).padStart(26, "0");
+      server.records.set(key, { ...record, id: key, draft: { ...record.draft, pinned: true } });
+    }
+    let reads = 0;
+    let release!: () => void;
+    const pending = new Promise<void>((done) => (release = done));
+    native.resource.mockImplementation(async (owner, call) => {
+      if (call.kind === "list_tasks") {
+        reads++;
+        if (reads === failedPage || reads === failedPage + 1)
+          return { profile, response: { kind: "error", error: "unavailable" } };
+        if (reads === failedPage + 2) await pending;
+      }
+      return server.call(owner, call);
+    });
+
+    const plan = {
+      result: "plan",
+      work: "lane",
+      steps: [{ title: "Check the dates", detail: "", context: null }],
+    };
+    const session = new TaskSession(profile);
+    const tasks = new WorkTasks(profile, session, () => new Map([["plan", plan]]), vi.fn());
+    const opening = tasks.start();
+    expect(await tasks.make("plan")).toBe(false);
+    await opening;
+    const screen = await render(MakeTasks, {
+      props: { id: "plan" },
+      context: new Map([[workTasksKey, tasks]]),
+    });
+    try {
+      expect(session.rows).toHaveLength(failedPage === 1 ? 0 : 100);
+      expect(tasks.tasks("plan")).toEqual([undefined]);
+      expect(await tasks.make("plan")).toBe(false);
+      await expect
+        .element(screen.getByRole("button", { name: "Make tasks" }))
+        .not.toBeInTheDocument();
+      const retry = screen.getByRole("button", { name: "Try again" });
+      await retry.click();
+      await expect.element(retry).toBeEnabled();
+      expect(reads).toBe(failedPage + 1);
+      await retry.click();
+      await expect.element(screen.getByRole("button", { name: "Loading tasks…" })).toBeDisabled();
+      expect(await tasks.make("plan")).toBe(false);
+      release();
+      await expect.poll(() => tasks.state("plan")).toBe("made");
+      expect(tasks.tasks("plan")[0]?.id).toBe(id);
+      expect(reads).toBe(4);
+      expect(server.records.size).toBe(101);
+    } finally {
+      release();
+      await screen.unmount();
+      tasks.stop();
       native.resource.mockReset();
     }
   },
