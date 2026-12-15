@@ -1,5 +1,6 @@
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
+import { tick } from "svelte";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import { WorkEnvironmentSession } from "$domain/work-environment";
@@ -165,6 +166,75 @@ async function workspace(pictured: boolean, library: { id: string; title: string
 const posterOf = (container: HTMLElement) =>
   container.querySelector<HTMLImageElement>(".media.video img")?.getAttribute("src") ?? "";
 
+function paste(target: HTMLElement, text: string, file?: File) {
+  const clipboardData = new DataTransfer();
+  if (file) clipboardData.items.add(file);
+  clipboardData.setData("text/plain", text);
+  const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+test("reconciling a pasted link removes the warning when the card arrives", async () => {
+  const { screen, environment } = await workspace(true);
+  try {
+    await expect.poll(() => posterOf(screen.container), { timeout: 5000 }).not.toBe("");
+    vi.spyOn(environment, "flushView").mockResolvedValue(true);
+    const commands: string[] = [];
+    const other = native.call.getMockImplementation()!;
+    native.call.mockImplementation(async (id: string, call: WorkCallV1) => {
+      if (call.kind !== "environment" || call.request.kind !== "command") return other(id, call);
+      const { command, intent } = call.request;
+      if (intent.kind !== "edit" || intent.edit.kind !== "add") return other(id, call);
+      commands.push(command);
+      if (commands.length === 1) throw new Error("reply lost");
+      const current = environment.snapshot!;
+      return {
+        version: 1,
+        profile,
+        reply: {
+          kind: "environment",
+          reply: {
+            kind: "applied",
+            command,
+            replayed: true,
+            applied_revision: "2",
+            applied_view_revision: current.view.revision,
+            snapshot: {
+              ...current,
+              revision: "2",
+              elements: [
+                ...current.elements,
+                { id: "read", area: null, reference: intent.edit.reference },
+              ],
+            },
+          },
+        },
+      };
+    });
+    const canvas = screen.container.querySelector<HTMLElement>(".work-canvas")!;
+    canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    expect(paste(document.body, "https://example.test/guide")).toBe(true);
+    await expect.poll(() => commands.length).toBe(1);
+    await screen.getByRole("button", { name: "Refresh current state" }).click();
+    await expect.poll(() => environment.snapshot?.elements.at(-1)?.id).toBe("read");
+    expect(commands).toHaveLength(2);
+    expect(commands[1]).toBe(commands[0]);
+    const refused = screen.getByText("That link could not be added.");
+    expect(refused.query()).toBeNull();
+    const current = environment.snapshot!;
+    environment.snapshot = {
+      ...current,
+      elements: current.elements.filter((item) => item.id !== "read"),
+    };
+    await tick();
+    expect(refused.query()).toBeNull();
+  } finally {
+    await screen.unmount();
+    environment.dispose();
+  }
+});
+
 test("only a single link pasted onto the active canvas asks Work to add a card", async () => {
   const { screen, environment } = await workspace(true);
   try {
@@ -172,14 +242,6 @@ test("only a single link pasted onto the active canvas asks Work to add a card",
     const canvas = screen.container.querySelector<HTMLElement>(".work-canvas")!;
     vi.spyOn(environment, "flushView").mockResolvedValue(true);
     const edit = vi.spyOn(environment, "edit").mockResolvedValue(false);
-    const paste = (target: HTMLElement, text: string, file?: File) => {
-      const clipboardData = new DataTransfer();
-      if (file) clipboardData.items.add(file);
-      clipboardData.setData("text/plain", text);
-      const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData });
-      target.dispatchEvent(event);
-      return event.defaultPrevented;
-    };
     const url = "https://youtu.be/FgzyLoSkL5k";
     expect(paste(document.body, url)).toBe(false);
     canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));

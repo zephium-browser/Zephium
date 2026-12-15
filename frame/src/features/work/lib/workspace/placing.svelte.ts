@@ -63,7 +63,11 @@ type Deps = {
  */
 export class CanvasPlacing {
   folderPending = $state(false);
-  #refusal = $state.raw<{ kind: "folder" | "link"; current: () => boolean } | null>(null);
+  #refusal = $state.raw<{
+    kind: "folder" | "link";
+    current: () => boolean;
+    link?: WorkEnvironmentReference;
+  } | null>(null);
   #notice: ReturnType<typeof setTimeout> | undefined;
   #paste = 0;
   readonly #deps: Deps;
@@ -124,8 +128,8 @@ export class CanvasPlacing {
   }
 
   /** One quiet line, and it goes away on its own. */
-  #refuse(kind: "folder" | "link") {
-    this.#refusal = { kind, current: this.#captureCanvas() };
+  #refuse(kind: "folder" | "link", link?: WorkEnvironmentReference) {
+    this.#refusal = { kind, current: this.#captureCanvas(), link };
     clearTimeout(this.#notice);
     this.#notice = setTimeout(() => (this.#refusal = null), 6000);
   }
@@ -204,7 +208,7 @@ export class CanvasPlacing {
     const here = this.#captureCanvas();
     const placed = await this.place(link, "link", null).catch(() => false);
     if (request !== this.#paste || !here()) return;
-    if (!placed) this.#refuse("link");
+    if (!placed) this.#refuse("link", link);
     else if (this.refused === "link") this.#refusal = null;
   }
 
@@ -214,6 +218,13 @@ export class CanvasPlacing {
    * file's path joins the request being written.
    */
   listen(): () => void {
+    // A replay can confirm the add after the original reply was lost.
+    $effect(() => {
+      const refusal = this.#refusal;
+      if (!refusal?.link || !refusal.current()) return;
+      const snapshot = this.#deps.session().snapshot;
+      if (snapshot && elementFor(snapshot, refusal.link)) this.#refusal = null;
+    });
     const dropped = (event: Event) => {
       const detail = (event as CustomEvent<{ paths?: unknown; x?: unknown; y?: unknown }>).detail;
       const paths = Array.isArray(detail?.paths)
