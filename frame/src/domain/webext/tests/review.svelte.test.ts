@@ -12,6 +12,7 @@ const native = vi.hoisted(() => ({
   list: vi.fn(),
   answer: vi.fn(),
   setPinned: vi.fn(),
+  setUserScripts: vi.fn(),
   accessListen: vi.fn(),
 }));
 
@@ -24,6 +25,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     webExtensionList: native.list,
     webExtensionAnswerAccess: native.answer,
     webExtensionSetPinned: native.setPinned,
+    webExtensionSetUserScripts: native.setUserScripts,
   });
 });
 
@@ -52,6 +54,9 @@ function extension(id: string, pinned: boolean): WebExtensionView {
     held_update: null,
     sideloaded: false,
     pinned,
+    can_allow_user_scripts: false,
+    user_scripts_enabled: false,
+    user_scripts_restart_required: false,
   };
 }
 
@@ -77,6 +82,7 @@ beforeEach(() => {
   native.cancel.mockResolvedValue(undefined);
   native.list.mockResolvedValue({ status: "ok", data: [] });
   native.setPinned.mockResolvedValue({ status: "ok", data: null });
+  native.setUserScripts.mockResolvedValue({ status: "ok", data: null });
 });
 
 test("confirmation identifies the exact displayed review", async () => {
@@ -215,4 +221,22 @@ test("a fourth enabled extension can be pinned and native is notified", async ()
       .map((item) => item.id),
   ).toEqual(["extension-a", "extension-b", "extension-c", "extension-d"]);
   expect(native.setPinned).toHaveBeenCalledExactlyOnceWith("extension-d", true);
+});
+
+test("a user-script choice is saved and the row is refreshed", async () => {
+  const webext = await import("../webext.svelte");
+  await webext.setUserScripts("extension-a", true);
+  expect(native.setUserScripts).toHaveBeenCalledExactlyOnceWith("extension-a", true);
+  expect(native.list).toHaveBeenCalled();
+  expect(webext.error()).toBeNull();
+});
+
+test("a refused user-script choice reports why", async () => {
+  const webext = await import("../webext.svelte");
+  native.setUserScripts.mockResolvedValueOnce({
+    status: "error",
+    error: "This extension doesn't ask to run user scripts.",
+  });
+  await webext.setUserScripts("extension-a", true);
+  expect(webext.error()).toBe("This extension doesn't ask to run user scripts.");
 });

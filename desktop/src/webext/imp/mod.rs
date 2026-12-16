@@ -4,6 +4,8 @@
 mod install;
 mod response;
 mod updates;
+#[cfg(target_os = "windows")]
+mod windows_prefs;
 
 pub(in crate::webext) use install::{
     choose_file, confirm, discard, prepare, prepare_file, review_update, take_pending,
@@ -643,6 +645,31 @@ pub(in crate::webext) fn restore(extensions: &WebExtensions, shell: &zephium_app
     extensions.prune();
 }
 
+/// Applies the registry's user-script choices to each profile's WebView2
+/// preferences before the content engine starts. Must run while no content
+/// profile browser process exists: Chromium overwrites the file on exit.
+#[cfg(target_os = "windows")]
+pub(in crate::webext) fn sync_user_scripts(data_dir: &Path, root: &Path) {
+    let extensions = WebExtensions {
+        root: root.to_owned(),
+        state: std::sync::Mutex::new(None),
+    };
+    for profile in extensions.profiles() {
+        let registry = extensions.registry(profile);
+        if registry.extensions.is_empty() {
+            continue;
+        }
+        let desired: Vec<(String, bool)> = registry
+            .extensions
+            .into_iter()
+            .map(|entry| (entry.id, entry.user_scripts_enabled))
+            .collect();
+        if let Err(error) = windows_prefs::apply_user_scripts(data_dir, profile, &desired) {
+            eprintln!("extensions: could not apply user scripts for profile {profile}: {error}");
+        }
+    }
+}
+
 pub(in crate::webext) async fn target(
     shell: &Handle,
     tab: Option<ItemId>,
@@ -691,6 +718,12 @@ pub(in crate::webext) async fn list(
             .map(|(install, status)| (install.to_string(), status))
             .collect();
     let root = extensions.root.clone();
+    #[cfg(target_os = "windows")]
+    let user_scripts = extensions
+        .root
+        .parent()
+        .map(|data_dir| windows_prefs::user_scripts_state(data_dir, profile))
+        .unwrap_or_default();
     Ok(extensions
         .registry(profile)
         .extensions
@@ -710,6 +743,14 @@ pub(in crate::webext) async fn list(
                     limits::limitations(manifest, &entry.reviewed_permissions, platform())
                 })
                 .unwrap_or_default();
+            let can_allow_user_scripts =
+                cfg!(target_os = "windows") && manifest.as_ref().is_some_and(declares_user_scripts);
+            #[cfg(target_os = "windows")]
+            let user_scripts_restart_required = can_allow_user_scripts
+                && entry.user_scripts_enabled
+                    != user_scripts.get(&entry.id).copied().unwrap_or(false);
+            #[cfg(not(target_os = "windows"))]
+            let user_scripts_restart_required = false;
             let has_options = manifest.as_ref().is_some_and(|manifest| {
                 let raw = manifest.raw();
                 raw.get("options_page").is_some()
@@ -743,6 +784,9 @@ pub(in crate::webext) async fn list(
                 held_update: entry.held_update,
                 sideloaded: entry.sideloaded,
                 pinned: entry.pinned,
+                can_allow_user_scripts,
+                user_scripts_enabled: entry.user_scripts_enabled,
+                user_scripts_restart_required,
             }
         })
         .collect())
@@ -754,6 +798,15 @@ fn platform() -> Platform {
     } else {
         Platform::Macos
     }
+}
+
+/// Whether the extension's manifest asks for the user scripts permission, the
+/// one Chromium exposes through the per-extension "Allow User Scripts" switch.
+fn declares_user_scripts(manifest: &Manifest) -> bool {
+    manifest
+        .permissions()
+        .iter()
+        .any(|permission| permission == "userScripts")
 }
 
 fn extension_state(
@@ -777,6 +830,7 @@ enum RegistryMutation {
     Enabled { id: String, enabled: bool },
     Pinned { id: String, pinned: bool },
     Access { id: String, access: Access },
+    UserScripts { id: String, enabled: bool },
     Uninstall { id: String },
 }
 
@@ -813,6 +867,7 @@ fn execute_mutation(
         RegistryMutation::Enabled { id, .. }
         | RegistryMutation::Pinned { id, .. }
         | RegistryMutation::Access { id, .. }
+        | RegistryMutation::UserScripts { id, .. }
         | RegistryMutation::Uninstall { id } => id,
     };
     let position = registry
@@ -833,6 +888,23 @@ fn execute_mutation(
             // Where its button sits is the frame's business; the runtime
             // has nothing to reload.
             registry.extensions[position].pinned = pinned;
+            return extensions.save_existing(profile, &registry);
+        }
+        RegistryMutation::UserScripts { enabled, .. } => {
+            if !cfg!(target_os = "windows") {
+                return Err("User scripts can be allowed only on Windows.".into());
+            }
+            let entry = &mut registry.extensions[position];
+            let manifest = Manifest::load(&extensions.packages(&entry.id).join(&entry.package))
+                .map_err(|_| {
+                    "The extension package is unavailable. Retry, or reinstall it.".to_owned()
+                })?;
+            if !declares_user_scripts(&manifest) {
+                return Err("This extension doesn't ask to run user scripts.".into());
+            }
+            entry.user_scripts_enabled = enabled;
+            // The choice is applied to the profile's preferences at the next
+            // browser start; the running extension needs no reload now.
             return extensions.save_existing(profile, &registry);
         }
         RegistryMutation::Uninstall { .. } => Some(registry.extensions.remove(position)),
@@ -903,6 +975,25 @@ pub(in crate::webext) async fn set_pinned(
         RegistryMutation::Pinned {
             id: id.to_owned(),
             pinned,
+        },
+    )
+    .await
+}
+
+pub(in crate::webext) async fn set_user_scripts(
+    shell: &Handle,
+    extensions: &WebExtensions,
+    id: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let profile = target(shell, None).await?.profile;
+    mutate_profile(
+        shell,
+        extensions,
+        profile,
+        RegistryMutation::UserScripts {
+            id: id.to_owned(),
+            enabled,
         },
     )
     .await
@@ -1109,6 +1200,35 @@ fn hardening_rejected_startup_delivery_settles_as_failed_instead_of_starting_for
 }
 
 #[cfg(test)]
+#[test]
+fn only_a_manifest_that_declares_user_scripts_can_allow_them() {
+    let manifest = |declaration: serde_json::Value| {
+        Manifest::from_value(serde_json::json!({
+            "manifest_version": 3,
+            "name": "Fixture",
+            "version": "1.0",
+            "permissions": declaration
+        }))
+    };
+    assert!(declares_user_scripts(&manifest(serde_json::json!([
+        "storage",
+        "userScripts"
+    ]))));
+    assert!(!declares_user_scripts(&manifest(serde_json::json!([
+        "storage"
+    ]))));
+    // Asking optionally does not put the switch in front of the user before
+    // the permission is granted.
+    let optional = Manifest::from_value(serde_json::json!({
+        "manifest_version": 3,
+        "name": "Fixture",
+        "version": "1.0",
+        "optional_permissions": ["userScripts"]
+    }));
+    assert!(!declares_user_scripts(&optional));
+}
+
+#[cfg(test)]
 #[tokio::test(flavor = "current_thread")]
 async fn registry_mutations_leave_the_async_executor_responsive() {
     for mutation in [
@@ -1122,6 +1242,10 @@ async fn registry_mutations_leave_the_async_executor_responsive() {
         },
         RegistryMutation::Uninstall {
             id: "missing".into(),
+        },
+        RegistryMutation::UserScripts {
+            id: "missing".into(),
+            enabled: true,
         },
     ] {
         let (ready, held) = std::sync::mpsc::channel();

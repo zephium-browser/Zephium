@@ -191,6 +191,12 @@ export async function setPinned(id: string, pinned: boolean): Promise<void> {
   }
 }
 
+export async function setUserScripts(id: string, enabled: boolean): Promise<void> {
+  const result = await commands.webExtensionSetUserScripts(id, enabled);
+  failure = result.status === "ok" ? null : result.error;
+  await refresh();
+}
+
 export async function setAccess(id: string, mode: string, sites: string[] = []): Promise<void> {
   const result = await commands.webExtensionSetAccess(id, mode, sites);
   failure = result.status === "ok" ? null : result.error;

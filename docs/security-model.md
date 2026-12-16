@@ -35,7 +35,13 @@ Chromium's full site-isolation model.
    unsupported profiles, unavailable interfaces or failed admission keep them
    unavailable. Private and agent contexts do not inherit an ordinary cohort. Each
    installed extension uses one non-reusable native principal. Content scripts may run
-   only in engine-provided isolated worlds scoped to that principal. Extension-owned
+   only in engine-provided isolated worlds scoped to that principal. On Windows,
+   allowing an extension's user scripts is an explicit per-extension choice stored
+   in the extension registry and applied at startup, while no profile WebView2
+   browser process is running, by amending that profile's protected preference
+   file only after its existing hashes verify and recomputing the preference MACs
+   and super-hashes. It does not grant site access or install scripts; a file
+   whose existing hash does not match is left untouched and reported. Extension-owned
    background and UI surfaces do not inherit application-WebView privilege and receive
    neither generic Tauri/Wry IPC nor a generic custom protocol. Any enabled native
    registration must bind the profile, install, principal, and generation and never

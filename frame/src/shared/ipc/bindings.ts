@@ -338,6 +338,8 @@ export const commands = {
 	webExtensionSetEnabled: (id: string, enabled: boolean) => typedError<null, string>(__TAURI_INVOKE("web_extension_set_enabled", { id, enabled })),
 	/**  Puts the extension's button in the address field, or back in the tray. */
 	webExtensionSetPinned: (id: string, pinned: boolean) => typedError<null, string>(__TAURI_INVOKE("web_extension_set_pinned", { id, pinned })),
+	/**  Allows or disallows user scripts for an extension that declares them. */
+	webExtensionSetUserScripts: (id: string, enabled: boolean) => typedError<null, string>(__TAURI_INVOKE("web_extension_set_user_scripts", { id, enabled })),
 	/**  Retries only the exact installation displayed in the Extensions page. */
 	webExtensionRetry: (profileId: string, installId: string) => typedError<null, string>(__TAURI_INVOKE("web_extension_retry", { profileId, installId })),
 	webExtensionUninstall: (id: string) => typedError<null, string>(__TAURI_INVOKE("web_extension_uninstall", { id })),
@@ -3755,6 +3757,15 @@ export type WebExtensionView = {
 	held_update: string | null,
 	sideloaded: boolean,
 	pinned: boolean,
+	/**  Whether this platform and manifest can run user scripts for it. */
+	can_allow_user_scripts: boolean,
+	/**  Whether the user allowed user scripts for this extension. */
+	user_scripts_enabled: boolean,
+	/**
+	 *  Whether the stored permission differs from that choice and needs a
+	 *  browser restart to apply.
+	 */
+	user_scripts_restart_required: boolean,
 };
 
 /**
