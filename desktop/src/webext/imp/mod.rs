@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use zephium_app::{Handle, WebExtensionStatus};
 use zephium_core::ids::{ExtensionInstallId, ItemId, ProfileId};
-use zephium_core::ports::engine::WebExtensionLoad;
+use zephium_core::ports::engine::{WebExtensionLoad, WebExtensionLoaded};
 use zephium_webext::limits::{self, Platform};
 use zephium_webext::manifest::Manifest;
 use zephium_webext::{archive, crx, permissions, ExtensionId};
@@ -710,14 +710,17 @@ pub(in crate::webext) async fn list(
                     limits::limitations(manifest, &entry.reviewed_permissions, platform())
                 })
                 .unwrap_or_default();
-            let has_options = manifest.as_ref().is_some_and(|manifest| {
-                let raw = manifest.raw();
-                raw.get("options_page").is_some()
-                    || raw
-                        .get("options_ui")
-                        .and_then(|ui| ui.get("page"))
-                        .is_some()
-            });
+            // An options page is a document inside the running extension, so a
+            // failed or still starting one has none to open.
+            let has_options = opens_options(status.get(&entry.install))
+                && manifest.as_ref().is_some_and(|manifest| {
+                    let raw = manifest.raw();
+                    raw.get("options_page").is_some()
+                        || raw
+                            .get("options_ui")
+                            .and_then(|ui| ui.get("page"))
+                            .is_some()
+                });
             let (access, sites) = match &entry.access {
                 Access::All => ("all", Vec::new()),
                 Access::Click => ("click", Vec::new()),
@@ -754,6 +757,27 @@ fn platform() -> Platform {
     } else {
         Platform::Macos
     }
+}
+
+/// Whether the extension has an options document to open now: only a running
+/// one does, and on Windows only the page its load resolved into. A manifest
+/// can name a page that leads elsewhere, and the row's entry must not promise
+/// what native would then refuse to open.
+fn opens_options(status: Option<&WebExtensionStatus>) -> bool {
+    match status {
+        Some(WebExtensionStatus::Running(loaded)) => resolved_options_page(loaded),
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn resolved_options_page(loaded: &WebExtensionLoaded) -> bool {
+    loaded.options.is_some()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn resolved_options_page(_: &WebExtensionLoaded) -> bool {
+    true
 }
 
 fn extension_state(
@@ -1106,6 +1130,36 @@ fn hardening_rejected_startup_delivery_settles_as_failed_instead_of_starting_for
         "starting"
     );
     assert_eq!(extension_state(false, None, true), ("off", None));
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_running_extension_offers_an_options_page_to_open() {
+    // Windows runs Manifest V3 only, so a Manifest V2 extension such as
+    // Violentmonkey fails to load: its row used to promise an options page
+    // that choosing could only leave unopened.
+    let refused =
+        WebExtensionStatus::Failed("Windows currently supports Manifest V3 extensions.".into());
+    assert!(!opens_options(Some(&refused)));
+    assert!(!opens_options(None));
+    assert!(!opens_options(Some(&WebExtensionStatus::Loading)));
+}
+
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn a_running_extension_offers_only_the_options_page_its_load_resolved() {
+    let running = |options| {
+        WebExtensionStatus::Running(WebExtensionLoaded {
+            name: "Violentmonkey".into(),
+            version: "2.31.0".into(),
+            options,
+        })
+    };
+    assert!(!opens_options(Some(&running(None))));
+    let page =
+        tauri::Url::parse("chrome-extension://jjbflnjjpcmmpahbjmjbjkhmcbbicgbe/options.html")
+            .unwrap();
+    assert!(opens_options(Some(&running(Some(Box::new(page))))));
 }
 
 #[cfg(test)]
