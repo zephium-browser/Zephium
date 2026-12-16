@@ -1,0 +1,9 @@
+[package]
+name = "zephium-canvas-model"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+rstar = "0.12"

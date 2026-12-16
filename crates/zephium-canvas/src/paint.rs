@@ -1,0 +1,311 @@
+use super::*;
+use gpui::{
+    canvas, div, fill, outline, point, prelude::*, px, quad, size, AnyElement, Bounds, ContentMask,
+    PathBuilder, Pixels, Render, Role, StyleRefinement,
+};
+
+pub(super) fn logical(p: gpui::Point<Pixels>) -> Point {
+    Point::new(p.x.into(), p.y.into())
+}
+fn pixels(p: Point) -> gpui::Point<Pixels> {
+    point(px(p.x), px(p.y))
+}
+fn bounds(r: Rect) -> Bounds<Pixels> {
+    Bounds::new(pixels(r.origin), size(px(r.size.x), px(r.size.y)))
+}
+fn rect(b: Bounds<Pixels>) -> Rect {
+    Rect {
+        origin: logical(b.origin),
+        size: Point::new(b.size.width.into(), b.size.height.into()),
+    }
+}
+
+struct Prepared {
+    frame: CardFrame,
+    view: Option<AnyElement>,
+}
+
+fn line(a: Point, b: Point, color: Hsla, window: &mut Window) {
+    if a.x == b.x || a.y == b.y {
+        let span = Rect::between(a, b);
+        let margin = if a.x == b.x {
+            Point::new(0.75, 0.)
+        } else {
+            Point::new(0., 0.75)
+        };
+        window.paint_quad(fill(bounds(span.expand(margin)), color));
+        return;
+    }
+    let mut path = PathBuilder::stroke(px(1.5));
+    path.move_to(pixels(a));
+    path.line_to(pixels(b));
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn text_size(base: f32, zoom: f32, moving: bool) -> f32 {
+    let size = (base * zoom).clamp(6., 128.);
+    if moving {
+        (size / 2.).round() * 2.
+    } else {
+        size
+    }
+}
+
+impl Canvas {
+    fn prepare(
+        &mut self,
+        area: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Prepared> {
+        self.viewport = rect(area);
+        self.tick(window);
+        let clip = area.intersect(&window.content_mask().bounds);
+        let zoom = self.camera.zoom();
+        let world = Rect {
+            origin: self.camera.world(rect(clip).origin, self.viewport),
+            size: rect(clip).size.scaled(zoom.recip()),
+        };
+        let mut visible = self.culling.update(&self.scene.cards, world, zoom);
+        let opened = self.entered();
+        if let Some(id) = opened {
+            visible.retain(|v| *v != id && self.progress < 1.);
+            visible.push(id);
+            self.culling.near.insert(id);
+        }
+        self.views.retain(|id, _| self.culling.near.contains(id));
+        let detail = |id| {
+            if Some(id) == opened {
+                Detail::Full
+            } else {
+                self.culling.detail
+            }
+        };
+        let request = |&id: &Id| Some((self.cards.image(id)?, detail(id)));
+        let mut requests: Vec<_> = visible.iter().filter_map(request).collect();
+        let visible_count = requests.len();
+        if self.progress < 1. {
+            let onscreen: std::collections::HashSet<_> =
+                requests.iter().map(|(image, _)| image.key).collect();
+            requests.extend(
+                self.culling
+                    .near
+                    .iter()
+                    .filter_map(request)
+                    .filter(|(image, _)| !onscreen.contains(&image.key)),
+            );
+        }
+        self.images.sync(requests, visible_count, cx);
+        let mut pages = Vec::new();
+        let mut prepared = Vec::with_capacity(visible.len());
+        for id in visible {
+            let Some(card) = self.scene.cards.rect(id) else {
+                continue;
+            };
+            let mut projected = self.camera.project(card, self.viewport);
+            let mut scale = zoom;
+            if Some(id) == opened {
+                projected.origin = projected.origin.lerp(self.viewport.origin, self.progress);
+                projected.size = projected.size.lerp(self.viewport.size, self.progress);
+                scale = zoom + (1. - zoom) * self.progress;
+            }
+            if !projected.overlaps(rect(clip)) {
+                continue;
+            }
+            let detail = detail(id);
+            let text = (detail != Detail::Far).then(|| {
+                text_size(
+                    self.style.text_size,
+                    scale,
+                    self.travel.is_some() || self.settle.is_some(),
+                )
+            });
+            let frame = CardFrame {
+                id,
+                bounds: projected,
+                detail,
+                scale,
+                text_size: text,
+                selected: self.selection.ids.contains(&id),
+                entered: Some(id) == opened && self.progress == 1.,
+                image: self
+                    .cards
+                    .image(id)
+                    .and_then(|image| self.images.get(image.key, detail)),
+            };
+            let b = bounds(projected);
+            if let Some(slot) = self.cards.page(&frame)
+                && slot.valid()
+            {
+                let visible = rect(bounds(slot).intersect(&b).intersect(&clip));
+                if visible.size.x > 0. && visible.size.y > 0. {
+                    pages.push(PagePlacement {
+                        id,
+                        bounds: slot,
+                        clip: visible,
+                        scale,
+                        display_scale: window.scale_factor(),
+                        order: prepared.len(),
+                    });
+                }
+            }
+            let view = if detail == Detail::Full || window.is_a11y_active() {
+                let view = (detail == Detail::Full).then(|| {
+                    self.views
+                        .entry(id)
+                        .or_insert_with(|| self.cards.full(id, window, cx))
+                        .clone()
+                });
+                let mut element = div()
+                    .id(("card", id))
+                    .role(Role::ListBoxOption)
+                    .aria_label(self.cards.label(id))
+                    .aria_selected(frame.selected)
+                    .when(self.selection.focus == Some(id), |e| {
+                        e.aria_active_descendant()
+                    })
+                    .w(b.size.width)
+                    .h(b.size.height)
+                    .text_size(px(text.unwrap_or(self.style.text_size)))
+                    .when_some(view, |element, view| {
+                        element.child(view.cached(StyleRefinement::default().size_full()))
+                    })
+                    .into_any_element();
+                window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
+                    element.prepaint_as_root(b.origin, b.size.into(), window, cx);
+                });
+                Some(element)
+            } else {
+                None
+            };
+            prepared.push(Prepared { frame, view });
+        }
+        self.cards.pages(&pages, window, cx);
+        prepared
+    }
+
+    fn paint(
+        &self,
+        area: Bounds<Pixels>,
+        prepared: Vec<Prepared>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.paint_quad(fill(area, self.style.ground));
+        let project = |r| self.camera.project(r, self.viewport);
+        if self.progress < 1. {
+            for shape in &self.scene.shapes {
+                let r = project(shape.rect);
+                if r.overlaps(self.viewport) {
+                    window.paint_quad(quad(
+                        bounds(r),
+                        px(shape.radius * self.camera.zoom()),
+                        shape.color,
+                        0.,
+                        shape.color,
+                        Default::default(),
+                    ));
+                }
+            }
+            for &(a, b) in &self.scene.connections {
+                if let (Some(a), Some(b)) = (self.scene.cards.rect(a), self.scene.cards.rect(b)) {
+                    let (a, b) = (project(a).center(), project(b).center());
+                    if Rect::between(a, b)
+                        .expand(Point::new(1., 1.))
+                        .overlaps(self.viewport)
+                    {
+                        line(a, b, self.style.connection, window);
+                    }
+                }
+            }
+        }
+        for Prepared { frame, view } in prepared {
+            let b = bounds(frame.bounds);
+            window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
+                self.cards.paint(&frame, window, cx);
+                if let Some(mut view) = view {
+                    view.paint(window, cx);
+                }
+            });
+            if !frame.entered && (frame.selected || self.selection.focus == Some(frame.id)) {
+                window.paint_quad(outline(b, self.style.selection, Default::default()));
+                if frame.selected {
+                    let end = frame.bounds.end();
+                    window.paint_quad(fill(
+                        bounds(Rect::new(end.x - 8., end.y - 8., 8., 8.)),
+                        self.style.selection,
+                    ));
+                }
+            }
+        }
+        if let Some(gesture) = &self.gesture {
+            match &gesture.kind {
+                input::Kind::Marquee(_) => window.paint_quad(outline(
+                    bounds(Rect::between(gesture.start, gesture.at)),
+                    self.style.selection,
+                    Default::default(),
+                )),
+                input::Kind::Connect(id) => {
+                    if let Some(r) = self.scene.cards.rect(*id) {
+                        line(
+                            project(r).center(),
+                            gesture.at,
+                            self.style.selection,
+                            window,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.capture(window, cx);
+    }
+}
+
+impl Render for Canvas {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let prepare = cx.weak_entity();
+        let paint = prepare.clone();
+        let label = self
+            .selection
+            .focus
+            .map(|id| self.cards.label(id))
+            .unwrap_or_else(|| self.style.label.clone());
+        div()
+            .id("workspace-canvas")
+            .size_full()
+            .overflow_hidden()
+            .track_focus(&self.focus)
+            .role(Role::ListBox)
+            .aria_label(self.style.label.clone())
+            .aria_value(label)
+            .on_scroll(cx.listener(Self::scroll))
+            .on_pinch(cx.listener(Self::pinch))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::down))
+            .on_mouse_down(gpui::MouseButton::Middle, cx.listener(Self::down))
+            .on_key_down(cx.listener(Self::key))
+            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, _| {
+                if event.keystroke.key == "space" {
+                    this.space = false;
+                }
+            }))
+            .child(
+                canvas(
+                    move |area, window, cx| {
+                        prepare
+                            .update(cx, |this, cx| this.prepare(area, window, cx))
+                            .ok()
+                    },
+                    move |area, prepared, window, cx| {
+                        if let Some(cards) = prepared {
+                            let _ =
+                                paint.update(cx, |this, cx| this.paint(area, cards, window, cx));
+                        }
+                    },
+                )
+                .size_full(),
+            )
+    }
+}
