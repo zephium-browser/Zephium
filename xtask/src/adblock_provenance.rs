@@ -1163,7 +1163,7 @@ fn validate_update_transport_manifest(repository: &Path) -> Result<(), String> {
         &["default-features", "features", "version"],
         "zephium-update-transport futures-util dependency",
     )?;
-    require_string(futures, "version", "=0.3.32")?;
+    require_string(futures, "version", "=0.3.34")?;
     require_bool(futures, "default-features", false)?;
     require_string_array(futures, "features", &["std"])?;
     let reqwest = require_dependency_table(dependencies, "reqwest")?;
