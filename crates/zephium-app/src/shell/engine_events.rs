@@ -129,6 +129,7 @@ impl Shell {
             _ => {}
         }
         match event {
+            EngineEvent::CaptureSelection { .. } | EngineEvent::DocumentRead { .. } => {}
             EngineEvent::RuntimeRestartRequired => {
                 if !self.runtime_restart_required {
                     self.runtime_restart_required = true;
@@ -829,6 +830,9 @@ impl Shell {
     fn engine_event_targets_quarantined_profile(&self, event: &EngineEvent) -> bool {
         let profile = match event {
             EngineEvent::RuntimeRestartRequired => None,
+            EngineEvent::CaptureSelection { id, .. } | EngineEvent::DocumentRead { id, .. } => {
+                self.profile_of_item(*id)
+            }
             EngineEvent::ContentRulesSettled { profile, .. }
             | EngineEvent::ViewDiscarded { profile, .. }
             | EngineEvent::ViewDiscardRefused { profile, .. }

@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
+use zephium_core::ports::engine::{TabPreviewTarget, TabPreviewTiming};
 
 const ENTRIES: usize = 16;
 const CACHE_BYTES: usize = 1024 * 1024 - 4096;
@@ -266,8 +267,14 @@ impl Shell {
             });
             queue.schedule_dormancy(deadline);
             self.engine.capture_tab_preview(
-                tab,
-                url,
+                TabPreviewTarget {
+                    scroll_y: 0,
+                    window,
+                    id: tab,
+                    url,
+                    navigation: None,
+                    timing: TabPreviewTiming::Background,
+                },
                 Box::new(move |bytes| {
                     let _ = queue.try_push(Command::TabPreviewReady { request, bytes });
                     // Even a coalesced/dropped actor reply releases the native

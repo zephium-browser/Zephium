@@ -16,6 +16,15 @@ use crate::permissions::{
 use crate::runtime_security::RuntimeSecurityAdvisories;
 use crate::split::Pane;
 
+/// The privileged surface whose cut is being raised or released.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum ChromePurpose {
+    ToolPanel,
+    Sheet,
+}
+
 /// OS memory pressure, independent of tab count or process RSS estimates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MemoryPressure {
@@ -199,6 +208,39 @@ impl NavigationPresentationId {
     pub const fn into_raw(self) -> u64 {
         self.0
     }
+}
+
+pub struct TabRestoreCover {
+    pub url: String,
+    pub title: String,
+    pub favicon: Option<Vec<u8>>,
+    pub preview: Option<Vec<u8>>,
+}
+
+#[derive(Clone)]
+pub struct TabPreviewTarget {
+    pub scroll_y: i32,
+    pub window: WindowId,
+    pub id: ItemId,
+    pub url: String,
+    pub navigation: Option<NavigationPresentationId>,
+    pub timing: TabPreviewTiming,
+}
+
+/// What a page shows just before its frame is taken for the desk: where it
+/// is scrolled, and whether a consent banner, a dialog or a check covers it,
+/// so its picture would show that instead of the page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageFrameRead {
+    pub scroll: Option<i32>,
+    pub veiled: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TabPreviewTiming {
+    BeforeLayout,
+    AfterLayout,
+    Background,
 }
 
 impl NativeDispatch {
@@ -895,6 +937,16 @@ pub trait Engine {
     /// Schedules creation on the native UI thread. `false` means the request
     /// was not admitted at all, so the shell must roll back its live-view bit.
     fn create_view(&self, id: ItemId, partition: Partition, url: &str, bounds: Rect) -> bool;
+    fn create_view_with_cover(
+        &self,
+        id: ItemId,
+        partition: Partition,
+        url: &str,
+        bounds: Rect,
+        _cover: Option<TabRestoreCover>,
+    ) -> bool {
+        self.create_view(id, partition, url, bounds)
+    }
     /// Schedules a navigation on the native UI thread. `false` means the
     /// request was not admitted. An admitted request can still fail before
     /// its identity-bearing native commit, synchronously or asynchronously;
@@ -933,10 +985,24 @@ pub trait Engine {
     fn go_to_history_entry(&self, _id: ItemId, _offset: i32, _url: &str) -> NativeDispatch {
         NativeDispatch::Unsupported
     }
-    fn capture_tab_preview(
+    fn read_page_frame(
+        &self,
+        _target: TabPreviewTarget,
+        done: Box<dyn FnOnce(PageFrameRead) + Send>,
+    ) {
+        done(PageFrameRead::default());
+    }
+    fn restore_map_scroll(
         &self,
         _id: ItemId,
         _url: String,
+        _navigation: NavigationPresentationId,
+        _scroll: i32,
+    ) {
+    }
+    fn capture_tab_preview(
+        &self,
+        _target: TabPreviewTarget,
         done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
     ) {
         done(None);
@@ -1027,6 +1093,11 @@ pub trait Engine {
     fn capture(&self, id: ItemId) -> NativeDispatch;
     /// Result arrives as `EngineEvent::HtmlExtracted`.
     fn extract_html(&self, id: ItemId) -> NativeDispatch;
+    /// Reads the committed document of `id` for the shell itself, never for
+    /// display. A scheduled read settles through `EngineEvent::DocumentRead`.
+    fn read_document(&self, _id: ItemId, _read: DocumentReadId) -> NativeDispatch {
+        NativeDispatch::Unsupported
+    }
     /// Saves the page in front through the engine's own Save As: the web
     /// engine's dialog on Windows, a save panel offering a web archive or the
     /// page's source on macOS. Only a page a person reads is ever saved, and
@@ -1371,6 +1442,49 @@ pub trait Engine {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NavigationRequestId(pub u64);
 
+/// Process-local correlation identity for one shell read of a document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DocumentReadId(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentReadRefusal {
+    NoView,
+    NotCommitted,
+    DocumentChanged,
+    Evaluation,
+    Empty,
+    Invalid,
+    Limit,
+    CallbackDropped,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DocumentSnapshot {
+    pub url: String,
+    pub html: PageHtml,
+    pub truncated: bool,
+}
+
+impl std::fmt::Debug for DocumentSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocumentSnapshot")
+            .field("html", &self.html)
+            .field("truncated", &self.truncated)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A page's markup. Its `Debug` names only its length, so no page text reaches
+/// a log through an event.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PageHtml(pub String);
+
+impl std::fmt::Debug for PageHtml {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PageHtml({} bytes)", self.0.len())
+    }
+}
+
 /// Process-local correlation identity for one native page-zoom request.
 ///
 /// Zoom is persisted only after the exact live native generation reports its
@@ -1589,8 +1703,33 @@ pub enum MediaAction {
     PictureInPicture,
 }
 
+/// The page a captured selection came from. Both parts are bounded and the
+/// address is one the browser would open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectedPage {
+    pub url: String,
+    pub title: String,
+}
+
+impl SelectedPage {
+    pub fn validate(&self) -> bool {
+        self.title.len() <= 1024
+            && !self.title.contains('\0')
+            && self.url.len() <= 8192
+            && url::Url::parse(&self.url).is_ok_and(|target| {
+                target.as_str().len() <= 8192 && crate::navigation::is_allowed(&target)
+            })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {
+    CaptureSelection {
+        id: ItemId,
+        profile: ProfileId,
+        page: SelectedPage,
+        selection: String,
+    },
     /// A native browser environment reported that a newer runtime is
     /// available. This is a process-global, sticky notification: recycling a
     /// content profile alone cannot update privileged chrome and must not be
@@ -2035,6 +2174,12 @@ pub enum EngineEvent {
         id: ItemId,
         html: String,
         truncated: bool,
+    },
+    /// The document `read` asked for, with the address it was committed at.
+    DocumentRead {
+        id: ItemId,
+        read: DocumentReadId,
+        result: Result<DocumentSnapshot, DocumentReadRefusal>,
     },
     /// Where a find in `id` landed. `query` names the search it answers, so a
     /// result for text since replaced can be told apart.
