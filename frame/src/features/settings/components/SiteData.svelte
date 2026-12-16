@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import { Dialog } from "bits-ui";
   import { Globe02Icon } from "@hugeicons/core-free-icons";
   import type { SiteDataView } from "$shared/ipc/bindings";
@@ -24,13 +25,17 @@
   let profile = $state<string | undefined>();
   let view = $state.raw<View>({ state: "loading" });
   let query = $state("");
-  let removing = $state<string | null>(null);
   let failure = $state<{ site: string | null; partial?: boolean } | null>(null);
   let confirmingAll = $state(false);
-  let clearingAll = $state(false);
   let opener: HTMLElement | null = null;
   let attempt = 0;
-  let mutation: ReturnType<typeof forgetSite> | null = null;
+  const removals = new SvelteMap<
+    string,
+    { site: string | null; done: ReturnType<typeof forgetSite> }
+  >();
+  const mutation = $derived(profile ? removals.get(profile) : undefined);
+  const removing = $derived(mutation?.site ?? null);
+  const clearingAll = $derived(mutation?.site === null);
 
   let shown = $derived(
     view.state === "ready"
@@ -50,8 +55,8 @@
   async function load() {
     const read = ++attempt;
     view = { state: "loading" };
-    // A reopened dialog needs the list after the previous deletion settles.
-    if (mutation) await mutation;
+    // A reopened dialog only waits for a deletion in its own profile.
+    if (mutation) await mutation.done;
     if (!current(read)) return;
     const list = profile ? await listSites(profile) : null;
     if (!current(read)) return;
@@ -68,38 +73,26 @@
     void load();
   }
 
-  async function remove(site: string) {
+  async function remove(site: string | null) {
     const read = attempt;
-    if (!profile || !current(read) || mutation) return;
-    removing = site;
+    const owner = profile;
+    if (!owner || !current(read) || mutation) return;
     failure = null;
-    mutation = forgetSite(profile, site);
-    const outcome = await mutation;
-    mutation = null;
-    removing = null;
+    const done = site === null ? forgetAllSites(owner) : forgetSite(owner, site);
+    removals.set(owner, { site, done });
+    const outcome = await done;
+    removals.delete(owner);
     if (!current(read)) return;
-    // Partly removed, the site still holds data: its row stays.
-    if (outcome !== "cleared") {
-      failure = { site, partial: outcome === "partial" };
-      return;
-    }
-    if (view.state === "ready")
-      view = { ...view, sites: view.sites.filter((entry) => entry.site !== site) };
-  }
 
-  async function removeAll() {
-    const read = attempt;
-    if (!profile || !current(read) || mutation) return;
-    clearingAll = true;
-    failure = null;
-    mutation = forgetAllSites(profile);
-    const outcome = await mutation;
-    mutation = null;
-    clearingAll = false;
-    if (!current(read)) return;
-    confirmingAll = false;
-    if (outcome === "cleared") await load();
-    else failure = { site: null };
+    if (site === null) confirmingAll = false;
+    if (outcome !== "cleared") {
+      // A partially removed site still holds data, so keep its row.
+      failure = { site, partial: outcome === "partial" };
+    } else if (site === null) {
+      await load();
+    } else if (view.state === "ready") {
+      view = { ...view, sites: view.sites.filter((entry) => entry.site !== site) };
+    }
   }
 
   function kind(site: SiteDataView): string {
@@ -183,7 +176,7 @@
           <Button disabled={clearingAll} onclick={() => (confirmingAll = false)}
             >{m.action_cancel()}</Button
           >
-          <Button variant="danger" pending={clearingAll} onclick={() => void removeAll()}
+          <Button variant="danger" pending={clearingAll} onclick={() => void remove(null)}
             >{m.privacy_sites_remove_all_apply()}</Button
           >
         {:else}

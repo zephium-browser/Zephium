@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import { Dialog } from "bits-ui";
   import type { BrowsingDataRange } from "$shared/ipc/bindings";
   import { tabs } from "$domain/tabs";
@@ -29,22 +31,47 @@
     { kind: "downloads", label: m.privacy_clear_downloads, help: m.privacy_clear_downloads_help },
   ];
 
+  const defaults: ClearKinds = { history: true, cookies: true, cache: true, downloads: false };
+  const profile = $derived(tabs.profile()?.id);
+  const lifetime = new AbortController();
+  const requests = new SvelteMap<string, { range: BrowsingDataRange; kinds: ClearKinds }>();
+  const submitted = $derived(profile ? requests.get(profile) : undefined);
+  const pending = $derived(submitted !== undefined);
+  let owner: { id: string | undefined };
   let open = $state(false);
   let range = $state<BrowsingDataRange>("hour");
-  let kinds = $state<ClearKinds>({ history: true, cookies: true, cache: true, downloads: false });
-  let pending = $state(false);
+  let kinds = $state({ ...defaults });
   let failure = $state<"failed" | "private" | null>(null);
   let cleared = $state(false);
-  let opener: HTMLElement | null = null;
+  let opener = $state<HTMLButtonElement>();
   let chosen = $derived(Object.values(kinds).some(Boolean));
 
-  async function clear() {
-    const profile = tabs.profile()?.id;
-    if (!profile || !chosen || pending) return;
-    pending = true;
+  onDestroy(() => lifetime.abort());
+  $effect(() => {
+    owner = { id: profile };
+    open = false;
+    cleared = false;
     failure = null;
-    const outcome = await clearBrowsingData(profile, range, { ...kinds });
-    pending = false;
+    range = "hour";
+    kinds = { ...defaults };
+  });
+
+  function dismiss() {
+    failure = null;
+    open = false;
+  }
+
+  async function clear() {
+    const visit = owner;
+    const { id } = visit;
+    if (!open || !id || id !== profile || !chosen || pending) return;
+    failure = null;
+    // Keep this profile's choices locked even if the person switches away and back.
+    const request = { range, kinds: { ...kinds } };
+    requests.set(id, request);
+    const outcome = await clearBrowsingData(id, request.range, request.kinds, lifetime.signal);
+    requests.delete(id);
+    if (lifetime.signal.aborted || visit !== owner || id !== profile) return;
     if (outcome === "cleared") {
       cleared = true;
       open = false;
@@ -55,11 +82,19 @@
   }
 </script>
 
-<div data-setting="privacy.clear">
+{#snippet errorMessage()}
+  <p class="result error" role="alert">
+    {failure === "private" ? m.privacy_clear_private() : m.privacy_clear_failed()}
+  </p>
+{/snippet}
+
+<div data-setting="privacy.clear" aria-busy={pending}>
   <SettingsRow title={field.label()} description={field.description()}>
     <Button
+      bind:ref={opener}
+      disabled={!profile}
       onclick={() => {
-        opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (!profile || owner.id !== profile) return;
         cleared = false;
         failure = null;
         open = true;
@@ -67,9 +102,15 @@
     >
   </SettingsRow>
   {#if cleared}<p class="result" role="status">{m.privacy_clear_done()}</p>{/if}
+  {#if failure && !open}{@render errorMessage()}{/if}
 </div>
 
-<Dialog.Root bind:open>
+<Dialog.Root
+  {open}
+  onOpenChange={(next) => {
+    if (!next) dismiss();
+  }}
+>
   <Dialog.Portal>
     <Dialog.Overlay class="settings-dialog-overlay" />
     <Dialog.Content
@@ -94,7 +135,8 @@
         <div class="settings-dialog-body">
           <Select
             label={m.privacy_clear_range()}
-            value={range}
+            value={submitted?.range ?? range}
+            disabled={pending}
             options={ranges.map((option) => ({ value: option.value, label: option.label() }))}
             onchange={(value) => (range = value as BrowsingDataRange)}
           />
@@ -103,17 +145,16 @@
               <Checkbox
                 label={choice.label()}
                 description={choice.help()}
-                checked={kinds[choice.kind]}
+                checked={submitted?.kinds[choice.kind] ?? kinds[choice.kind]}
+                disabled={pending}
                 onchange={(value) => (kinds[choice.kind] = value)}
               />
             {/each}
           </div>
-          {#if failure}<p class="result error" role="alert">
-              {failure === "private" ? m.privacy_clear_private() : m.privacy_clear_failed()}
-            </p>{/if}
+          {#if failure}{@render errorMessage()}{/if}
         </div>
         <footer>
-          <Button onclick={() => (open = false)}>{m.action_cancel()}</Button>
+          <Button onclick={dismiss}>{pending ? m.panel_close() : m.action_cancel()}</Button>
           <Button type="submit" variant="primary" disabled={!chosen} {pending}
             >{m.privacy_clear_apply()}</Button
           >
