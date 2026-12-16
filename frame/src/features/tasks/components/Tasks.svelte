@@ -186,6 +186,7 @@
       </EmptyState>
     {:else}
       <TaskList
+        profile={session.profile}
         rows={listed}
         {scope}
         {density}

@@ -58,6 +58,7 @@
   type Landing = { kind: "before" | "after"; id: string } | { kind: "into"; folder: string | null };
 
   const drag = createPointerDrag<BookmarkView>({
+    scope: () => [profile, session.folder, session.searching],
     ondrop: (item, target, at) => {
       const landing = landingAt(item, target, at.y);
       if (!landing) return;
