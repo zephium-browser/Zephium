@@ -7,16 +7,25 @@
     loadingLabel,
     failureLabel,
     retryLabel,
+    inline = false,
+    onretry,
   }: {
     loader: () => Promise<{ default: Component<P> }>;
     children: Snippet<[Component<P>]>;
     loadingLabel: string;
     failureLabel: string;
     retryLabel: string;
+    /** A toolbar control takes no space while loading and offers a single button on failure. */
+    inline?: boolean;
+    onretry?: () => void;
   } = $props();
   let component = $state.raw<Component<P> | null>(null);
   let failed = $state(false);
   let attempt = $state(0);
+  function retry() {
+    onretry?.();
+    attempt++;
+  }
   $effect(() => {
     const load = loader;
     void attempt;
@@ -39,16 +48,20 @@
   });
 </script>
 
-{#if failed}
+{#if failed && inline}
+  <button class="inline" type="button" aria-label={`${failureLabel} ${retryLabel}`} onclick={retry}
+    >{retryLabel}</button
+  >
+{:else if failed}
   <div class="load-state" role="alert">
     <p>{failureLabel}</p>
-    <button type="button" onclick={() => attempt++}>{retryLabel}</button>
+    <button type="button" onclick={retry}>{retryLabel}</button>
   </div>
 {:else if component}
   <RenderBoundary title={failureLabel} {retryLabel}>
     {@render children(component)}
   </RenderBoundary>
-{:else}
+{:else if !inline}
   <div class="load-state" role="status">{loadingLabel}</div>
 {/if}
 
@@ -72,6 +85,23 @@
     background: var(--color-fill);
     color: var(--color-text);
     font: inherit;
+  }
+
+  .inline {
+    max-inline-size: 100%;
+    overflow: hidden;
+    border: 0;
+    padding: 4px 8px;
+    background: transparent;
+    color: var(--color-label-secondary);
+    font-size: var(--text-caption);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .inline:hover {
+    background: var(--color-fill-hover);
+    color: var(--color-text);
   }
 
   button:focus-visible {

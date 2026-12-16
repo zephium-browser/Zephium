@@ -18,6 +18,7 @@
     Target02Icon,
   } from "../lib/icons";
   import AddMenu from "./AddMenu.svelte";
+  import LazyView from "$shared/ui/LazyView";
   import { parkCaret } from "$shared/lib/parked-caret";
   import { isComposing } from "$shared/lib/keyboard";
 
@@ -241,10 +242,16 @@
     <AddMenu {session} onpick={pick} />
     <span class="grow"></span>
     <span class="model">
-      {#await loadModelPicker() then picker}<picker.default
-          profile={session.profile}
-          role="page"
-        />{/await}
+      <LazyView
+        loader={loadModelPicker}
+        inline
+        loadingLabel=""
+        failureLabel={m.ai_unavailable()}
+        retryLabel={m.surface_retry()}
+        onretry={() => field?.focus({ preventScroll: true })}
+      >
+        {#snippet children(Picker)}<Picker profile={session.profile} role="page" />{/snippet}
+      </LazyView>
     </span>
     <div class="action" data-action={action}>
       <button

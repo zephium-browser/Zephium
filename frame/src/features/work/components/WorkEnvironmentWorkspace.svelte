@@ -29,6 +29,7 @@
   import { loadNoteHost } from "$features/notes";
   import Button from "$shared/ui/Button";
   import LazyView from "$shared/ui/LazyView";
+  import { loadModelPicker } from "./bar/load-model-picker";
   import {
     ComputerTerminal01Icon,
     FolderAddIcon,
@@ -1852,7 +1853,6 @@
   const loadStart = () => import("./start/WorkStart.svelte");
   const loadNotePanel = () => import("./bar/NotePanel.svelte");
   const loadCentre = () => import("./objects/ObjectCentre.svelte");
-  const loadModels = () => import("./bar/ModelPicker.svelte");
   const loadSubject = () => import("./WorkSubjectInspector.svelte");
   /** The file a source row opened, shown as the run recorded it. */
   let liftFile = $state.raw<WorkFileEvidenceV1 | null>(null);
@@ -3151,9 +3151,17 @@
         context={openTabs || contextSel ? composerContext : undefined}
         onsubmit={() => void send()}
       >
-        {#snippet trailing()}{#await loadModels() then picker}<picker.default
-              profile={session.profile}
-            />{/await}{/snippet}
+        {#snippet trailing()}<LazyView
+            loader={loadModelPicker}
+            inline
+            loadingLabel=""
+            failureLabel={m.ai_unavailable()}
+            retryLabel={m.surface_retry()}
+            onretry={() =>
+              composerSurface?.querySelector("textarea")?.focus({ preventScroll: true })}
+          >
+            {#snippet children(Picker)}<Picker profile={session.profile} />{/snippet}
+          </LazyView>{/snippet}
       </WorkBar>{:else}<div class="tools-only" role="toolbar" aria-label={m.work_env_toolbar()}>
         {@render barTools()}
       </div>{/if}

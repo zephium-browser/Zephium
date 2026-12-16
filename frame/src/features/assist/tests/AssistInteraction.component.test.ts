@@ -4,6 +4,7 @@ import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import type { PageAssistPickResponseV1, PageAssistStatusV1 } from "$shared/ipc/bindings";
 import { PROFILE } from "$shared/testing/work-models";
+import { loadModelPicker } from "$features/work";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import PanelStage from "./PanelStage.svelte";
 import { setTabs, tab } from "./tabs-stub.svelte";
@@ -51,6 +52,10 @@ const native = vi.hoisted(() => ({
   surface: vi.fn(async () => true),
 }));
 
+vi.mock("$features/work", async (importOriginal) => {
+  const work = await importOriginal<typeof import("$features/work")>();
+  return { ...work, loadModelPicker: vi.fn(work.loadModelPicker) };
+});
 vi.mock("$domain/tabs", async () => ({ tabs: (await import("./tabs-stub.svelte")).tabs }));
 vi.mock("$domain/surface", () => ({ surface: { open: native.surface } }));
 vi.mock("$shared/ipc/bindings", async () => {
@@ -131,6 +136,32 @@ test("Enter sends with the page in front; Shift+Enter only adds a line; × leave
   await userEvent.keyboard("{Enter}");
   await expect.poll(() => native.ask.mock.calls.length).toBe(2);
   expect(native.ask).toHaveBeenLastCalledWith(expect.objectContaining({ attachments: [] }));
+});
+
+test("a failed picker import can be retried without losing the question", async () => {
+  const load = vi.mocked(loadModelPicker);
+  load.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
+  const { screen, field, onclose } = await open(status());
+  const retry = screen.getByRole("button", { name: /Models.*Try again/u });
+  await expect.element(retry).toBeVisible();
+  await expect.element(field).toHaveFocus();
+  await field.fill("Read this page");
+  const input = field.element() as HTMLTextAreaElement;
+  input.setSelectionRange(5, 9);
+  await retry.click();
+  await expect.poll(() => load.mock.calls.length).toBe(2);
+  await expect.element(retry).toBeVisible();
+  await expect.element(field).toHaveFocus();
+  (retry.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("button", { name: /Model: GPT-6 Luna/u })).toBeVisible();
+  await expect.element(field).toHaveFocus();
+  expect(field.element()).toBe(input);
+  expect(input.value).toBe("Read this page");
+  expect([input.selectionStart, input.selectionEnd]).toEqual([5, 9]);
+  expect(load).toHaveBeenCalledTimes(3);
+  expect(onclose).not.toHaveBeenCalled();
+  expect(native.ask).not.toHaveBeenCalled();
 });
 
 test("words typed while a question is on its way stay in the field", async () => {
