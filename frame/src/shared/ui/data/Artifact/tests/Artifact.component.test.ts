@@ -6,7 +6,10 @@ import AnswerView from "../AnswerView.svelte";
 import Artifact from "../Artifact.svelte";
 import type { ArtifactView } from "../artifact";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 const view = (content: ArtifactView["content"]): ArtifactView => ({
   key: "a",
@@ -38,6 +41,38 @@ test("does not create a clickable or decoded browser resource from untrusted URL
   expect(screen.container.querySelector("a, img, iframe, canvas")).toBeNull();
   expect(screen.container.textContent).toContain("Location unavailable");
 });
+test("a stalled CSV write can be retried without confirming a refused retry", async () => {
+  let finish!: () => void;
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockReturnValueOnce(new Promise<void>((done) => (finish = done)))
+    .mockRejectedValueOnce(new Error("denied"))
+    .mockResolvedValue();
+  const screen = await render(Table, { caption: "Route", columns: ["City"], rows: [["Rome"]] });
+  const button = screen.getByRole("button", { name: "Copy as CSV" }).element() as HTMLButtonElement;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  button.click();
+  button.click();
+  await tick();
+  expect(button).toHaveAttribute("aria-busy", "true");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(write).toHaveBeenCalledExactlyOnceWith("City\r\nRome");
+  expect(button).toHaveAttribute("aria-busy", "false");
+  expect(screen.getByRole("alert").query()).not.toBeNull();
+
+  button.click();
+  await vi.advanceTimersByTimeAsync(0);
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(button).toHaveTextContent("Copy as CSV");
+  expect(screen.getByRole("alert").query()).not.toBeNull();
+  button.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(button).toHaveTextContent("Copied");
+  expect(screen.getByRole("alert").query()).toBeNull();
+});
+
 test("a late copy cannot confirm a different row order", async () => {
   let finish!: () => void;
   const pending = new Promise<void>((done) => (finish = done));
