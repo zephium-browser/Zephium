@@ -6,6 +6,7 @@ import primitives from "../../../styles/tokens/primitive.css?raw";
 import tokens from "../../../styles/tokens.css?raw";
 import browserCSS from "../../../styles/browser.css?raw";
 import type { HistoryCall, HistoryResponse, HistoryVisitView } from "$shared/ipc/bindings";
+import { applyLanguage } from "$shared/lib/locale.svelte";
 import HistoryPage from "./PageHost.svelte";
 
 const native = vi.hoisted(() => ({
@@ -207,6 +208,43 @@ test("an armed clear stands down when the reader presses Escape", async () => {
 
   await expect.element(page.getByRole("button", { name: "Clear" })).toBeVisible();
   expect(native.history.mock.calls.some((call) => call[1].kind === "clear")).toBe(false);
+});
+
+test("the 24-hour clear includes yesterday even just after midnight", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 9, 28, 0, 30));
+  serve([visit("Evening notes", 3600), visit("Older notes", DAY + 60)]);
+  const screen = await render(HistoryPage);
+  await expect.element(screen.getByText("Older notes")).toBeVisible();
+
+  await page.getByRole("button", { name: "Show" }).click();
+  await page.getByRole("option", { name: "Last 24 hours" }).click();
+  await expect.element(screen.getByText("Older notes")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Yesterday")).toBeVisible();
+  await expect.element(screen.getByText("Evening notes")).toBeVisible();
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  expect(native.history.mock.calls.some(([, call]) => call.kind === "clear")).toBe(false);
+  await page.getByRole("button", { name: "Clear the last 24 hours?" }).click();
+  expect(native.history).toHaveBeenCalledWith("profile", { kind: "clear", range: "day" });
+});
+
+test("the range picker and clear confirmation follow the same language", async () => {
+  serve([visit("Evening notes", 3600)]);
+  const screen = await render(HistoryPage);
+  try {
+    await expect.element(screen.getByText("Evening notes")).toBeVisible();
+    await applyLanguage("fr");
+    await expect.element(screen.getByText("Tout l'historique")).toBeVisible();
+    await screen.getByRole("button", { name: "Afficher" }).click();
+    await page.getByRole("option", { name: "Dernières 24 heures" }).click();
+    await screen.getByRole("button", { name: "Effacer", exact: true }).click();
+    await expect
+      .element(screen.getByRole("button", { name: "Effacer les dernières 24 heures ?" }))
+      .toBeVisible();
+  } finally {
+    await applyLanguage("en");
+    await screen.unmount();
+  }
 });
 
 test("the range the reader picks narrows the list and scopes the clear", async () => {
