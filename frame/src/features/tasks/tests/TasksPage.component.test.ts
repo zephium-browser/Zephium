@@ -232,6 +232,45 @@ test("a refused task and its linked page return to the profile that sent them", 
 });
 
 test.each(["board", "list"] as const)(
+  "losing capture over a %s title cannot open its details on release",
+  async (mode) => {
+    await page.viewport(1200, 900);
+    const { screen } = await setup("all");
+    const board = mode === "board";
+    setPageView({ scope: "all", trashed: false, board, list: null }, native.profile);
+    const title = () =>
+      screen.container.querySelector<HTMLButtonElement>(
+        board ? ".board-card-title" : ".task-title",
+      );
+    await expect.poll(title).not.toBeNull();
+    const button = title()!;
+    const row = button.closest(board ? "[data-task-card]" : ".task-slot")!;
+    const send = (target: Element, type: string, x: number) =>
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId: 1,
+          bubbles: true,
+          clientX: x,
+          detail: type === "click" ? 1 : 0,
+        }),
+      );
+    send(button, "pointerdown", 10);
+    send(button, "pointermove", 28);
+    await expect.poll(() => row.getAttribute("data-carrying")).toBe("true");
+    send(row, "lostpointercapture", 28);
+    send(button, "pointerup", 28);
+    send(button, "click", 28);
+    const detail = screen.getByRole("button", { name: "Close task details" });
+    await new Promise(requestAnimationFrame);
+    await expect.element(detail).not.toBeInTheDocument();
+
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(detail).toBeVisible();
+  },
+);
+
+test.each(["board", "list"] as const)(
   "a carried task cannot follow a profile change in the %s",
   async (mode) => {
     await page.viewport(1200, 900);

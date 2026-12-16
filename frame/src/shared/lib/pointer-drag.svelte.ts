@@ -31,11 +31,10 @@ export function createPointerDrag<T>(options: {
   } | null = null;
   let queued: DragPosition = { x: 0, y: 0 };
   let frame = 0;
-  /** A drag ends with a click the row must not act on. */
-  let consumed = false;
+  // Capture can be lost before the release click, or the click may never come.
+  let dragged: number | null = null;
 
   function reset() {
-    consumed = false;
     if (!press) return;
     const { pointerId, source, listeners } = press;
     press = null;
@@ -65,17 +64,20 @@ export function createPointerDrag<T>(options: {
     get at() {
       return at;
     },
-    /** True exactly once after a drag, so the click it ends with is ignored. */
-    absorbClick() {
-      if (!consumed) return false;
-      consumed = false;
+    /** Ignore the release click, never a keyboard activation or a different pointer. */
+    absorbClick(event?: MouseEvent) {
+      if (dragged === null || !event?.detail || event.button !== 0) return false;
+      if (event instanceof PointerEvent && event.pointerId !== dragged) return false;
+      dragged = null;
       return true;
     },
-    begin(event: PointerEvent, item: T) {
+    begin(event: PointerEvent, item: T | null) {
       const source = event.currentTarget;
       if (event.button !== 0 || !(source instanceof HTMLElement)) return;
       if (press && event.pointerId !== press.pointerId) return;
       reset();
+      dragged = null;
+      if (item === null) return;
       const listeners = new AbortController();
       const { signal } = listeners;
       const origin = { x: event.clientX, y: event.clientY };
@@ -111,6 +113,7 @@ export function createPointerDrag<T>(options: {
           return;
         }
         carrying = item;
+        dragged = event.pointerId;
       }
       queued = { x: event.clientX, y: event.clientY };
       if (frame !== 0) return;
@@ -124,7 +127,6 @@ export function createPointerDrag<T>(options: {
       const item = press.source.isConnected ? carrying : null;
       reset();
       if (item === null) return;
-      consumed = true;
       // Read the drop target before anything re-renders under the pointer.
       options.ondrop(item, document.elementFromPoint(event.clientX, event.clientY), {
         x: event.clientX,

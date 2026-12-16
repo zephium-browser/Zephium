@@ -200,8 +200,8 @@
               <button
                 type="button"
                 class="board-card-title"
-                onclick={() => {
-                  if (!drag.absorbClick()) onselect(task.id);
+                onclick={(event) => {
+                  if (!drag.absorbClick(event)) onselect(task.id);
                 }}
               >
                 {#if task.origin === "agent"}<Icon
@@ -299,8 +299,8 @@
                     type="button"
                     class="board-site"
                     title={task.context.url}
-                    onclick={() => {
-                      if (!drag.absorbClick()) onopenpage(task.context!.url);
+                    onclick={(event) => {
+                      if (!drag.absorbClick(event)) onopenpage(task.context!.url);
                     }}
                     ><SiteMark url={task.context.url} size={11} />{hostOf(task.context.url)}</button
                   >{/if}

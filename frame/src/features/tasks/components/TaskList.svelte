@@ -344,11 +344,10 @@
   });
 
   function press(event: PointerEvent, task: Row) {
-    if (!reorderable) return;
     // The title carries the row and may be dragged by; controls may not.
     const control = (event.target as Element).closest("button, input, textarea, a");
     if (control && !control.classList.contains("task-title")) return;
-    drag.begin(event, task);
+    drag.begin(event, reorderable ? task : null);
   }
 
   const drop = $derived.by(() => {
@@ -369,7 +368,7 @@
   }
 
   function select(id: string, event?: MouseEvent) {
-    if (drag.absorbClick()) return;
+    if (drag.absorbClick(event)) return;
     if (event && (event.metaKey || event.ctrlKey)) {
       if (marked.has(id)) marked.delete(id);
       else marked.add(id);

@@ -103,8 +103,7 @@
 
   function press(event: PointerEvent, item: BookmarkView) {
     // Search shows bookmarks from many folders, so there is no order to change.
-    if (session.searching || renaming !== null) return;
-    drag.begin(event, item);
+    drag.begin(event, session.searching || renaming !== null ? null : item);
   }
 
   function openAdd() {
@@ -192,8 +191,8 @@
     }
   }
 
-  function activate(item: BookmarkView, event: MouseEvent | KeyboardEvent) {
-    if (drag.absorbClick() || renaming === item.id) return;
+  function activate(item: BookmarkView, event: MouseEvent) {
+    if (drag.absorbClick(event) || renaming === item.id) return;
     session.highlighted = null;
     if (item.url === null) {
       void session.open(item.id);

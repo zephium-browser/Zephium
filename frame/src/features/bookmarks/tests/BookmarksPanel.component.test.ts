@@ -441,6 +441,42 @@ test("a bookmark cannot follow a drag into another profile", async () => {
   expect(screen.container.querySelector(".ghost")).toBeNull();
 });
 
+test.each(["lostpointercapture", "blur"])(
+  "releasing a drag after %s cannot open the bookmark under the pointer",
+  async (reason) => {
+    const { row, press, moves } = await dragPanel();
+    const link = row(/Rust docs/u);
+    const send = press(link);
+    send("pointermove");
+    if (reason === "blur") window.dispatchEvent(new Event("blur"));
+    else send(reason);
+    send("pointerup");
+    link.dispatchEvent(new PointerEvent("click", { bubbles: true, pointerId: 1, detail: 1 }));
+    expect(native.open).not.toHaveBeenCalled();
+    expect(moves()).toEqual([]);
+
+    await page.elementLocator(link).click();
+    expect(native.open).toHaveBeenCalledExactlyOnceWith("https://doc.rust-lang.org/std/", false);
+  },
+);
+
+test("a drag without a release click leaves the keyboard and the next press alone", async () => {
+  const { row, press } = await dragPanel();
+  const link = row(/Rust docs/u);
+  const send = press(link);
+  send("pointermove");
+  send("pointerup");
+  link.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(native.open).toHaveBeenCalledTimes(1);
+
+  const again = press(link);
+  again("pointermove");
+  again("lostpointercapture");
+  await page.elementLocator(link).click();
+  expect(native.open).toHaveBeenCalledTimes(2);
+});
+
 test("losing capture cancels the drop and the next mouse drag still works", async () => {
   const { screen, row, press, moves } = await dragPanel();
   const send = press();
