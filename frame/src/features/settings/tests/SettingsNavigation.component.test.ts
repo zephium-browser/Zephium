@@ -6,7 +6,16 @@ import * as settings from "../lib/settings-state.svelte";
 import "$styles/global.css";
 import SettingsNavigation from "../components/SettingsNavigation.svelte";
 
-const native = vi.hoisted(() => ({ available: true }));
+const catalog = vi.hoisted(() => ({ loaded: false }));
+vi.mock("../lib/catalog", async (original) => {
+  catalog.loaded = true;
+  return original<typeof import("../lib/catalog")>();
+});
+
+const native = vi.hoisted(() => ({
+  available: true,
+  runCommand: vi.fn(async () => ({ accepted: true, operation_id: null })),
+}));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   const { accountFixture } = await import("$shared/testing/account");
@@ -16,6 +25,7 @@ vi.mock("$shared/ipc/bindings", async () => {
       fault: null,
       retry_after: null,
     }),
+    runCommand: native.runCommand,
   });
 });
 
@@ -35,6 +45,13 @@ test("the current page's plate travels to the page chosen next", async () => {
   expect(next.hasAttribute("data-gliding")).toBe(true);
   await expect.poll(() => glides[0]!.isConnected, { timeout: 2000 }).toBe(false);
   expect(next.hasAttribute("data-gliding")).toBe(false);
+});
+
+test("the browser can show the settings column without loading the field catalog", async () => {
+  const screen = await render(SettingsNavigation);
+  await expect.element(screen.getByRole("navigation", { name: "Settings" })).toBeVisible();
+  expect(catalog.loaded).toBe(false);
+  await screen.unmount();
 });
 
 test("the identity card opens Account and holds the plate while it is current", async () => {
@@ -62,5 +79,16 @@ test("the identity card is gone where accounts are unavailable", async () => {
   const screen = await render(SettingsNavigation);
   await expect.poll(() => screen.container.querySelector(".identity-slot")).toBeNull();
   native.available = true;
+  await screen.unmount();
+});
+
+test("Extensions opens the extension manager instead of a settings section", async () => {
+  await page.viewport(400, 900);
+  const screen = await render(SettingsNavigation);
+  const button = screen.getByRole("button", { name: "Extensions" });
+  await expect.element(button).toBeVisible();
+  await button.click();
+  expect(native.runCommand).toHaveBeenCalledExactlyOnceWith("browser.extensions");
+  expect(screen.container.querySelector('[aria-current="page"]')).not.toBe(button.element());
   await screen.unmount();
 });
