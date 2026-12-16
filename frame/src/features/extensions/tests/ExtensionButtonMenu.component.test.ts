@@ -122,6 +122,22 @@ test("an extension gone before the right click opens nothing", async () => {
   expect(native.popup).not.toHaveBeenCalled();
 });
 
+test("a failed extension offers no options it could not open", async () => {
+  // Windows refuses Manifest V2, so Violentmonkey lands here: the view reports
+  // no options page, where the entry used to be drawn and the choice then did
+  // nothing at all.
+  installed("install-a", { state: "failed", has_options: false });
+  const { openButtonMenu } = await import("../lib/button-menu");
+  openButtonMenu("profile", action("install-a") as never, new DOMRect());
+  expect(native.popup).toHaveBeenCalledOnce();
+  expect(native.popup.mock.calls[0]?.[1]).toEqual([
+    { kind: "item", choice: "unpin", label: "Unpin from sidebar", enabled: true },
+    { kind: "separator" },
+    { kind: "item", choice: "manage", label: "Manage extensions", enabled: true },
+    { kind: "item", choice: "remove", label: "Remove…", enabled: true },
+  ]);
+});
+
 test("each relayed choice acts on that extension", () => {
   installed("install-a");
   const openExtensions = vi.fn();
