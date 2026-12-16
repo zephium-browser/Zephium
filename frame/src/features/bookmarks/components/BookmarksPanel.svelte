@@ -14,6 +14,7 @@
   import { commands } from "$shared/ipc/bindings";
   import { favicons } from "$domain/favicons";
   import { keymap } from "$domain/keymap";
+  import { settle } from "$domain/operations";
   import { uiCommands } from "$domain/ui-commands";
   import * as notices from "$session/notice.svelte";
   import { IS_MAC } from "$shared/platform";
@@ -46,6 +47,7 @@
   } | null>(null);
   /** The row a native menu was opened on; the menu is modal, so one at a time. */
   let menuTarget: BookmarkView | null = null;
+  let action: AbortController | undefined;
   /** A link just deleted, kept long enough to put it back. */
   let deleted = $state<{
     item: { title: string; url: string; parent: string | null };
@@ -146,7 +148,10 @@
       draft = "";
       const wanted = reveal.take();
       void (wanted ? current.reveal(wanted) : current.start(query));
-      return () => current.stop();
+      return () => {
+        action?.abort();
+        current.stop();
+      };
     });
   });
 
@@ -194,12 +199,33 @@
   function activate(item: BookmarkView, event: MouseEvent | KeyboardEvent) {
     if (drag.absorbClick() || renaming === item.id) return;
     session.highlighted = null;
-    if (item.url === null) {
-      void session.open(item.id);
-      return;
+    void open(item, event.metaKey || event.ctrlKey || ("button" in event && event.button === 1));
+  }
+
+  // A late reply must not clear a newer menu or announce a previous action.
+  function beginAction() {
+    action?.abort();
+    action = new AbortController();
+    menuTarget = null;
+    return action.signal;
+  }
+
+  async function open(item: BookmarkView, newTab: boolean) {
+    const signal = beginAction();
+    if (item.url === null) return session.open(item.id);
+    const { outcome } = await settle(commands.browserOpenUrl(item.url, newTab), undefined, signal);
+    if (!signal.aborted && (outcome === "failed" || outcome === "rejected"))
+      notices.show(m.browser_nav_failed());
+  }
+
+  async function copyLink(url: string) {
+    const signal = beginAction();
+    try {
+      await navigator.clipboard.writeText(url);
+      if (!signal.aborted) notices.show(m.notice_link_copied());
+    } catch {
+      if (!signal.aborted) notices.show(m.panel_action_failed());
     }
-    const newTab = event.metaKey || event.ctrlKey || ("button" in event && event.button === 1);
-    void commands.browserOpenUrl(item.url, newTab);
   }
 
   function startRename(item: BookmarkView) {
@@ -258,13 +284,17 @@
     return () => clearTimeout(timer);
   });
 
-  function openMenu(event: MouseEvent, item: BookmarkView) {
+  async function openMenu(event: MouseEvent, item: BookmarkView) {
     event.preventDefault();
     if (renaming !== null) return;
+    const signal = beginAction();
     menuTarget = item;
-    void commands.bookmarkMenuPopup(event.clientX, event.clientY, item.url === null).catch(() => {
-      menuTarget = null;
-    });
+    const shown = await commands
+      .bookmarkMenuPopup(event.clientX, event.clientY, item.url === null)
+      .catch(() => false);
+    if (signal.aborted || shown || !menuTarget) return;
+    menuTarget = null;
+    notices.show(m.panel_action_failed());
   }
 
   function runMenu(action: string) {
@@ -273,18 +303,13 @@
     if (!item) return;
     switch (action) {
       case "open":
-        if (item.url === null) void session.open(item.id);
-        else void commands.browserOpenUrl(item.url, false);
+        void open(item, false);
         break;
       case "openNewTab":
-        if (item.url) void commands.browserOpenUrl(item.url, true);
+        if (item.url) void open(item, true);
         break;
       case "copyLink":
-        if (item.url)
-          void navigator.clipboard.writeText(item.url).then(
-            () => notices.show(m.notice_link_copied()),
-            () => {},
-          );
+        if (item.url) void copyLink(item.url);
         break;
       case "rename":
         startRename(item);
@@ -510,7 +535,7 @@
               onauxclick={(event) => {
                 if (event.button === 1) activate(item, event);
               }}
-              oncontextmenu={(event) => openMenu(event, item)}
+              oncontextmenu={(event) => void openMenu(event, item)}
               onpointerdown={(event) => press(event, item)}
               onpointermove={drag.move}
               onpointerup={drag.end}
