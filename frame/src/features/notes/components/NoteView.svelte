@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { NoteSession } from "$domain/notes";
-  import { commands } from "$shared/ipc/bindings";
+  import { createPageOpener } from "$session/page-opener.svelte";
   import LazyView from "$shared/ui/LazyView";
   import Icon from "$shared/ui/Icon";
   import { Alert02Icon, Note01Icon } from "@hugeicons/core-free-icons";
@@ -18,8 +18,9 @@
   let note = $derived(session.note);
   let blocked = $derived(session.openError === "too_large" || session.openError === "unavailable");
 
+  const open = createPageOpener(() => [session, note?.version]);
   function openLink(href: string) {
-    if (/^(?:https?|mailto):/iu.test(href)) void commands.browserOpenUrl(href, true);
+    if (/^(?:https?|mailto):/iu.test(href)) open(href, true);
   }
 
   async function openNote(target: string) {

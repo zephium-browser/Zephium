@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import { ArrowLeft02Icon, Clock01Icon } from "@hugeicons/core-free-icons";
   import type { HistoryRange } from "$shared/ipc/bindings";
-  import { commands } from "$shared/ipc/bindings";
+  import { createPageOpener } from "$session/page-opener.svelte";
   import Button from "$shared/ui/Button";
   import EmptyState from "$shared/ui/EmptyState";
   import Icon from "$shared/ui/Icon";
@@ -51,7 +51,7 @@
 
   // Navigating in place returns from this page natively, so the row lands in
   // the tab the reader was already looking at.
-  const open = (url: string, newTab: boolean) => commands.browserOpenUrl(url, newTab);
+  const open = createPageOpener(() => session);
 
   // Clearing cannot be undone, so the button states what it is about to remove
   // and only acts on a second, deliberate press.
@@ -131,7 +131,7 @@
         </EmptyState>
       </div>
     {:else}
-      <HistoryList {session} onopen={(url, newTab) => void open(url, newTab)} />
+      <HistoryList {session} onopen={open} />
     {/if}
   </div>
 </section>
