@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isComposing } from "$shared/lib/keyboard";
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import {
     ArrowLeft01Icon,
     ArrowRight01Icon,
@@ -19,6 +19,7 @@
   import * as notices from "$session/notice.svelte";
   import { IS_MAC } from "$shared/platform";
   import { acceleratorKeys } from "$shared/lib/accelerator";
+  import { observe } from "$shared/lib/observe";
   import { createPointerDrag } from "$shared/lib/pointer-drag.svelte";
   import Button from "$shared/ui/Button";
   import EmptyState from "$shared/ui/EmptyState";
@@ -144,14 +145,11 @@
       confirming = null;
       deleted = null;
       pendingFolder = null;
-      menuTarget = null;
+      clearAction();
       draft = "";
       const wanted = reveal.take();
       void (wanted ? current.reveal(wanted) : current.start(query));
-      return () => {
-        action?.abort();
-        current.stop();
-      };
+      return () => current.stop();
     });
   });
 
@@ -202,11 +200,18 @@
     void open(item, event.metaKey || event.ctrlKey || ("button" in event && event.button === 1));
   }
 
+  function clearAction() {
+    action?.abort();
+    action = undefined;
+    menuTarget = null;
+  }
+
+  onDestroy(clearAction);
+
   // A late reply must not clear a newer menu or announce a previous action.
   function beginAction() {
-    action?.abort();
+    clearAction();
     action = new AbortController();
-    menuTarget = null;
     return action.signal;
   }
 
@@ -220,12 +225,14 @@
 
   async function copyLink(url: string) {
     const signal = beginAction();
+    let copied: boolean;
     try {
-      await navigator.clipboard.writeText(url);
-      if (!signal.aborted) notices.show(m.notice_link_copied());
+      const result = await observe(navigator.clipboard.writeText(url), 10_000, signal);
+      copied = result.state === "received";
     } catch {
-      if (!signal.aborted) notices.show(m.panel_action_failed());
+      copied = false;
     }
+    if (!signal.aborted) notices.show(copied ? m.notice_link_copied() : m.panel_action_failed());
   }
 
   function startRename(item: BookmarkView) {

@@ -167,20 +167,46 @@ test("a refused open cannot overwrite a newer copy confirmation", async () => {
   expect(notices.notice()?.text).toBe("Link copied");
 });
 
-test("a late copy confirmation stays out of the next profile", async () => {
-  const { screen, menu } = await menuPanel();
+test("a lost clipboard reply reports a failure once and ignores a late completion", async () => {
+  const { menu } = await menuPanel();
   let finish!: () => void;
   const write = vi
     .spyOn(navigator.clipboard, "writeText")
-    .mockImplementation(() => new Promise<void>((done) => (finish = done)));
-  menu();
-  emitNativeEvent("uiCommand", "bookmark.menu.copyLink");
-  await expect.poll(() => write.mock.calls.length).toBe(1);
-  await screen.rerender({ profile: "other", query: "" });
-  finish();
-  await new Promise(requestAnimationFrame);
-  expect(notices.notice()).toBeNull();
+    .mockReturnValueOnce(new Promise<void>((done) => (finish = done)));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    menu();
+    emitNativeEvent("uiCommand", "bookmark.menu.copyLink");
+    await vi.advanceTimersByTimeAsync(10_000);
+    const failure = notices.notice();
+    expect(failure?.text).toBe("That action could not be completed. Please try again.");
+    finish();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(notices.notice()).toBe(failure);
+    expect(write).toHaveBeenCalledExactlyOnceWith("https://doc.rust-lang.org/std/");
+  } finally {
+    vi.useRealTimers();
+  }
 });
+
+test.each(["switching profiles", "closing the panel"])(
+  "a late copy confirmation stays hidden after %s",
+  async (leave) => {
+    const { screen, menu } = await menuPanel();
+    let finish!: () => void;
+    const write = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockImplementation(() => new Promise<void>((done) => (finish = done)));
+    menu();
+    emitNativeEvent("uiCommand", "bookmark.menu.copyLink");
+    await expect.poll(() => write.mock.calls.length).toBe(1);
+    if (leave === "closing the panel") await screen.unmount();
+    else await screen.rerender({ profile: "other", query: "" });
+    finish();
+    await new Promise(requestAnimationFrame);
+    expect(notices.notice()).toBeNull();
+  },
+);
 
 test("browses folders, opens links, and renames in place", async () => {
   native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
