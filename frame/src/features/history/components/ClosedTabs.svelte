@@ -69,12 +69,17 @@
 
 <style>
   .closed {
+    display: flex;
+    flex-direction: column;
     flex: none;
+    box-sizing: border-box;
+    max-block-size: 50%;
     padding: 8px 8px 4px;
     border-block-end: 1px solid var(--color-border);
   }
 
   h2 {
+    flex: none;
     margin: 0;
     padding: 0 10px 6px;
     font-size: var(--text-label);
@@ -84,6 +89,9 @@
   }
 
   ul {
+    min-block-size: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -121,6 +129,7 @@
   }
 
   .toggle {
+    flex: none;
     display: block;
     width: 100%;
     margin: 2px 0 4px;
