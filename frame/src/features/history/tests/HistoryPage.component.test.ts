@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import "$styles/global.css";
@@ -38,10 +38,14 @@ const style = document.createElement("style");
 style.textContent = primitives + tokens.replace("@theme static", ":root") + browserCSS;
 document.head.append(style);
 
-afterEach(() => {
+beforeEach(() => {
+  // Restoring the profile while the previous page is still mounted starts another read.
   native.setProfile("profile");
-  vi.useRealTimers();
   vi.clearAllMocks();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
   delete document.documentElement.dataset.theme;
 });
 
