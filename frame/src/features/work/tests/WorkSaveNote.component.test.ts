@@ -89,6 +89,11 @@ async function workspace(edit?: (state: WorkRuntimeProjection) => void) {
     editor: noteSession(snapshot.profile, `environment:${snapshot.space}`)!,
     notes,
     async close() {
+      // Close the popover while Bits UI can still remove its document listeners.
+      const trigger = screen.container.querySelector<HTMLElement>(
+        '.bar-tool[aria-expanded="true"]',
+      );
+      if (trigger) await page.elementLocator(trigger).click();
       await screen.unmount();
       environment.dispose();
       objective.dispose();
