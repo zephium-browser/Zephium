@@ -91,14 +91,6 @@
   let field = $state<HTMLInputElement>();
 
   const models = $derived(session?.models ?? null);
-  let retryButton = $state<HTMLButtonElement>();
-  $effect.pre(() => {
-    if (!models || !retryButton || document.activeElement !== retryButton) return;
-    // Keep the keyboard on this control only if the user waited here.
-    void tick().then(() => {
-      if (document.activeElement === document.body) trigger?.focus({ preventScroll: true });
-    });
-  });
   const current = $derived(entryOf(models, models?.effective[role]));
   const chosen = $derived(models?.effective[role] ?? null);
   const groups = $derived(pickerGroups(models, role, session?.endpoint ?? []));
@@ -238,6 +230,22 @@
   });
   /** No model can run yet: the one thing to do is add a key, so the control is that, not a menu. */
   const keyless = $derived(!!models && leadMissing);
+  const control = $derived(
+    !models && session?.unavailable ? "retry" : keyless ? "setup" : "picker",
+  );
+  $effect.pre(() => {
+    void control;
+    const before = untrack(() => trigger);
+    if (!before || document.activeElement !== before) return;
+    // Chromium blurs the outgoing button before Svelte binds its replacement.
+    // Keep an empty Work composer engaged through that handoff.
+    const field = before.closest(".surface")?.querySelector("textarea");
+    field?.focus({ preventScroll: true });
+    void tick().then(() => {
+      const active = document.activeElement;
+      if (active === document.body || active === field) trigger?.focus({ preventScroll: true });
+    });
+  });
 
   /** The card shows the effort control until it is put away: by Escape, a click elsewhere, or a rest. */
   let effortOpen = $state(false);
@@ -583,9 +591,9 @@
   );
 </script>
 
-{#if session?.unavailable && !models}
+{#if control === "retry" && session}
   <button
-    bind:this={retryButton}
+    bind:this={trigger}
     type="button"
     class="model-trigger ui-shine ui-shine-press"
     aria-label={`${m.ai_unavailable()} ${m.surface_retry()}`}
@@ -595,7 +603,7 @@
   >
     <span class="trigger-name">{m.surface_retry()}</span>
   </button>
-{:else if keyless}
+{:else if control === "setup"}
   <button
     bind:this={trigger}
     type="button"
