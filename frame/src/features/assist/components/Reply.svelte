@@ -1,5 +1,6 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
+  import { observe } from "$shared/lib/observe";
   import { tabs } from "$domain/tabs";
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
@@ -48,7 +49,7 @@
   let copyState = $state<"idle" | "writing" | "copied" | "failed">("idle");
   const copied = $derived(copyState === "copied");
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
-  let lifetime = 0;
+  let pending: AbortController | undefined;
   // Reply IDs are local to a conversation. A reused row can also get new text.
   const owner = $derived(`${session.conversation.id}:${reply.id}`);
   $effect.pre(() => {
@@ -57,25 +58,30 @@
     void settled;
     copyState = "idle";
     return () => {
-      lifetime++;
+      pending?.abort();
+      pending = undefined;
       clearTimeout(copyTimer);
     };
   });
 
   async function copy() {
-    if (copyState === "writing") return;
-    const asked = lifetime;
+    if (pending) return;
+    const attempt = new AbortController();
+    pending = attempt;
     clearTimeout(copyTimer);
     copyState = "writing";
+    let written: boolean;
     try {
-      await navigator.clipboard.writeText(words);
+      const result = await observe(navigator.clipboard.writeText(words), 10_000, attempt.signal);
+      written = result.state === "received";
     } catch {
-      if (asked === lifetime) copyState = "failed";
-      return;
+      // The host may not expose the clipboard API.
+      written = false;
     }
-    if (asked !== lifetime) return;
-    copyState = "copied";
-    copyTimer = setTimeout(() => (copyState = "idle"), 1600);
+    if (attempt.signal.aborted) return;
+    pending = undefined;
+    copyState = written ? "copied" : "failed";
+    if (written) copyTimer = setTimeout(() => (copyState = "idle"), 1600);
   }
 
   function focus(block: number, tab: string, n: number | null, pressed = false) {

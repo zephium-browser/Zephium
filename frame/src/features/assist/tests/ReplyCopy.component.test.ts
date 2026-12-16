@@ -58,6 +58,33 @@ test("a failed retry replaces Copied with an explanation and leaves Copy availab
   expect(write).toHaveBeenLastCalledWith("Three stand out.");
 });
 
+test("a stalled write releases Copy without a second write or a late confirmation", async () => {
+  let finish!: () => void;
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockReturnValueOnce(new Promise<void>((done) => (finish = done)))
+    .mockRejectedValueOnce(new Error("blocked"))
+    .mockResolvedValueOnce();
+  await show();
+  const copy = byName("Copy").element() as HTMLButtonElement;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  copy.click();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(copy.getAttribute("aria-disabled")).not.toBe("true");
+  expect(page.getByRole("alert").query()).not.toBeNull();
+  expect(write).toHaveBeenCalledExactlyOnceWith("Three stand out.");
+  copy.click();
+  await settle();
+  finish();
+  await settle();
+  expect(byName("Copied").query()).toBeNull();
+  expect(page.getByRole("alert").query()).not.toBeNull();
+  copy.click();
+  await settle();
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(byName("Copied").query()).not.toBeNull();
+});
+
 test("repeated clicks while writing send one copy", async () => {
   let complete!: () => void;
   const write = vi
