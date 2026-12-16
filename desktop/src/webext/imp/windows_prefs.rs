@@ -10,6 +10,7 @@
 //! environment at startup.
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -281,8 +282,17 @@ fn write_secure_preferences(path: &Path, root: &Value) -> Result<(), String> {
     let temporary = path.with_extension("zephium-tmp");
     let bytes = serde_json::to_vec(root)
         .map_err(|error| format!("could not encode Secure Preferences: {error}"))?;
-    std::fs::write(&temporary, &bytes)
-        .map_err(|error| format!("could not write Secure Preferences: {error}"))?;
+    let written = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(&bytes)?;
+        // Make sure the replacement is complete on disk before Chromium can
+        // read a half-written file after a crash.
+        file.sync_all()
+    })();
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("could not write Secure Preferences: {error}"));
+    }
     // Keep the last file Chromium wrote as a backup; best effort, as Chromium
     // itself does with its preference backups.
     let _ = std::fs::copy(path, path.with_extension("bak"));
@@ -315,7 +325,9 @@ fn load_platform_key(local_state_path: &Path) -> Result<[u8; 32], String> {
 
 fn decrypt_dpapi(encrypted: &[u8]) -> Result<Vec<u8>, String> {
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
-    use windows::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
+    use windows::Win32::Security::Cryptography::{
+        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
 
     let input = CRYPT_INTEGER_BLOB {
         cbData: u32::try_from(encrypted.len())
@@ -326,8 +338,16 @@ fn decrypt_dpapi(encrypted: &[u8]) -> Result<Vec<u8>, String> {
     // SAFETY: `input` borrows `encrypted` for the call; Windows allocates
     // `output.pbData` on success, which is copied and released below.
     unsafe {
-        CryptUnprotectData(&input, None, None, None, None, 0, &mut output)
-            .map_err(|error| format!("could not decrypt the platform key: {error}"))?;
+        CryptUnprotectData(
+            &input,
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+        .map_err(|error| format!("could not decrypt the platform key: {error}"))?;
     }
     if output.pbData.is_null() {
         return Err("Windows returned an empty platform key".into());
@@ -729,6 +749,26 @@ mod tests {
             encrypt_digest(&KEY, &digest).unwrap()
         );
         assert!(decrypt_hash(&KEY, "not base64").is_err());
+    }
+
+    #[test]
+    fn super_hashes_match_the_independent_fixture() {
+        let root = preferences();
+        let macs = root["protection"]["macs"].clone();
+        assert_eq!(
+            root["protection"]["super_mac"],
+            json!(hmac_hex(SID, "", &value_as_string(&macs)))
+        );
+        let filtered = filter_encrypted_hashes(&macs);
+        let expected_super = sha256_bytes(value_as_string(&filtered).as_bytes()).to_vec();
+        assert_eq!(
+            decrypt_hash(
+                &KEY,
+                root["protection"]["super_encrypted_hash"].as_str().unwrap()
+            )
+            .unwrap(),
+            expected_super
+        );
     }
 
     #[test]

@@ -719,11 +719,15 @@ pub(in crate::webext) async fn list(
             .collect();
     let root = extensions.root.clone();
     #[cfg(target_os = "windows")]
-    let user_scripts = extensions
-        .root
-        .parent()
-        .map(|data_dir| windows_prefs::user_scripts_state(data_dir, profile))
-        .unwrap_or_default();
+    let user_scripts: HashMap<String, bool> = match extensions.root.parent().map(Path::to_path_buf)
+    {
+        Some(data_dir) => tauri::async_runtime::spawn_blocking(move || {
+            windows_prefs::user_scripts_state(&data_dir, profile)
+        })
+        .await
+        .unwrap_or_default(),
+        None => HashMap::new(),
+    };
     Ok(extensions
         .registry(profile)
         .extensions
@@ -1217,8 +1221,8 @@ fn only_a_manifest_that_declares_user_scripts_can_allow_them() {
     assert!(!declares_user_scripts(&manifest(serde_json::json!([
         "storage"
     ]))));
-    // Asking optionally does not put the switch in front of the user before
-    // the permission is granted.
+    // Asking optionally does not put the switch in front of the user; only a
+    // required userScripts permission does.
     let optional = Manifest::from_value(serde_json::json!({
         "manifest_version": 3,
         "name": "Fixture",
