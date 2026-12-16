@@ -1,9 +1,9 @@
 import * as m from "$shared/i18n/messages";
+import { formatLocale } from "$shared/lib/format-locale";
 import type { SectionKey } from "./sections";
 
-const locale = () => (typeof navigator === "undefined" ? "en" : navigator.language);
-
 let formats: {
+  locale: string;
   time: Intl.DateTimeFormat;
   weekday: Intl.DateTimeFormat;
   date: Intl.DateTimeFormat;
@@ -15,19 +15,22 @@ let formats: {
 } | null = null;
 
 function f() {
-  formats ??= {
-    time: new Intl.DateTimeFormat(locale(), { hour: "numeric", minute: "2-digit" }),
-    weekday: new Intl.DateTimeFormat(locale(), { weekday: "long" }),
-    date: new Intl.DateTimeFormat(locale(), { day: "numeric", month: "short" }),
-    dateYear: new Intl.DateTimeFormat(locale(), {
+  const locale = formatLocale();
+  if (formats?.locale === locale) return formats;
+  formats = {
+    locale,
+    time: new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }),
+    weekday: new Intl.DateTimeFormat(locale, { weekday: "long" }),
+    date: new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }),
+    dateYear: new Intl.DateTimeFormat(locale, {
       day: "numeric",
       month: "short",
       year: "numeric",
     }),
-    month: new Intl.DateTimeFormat(locale(), { month: "long" }),
-    monthYear: new Intl.DateTimeFormat(locale(), { month: "long", year: "numeric" }),
-    relative: new Intl.RelativeTimeFormat(locale(), { numeric: "auto" }),
-    plural: new Intl.PluralRules(locale()),
+    month: new Intl.DateTimeFormat(locale, { month: "long" }),
+    monthYear: new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" }),
+    relative: new Intl.RelativeTimeFormat(locale, { numeric: "auto" }),
+    plural: new Intl.PluralRules(locale),
   };
   return formats;
 }
