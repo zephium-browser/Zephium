@@ -92,6 +92,16 @@ test("highlights the original title after a lowercase expansion", async () => {
   await expect.poll(() => screen.container.querySelector("mark")?.textContent).toBe("News");
 });
 
+test("two history lists can display the same visit without sharing an option id", async () => {
+  serve([visit("Shared title", 60)]);
+  const one = await render(HistoryPanel, { profile: "first", query: "Shared" });
+  const two = await render(HistoryPanel, { profile: "second", query: "Shared" });
+  const row = (container: HTMLElement) => container.querySelector('[role="option"]');
+  await expect.poll(() => row(one.container)).not.toBeNull();
+  await expect.poll(() => row(two.container)).not.toBeNull();
+  expect(row(one.container)?.id).not.toBe(row(two.container)?.id);
+});
+
 test("takes its query from the frame that owns the field", async () => {
   serve([visit("Rust Book", 60), visit("Release Notes", 120)]);
 

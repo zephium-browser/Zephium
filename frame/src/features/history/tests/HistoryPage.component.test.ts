@@ -353,6 +353,73 @@ test("the keyboard reaches rows the window has not drawn", async () => {
   await expect.element(page.getByText("Page 0")).toBeVisible();
 });
 
+test.each([80, 450])(
+  "scrolling past a selected visit in a list of %i does not leave it open to Enter or Delete",
+  async (count) => {
+    await page.viewport(1100, 720);
+    const visits = Array.from({ length: count }, (_, i) => visit(`Entry ${i}`, i * 60));
+    native.history.mockResolvedValue({ kind: "page", visits, next: null });
+    await render(HistoryPage);
+    await expect.element(page.getByText("Entry 0", { exact: true })).toBeVisible();
+    const list = page.getByRole("listbox").element() as HTMLElement;
+    list.focus();
+    await userEvent.keyboard("{Home}");
+    const first = list.querySelector('[aria-selected="true"]');
+    expect(first?.textContent).toContain("Entry 0");
+    expect(list.getAttribute("aria-activedescendant")).toBe(first?.id);
+
+    list.scrollTop = list.scrollHeight;
+    await new Promise(requestAnimationFrame);
+    await expect.element(page.getByText(`Entry ${count - 1}`)).toBeVisible();
+    await userEvent.keyboard("{Enter}{Delete}");
+    expect(native.open).not.toHaveBeenCalled();
+    expect(native.history.mock.calls.map(([, call]) => call.kind)).toEqual(["page"]);
+    expect(list.hasAttribute("aria-activedescendant")).toBe(false);
+
+    await userEvent.keyboard("{End}{Enter}");
+    expect(native.open).toHaveBeenCalledExactlyOnceWith(visits.at(-1)?.url, false);
+  },
+);
+
+test("matching visit ids do not carry a selection into another profile", async () => {
+  const personal = { ...visit("Personal", 60), id: "1" };
+  const shared = { ...visit("Shared", 30), id: "1" };
+  native.history.mockImplementation(async (owner: string) => ({
+    kind: "page",
+    visits: [owner === "profile" ? personal : shared],
+    next: null,
+  }));
+  await render(HistoryPage);
+  await expect.element(page.getByText("Personal", { exact: true })).toBeVisible();
+  page.getByRole("listbox").element().focus();
+  await userEvent.keyboard("{Home}");
+  native.setProfile("other");
+  await expect.element(page.getByText("Shared", { exact: true })).toBeVisible();
+  page.getByRole("listbox").element().focus();
+  await userEvent.keyboard("{Backspace}");
+  expect(native.history.mock.calls.map(([, call]) => call.kind)).toEqual(["page", "page"]);
+  await expect.element(page.getByRole("option")).toHaveAttribute("aria-selected", "false");
+});
+
+test("a focused row receives Delete even if another row was highlighted by the pointer", async () => {
+  const first = visit("First", 30);
+  const second = visit("Second", 60);
+  serve([first, second]);
+  await render(HistoryPage);
+  await expect.element(page.getByText("Second")).toBeVisible();
+  await page.getByText("First").hover();
+  const target = page.getByRole("option", { name: /Second/u });
+  target.element().focus();
+  await target.hover();
+  await page.getByText("First").hover();
+  await expect.element(target).toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Delete}");
+  await expect.element(page.getByText("Second")).not.toBeInTheDocument();
+  expect(native.history).toHaveBeenCalledWith("profile", { kind: "forget", urls: [second.url] });
+  await expect.element(page.getByText("First")).toBeVisible();
+  expect(page.getByRole("listbox").element().hasAttribute("aria-activedescendant")).toBe(false);
+});
+
 test("history navigation leaves composing keys to the input method", async () => {
   const only = visit("Rust Book", 60);
   serve([only]);

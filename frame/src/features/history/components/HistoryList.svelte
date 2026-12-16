@@ -22,6 +22,7 @@
 
   const heights = $derived(density === "page" ? { day: 38, visit: 44 } : { day: 32, visit: 34 });
 
+  const uid = $props.id();
   let scroller: HTMLElement | undefined = $state();
   let selected = $state<string | null>(null);
 
@@ -34,6 +35,15 @@
   });
   let slice = $derived(virtual.window);
   let visible = $derived(rows.slice(slice.first, slice.last));
+  const active = $derived(visible.find((row) => row.id === selected));
+
+  // Visit IDs belong to one profile. Changing the filter starts a new list, too.
+  $effect(() => {
+    void session.profile;
+    void session.query;
+    void session.range;
+    selected = null;
+  });
 
   // The heading that opens the first drawn run stays drawn even after its own
   // row has left the window: it is sticky, so a heading that unmounts mid-day
@@ -59,8 +69,25 @@
     }),
   );
 
+  function highlight(id: string) {
+    const focus = document.activeElement;
+    if (focus instanceof HTMLElement && focus.dataset.row && scroller?.contains(focus)) return;
+    selected = id;
+  }
+
+  // The virtual window includes rows beyond both edges of the viewport.
+  function onScreen(row: HTMLElement | null | undefined) {
+    if (!row || !scroller) return false;
+    const rect = row.getBoundingClientRect();
+    const bounds = scroller.getBoundingClientRect();
+    const inset = density === "page" ? heights.day : 0;
+    return rect.bottom > bounds.top + inset && rect.top < bounds.bottom;
+  }
+
   function onscroll(event: Event & { currentTarget: HTMLElement }) {
     const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
+    if (selected && !onScreen(event.currentTarget.querySelector(".visit.selected")))
+      selected = null;
     if (scrollTop + clientHeight >= scrollHeight - clientHeight) void session.reload(true);
   }
 
@@ -86,7 +113,7 @@
 
   function move(offset: number) {
     const visits = rows.filter((row) => row.kind === "visit");
-    const at = visits.findIndex((row) => row.id === selected);
+    const at = visits.findIndex((row) => row === active);
     select(at < 0 ? 0 : at + offset);
   }
 
@@ -104,18 +131,18 @@
     const jump = jumps[event.key];
     if (jump) {
       event.preventDefault();
+      scroller?.focus({ preventScroll: true });
       jump();
       return;
     }
-    const row = rows.find((candidate) => candidate.id === selected);
-    if (!row || row.kind !== "visit") return;
-    if (event.key === "Enter") {
-      event.preventDefault();
-      onopen(row.visit.url, event.metaKey || event.ctrlKey);
-    } else if (event.key === "Backspace" || event.key === "Delete") {
-      event.preventDefault();
-      void session.forget([row.visit.url]);
-    }
+    if (event.key !== "Enter" && event.key !== "Backspace" && event.key !== "Delete") return;
+    // WebKit can navigate back on Backspace even when the selection has gone.
+    event.preventDefault();
+    if (active?.kind !== "visit") return;
+    const target = scroller?.querySelector<HTMLElement>(".visit.selected");
+    if (target?.dataset.row !== active.id || !onScreen(target)) return;
+    if (event.key === "Enter") onopen(active.visit.url, event.metaKey || event.ctrlKey);
+    else void session.forget([active.visit.url]);
   }
 </script>
 
@@ -130,7 +157,7 @@
   onkeydown={keydown}
   role="listbox"
   aria-label={m.browser_history_title()}
-  aria-activedescendant={selected ?? undefined}
+  aria-activedescendant={active ? `${uid}-${active.id}` : undefined}
   tabindex="0"
 >
   {#if pinned}
@@ -160,19 +187,21 @@
         class:selected={selected === row.id}
         data-row={row.id}
         data-virtual-index={slice.first + offset}
-        id={row.id}
+        id={`${uid}-${row.id}`}
         style:block-size={`${heights.visit}px`}
         role="option"
         aria-selected={selected === row.id}
         tabindex="-1"
-        onpointermove={() => (selected = row.id)}
+        onfocus={() => (selected = row.id)}
+        onpointermove={() => highlight(row.id)}
         onclick={(event) => onopen(row.visit.url, event.metaKey || event.ctrlKey)}
         onkeydown={(event) => {
           if (
             !event.defaultPrevented &&
             !isComposing(event) &&
             event.target === event.currentTarget &&
-            event.key === " "
+            event.key === " " &&
+            onScreen(event.currentTarget)
           ) {
             event.preventDefault();
             onopen(row.visit.url, false);
