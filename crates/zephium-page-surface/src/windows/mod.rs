@@ -1,0 +1,685 @@
+use super::*;
+use anyhow::{bail, Context};
+use gpui::{point, size, Bounds, WindowCompositionSurface};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
+};
+use webview2_com::{
+    CursorChangedEventHandler, FocusChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
+    MoveFocusRequestedEventHandler,
+};
+use windows::{
+    core::{IUnknown, Interface},
+    Win32::{
+        Foundation::{HWND, POINT, RECT},
+        Graphics::{DirectComposition::*, Gdi::ScreenToClient},
+        UI::{
+            Accessibility::IRawElementProviderSimple, Input::KeyboardAndMouse::SetFocus,
+            WindowsAndMessaging::*,
+        },
+    },
+};
+use windows_numerics::Matrix3x2;
+
+mod accessibility;
+mod drag;
+mod input;
+mod pointer;
+
+pub(super) struct Host {
+    hwnd: HWND,
+    focus: FocusHandle,
+    page: Option<Rc<Page>>,
+}
+
+struct Page {
+    hwnd: HWND,
+    portal: WindowCompositionSurface,
+    window: gpui::AsyncWindowContext,
+    focus: FocusHandle,
+    focus_update: RefCell<Option<gpui::Task<()>>>,
+    presented: Cell<bool>,
+    keyboard: Cell<bool>,
+    generation: Cell<u64>,
+    binding: RefCell<Option<Rc<Binding>>>,
+    geometry: Cell<Option<(Placement, f64)>>,
+    shown: Cell<bool>,
+    buttons: Cell<u32>,
+    hover: Cell<bool>,
+    contacts: RefCell<Vec<u32>>,
+    overlays: RefCell<Vec<Rect>>,
+}
+
+struct Binding {
+    controller: ICoreWebView2Controller3,
+    visual: ICoreWebView2CompositionController,
+    environment: ICoreWebView2Environment3,
+    provider: IRawElementProviderSimple,
+    target: RefCell<Target>,
+    accessibility: accessibility::Bridge,
+    cursor: Option<i64>,
+    focus: Option<i64>,
+    entered: Option<i64>,
+    exited: Option<i64>,
+}
+
+struct Target {
+    parent: IDCompositionVisual,
+    device: IDCompositionDevice2,
+    child: IDCompositionVisual2,
+    clip: IDCompositionRectangleClip,
+}
+
+impl Target {
+    fn new(handle: Box<dyn std::any::Any>) -> Result<Self> {
+        let handle = handle
+            .downcast::<gpui_windows_core::IUnknown>()
+            .map_err(|_| anyhow::anyhow!("missing DirectComposition portal"))?;
+        // GPUI uses windows-core 0.62, Wry 0.61. Transfer exactly one owned
+        // COM reference at the IUnknown ABI boundary.
+        let ptr = gpui_windows_core::Interface::into_raw(*handle);
+        unsafe {
+            let parent: IUnknown = IUnknown::from_raw(ptr);
+            let parent = parent.cast::<IDCompositionVisual>()?;
+            let device: IDCompositionDevice2 = DCompositionCreateDevice2(None)?;
+            let child = device.CreateVisual()?;
+            let clip = device.CreateRectangleClip()?;
+            child.SetClip(&clip)?;
+            parent.AddVisual(&child, true, None)?;
+            Ok(Self {
+                parent,
+                device,
+                child,
+                clip,
+            })
+        }
+    }
+
+    fn place(&self, p: Placement, dpi: f64) -> Result<()> {
+        let Some(c) = p.visible() else {
+            return Ok(());
+        };
+        let v = p.viewport()?;
+        let radius =
+            (p.radius.min(p.bounds.width.min(p.bounds.height) / 2.) * dpi / p.scale) as f32;
+        // The GPUI portal clips to the visible intersection. Round the full
+        // document inside it, so panning never rounds a freshly cut edge.
+        unsafe {
+            self.child.SetOffsetX2(((p.bounds.x - c.x) * dpi) as f32)?;
+            self.child.SetOffsetY2(((p.bounds.y - c.y) * dpi) as f32)?;
+            self.child.SetTransform2(&Matrix3x2 {
+                M11: p.scale as f32,
+                M22: p.scale as f32,
+                ..Default::default()
+            })?;
+            self.clip.SetLeft2(0.)?;
+            self.clip.SetTop2(0.)?;
+            self.clip.SetRight2((v.width * dpi) as f32)?;
+            self.clip.SetBottom2((v.height * dpi) as f32)?;
+            self.clip.SetTopLeftRadiusX2(radius)?;
+            self.clip.SetTopLeftRadiusY2(radius)?;
+            self.clip.SetTopRightRadiusX2(radius)?;
+            self.clip.SetTopRightRadiusY2(radius)?;
+            self.clip.SetBottomLeftRadiusX2(radius)?;
+            self.clip.SetBottomLeftRadiusY2(radius)?;
+            self.clip.SetBottomRightRadiusX2(radius)?;
+            self.clip.SetBottomRightRadiusY2(radius)?;
+            self.device.Commit()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.parent.RemoveVisual(&self.child);
+            let _ = self.device.Commit();
+        }
+    }
+}
+
+impl Drop for Binding {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(token) = self.focus {
+                let _ = self.controller.remove_MoveFocusRequested(token);
+            }
+            if let Some(token) = self.entered {
+                let _ = self.controller.remove_GotFocus(token);
+            }
+            if let Some(token) = self.exited {
+                let _ = self.controller.remove_LostFocus(token);
+            }
+            if let Some(token) = self.cursor {
+                let _ = self.visual.remove_CursorChanged(token);
+            }
+            let _ = self.visual.SetRootVisualTarget(None);
+            let _ = windows::Win32::UI::Accessibility::UiaDisconnectProvider(&self.provider);
+        }
+    }
+}
+
+impl Page {
+    fn binding(&self) -> Option<Rc<Binding>> {
+        self.binding.try_borrow().ok()?.clone()
+    }
+
+    fn live(&self) -> Option<Rc<Binding>> {
+        let binding = self.binding()?;
+        let generation = self.generation.get();
+        let mut visible = windows_core::BOOL::default();
+        if !self.shown.get()
+            || !self.presented.get()
+            || unsafe {
+                IsIconic(self.hwnd).as_bool() || binding.controller.IsVisible(&mut visible).is_err()
+            }
+            || !visible.as_bool()
+            || self.generation.get() != generation
+        {
+            return None;
+        }
+        Some(binding)
+    }
+
+    fn bind(
+        self: &Rc<Self>,
+        environment: &ICoreWebView2Environment,
+        controller: &ICoreWebView2Controller,
+    ) -> Result<()> {
+        let visual = controller.cast::<ICoreWebView2CompositionController>()?;
+        let environment = environment.cast::<ICoreWebView2Environment3>()?;
+        let controller = controller.cast::<ICoreWebView2Controller3>()?;
+        let target = Target::new(self.portal.platform_surface()?.platform_handle()?)?;
+        let provider = unsafe {
+            let mut parent = HWND::default();
+            controller.ParentWindow(&mut parent)?;
+            ensure!(parent == self.hwnd, "wrong controller parent");
+            controller.SetShouldDetectMonitorScaleChanges(false)?;
+            controller.SetBoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS)?;
+            visual
+                .cast::<ICoreWebView2CompositionController2>()?
+                .AutomationProvider()?
+                .cast()?
+        };
+        let mut binding = Binding {
+            controller,
+            environment,
+            visual,
+            provider,
+            accessibility: accessibility::Bridge::new(self.hwnd)?,
+            target: RefCell::new(target),
+            cursor: None,
+            focus: None,
+            entered: None,
+            exited: None,
+        };
+        let weak = Rc::downgrade(self);
+        let cursor_changed = CursorChangedEventHandler::create(Box::new(move |_, _| {
+            if let Some(page) = weak.upgrade()
+                && page.hover.get()
+            {
+                page.cursor();
+            }
+            Ok(())
+        }));
+        let weak = Rc::downgrade(self);
+        let move_focus = MoveFocusRequestedEventHandler::create(Box::new(move |_, args| {
+            if let (Some(page), Some(args)) = (weak.upgrade(), args)
+                && page.presented.get()
+            {
+                unsafe {
+                    let mut reason = COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
+                    args.Reason(&mut reason)?;
+                    args.SetHandled(true)?;
+                    page.sync_focus(Some(reason));
+                }
+            }
+            Ok(())
+        }));
+        let weak = Rc::downgrade(self);
+        let entered = FocusChangedEventHandler::create(Box::new(move |_, _| {
+            if let Some(page) = weak.upgrade()
+                && page.presented.get()
+            {
+                page.keyboard.set(true);
+                page.sync_focus(None);
+            }
+            Ok(())
+        }));
+        let weak = Rc::downgrade(self);
+        let exited = FocusChangedEventHandler::create(Box::new(move |_, _| {
+            if let Some(page) = weak.upgrade() {
+                page.keyboard.set(false);
+            }
+            Ok(())
+        }));
+        unsafe {
+            let mut token = 0;
+            binding
+                .visual
+                .add_CursorChanged(&cursor_changed, &mut token)?;
+            binding.cursor = Some(token);
+            binding
+                .controller
+                .add_MoveFocusRequested(&move_focus, &mut token)?;
+            binding.focus = Some(token);
+            binding.controller.add_GotFocus(&entered, &mut token)?;
+            binding.entered = Some(token);
+            binding.controller.add_LostFocus(&exited, &mut token)?;
+            binding.exited = Some(token);
+            let target = binding.target.get_mut();
+            binding.visual.SetRootVisualTarget(&target.child)?;
+            target.device.Commit()?;
+        }
+        self.binding.replace(Some(Rc::new(binding)));
+        if let Some((placement, dpi)) = self.geometry.get() {
+            self.configure(placement, dpi)?;
+        }
+        Ok(())
+    }
+
+    // WebView2 owns keyboard composition. Mirror native focus after the
+    // callback returns so GPUI never borrows a window recursively.
+    fn sync_focus(self: &Rc<Self>, exit: Option<COREWEBVIEW2_MOVE_FOCUS_REASON>) {
+        let weak = Rc::downgrade(self);
+        self.focus_update
+            .replace(Some(self.window.spawn(async move |cx| {
+                let Some(page) = weak.upgrade() else { return };
+                if page.live().is_none() || !page.keyboard.get() {
+                    return;
+                }
+                let _ = cx.update(|window, cx| {
+                    page.focus.focus(window, cx);
+                    if let Some(reason) = exit {
+                        unsafe {
+                            let _ = SetFocus(Some(page.hwnd));
+                        }
+                        if reason == COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                        pointer::enter_focused(page.hwnd, window, reason);
+                    }
+                });
+            })));
+    }
+
+    fn configure(&self, p: Placement, dpi: f64) -> Result<()> {
+        if let Some(binding) = self.binding() {
+            let viewport = p.viewport()?;
+            let left = (p.bounds.x * dpi).round() as i32;
+            let top = (p.bounds.y * dpi).round() as i32;
+            // Bounds also anchors browser-owned IME candidates and popups.
+            let rect = RECT {
+                left,
+                top,
+                right: left + (viewport.width * dpi).ceil() as i32,
+                bottom: top + (viewport.height * dpi).ceil() as i32,
+            };
+            binding.target.try_borrow()?.place(p, dpi)?;
+            unsafe {
+                binding.controller.SetRasterizationScale(dpi)?;
+                binding.controller.SetBounds(rect)?;
+                binding.controller.NotifyParentWindowPositionChanged()?;
+            }
+            binding.accessibility.place(p.visible(), dpi)?;
+        }
+        Ok(())
+    }
+
+    fn visibility(&self) -> Result<()> {
+        let visible = self.shown.get() && self.presented.get();
+        if !visible {
+            self.generation.set(self.generation.get().wrapping_add(1));
+            self.focus_update.take();
+            if self.keyboard.replace(false) && unsafe { GetForegroundWindow() } == self.hwnd {
+                unsafe {
+                    let _ = SetFocus(Some(self.hwnd));
+                }
+            }
+            self.hover.set(false);
+            self.contacts.borrow_mut().clear();
+            if self.buttons.replace(0) != 0 {
+                use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture};
+                unsafe {
+                    if GetCapture() == self.hwnd {
+                        let _ = ReleaseCapture();
+                    }
+                }
+            }
+        }
+        self.portal.platform_surface()?.set_visible(visible)?;
+        if let Some(binding) = self.binding() {
+            binding.accessibility.show(visible);
+        }
+        Ok(())
+    }
+
+    fn detach(&self) {
+        self.presented.set(false);
+        let _ = self.visibility();
+        drop(self.binding.take());
+    }
+
+    fn local(&self, point: POINT) -> Option<POINT> {
+        let (p, dpi) = self.geometry.get()?;
+        Some(POINT {
+            x: ((point.x as f64 - p.bounds.x * dpi) / p.scale).round() as i32,
+            y: ((point.y as f64 - p.bounds.y * dpi) / p.scale).round() as i32,
+        })
+    }
+
+    fn client(&self, mut point: POINT) -> Option<POINT> {
+        unsafe { ScreenToClient(self.hwnd, &mut point) }
+            .as_bool()
+            .then_some(point)
+    }
+
+    fn hit(&self, point: POINT) -> bool {
+        let Some((p, dpi)) = self.geometry.get() else {
+            return false;
+        };
+        let Some(c) = p.visible() else {
+            return false;
+        };
+        let x = point.x as f64 / dpi;
+        let y = point.y as f64 / dpi;
+        if self
+            .overlays
+            .borrow()
+            .iter()
+            .any(|r| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+        {
+            return false;
+        }
+        if x < c.x || x >= c.x + c.width || y < c.y || y >= c.y + c.height {
+            return false;
+        }
+        let b = p.bounds;
+        let r = p.radius.min(b.width.min(b.height) * 0.5);
+        let dx = (r - (x - b.x).min(b.x + b.width - x)).max(0.);
+        let dy = (r - (y - b.y).min(b.y + b.height - y)).max(0.);
+        dx * dx + dy * dy <= r * r
+    }
+}
+
+impl Host {
+    pub fn new(
+        engine: &WebviewEngine,
+        _: WindowId,
+        item: ItemId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Self> {
+        let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
+            bail!("Win32 window required")
+        };
+        let hwnd = HWND(handle.hwnd.get() as _);
+        let focus = cx.focus_handle().tab_stop(true);
+        if std::env::var_os("ZEPHIUM_PAGE_HOST").as_deref() == Some(std::ffi::OsStr::new("child")) {
+            return Ok(Self {
+                hwnd,
+                focus,
+                page: None,
+            });
+        }
+        let composition = window.enable_window_composition()?;
+        let portal = composition.create_native_surface()?;
+        portal.platform_surface()?.set_visible(false)?;
+        let page = Rc::new(Page {
+            hwnd,
+            portal,
+            window: window.to_async(cx),
+            focus: focus.clone(),
+            focus_update: RefCell::default(),
+            presented: Cell::new(false),
+            keyboard: Cell::new(false),
+            generation: Cell::new(0),
+            binding: RefCell::new(None),
+            geometry: Cell::new(None),
+            shown: Cell::new(false),
+            buttons: Cell::new(0),
+            hover: Cell::new(false),
+            contacts: RefCell::new(Vec::new()),
+            overlays: RefCell::default(),
+        });
+        let weak = Rc::downgrade(&page);
+        composition.on_input(page.portal.id(), move |event| input::mouse(&weak, event))?;
+        let weak = Rc::downgrade(&page);
+        page.portal
+            .platform_surface()?
+            .set_compositor_recreated_callback(Rc::new(move |handle| {
+                if let Some(page) = weak.upgrade()
+                    && let Some(binding) = page.binding()
+                {
+                    let target = Target::new(handle)?;
+                    if let Some((p, dpi)) = page.geometry.get() {
+                        target.place(p, dpi)?;
+                    }
+                    unsafe {
+                        binding.visual.SetRootVisualTarget(&target.child)?;
+                        target.device.Commit()?;
+                        binding.controller.NotifyParentWindowPositionChanged()?;
+                    }
+                    *binding.target.try_borrow_mut()? = target;
+                }
+                Ok(())
+            }))?;
+        pointer::register(&page)?;
+        ensure!(
+            engine.attach_visual(item, page.clone()),
+            "visual registration refused"
+        );
+        Ok(Self {
+            hwnd,
+            focus,
+            page: Some(page),
+        })
+    }
+
+    pub fn place(&self, p: Placement, _: Rect, window: &mut Window) -> Result<()> {
+        let Some(page) = &self.page else {
+            return Ok(());
+        };
+        let dpi = window.scale_factor();
+        if page.geometry.get() == Some((p, dpi as f64)) {
+            return Ok(());
+        }
+        if let Some(c) = p.visible() {
+            let bounds = Bounds::new(
+                point(px(c.x as f32), px(c.y as f32)),
+                size(px(c.width as f32), px(c.height as f32)),
+            );
+            page.portal
+                .platform_surface()?
+                .set_bounds(bounds.to_device_pixels(dpi))?;
+        }
+        let geometry = (p, dpi as f64);
+        page.configure(p, dpi as f64)?;
+        let reorder = page
+            .geometry
+            .get()
+            .is_none_or(|(last, _)| last.order != p.order);
+        page.geometry.set(Some(geometry));
+        if reorder {
+            pointer::order(window, self.hwnd)?;
+        }
+        Ok(())
+    }
+
+    pub fn visible(&self, shown: bool) -> Result<()> {
+        if let Some(page) = &self.page
+            && page.shown.replace(shown) != shown
+        {
+            page.visibility()?;
+        }
+        Ok(())
+    }
+
+    pub fn overlays(&self, regions: &[Rect]) {
+        if let Some(page) = &self.page {
+            let mut list = page.overlays.borrow_mut();
+            list.clear();
+            list.extend_from_slice(regions);
+        }
+    }
+
+    pub fn composed(&self) -> bool {
+        self.page.is_some()
+    }
+
+    pub fn region(&self, p: Placement) -> Result<Rect> {
+        if self.composed() {
+            p.viewport()
+        } else {
+            Ok(p.bounds)
+        }
+    }
+    pub fn element(&self) -> Div {
+        div().size_full().track_focus(&self.focus)
+    }
+    pub fn focus(&self, w: &mut Window, cx: &mut App, tab: Option<bool>) {
+        let reason = match tab {
+            Some(true) => COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS,
+            Some(false) => COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT,
+            None => COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+        };
+        // Let the address finish editing even while the document is concealed.
+        self.focus.focus(w, cx);
+        if let Some(binding) = self.page.as_ref().and_then(|page| page.live()) {
+            unsafe {
+                let _ = binding.controller.MoveFocus(reason);
+            }
+        }
+    }
+    pub fn blur(&self, _: &mut Window) {
+        unsafe {
+            let _ = SetFocus(Some(self.hwnd));
+        }
+    }
+    // AcceleratorKeyPressed uses the engine's shared shortcut table for
+    // both visual and child controllers.
+    pub fn reserve<A: gpui::Action>(&self) {}
+}
+
+impl zephium_engine::WebView2CompositionHost for Page {
+    fn attach(
+        self: Rc<Self>,
+        env: &ICoreWebView2Environment,
+        controller: &ICoreWebView2Controller,
+    ) -> windows_core::Result<Box<dyn FnOnce()>> {
+        if self.binding().is_some() {
+            return Err(windows::Win32::Foundation::E_UNEXPECTED.into());
+        }
+        if self.bind(env, controller).is_err() {
+            self.detach();
+            return Err(windows::Win32::Foundation::E_FAIL.into());
+        }
+        let weak = Rc::downgrade(&self);
+        Ok(Box::new(move || {
+            if let Some(page) = weak.upgrade() {
+                page.detach();
+            }
+        }))
+    }
+
+    fn set_presented(&self, visible: bool) -> windows_core::Result<()> {
+        let was_visible = self.presented.replace(visible);
+        self.visibility()
+            .map_err(|_| windows::Win32::Foundation::E_FAIL)?;
+        // A commit can interrupt keyboard ownership. Resume only if the
+        // window and GPUI both still designate this exact page.
+        if visible
+            && !was_visible
+            && self.shown.get()
+            && !self.keyboard.get()
+            && let Some(binding) = self.binding()
+        {
+            let binding = Rc::downgrade(&binding);
+            let focus = self.focus.clone();
+            let hwnd = self.hwnd;
+            self.focus_update
+                .replace(Some(self.window.spawn(async move |cx| {
+                    let _ = cx.update(|window, _| {
+                        use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+                        if window.is_visible()
+                            && focus.is_focused(window)
+                            && unsafe { GetForegroundWindow() == hwnd && GetFocus() == hwnd }
+                            && let Some(binding) = binding.upgrade()
+                        {
+                            unsafe {
+                                let _ = binding
+                                    .controller
+                                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                            }
+                        }
+                    });
+                })));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if let Some(page) = &self.page {
+            page.detach();
+        }
+    }
+}
+
+pub fn configure_frame(window: &Window) -> Result<()> {
+    use windows::Win32::{
+        Foundation::{LPARAM, LRESULT, WPARAM},
+        Graphics::Dwm::{DwmDefWindowProc, DwmExtendFrameIntoClientArea},
+        UI::{
+            Controls::MARGINS,
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        },
+    };
+
+    unsafe extern "system" fn caption(
+        hwnd: HWND,
+        msg: u32,
+        w: WPARAM,
+        l: LPARAM,
+        _: usize,
+        _: usize,
+    ) -> LRESULT {
+        unsafe {
+            if msg == WM_NCDESTROY {
+                let _ = RemoveWindowSubclass(hwnd, Some(caption), 1);
+            }
+            if msg == WM_GETOBJECT && l.0 as i32 == OBJID_TITLEBAR.0 {
+                return DefWindowProcW(hwnd, msg, w, l);
+            }
+            let mut result = LRESULT::default();
+            if DwmDefWindowProc(hwnd, msg, w, l, &mut result).as_bool() {
+                return result;
+            }
+            DefSubclassProc(hwnd, msg, w, l)
+        }
+    }
+
+    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)?.as_raw() else {
+        bail!("Win32 window required")
+    };
+    let hwnd = HWND(handle.hwnd.get() as _);
+    // GPUI extends the client area. Keep DWM's real caption controls,
+    // including the maximize button's snap menu and non-client hit tests.
+    unsafe {
+        SetWindowSubclass(hwnd, Some(caption), 1, 0).ok()?;
+        DwmExtendFrameIntoClientArea(
+            hwnd,
+            &MARGINS {
+                cyTopHeight: 1,
+                ..Default::default()
+            },
+        )?;
+    }
+    Ok(())
+}

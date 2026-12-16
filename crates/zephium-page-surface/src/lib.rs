@@ -1,0 +1,254 @@
+//! One engine stage per live page. Positions and clips are window logical pixels.
+use anyhow::{ensure, Result};
+use gpui::{div, prelude::*, px, App, Div, FocusHandle, Window};
+use std::sync::Arc;
+use zephium_core::{
+    geometry::Rect,
+    ids::{ItemId, WindowId},
+    ports::engine::{Engine, NativeDispatch},
+    split::Pane,
+};
+use zephium_engine::WebviewEngine;
+
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod platform;
+#[cfg(target_os = "windows")]
+#[path = "windows/mod.rs"]
+mod platform;
+
+mod reveal;
+pub use platform::configure_frame;
+pub use reveal::{Presented, Reveal};
+
+gpui::actions!(pages, [FocusAddress, TogglePanel]);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub bounds: Rect,
+    pub clip: Rect,
+    pub radius: f64,
+    pub scale: f64,
+    pub order: i32,
+}
+
+impl Placement {
+    pub fn viewport(self) -> Result<Rect> {
+        let b = self.bounds;
+        let c = self.clip;
+        ensure!([
+            b.x,
+            b.y,
+            b.width,
+            b.height,
+            c.x,
+            c.y,
+            c.width,
+            c.height,
+            self.radius,
+            self.scale
+        ]
+        .iter()
+        .all(|v| v.is_finite() && v.abs() <= 1_000_000.0));
+        ensure!(self.radius >= 0. && self.scale > 0. && self.scale <= 16.);
+        ensure!(c.width >= 0. && c.height >= 0.);
+        let width = b.width / self.scale;
+        let height = b.height / self.scale;
+        ensure!((1.0..=16384.).contains(&width) && (1.0..=16384.).contains(&height));
+        Ok(Rect::new(0., 0., width, height))
+    }
+
+    fn visible(self) -> Option<Rect> {
+        let a = self.bounds;
+        let b = self.clip;
+        let x = a.x.max(b.x);
+        let y = a.y.max(b.y);
+        let w = (a.x + a.width).min(b.x + b.width) - x;
+        let h = (a.y + a.height).min(b.y + b.height) - y;
+        (w > 0. && h > 0.).then(|| Rect::new(x, y, w, h))
+    }
+}
+
+pub trait PageSurface: Sized {
+    fn attach(
+        engine: Arc<WebviewEngine>,
+        stage: WindowId,
+        item: ItemId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Self>;
+    fn place(&mut self, placement: Placement, window: &mut Window) -> Result<()>;
+    fn show(&mut self) -> Result<()>;
+    fn hide(&mut self) -> Result<()>;
+    fn focus(&self, window: &mut Window, cx: &mut App);
+    fn blur(&self, target: &FocusHandle, window: &mut Window, cx: &mut App);
+    fn reserve<A: gpui::Action>(&self);
+    /// Additional hit exclusions for native input that bypasses GPUI's mouse dispatch.
+    fn overlays(&self, regions: &[Rect]);
+    fn element(&self) -> Option<(i32, Div)>;
+}
+
+pub struct Surface {
+    engine: Arc<WebviewEngine>,
+    stage: WindowId,
+    item: ItemId,
+    native: platform::Host,
+    placement: Option<Placement>,
+    active: Option<Rect>,
+    shown: bool,
+}
+
+impl Surface {
+    /// Enter at the first or last web tab stop when traversing from GPUI.
+    pub fn tab_into(&self, backwards: bool, window: &mut Window, cx: &mut App) {
+        #[cfg(target_os = "windows")]
+        if self.native.composed() && self.active.is_some() {
+            self.native.focus(window, cx, Some(backwards));
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let _ = backwards;
+        self.focus(window, cx);
+    }
+
+    pub fn is_child_window(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            !self.native.composed()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            false
+        }
+    }
+
+    fn update(&mut self) -> Result<()> {
+        let next = match self.placement {
+            Some(p) if self.shown && p.visible().is_some() => Some(self.native.region(p)?),
+            _ => None,
+        };
+        #[cfg(target_os = "windows")]
+        self.native.visible(next.is_some())?;
+        if self.active != next {
+            let status = self.engine.set_content(
+                self.stage,
+                next.map(|_| Pane::Leaf(self.item)),
+                next,
+                next.map(|_| self.item),
+            );
+            ensure!(status == NativeDispatch::Scheduled, "stage layout refused");
+            self.active = next;
+        }
+        Ok(())
+    }
+}
+
+impl PageSurface for Surface {
+    fn attach(
+        engine: Arc<WebviewEngine>,
+        stage: WindowId,
+        item: ItemId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Self> {
+        let native = platform::Host::new(&engine, stage, item, window, cx)?;
+        Ok(Self {
+            engine,
+            stage,
+            item,
+            native,
+            placement: None,
+            active: None,
+            shown: false,
+        })
+    }
+
+    fn place(&mut self, placement: Placement, window: &mut Window) -> Result<()> {
+        let viewport = placement.viewport()?;
+        self.native.place(placement, viewport, window)?;
+        self.placement = Some(placement);
+        self.update()
+    }
+
+    fn show(&mut self) -> Result<()> {
+        self.shown = true;
+        self.update()
+    }
+
+    fn hide(&mut self) -> Result<()> {
+        self.shown = false;
+        self.update()
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        if self.active.is_some() {
+            #[cfg(target_os = "windows")]
+            {
+                self.native.focus(window, cx, None);
+                if self.native.composed() {
+                    return;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            self.native.focus(window, cx);
+            let _ = self.engine.focus_page(self.item);
+        }
+    }
+
+    fn blur(&self, target: &FocusHandle, window: &mut Window, cx: &mut App) {
+        self.native.blur(window);
+        target.focus(window, cx);
+    }
+
+    fn reserve<A: gpui::Action>(&self) {
+        self.native.reserve::<A>();
+    }
+
+    fn overlays(&self, regions: &[Rect]) {
+        #[cfg(target_os = "windows")]
+        self.native.overlays(regions);
+        #[cfg(target_os = "macos")]
+        let _ = regions; // NativeView uses GPUI hitboxes directly.
+    }
+
+    fn element(&self) -> Option<(i32, Div)> {
+        self.active?;
+        let p = self.placement?;
+        let c = p.visible()?;
+        let at = |r: Rect, x: f64, y: f64| {
+            div()
+                .absolute()
+                .left(px((r.x - x) as f32))
+                .top(px((r.y - y) as f32))
+                .w(px(r.width as f32))
+                .h(px(r.height as f32))
+        };
+        Some((
+            p.order,
+            at(c, 0., 0.)
+                .overflow_hidden()
+                .child(at(p.bounds, c.x, c.y).child(self.native.element())),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clipping_a_scaled_card_does_not_reflow_the_document() -> Result<()> {
+        let p = Placement {
+            bounds: Rect::new(-120., 20., 640., 360.),
+            clip: Rect::new(0., 0., 900., 300.),
+            radius: 12.,
+            scale: 0.5,
+            order: 1,
+        };
+        assert_eq!(p.viewport()?, Rect::new(0., 0., 1280., 720.));
+        assert_eq!(p.visible(), Some(Rect::new(0., 20., 520., 280.)));
+        for scale in [0., f64::NAN, -1., 0.00001] {
+            assert!(Placement { scale, ..p }.viewport().is_err());
+        }
+        Ok(())
+    }
+}
