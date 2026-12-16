@@ -227,7 +227,8 @@ fn hides_return_focus_after_settlement_including_a_revision_redrive() {
             stage.state.borrow_mut().views.insert(
                 id,
                 HostView {
-                    container: page,
+                    visual: None,
+                    container: Some(page),
                     controller,
                     serial: 1,
                     applied: Cell::new(AppliedPlacement::default()),
@@ -297,7 +298,8 @@ fn a_page_never_revealed_returns_focus_once_deselected() {
         stage.state.borrow_mut().views.insert(
             id,
             HostView {
-                container: page,
+                visual: None,
+                container: Some(page),
                 controller,
                 serial: 1,
                 applied: Cell::new(AppliedPlacement {
@@ -360,7 +362,8 @@ fn closing_a_focused_tab_returns_focus_before_teardown_and_focuses_the_successor
         s.views.insert(
             tab_a,
             HostView {
-                container: page_a,
+                visual: None,
+                container: Some(page_a),
                 controller: ctrl_a,
                 serial: 1,
                 applied: Cell::new(AppliedPlacement {
@@ -377,7 +380,8 @@ fn closing_a_focused_tab_returns_focus_before_teardown_and_focuses_the_successor
         s.views.insert(
             tab_b,
             HostView {
-                container: page_b,
+                visual: None,
+                container: Some(page_b),
                 controller: ctrl_b,
                 serial: 2,
                 applied: Cell::new(AppliedPlacement {
@@ -466,7 +470,8 @@ fn switching_tabs_transfers_focus_to_the_revealed_page_unless_chrome_held_focus(
             s.views.insert(
                 tab_a,
                 HostView {
-                    container: page_a,
+                    visual: None,
+                    container: Some(page_a),
                     controller: ctrl_a,
                     serial: 1,
                     applied: Cell::new(AppliedPlacement {
@@ -483,7 +488,8 @@ fn switching_tabs_transfers_focus_to_the_revealed_page_unless_chrome_held_focus(
             s.views.insert(
                 tab_b,
                 HostView {
-                    container: page_b,
+                    visual: None,
+                    container: Some(page_b),
                     controller: ctrl_b,
                     serial: 2,
                     applied: Cell::new(AppliedPlacement {
@@ -550,7 +556,8 @@ fn empty_stage_clears_pending_focus_handoff_so_chrome_keeps_focus() {
         s.views.insert(
             tab_a,
             HostView {
-                container: page_a,
+                visual: None,
+                container: Some(page_a),
                 controller: Controller {
                     label: "a",
                     on_hide: Box::new(|| {}),
@@ -571,7 +578,8 @@ fn empty_stage_clears_pending_focus_handoff_so_chrome_keeps_focus() {
         s.views.insert(
             tab_b,
             HostView {
-                container: page_b,
+                visual: None,
+                container: Some(page_b),
                 controller: Controller {
                     label: "b",
                     on_hide: Box::new(|| {}),
@@ -639,7 +647,8 @@ fn removing_focused_split_pane_schedules_sync_when_surviving_pane_is_clean() {
         s.views.insert(
             tab_a,
             HostView {
-                container: page_a,
+                visual: None,
+                container: Some(page_a),
                 controller: Controller {
                     label: "a",
                     on_hide: Box::new(|| {}),
@@ -660,7 +669,8 @@ fn removing_focused_split_pane_schedules_sync_when_surviving_pane_is_clean() {
         s.views.insert(
             tab_b,
             HostView {
-                container: page_b,
+                visual: None,
+                container: Some(page_b),
                 controller: Controller {
                     label: "b",
                     on_hide: Box::new(|| {}),
@@ -790,7 +800,8 @@ fn closing_focused_split_pane_focuses_the_intended_successor_not_first_tree_leaf
             s.views.insert(
                 id,
                 HostView {
-                    container,
+                    visual: None,
+                    container: Some(container),
                     controller: Controller {
                         label,
                         on_hide: Box::new(|| {}),
@@ -931,7 +942,8 @@ fn delayed_split_handoff(interrupt: impl FnOnce(HWND, HWND, HWND), should_focus:
             s.views.insert(
                 id,
                 HostView {
-                    container,
+                    visual: None,
+                    container: Some(container),
                     controller: Controller {
                         label,
                         on_hide: Box::new(|| {}),

@@ -514,6 +514,8 @@ pub(crate) fn install(
             next_fullscreen_retirement: 0,
             stages: HashMap::new(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
+            chrome: Default::default(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             window_parents: HashMap::new(),
             native_terminal_failure,
             #[cfg(not(target_os = "windows"))]
@@ -647,7 +649,24 @@ pub(super) fn try_open_native_tab(
     })
 }
 
-/// Synchronous: a key monitor must answer whether it consumed the event.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn stage_screen_bounds(
+    window: zephium_core::ids::WindowId,
+) -> Option<zephium_core::geometry::Rect> {
+    if HOST_SEALED.with(Cell::get) {
+        return None;
+    }
+    let stage = HOST.with(|slot| {
+        slot.try_borrow()
+            .ok()?
+            .as_ref()?
+            .stages
+            .get(&window)
+            .cloned()
+    })?;
+    stage.screen_bounds()
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn try_perform_extension_command(event: &objc2_app_kit::NSEvent) -> bool {
     if HOST_SEALED.with(Cell::get) || HOST_INSTALLING.with(Cell::get) {
@@ -1429,7 +1448,7 @@ where
                 }
                 if !accepted
                     && PENDING_OVERFLOW_LOGS_REMAINING
-                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                             value.checked_sub(1)
                         })
                         .is_ok()

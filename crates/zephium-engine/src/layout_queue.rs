@@ -90,15 +90,16 @@ impl<T> LatestLayouts<T> {
     /// A dispatcher rejection means no queued task owns these values. Clear
     /// the replaceable facts and reopen admission; the engine separately
     /// reports the failed native transition.
-    pub(crate) fn reject_scheduled(&self) {
+    pub(crate) fn reject_scheduled(&self) -> BTreeMap<u64, T> {
         let mut state = self.lock();
-        state.pending.clear();
         state.scheduled = false;
+        std::mem::take(&mut state.pending)
     }
 
     /// Drops the pending value of a window that is going away.
     pub(crate) fn forget(&self, window: u64) {
-        self.lock().pending.remove(&window);
+        let removed = self.lock().pending.remove(&window);
+        drop(removed);
     }
 
     /// Amends the first pending value `amend` accepts. `false` when none

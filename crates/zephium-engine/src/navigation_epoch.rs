@@ -169,7 +169,7 @@ impl NavigationEpochTracker {
             }
         });
         let Ok(next) =
-            NEXT_NAVIGATION_EPOCH.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            NEXT_NAVIGATION_EPOCH.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 current.checked_add(1)
             })
         else {

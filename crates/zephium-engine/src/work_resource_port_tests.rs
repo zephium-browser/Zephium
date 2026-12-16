@@ -1894,7 +1894,7 @@ impl WorkLifecycleTask {
             permit: self.permit.admission.reserve().unwrap(),
         }
     }
-    pub(crate) fn closure_for_test(&self) -> impl Fn() -> (bool, Option<usize>) {
+    pub(crate) fn closure_for_test(&self) -> impl Fn() -> (bool, Option<usize>) + use<> {
         let admission = self.permit.admission.clone();
         move || (admission.work_is_absent(), admission.pending())
     }

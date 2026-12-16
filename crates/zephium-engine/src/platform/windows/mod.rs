@@ -63,6 +63,7 @@ pub(crate) mod extension_navigation;
 pub(crate) mod extensions;
 #[cfg(feature = "agentic-browser")]
 pub(crate) mod page_glow;
+#[cfg(feature = "agentic-browser")]
 mod page_layer;
 #[cfg(feature = "agentic-browser")]
 mod semantic_action;
@@ -71,7 +72,6 @@ mod semantic_action;
 // physical Windows isolated-world qualifier promotes the support claim.
 #[allow(dead_code)]
 mod semantic_runtime;
-mod sidebar_card;
 // The bounded native capture adapter is compiled now, but the Windows host
 // keeps screenshot dispatch closed with semantic support until qualification.
 mod apps;
@@ -1197,7 +1197,7 @@ static NEXT_BROWSER_PROCESS_GENERATION: std::sync::atomic::AtomicU64 =
 
 fn next_browser_process_generation() -> windows_core::Result<BrowserProcessGeneration> {
     NEXT_BROWSER_PROCESS_GENERATION
-        .fetch_update(
+        .try_update(
             std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,
             |generation| generation.checked_add(1),
@@ -2802,6 +2802,13 @@ pub(crate) mod tab_preview;
 #[cfg(not(feature = "agentic-browser"))]
 pub(crate) mod tab_preview {
     pub(crate) fn capture(_view: &wry::WebView, done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>) {
+        done(None);
+    }
+    pub(crate) fn capture_background(
+        _view: &wry::WebView,
+        _scroll_y: i32,
+        done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
+    ) {
         done(None);
     }
 }

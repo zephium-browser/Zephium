@@ -31,6 +31,54 @@ use zephium_agentic::{
     MAX_SEMANTIC_WIRE_BYTES, SEMANTIC_RUNTIME_PROGRAM,
 };
 
+#[derive(Default)]
+pub(crate) struct NetworkQuiet {
+    pub(crate) enabled: bool,
+    pub(crate) invalid: bool,
+    active: std::collections::BTreeSet<String>,
+    last_event: Option<std::time::Instant>,
+}
+
+impl NetworkQuiet {
+    pub(crate) fn event(&mut self, start: bool, json: &str, now: std::time::Instant) {
+        #[derive(serde::Deserialize)]
+        struct Event<'a> {
+            #[serde(rename = "requestId")]
+            id: &'a str,
+        }
+        if self.invalid {
+            return;
+        }
+        let Ok(Event { id }) = serde_json::from_str(json) else {
+            self.invalid = true;
+            return;
+        };
+        if id.is_empty() || id.len() > 128 {
+            self.invalid = true;
+            return;
+        }
+        self.last_event = Some(now);
+        if start {
+            if self.active.len() >= 512 && !self.active.contains(id) {
+                self.invalid = true;
+                return;
+            }
+            self.active.insert(id.to_owned());
+        } else {
+            self.active.remove(id);
+        }
+    }
+
+    pub(crate) fn quiet(&self, now: std::time::Instant) -> bool {
+        self.enabled
+            && !self.invalid
+            && self.active.is_empty()
+            && self.last_event.is_none_or(|at| {
+                now.saturating_duration_since(at) >= std::time::Duration::from_millis(150)
+            })
+    }
+}
+
 const WORLD_NAME_PREFIX: &str = "zephium-semantic-runtime-v1-";
 const MAX_WORLD_NAME_BYTES: usize = 96;
 const MAX_BROWSER_IDENTIFIER_BYTES: usize = 256;
@@ -69,6 +117,10 @@ const _: () = {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FixedSemanticCdpMethod {
     GetFrameTree,
+    #[cfg(target_os = "windows")]
+    NetworkEnable,
+    #[cfg(target_os = "windows")]
+    NetworkDisable,
     RuntimeEnable,
     CreateIsolatedWorld,
     RuntimeDisable,
@@ -81,6 +133,10 @@ pub(crate) enum FixedSemanticCdpMethod {
 impl FixedSemanticCdpMethod {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
+            #[cfg(target_os = "windows")]
+            Self::NetworkEnable => "Network.enable",
+            #[cfg(target_os = "windows")]
+            Self::NetworkDisable => "Network.disable",
             Self::GetFrameTree => "Page.getFrameTree",
             Self::RuntimeEnable => "Runtime.enable",
             Self::CreateIsolatedWorld => "Page.createIsolatedWorld",
@@ -434,6 +490,19 @@ pub(crate) fn decode_root_frame(
     SemanticRootFrameId::parse(identifier)
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn network_command(enable: bool) -> FixedSemanticCdpCommand {
+    if !enable {
+        return empty_control_command(FixedSemanticCdpMethod::NetworkDisable);
+    }
+    FixedSemanticCdpCommand {
+        method: FixedSemanticCdpMethod::NetworkEnable,
+        parameters: r#"{"maxTotalBufferSize":0,"maxResourceBufferSize":0,"maxPostDataSize":0}"#
+            .to_owned(),
+        response_limit: MAX_CONTROL_RESPONSE_BYTES,
+    }
+}
+
 pub(crate) fn runtime_enable_command() -> FixedSemanticCdpCommand {
     empty_control_command(FixedSemanticCdpMethod::RuntimeEnable)
 }
@@ -744,11 +813,32 @@ pub(crate) fn decode_privacy_response_mode(
     ))
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn quiet_command(
+    context: &SemanticExecutionContext,
+    millis: u32,
+) -> Result<FixedSemanticCdpCommand, SemanticCdpProtocolError> {
+    action_call(
+        context,
+        INVOKE_FUNCTION,
+        json!([{ "value": format!("J1:{millis}") }]),
+    )
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn quiet_response(response: &str) -> bool {
+    parse_success_object(response, 1024).is_ok_and(|object| {
+        object
+            .get("result")
+            .is_some_and(|result| result["type"] == "string" && result["value"] == "J1")
+    })
+}
+
 pub(crate) fn prepare_action_command(
     context: &SemanticExecutionContext,
     invocation: &SemanticActionRuntimeInvocation,
 ) -> Result<FixedSemanticCdpCommand, SemanticCdpProtocolError> {
-    if invocation.as_str().len() > MAX_SEMANTIC_RUNTIME_REQUEST_BYTES {
+    if invocation.as_str().len() > zephium_agentic::MAX_SEMANTIC_ACTION_RUNTIME_REQUEST_BYTES {
         return Err(SemanticCdpProtocolError::Limit);
     }
     action_call(
@@ -1033,6 +1123,30 @@ fn validate_browser_identifier(value: &str) -> Result<(), SemanticCdpProtocolErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn semantic_network_quiet_needs_every_request_and_a_full_quiet_window() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let at = |millis| now + Duration::from_millis(millis);
+        let mut loads = NetworkQuiet::default();
+        assert!(!loads.quiet(now));
+        loads.enabled = true;
+        for id in ["one", "two", "one"] {
+            loads.event(
+                true,
+                &format!(r#"{{"requestId":"{id}","ignored":{{"opaque":true}}}}"#),
+                now,
+            );
+        }
+        loads.event(false, r#"{"requestId":"one"}"#, at(10));
+        assert!(!loads.quiet(at(400)));
+        loads.event(false, r#"{"requestId":"two"}"#, at(410));
+        assert!(!loads.quiet(at(559)));
+        assert!(loads.quiet(at(560)));
+        loads.event(true, r#"{"requestId":7}"#, at(561));
+        assert!(!loads.quiet(at(900)));
+    }
 
     #[test]
     fn human_survey_uses_only_the_original_isolated_context_and_closed_codes() {

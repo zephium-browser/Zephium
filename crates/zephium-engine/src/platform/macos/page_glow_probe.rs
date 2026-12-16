@@ -381,7 +381,6 @@ fn staged(mtm: MainThreadMarker, fixture: &Fixture, look: &std::path::Path) -> R
     let stage = crate::platform::macos::ContentStage::new(mtm, 8.0, Box::new(|_| {}));
     stage.setAutoresizingMask(Mask::ViewWidthSizable | Mask::ViewHeightSizable);
     content.addSubview(&stage);
-    stage.cover_pointer();
     let page = super::super::native_webview(&probe.view);
     super::super::native::round_page(&page, 12.0);
     page.removeFromSuperview();

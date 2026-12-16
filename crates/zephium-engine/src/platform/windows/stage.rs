@@ -1,10 +1,5 @@
-//! Win32 mirror of the macOS ContentStage. wry already wraps each child
-//! webview in its own HWND; the stage positions and rounds those directly,
-//! so corner cutouts and pane gaps show the chrome webview behind them.
-//! Divider drags are DOM strips in the chrome (layered child windows drop
-//! mouse input on Win8+, an MS-confirmed bug). The drop indicator is a
-//! top-level per-pixel-alpha layered window in screen coordinates.
-
+//! Layout and reveal authority for WebView2. In visual mode GPUI owns
+//! geometry and input. Only windowed views have a movable child.
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
@@ -19,10 +14,9 @@ use windows::core::{BOOL, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CombineRgn, CreateCompatibleDC, CreateDIBSection, CreateRoundRectRgn,
-    CreateSolidBrush, DeleteDC, DeleteObject, FillRect, GetDC, ReleaseDC, SelectObject,
-    SetWindowRgn, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    DIB_RGB_COLORS, HDC, RGN_AND,
+    ClientToScreen, CombineRgn, CreateCompatibleDC, CreateDIBSection, CreateRoundRectRgn, DeleteDC,
+    DeleteObject, GetDC, ReleaseDC, SelectObject, SetWindowRgn, AC_SRC_ALPHA, AC_SRC_OVER,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HDC, RGN_AND,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -132,7 +126,8 @@ fn placement_delta(
 }
 
 struct HostView {
-    container: HWND,
+    container: Option<HWND>,
+    visual: Option<Weak<dyn wry::WebView2CompositionHost>>,
     controller: ICoreWebView2Controller,
     serial: u64,
     applied: Cell<AppliedPlacement>,
@@ -168,6 +163,8 @@ struct State {
     visibility_uncertain: HashSet<ItemId>,
     revision: u64,
     next_serial: u64,
+    departure: Option<ItemId>,
+    covered_departure: Option<(ItemId, u64, Instant)>,
     layout_timer: Option<usize>,
     indicator: Option<HWND>,
     indicator_size: (i32, i32),
@@ -187,15 +184,6 @@ struct State {
     covers: HashMap<ItemId, (HWND, u64)>,
     /// The page shown fullscreen: square corners, above everything else.
     fullscreen: Option<ItemId>,
-    /// The chrome's host window, once a hidden sidebar's card has needed it.
-    chrome: Option<HWND>,
-    /// Where the hidden sidebar's card stands over the page, while the
-    /// chrome is up for it, and what has been cut to for it.
-    card: Option<Rect>,
-    card_clip: Option<(PhysicalRect, i32, Vec<PhysicalRect>)>,
-    /// The card on its way in or out, and the timer that steps the cut.
-    card_motion: Option<CardMotion>,
-    card_tick: Option<super::ContentPolicyTimeout>,
     /// The active leaf in `tree` chosen by the shell for focus handoff.
     active: Option<ItemId>,
     pending_page_focus: Option<FocusHandoff>,
@@ -236,12 +224,6 @@ impl FocusHandoff {
                         .as_bool()
             }
     }
-
-    fn restore_chrome(self) {
-        if self.owns_keyboard() {
-            wry::forward_webview2_parent_focus(self.parent);
-        }
-    }
 }
 
 impl Drop for FocusHandoff {
@@ -267,32 +249,6 @@ unsafe extern "system" fn focus_handoff_proc(
     unsafe { DefSubclassProc(parent, msg, wparam, lparam) }
 }
 
-/// A hidden sidebar's card sliding in or out, as the share of its slide that
-/// lies between it and its place: 0 over the page, 1 out of sight beside the
-/// window. The frame slides the card; the chrome's cut follows it there.
-#[derive(Clone, Copy, Debug)]
-struct CardMotion {
-    started: Instant,
-    from: f64,
-    to: f64,
-}
-
-/// How far past its own width the card waits beside the window, as the
-/// frame's `translate: calc(-100% - 24px)` puts it.
-const CARD_AWAY: f64 = 24.0;
-
-impl CardMotion {
-    /// The share still to go, and whether the card has arrived.
-    fn at(&self, now: Instant) -> (f64, bool) {
-        let elapsed = now.saturating_duration_since(self.started);
-        if elapsed >= SLIDE {
-            return (self.to, true);
-        }
-        let progress = EMPHASIZED.at(elapsed.as_secs_f64() / SLIDE.as_secs_f64());
-        (self.from + (self.to - self.from) * progress, false)
-    }
-}
-
 /// The page travelling beside the sidebar. Child windows cannot be moved by
 /// a compositor here, so the stage moves them itself, a little each display
 /// frame, without ever resizing them mid-journey: each pane keeps whichever
@@ -307,9 +263,6 @@ struct Slide {
     /// Horizontal offset in logical pixels, at the start and at the end.
     from: f64,
     to: f64,
-    /// It set off from under a hidden sidebar's card, which the page gives
-    /// way to as it travels.
-    beside: bool,
 }
 
 /// The chrome's --motion-page, so the page and the sidebar travel together.
@@ -455,6 +408,25 @@ pub struct Stage {
 }
 
 impl Stage {
+    pub(crate) fn screen_bounds(&self) -> Option<Rect> {
+        let state = self.state.try_borrow().ok()?;
+        if state.hidden {
+            return None;
+        }
+        let mut origin = POINT::default();
+        let scale = scale_of(state.parent);
+        unsafe { ClientToScreen(state.parent, &mut origin) }
+            .as_bool()
+            .then(|| {
+                Rect::new(
+                    f64::from(origin.x) / scale + state.origin.0,
+                    f64::from(origin.y) / scale + state.origin.1 + state.caption_offset,
+                    state.size.0,
+                    state.size.1,
+                )
+            })
+    }
+
     pub(crate) fn parent_window(&self) -> Option<HWND> {
         self.state.try_borrow().ok().map(|state| state.parent)
     }
@@ -487,6 +459,8 @@ impl Stage {
             visibility_uncertain: HashSet::new(),
             revision: 0,
             next_serial: 1,
+            departure: None,
+            covered_departure: None,
             layout_timer: None,
             indicator: None,
             indicator_size: (0, 0),
@@ -501,11 +475,6 @@ impl Stage {
             caption_moving,
             covers: HashMap::new(),
             fullscreen: None,
-            chrome: None,
-            card: None,
-            card_clip: None,
-            card_motion: None,
-            card_tick: None,
             active: None,
             pending_page_focus: None,
         }));
@@ -517,8 +486,6 @@ impl Stage {
         Self { state }
     }
 
-    /// One native pass for frame, tree and visibility; `None` region hides
-    /// the whole stage.
     /// Asks the next `apply` to move rather than jump; consumed by it.
     pub fn hint_motion(&self, motion: StageMotion) {
         if let Ok(mut state) = self.state.try_borrow_mut() {
@@ -526,6 +493,7 @@ impl Stage {
         }
     }
 
+    /// One native pass for frame, tree and visibility. A missing region hides the stage.
     pub fn apply(
         &self,
         region: Option<Rect>,
@@ -533,7 +501,8 @@ impl Stage {
         visible: &[ItemId],
         active: Option<ItemId>,
     ) -> bool {
-        let (hide_now, cancelled_focus) = {
+        hide_covered_departure(&self.state);
+        let (hide_now, handoff, revision, cancelled_focus) = {
             let Ok(mut s) = self.state.try_borrow_mut() else {
                 return false;
             };
@@ -572,7 +541,6 @@ impl Stage {
                             size: (r.width, r.height),
                             from: s.origin.0 - r.x,
                             to: 0.0,
-                            beside: s.card.is_some(),
                         }
                     } else {
                         // Narrower: keep the old size for the journey.
@@ -582,7 +550,6 @@ impl Stage {
                             size: s.size,
                             from: 0.0,
                             to: r.x - s.origin.0,
-                            beside: s.card.is_some(),
                         }
                     })
                 }
@@ -604,6 +571,17 @@ impl Stage {
                 .copied()
                 .collect::<Vec<_>>();
             s.dirty.extend(changed);
+            let handoff = s.departure.take().and_then(|old| {
+                let [next] = visible else { return None };
+                (hide_now.as_slice() == [old]
+                    && s.visible.len() == 1
+                    && s.ready.contains(next)
+                    && s.fullscreen.is_none()
+                    && s.slide.is_none()
+                    && region
+                        .is_some_and(|r| s.origin == (r.x, r.y) && s.size == (r.width, r.height)))
+                .then_some((old, *next))
+            });
             // Geometry/DPI/parent-position changes only affect the currently
             // visible split leaves, never every tab accumulated in the host.
             s.dirty.extend(next_visible.iter().copied());
@@ -625,19 +603,73 @@ impl Stage {
                 None
             };
             s.revision = s.revision.wrapping_add(1);
-            (hide_now, cancelled_focus)
+            if let Some((old, _)) = handoff {
+                s.dirty.remove(&old);
+            }
+            (hide_now, handoff, s.revision, cancelled_focus)
         };
-        // Preserve the old no-flash invariant: obsolete panes are hidden in
-        // this call; positioning/showing the latest panes is coalesced.
-        hide_views(&self.state, &hide_now);
-        if let Some(handoff) = cancelled_focus {
-            handoff.restore_chrome();
+        drop(cancelled_focus);
+        if let Some((old, next)) = handoff {
+            sync(&self.state);
+            self.finish_preview_handoff(old, next, revision);
+        } else {
+            hide_views(&self.state, &hide_now);
         }
         if let Some(transition) = self.state.borrow().fullscreen_transition.clone() {
             transition.layout_changed();
         }
         schedule_sync(&self.state);
         true
+    }
+
+    fn finish_preview_handoff(&self, old: ItemId, next: ItemId, revision: u64) {
+        let front = {
+            let state = self.state.borrow();
+            if state.visible.contains(&old) {
+                return;
+            }
+            state
+                .views
+                .get(&next)
+                .filter(|view| {
+                    let applied = view.applied.get();
+                    state.revision == revision
+                        && state.visible.contains(&next)
+                        && view.presentation_permit.load(Ordering::Acquire)
+                        && applied.window_visible == Some(true)
+                        && applied.controller_visible == Some(true)
+                        && applied.container_rect.is_some()
+                        && state.views.get(&old).is_some_and(|v| {
+                            v.applied.get().container_rect == applied.container_rect
+                        })
+                })
+                .and_then(|v| v.container)
+        };
+        // CapturePreview needs its source mapped through the replacement's first frame.
+        let covered = front.is_some_and(|front| {
+            unsafe {
+                SetWindowPos(
+                    front,
+                    Some(HWND_TOP),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE,
+                )
+            }
+            .is_ok()
+        });
+        let mut state = self.state.borrow_mut();
+        if state.visible.contains(&old) {
+            return;
+        }
+        if let Some(frame) = composition_frame().filter(|_| covered && state.revision == revision) {
+            state.covered_departure = Some((old, frame, Instant::now()));
+        } else {
+            drop(state);
+            hide_views(&self.state, &[old]);
+        }
     }
 
     pub fn has_view(&self, id: ItemId) -> bool {
@@ -655,6 +687,7 @@ impl Stage {
     /// Marks the page shown fullscreen, which the shell lays over the whole
     /// window: it loses its rounded corners and is raised above siblings.
     pub fn set_fullscreen(&self, id: Option<ItemId>) {
+        hide_covered_departure(&self.state);
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return;
         };
@@ -702,6 +735,36 @@ impl Stage {
             .map_or(true, |state| state.visible.contains(&id))
     }
 
+    pub(crate) fn prepare_tab_preview(&self, id: ItemId, departing: bool) -> bool {
+        let Some((revision, needs_placement)) = self.state.try_borrow().ok().and_then(|state| {
+            (!state.hidden && state.visible.contains(&id) && state.ready.contains(&id))
+                .then(|| (state.revision, state.dirty.contains(&id)))
+        }) else {
+            return false;
+        };
+        if needs_placement {
+            sync(&self.state);
+        }
+        self.state.try_borrow_mut().is_ok_and(|mut state| {
+            let ready = state.revision == revision
+                && !state.hidden
+                && state.visible.contains(&id)
+                && state.ready.contains(&id)
+                && !state.visibility_uncertain.contains(&id)
+                && state.views.get(&id).is_some_and(|view| {
+                    let placement = view.applied.get();
+                    view.consecutive_failures.get() == 0
+                        && placement.container_rect.is_some()
+                        && placement.window_visible == Some(true)
+                        && placement.controller_visible == Some(true)
+                });
+            if ready && departing {
+                state.departure = Some(id);
+            }
+            ready
+        })
+    }
+
     /// A coalesced layout may run before a later-queued controller creation.
     /// The stage retains that desired tree so creation can attach and schedule
     /// the missing child at the already-authoritative geometry.
@@ -719,11 +782,11 @@ impl Stage {
         presentation_permit: Arc<AtomicBool>,
     ) -> bool {
         let controller = view.controller();
-        let mut container = HWND::default();
-        if unsafe { controller.ParentWindow(&mut container) }.is_err() {
-            return false;
+        let visual = view.composition_host();
+        let container = visual.is_none().then(|| view.hwnd());
+        if let Some(child) = container {
+            let _ = unsafe { ShowWindow(child, SW_HIDE) };
         }
-        let _ = unsafe { ShowWindow(container, SW_HIDE) };
         let controller_hidden = unsafe { controller.SetIsVisible(false) }.is_ok();
         let mut state = self.state.borrow_mut();
         state.ready.remove(&id);
@@ -734,6 +797,7 @@ impl Stage {
             id,
             HostView {
                 container,
+                visual,
                 controller,
                 serial,
                 applied: Cell::new(AppliedPlacement {
@@ -749,20 +813,22 @@ impl Stage {
         );
         state.dirty.insert(id);
         drop(state);
-        // A new page window is made over its siblings, the card included.
-        settle_card(&self.state);
         schedule_sync(&self.state);
         true
     }
 
     pub fn remove_view(&self, id: ItemId) {
+        hide_covered_departure(&self.state);
         // wry owns the container window; dropping the webview destroys it.
-        let (container, has_surviving_active, hidden, revision, cover) = {
+        let (removed, has_surviving_active, hidden, revision, cover) = {
             let mut state = self.state.borrow_mut();
             if state.preview.is_some_and(|moving| moving.id == id) {
                 state.preview = None;
             }
-            let container = state.views.remove(&id).map(|view| view.container);
+            if state.departure == Some(id) {
+                state.departure = None;
+            }
+            let removed = state.views.remove(&id);
             state.ready.remove(&id);
             state.dirty.remove(&id);
             state.visibility_uncertain.remove(&id);
@@ -776,61 +842,34 @@ impl Stage {
                     .is_some_and(|active| state.visible.contains(&active));
             let cover = state.covers.remove(&id);
             (
-                container,
+                removed,
                 has_surviving_active,
                 state.hidden,
                 state.revision,
                 cover,
             )
         };
-        if let Some(container) = container {
+        if let Some(view) = removed.as_ref().filter(|view| view.container.is_none()) {
+            if let Some(host) = view.visual.as_ref().and_then(Weak::upgrade) {
+                let _ = host.set_presented(false);
+            }
+            let _ = unsafe { view.controller.SetIsVisible(false) };
+        }
+        if let Some(container) = removed.and_then(|view| view.container) {
             // Destroying the focused child HWND drops Win32 focus to NULL
             // unless we hand focus to parent first and arm transfer to the
             // surviving or next-revealed active page.
             let (focus, foreground) = hidden_focus_snapshot();
             if let Some(parent) = focus_owner_parent(container, focus, foreground, false) {
-                hand_off_focus(&self.state, parent, focus, revision, !hidden);
+                hand_off_focus(&self.state, parent, revision, !hidden);
                 if has_surviving_active {
                     schedule_sync(&self.state);
                 }
             }
-            super::sidebar_card::forget(container);
         }
         if let Some((cover, _)) = cover {
             let _ = unsafe { DestroyWindow(cover) };
         }
-    }
-
-    /// Brings the chrome over the pages inside the card of a hidden sidebar,
-    /// or puts it back beneath them. With `slide`, the cut follows the card
-    /// in, or out before the chrome goes back beneath; a card turned back
-    /// part way goes from where it has got to.
-    pub fn raise_chrome(&self, raised: bool, card: Rect, slide: bool) {
-        let Ok(mut state) = self.state.try_borrow_mut() else {
-            return;
-        };
-        let now = Instant::now();
-        let away = match (state.card, state.card_motion) {
-            (None, _) => 1.0,
-            (Some(_), Some(motion)) => motion.at(now).0,
-            (Some(_), None) => 0.0,
-        };
-        let to = if raised { 0.0 } else { 1.0 };
-        if slide && away != to {
-            if state.card_motion.is_none_or(|motion| motion.to != to) {
-                state.card_motion = Some(CardMotion {
-                    started: now,
-                    from: away,
-                    to,
-                });
-            }
-            state.card = Some(card);
-        } else {
-            state.card_motion = None;
-            state.card = raised.then_some(card);
-        }
-        drop(state);
-        settle_card(&self.state);
     }
 
     /// Stacks an opaque child in the page ground over the WebView2 inside its
@@ -838,12 +877,17 @@ impl Stage {
     /// shows the ground instead of WebView2's white default; the container's
     /// region clips it, it never takes focus, and it absorbs pointer input
     /// until the page has painted. It grants no presentation authority.
-    pub fn cover(&self, id: ItemId, token: u64) -> bool {
+    pub fn cover(
+        &self,
+        id: ItemId,
+        token: u64,
+        restore: Option<&zephium_core::ports::engine::TabRestoreCover>,
+    ) -> bool {
         // Only a page the window is about to show needs hiding until it
         // paints; a hidden tab's navigation would poll for nothing.
         let Some((container, parent)) = self.state.try_borrow().ok().and_then(|state| {
             (!state.hidden && state.visible.contains(&id))
-                .then(|| Some((state.views.get(&id)?.container, state.parent)))
+                .then(|| Some((state.views.get(&id)?.container?, state.parent)))
                 .flatten()
         }) else {
             return false;
@@ -867,7 +911,9 @@ impl Stage {
         }) else {
             return false;
         };
-        unsafe { SetWindowLongPtrW(cover, GWLP_USERDATA, page_ground(parent).0 as isize) };
+        let ground = page_ground(parent);
+        let content = Box::new(CoverContent::new(ground, dark_theme(parent), restore));
+        unsafe { SetWindowLongPtrW(cover, GWLP_USERDATA, Box::into_raw(content) as isize) };
         let _ = unsafe {
             SetWindowPos(
                 cover,
@@ -886,7 +932,7 @@ impl Stage {
                 if state
                     .views
                     .get(&id)
-                    .is_some_and(|view| view.container == container) =>
+                    .is_some_and(|view| view.container == Some(container)) =>
             {
                 Ok(state.covers.insert(id, (cover, token)))
             }
@@ -948,6 +994,7 @@ impl Stage {
     /// document can produce pixels, and an old readiness bit must not expose
     /// them under stale chrome.
     pub fn set_pending(&self, id: ItemId) -> bool {
+        hide_covered_departure(&self.state);
         let attached = match self.state.try_borrow_mut() {
             Ok(mut state) => {
                 if !state.views.contains_key(&id) {
@@ -1220,6 +1267,153 @@ fn cover_class() -> PCWSTR {
     PCWSTR(name.as_ptr())
 }
 
+struct CoverContent {
+    ground: COLORREF,
+    ink: COLORREF,
+    title: RefCell<Vec<u16>>,
+    bitmap: Option<(i32, i32, Vec<u8>)>,
+    preview: bool,
+}
+
+impl CoverContent {
+    fn new(
+        ground: COLORREF,
+        dark: bool,
+        restore: Option<&zephium_core::ports::engine::TabRestoreCover>,
+    ) -> Self {
+        #[cfg(feature = "agentic-browser")]
+        let preview = restore
+            .and_then(|cover| cover.preview.as_deref())
+            .and_then(|bytes| {
+                let mut reader = image::ImageReader::with_format(
+                    std::io::Cursor::new(bytes),
+                    image::ImageFormat::Jpeg,
+                );
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(480);
+                limits.max_image_height = Some(480);
+                limits.max_alloc = Some(4 * 1024 * 1024);
+                reader.limits(limits);
+                let image = reader.decode().ok()?.into_rgba8();
+                Some((
+                    image.width() as i32,
+                    image.height() as i32,
+                    image.into_raw(),
+                ))
+            });
+        #[cfg(not(feature = "agentic-browser"))]
+        let preview: Option<(i32, i32, Vec<u8>)> = None;
+        let has_preview = preview.is_some();
+        let mut bitmap = preview.or_else(|| {
+            restore?
+                .favicon
+                .as_deref()
+                .and_then(zephium_core::icon::validated_rgba32)
+                .map(|icon| (32, 32, icon.to_vec()))
+        });
+        if let Some((_, _, bgra)) = &mut bitmap {
+            let bg = ground.0.to_le_bytes();
+            for pixel in bgra.chunks_exact_mut(4) {
+                let a = u16::from(pixel[3]);
+                for i in 0..3 {
+                    pixel[i] =
+                        ((u16::from(pixel[i]) * a + u16::from(bg[i]) * (255 - a)) / 255) as u8;
+                }
+                pixel.swap(0, 2);
+            }
+        }
+        Self {
+            ground,
+            ink: COLORREF(if dark { 0xaaaaaa } else { 0x666666 }),
+            title: RefCell::new(
+                restore
+                    .map(|cover| cover.title.encode_utf16().collect())
+                    .unwrap_or_default(),
+            ),
+            bitmap,
+            preview: has_preview,
+        }
+    }
+
+    fn draw(&self, dc: HDC, mut rect: RECT, dpi: u32) {
+        use windows::Win32::Graphics::Gdi::*;
+        let scale = f64::from(dpi) / 96.0;
+        unsafe {
+            SetDCBrushColor(dc, self.ground);
+            FillRect(dc, &rect, HBRUSH(GetStockObject(DC_BRUSH).0));
+            if let Some((w, h, pixels)) = &self.bitmap {
+                let ratio = if self.preview {
+                    (f64::from(rect.right) / f64::from(*w))
+                        .min(f64::from(rect.bottom) / f64::from(*h))
+                } else {
+                    scale
+                };
+                let width = (f64::from(*w) * ratio).round() as i32;
+                let height = (f64::from(*h) * ratio).round() as i32;
+                let x = (rect.right - width) / 2;
+                let y = (rect.bottom - height) / 2
+                    - if self.preview {
+                        0
+                    } else {
+                        (12.0 * scale) as i32
+                    };
+                let info = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: *w,
+                        biHeight: -*h,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                StretchDIBits(
+                    dc,
+                    x,
+                    y,
+                    width,
+                    height,
+                    0,
+                    0,
+                    *w,
+                    *h,
+                    Some(pixels.as_ptr().cast()),
+                    &info,
+                    DIB_RGB_COLORS,
+                    SRCCOPY,
+                );
+                if self.preview {
+                    return;
+                }
+                rect.top = y + height + (6.0 * scale) as i32;
+            }
+            let Ok(mut title) = self.title.try_borrow_mut() else {
+                return;
+            };
+            if title.is_empty() {
+                return;
+            }
+            SetTextColor(dc, self.ink);
+            SetBkMode(dc, TRANSPARENT);
+            let previous = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+            let vertical = if self.bitmap.is_some() {
+                DT_TOP
+            } else {
+                DT_VCENTER
+            };
+            DrawTextW(
+                dc,
+                &mut title,
+                &mut rect,
+                DT_CENTER | vertical | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            SelectObject(dc, previous);
+        }
+    }
+}
+
 unsafe extern "system" fn cover_proc(
     hwnd: HWND,
     msg: u32,
@@ -1228,14 +1422,27 @@ unsafe extern "system" fn cover_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => {
-            let color = COLORREF(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as u32);
-            let brush = unsafe { CreateSolidBrush(color) };
-            let mut rect = RECT::default();
-            if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
-                unsafe { FillRect(HDC(wparam.0 as _), &rect, brush) };
+            let content = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut CoverContent;
+            if let Some(content) = unsafe { content.as_ref() } {
+                let mut rect = RECT::default();
+                if unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd)
+                        .and_then(|parent| GetClientRect(parent, &mut rect))
+                }
+                .is_ok()
+                {
+                    content.draw(HDC(wparam.0 as _), rect, unsafe { GetDpiForWindow(hwnd) });
+                }
+                return LRESULT(1);
             }
-            let _ = unsafe { DeleteObject(brush.into()) };
-            LRESULT(1)
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_NCDESTROY => {
+            let content = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *mut CoverContent;
+            if !content.is_null() {
+                drop(unsafe { Box::from_raw(content) });
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -1343,14 +1550,48 @@ unsafe extern "system" fn layout_timer_proc(_: HWND, _: u32, timer: usize, _: u3
         });
         state.layout_timer = None;
     }
+    let waiting = state
+        .borrow()
+        .covered_departure
+        .is_some_and(|(_, frame, since)| {
+            since.elapsed() < Duration::from_millis(50) && composition_frame() == Some(frame)
+        });
+    if !waiting {
+        hide_covered_departure(&state);
+    }
     sync(&state);
+    if waiting {
+        schedule_sync(&state);
+    }
+}
+
+fn composition_frame() -> Option<u64> {
+    use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
+    let mut timing = DWM_TIMING_INFO {
+        cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut timing) }.ok()?;
+    Some(timing.cFrame)
+}
+
+fn hide_covered_departure(state: &Rc<RefCell<State>>) {
+    let old = state.try_borrow_mut().ok().and_then(|mut s| {
+        let (old, _, _) = s.covered_departure.take()?;
+        (!s.visible.contains(&old)).then_some(old)
+    });
+    if let Some(id) = old {
+        hide_views(state, &[id]);
+    }
 }
 
 fn schedule_sync(state: &Rc<RefCell<State>>) {
     {
         let state = state.borrow();
         if state.layout_timer.is_some()
-            || (state.dirty.is_empty() && state.pending_page_focus.is_none())
+            || (state.dirty.is_empty()
+                && state.covered_departure.is_none()
+                && state.pending_page_focus.is_none())
         {
             return;
         }
@@ -1361,6 +1602,7 @@ fn schedule_sync(state: &Rc<RefCell<State>>) {
     let timer = unsafe { SetTimer(None, 0, USER_TIMER_MINIMUM, Some(layout_timer_proc)) };
     if timer == 0 {
         // Queue exhaustion must not strand a pane indefinitely.
+        hide_covered_departure(state);
         sync(state);
         return;
     }
@@ -1374,7 +1616,8 @@ struct NativePlacement {
     id: ItemId,
     serial: u64,
     revision: u64,
-    container: HWND,
+    container: Option<HWND>,
+    visual: Option<Weak<dyn wry::WebView2CompositionHost>>,
     controller: ICoreWebView2Controller,
     rect: Option<PhysicalRect>,
     show: bool,
@@ -1391,7 +1634,8 @@ fn hide_views(state: &Rc<RefCell<State>>, ids: &[ItemId]) {
         id: ItemId,
         serial: u64,
         revision: u64,
-        container: HWND,
+        container: Option<HWND>,
+        visual: Option<Weak<dyn wry::WebView2CompositionHost>>,
         controller: ICoreWebView2Controller,
         applied: AppliedPlacement,
     }
@@ -1408,6 +1652,7 @@ fn hide_views(state: &Rc<RefCell<State>>, ids: &[ItemId]) {
                     serial: view.serial,
                     revision: state.revision,
                     container: view.container,
+                    visual: view.visual.clone(),
                     controller: view.controller.clone(),
                     applied: view.applied.get(),
                 })
@@ -1418,8 +1663,15 @@ fn hide_views(state: &Rc<RefCell<State>>, ids: &[ItemId]) {
     for hide in hides {
         let mut applied = hide.applied;
         if applied.window_visible != Some(false) {
-            let _ = unsafe { ShowWindow(hide.container, SW_HIDE) };
-            applied.window_visible = Some(false);
+            let concealed = hide
+                .visual
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .is_none_or(|visual| visual.set_presented(false).is_ok());
+            if let Some(child) = hide.container {
+                let _ = unsafe { ShowWindow(child, SW_HIDE) };
+            }
+            applied.window_visible = concealed.then_some(false);
             if !hide_is_current(state, hide.id, hide.serial, hide.revision) {
                 redrive_uncertain_visibility(state, hide.id, hide.serial);
                 continue;
@@ -1456,7 +1708,7 @@ fn hide_views(state: &Rc<RefCell<State>>, ids: &[ItemId]) {
             continue;
         };
         view.applied.set(applied);
-        if controller_failed {
+        if controller_failed || applied.window_visible.is_none() {
             current.dirty.insert(hide.id);
         }
         let selected = current.visible.contains(&hide.id);
@@ -1468,13 +1720,10 @@ fn hide_views(state: &Rc<RefCell<State>>, ids: &[ItemId]) {
         // Hiding WebView2 does not release its native keyboard focus. Return
         // it to the parent only if it still belongs to a deselected page.
         // A selected page hidden while navigating must keep its focus.
-        return_hidden_focus(
-            state,
-            hide.container,
-            selected,
-            hide.revision,
-            has_active_page,
-        );
+        let Some(child) = hide.container else {
+            continue;
+        };
+        return_hidden_focus(state, child, selected, hide.revision, has_active_page);
     }
 }
 
@@ -1518,17 +1767,11 @@ fn return_hidden_focus(
 ) {
     let (focus, foreground) = hidden_focus_snapshot();
     if let Some(parent) = hidden_focus_parent(container, focus, foreground, selected) {
-        hand_off_focus(state, parent, focus, revision, has_active_page);
+        hand_off_focus(state, parent, revision, has_active_page);
     }
 }
 
-fn hand_off_focus(
-    state: &Rc<RefCell<State>>,
-    parent: HWND,
-    outgoing: HWND,
-    revision: u64,
-    keep_for_page: bool,
-) {
+fn hand_off_focus(state: &Rc<RefCell<State>>, parent: HWND, revision: u64, keep_for_page: bool) {
     let handoff = if keep_for_page {
         FocusHandoff::install(parent)
     } else {
@@ -1538,23 +1781,15 @@ fn hand_off_focus(
         set_hidden_focus(parent);
         return;
     };
-    #[cfg(test)]
-    let parked_by_test = focus_tests::record_focus_target(parent);
-    #[cfg(not(test))]
-    let parked_by_test = false;
-    if !parked_by_test {
-        wry::park_webview2_parent_focus(parent, outgoing);
-    }
+    set_hidden_focus(parent);
     if !handoff.owns_keyboard() {
         return;
     }
-    if let Ok(mut current) = state.try_borrow_mut() {
-        if current.revision == revision {
-            current.pending_page_focus = Some(handoff);
-            return;
-        }
+    if let Ok(mut current) = state.try_borrow_mut()
+        && current.revision == revision
+    {
+        current.pending_page_focus = Some(handoff);
     }
-    handoff.restore_chrome();
 }
 
 fn select_focus_target(state: &State) -> Option<&HostView> {
@@ -1571,7 +1806,9 @@ fn select_focus_target(state: &State) -> Option<&HostView> {
         && view.presentation_permit.load(Ordering::Acquire)
         && applied.window_visible == Some(true)
         && applied.controller_visible == Some(true)
-        && unsafe { IsWindowVisible(view.container).as_bool() })
+        && view
+            .container
+            .is_none_or(|child| unsafe { IsWindowVisible(child).as_bool() }))
     .then_some(view)
 }
 
@@ -1603,13 +1840,8 @@ fn restore_page_focus(state: &Rc<RefCell<State>>, revision: u64) {
         };
         (handoff, controller)
     };
-    let moved = controller.is_some_and(|controller| {
-        // SAFETY: called on the stage's UI thread with no State borrow held.
-        handoff.owns_keyboard()
-            && unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) }.is_ok()
-    });
-    if !moved {
-        handoff.restore_chrome();
+    if let Some(controller) = controller.filter(|_| handoff.owns_keyboard()) {
+        let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
     }
 }
 
@@ -1628,7 +1860,6 @@ fn set_hidden_focus(parent: HWND) {
         return;
     }
     // SAFETY: called on the stage's UI thread with no State borrow held.
-    // The parent's Wry subclass routes WM_SETFOCUS to its chrome controller.
     unsafe {
         let _ = SetFocus(Some(parent));
     }
@@ -1709,7 +1940,6 @@ fn sync(state: &Rc<RefCell<State>>) {
         preview,
         caption_offset,
         caption_moving,
-        cut,
     ) = {
         let Ok(mut state) = state.try_borrow_mut() else {
             return;
@@ -1741,30 +1971,8 @@ fn sync(state: &Rc<RefCell<State>>) {
             .and_then(|slide| slide.offset(Instant::now()).map(|offset| (slide, offset)));
         if travelling.is_none() && state.slide.take().is_some() {
             let visible = state.visible.clone();
-            // Home, a page cut on its way takes its own whole shape again.
-            for id in &visible {
-                if let Some(view) = state.views.get(id) {
-                    let mut applied = view.applied.get();
-                    applied.rounded = None;
-                    view.applied.set(applied);
-                }
-            }
             state.dirty.extend(visible);
         }
-        // Travelling right from under a hidden sidebar's card, the stage gives
-        // way to the column the card becomes: its pages are cut at its new
-        // edge, which stays put while they slide out past it, so no page
-        // shows where the column now stands.
-        let cut = travelling
-            .filter(|(slide, _)| slide.beside && slide.to > slide.from)
-            .map(|(slide, _)| {
-                (
-                    slide.origin.0 + slide.to,
-                    slide.origin.1,
-                    slide.size.0 - slide.to,
-                    slide.size.1,
-                )
-            });
         let dirty = std::mem::take(&mut state.dirty);
         if dirty.is_empty() && state.pending_page_focus.is_none() {
             return;
@@ -1793,7 +2001,6 @@ fn sync(state: &Rc<RefCell<State>>) {
                 state.caption_offset
             },
             state.caption_moving && state.fullscreen.is_none(),
-            cut,
         )
     };
     let sliding = caption_moving || offset != 0.0 || preview.is_some_and(|(_, _, moving)| moving);
@@ -1845,8 +2052,14 @@ fn sync(state: &Rc<RefCell<State>>) {
                     fullscreen,
                     parent_screen_origin,
                 );
-                // WebView2 is told where it sits once the journey is over,
-                // not on every step of it.
+                // GPUI owns visual geometry, including parent movement.
+                if view.container.is_none() {
+                    delta = PlacementDelta {
+                        window_visibility: delta.window_visibility,
+                        controller_visibility: delta.controller_visibility,
+                        ..PlacementDelta::default()
+                    };
+                }
                 if sliding {
                     delta.notify_parent_position = false;
                 }
@@ -1859,6 +2072,7 @@ fn sync(state: &Rc<RefCell<State>>) {
                     serial: view.serial,
                     revision,
                     container: view.container,
+                    visual: view.visual.clone(),
                     controller: view.controller.clone(),
                     rect,
                     show,
@@ -1887,8 +2101,8 @@ fn sync(state: &Rc<RefCell<State>>) {
     if state.borrow().revision != revision {
         return;
     }
-    if preview.is_some() || caption_offset > 0.0 || cut.is_some() {
-        let (x, y, width, height) = cut.unwrap_or((origin.0, origin.1, size.0, size.1));
+    if preview.is_some() || caption_offset > 0.0 {
+        let (x, y, width, height) = (origin.0, origin.1, size.0, size.1);
         let stage = (
             (x * scale).round() as i32,
             (y * scale).round() as i32,
@@ -1896,15 +2110,11 @@ fn sync(state: &Rc<RefCell<State>>) {
             (height * scale).round() as i32,
         );
         for (id, rect) in &pane_rects {
-            if caption_offset > 0.0
-                || cut.is_some()
-                || preview.is_some_and(|(shifted, _, _)| shifted == *id)
-            {
+            if caption_offset > 0.0 || preview.is_some_and(|(shifted, _, _)| shifted == *id) {
                 clip_to_stage(state, *id, *rect, stage, radius);
             }
         }
     }
-    settle_card(state);
     let transition = state.borrow().fullscreen_transition.clone();
     if let Some(transition) = transition {
         transition.raise();
@@ -1927,159 +2137,6 @@ fn sync(state: &Rc<RefCell<State>>) {
     }
 }
 
-/// Keeps the chrome over the pages, cut to the hidden sidebar's card, with
-/// the card's shadow on the pages, for as long as the card is out; and puts
-/// it back as it was when it is not. A fullscreen page stays above all.
-fn settle_card(state: &Rc<RefCell<State>>) {
-    let (parent, card, chrome, clip, pages, away, moving) = {
-        let Ok(mut state) = state.try_borrow_mut() else {
-            return;
-        };
-        let (away, moving) = match state.card_motion {
-            Some(motion) => {
-                let (away, arrived) = motion.at(Instant::now());
-                if arrived {
-                    state.card_motion = None;
-                    if motion.to >= 1.0 {
-                        state.card = None;
-                    }
-                }
-                (away, !arrived)
-            }
-            None => (0.0, false),
-        };
-        let pages: Vec<(HWND, Option<PhysicalRect>)> = state
-            .views
-            .values()
-            .map(|view| {
-                let applied = view.applied.get();
-                let shown = applied.window_visible == Some(true);
-                (view.container, applied.container_rect.filter(|_| shown))
-            })
-            .collect();
-        (
-            state.parent,
-            state.card.filter(|_| state.fullscreen.is_none()),
-            state.chrome,
-            state.card_clip.clone(),
-            pages,
-            away,
-            moving,
-        )
-    };
-    if moving {
-        step_card(state);
-    }
-    let Some(card) = card else {
-        if clip.is_some() {
-            let lowered = chrome.is_none_or(|chrome| {
-                super::sidebar_card::is_live(chrome)
-                    && super::sidebar_card::stack_chrome(chrome, false)
-            });
-            if lowered {
-                if let Ok(mut state) = state.try_borrow_mut() {
-                    state.card_clip = None;
-                }
-            }
-        }
-        super::sidebar_card::lift();
-        return;
-    };
-    let scale = scale_of(parent);
-    let mut client = RECT::default();
-    if unsafe { GetClientRect(parent, &mut client) }.is_err() {
-        return;
-    }
-    let Some(placed) =
-        crate::card_geometry::card_pixels(card, (client.right, client.bottom), scale)
-    else {
-        return;
-    };
-    let travel = ((card.width + CARD_AWAY) * scale * away).round() as i32;
-    let rect = (placed.0 - travel, placed.1, placed.2, placed.3);
-    let chrome = match chrome.filter(|chrome| super::sidebar_card::is_live(*chrome)) {
-        Some(chrome) => chrome,
-        None => {
-            let containers: Vec<HWND> = pages.iter().map(|(container, _)| *container).collect();
-            let Some(found) = super::sidebar_card::find_chrome(parent, &containers) else {
-                return;
-            };
-            if let Ok(mut state) = state.try_borrow_mut() {
-                state.chrome = Some(found);
-            }
-            found
-        }
-    };
-    let diameter = ((RADIUS * scale * 2.0).round() as i32).max(1);
-    let shown: Vec<PhysicalRect> = pages.iter().filter_map(|(_, rect)| *rect).collect();
-    let key = (rect, diameter, shown);
-    if clip.as_ref() != Some(&key)
-        && super::sidebar_card::clip_chrome(
-            parent,
-            chrome,
-            (client.right, client.bottom),
-            rect,
-            diameter,
-        )
-    {
-        if let Ok(mut state) = state.try_borrow_mut() {
-            state.card_clip = Some(key);
-        }
-    }
-    if !super::sidebar_card::is_on_top(parent, chrome) {
-        super::sidebar_card::stack_chrome(chrome, true);
-    }
-    let placements: Vec<super::sidebar_card::Placement> = pages
-        .into_iter()
-        .filter_map(|(container, rect)| {
-            Some(super::sidebar_card::Placement {
-                container,
-                rect: rect?,
-            })
-        })
-        .collect();
-    super::sidebar_card::cast(&placements, rect, scale, dark_theme(parent));
-}
-
-/// Moves the card's cut on by a display frame's worth, on the stage's own
-/// frame-paced timer, until the card arrives.
-fn step_card(state: &Rc<RefCell<State>>) {
-    if state
-        .try_borrow()
-        .map_or(true, |state| state.card_tick.is_some())
-    {
-        return;
-    }
-    let weak = Rc::downgrade(state);
-    let tick = super::schedule_browser_timeout(Duration::from_millis(1), move || {
-        let Some(state) = weak.upgrade() else {
-            return;
-        };
-        if let Ok(mut current) = state.try_borrow_mut() {
-            current.card_tick = None;
-        }
-        settle_card(&state);
-    });
-    if tick.is_none() {
-        // With no timer to step it, the card's cut goes straight to where the
-        // card is going rather than staying part way.
-        if let Ok(mut current) = state.try_borrow_mut() {
-            if current
-                .card_motion
-                .take()
-                .is_some_and(|motion| motion.to >= 1.0)
-            {
-                current.card = None;
-            }
-        }
-        settle_card(state);
-        return;
-    }
-    if let Ok(mut current) = state.try_borrow_mut() {
-        current.card_tick = tick;
-    }
-}
-
 /// Narrows a page's rounded region to the part of it inside the stage, which
 /// is rounded too, so a page cut by the stage's edge keeps its corners there.
 fn clip_to_stage(
@@ -2095,6 +2152,7 @@ fn clip_to_stage(
     let Some(view) = state.views.get(&id) else {
         return;
     };
+    let Some(child) = view.container else { return };
     let (x, y, width, height) = rect;
     let left = (stage.0 - x).max(0);
     let top = (stage.1 - y).max(0);
@@ -2124,7 +2182,7 @@ fn clip_to_stage(
         );
         if !rounded.0.is_null() && !inside.0.is_null() {
             let _ = CombineRgn(Some(rounded), Some(rounded), Some(inside), RGN_AND);
-            if SetWindowRgn(view.container, Some(rounded), true) == 0 {
+            if SetWindowRgn(child, Some(rounded), true) == 0 {
                 let _ = DeleteObject(rounded.into());
             }
         } else if !rounded.0.is_null() {
@@ -2141,12 +2199,42 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
         return;
     }
 
+    let Some(child) = placement.container else {
+        // The visual host configures the fixed viewport independently of
+        // this stage. Only this generation may authorize its visibility.
+        let mut applied = placement.applied;
+        let visual = placement.visual.as_ref().and_then(Weak::upgrade);
+        let mut visible = false;
+        let mut failed = false;
+        if placement_may_reveal(state, placement) {
+            if let Some(host) = &visual {
+                failed = unsafe { placement.controller.SetIsVisible(true) }.is_err();
+                if !failed && placement_may_reveal(state, placement) {
+                    failed = host.set_presented(true).is_err();
+                    visible = !failed && placement_may_reveal(state, placement);
+                }
+            } else {
+                failed = true;
+            }
+        }
+        if !visible {
+            if let Some(host) = visual {
+                failed |= host.set_presented(false).is_err();
+            }
+            failed |= unsafe { placement.controller.SetIsVisible(false) }.is_err();
+        }
+        applied.window_visible = Some(visible);
+        applied.controller_visible = (!failed).then_some(visible);
+        finish_native_placement(state, placement, applied, failed);
+        return;
+    };
+
     let mut applied = placement.applied;
     let mut failed = false;
     let presentation_revoked = !placement.presentation_permit.load(Ordering::Acquire);
     if !placement.show || presentation_revoked {
         if presentation_revoked || placement.delta.window_visibility {
-            let _ = unsafe { ShowWindow(placement.container, SW_HIDE) };
+            let _ = unsafe { ShowWindow(child, SW_HIDE) };
             applied.window_visible = Some(false);
             if !placement_is_current(state, placement) {
                 finish_native_placement(state, placement, applied, false);
@@ -2178,13 +2266,7 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
                             .is_some_and(|active| current.visible.contains(&active)),
                 )
             };
-            return_hidden_focus(
-                state,
-                placement.container,
-                selected,
-                placement.revision,
-                has_active_page,
-            );
+            return_hidden_focus(state, child, selected, placement.revision, has_active_page);
         }
         return;
     }
@@ -2195,7 +2277,7 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
     if placement.delta.container_rect {
         if unsafe {
             SetWindowPos(
-                placement.container,
+                child,
                 None,
                 x,
                 y,
@@ -2217,7 +2299,7 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
     }
     if placement.delta.rounded && placement.radius == 0 {
         // A fullscreen page is square: drop the region rather than round by zero.
-        if unsafe { SetWindowRgn(placement.container, None, true) } == 0 {
+        if unsafe { SetWindowRgn(child, None, true) } == 0 {
             failed = true;
         } else {
             applied.rounded = Some((width, height, 0));
@@ -2239,7 +2321,7 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
         };
         if region.0.is_null() {
             failed = true;
-        } else if unsafe { SetWindowRgn(placement.container, Some(region), true) } == 0 {
+        } else if unsafe { SetWindowRgn(child, Some(region), true) } == 0 {
             // The system owns the region only when SetWindowRgn succeeds.
             let _ = unsafe { DeleteObject(region.into()) };
             failed = true;
@@ -2256,7 +2338,7 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
             applied.raised = Some(false);
         } else if unsafe {
             SetWindowPos(
-                placement.container,
+                child,
                 Some(HWND_TOP),
                 0,
                 0,
@@ -2328,10 +2410,10 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
             // Revision and logical visibility therefore dominate the permit.
             let _ = unsafe { placement.controller.SetIsVisible(false) };
             applied.controller_visible = Some(false);
-            let _ = unsafe { ShowWindow(placement.container, SW_HIDE) };
+            let _ = unsafe { ShowWindow(child, SW_HIDE) };
             applied.window_visible = Some(false);
         } else if applied.controller_visible == Some(true) && placement.delta.window_visibility {
-            let _ = unsafe { ShowWindow(placement.container, SW_SHOWNA) };
+            let _ = unsafe { ShowWindow(child, SW_SHOWNA) };
             applied.window_visible = Some(true);
             raise_cover(state, placement.id);
         }
@@ -2339,14 +2421,14 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
             // Both COM visibility and ShowWindow can pump a nested native
             // commit or layout. A superseding revision observed after either
             // call wins before the outer placement reaches the compositor.
-            let _ = unsafe { ShowWindow(placement.container, SW_HIDE) };
+            let _ = unsafe { ShowWindow(child, SW_HIDE) };
             applied.window_visible = Some(false);
             if unsafe { placement.controller.SetIsVisible(false) }.is_ok() {
                 applied.controller_visible = Some(false);
             }
         }
     } else {
-        let _ = unsafe { ShowWindow(placement.container, SW_HIDE) };
+        let _ = unsafe { ShowWindow(child, SW_HIDE) };
         applied.window_visible = Some(false);
         if unsafe { placement.controller.SetIsVisible(false) }.is_ok() {
             applied.controller_visible = Some(false);
@@ -2366,7 +2448,9 @@ fn conceal_superseded_placement(
     // native surfaces before returning; finish_native_placement recognizes
     // supersession, preserves the latest dirty obligation, and does not spend
     // the bounded native-failure budget.
-    let _ = unsafe { ShowWindow(placement.container, SW_HIDE) };
+    if let Some(child) = placement.container {
+        let _ = unsafe { ShowWindow(child, SW_HIDE) };
+    }
     applied.window_visible = Some(false);
     if unsafe { placement.controller.SetIsVisible(false) }.is_ok() {
         applied.controller_visible = Some(false);

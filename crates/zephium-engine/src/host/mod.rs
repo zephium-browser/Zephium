@@ -15,6 +15,8 @@ mod browser_windows_qualification;
 mod browsing_data;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod certificates;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod chrome;
 #[cfg(target_os = "macos")]
 mod closing;
 mod construction;
@@ -22,6 +24,8 @@ mod content_rules;
 mod content_styles;
 mod discard;
 mod dispatch;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub use dispatch::stage_screen_bounds;
 #[cfg(target_os = "macos")]
 pub(crate) mod download_files;
 #[cfg(target_os = "windows")]
@@ -207,6 +211,10 @@ struct ObservedView {
     // Which icon watch of this view's document is current; an older watch's
     // reports are ignored.
     favicon_watch: Cell<u64>,
+    restore_cover: Option<(
+        NavigationEpoch,
+        zephium_core::ports::engine::TabRestoreCover,
+    )>,
     // The document an AutoFill warning was shown for; an approval fills only
     // that document.
     #[cfg(target_os = "macos")]
@@ -687,6 +695,8 @@ pub(crate) struct EngineHost {
     // Windows other than the main one, such as a mini window, host their
     // stage in their own native window. A missing entry is the main window;
     // `None` is a window that was released and may not have a stage again.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    chrome: chrome::Composed,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     window_parents: HashMap<WindowId, Option<ParentHandle>>,
     #[cfg(not(target_os = "macos"))]

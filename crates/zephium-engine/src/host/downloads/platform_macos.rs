@@ -1179,7 +1179,7 @@ define_class!(
             let trust = challenge
                 .protectionSpace()
                 .authenticationMethod()
-                .isEqualToString(NSURLAuthenticationMethodServerTrust);
+                .isEqualToString(unsafe { NSURLAuthenticationMethodServerTrust });
             completion.call((
                 if trust {
                     NSURLSessionAuthChallengeDisposition::PerformDefaultHandling
