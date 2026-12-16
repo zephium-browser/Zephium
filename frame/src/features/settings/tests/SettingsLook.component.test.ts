@@ -1,5 +1,5 @@
 import "$styles/global.css";
-import { test, vi } from "vitest";
+import { beforeEach, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import type { AccountV1, LoginItemStatus } from "$shared/ipc/bindings";
@@ -46,34 +46,41 @@ async function shoot(name: string, section: SettingsSection) {
   document.documentElement.dataset.theme = "dark";
 }
 
-test("Settings pages in their final shape, both themes", async () => {
+beforeEach(async () => {
   await page.viewport(1280, 860);
   native.account = accountFixture();
-  let screen = await render(SettingsLookStage);
-  await settle();
-  await shoot("general", "general");
-  await shoot("tabs", "tabs");
+  native.login = { supported: true, enabled: false, needs_approval: false };
+});
+
+for (const section of ["general", "tabs", "focus", "about", "appearance"] as const) {
+  test(`Settings, ${section} in both themes`, async () => {
+    await render(SettingsLookStage);
+    await shoot(section, section);
+  });
+}
+
+test("New Tab settings with and without a URL, both themes", async () => {
+  const screen = await render(SettingsLookStage);
   await shoot("newtab-empty", "newtab");
   await screen.getByRole("textbox", { name: "New tab URL" }).fill("https://example.com/start");
   await shoot("newtab-filled", "newtab");
   await page.viewport(740, 720);
   await shoot("newtab-narrow", "newtab");
-  await page.viewport(1280, 860);
-  await shoot("focus", "focus");
-  await shoot("about", "about");
-  await shoot("appearance", "appearance");
-  native.login = { supported: true, enabled: true, needs_approval: true };
-  await shoot("general-approval", "general");
-  await screen.unmount();
+});
 
+test("General settings when launch at login needs approval, both themes", async () => {
+  native.login = { supported: true, enabled: true, needs_approval: true };
+  await render(SettingsLookStage);
+  await shoot("general-approval", "general");
+});
+
+test("Signed-in account settings, both themes", async () => {
   native.account = accountFixture({
     signed_in: true,
     email: "ada@example.com",
     name: "Ada Lovelace",
     plan: "pro",
   });
-  screen = await render(SettingsLookStage);
-  await settle();
+  await render(SettingsLookStage);
   await shoot("account-signed-in", "account");
-  await screen.unmount();
 });

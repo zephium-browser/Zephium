@@ -11,7 +11,7 @@ vi.mock("$shared/ipc/bindings", () => ({
   },
 }));
 
-const { CanvasPlacing } = await import("../lib/workspace/placing.svelte");
+const { appendDroppedFile, CanvasPlacing } = await import("../lib/workspace/placing.svelte");
 
 function setup() {
   const snapshot = {
@@ -47,6 +47,35 @@ function setup() {
   return { edits, placing };
 }
 
+describe("appendDroppedFile", () => {
+  const path = "/Users/reader/Tax docs/支払い [2026].pdf";
+
+  it("recognizes the whole path between words, including after a partial match", () => {
+    for (const draft of [
+      path,
+      `${path}\tthen another`,
+      `Read\n${path}`,
+      `${path}.bak ${path} next`,
+    ])
+      expect(appendDroppedFile(draft, path)).toBe(draft);
+  });
+
+  it("keeps a longer path and the same name in another folder distinct", () => {
+    for (const draft of [
+      `${path}.bak`,
+      `/archive${path}`,
+      "/Users/other/Tax docs/支払い [2026].pdf",
+    ])
+      expect(appendDroppedFile(draft, path)).toBe(`${draft} ${path}`);
+  });
+
+  it("preserves the separator and ignores an empty drop", () => {
+    expect(appendDroppedFile("", path)).toBe(path);
+    expect(appendDroppedFile("Read:\n", path)).toBe(`Read:\n${path}`);
+    expect(appendDroppedFile("Read:\n", "  ")).toBe("Read:\n");
+  });
+});
+
 describe("CanvasPlacing", () => {
   it("reads a host and port as an address, not as a scheme", async () => {
     for (const raw of ["example.com:8080", "localhost:3000"]) {
@@ -67,5 +96,29 @@ describe("CanvasPlacing", () => {
     expect(await placing.addLink("mailto:someone@example.com")).toBe(false);
     expect(await placing.addLink("tel:1234")).toBe(false);
     expect(edits).toEqual([]);
+  });
+
+  it("checks the serialized address and title before submitting an edit", async () => {
+    const { edits, placing } = setup();
+    for (const raw of [
+      "http://example.com",
+      "https://user@example.com/",
+      "https://example.com/#",
+      "https://example.com/#topic",
+      `https://${"a".repeat(513)}/`,
+      `https://example.com/${"é".repeat(700)}`,
+    ])
+      expect(await placing.addLink(raw)).toBe(false);
+    expect(edits).toEqual([]);
+  });
+
+  it("keeps an encoded hash at the exact URL limit", async () => {
+    const { edits, placing } = setup();
+    const url = "https://www.example.com/a%23b?".padEnd(4096, "a");
+    expect(await placing.addLink(url + "a")).toBe(false);
+    expect(await placing.addLink(url)).toBe(true);
+    expect(edits).toEqual([
+      { kind: "add", reference: { kind: "link", url, title: "example.com" }, area: null },
+    ]);
   });
 });

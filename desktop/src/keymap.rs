@@ -21,6 +21,8 @@ type EngineTable = Box<dyn Fn(Vec<Shortcut>) + Send + Sync>;
 pub(crate) struct Keymap {
     overrides: RwLock<HashMap<String, String>>,
     work_pane_shown: AtomicBool,
+    /// Only the presence of a valid page belongs in the rail menu. The shell owns its URL.
+    home_configured: AtomicBool,
     /// Feature switches as stored, in `FEATURES` order; a feature off takes
     /// its keys and menu items away.
     off: [AtomicBool; FEATURES.len()],
@@ -43,6 +45,9 @@ impl Keymap {
     pub(crate) fn load() -> Self {
         let keymap = Self::default();
         if let Some(store) = APP_STORE.get() {
+            if let Some(home) = store.app_setting("tabs.home") {
+                keymap.follow_preference("tabs.home", &home);
+            }
             for (flag, feature) in keymap.off.iter().zip(FEATURES) {
                 let key = format!("{feature}.enabled");
                 flag.store(
@@ -173,9 +178,20 @@ impl Keymap {
         commands::feature_of(command).is_none_or(|feature| self.feature_on(feature))
     }
 
-    /// Follows a stored feature switch: off, its keys stop matching anywhere.
-    /// Returns whether anything changed, so the menus can be rebuilt.
+    pub(crate) fn has_home_page(&self) -> bool {
+        self.home_configured.load(Ordering::Acquire)
+    }
+
+    /// Returns whether the menu bar and shortcut tables need rebuilding.
     pub(crate) fn follow_preference(&self, key: &str, value: &str) -> bool {
+        if key == "tabs.home" {
+            // The rail builds its own menu on demand, without waiting on the store.
+            self.home_configured.store(
+                zephium_core::preferences::home_page(value).is_some(),
+                Ordering::Release,
+            );
+            return false;
+        }
         let Some(index) = key
             .strip_suffix(".enabled")
             .and_then(|feature| FEATURES.iter().position(|known| *known == feature))
@@ -227,24 +243,42 @@ impl Keymap {
         }
     }
 
-    fn update(&self, app: &tauri::AppHandle, change: impl FnOnce(&mut HashMap<String, String>)) {
-        // Saved under the lock, so two quick changes are stored in the order
-        // they were made.
-        let persisted = {
-            let mut overrides = write(&self.overrides);
-            change(&mut overrides);
-            let snapshot: BTreeMap<_, _> = overrides.iter().collect();
-            serde_json::to_string(&snapshot).is_ok_and(|text| {
-                APP_STORE
-                    .get()
-                    .is_some_and(|store| store.set_app_setting(SETTING.into(), text))
-            })
-        };
-        if !persisted {
-            write_diagnostic(format_args!(
-                "keymap: change applied for this session but not saved"
-            ));
+    // Queue under the same lock as the edit so concurrent writes stay in order.
+    // Acceptance lets the session use the new keys. It does not confirm a disk write.
+    fn try_update(
+        &self,
+        change: impl FnOnce(&mut HashMap<String, String>),
+        enqueue: impl FnOnce(String) -> bool,
+    ) -> bool {
+        let mut overrides = write(&self.overrides);
+        let mut next = overrides.clone();
+        change(&mut next);
+        let snapshot: BTreeMap<_, _> = next.iter().collect();
+        if !serde_json::to_string(&snapshot).is_ok_and(enqueue) {
+            return false;
         }
+        *overrides = next;
+        true
+    }
+
+    fn update(
+        &self,
+        app: &tauri::AppHandle,
+        change: impl FnOnce(&mut HashMap<String, String>),
+    ) -> bool {
+        if !self.try_update(change, |text| {
+            APP_STORE
+                .get()
+                .is_some_and(|store| store.set_app_setting(SETTING.into(), text))
+        }) {
+            write_diagnostic(format_args!("keymap: change was not queued"));
+            return false;
+        }
+        self.publish(app);
+        true
+    }
+
+    fn publish(&self, app: &tauri::AppHandle) {
         self.refresh_tables();
         #[cfg(target_os = "macos")]
         if install_menu_bar(app, &self.overrides(), self.work_pane_shown()).is_err() {
@@ -434,7 +468,7 @@ pub(crate) fn keymap_bind(
                 .and_then(|spec| spec.default_accelerator())
                 .and_then(|text| Accelerator::parse(text, Platform::CURRENT))
                 .map(|parsed| parsed.format(Platform::CURRENT));
-            keymap.update(&app, |overrides| {
+            let applied = keymap.update(&app, |overrides| {
                 if let Some(other) = displaced {
                     overrides.insert(other.to_owned(), String::new());
                 }
@@ -446,7 +480,11 @@ pub(crate) fn keymap_bind(
                     overrides.insert(id.clone(), canonical.unwrap_or_default());
                 }
             });
-            KeymapOutcome::Applied
+            if applied {
+                KeymapOutcome::Applied
+            } else {
+                KeymapOutcome::Unavailable
+            }
         }
         Err(KeymapError::Conflict(command)) => KeymapOutcome::Conflict {
             command: command.to_owned(),
@@ -497,8 +535,7 @@ pub(crate) fn keymap_reset(
             overrides.remove(id);
         }
         None => overrides.clear(),
-    });
-    true
+    })
 }
 
 #[cfg(test)]
@@ -541,6 +578,41 @@ mod tests {
             .engine_table()
             .iter()
             .any(|s| s.id == "launcher.toggle"));
+    }
+
+    #[test]
+    fn refused_replacement_keeps_both_shortcuts() {
+        let keymap = Keymap::default();
+        let original = HashMap::from([
+            ("tab.new".to_owned(), "Ctrl+Shift+T".to_owned()),
+            ("tab.close".to_owned(), "Ctrl+Shift+W".to_owned()),
+        ]);
+        *write(&keymap.overrides) = original.clone();
+        assert!(!keymap.try_update(
+            |next| {
+                next.insert("tab.close".to_owned(), String::new());
+                next.insert("tab.new".to_owned(), "Ctrl+Shift+W".to_owned());
+            },
+            |text| {
+                let proposed: HashMap<String, String> =
+                    serde_json::from_str(&text).expect("keymap snapshot");
+                assert_eq!(proposed["tab.close"], "");
+                assert_eq!(proposed["tab.new"], "Ctrl+Shift+W");
+                false
+            },
+        ));
+        assert_eq!(keymap.overrides(), original);
+    }
+
+    #[test]
+    fn refused_reset_can_be_retried_from_the_same_overrides() {
+        let keymap = Keymap::default();
+        write(&keymap.overrides).insert("page.print".to_owned(), "Ctrl+Shift+P".to_owned());
+        assert!(!keymap.try_update(HashMap::clear, |_| false));
+        assert_eq!(keymap.overrides()["page.print"], "Ctrl+Shift+P");
+
+        assert!(keymap.try_update(HashMap::clear, |text| text == "{}"));
+        assert!(keymap.overrides().is_empty());
     }
 
     #[test]

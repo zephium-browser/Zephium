@@ -129,9 +129,11 @@ export function loadView<P extends Record<string, unknown>>(loader: Loader<P> | 
   loading.add(loader);
   const attempt = async (tries: number): Promise<void> => {
     try {
+      // A new row starts at attempt zero even when a previous row exhausted its retries.
+      if (failedSheets.has(loader)) await reloadSheets(loader);
       importing.add(loader);
-      const module = await loader().finally(() => importing.delete(loader));
-      if (tries > 0) await reloadSheets(loader);
+      const module = await loader();
+      failedSheets.delete(loader);
       loading.delete(loader);
       loaded.set(loader, module.default);
     } catch (error) {
@@ -141,6 +143,8 @@ export function loadView<P extends Record<string, unknown>>(loader: Loader<P> | 
         throw error;
       }
       setTimeout(() => void attempt(tries + 1), wait);
+    } finally {
+      importing.delete(loader);
     }
   };
   void attempt(0);
