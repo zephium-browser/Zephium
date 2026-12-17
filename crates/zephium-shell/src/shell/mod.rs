@@ -269,6 +269,9 @@ pub struct Shell {
     side: SideState,
     sidebar: Spring,
     dock: Spring,
+    /// The field opening downward.
+    unfold: Spring,
+    material: Option<crate::material::Material>,
     top: Spring,
     place: Place,
     waiting: Option<(Move, CardId, Task<()>)>,
@@ -325,7 +328,7 @@ fn join(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, e.x - x, e.y - y)
 }
 
-const SIDEBAR: f32 = 232.;
+const SIDEBAR: f32 = 240.;
 const UNDO_LIMIT: usize = 100;
 
 impl Shell {
@@ -431,6 +434,8 @@ impl Shell {
             side,
             sidebar: Spring::new(1.),
             dock: Spring::new(if empty { 0. } else { 1. }),
+            unfold: Spring::new(0.),
+            material: None,
             top: Spring::new(0.),
             place: Place::Canvas,
             waiting: None,
@@ -473,6 +478,12 @@ impl Shell {
             shell.field.focus(window, cx);
         }
         shell
+    }
+
+    /// Lays the window's material under the sidebar. The look must already
+    /// say whether it is active.
+    pub fn set_material(&mut self, material: crate::material::Material) {
+        self.material = Some(material);
     }
 
     /// The look changed: light, dark or reduced motion.
@@ -1004,12 +1015,9 @@ impl Shell {
         let (vw, vh) = self.size;
         let x = SIDEBAR * self.sidebar.target();
         let view = Rect::new(x, 0., (vw - x).max(1.), vh.max(1.));
-        let top = if self.sidebar.target() < 0.5 || self.chrome == Chrome::Windows {
-            56.
-        } else {
-            28.
-        };
-        let bottom = if self.dock.target() > 0.5 { 92. } else { 28. };
+        // Clear of the field hanging from the top edge.
+        let top = field::FIELD_H + 24.;
+        let bottom = if self.running.is_some() { 92. } else { 28. };
         let free = Rect::new(
             x + 32.,
             top,
@@ -2212,7 +2220,7 @@ fn canvas_style(look: &Look) -> Style {
         selection: p.accent,
         radius: board::RADIUS,
         text_size: 14.,
-        travel: look.duration(Duration::from_millis(460)),
+        travel: look.duration(zephium_ui::motion::TRAVEL),
     }
 }
 
