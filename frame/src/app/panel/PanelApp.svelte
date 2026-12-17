@@ -166,7 +166,7 @@
   }
   /** Long enough to read that it landed, short enough not to wait on. */
   const CAPTURED_MS = 700;
-  async function capture(text: string): Promise<string | null> {
+  async function capture(text: string, current: () => boolean): Promise<string | null> {
     const profile = presentation?.profile_id;
     if (!profile) return null;
     const session = presentation?.session_id;
@@ -176,7 +176,7 @@
       const title = await captureTask(profile, text);
       if (title)
         setTimeout(() => {
-          if (presentation?.visible && presentation.session_id === session)
+          if (current() && presentation?.visible && presentation.session_id === session)
             void intent({ type: "dismiss" });
         }, CAPTURED_MS);
       return title;

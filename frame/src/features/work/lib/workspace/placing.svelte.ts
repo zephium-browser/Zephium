@@ -1,27 +1,41 @@
 import { commands, type WorkEnvironmentReference } from "$shared/ipc/bindings";
 import type { WorkEnvironmentSession } from "$domain/work-environment";
+import { parseLinkAddress } from "$shared/lib/link-address";
 import { defaultSize, type CanvasItem, type CanvasPosition } from "../canvas-model";
 import { elementFor } from "../organize";
 
-/** Only an explicit https or http address; anything else is not a link. */
-function linkUrl(raw: string): string | null {
-  const text = raw.trim();
-  if (!text) return null;
-  try {
-    const url = new URL(/^[a-z][a-z0-9+.-]*:/iu.test(text) ? text : `https://${text}`);
-    return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
-  } catch {
+// WorkEnvironmentEdit::Add validates the serialized URL in bytes.
+export const WORK_LINK_URL_LIMIT = 4096;
+
+function linkReference(raw: string): WorkEnvironmentReference | null {
+  if (raw.length > WORK_LINK_URL_LIMIT) return null;
+  const url = parseLinkAddress(raw)?.url;
+  if (
+    !url ||
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.href.includes("#") ||
+    url.href.length > WORK_LINK_URL_LIMIT
+  )
     return null;
-  }
+  const title = url.host.replace(/^www\./u, "");
+  return title && title.length <= 512 ? { kind: "link", url: url.href, title } : null;
 }
 
-const hostOf = (url: string) => {
-  try {
-    return new URL(url).host.replace(/^www\./u, "");
-  } catch {
-    return "";
+/** A path may itself contain spaces. Only its outer boundaries separate it from the request. */
+export function appendDroppedFile(draft: string, path: string): string {
+  if (!path.trim()) return draft;
+  for (let at = draft.indexOf(path); at >= 0; at = draft.indexOf(path, at + 1)) {
+    const end = at + path.length;
+    if (
+      (at === 0 || /\s/u.test(draft.charAt(at - 1))) &&
+      (end === draft.length || /\s/u.test(draft.charAt(end)))
+    )
+      return draft;
   }
-};
+  return !draft || /\s$/u.test(draft) ? draft + path : `${draft} ${path}`;
+}
 
 type Deps = {
   session: () => WorkEnvironmentSession;
@@ -52,9 +66,21 @@ export class CanvasPlacing {
   folderRefused = $state(false);
   #notice: ReturnType<typeof setTimeout> | undefined;
   readonly #deps: Deps;
+  #lifetime = 0;
 
   constructor(deps: Deps) {
     this.#deps = deps;
+  }
+
+  #captureCanvas() {
+    const lifetime = this.#lifetime;
+    const session = this.#deps.session();
+    const current = session.captureWork();
+    return () =>
+      lifetime === this.#lifetime &&
+      session === this.#deps.session() &&
+      !session.loading &&
+      current();
   }
 
   /** Adds an element and stands it where the person put it, or in free room in the middle. */
@@ -67,8 +93,9 @@ export class CanvasPlacing {
   ): Promise<boolean> {
     const session = this.#deps.session();
     if (session.snapshot && elementFor(session.snapshot, reference)) return true;
-    if (!(await session.flushView())) return false;
-    if (!(await session.edit({ kind: "add", reference, area: null }))) return false;
+    const here = this.#captureCanvas();
+    if (!(await session.flushView()) || !here()) return false;
+    if (!(await session.edit({ kind: "add", reference, area: null })) || !here()) return false;
     const current = session.snapshot;
     const element = current ? elementFor(current, reference) : undefined;
     if (!current || !element) return true;
@@ -106,8 +133,10 @@ export class CanvasPlacing {
     if (this.folderPending || this.#deps.busy()) return false;
     this.folderPending = true;
     try {
+      const here = this.#captureCanvas();
       const profile = this.#deps.session().profile;
       const admitted = await commands.workAdmitFolder(profile, path).catch(() => null);
+      if (!here()) return false;
       if (admitted?.status !== "ok" || admitted.data.kind !== "admitted") {
         const file =
           admitted?.status === "ok" &&
@@ -132,8 +161,9 @@ export class CanvasPlacing {
     if (this.folderPending || this.#deps.busy()) return false;
     this.folderPending = true;
     try {
+      const here = this.#captureCanvas();
       const chosen = await commands.workPickFolder(this.#deps.session().profile).catch(() => null);
-      if (chosen?.status !== "ok" || !chosen.data) return false;
+      if (!here() || chosen?.status !== "ok" || !chosen.data) return false;
       if (chosen.data.kind !== "admitted") {
         this.#refuse();
         return false;
@@ -151,9 +181,9 @@ export class CanvasPlacing {
 
   /** A pasted link becomes a card of its own; it opens in the pane, like a source. */
   async addLink(raw: string): Promise<boolean> {
-    const url = linkUrl(raw);
-    if (!url || this.#deps.busy()) return false;
-    return this.place({ kind: "link", url, title: hostOf(url) }, "link", null);
+    const link = linkReference(raw);
+    if (!link || this.#deps.busy()) return false;
+    return this.place(link, "link", null);
   }
 
   /**
@@ -176,14 +206,17 @@ export class CanvasPlacing {
     };
     window.addEventListener("zephium:work-paths-dropped", dropped);
     return () => {
+      this.#lifetime++;
       window.removeEventListener("zephium:work-paths-dropped", dropped);
       clearTimeout(this.#notice);
     };
   }
 
   async #drop(paths: readonly string[], at: CanvasPosition | null) {
+    const here = this.#captureCanvas();
     let index = 0;
     for (const path of paths) {
+      if (!here()) return;
       const placed = await this.addFolder(
         path,
         at ? { x: at.x + index * 24, y: at.y + index * 24 } : null,

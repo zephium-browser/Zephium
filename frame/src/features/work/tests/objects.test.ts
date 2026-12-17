@@ -72,6 +72,8 @@ test("a file's size reads as the system writes it", () => {
   expect(size(412_000)).toBe("412 KB");
   expect(size(3_200)).toBe("3.2 KB");
   expect(size(18_400_000)).toBe("18 MB");
+  expect(size(999_950)).toBe("1 MB");
+  expect(size(999_999_999)).toBe("1 GB");
 });
 
 test("a sheet keeps its subject and the columns that say most in the width it has", () => {

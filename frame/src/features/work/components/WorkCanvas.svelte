@@ -553,7 +553,7 @@
     }
   });
   function publishView() {
-    if (resizing) return;
+    if (resizing || !host?.isConnected) return;
     const elements = nodes.filter(isItemNode);
     const areaNodes = nodes.filter(isAreaNode);
     onviewchange?.({

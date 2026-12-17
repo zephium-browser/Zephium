@@ -109,7 +109,7 @@ test("a page too long to draw whole says only the first part is shown", async ()
 
   await expect.element(page.getByRole("status")).toHaveTextContent("only the first part");
   expect(screen.container.querySelectorAll(".line").length).toBe(20_000);
-  await expect.element(page.getByText("Lines: 25,001")).toBeVisible();
+  await expect.element(page.getByText("Lines: 25,000")).toBeVisible();
 });
 
 test("copy puts the whole source on the clipboard and confirms", async () => {

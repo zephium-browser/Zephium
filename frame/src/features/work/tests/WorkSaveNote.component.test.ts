@@ -2,11 +2,12 @@ import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
+import { noteSession } from "$domain/notes";
 import { WorkEnvironmentSession } from "$domain/work-environment";
 import * as tools from "$session/tools.svelte";
-import type { WorkCallV1, WorkRuntimeProjection } from "$shared/ipc/bindings";
+import type { NoteCall, WorkCallV1, WorkRuntimeProjection } from "$shared/ipc/bindings";
 import WorkEnvironmentWorkspace from "../components/WorkEnvironmentWorkspace.svelte";
-import { documentMarkdown } from "../lib/work-notes";
+import { documentMarkdown, WorkNotes } from "../lib/work-notes";
 
 const native = vi.hoisted(() => ({ work: vi.fn(), note: vi.fn(), resource: vi.fn() }));
 vi.mock("$shared/ipc/bindings", async () => {
@@ -84,6 +85,8 @@ async function workspace(edit?: (state: WorkRuntimeProjection) => void) {
   root.style.width = "1100px";
   return {
     screen,
+    environment,
+    editor: noteSession(snapshot.profile, `environment:${snapshot.space}`)!,
     notes,
     async close() {
       await screen.unmount();
@@ -92,6 +95,150 @@ async function workspace(edit?: (state: WorkRuntimeProjection) => void) {
     },
   };
 }
+
+async function newNoteButton(screen: Awaited<ReturnType<typeof workspace>>["screen"]) {
+  await screen.getByRole("button", { name: "Blocks", exact: true }).click();
+  await page.getByRole("button", { name: /^Note/u }).click();
+  const button = screen.getByRole("button", { name: "New note", exact: true });
+  await expect.element(button).toBeEnabled();
+  return button.element() as HTMLButtonElement;
+}
+
+function refuseOneWrite(notes: Awaited<ReturnType<typeof workspace>>["notes"]) {
+  let refuse = true;
+  native.note.mockImplementation((profile: string, call: NoteCall) => {
+    if (refuse && call.kind === "write") {
+      refuse = false;
+      return Promise.resolve({ profile, response: { kind: "error", error: "unavailable" } });
+    }
+    return notes.call(profile, call);
+  });
+}
+
+test.each(["Blocks", "Notes"])(
+  "Back keeps %s open when a new note finishes saving",
+  async (view) => {
+    const { screen, environment, editor, notes, close } = await workspace();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      const add = vi.spyOn(environment, "edit").mockResolvedValue(false);
+      const button = await newNoteButton(screen);
+      native.note.mockImplementation(async (profile: string, call: NoteCall) => {
+        const result = await notes.call(profile, call);
+        if (call.kind === "create") await pending;
+        return result;
+      });
+      button.click();
+      await expect.poll(() => notes.notes.size).toBe(1);
+      screen.container.querySelector<HTMLButtonElement>(".note-panel .back")!.click();
+      const note = page.getByRole("button", { name: /^Note/u });
+      await expect.element(note).toBeVisible();
+      if (view === "Notes") await note.click();
+
+      release();
+      expect(await editor.flush()).toBe(true);
+      await new Promise(requestAnimationFrame);
+      expect(editor.note?.id).toBeTruthy();
+      expect(add).not.toHaveBeenCalled();
+      const current =
+        view === "Blocks" ? note : screen.getByRole("button", { name: "New note", exact: true });
+      await expect.element(current).toBeEnabled();
+    } finally {
+      release();
+      await close();
+    }
+  },
+);
+
+test("New note cannot place an older note when leaving its editor needs a retry", async () => {
+  const { screen, environment, editor, notes, close } = await workspace();
+  try {
+    const previous = notes.seed("# Previous");
+    await editor.open(previous.id);
+    const add = vi.spyOn(environment, "edit").mockResolvedValue(false);
+    const button = await newNoteButton(screen);
+    refuseOneWrite(notes);
+    editor.edit("# Previous\n\nStill mine.");
+    button.click();
+    await expect
+      .element(screen.getByText("Couldn’t confirm the save. Check Notes before trying again."))
+      .toBeVisible();
+    expect(add).not.toHaveBeenCalled();
+    expect(editor.note?.id).toBe(previous.id);
+    expect(notes.writes()).toHaveLength(0);
+
+    expect(await editor.flush()).toBe(true);
+    expect(notes.notes.get(previous.id)?.markdown).toContain("Still mine.");
+    button.click();
+    await expect.poll(() => add.mock.calls.length).toBe(1);
+    expect(editor.note?.id).toBeTruthy();
+    expect(editor.note?.id).not.toBe(previous.id);
+    expect(add.mock.calls[0]?.[0]).toMatchObject({
+      kind: "add",
+      reference: { kind: "resource", resource: editor.note!.id },
+    });
+  } finally {
+    await close();
+  }
+});
+
+test("a retried New note places the original file if the first reply went missing", async () => {
+  const { screen, environment, editor, notes, close } = await workspace();
+  try {
+    const add = vi.spyOn(environment, "edit").mockResolvedValue(false);
+    const button = await newNoteButton(screen);
+    let lost = false;
+    native.note.mockImplementation(async (profile: string, call: NoteCall) => {
+      const result = await notes.call(profile, call);
+      if (call.kind !== "create" || lost) return result;
+      lost = true;
+      return { profile, response: { kind: "error", error: "outcome_unknown" } };
+    });
+    button.click();
+    button.click();
+    await expect
+      .element(screen.getByText("Couldn’t confirm the save. Check Notes before trying again."))
+      .toBeVisible();
+    expect(add).not.toHaveBeenCalled();
+    // A background retry gets the receipt before the user tries again.
+    expect(await editor.flush()).toBe(true);
+    const id = editor.note?.id;
+    expect(id).toBeTruthy();
+    button.click();
+    await expect.poll(() => add.mock.calls.length).toBe(1);
+    expect(add.mock.calls[0]?.[0]).toMatchObject({
+      kind: "add",
+      reference: { kind: "resource", resource: id },
+    });
+    expect(notes.notes.size).toBe(1);
+  } finally {
+    await close();
+  }
+});
+
+test("Save as note cannot claim an existing editor with the same text after a refused write", async () => {
+  const { editor, notes, close } = await workspace();
+  try {
+    const existing = notes.seed("# Earlier");
+    await editor.open(existing.id);
+    const markdown = "# New result\n";
+    editor.edit(markdown);
+    refuseOneWrite(notes);
+    const results = new WorkNotes();
+    expect(await results.save("answer", markdown, editor)).toBeNull();
+    expect(results.failed).toBe(true);
+    expect(results.note("answer")).toBeUndefined();
+    const id = await results.save("answer", markdown, editor);
+    expect(id).toBeTruthy();
+    expect(id).not.toBe(existing.id);
+    expect(notes.writes().filter((call) => call.kind === "create")).toHaveLength(1);
+  } finally {
+    await close();
+  }
+});
 
 test("a document result is saved as a note only when asked, and then opens it", async () => {
   const { screen, notes, close } = await workspace();

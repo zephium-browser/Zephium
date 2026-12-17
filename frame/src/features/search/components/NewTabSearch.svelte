@@ -45,6 +45,7 @@
   let available = $state(420);
 
   let active = $derived(surface.query.trim().length > 0);
+  let localFile = $derived(/^\s*file:\/\//iu.test(surface.query));
   let focused = $state(false);
   // A parked caret stands in for the focus, so the field keeps its awake look.
   let parked = $state(false);
@@ -96,6 +97,12 @@
     observer.observe(element);
     return () => observer.disconnect();
   });
+
+  function retry() {
+    // Removing a focused retry button blurs the sheet and cancels its request.
+    input?.focus();
+    surface.retry();
+  }
 
   function measure() {
     available = Math.max(
@@ -160,6 +167,7 @@
       inputProps={{
         role: "combobox",
         "aria-controls": "newtab-search-results",
+        "aria-describedby": visible && surface.empty ? "newtab-search-empty" : undefined,
         "aria-expanded": visible,
         "aria-autocomplete": "both",
         "aria-activedescendant":
@@ -218,10 +226,20 @@
           {#if surface.failed || surface.error !== "none"}
             <div class="failure" role="alert">
               {surface.error === "too_long" ? m.panel_query_too_long() : m.panel_action_failed()}
-              <button type="button" onclick={surface.retry}>{m.panel_retry()}</button>
+              <button
+                type="button"
+                onpointerdown={(event) => event.preventDefault()}
+                onclick={retry}
+              >
+                {m.panel_retry()}
+              </button>
             </div>
           {/if}
-          {#if surface.empty}<p class="empty">{m.panel_no_results()}</p>{/if}
+          {#if surface.empty}
+            <p class="empty" id="newtab-search-empty" role="status">
+              {localFile ? m.newtab_local_file() : m.panel_no_results()}
+            </p>
+          {/if}
           <ResultList
             rows={surface.rows}
             selected={surface.selectedId}
@@ -262,8 +280,8 @@
   .dock .bar :global(.ui-search[data-size]:hover),
   .dock .bar :global(.ui-search[data-size]:focus-within) {
     min-height: 44px;
-    padding-inline: 18px;
-    gap: 11px;
+    padding-inline: clamp(8px, 6%, 18px);
+    gap: clamp(6px, 4%, 11px);
     border-radius: 0;
     background: transparent;
     box-shadow: none;

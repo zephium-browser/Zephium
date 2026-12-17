@@ -109,16 +109,25 @@ export function image(ref: IconRef | null | undefined): ImageData | null {
   return rasters.get(refKey(ref.origin, ref.revision))?.image ?? null;
 }
 
+/** The origin a page's site is keyed by, as native names it: the URL
+ *  parser's own serialization, so an IPv6 or international host reads the
+ *  same on both sides. Null for anything that is not a web page. */
+function pageOrigin(url: string): string | null {
+  try {
+    const page = new URL(url);
+    return page.protocol === "https:" || page.protocol === "http:" ? page.origin : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Whatever raster the shown profile already holds for a page's site, at any
  *  revision. For a stored address with no live reference of its own, such as a
  *  task's linked page; it asks native for nothing, so it may be null. */
 export function forPage(url: string): { image: ImageData; tone: IconTone } | null {
-  const parts = /^(https?):\/\/(?:[^@/?#]*@)?([^/?#:]+)(?::(\d+))?/iu.exec(url);
-  if (!parts) return null;
-  const scheme = parts[1]!.toLowerCase();
-  const port = parts[3] && parts[3] !== (scheme === "https" ? "443" : "80") ? `:${parts[3]}` : "";
-  if (owner === null) return null;
-  const key = sites.get(siteKey(owner, `${scheme}://${parts[2]!.toLowerCase()}${port}`));
+  const origin = pageOrigin(url);
+  if (origin === null || owner === null) return null;
+  const key = sites.get(siteKey(owner, origin));
   const entry = key === undefined ? undefined : rasters.get(key);
   return entry ? { image: entry.image, tone: entry.tone } : null;
 }
