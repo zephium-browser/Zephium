@@ -920,7 +920,11 @@ fn native_windows_extension_window_remove_closes_only_its_tab() {
         host(move |h| evaluate(&h.views[&other], "location.protocol")),
         "chrome-extension:"
     );
-    println!("RUNTIME_PASS extension windows.remove closed only its own tab");
+    assert!(!events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| matches!(event, EngineEvent::NativeTabCloseRequested {id} if *id == other),));
     host(move |h| {
         h.close(other);
         h.forget_windows_extensions(profile);
@@ -930,9 +934,17 @@ fn native_windows_extension_window_remove_closes_only_its_tab() {
     super::super::dispatch::shutdown(Box::new(move |clean| {
         let _ = tx.send(clean);
     }));
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while rx.try_recv().is_err() && Instant::now() < deadline {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let clean = loop {
+        if let Ok(clean) = rx.try_recv() {
+            break clean;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
         pump();
-    }
+    };
     super::super::dispatch::make_unavailable_for_test();
+    assert!(clean, "native shutdown failed or timed out");
+    println!("RUNTIME_PASS extension windows.remove closed only its own tab");
 }
