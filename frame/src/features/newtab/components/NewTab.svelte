@@ -341,6 +341,7 @@
 <section
   bind:this={section}
   class="newtab"
+  class:stacked={page.fieldTop > 0}
   class:arriving={useSky && arriving}
   class:entering={useSky && !arriving}
   class:custom={!useSky}
@@ -441,7 +442,12 @@
     style:height={`${page.notch.height}px`}
   ></div>
 
-  <div class="field" style:width={`${fieldWidth}px`} style:height={`${page.notch.height}px`}>
+  <div
+    class="field"
+    style:width={`${fieldWidth}px`}
+    style:top={`${page.fieldTop}px`}
+    style:height={`${page.notch.height - page.fieldTop}px`}
+  >
     {@render search()}
   </div>
 
@@ -463,7 +469,7 @@
     </p>
   {/if}
 
-  <!-- Each control a disc of light on the sky, level with the field. -->
+  <!-- In a narrow pane the controls sit above the field. -->
   {#if showAccount && onaccount && page.controls[0]}
     <div
       class="control"
@@ -679,7 +685,6 @@
   .field {
     position: absolute;
     z-index: 2;
-    inset-block-start: 0;
     inset-inline: 0;
     margin-inline: auto;
   }
@@ -763,6 +768,13 @@
       inset 0 0 0 0.5px var(--disc-rim),
       inset 0 1px 0 var(--disc-rim);
     color: var(--sky-ink);
+  }
+
+  /* In the notch these controls sit on the window, outside the picture. */
+  .stacked .control {
+    --sky-ink: var(--color-text);
+    --disc-fill: var(--color-fill);
+    --disc-rim: var(--color-border);
   }
 
   /* White on the sky for the buttons alone: the account's panel opens from
@@ -928,6 +940,32 @@
       block-size: 1px;
       overflow: hidden;
       clip-path: inset(50%);
+    }
+  }
+
+  @container newtab (inline-size < 300px) {
+    .when {
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .date {
+      font-size: var(--text-label);
+    }
+
+    .date::before {
+      display: none;
+    }
+
+    .figures {
+      padding-inline: 8px;
+      gap: 4px;
+    }
+
+    .figure {
+      gap: 4px;
+      padding-inline: 8px;
     }
   }
 

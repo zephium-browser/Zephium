@@ -29,6 +29,12 @@
   let triggerElement = $state<HTMLButtonElement | null>(null);
   let material = $state<"opaque" | undefined>();
   let contentElement = $state<HTMLElement | null>(null);
+  // The panel is portalled out of the trigger's tree, so the direction it
+  // reads in has to travel with it: rows, marks and anchoring follow this.
+  let dir = $state<"ltr" | "rtl">("ltr");
+  $effect(() => {
+    if (triggerElement) dir = getComputedStyle(triggerElement).direction === "rtl" ? "rtl" : "ltr";
+  });
   let current = $derived(options.find((option) => option.value === value)?.label ?? "");
 
   // A pop-up, the way the platform draws one: the chosen row opens over the
@@ -51,11 +57,14 @@
   function place(): DOMRect {
     {
       const box = layoutAnchor(triggerElement)?.getBoundingClientRect() ?? new DOMRect();
+      // The press animation changes the transformed rect by fractions of a pixel.
+      // Keep that noise out of the popup's minimum width and its resize observer.
+      const width = triggerElement?.offsetWidth ?? 0;
       const content = contentElement;
       const first = content?.querySelector<HTMLElement>(".ui-menu-item");
       const row = content?.querySelector<HTMLElement>(".ui-menu-item[data-selected]");
       if (!content || !triggerElement || !first || !row) {
-        return new DOMRect(box.x, box.bottom + 6, box.width, 0);
+        return new DOMRect(box.x, box.bottom + 6, width, 0);
       }
       const panel = getComputedStyle(content);
       const scroll = content.querySelector<HTMLElement>(".ui-menu-viewport")?.scrollTop ?? 0;
@@ -71,7 +80,7 @@
         Math.max(12, room - content.offsetHeight),
       );
       content.style.transformOrigin = `${box.left + box.width / 2 - left}px ${box.top + box.height / 2 - top}px`;
-      return new DOMRect(left, top, box.width + inset * 2, 0);
+      return new DOMRect(left, top, width + inset * 2, 0);
     }
   }
 </script>
@@ -116,13 +125,13 @@
     <Select.Portal>
       <Select.Content
         bind:ref={contentElement}
+        {dir}
         data-menu-material={material}
         class="ui-menu ui-select-menu"
         side="bottom"
         align="start"
         customAnchor={popup}
         sideOffset={0}
-        avoidCollisions={false}
         collisionPadding={12}
       >
         <Select.Viewport class="ui-menu-viewport">
@@ -132,6 +141,7 @@
               value={option.value}
               label={option.label}
               disabled={option.disabled}
+              aria-disabled={option.disabled || undefined}
               onpointerup={(event) => {
                 if (travelled(event)) pressed = null;
                 else event.preventDefault();
@@ -203,7 +213,9 @@
   :global(.ui-select-menu) {
     /* Portalled to the body, above Settings dialogs (81) and their overlay. */
     z-index: 90;
-    min-width: var(--bits-floating-anchor-width, 0);
+    min-width: min(var(--bits-floating-anchor-width, 0px), 100vw - 24px);
+    max-width: calc(100vw - 24px);
+    overflow-wrap: anywhere;
     background: var(--color-float);
     backdrop-filter: none;
     animation:

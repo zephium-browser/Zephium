@@ -1,4 +1,4 @@
-import { SvelteMap } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type {
   NoteCall,
   NoteError,
@@ -85,6 +85,8 @@ export class NoteSession {
   notice = $state.raw<NoteNotice | null>(null);
   /** Why the chosen note could not be opened, when it could not. */
   openError = $state<NoteError | null>(null);
+  trashUnconfirmed = $state<string | null>(null);
+  #trashing = new SvelteSet<string>();
   backlinks = $state.raw<NoteSummary[]>([]);
   /** Increments when link targets may resolve differently. */
   linksRevision = $state(0);
@@ -115,9 +117,13 @@ export class NoteSession {
   #searchTimer: ReturnType<typeof setTimeout> | undefined;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
   #listing = 0;
+  /** Counts listing rows this session changed itself, so a listing read
+   *  before a change is not applied over it. */
+  #listEdits = 0;
   #epoch = 0;
   /** Increments whenever a different note, or a fresh load, is in the editor. */
   #document = 0;
+  #refreshRequest = 0;
   #active = false;
   #lifetime = new AbortController();
   #stop: (() => void) | null = null;
@@ -179,7 +185,7 @@ export class NoteSession {
     const requested = this.#requested ?? (this.note ? null : this.#resume);
     this.#requested = null;
     if (requested) await this.open(requested);
-    else if (this.saveState === "unsaved") void this.flush();
+    else if (this.saveState === "unsaved" || this.saveState === "retrying") void this.flush();
   }
 
   /** Stops following changes while the host is hidden. A note with unsaved
@@ -187,6 +193,8 @@ export class NoteSession {
   stop(): void {
     this.#active = false;
     ++this.#epoch;
+    this.#trashing.clear();
+    this.trashUnconfirmed = null;
     ++this.#listing;
     clearTimeout(this.#refreshTimer);
     clearTimeout(this.#searchTimer);
@@ -239,6 +247,7 @@ export class NoteSession {
   async reload(more = false): Promise<void> {
     clearTimeout(this.#refreshTimer);
     const listing = ++this.#listing;
+    const listEdits = this.#listEdits;
     this.loading = true;
     const result = await this.#call({
       kind: "list",
@@ -250,6 +259,13 @@ export class NoteSession {
       },
     });
     if (listing !== this.#listing || !this.#active) return;
+    if (listEdits !== this.#listEdits) {
+      // A row changed while this page was on its way. Read it again rather
+      // than put the older row back.
+      // A deletion can shift ranked rows across the old page boundary.
+      void this.reload();
+      return;
+    }
     this.loading = false;
     if (result.kind !== "page") {
       this.error = result.kind === "error" ? result.error : "unavailable";
@@ -335,8 +351,17 @@ export class NoteSession {
 
   /** Reads the open note again after another app changed it. */
   async #refresh(id: string): Promise<void> {
+    const request = ++this.#refreshRequest;
+    const document = this.#document;
     const result = await this.#call({ kind: "get", id });
-    if (result.kind !== "record" || this.note?.id !== id || this.saveState !== "saved") return;
+    if (
+      request !== this.#refreshRequest ||
+      document !== this.#document ||
+      result.kind !== "record" ||
+      this.note?.id !== id ||
+      this.saveState !== "saved"
+    )
+      return;
     if (result.record.summary.revision === this.#base) return;
     this.#load(result.record);
   }
@@ -392,7 +417,7 @@ export class NoteSession {
     if (!(await this.settle())) return false;
     if (this.note !== note && this.note?.id !== note.id) return true;
     const id = this.note?.id;
-    const empty = id && note.editable && blank(this.#read());
+    const empty = id && !this.#trashing.has(id) && note.editable && blank(this.#read());
     this.#release();
     // An emptied note is not worth a file; it goes where deleted notes go.
     if (empty) {
@@ -404,7 +429,7 @@ export class NoteSession {
 
   async open(id: string): Promise<boolean> {
     if (this.note?.id === id) return true;
-    if (!(await this.close())) return false;
+    if (this.#trashing.has(id) || !(await this.close())) return false;
     const epoch = this.#epoch;
     const document = this.#document;
     const result = await this.#call({ kind: "get", id });
@@ -543,7 +568,6 @@ export class NoteSession {
     const note = this.note!;
     const edits = this.#edits;
     const markdown = this.#read();
-    const epoch = this.#epoch;
     const document = this.#document;
     this.saveState = "saving";
     const work = (async (): Promise<boolean> => {
@@ -580,9 +604,9 @@ export class NoteSession {
           this.saveState = "conflict";
           return false;
         case "error":
-          return this.#failed(result.error, epoch);
+          return this.#failed(result.error, this.#epoch);
         default:
-          return this.#failed("unavailable", epoch);
+          return this.#failed("unavailable", this.#epoch);
       }
     })();
     this.#writing = work;
@@ -626,6 +650,7 @@ export class NoteSession {
 
   /** Puts a saved note's row where the listing would, without a reload. */
   #upsert(summary: NoteSummary): void {
+    this.#listEdits++;
     const at = this.items.findIndex((item) => item.id === summary.id);
     const before = this.items[at - 1];
     const after = this.items[at + 1];
@@ -711,7 +736,7 @@ export class NoteSession {
     const delay = RETRY_DELAYS[Math.min(this.#retries++, RETRY_DELAYS.length - 1)]!;
     clearTimeout(this.#timer);
     this.#timer = setTimeout(() => {
-      if (epoch !== this.#epoch && !this.#active) return;
+      if (!this.#active || epoch !== this.#epoch) return;
       this.saveState = "unsaved";
       void this.flush(false);
     }, delay);
@@ -754,26 +779,55 @@ export class NoteSession {
     this.#upsert(result.summary);
   }
 
+  trashPending(id: string | null): boolean {
+    return id !== null && this.#trashing.has(id);
+  }
+
   async moveToTrash(id: string): Promise<boolean> {
-    const title =
-      this.items.find((item) => item.id === id)?.title ?? this.note?.summary?.title ?? "";
-    if (this.note?.id === id) {
-      if (!(await this.flush())) return false;
-      this.#release();
+    if (this.#trashing.has(id)) return false;
+    const epoch = this.#epoch;
+    this.#trashing.add(id);
+    if (this.trashUnconfirmed === id) this.trashUnconfirmed = null;
+    try {
+      if (this.note?.id === id) {
+        const document = this.#document;
+        if (!(await this.flush()) || epoch !== this.#epoch || document !== this.#document)
+          return false;
+      }
+      const result = await this.#call({ kind: "trash", id });
+      if (epoch !== this.#epoch) return false;
+      let summary = result.kind === "applied" ? result.summary : null;
+      if (result.kind === "error" && result.error === "outcome_unknown") {
+        // The move may have completed before the reply was lost. Read it back once.
+        const check = await this.#call({ kind: "get", id });
+        if (epoch !== this.#epoch) return false;
+        if (check.kind === "record") summary = check.record.summary;
+      }
+      if (!summary?.trashed || summary.id !== id) {
+        this.trashUnconfirmed = id;
+        return false;
+      }
+      if (this.note?.id === id && this.saveState === "saved") this.#release();
+      if (this.trash) this.#scheduleRefresh(0);
+      else {
+        this.items = this.items.filter((item) => item.id !== id);
+        this.#listEdits++;
+      }
+      this.#notify({ kind: "trashed", id, title: summary.title, at: Date.now() });
+      return true;
+    } finally {
+      if (epoch === this.#epoch) this.#trashing.delete(id);
     }
-    const result = await this.#call({ kind: "trash", id });
-    if (result.kind !== "applied") return false;
-    this.items = this.items.filter((item) => item.id !== id);
-    this.#notify({ kind: "trashed", id, title, at: Date.now() });
-    return true;
   }
 
   async restore(id: string): Promise<boolean> {
     const result = await this.#call({ kind: "restore", id });
     if (result.kind !== "applied") return false;
     if (this.notice?.id === id) this.dismissNotice();
-    if (this.trash) this.items = this.items.filter((item) => item.id !== id);
-    else this.#upsert(result.summary);
+    if (this.trash) {
+      this.items = this.items.filter((item) => item.id !== id);
+      this.#listEdits++;
+    } else this.#upsert(result.summary);
     if (this.note?.id === id) this.#load({ summary: result.summary, markdown: this.#read() });
     return true;
   }
@@ -782,6 +836,7 @@ export class NoteSession {
     const result = await this.#call({ kind: "delete", id });
     if (result.kind !== "done") return false;
     this.items = this.items.filter((item) => item.id !== id);
+    this.#listEdits++;
     if (this.note?.id === id) this.#release();
     return true;
   }
@@ -825,15 +880,22 @@ export class NoteSession {
     if (notice?.kind === "trashed") await this.restore(notice.id);
   }
 
-  // Links
-
-  /** Notes matching a partly typed `[[` link, most recent first. */
-  async find(query: string): Promise<NoteSummary[]> {
+  /** The canvas can also place the note open in the editor. A failed list
+   *  is distinct from a successful search with no matches. */
+  async matchingNotes(query: string): Promise<NoteSummary[] | null> {
     const result = await this.#call({
       kind: "list",
       query: { search: query.slice(0, 512), trashed: false, after: null, limit: 8 },
     });
-    return result.kind === "page" ? result.items.filter((item) => item.id !== this.note?.id) : [];
+    return result.kind === "page" ? result.items : null;
+  }
+
+  // Links
+
+  /** Notes matching a partly typed `[[` link, most recent first. */
+  async find(query: string): Promise<NoteSummary[]> {
+    const items = await this.matchingNotes(query);
+    return items?.filter((item) => item.id !== this.note?.id) ?? [];
   }
 
   /** What each `[[target]]` currently points at; cached until notes appear

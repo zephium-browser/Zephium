@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import { onMount } from "svelte";
   import type { ToolHostProps } from "$session/tool-drafts.svelte";
   import { tools } from "../components/tool-views";
   import Icon from "$shared/ui/Icon";
@@ -96,6 +95,37 @@
     else onmore?.(id);
   }
   let content: HTMLElement;
+  /** Puts the tool back where it was left. Its body is lazy, so the height
+   *  arrives after mount: follow it until the saved position fits, and give
+   *  way to the first sign that the person is scrolling. */
+  function restoreScroll(node: HTMLElement) {
+    const target = state.scrollTop;
+    if (target <= 0) return;
+    const frame = node.closest<HTMLElement>(".shared-tool") ?? node;
+    let live = true;
+    const observer = new MutationObserver(() => apply());
+    const expiry = setTimeout(() => stop(), 10_000);
+    function stop() {
+      if (!live) return;
+      live = false;
+      observer.disconnect();
+      clearTimeout(expiry);
+      frame.removeEventListener("wheel", stop, true);
+      frame.removeEventListener("pointerdown", stop, true);
+      frame.removeEventListener("keydown", stop, true);
+    }
+    function apply() {
+      if (!live) return;
+      node.scrollTop = target;
+      if (node.scrollTop === target) stop();
+    }
+    observer.observe(node, { childList: true, subtree: true });
+    frame.addEventListener("wheel", stop, true);
+    frame.addEventListener("pointerdown", stop, true);
+    frame.addEventListener("keydown", stop, true);
+    apply();
+    return { destroy: stop };
+  }
   // The field only exists while it is open, so mounting it is opening it, and
   // asking for it is asking to type in it. (`$state` is unavailable here: this
   // component already has a prop called `state`.)
@@ -104,9 +134,6 @@
     // A blinking caret keeps WebKit drawing; an idle empty field parks it.
     return { destroy: parkCaret(node) };
   };
-  onMount(() => {
-    content.scrollTop = state.scrollTop;
-  });
 </script>
 
 <section class="shared-tool" data-tool={tool} aria-label={meta.title()}>
@@ -184,6 +211,7 @@
     class:shared-tool-content-hosted={!scrolls}
     data-tauri-drag-region="false"
     bind:this={content}
+    use:restoreScroll
     onscroll={() => edit({ scrollTop: content.scrollTop })}
   >
     {#if children}{@render children()}{:else}<div class="shared-tool-empty">
