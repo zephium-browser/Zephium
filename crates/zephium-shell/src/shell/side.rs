@@ -248,7 +248,7 @@ impl Shell {
             });
         let top = div()
             .id("sidebar-top")
-            .h(px(44.))
+            .h(px(38.))
             .flex_none()
             .flex()
             .items_center()
@@ -269,6 +269,7 @@ impl Shell {
             .flex_wrap()
             .gap(px(6.))
             .px(px(EDGE))
+            .pt(space::S2)
             .pb(space::S5)
             .children(self.snap.apps.iter().map(|a| {
                 let site = crate::media::site(&a.url);

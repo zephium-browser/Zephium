@@ -611,7 +611,7 @@ impl Shell {
         let u = self.unfold.value().clamp(0., 1.2);
         let open_card = self.place.card();
         let working = (!over_page && !focused)
-            .then(|| self.running.as_ref())
+            .then_some(self.running.as_ref())
             .flatten()
             .and_then(|r| match &r.view.now {
                 super::answer::Now::Working(what) => Some((r.view.id, what.clone())),
@@ -728,7 +728,13 @@ impl Shell {
 
         // Open: the switch between searching and the agent, the modes, and
         // what the words could mean.
-        let can_ask = self.field.target == Target::New && self.store.product().is_some();
+        // The switch shows only when the words can go either way.
+        let can_ask = self.field.target == Target::New
+            && self
+                .field
+                .rows
+                .iter()
+                .any(|r| matches!(r.pick, Pick::Agent(_)));
         let switch = (focused && can_ask && !empty).then(|| {
             let modes = self.offers_modes().then(|| {
                 let now = self.field_mode(cx);
@@ -1176,7 +1182,7 @@ impl Shell {
 }
 
 /// Height of the field at rest.
-pub(super) const FIELD_H: f32 = 36.;
+pub(super) const FIELD_H: f32 = 38.;
 /// Height of one suggestion.
 const ROW_H: f32 = 34.;
 /// The curve where the field meets the top edge.

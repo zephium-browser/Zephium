@@ -544,7 +544,7 @@ impl Shell {
             div()
                 .absolute()
                 .left(px(lead))
-                .top(px(8.))
+                .top(px(4.))
                 .h(px(30.))
                 .pl(px(2.))
                 .pr(space::S4)
