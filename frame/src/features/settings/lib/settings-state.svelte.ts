@@ -54,7 +54,15 @@ export function handleNativeSection(id: string) {
     (section === "connections" || section.startsWith("connections."))
   ) {
     const service = section.slice("connections.".length);
-    select("mcp", service ? `connection.${decodeURIComponent(service).toLowerCase()}` : null);
+    let target: string | null = null;
+    if (service) {
+      try {
+        target = `connection.${decodeURIComponent(service).toLowerCase()}`;
+      } catch {
+        // A malformed service name still opens the Connections page.
+      }
+    }
+    select("mcp", target);
     return;
   }
   if (id.startsWith("settings.section.") && (PAGES as readonly string[]).includes(section))
