@@ -779,7 +779,10 @@ fn a_first_run_names_its_work_from_its_finish() {
     fact.validate(&plan, revision).unwrap();
     let wire = serde_json::to_value(&fact).unwrap();
     assert_eq!(wire["title"], "Conference trip from Dublin");
-    assert_eq!(wire["steps"][0]["kind"]["title"], "Conference trip from Dublin");
+    assert_eq!(
+        wire["steps"][0]["kind"]["title"],
+        "Conference trip from Dublin"
+    );
     let (_, mut unnamed, _) = lead_execution();
     unnamed.steps.push(finish(None));
     unnamed.refresh_accounts();

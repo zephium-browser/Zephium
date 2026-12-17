@@ -1618,7 +1618,10 @@ mod tests {
         let kind = RuntimeGenerationKind::RawPrivate;
         let runtime = RuntimeGeneration::prepare(&generations, kind, &NoLeftovers).unwrap();
         assert!(fs::remove_file(generations.join(LEASE_FILE)).is_err());
-        runtime.cleanup_ticket().cleanup_after_proven_exit().unwrap();
+        runtime
+            .cleanup_ticket()
+            .cleanup_after_proven_exit()
+            .unwrap();
 
         let next = RuntimeGeneration::prepare(&generations, kind, &NoLeftovers).unwrap();
         next.cleanup_ticket().cleanup_after_proven_exit().unwrap();
