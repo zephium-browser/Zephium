@@ -39,7 +39,13 @@ pub fn install(appearance: Appearance, cx: &mut App) {
         theme.radius_lg = radius::LG;
         theme.shadow = true;
         let c = &mut theme.colors;
-        c.background = p.ground;
+        // Over the system material the window surface stays clear; every
+        // region paints its own ground.
+        c.background = if material {
+            gpui::transparent_black()
+        } else {
+            p.ground
+        };
         c.foreground = p.ink;
         c.border = p.line;
         c.input = p.line_strong;
@@ -109,4 +115,12 @@ pub fn set_material(material: bool, cx: &mut App) {
         .unwrap_or_else(|| Look::new(Appearance::Light));
     look.material = material;
     cx.set_global(look);
+    let ground = look.palette.ground;
+    Theme::update(cx, |theme| {
+        theme.colors.background = if material {
+            gpui::transparent_black()
+        } else {
+            ground
+        };
+    });
 }

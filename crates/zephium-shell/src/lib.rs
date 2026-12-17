@@ -2,6 +2,7 @@
 //! It reads its data and asks for every change through [`model::Store`], and
 //! shows pages through [`pages::Pages`].
 
+pub mod material;
 pub mod media;
 pub mod model;
 pub mod motion;

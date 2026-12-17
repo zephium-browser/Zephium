@@ -592,3 +592,16 @@ impl ActiveLook for App {
             .unwrap_or_else(|| Look::new(Appearance::Light))
     }
 }
+
+/// Colours that belong to the platform, not to Zephium.
+pub mod platform {
+    use gpui::Rgba;
+
+    /// The close button of a Windows caption under the pointer.
+    pub const CLOSE_HOVER: Rgba = Rgba {
+        r: 0xc4 as f32 / 255.,
+        g: 0x2b as f32 / 255.,
+        b: 0x1c as f32 / 255.,
+        a: 1.,
+    };
+}

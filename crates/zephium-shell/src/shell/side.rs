@@ -601,7 +601,7 @@ impl Shell {
             .h_full()
             .w(px(SIDEBAR * self.sidebar.value()))
             .overflow_hidden()
-            .bg(p.chrome)
+            .bg(self.look.sidebar())
             .child(inner)
             .into_any_element()
     }

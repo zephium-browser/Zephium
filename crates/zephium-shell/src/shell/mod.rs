@@ -269,6 +269,7 @@ pub struct Shell {
     side: SideState,
     sidebar: Spring,
     dock: Spring,
+    material: Option<crate::material::Material>,
     top: Spring,
     place: Place,
     waiting: Option<(Move, CardId, Task<()>)>,
@@ -431,6 +432,7 @@ impl Shell {
             side,
             sidebar: Spring::new(1.),
             dock: Spring::new(if empty { 0. } else { 1. }),
+            material: None,
             top: Spring::new(0.),
             place: Place::Canvas,
             waiting: None,
@@ -473,6 +475,12 @@ impl Shell {
             shell.field.focus(window, cx);
         }
         shell
+    }
+
+    /// Lays the window's material under the sidebar. The look must already
+    /// say whether it is active.
+    pub fn set_material(&mut self, material: crate::material::Material) {
+        self.material = Some(material);
     }
 
     /// The look changed: light, dark or reduced motion.

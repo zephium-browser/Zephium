@@ -38,6 +38,9 @@ impl Render for Shell {
         self.size = (vw, vh);
         let side_w = SIDEBAR * self.sidebar.value();
         let (cw, ch) = (vw - side_w, vh);
+        if let Some(material) = &mut self.material {
+            material.frame(side_w, p.ground);
+        }
         {
             let mut b = self.board.borrow_mut();
             b.doc_width = (vw - SIDEBAR * self.sidebar.target()).max(320.);
@@ -266,7 +269,7 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .size_full()
             .flex()
-            .bg(p.chrome)
+            .when(!look.material, |el| el.bg(p.chrome))
             .font_family(zephium_ui::look::text::family())
             .text_color(p.ink)
             .on_action(
@@ -744,7 +747,7 @@ fn caption_buttons(window: &Window, look: &zephium_ui::Look) -> AnyElement {
                   area: WindowControlArea,
                   close: bool|
      -> Stateful<gpui::Div> {
-        let danger = gpui::rgb(0xc42b1c);
+        let danger = zephium_ui::look::platform::CLOSE_HOVER;
         div()
             .id(id)
             .w(px(46.))
@@ -759,13 +762,14 @@ fn caption_buttons(window: &Window, look: &zephium_ui::Look) -> AnyElement {
                     el.hover(move |s| s.bg(danger))
                 } else {
                     el.hover(move |s| s.bg(p.hover))
+                        .active(move |s| s.bg(p.press))
                 }
             })
             .child(
                 gpui::svg()
                     .path(icon.path())
-                    .size(px(14.))
-                    .text_color(p.ink_soft)
+                    .size(px(12.))
+                    .text_color(p.ink)
                     .when(close, |el| {
                         el.group_hover(id, |s| s.text_color(gpui::white()))
                     }),
