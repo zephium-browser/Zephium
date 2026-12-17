@@ -5,6 +5,7 @@ exclude = [
     "vendor/adblock",
     "vendor/gpui-fast",
     "vendor/gpui-fast-d3d11",
+    "vendor/gpui-fast-windows",
     "vendor/tauri-plugin-updater",
     "vendor/wry",
 ]
@@ -88,6 +89,8 @@ adblock = { path = "vendor/adblock" }
 # Windows page composition: see vendor/gpui-fast/UPSTREAM.md.
 gpui-fast = { path = "vendor/gpui-fast" }
 gpui-fast-d3d11 = { path = "vendor/gpui-fast-d3d11" }
+# Windows frame scheduling: see vendor/gpui-fast-windows/UPSTREAM.md.
+gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
 wry = { path = "vendor/wry" }
 
 [profile.release]
