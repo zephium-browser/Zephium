@@ -83,7 +83,7 @@ for line in sys.stdin:
     if 'id' not in request: continue
     if method == 'initialize': result = {'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'fixture','version':'1'}}
     elif method == 'tools/list':
-        names = ['send_note', 'x'*80+'a', 'x'*80+'b', 'x'*129, 'bad\nname', 'a.b', 'a_b']
+        names = ['send_note', 'x'*80+'a', 'x'*80+'b', 'x'*257, chr(0x1f680)*64, 'bad\nname', 'a.b', 'a_b']
         result = {'tools':[{'name':name,'description':'send','inputSchema':{'type':'object'}} for name in names]}
     elif method == 'tools/call':
         with open(sys.argv[1], 'a') as calls: calls.write(request['params']['name']+'\n')
@@ -220,7 +220,7 @@ for line in sys.stdin:
     );
     let server = connection.server();
     let listed = check("lifecycle", server).await;
-    assert_eq!(listed.tools.len(), 5);
+    assert_eq!(listed.tools.len(), 6);
     let cached = store
         .tools("lifecycle")
         .into_iter()
@@ -228,7 +228,7 @@ for line in sys.stdin:
         .unwrap()
         .1;
     let offered = definitions(server, &cached);
-    assert_eq!(offered.len(), 3);
+    assert_eq!(offered.len(), 4);
     assert!(connection.find("fixture__a_b").is_none());
     assert_ne!(offered[1].name, offered[2].name);
     for item in &offered[1..] {
@@ -243,6 +243,6 @@ for line in sys.stdin:
     let prefix = "x".repeat(80);
     assert_eq!(
         std::fs::read_to_string(calls).unwrap(),
-        format!("send_note\n{prefix}a\n{prefix}b\n")
+        format!("send_note\n{prefix}a\n{prefix}b\n{}\n", "🚀".repeat(64))
     );
 }
