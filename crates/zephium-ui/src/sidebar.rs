@@ -17,9 +17,9 @@ use crate::look::{radius, size, space, text, ActiveLook, Elevation, Look, Palett
 use crate::style::TextStyled;
 
 /// Height of one sidebar row.
-pub const ROW: Pixels = px(26.);
+pub const ROW: Pixels = size::ROW;
 /// Side of an app tile.
-pub const TILE: Pixels = px(30.);
+pub const TILE: Pixels = px(28.);
 
 /// How a row relates to where you are. Only one row is ever `Selected`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,7 +91,7 @@ impl SideRow {
         let lead = if let Some(expanded) = self.fold {
             Some(
                 div()
-                    .size(px(14.))
+                    .size(size::ICON)
                     .flex()
                     .flex_none()
                     .items_center()
@@ -102,13 +102,20 @@ impl SideRow {
                         } else {
                             IconName::ArrowRight
                         })
-                        .size(px(12.))
+                        .size(size::ICON_SM - px(2.))
                         .color(p.ink_faint),
                     )
                     .into_any_element(),
             )
         } else {
-            self.glyph.map(|g| g.render(px(14.), glyph_color))
+            self.glyph.map(|g| g.render(size::ICON, glyph_color))
+        };
+        // Selection is a quiet fill that reads on the material and on the
+        // opaque sidebar alike; no raised card inside a list.
+        let fill = if look.is_dark() {
+            gpui::white().opacity(0.1)
+        } else {
+            p.ink.opacity(0.075)
         };
         div()
             .id(self.id)
@@ -122,22 +129,21 @@ impl SideRow {
             .gap(space::S4)
             .h(ROW)
             .pl(space::S4 + self.indent)
-            .pr(space::S4)
+            .pr(space::S3)
             .rounded(radius::SM + px(1.))
-            .text_step(text::SMALL)
+            .text_step(text::UI)
             .text_color(if strong { p.ink } else { p.ink_soft })
             .cursor_pointer()
             .map(|el| {
                 if selected {
-                    el.bg(if look.is_dark() { p.raised } else { p.surface })
-                        .shadow(look.depth(Elevation::Rest))
-                        .medium()
+                    el.bg(fill).medium()
                 } else {
                     let hover = p.hover;
                     el.when(strong, |el| el.medium())
-                        .hover(move |s| s.bg(hover))
+                        .hover(move |s| s.bg(hover).text_color(p.ink))
                 }
             })
+            .active(move |s| s.bg(p.press))
             .children(lead)
             .child(match self.editor {
                 Some(editor) => div().flex_1().min_w_0().child(editor),
@@ -206,10 +212,10 @@ pub fn space_title(id: impl Into<ElementId>, name: SharedString, look: &Look) ->
 pub fn section_title(title: impl Into<SharedString>, p: &Palette) -> Div {
     div()
         .px(space::S4)
-        .h(px(22.))
+        .h(size::ROW - px(2.))
         .flex()
         .items_center()
-        .text_step(text::MICRO)
+        .text_step(text::SMALL)
         .medium()
         .text_color(p.ink_faint)
         .child(title.into())
@@ -219,7 +225,7 @@ pub fn section_title(title: impl Into<SharedString>, p: &Palette) -> Div {
 pub fn row_count(n: usize, p: &Palette) -> Div {
     div()
         .flex_none()
-        .text_step(text::MICRO)
+        .text_step(text::SMALL)
         .text_color(p.ink_faint)
         .child(n.to_string())
 }

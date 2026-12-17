@@ -9,9 +9,10 @@ use gpui::{
     Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use zephium_ui::look::{radius, space, text, Elevation};
+use zephium_ui::activity::{AgentState, StateDot};
+use zephium_ui::look::{radius, size, space, text, Elevation};
 use zephium_ui::style::TextStyled;
-use zephium_ui::{Glyph, Icon, IconName};
+use zephium_ui::{Glyph, Icon, IconName, Keys};
 
 use super::search::Mode;
 use super::{Place, SearchAsked, Shell};
@@ -56,12 +57,15 @@ pub struct FieldState {
     pub shown: bool,
     /// The search mode chosen with Tab, over the one the words suggest.
     pub mode: Option<Mode>,
+    /// Searching or the agent, when chosen over what the words suggest.
+    pub agent: Option<bool>,
+    /// The working agent's run, opened from the field.
+    pub run_open: bool,
 }
 
 impl FieldState {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>, subs: &mut Vec<Subscription>) -> Self {
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search or type an address"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search, open or ask"));
         subs.push(cx.subscribe_in(&input, window, Shell::field_event));
         Self {
             input,
@@ -71,6 +75,8 @@ impl FieldState {
             tile: None,
             shown: false,
             mode: None,
+            agent: None,
+            run_open: false,
         }
     }
 
@@ -92,6 +98,7 @@ impl FieldState {
         self.highlight = 0;
         self.tile = None;
         self.mode = None;
+        self.agent = None;
         self.target = Target::New;
         if !self.text(cx).is_empty() {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -359,6 +366,19 @@ impl Shell {
                 });
             }
         }
+        // The switch puts searching or the agent first, over the guess.
+        if let Some(agent) = self.field.agent
+            && let Some(i) = rows.iter().position(|r| {
+                if agent {
+                    matches!(r.pick, Pick::Agent(_))
+                } else {
+                    matches!(r.pick, Pick::Search { .. })
+                }
+            })
+        {
+            let row = rows.remove(i);
+            rows.insert(0, row);
+        }
         self.field.rows = rows;
         self.field.highlight = 0;
         cx.notify();
@@ -514,18 +534,44 @@ impl Shell {
                 return;
             }
         }
-        if key == "tab" && self.offers_modes() {
-            let now = self.field_mode(cx);
-            let i = Mode::ALL.iter().position(|m| *m == now).unwrap_or(0);
-            let step = if e.keystroke.modifiers.shift {
-                Mode::ALL.len() - 1
+        let agent_row = self
+            .field
+            .rows
+            .iter()
+            .any(|r| matches!(r.pick, Pick::Agent(_)));
+        if key == "tab" && (self.offers_modes() || agent_row) {
+            // Tab walks the search modes, then the agent, and around.
+            let back = e.keystroke.modifiers.shift;
+            let on_agent = matches!(
+                self.field.rows.first(),
+                Some(Row {
+                    pick: Pick::Agent(_),
+                    ..
+                })
+            );
+            let modes: &[Mode] = if self.offers_modes() || on_agent && self.draw_searches {
+                &Mode::ALL
             } else {
-                1
+                &[]
             };
-            self.field.mode = Some(Mode::ALL[(i + step) % Mode::ALL.len()]);
-            self.field.highlight = 0;
+            let count = modes.len() + 1;
+            let at = if on_agent {
+                modes.len()
+            } else {
+                let now = self.field_mode(cx);
+                modes.iter().position(|m| *m == now).unwrap_or(0)
+            };
+            let next = (at + if back { count - 1 } else { 1 }) % count;
+            if next == modes.len() && agent_row {
+                self.field.agent = Some(true);
+            } else {
+                self.field.agent = Some(false);
+                if let Some(m) = modes.get(next) {
+                    self.field.mode = Some(*m);
+                }
+            }
+            self.suggest(cx);
             cx.stop_propagation();
-            cx.notify();
             return;
         }
         match key {
@@ -547,7 +593,9 @@ impl Shell {
         cx.notify();
     }
 
-    /// The field and its suggestions, placed in the content area of `w` by `h`.
+    /// The field: a piece joined to the top edge of the content, the same in
+    /// every place. It opens downward into the switch, modes and suggestions;
+    /// while an agent works it says what it is doing.
     pub(super) fn render_field(
         &mut self,
         w: f32,
@@ -558,168 +606,285 @@ impl Shell {
         let look = self.look;
         let p = look.palette;
         let over_page = self.place != Place::Canvas;
-        if over_page && !self.field.shown {
-            return None;
-        }
-        // Leaving the middle goes in order: the date and tiles leave first,
-        // then the field travels, then the new card appears.
-        let raw = if over_page {
-            1.
-        } else {
-            self.dock.value().clamp(0., 1.)
-        };
-        let d = if over_page || self.dock.target() < 0.5 {
-            raw
-        } else {
-            ((raw - 0.18) / 0.62).clamp(0., 1.)
-        };
-        let leaving = if self.dock.target() < 0.5 {
-            1. - raw
-        } else {
-            (1. - raw / 0.2).clamp(0., 1.)
-        };
         let focused = self.field.focused(window, cx);
-        let width = if over_page {
-            (w - 48.).min(620.)
-        } else {
-            (w - 48.).min(lerp(600., 520., d))
-        };
-        let height = lerp(54., 44., d);
-        let x = (w - width) / 2.;
-        let y = if over_page {
-            6.
-        } else {
-            lerp(h * 0.4 - height / 2., h - height - 22., d)
-        };
-        let below = over_page || d < 0.5;
         let empty = self.field.text(cx).is_empty();
-        let corner = px(lerp(16., 14., d));
+        let u = self.unfold.value().clamp(0., 1.2);
+        let open_card = self.place.card();
+        let working = (!over_page && !focused)
+            .then(|| self.running.as_ref())
+            .flatten()
+            .and_then(|r| match &r.view.now {
+                super::answer::Now::Working(what) => Some((r.view.id, what.clone())),
+                _ => None,
+            });
+
+        // Width: compact at rest, wider open, never under the window's buttons.
+        let tools = if over_page { 300. } else { 120. };
+        let rest_w = (w - tools * 2.).clamp(260., if over_page { 560. } else { 480. });
+        let open_w = (w - 48.).clamp(260., 640.);
+        let width = lerp(rest_w, open_w, u.min(1.));
+        let x = ((w - width) / 2.).round();
+        let height = FIELD_H;
         let shortcut: SharedString = if cfg!(target_os = "macos") {
             "⌘L"
         } else {
             "Ctrl L"
         }
         .into();
+        let agent_first = matches!(
+            self.field.rows.first(),
+            Some(Row {
+                pick: Pick::Agent(_),
+                ..
+            })
+        );
 
+        // What the piece says at rest: the open card's address, the agent's
+        // work, or the place to type.
+        let address = (over_page && !focused)
+            .then(|| open_card.and_then(|id| self.address_of(id)))
+            .flatten();
         let bar = div()
+            .relative()
             .flex()
             .items_center()
             .gap(space::S4)
             .h(px(height))
-            .pl(px(lerp(20., 16., d)))
-            .pr(space::S4)
-            .child(
-                Icon::new(IconName::Search)
-                    .size(px(lerp(18., 16., d)))
-                    .color(if focused { p.ink_soft } else { p.ink_faint }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(if focused || over_page {
-                        p.ink
-                    } else {
-                        p.ink_soft
-                    })
-                    .child(
-                        Input::new(&self.field.input)
-                            .appearance(false)
-                            .px_0()
-                            .py_0()
-                            .h(px(26.))
-                            .text_size(px(lerp(17., 14.5, d))),
-                    ),
-            )
-            // Words left behind stay, quiet, with a way to clear them.
-            .when(!focused && !empty && !over_page, |el| {
-                el.child(
-                    zephium_ui::Button::icon("field-clear", IconName::Cancel, "Clear")
-                        .size(zephium_ui::ButtonSize::Small)
-                        .on_click({
-                            let shell = cx.entity().downgrade();
-                            move |window, cx| {
-                                let _ = shell.update(cx, |this, cx| {
-                                    this.field.close(window, cx);
-                                    cx.notify();
-                                });
-                            }
+            .pl(space::S5)
+            .pr(space::S3)
+            .map(|el| {
+                if let Some((glyph, address)) = address {
+                    el.justify_center()
+                        .cursor_text()
+                        .child(glyph.render(px(14.), p.ink_soft))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .one_line()
+                                .text_step(text::UI)
+                                .text_color(p.ink_soft)
+                                .child(address),
+                        )
+                } else if let Some((_, what)) = working.clone() {
+                    el.cursor_pointer()
+                        .child(StateDot::new(AgentState::Working))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .one_line()
+                                .text_step(text::UI)
+                                .medium()
+                                .text_color(p.ink)
+                                .child(what),
+                        )
+                        .child(
+                            Icon::new(IconName::ArrowDown)
+                                .size(px(12.))
+                                .color(p.ink_faint),
+                        )
+                } else {
+                    el.child(
+                        Icon::new(if agent_first {
+                            IconName::Sparkles
+                        } else {
+                            IconName::Search
+                        })
+                        .size(size::ICON)
+                        .color(if focused {
+                            p.ink_soft
+                        } else {
+                            p.ink_faint
                         }),
-                )
-            })
-            .when(!focused && empty && d > 0.5, |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .text_step(text::MICRO)
-                        .text_color(p.ink_faint)
-                        .child(shortcut),
-                )
+                    )
+                    .child(
+                        div().flex_1().min_w_0().text_color(p.ink).child(
+                            Input::new(&self.field.input)
+                                .appearance(false)
+                                .px_0()
+                                .py_0()
+                                .h(px(22.))
+                                .text_size(text::BODY.size),
+                        ),
+                    )
+                    .when(!focused && !empty, |el| {
+                        el.child(
+                            zephium_ui::Button::icon("field-clear", IconName::Cancel, "Clear")
+                                .size(zephium_ui::ButtonSize::Small)
+                                .on_click({
+                                    let shell = cx.entity().downgrade();
+                                    move |window, cx| {
+                                        let _ = shell.update(cx, |this, cx| {
+                                            this.field.close(window, cx);
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
+                        )
+                    })
+                    .when(!focused && empty, |el| el.child(Keys(shortcut.clone())))
+                }
             });
 
-        let modes = self.offers_modes().then(|| {
-            let now = self.field_mode(cx);
+        // Open: the switch between searching and the agent, the modes, and
+        // what the words could mean.
+        let can_ask = self.field.target == Target::New && self.store.product().is_some();
+        let switch = (focused && can_ask && !empty).then(|| {
+            let modes = self.offers_modes().then(|| {
+                let now = self.field_mode(cx);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .children(Mode::ALL.iter().map(|m| {
+                        let on = *m == now;
+                        let m = *m;
+                        div()
+                            .id(SharedString::from(format!("mode-{}", m.name())))
+                            .role(gpui::Role::RadioButton)
+                            .aria_label(SharedString::from(m.name()))
+                            .aria_selected(on)
+                            .h(px(24.))
+                            .px(space::S4)
+                            .flex()
+                            .items_center()
+                            .rounded(radius::FULL)
+                            .text_step(text::SMALL)
+                            .cursor_pointer()
+                            .when(on, |el| el.bg(p.selected).text_color(p.ink).medium())
+                            .when(!on, |el| {
+                                el.text_color(p.ink_faint)
+                                    .hover(move |s| s.bg(p.hover).text_color(p.ink_soft))
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.field.mode = Some(m);
+                                    this.field.agent = Some(false);
+                                    this.suggest(cx);
+                                }),
+                            )
+                            .child(m.name())
+                    }))
+            });
+            let side = |id: &'static str, icon: IconName, name: &'static str, on: bool, agent| {
+                div()
+                    .id(id)
+                    .role(gpui::Role::RadioButton)
+                    .aria_label(name)
+                    .aria_selected(on)
+                    .h(px(24.))
+                    .px(space::S4)
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .rounded(radius::SM)
+                    .text_step(text::SMALL)
+                    .medium()
+                    .cursor_pointer()
+                    .map(|el| {
+                        if on {
+                            el.bg(if look.is_dark() { p.raised } else { p.surface })
+                                .shadow(look.depth(Elevation::Rest))
+                                .text_color(p.ink)
+                        } else {
+                            el.text_color(p.ink_soft)
+                                .hover(move |s| s.text_color(p.ink))
+                        }
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.field.agent = Some(agent);
+                            this.suggest(cx);
+                        }),
+                    )
+                    .child(Icon::new(icon).size(size::ICON_SM).color(if on {
+                        if agent {
+                            p.alive
+                        } else {
+                            p.ink
+                        }
+                    } else {
+                        p.ink_faint
+                    }))
+                    .child(name)
+            };
             div()
                 .flex()
                 .items_center()
-                .gap(px(1.))
+                .gap(space::S4)
                 .px(space::S3)
                 .pt(space::S2)
-                .children(Mode::ALL.iter().map(|m| {
-                    let on = *m == now;
-                    let m = *m;
+                .pb(space::S3)
+                .child(
                     div()
-                        .id(SharedString::from(format!("mode-{}", m.name())))
-                        .role(gpui::Role::RadioButton)
-                        .aria_label(SharedString::from(m.name()))
-                        .aria_selected(on)
-                        .h(px(24.))
-                        .px(space::S3)
+                        .flex_none()
                         .flex()
-                        .items_center()
-                        .rounded(radius::FULL)
-                        .text_step(text::SMALL)
-                        .cursor_pointer()
-                        .when(on, |el| {
-                            el.bg(p.selected)
-                                .text_color(p.ink)
-                                .font_weight(FontWeight::MEDIUM)
+                        .p(px(2.))
+                        .gap(px(2.))
+                        .rounded(radius::SM + px(2.))
+                        .bg(if look.is_dark() {
+                            p.sunken
+                        } else {
+                            p.press.opacity(0.7)
                         })
-                        .when(!on, |el| {
-                            el.text_color(p.ink_faint)
-                                .hover(move |s| s.bg(p.hover).text_color(p.ink_soft))
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.field.mode = Some(m);
-                            cx.notify();
-                        }))
-                        .child(m.name())
-                }))
+                        .child(side(
+                            "as-search",
+                            IconName::Search,
+                            "Search",
+                            !agent_first,
+                            false,
+                        ))
+                        .child(side(
+                            "as-agent",
+                            IconName::Sparkles,
+                            "Agent",
+                            agent_first,
+                            true,
+                        )),
+                )
+                .when(!agent_first, |el| el.children(modes))
+                .when(agent_first, |el| {
+                    el.child(
+                        div()
+                            .min_w_0()
+                            .one_line()
+                            .text_step(text::SMALL)
+                            .text_color(p.ink_faint)
+                            .child("Works in this workspace. Asks before anything it cannot undo."),
+                    )
+                })
         });
         let search_detail: Option<SharedString> = self
             .offers_modes()
             .then(|| format!("Search {}", self.field_mode(cx).name().to_lowercase()).into());
-        let rows = (!self.field.rows.is_empty()).then(|| {
+        let rows = (focused && !self.field.rows.is_empty()).then(|| {
             div()
                 .flex()
                 .flex_col()
-                .p(space::S2)
-                .when(below, |el| el.border_t_1())
-                .when(!below, |el| el.border_b_1())
-                .border_color(p.line)
-                .children(modes)
+                .gap(px(1.))
+                .px(space::S2)
+                .pb(space::S2)
                 .children(self.field.rows.iter().enumerate().map(|(i, row)| {
                     let lit = i == self.field.highlight;
                     let pick = row.pick.clone();
+                    let agent = matches!(row.pick, Pick::Agent(_));
                     div()
                         .id(("pick", i))
+                        .role(gpui::Role::ListBoxOption)
+                        .aria_label(row.title.clone())
+                        .aria_selected(lit)
                         .flex()
                         .items_center()
                         .gap(space::S4)
-                        .h(px(34.))
+                        .h(px(ROW_H))
                         .px(space::S4)
                         .rounded(radius::MD)
-                        .when(lit, |el| el.bg(p.hover))
+                        .when(lit, |el| el.bg(p.selected))
+                        .when(!lit, |el| el.hover(move |s| s.bg(p.hover)))
                         .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
@@ -728,7 +893,11 @@ impl Shell {
                                 this.pick(pick.clone(), window, cx);
                             }),
                         )
-                        .child(row.glyph.clone().render(px(16.), p.ink_soft))
+                        .child(
+                            row.glyph
+                                .clone()
+                                .render(size::ICON, if agent { p.alive } else { p.ink_soft }),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -736,7 +905,7 @@ impl Shell {
                                 .one_line()
                                 .text_step(text::UI)
                                 .text_color(p.ink)
-                                .when(lit, |el| el.font_weight(FontWeight::MEDIUM))
+                                .when(lit, |el| el.medium())
                                 .child(row.title.clone()),
                         )
                         .child(
@@ -749,64 +918,201 @@ impl Shell {
                                     _ => row.detail.clone(),
                                 }),
                         )
+                        .when(lit, |el| el.child(Keys("↵".into())))
                 }))
         });
-        let n = rows.as_ref().map_or(0, |_| self.field.rows.len());
+
+        // The run, opened from its status: what was asked, what it does now,
+        // and a way to stop it.
+        let run = (self.field.run_open && working.is_some() && !focused).then(|| {
+            let (id, what) = working.clone().unwrap_or_default();
+            let asked = self
+                .running
+                .as_ref()
+                .map(|r| r.view.asked.clone())
+                .unwrap_or_default();
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::S3)
+                .px(space::S5)
+                .pt(space::S2)
+                .pb(space::S5)
+                .child(
+                    div()
+                        .text_step(text::SMALL)
+                        .text_color(p.ink_faint)
+                        .child("You asked"),
+                )
+                .child(
+                    div()
+                        .text_step(text::BODY)
+                        .text_color(p.ink)
+                        .line_clamp(3)
+                        .child(asked),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::S4)
+                        .pt(space::S2)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(space::S2)
+                                .min_w_0()
+                                .child(StateDot::new(AgentState::Working))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .one_line()
+                                        .text_step(text::SMALL)
+                                        .text_color(p.ink_soft)
+                                        .child(what),
+                                ),
+                        )
+                        .child(
+                            zephium_ui::Button::new("field-stop", "Stop")
+                                .leading(IconName::Stop)
+                                .size(zephium_ui::ButtonSize::Small)
+                                .kind(zephium_ui::ButtonKind::Secondary)
+                                .on_click({
+                                    let shell = cx.entity().downgrade();
+                                    move |window, cx| {
+                                        let _ = shell.update(cx, |this, cx| {
+                                            this.field.run_open = false;
+                                            this.run_intent(
+                                                super::answer::RunIntent::Stop(id),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }),
+                        ),
+                )
+        });
+        let has_rows = rows.is_some();
+        let has_run = run.is_some();
+        let has_switch = switch.is_some();
+        let opened = has_rows || has_run || has_switch;
+        let n = if has_rows { self.field.rows.len() } else { 0 };
         let total = height
-            + if n > 0 { n as f32 * 34. + 9. } else { 0. }
-            + if n > 0 && self.offers_modes() {
-                28.
+            + if has_switch { 34. } else { 0. }
+            + if has_rows {
+                n as f32 * (ROW_H + 1.) + 8.
+            } else {
+                0.
+            }
+            + if has_run { 150. } else { 0. }
+            + if opened && !has_switch && has_rows {
+                4.
             } else {
                 0.
             };
-        let top = if below { y } else { y - (total - height) };
 
-        let panel = div()
+        let fill = if look.is_dark() { p.raised } else { p.surface };
+        let edge = if look.is_dark() {
+            p.line_strong
+        } else {
+            p.ink.opacity(0.1)
+        };
+        let lifted = focused || opened;
+        let quiet = over_page && !lifted;
+        let shape = gpui::canvas(
+            |_, _, _| {},
+            move |b, _, window, _| {
+                let radius = if opened { RADIUS_OPEN } else { RADIUS };
+                let body = gpui::Bounds::new(
+                    gpui::point(b.origin.x, b.origin.y - px(radius)),
+                    gpui::size(b.size.width, b.size.height + px(radius)),
+                );
+                let depth = look.depth(if lifted {
+                    Elevation::Float
+                } else if quiet {
+                    Elevation::Rest
+                } else {
+                    Elevation::Lifted
+                });
+                super::paint::shadows(window, body, px(radius), &depth);
+                let outline = notch(b, radius, false);
+                if let Some(path) = outline {
+                    window.paint_path(path, fill);
+                }
+                if let Some(path) = notch(b, radius, true) {
+                    window.paint_path(path, edge);
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+
+        let piece = div()
             .id("field")
             .key_context("Field")
             .absolute()
             .left(px(x))
-            .top(px(top))
+            .top_0()
             .w(px(width))
             .flex()
             .flex_col()
-            .rounded(corner)
-            .bg(if look.is_dark() { p.raised } else { p.surface })
-            .border_1()
-            .border_color(if look.is_dark() {
-                p.line
-            } else {
-                p.line_strong.opacity(0.6)
-            })
-            .shadow(look.depth(if focused || d < 0.5 {
-                Elevation::Float
-            } else {
-                Elevation::Lifted
-            }))
             .occlude()
+            .child(shape)
             .capture_key_down(cx.listener(Self::field_key))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    if !this.field.focused(window, cx) {
+                cx.listener(move |this, _, window, cx| {
+                    if this.place != Place::Canvas && !this.field.focused(window, cx) {
+                        this.edit_field(window, cx);
+                    } else if working.is_some() && !this.field.focused(window, cx) {
+                        this.field.run_open = !this.field.run_open;
+                        cx.notify();
+                    } else if !this.field.focused(window, cx) {
                         this.field.focus(window, cx);
                     }
                 }),
             )
-            .map(|el| {
-                if below {
-                    el.child(bar).children(rows)
-                } else {
-                    el.children(rows).child(bar)
-                }
-            });
+            .child(bar)
+            .when(opened, |el| {
+                el.child(div().mx(space::S5).mb(space::S2).h(px(1.)).bg(p.line))
+            })
+            .children(switch)
+            .children(rows)
+            .children(run);
 
-        let mut layer = div().absolute().top_0().left_0().size_full().child(panel);
-        // The date and tiles stay where they were and fade, never riding
-        // along with the field across a card.
-        let rest_y = h * 0.4 - 54. / 2.;
+        let mut layer = div().absolute().top_0().left_0().size_full().child(piece);
+        // An empty workspace says where you are and offers a start, in the
+        // middle of the canvas; it fades when the first card arrives.
+        let leaving = 1. - self.dock.value().clamp(0., 1.);
+        if leaving > 0.01 && !over_page {
+            layer = layer.child(self.welcome(w, h, leaving, empty, cx));
+        }
+        let shoulder = SHOULDER;
+        let bounds = gpui::Bounds::new(
+            gpui::point(px(x - shoulder), px(0.)),
+            gpui::size(px(width + shoulder * 2.), px(total)),
+        );
+        Some((layer.into_any_element(), bounds))
+    }
+
+    /// What an empty workspace shows in the middle of its canvas.
+    fn welcome(
+        &self,
+        w: f32,
+        h: f32,
+        fade: f32,
+        empty: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.look.palette;
         let rest_w = (w - 48.).min(600.);
         let rest_x = (w - rest_w) / 2.;
+        let rest_y = (h * 0.36).max(120.);
         // Today is named by its date; any other empty workspace by its name.
         let named = self
             .snap
@@ -814,58 +1120,109 @@ impl Shell {
             .as_ref()
             .filter(|c| c.workspace.day.is_none())
             .map(|c| c.workspace.title().to_owned());
-        if leaving > 0. && !over_page {
-            let fade = leaving;
-            let today = named.clone().unwrap_or_else(today_line);
-            layer = layer.child(
-                div()
-                    .absolute()
-                    .left(px(rest_x))
-                    .w(px(rest_w))
-                    .top(px(rest_y - 40.))
-                    .flex()
-                    .justify_center()
-                    .opacity(fade)
-                    .text_size(px(if named.is_some() { 20. } else { 15. }))
-                    .font_weight(if named.is_some() {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(if named.is_some() { p.ink } else { p.ink_soft })
-                    .child(today),
-            );
-        }
-        if leaving > 0. && !over_page && empty {
+        let title = named.clone().unwrap_or_else(today_line);
+        let mut layer = div().absolute().top_0().left_0().size_full().child(
+            div()
+                .absolute()
+                .left(px(rest_x))
+                .w(px(rest_w))
+                .top(px(rest_y - 44.))
+                .flex()
+                .justify_center()
+                .opacity(fade)
+                .text_size(text::HEADLINE.size)
+                .line_height(text::HEADLINE.line)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.ink)
+                .child(title),
+        );
+        if empty {
             let list = if named.is_some() {
                 vec![]
             } else {
                 self.continue_list()
             };
-            if !list.is_empty() {
-                layer = layer.child(self.continue_tiles(
-                    &list,
-                    rest_x,
-                    rest_w,
-                    rest_y + 54. + 36.,
-                    leaving,
-                    cx,
-                ));
+            layer = if list.is_empty() {
+                layer.child(self.starters(named.as_deref(), (rest_x, rest_w, rest_y), fade, cx))
             } else {
-                layer = layer.child(self.starters(
-                    named.as_deref(),
-                    (rest_x, rest_w, rest_y + 54. + 24.),
-                    leaving,
-                    cx,
-                ));
-            }
+                layer.child(self.continue_tiles(&list, rest_x, rest_w, rest_y + 8., fade, cx))
+            };
         }
-        let bounds = gpui::Bounds::new(
-            gpui::point(px(x), px(top)),
-            gpui::size(px(width), px(total)),
-        );
-        Some((layer.into_any_element(), bounds))
+        layer.into_any_element()
     }
+
+    /// The open card's mark and address, as the field shows it at rest.
+    fn address_of(&self, id: CardId) -> Option<(Glyph, SharedString)> {
+        let card = self.card(id)?;
+        let page = matches!(card.kind, CardKind::Page(_));
+        let b = self.board.borrow();
+        let site = b.faces.get(&id).and_then(|f| f.site.clone());
+        let glyph = b
+            .icon(id, site.as_deref())
+            .map(Glyph::Image)
+            .unwrap_or_else(|| card_icon(card.kind).into());
+        let url = self
+            .info
+            .get(&id)
+            .map(|i| i.url.clone())
+            .unwrap_or_default();
+        let text = if page {
+            super::view::pretty_url(&url).unwrap_or_else(|| card.title.clone())
+        } else {
+            card.title.clone()
+        };
+        Some((glyph, text.into()))
+    }
+}
+
+/// Height of the field at rest.
+pub(super) const FIELD_H: f32 = 36.;
+/// Height of one suggestion.
+const ROW_H: f32 = 34.;
+/// The curve where the field meets the top edge.
+const SHOULDER: f32 = 10.;
+const RADIUS: f32 = 12.;
+const RADIUS_OPEN: f32 = 16.;
+
+/// The field's outline: joined to the top edge by two inward curves, round
+/// at its foot. With `stroke`, only its visible edge as a hairline.
+fn notch(b: gpui::Bounds<gpui::Pixels>, radius: f32, stroke: bool) -> Option<gpui::Path> {
+    let (x, y) = (f32::from(b.origin.x), f32::from(b.origin.y));
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    let r = radius.min(h / 2.).min(w / 2.);
+    let s = SHOULDER;
+    // Circle-like quarter turns drawn with cubic curves.
+    let k = 0.552;
+    let pt = |a: f32, b: f32| gpui::point(px(a), px(b));
+    let mut path = if stroke {
+        gpui::PathBuilder::stroke(px(1.))
+    } else {
+        gpui::PathBuilder::fill()
+    };
+    path.move_to(pt(x - s, y));
+    path.cubic_bezier_to(pt(x, y + s), pt(x - s + s * k, y), pt(x, y + s - s * k));
+    path.line_to(pt(x, y + h - r));
+    path.cubic_bezier_to(
+        pt(x + r, y + h),
+        pt(x, y + h - r + r * k),
+        pt(x + r - r * k, y + h),
+    );
+    path.line_to(pt(x + w - r, y + h));
+    path.cubic_bezier_to(
+        pt(x + w, y + h - r),
+        pt(x + w - r + r * k, y + h),
+        pt(x + w, y + h - r + r * k),
+    );
+    path.line_to(pt(x + w, y + s));
+    path.cubic_bezier_to(
+        pt(x + w + s, y),
+        pt(x + w, y + s - s * k),
+        pt(x + w + s - s * k, y),
+    );
+    if !stroke {
+        path.close();
+    }
+    path.build().ok()
 }
 
 impl Shell {

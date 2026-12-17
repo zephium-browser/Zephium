@@ -24,7 +24,15 @@ use crate::model::CardKind;
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut moving = false;
-        for spring in [&mut self.sidebar, &mut self.dock, &mut self.top] {
+        let unfold = self.field.focused(window, cx) || self.field.run_open;
+        self.unfold
+            .set(if unfold { 1. } else { 0. }, self.look.reduce_motion);
+        for spring in [
+            &mut self.sidebar,
+            &mut self.dock,
+            &mut self.top,
+            &mut self.unfold,
+        ] {
             moving |= spring.step();
         }
         let working = self.running.as_ref().is_some_and(|r| r.working());
@@ -356,21 +364,6 @@ impl Shell {
         } else {
             8.
         };
-        let icon = {
-            let b = self.board.borrow();
-            let site = b.faces.get(&id).and_then(|f| f.site.clone());
-            b.icon(id, site.as_deref())
-                .map(Glyph::Image)
-                .unwrap_or_else(|| card_icon(card.kind).into())
-        };
-        let address: SharedString = if page {
-            pretty_url(&info.url)
-                .unwrap_or_else(|| card.title.clone())
-                .into()
-        } else {
-            card.title.clone().into()
-        };
-
         let shell = cx.entity().downgrade();
         let tool = |id: &'static str,
                     icon: IconName,
@@ -441,36 +434,6 @@ impl Shell {
                         Command::Reload,
                     ))
             });
-        let pill_w = (cw - lead - tail - 260.).clamp(160., 560.);
-        let pill = div()
-            .id("address")
-            .role(gpui::Role::Button)
-            .aria_label(address.clone())
-            .occlude()
-            .w(px(pill_w))
-            .h(px(28.))
-            .px(space::S4)
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(space::S3)
-            .rounded(radius::MD)
-            .bg(if look.is_dark() { p.surface } else { p.sunken })
-            .hover(move |s| s.bg(p.hover))
-            .cursor_text()
-            .when(page, |el| {
-                el.on_click(cx.listener(|this, _, window, cx| this.edit_field(window, cx)))
-                    .tooltip(Tooltip::view("Go somewhere else", Some(keys("L"))))
-            })
-            .child(icon.render(px(14.), p.ink_soft))
-            .child(
-                div()
-                    .min_w_0()
-                    .one_line()
-                    .text_step(text::SMALL)
-                    .text_color(p.ink_soft)
-                    .child(address),
-            );
         let loading = info.loading && page;
         let mut bar = div()
             .id("top")
@@ -490,13 +453,6 @@ impl Shell {
                     .flex()
                     .items_center()
                     .child(buttons),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px((cw - pill_w) / 2.))
-                    .top(px((TOP - 28.) / 2.))
-                    .child(pill),
             )
             .child(
                 div()
@@ -806,7 +762,7 @@ fn caption_buttons(window: &Window, look: &zephium_ui::Look) -> AnyElement {
         .into_any_element()
 }
 
-fn pretty_url(url: &str) -> Option<String> {
+pub(super) fn pretty_url(url: &str) -> Option<String> {
     let u = url::Url::parse(url).ok()?;
     let host = u.host_str()?;
     let host = host.strip_prefix("www.").unwrap_or(host);

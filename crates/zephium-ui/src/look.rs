@@ -286,7 +286,7 @@ pub mod size {
     pub const ICON_SM: Pixels = px(14.);
     pub const ICON: Pixels = px(16.);
     pub const ICON_LG: Pixels = px(20.);
-    pub const SIDEBAR: Pixels = px(248.);
+    pub const SIDEBAR: Pixels = px(240.);
     /// The band at the top of the window: traffic lights, the field at rest,
     /// the open card's controls.
     pub const TOP: Pixels = px(44.);

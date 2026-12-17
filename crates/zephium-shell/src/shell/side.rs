@@ -21,6 +21,8 @@ use zephium_ui::sidebar::{Mark, SideRow, TILE};
 use zephium_ui::style::TextStyled;
 use zephium_ui::{Glyph, Icon, IconName};
 
+use zephium_ui::activity::{AgentState, StateDot};
+
 use super::field::card_icon;
 use super::{Chrome, Place, Shell, SIDEBAR};
 use crate::model::{CardId, GroupId, Intent, Scope, WorkspaceId};
@@ -235,7 +237,7 @@ impl Shell {
                 .flatten()
         });
 
-        // Top band: room for the window's own buttons and a way to hide this.
+        // Top band: the window's own buttons sit at its left, hiding at its right.
         let hide = Button::icon("hide-sidebar", IconName::Sidebar, "Hide sidebar")
             .size(ButtonSize::Small)
             .on_click({
@@ -260,12 +262,13 @@ impl Shell {
                     .child(hide),
             );
 
-        // Apps: the site's own icon on a small tile.
+        // 1. Apps: the site's own icon on a small tile.
         let apps = div()
+            .flex_none()
             .flex()
             .flex_wrap()
             .gap(px(6.))
-            .px(space::S5)
+            .px(px(EDGE))
             .pb(space::S5)
             .children(self.snap.apps.iter().map(|a| {
                 let site = crate::media::site(&a.url);
@@ -278,115 +281,14 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| this.open_app(id, window, cx)))
             }));
 
-        // The space, which switches, and its workspaces.
-        let space_name: SharedString = self
-            .snap
-            .spaces
-            .iter()
-            .find(|s| s.id == self.scope.space)
-            .map(|s| s.name.clone())
-            .unwrap_or_default()
-            .into();
-        let space_title = match self.editor(super::side::Renaming::Space, cx) {
-            Some(editor) => div()
-                .h(px(26.))
-                .px(space::S4)
-                .flex()
-                .items_center()
-                .child(editor)
-                .into_any_element(),
-            None => {
-                let spaces: Vec<_> = self
-                    .snap
-                    .spaces
-                    .iter()
-                    .map(|s| (s.id, s.name.clone()))
-                    .collect();
-                let current = self.scope.space;
-                let shell = shell.clone();
-                Trigger {
-                    el: div()
-                        .id("space")
-                        .h(px(26.))
-                        .px(space::S4)
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        .rounded(radius::SM + px(1.))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(p.hover))
-                        .child(
-                            div()
-                                .text_step(text::SMALL)
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(p.ink)
-                                .one_line()
-                                .child(space_name),
-                        )
-                        .child(
-                            Icon::new(IconName::ArrowDown)
-                                .size(px(10.))
-                                .color(p.ink_faint),
-                        ),
-                    selected: false,
-                }
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (id, name) in &spaces {
-                        let id = *id;
-                        let shell = shell.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(name.clone())
-                                .checked(id == current)
-                                .on_click(move |_, window, cx| {
-                                    let _ = shell
-                                        .update(cx, |this, cx| this.select_space(id, window, cx));
-                                }),
-                        );
-                    }
-                    let (a, b) = (shell.clone(), shell.clone());
-                    menu.separator()
-                        .item(
-                            PopupMenuItem::new("New space").on_click(move |_, window, cx| {
-                                let _ = a.update(cx, |this, cx| this.create_space(window, cx));
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::new("Rename space").on_click(move |_, window, cx| {
-                                let _ = b.update(cx, |this, cx| this.rename_space(window, cx));
-                            }),
-                        )
-                })
-                .into_any_element()
-            }
-        };
-        let new_workspace = Button::icon("new-workspace", IconName::Add, "New workspace")
-            .size(ButtonSize::Small)
-            .on_click({
-                let shell = shell.clone();
-                move |window, cx| {
-                    let _ = shell.update(cx, |this, cx| this.create_workspace(window, cx));
-                }
-            });
-        let space_row = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(space::S3)
-            .child(space_title)
-            .child(
-                div()
-                    .id("new-ws-tip")
-                    .tooltip(Tooltip::view("New workspace", None))
-                    .child(new_workspace),
-            );
-
+        // 2. The space and its workspaces, Today first.
+        let space_row = self.space_row(cx);
         let current = self.workspace();
-        let card_marked = selected_card.is_some();
         let mut list: Vec<AnyElement> = Vec::new();
         let active = self.snap.active.clone();
         for (i, w) in active.iter().enumerate() {
             let here = Some(w.id) == current;
-            let mark = match (here, card_marked) {
+            let mark = match (here, selected_card.is_some()) {
                 (true, false) => Mark::Selected,
                 (true, true) => Mark::Here,
                 _ => Mark::None,
@@ -472,117 +374,137 @@ impl Shell {
                     .into_any_element()
             };
             list.push(row);
-            if here {
-                list.extend(self.outline(selected_card, cx));
-            }
         }
+        list.push(
+            SideRow::new("new-workspace", "New workspace")
+                .glyph(IconName::Plus)
+                .build(&look)
+                .text_color(p.ink_faint)
+                .on_click(cx.listener(|this, _, window, cx| this.create_workspace(window, cx)))
+                .into_any_element(),
+        );
+        let (_, vh) = self.size;
         let workspaces = div()
             .id("workspaces")
+            .flex_none()
+            .max_h(px((vh * 0.36).max(120.)))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .px(px(EDGE - 8.))
+            .pb(space::S5)
+            .children(list);
+
+        // 3. The outline of the open workspace, in the canvas's order.
+        let outline_title: SharedString = active
+            .iter()
+            .find(|w| Some(w.id) == current)
+            .map(|w| w.title().to_owned())
+            .unwrap_or_default()
+            .into();
+        let rows = self.outline(selected_card, cx);
+        let count = self.snap.canvas.as_ref().map_or(0, |c| c.cards.len());
+        let outline = div()
+            .id("outline")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(1.))
-            .px(space::S3)
-            .pt(px(2.))
+            .px(px(EDGE - 8.))
+            .pt(space::S3)
             .pb(space::S5)
-            .children(list);
+            .border_t_1()
+            .border_color(p.line)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pr(space::S3)
+                    .child(zephium_ui::sidebar::section_title(outline_title, &p).min_w_0())
+                    .when(count > 0, |el| {
+                        el.child(zephium_ui::sidebar::row_count(count, &p))
+                    }),
+            )
+            .map(|el| {
+                if rows.is_empty() {
+                    el.child(
+                        div()
+                            .px(space::S4)
+                            .pt(space::S1)
+                            .text_step(text::SMALL)
+                            .text_color(p.ink_faint)
+                            .child("Nothing here yet. What you open lands on the canvas."),
+                    )
+                } else {
+                    el.children(rows)
+                }
+            });
 
-        // Workflows belong to the space: what it repeats for you.
-        let flows = (!self.flow.workflows.is_empty()).then(|| {
-            div()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap(px(1.))
-                .px(space::S3)
-                .pt(space::S4)
-                .pb(space::S5)
-                .border_t_1()
-                .border_color(p.line)
-                .child(zephium_ui::sidebar::section_title("Workflows", &p))
-                .children(self.flow.workflows.iter().map(|w| {
-                    let id = w.id;
-                    SideRow::new(("flow", id), w.name.clone())
-                        .glyph(IconName::Play)
-                        .build(&look)
-                        .children(w.when.clone().map(|when| {
-                            div()
-                                .flex_none()
-                                .text_step(text::MICRO)
-                                .text_color(p.ink_faint)
-                                .child(when)
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.flow_intent(super::flow::FlowIntent::Run(id), cx);
-                        }))
-                }))
-        });
-        // Tasks and what Zephium knows, when there is something in them.
-        let (has_tasks, has_known) = self.has_places();
+        // 4. What needs you, tasks, the system and your profile.
         let waiting = self.waiting();
         let open = self.places.open;
-        let places = (has_tasks || has_known).then(|| {
-            div()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap(px(1.))
-                .px(space::S3)
-                .pt(space::S3)
-                .pb(space::S3)
-                .border_t_1()
-                .border_color(p.line)
-                .when(has_tasks, |el| {
-                    el.child(
-                        SideRow::new("tasks", "Tasks")
-                            .glyph(IconName::Task)
-                            .mark(if open == Some(super::places::Panel::Tasks) {
-                                Mark::Selected
-                            } else {
-                                Mark::None
-                            })
-                            .build(&look)
-                            .when(waiting > 0, |el| {
-                                el.child(
-                                    div()
-                                        .flex_none()
-                                        .h(px(18.))
-                                        .min_w(px(18.))
-                                        .px(px(5.))
-                                        .rounded(px(9.))
-                                        .bg(p.warning.opacity(0.16))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_step(text::MICRO)
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(p.warning)
-                                        .child(waiting.to_string()),
-                                )
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_panel(Some(super::places::Panel::Tasks), cx);
-                            })),
-                    )
-                })
-                .when(has_known, |el| {
-                    el.child(
-                        SideRow::new("known", "What Zephium knows")
+        let panel_mark = |panel| {
+            if open == Some(panel) {
+                Mark::Selected
+            } else {
+                Mark::None
+            }
+        };
+        let tasks_count = self.task_count();
+        let bottom = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .px(px(EDGE - 8.))
+            .pt(space::S3)
+            .pb(space::S4)
+            .border_t_1()
+            .border_color(p.line)
+            .when(waiting > 0, |el| {
+                el.child(
+                    SideRow::new("needs-you", "Needs you")
+                        .glyph(IconName::Bell)
+                        .mark(Mark::Here)
+                        .build(&look)
+                        .child(badge(waiting, &look))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_panel(Some(super::places::Panel::Tasks), cx);
+                        })),
+                )
+            })
+            .child(
+                SideRow::new("tasks", "Tasks")
+                    .glyph(IconName::Task)
+                    .mark(panel_mark(super::places::Panel::Tasks))
+                    .build(&look)
+                    .when(tasks_count > 0, |el| {
+                        el.child(zephium_ui::sidebar::row_count(tasks_count, &p))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_panel(Some(super::places::Panel::Tasks), cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("system-tip")
+                    .tooltip(Tooltip::view("What Zephium and your agents know", None))
+                    .child(
+                        SideRow::new("known", "System")
                             .glyph(IconName::AiBrain)
-                            .mark(if open == Some(super::places::Panel::Knows) {
-                                Mark::Selected
-                            } else {
-                                Mark::None
-                            })
+                            .mark(panel_mark(super::places::Panel::Knows))
                             .build(&look)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_panel(Some(super::places::Panel::Knows), cx);
                             })),
-                    )
-                })
-        });
+                    ),
+            )
+            .child(self.profile_row(cx));
+
         let inner = div()
             .w(px(SIDEBAR))
             .h_full()
@@ -592,8 +514,8 @@ impl Shell {
             .when(!self.snap.apps.is_empty(), |el| el.child(apps))
             .child(space_row)
             .child(workspaces)
-            .children(places)
-            .children(flows);
+            .child(outline)
+            .child(bottom);
         let _ = window;
         div()
             .id("sidebar")
@@ -606,15 +528,260 @@ impl Shell {
             .into_any_element()
     }
 
-    /// What is in the workspace you are in, under its row: single cards, and
-    /// each group as the card that started it with what it opened inside.
+    /// The current space by name, and every space as a mark that switches to
+    /// it in one click.
+    fn space_row(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let look = self.look;
+        let p = look.palette;
+        let shell = cx.entity().downgrade();
+        let space_name: SharedString = self
+            .snap
+            .spaces
+            .iter()
+            .find(|s| s.id == self.scope.space)
+            .map(|s| s.name.clone())
+            .unwrap_or_default()
+            .into();
+        let spaces: Vec<_> = self
+            .snap
+            .spaces
+            .iter()
+            .map(|s| (s.id, s.name.clone()))
+            .collect();
+        let current = self.scope.space;
+        let title = match self.editor(Renaming::Space, cx) {
+            Some(editor) => div()
+                .flex_1()
+                .h(px(26.))
+                .px(space::S4)
+                .flex()
+                .items_center()
+                .child(editor)
+                .into_any_element(),
+            None => {
+                let menu_spaces = spaces.clone();
+                let shell = shell.clone();
+                Trigger {
+                    el: div()
+                        .id("space")
+                        .min_w_0()
+                        .h(px(26.))
+                        .px(space::S4)
+                        .flex()
+                        .items_center()
+                        .gap(space::S2)
+                        .rounded(radius::SM)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.hover))
+                        .child(
+                            div()
+                                .text_step(text::UI)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .one_line()
+                                .child(space_name),
+                        )
+                        .child(Icon::new(IconName::Unfold).size(px(12.)).color(p.ink_faint)),
+                    selected: false,
+                }
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (id, name) in &menu_spaces {
+                        let id = *id;
+                        let shell = shell.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(id == current)
+                                .on_click(move |_, window, cx| {
+                                    let _ = shell
+                                        .update(cx, |this, cx| this.select_space(id, window, cx));
+                                }),
+                        );
+                    }
+                    let (a, b) = (shell.clone(), shell.clone());
+                    menu.separator()
+                        .item(
+                            PopupMenuItem::new("New space").on_click(move |_, window, cx| {
+                                let _ = a.update(cx, |this, cx| this.create_space(window, cx));
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Rename space").on_click(move |_, window, cx| {
+                                let _ = b.update(cx, |this, cx| this.rename_space(window, cx));
+                            }),
+                        )
+                })
+                .into_any_element()
+            }
+        };
+        let marks = (spaces.len() > 1).then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(3.))
+                .children(spaces.iter().take(6).map(|(id, name)| {
+                    let id = *id;
+                    let here = id == current;
+                    let letter: SharedString = name
+                        .chars()
+                        .find(|c| c.is_alphanumeric())
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_else(|| "·".into())
+                        .into();
+                    div()
+                        .id(("space-mark", id))
+                        .role(gpui::Role::RadioButton)
+                        .aria_label(SharedString::from(name.clone()))
+                        .aria_selected(here)
+                        .tooltip(Tooltip::view(SharedString::from(name.clone()), None))
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(radius::FULL)
+                        .text_step(text::MICRO)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .map(|el| {
+                            if here {
+                                el.bg(p.solid).text_color(p.on_solid)
+                            } else {
+                                el.bg(p.hover)
+                                    .text_color(p.ink_soft)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(p.press).text_color(p.ink))
+                            }
+                        })
+                        .child(letter)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if id != this.scope.space {
+                                this.select_space(id, window, cx);
+                            }
+                        }))
+                }))
+        });
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::S3)
+            .pl(px(EDGE - 8.))
+            .pr(px(EDGE - 2.))
+            .pb(space::S2)
+            .child(title)
+            .children(marks)
+            .into_any_element()
+    }
+
+    /// The person at the foot of the sidebar, with what belongs to them.
+    fn profile_row(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let look = self.look;
+        let p = look.palette;
+        let name: SharedString = person_name().into();
+        let initials: SharedString = name
+            .split_whitespace()
+            .filter_map(|w| w.chars().next())
+            .take(2)
+            .flat_map(char::to_uppercase)
+            .collect::<String>()
+            .into();
+        let shell = cx.entity().downgrade();
+        let reduce = look.reduce_motion;
+        Trigger {
+            el: div()
+                .id("profile")
+                .role(gpui::Role::Button)
+                .aria_label(SharedString::from(format!("{name}. Profile")))
+                .mt(space::S2)
+                .h(px(36.))
+                .pl(space::S3)
+                .pr(space::S3)
+                .flex()
+                .items_center()
+                .gap(space::S4)
+                .rounded(radius::MD)
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.hover))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(24.))
+                        .rounded(radius::FULL)
+                        .bg(p.accent.opacity(if look.is_dark() { 0.3 } else { 0.14 }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_step(text::MICRO)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(p.accent_ink)
+                        .child(initials),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .one_line()
+                        .text_step(text::UI)
+                        .medium()
+                        .text_color(p.ink)
+                        .child(name),
+                )
+                .child(Icon::new(IconName::Unfold).size(px(12.)).color(p.ink_faint)),
+            selected: false,
+        }
+        .dropdown_menu(move |menu, _, _| {
+            let (a, b) = (shell.clone(), shell.clone());
+            menu.item(
+                PopupMenuItem::new("Reduce motion")
+                    .checked(reduce)
+                    .on_click(move |_, _, cx| {
+                        zephium_ui::theme::set_reduce_motion(!reduce, cx);
+                        let look = zephium_ui::look::ActiveLook::look(cx);
+                        let _ = a.update(cx, |this, cx| this.set_look(look, cx));
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new("Hide sidebar").on_click(move |_, _, cx| {
+                    let _ = b.update(cx, |this, cx| this.toggle_sidebar(cx));
+                }),
+            )
+        })
+        .into_any_element()
+    }
+
+    /// What is in the workspace you are in: the agent working here, the
+    /// search, then single cards and groups in the canvas's order. A group
+    /// is the card that started it with what it opened folded under it.
     fn outline(&self, selected: Option<CardId>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
+        let look = self.look;
+        let p = look.palette;
+        if let Some(run) = &self.running {
+            use super::answer::Now;
+            let state = match &run.view.now {
+                Now::Working(_) => AgentState::Working,
+                Now::Stopped(_) => AgentState::Paused,
+                Now::Failed { .. } => AgentState::Failed,
+                Now::NotSetUp => AgentState::NeedsYou,
+            };
+            out.push(
+                SideRow::new("run-row", run.view.asked.clone())
+                    .glyph(IconName::Sparkles)
+                    .mark(Mark::Here)
+                    .build(&look)
+                    .child(StateDot::new(state))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.place != Place::Canvas {
+                            this.go_back(window, cx);
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
         let Some(canvas) = &self.snap.canvas else {
             return out;
         };
-        let look = self.look;
-        let p = look.palette;
         // A search is part of the workspace: it has its own row, first.
         if let Some((query, mode, n)) = self.search.read(cx).summary() {
             let label: SharedString = if mode == super::search::Mode::Everything {
@@ -625,7 +792,6 @@ impl Shell {
             out.push(
                 SideRow::new("search-row", label)
                     .glyph(IconName::Search)
-                    .indent(px(22.))
                     .build(&look)
                     .child(zephium_ui::sidebar::row_count(n, &p))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -638,7 +804,7 @@ impl Shell {
             );
         }
         let board = self.board.borrow();
-        let row_for = |id: CardId, indent: f32, cx: &mut Context<Self>| {
+        let row_for = |id: CardId, cx: &mut Context<Self>| {
             let face = board.faces.get(&id);
             let title = face.map(|f| f.title.clone()).unwrap_or_default();
             let kind = canvas.card(id).map(|c| c.kind);
@@ -649,6 +815,15 @@ impl Shell {
                     .unwrap_or_else(|| card_icon(k).into()),
                 _ => IconName::Globe.into(),
             };
+            let run = board.runs.get(&id).map(|(state, _)| {
+                use super::flow::RunState;
+                match state {
+                    RunState::Waiting | RunState::NeedsYou => AgentState::NeedsYou,
+                    RunState::Working => AgentState::Working,
+                    RunState::Done => AgentState::Done,
+                    RunState::Failed => AgentState::Failed,
+                }
+            });
             SideRow::new(
                 ("card", id),
                 if title.is_empty() {
@@ -663,8 +838,8 @@ impl Shell {
             } else {
                 Mark::None
             })
-            .indent(px(indent))
             .build(&look)
+            .children(run.map(StateDot::new))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 if e.click_count() >= 2 || this.place != Place::Canvas {
                     this.open_card(id, window, cx);
@@ -684,7 +859,7 @@ impl Shell {
                 continue;
             };
             if cards.len() == 1 {
-                out.push(row_for(lead, 22., cx).into_any_element());
+                out.push(row_for(lead, cx).into_any_element());
                 continue;
             }
             let open = !self.side.folded.contains(&g.id);
@@ -696,25 +871,25 @@ impl Shell {
                 .aria_label(if open { "Fold" } else { "Unfold" })
                 .aria_expanded(open)
                 .flex_none()
-                .h(px(18.))
-                .min_w(px(18.))
-                .px(px(3.))
-                .gap(px(2.))
+                .h(px(20.))
+                .min_w(px(20.))
+                .px(px(4.))
+                .gap(px(3.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(radius::XS)
-                .text_step(text::MICRO)
+                .rounded(radius::XS + px(1.))
+                .text_step(text::SMALL)
                 .text_color(p.ink_faint)
-                .hover(move |s| s.bg(p.hover).text_color(p.ink_soft))
-                .when(!open, |el| el.child(rest.to_string()))
+                .hover(move |s| s.bg(p.press).text_color(p.ink_soft))
+                .when(!open, |el| el.child(format!("+{rest}")))
                 .child(
                     Icon::new(if open {
                         IconName::ArrowDown
                     } else {
                         IconName::ArrowRight
                     })
-                    .size(px(10.))
+                    .size(px(12.))
                     .color(p.ink_faint),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -724,11 +899,26 @@ impl Shell {
                     }
                     cx.notify();
                 }));
-            out.push(row_for(lead, 22., cx).child(fold).into_any_element());
+            out.push(row_for(lead, cx).child(fold).into_any_element());
             if open {
-                for c in cards.iter().filter(|c| c.id != lead) {
-                    out.push(row_for(c.id, 40., cx).into_any_element());
-                }
+                // What the group opened hangs from a guide under its lead.
+                out.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .ml(px(15.))
+                        .pl(px(5.))
+                        .border_l_1()
+                        .border_color(p.line_strong)
+                        .children(
+                            cards
+                                .iter()
+                                .filter(|c| c.id != lead)
+                                .map(|c| row_for(c.id, cx)),
+                        )
+                        .into_any_element(),
+                );
             }
         }
         out
@@ -1028,25 +1218,67 @@ pub(super) fn paint_cover(
     }
 }
 
+/// Distance from the sidebar's edge to the first mark in a row, in line
+/// with the window's own buttons.
+const EDGE: f32 = 14.;
+
+/// A warm count of things waiting for the person.
+fn badge(n: usize, look: &Look) -> gpui::Div {
+    let p = look.palette;
+    div()
+        .flex_none()
+        .h(px(18.))
+        .min_w(px(18.))
+        .px(px(5.))
+        .rounded(px(9.))
+        .bg(p.warning.opacity(if look.is_dark() { 0.24 } else { 0.14 }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_step(text::MICRO)
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(p.warning)
+        .child(n.to_string())
+}
+
+/// The name of the person signed in to this computer, shown only here.
+fn person_name() -> String {
+    #[cfg(target_os = "macos")]
+    let name = objc2_foundation::NSFullUserName().to_string();
+    #[cfg(not(target_os = "macos"))]
+    let name = std::env::var("USERNAME").unwrap_or_default();
+    let name = name.trim();
+    if name.is_empty() {
+        "You".into()
+    } else {
+        name.chars().take(48).collect()
+    }
+}
+
 fn app_tile(id: u64, name: SharedString, glyph: Glyph, look: &Look) -> Stateful<Div> {
     let p = look.palette;
+    let hover = if look.is_dark() {
+        p.raised.blend(p.hover)
+    } else {
+        p.sunken
+    };
     div()
         .id(("app", id))
         .role(gpui::Role::Button)
         .aria_label(name.clone())
         .tooltip(Tooltip::view(name, None))
-        .size(TILE + px(4.))
+        .size(TILE)
         .flex_none()
-        .rounded(radius::MD + px(1.))
-        .bg(if look.is_dark() { p.surface } else { p.raised })
-        .border_1()
-        .border_color(p.line)
+        .rounded(radius::MD)
+        .bg(if look.is_dark() { p.raised } else { p.surface })
+        .shadow(look.depth(Elevation::Rest))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(move |s| s.bg(p.sunken))
-        .child(glyph.render(px(18.), p.ink))
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(p.press))
+        .child(glyph.render(px(16.), p.ink))
 }
 
 pub(super) fn keys(key: &str) -> SharedString {
