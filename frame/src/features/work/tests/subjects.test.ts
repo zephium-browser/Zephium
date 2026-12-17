@@ -180,6 +180,41 @@ test("a detail read outranks the catalogue row for the same criterion", () => {
   ]);
 });
 
+test("a fact clips at 120 units without splitting a non-BMP character", () => {
+  const execution = run();
+  const clippedPrefix = "x".repeat(119);
+  const preservedPrefix = "y".repeat(118);
+  const text = (value: string) => ({
+    value: { kind: "text", text: value },
+    evidence: [],
+    general_knowledge: false,
+  });
+  execution.artifacts = [
+    {
+      ...execution.artifacts[0]!,
+      id: "unicode",
+      data: {
+        kind: "comparison_matrix",
+        subjects: [{ name: "Tower Bridge" }],
+        criteria: [
+          { name: "Clipped", kind: { kind: "text" } },
+          { name: "Preserved", kind: { kind: "text" } },
+        ],
+        cells: [[text(`${clippedPrefix}😀tail`), text(`${preservedPrefix}😀tail`)]],
+        notes: [],
+      },
+    },
+  ] as Artifacts;
+
+  const [clipped, preserved] = subjectFacts(execution, { name: "Tower Bridge" });
+
+  expect(clipped).toEqual({ label: "Clipped", value: clippedPrefix });
+  expect(clipped!.value).toHaveLength(119);
+  expect(clipped!.value).not.toMatch(/[\uD800-\uDFFF]$/);
+  expect(preserved).toEqual({ label: "Preserved", value: `${preservedPrefix}😀` });
+  expect(preserved!.value).toHaveLength(120);
+});
+
 test("pictures a browser step recorded outrank the ones a table claims", () => {
   const execution = run();
   const artifact = (id: string, subjects: object[], kind: string) => ({

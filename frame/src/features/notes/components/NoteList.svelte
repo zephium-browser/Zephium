@@ -142,6 +142,7 @@
         kind: "item",
         id: "delete",
         label: m.note_delete(),
+        disabled: session.trashPending(note.id),
         icon: Delete02Icon,
         danger: true,
         hint: shortcutHint("CmdOrCtrl+Backspace"),
@@ -164,8 +165,11 @@
   async function remove(id: string) {
     const index = notes.findIndex((line) => line.id === id);
     const neighbour = notes[index + 1] ?? notes[index - 1];
+    const query = session.query;
     if (!(await session.moveToTrash(id))) return;
-    if (neighbour && neighbour.id !== id && selected === null) {
+    // A new draft has no selected row. Leave it and any new search alone.
+    if (session.note || session.trash || session.query !== query) return;
+    if (neighbour && notes.some((line) => line.id === neighbour.id)) {
       onopen(neighbour.id);
       await focusRow(neighbour.id);
     }
@@ -266,9 +270,12 @@
                 ><time datetime={new Date(Number(note.modified_at)).toISOString()}
                   >{rowDate(Number(note.modified_at), now)}</time
                 ><span class="note-row-preview"
-                  >{#each pieces(note.preview) as piece, at (at)}{#if piece.hit}<mark
-                        >{piece.text}</mark
-                      >{:else}{piece.text}{/if}{/each}</span
+                  >{#if session.trashUnconfirmed === note.id && selected !== note.id}<span
+                      role="alert">{m.note_trash_unconfirmed()}</span
+                    >
+                  {:else}{#each pieces(note.preview) as piece, at (at)}{#if piece.hit}<mark
+                          >{piece.text}</mark
+                        >{:else}{piece.text}{/if}{/each}{/if}</span
                 ></span
               >
             </button>

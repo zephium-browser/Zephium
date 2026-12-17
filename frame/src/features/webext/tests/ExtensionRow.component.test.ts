@@ -127,3 +127,21 @@ test("specific sites are edited in place and saved as the user typed them", asyn
     "github.com",
   ]);
 });
+
+test("a composing Escape stays with the input method", async () => {
+  render(ExtensionRow, { extension: extension() });
+  await userEvent.click(page.getByRole("button", { name: "More for Dark Reader" }));
+  await userEvent.click(page.getByRole("menuitemcheckbox", { name: "On specific sites…" }));
+  const field = page.getByRole("textbox", { name: "Add site" });
+  await userEvent.fill(field, "github.com");
+  const press = (init: KeyboardEventInit) =>
+    field
+      .element()
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init }),
+      );
+  press({ isComposing: true });
+  await expect.element(field).toBeVisible();
+  press({ isComposing: false });
+  await expect.element(field).not.toBeInTheDocument();
+});

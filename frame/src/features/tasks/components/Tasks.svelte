@@ -131,20 +131,25 @@
 >
   <TaskFailure {session} />
   <div class="task-list-view" class:concealed>
-    {#if !session.trash && scope !== "completed"}<TaskComposer
-        bind:this={composer}
-        bind:value={session.captureDraft}
-        bind:context={session.captureContext}
-        {page}
-        {compact}
-        {density}
-        lists={session.lists}
-        initialList={listId}
-        defaultDate={scope === "today" ? today() : null}
-        today={today()}
-        oncreate={(input) => session.create(input)}
-        onexit={() => root?.querySelector<HTMLElement>(".task-title")?.focus()}
-      />{/if}
+    {#if !session.trash && scope !== "completed"}
+      {#key session}
+        {@const owner = untrack(() => session)}
+        <TaskComposer
+          bind:this={composer}
+          bind:value={owner.captureDraft}
+          bind:context={owner.captureContext}
+          {page}
+          {compact}
+          {density}
+          lists={owner.lists}
+          initialList={listId}
+          defaultDate={scope === "today" ? today() : null}
+          today={today()}
+          oncreate={(input) => owner.create(input)}
+          onexit={() => root?.querySelector<HTMLElement>(".task-title")?.focus()}
+        />
+      {/key}
+    {/if}
     {#if session.loading && session.rows.length === 0}<p class="task-loading" role="status">
         {m.task_loading()}
       </p>{:else if session.rows.length === 0 && !session.failure}

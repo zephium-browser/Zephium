@@ -25,10 +25,19 @@ async function turn<T>(read: () => Promise<T>): Promise<T> {
   }
 }
 
+let segmenter: Intl.Segmenter | undefined;
+
+/** The text as the reader sees characters: a joined emoji, an accent on its
+ *  letter and a flag are each one, so a cut can never leave half of one. */
+function graphemes(text: string): string[] {
+  segmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  return [...segmenter.segment(text)].map((entry) => entry.segment);
+}
+
 function cut(text: string): string | null {
   const line = text.replace(/\s+/gu, " ").trim();
   if (!line) return null;
-  const characters = Array.from(line);
+  const characters = graphemes(line);
   return characters.length > MAX_CHARS
     ? `${characters
         .slice(0, MAX_CHARS - 1)

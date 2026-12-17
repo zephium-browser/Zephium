@@ -173,6 +173,50 @@ test("pagination resumes after the oldest retained download when a page was trim
   expect(session.next).toBeNull();
 });
 
+test("a live update that trims history keeps the trimmed downloads reachable", async () => {
+  const { DownloadSession } = await import("../downloads.svelte");
+  const session = new DownloadSession(profile);
+  const item = (id: number) => ({ ...entry, id: String(id).padStart(26, "0") });
+  // A full history, with the cursor at its oldest row.
+  session.entries = Array.from({ length: 2000 }, (_, at) => item(3000 - at));
+  session.next = item(1001).id;
+  const cleanup = { running: false, error: null };
+  // Two live additions push the two oldest rows out of the list.
+  host.call.mockResolvedValueOnce({
+    kind: "updates",
+    entries: [item(3002), item(3001)],
+    removed: [],
+    cleanup,
+  });
+  await session.refresh();
+  expect(session.entries).toHaveLength(2000);
+  expect(session.entries.at(-1)?.id).toBe(item(1003).id);
+  // Once rows are cleared, loading more resumes at the oldest kept row, so the
+  // trimmed ones (1002, 1001) are not skipped.
+  host.call.mockResolvedValueOnce({
+    kind: "updates",
+    entries: [],
+    removed: [item(3000).id, item(2999).id, item(2998).id],
+    cleanup,
+  });
+  await session.refresh();
+  expect(session.canLoadMore).toBe(true);
+  host.call.mockResolvedValueOnce({
+    kind: "page",
+    entries: [],
+    next: null,
+    supported: true,
+    cleanup,
+  });
+  await session.reload(true);
+  expect(host.call).toHaveBeenLastCalledWith(profile, {
+    kind: "list",
+    before: item(1003).id,
+    limit: 50,
+  });
+  session.stop();
+});
+
 test("the status indicator reads a bounded snapshot on subscribe and ignores another profile", async () => {
   host.call.mockResolvedValue({
     kind: "updates",
@@ -453,4 +497,69 @@ test("late history cannot erase a newer cleanup failure", async () => {
   });
   await loading;
   expect(session.cleanup.error).toBe("destination");
+});
+
+/** A device whose locale collation reorders ids, as some real ones do. */
+function deviceCollation(locale: string) {
+  const collator = new Intl.Collator(locale);
+  vi.spyOn(String.prototype, "localeCompare").mockImplementation(function (
+    this: string,
+    that: string,
+  ) {
+    return collator.compare(this, that);
+  });
+}
+
+test("the history stays newest first on a device whose collation reorders ids", async () => {
+  // Lithuanian collation puts Y before J, while the native store orders a
+  // ULID by code unit (J before Y).
+  deviceCollation("lt");
+  const older = { ...entry, id: `01J${"0".repeat(23)}` };
+  const newer = { ...entry, id: `01Y${"0".repeat(23)}` };
+  host.call.mockResolvedValueOnce({
+    kind: "updates",
+    entries: [older, newer],
+    removed: [],
+    cleanup: { running: false, error: null },
+  });
+  const { DownloadSession } = await import("../downloads.svelte");
+  const session = new DownloadSession(profile);
+  await session.refresh();
+  expect(session.entries.map((e) => e.id)).toEqual([newer.id, older.id]);
+  session.stop();
+});
+
+test("a trimmed history keeps its cursor below every retained row", async () => {
+  // Under Lithuanian collation J sorts above Y, the reverse of the native
+  // store's code-unit order. A page trimmed inside the page must still resume
+  // at the retained boundary, or the rows below it can never be loaded again.
+  deviceCollation("lt");
+  const { DownloadSession } = await import("../downloads.svelte");
+  const session = new DownloadSession(profile);
+  const id = (head: string, n: number) => `${head}${String(n).padStart(25, "0")}`;
+  session.entries = Array.from({ length: 1999 }, (_, at) => ({ ...entry, id: id("Z", 1999 - at) }));
+  session.next = id("Z", 0);
+  // A full page runs from Y down to J, so the native cursor is J. Under the
+  // collation the J rows sort above Y, so the trim keeps a J row and leaves Y
+  // above the cursor.
+  const page = [
+    { ...entry, id: id("Y", 0) },
+    ...Array.from({ length: 49 }, (_, at) => ({ ...entry, id: id("J", 49 - at) })),
+  ];
+  host.call.mockResolvedValueOnce({
+    kind: "page",
+    entries: page,
+    next: page.at(-1)!.id,
+    supported: true,
+    cleanup: { running: false, error: null },
+  });
+  await session.reload(true);
+  expect(session.entries).toHaveLength(2000);
+  // The cursor is exclusive: every row above it must already be loaded, or
+  // the trimmed rows between them can never be reached again.
+  const loaded = new Set(session.entries.map((row) => row.id));
+  for (const row of page) {
+    if (row.id > session.next!) expect(loaded.has(row.id)).toBe(true);
+  }
+  session.stop();
 });
