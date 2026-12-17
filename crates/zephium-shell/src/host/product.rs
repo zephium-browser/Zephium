@@ -12,7 +12,7 @@ type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) enum After {
     Sync,
-    Result(u64, bool),
+    Result(p::CardId, u64, bool),
     Visit(CardId),
     Page(Origin, Option<Child>),
     Note,
