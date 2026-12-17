@@ -6,7 +6,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement, Styled, Toggled, Window,
 };
 
-use crate::button::ValueHandler;
+use crate::button::{focus_handle, presses, ValueHandler};
 use crate::icon::{Icon, IconName};
 use crate::look::{radius, size, space, text, ActiveLook, Elevation};
 use crate::style::TextStyled;
@@ -55,16 +55,14 @@ impl Switch {
 }
 
 impl RenderOnce for Switch {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let p = look.palette;
-        let (w, h, knob) = (px(32.), px(19.), px(15.));
+        let (w, h, knob) = (px(30.), px(18.), px(14.));
         let track = if self.on { p.accent } else { p.line_strong };
         let on = self.on;
-        let mut ring = vec![];
-        if self.focused {
-            ring = look.focus_ring();
-        }
+        let ring = look.focus_ring();
+        let focus = (!self.disabled).then(|| focus_handle(&self.id, window, cx));
         let mut el = div()
             .id(self.id)
             .role(Role::Switch)
@@ -83,7 +81,7 @@ impl RenderOnce for Switch {
                     .h(h)
                     .rounded(radius::FULL)
                     .bg(track)
-                    .shadow(ring)
+                    .when(self.focused, |el| el.shadow(ring.clone()))
                     .relative()
                     .child(
                         div()
@@ -92,20 +90,31 @@ impl RenderOnce for Switch {
                             .left(if on { w - knob - px(2.) } else { px(2.) })
                             .size(knob)
                             .rounded(radius::FULL)
-                            .bg(if look.is_dark() && !on {
-                                p.ink_soft
-                            } else {
-                                gpui::white()
-                            })
+                            .bg(gpui::white())
                             .shadow(look.depth(Elevation::Rest)),
                     ),
             );
         if self.disabled {
             el = el.opacity(0.42).aria_disabled(true);
         } else if let Some(handler) = self.on_change {
+            let key = handler.clone();
             el = el
                 .cursor_pointer()
-                .on_click(move |_, window, cx| handler(!on, window, cx));
+                .on_click(move |_, window, cx| handler(!on, window, cx))
+                .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+                    if presses(&e.keystroke.key) {
+                        cx.stop_propagation();
+                        key(!on, window, cx);
+                    }
+                });
+        }
+        if let Some(focus) = focus {
+            el = el
+                .track_focus(&focus)
+                .focus_visible(move |s| s.opacity(1.).shadow(ring))
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.prevent_default()
+                });
         }
         el
     }
@@ -278,32 +287,57 @@ impl Segmented {
 }
 
 impl RenderOnce for Segmented {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let p = look.palette;
-        let h = if self.compact { px(26.) } else { size::CONTROL };
+        let h = if self.compact {
+            size::CONTROL_SM
+        } else {
+            size::CONTROL
+        };
+        let outer = if self.compact {
+            radius::SM + px(1.)
+        } else {
+            radius::MD
+        };
         let count = self.segments.len();
+        let selected = self.selected;
+        let focus = focus_handle(&self.id, window, cx);
+        let keys = self.on_change.clone();
+        let ring = look.focus_ring();
         div()
             .id(self.id.clone())
             .role(Role::RadioGroup)
             .aria_label(self.label)
+            .track_focus(&focus)
+            .focus_visible(move |s| s.shadow(ring))
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            })
+            .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+                let next = match e.keystroke.key.as_str() {
+                    "left" | "up" => selected.checked_sub(1),
+                    "right" | "down" => (selected + 1 < count).then_some(selected + 1),
+                    _ => return,
+                };
+                cx.stop_propagation();
+                if let (Some(next), Some(h)) = (next, keys.as_ref()) {
+                    h(next, window, cx);
+                }
+            })
             .flex()
             .flex_none()
             .h(h)
             .p(px(2.))
             .gap(px(2.))
-            .rounded(if self.compact {
-                radius::SM + px(1.)
-            } else {
-                radius::MD + px(1.)
-            })
+            .rounded(outer)
             .bg(if look.is_dark() {
                 p.sunken
             } else {
-                p.press.opacity(0.7)
+                p.press.opacity(0.75)
             })
             .children(self.segments.into_iter().enumerate().map(|(i, seg)| {
-                let chosen = i == self.selected;
+                let chosen = i == selected;
                 let handler = self.on_change.clone();
                 div()
                     .id(ElementId::NamedInteger("segment".into(), i as u64))
@@ -321,11 +355,7 @@ impl RenderOnce for Segmented {
                     .justify_center()
                     .gap(space::S2)
                     .px(if self.compact { space::S4 } else { space::S5 })
-                    .rounded(if self.compact {
-                        radius::SM - px(1.)
-                    } else {
-                        radius::SM
-                    })
+                    .rounded(radius::inner(outer, px(2.)))
                     .text_step(if self.compact { text::SMALL } else { text::UI })
                     .medium()
                     .text_color(if chosen { p.ink } else { p.ink_soft })
@@ -448,9 +478,13 @@ impl Check {
 }
 
 impl RenderOnce for Check {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let p = cx.look().palette;
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let p = look.palette;
         let checked = self.checked;
+        let focus = focus_handle(&self.id, window, cx);
+        let ring = look.focus_ring();
+        let key = self.on_change.clone();
         div()
             .id(self.id)
             .role(Role::CheckBox)
@@ -459,6 +493,18 @@ impl RenderOnce for Check {
                 Toggled::True
             } else {
                 Toggled::False
+            })
+            .track_focus(&focus)
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            })
+            .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+                if presses(&e.keystroke.key)
+                    && let Some(h) = key.as_ref()
+                {
+                    cx.stop_propagation();
+                    h(!checked, window, cx);
+                }
             })
             .flex()
             .items_center()
@@ -470,19 +516,22 @@ impl RenderOnce for Check {
                 div()
                     .flex_none()
                     .size(px(16.))
-                    .rounded(px(5.))
+                    .rounded(radius::XS + px(1.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .map(|el| {
                         if checked {
-                            el.bg(p.solid)
+                            el.bg(p.accent)
                         } else {
-                            el.border_1().border_color(p.line_strong).bg(p.surface)
+                            el.border_1()
+                                .border_color(p.line_strong)
+                                .bg(if look.is_dark() { p.sunken } else { p.surface })
                         }
                     })
+                    .when(focus.is_focused(window), |el| el.shadow(ring))
                     .when(checked, |el| {
-                        el.child(Icon::new(IconName::Tick).size(px(12.)).color(p.on_solid))
+                        el.child(Icon::new(IconName::Tick).size(px(12.)).color(gpui::white()))
                     }),
             )
             .child(self.label)

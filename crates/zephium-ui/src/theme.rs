@@ -10,12 +10,19 @@ use crate::look::{radius, text, Appearance, Look};
 /// appearance change.
 pub fn install(appearance: Appearance, cx: &mut App) {
     let look = Look::new(appearance);
-    let reduce_motion = cx
+    let (reduce_motion, material) = cx
         .try_global::<Look>()
-        .map(|current| current.reduce_motion)
-        .unwrap_or(false);
+        .map(|current| (current.reduce_motion, current.material))
+        .unwrap_or((false, false));
+    if cfg!(windows) {
+        let names = cx.text_system().all_font_names();
+        text::choose(|family| names.iter().any(|n| n == family));
+    } else {
+        text::choose(|_| true);
+    }
     cx.set_global(Look {
         reduce_motion,
+        material,
         ..look
     });
     let mode = match appearance {
@@ -25,9 +32,9 @@ pub fn install(appearance: Appearance, cx: &mut App) {
     Theme::change(mode, None, cx);
     let p = look.palette;
     Theme::update(cx, |theme| {
-        theme.font_family = SharedString::new_static(text::FAMILY);
+        theme.font_family = SharedString::new_static(text::family());
         theme.font_size = text::UI.size;
-        theme.mono_font_family = SharedString::new_static(text::MONO);
+        theme.mono_font_family = SharedString::new_static(text::mono());
         theme.radius = radius::MD;
         theme.radius_lg = radius::LG;
         theme.shadow = true;
@@ -91,5 +98,15 @@ pub fn set_reduce_motion(reduce: bool, cx: &mut App) {
         .copied()
         .unwrap_or_else(|| Look::new(Appearance::Light));
     look.reduce_motion = reduce;
+    cx.set_global(look);
+}
+
+/// Says whether the sidebar stands on the system's material.
+pub fn set_material(material: bool, cx: &mut App) {
+    let mut look = cx
+        .try_global::<Look>()
+        .copied()
+        .unwrap_or_else(|| Look::new(Appearance::Light));
+    look.material = material;
     cx.set_global(look);
 }

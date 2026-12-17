@@ -267,7 +267,7 @@ impl Render for Shell {
             .size_full()
             .flex()
             .bg(p.chrome)
-            .font_family(zephium_ui::look::text::FAMILY)
+            .font_family(zephium_ui::look::text::family())
             .text_color(p.ink)
             .on_action(
                 cx.listener(|this, _: &FocusField, w, cx| this.command(Command::Field, w, cx)),

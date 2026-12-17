@@ -9,7 +9,7 @@ pub trait TextStyled: Styled + Sized {
     }
 
     fn ui_font(self) -> Self {
-        self.font_family(text::FAMILY)
+        self.font_family(text::family())
     }
 
     fn medium(self) -> Self {

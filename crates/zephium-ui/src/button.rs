@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, point, px, App, BoxShadow, ElementId, Hsla, InteractiveElement, IntoElement,
+    div, point, px, App, BoxShadow, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
     ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
     Window,
 };
@@ -48,13 +48,13 @@ impl ButtonSize {
         match self {
             Self::Small => radius::SM,
             Self::Medium => radius::MD,
-            Self::Large => px(10.),
+            Self::Large => radius::LG - px(2.),
         }
     }
     fn pad(self) -> Pixels {
         match self {
             Self::Small => space::S4,
-            Self::Medium => space::S5,
+            Self::Medium => space::S5 - px(2.),
             Self::Large => space::S6,
         }
     }
@@ -72,34 +72,37 @@ struct Paint {
 
 fn paint(kind: ButtonKind, look: &Look) -> Paint {
     let p = &look.palette;
+    let dark = look.is_dark();
     let inner = |a: f32| BoxShadow {
         color: gpui::white().opacity(a),
-        offset: point(px(0.), px(1.)),
+        offset: point(px(0.), px(0.5)),
         blur_radius: px(0.),
         spread_radius: px(0.),
         inset: true,
     };
     let lift = |a: f32| BoxShadow {
         color: p.shadow.opacity(a),
-        offset: point(px(0.), px(1.)),
-        blur_radius: px(2.),
+        offset: point(px(0.), px(0.5)),
+        blur_radius: px(1.5),
         spread_radius: px(0.),
         inset: false,
     };
-    let dark = look.is_dark();
+    let filled = |bg: Hsla, fg: Hsla| Paint {
+        bg,
+        fg,
+        icon: fg.opacity(0.82),
+        border: None,
+        hover: bg.blend(fg.opacity(0.08)),
+        press: bg.blend(fg.opacity(0.16)),
+        depth: vec![
+            inner(if dark { 0.16 } else { 0.18 }),
+            lift(if dark { 0.5 } else { 0.16 }),
+        ],
+    };
     match kind {
-        ButtonKind::Primary => Paint {
-            bg: p.solid,
-            fg: p.on_solid,
-            icon: p.on_solid.opacity(0.8),
-            border: None,
-            hover: p.solid.opacity(0.88),
-            press: p.solid.opacity(0.78),
-            depth: vec![
-                inner(if dark { 0.5 } else { 0.14 }),
-                lift(if dark { 0.5 } else { 0.18 }),
-            ],
-        },
+        ButtonKind::Primary => filled(p.solid, p.on_solid),
+        ButtonKind::Agent => filled(p.accent, gpui::white()),
+        ButtonKind::Danger => filled(p.danger, gpui::white()),
         ButtonKind::Secondary => Paint {
             bg: if dark { p.raised } else { p.surface },
             fg: p.ink,
@@ -110,8 +113,12 @@ fn paint(kind: ButtonKind, look: &Look) -> Paint {
             } else {
                 p.sunken
             },
-            press: p.press,
-            depth: vec![lift(if dark { 0.4 } else { 0.06 })],
+            press: if dark {
+                p.raised.blend(p.press)
+            } else {
+                p.surface.blend(p.press)
+            },
+            depth: vec![lift(if dark { 0.35 } else { 0.05 })],
         },
         ButtonKind::Ghost => Paint {
             bg: gpui::transparent_black(),
@@ -122,25 +129,21 @@ fn paint(kind: ButtonKind, look: &Look) -> Paint {
             press: p.press,
             depth: vec![],
         },
-        ButtonKind::Agent => Paint {
-            bg: p.accent,
-            fg: gpui::white(),
-            icon: gpui::white().opacity(0.85),
-            border: None,
-            hover: p.accent.opacity(0.9),
-            press: p.accent.opacity(0.8),
-            depth: vec![inner(0.2), lift(if dark { 0.5 } else { 0.2 })],
-        },
-        ButtonKind::Danger => Paint {
-            bg: p.danger,
-            fg: gpui::white(),
-            icon: gpui::white().opacity(0.85),
-            border: None,
-            hover: p.danger.opacity(0.9),
-            press: p.danger.opacity(0.8),
-            depth: vec![inner(0.18), lift(if dark { 0.5 } else { 0.18 })],
-        },
     }
+}
+
+/// A focus handle kept for an element across frames, so stateless parts
+/// still take keyboard focus and show the ring when reached by keyboard.
+pub fn focus_handle(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+    window
+        .use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone()
+}
+
+/// Return and Space press a focused control, as on every platform.
+pub fn presses(key: &str) -> bool {
+    matches!(key, "enter" | "space")
 }
 
 /// A button with a label and optionally an icon and a shortcut hint.
@@ -242,8 +245,9 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
+        let focus = (!self.disabled).then(|| focus_handle(&self.id, window, cx));
         let p = look.palette;
         let paint = paint(self.kind, &look);
         let icon_only = self.label.is_none();
@@ -257,8 +261,10 @@ impl RenderOnce for Button {
         };
         let bg = if self.selected { p.selected } else { paint.bg };
         let mut depth = paint.depth.clone();
+        let mut ringed = depth.clone();
+        ringed.extend(look.focus_ring());
         if self.focused {
-            depth.extend(look.focus_ring());
+            depth = ringed.clone();
         }
         let name = self.accessible.clone().or(self.label.clone());
         let text_step = if self.size == ButtonSize::Small {
@@ -312,8 +318,26 @@ impl RenderOnce for Button {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .active(move |s| s.bg(press));
+            if let Some(focus) = &focus {
+                // A click acts without taking the keyboard from where it was;
+                // Tab still reaches the button.
+                el = el
+                    .track_focus(focus)
+                    .focus_visible(move |s| s.shadow(ringed))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                        window.prevent_default()
+                    });
+            }
             if let Some(handler) = self.on_click {
-                el = el.on_click(move |_, window, cx| handler(window, cx));
+                let key = handler.clone();
+                el = el
+                    .on_click(move |_, window, cx| handler(window, cx))
+                    .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+                        if presses(&e.keystroke.key) {
+                            cx.stop_propagation();
+                            key(window, cx);
+                        }
+                    });
             }
         }
         let icon_color = if self.selected || icon_only && self.kind == ButtonKind::Ghost {
@@ -355,12 +379,13 @@ impl RenderOnce for Keys {
         div()
             .flex_none()
             .px(space::S2)
+            .min_w(px(18.))
             .h(px(18.))
             .flex()
             .items_center()
+            .justify_center()
             .rounded(radius::XS)
-            .border_1()
-            .border_color(p.line)
+            .bg(p.hover)
             .text_step(text::MICRO)
             .text_color(p.ink_faint)
             .child(self.0)
