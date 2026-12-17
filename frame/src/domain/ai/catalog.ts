@@ -68,6 +68,11 @@ export const compatiblePresets: readonly CompatiblePreset[] = [
     base: "https://api.orcarouter.ai/v1",
     models: ["openai/gpt-5"],
   },
+  {
+    label: "Hopscotch",
+    base: "https://api.hopscotchlabs.ai/v1",
+    models: ["z-ai/glm-5.3"],
+  },
 ];
 
 /** The model's name as the trigger shows it: the mark beside it says the family. */

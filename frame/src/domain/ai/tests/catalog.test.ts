@@ -157,6 +157,7 @@ describe("OpenAI-compatible endpoint presets", () => {
       "z.ai / GLM",
       "Alibaba / Qwen",
       "OrcaRouter",
+      "Hopscotch",
     ]);
     for (const preset of compatiblePresets) {
       expect(new URL(preset.base).protocol).toBe("https:");
@@ -173,5 +174,6 @@ describe("OpenAI-compatible endpoint presets", () => {
     expect(keyedProviders).not.toContain("z_ai");
     expect(keyedProviders).not.toContain("qwen");
     expect(keyedProviders).not.toContain("orcarouter");
+    expect(keyedProviders).not.toContain("hopscotch");
   });
 });
