@@ -1,14 +1,7 @@
-use std::{
-    future::Future,
-    pin::Pin,
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{future::Future, pin::Pin, time::Duration};
 
 use url::Url;
 use zephium_map::session::{Expect, Failure, FetchResult};
-
-use crate::memo::Memo;
 
 pub type Reading<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
@@ -31,50 +24,79 @@ pub struct FetchRequest {
 }
 
 pub trait Fetcher: Send + Sync {
+    fn learn_robots(&self, _url: &Url, _rules: &zephium_map::robots::Robots) {}
     fn fetch(&self, request: FetchRequest) -> Reading<Result<FetchResult, Failure>>;
 }
 
-pub trait Clock: Send + Sync {
-    /// Monotonic time since an arbitrary origin.
-    fn now(&self) -> Duration;
-    /// Wall-clock seconds, used only to judge a memo's age.
-    fn unix(&self) -> u64;
+/// One raster image, read anonymously under its own type and size rules.
+pub struct RasterRequest {
+    pub url: Url,
+    pub max_bytes: usize,
+    pub timeout: Duration,
 }
 
-pub struct SystemClock {
-    origin: tokio::time::Instant,
+pub struct Raster {
+    pub final_url: Url,
+    pub bytes: Vec<u8>,
 }
 
-impl SystemClock {
-    pub fn new() -> Self {
-        Self {
-            origin: tokio::time::Instant::now(),
+pub trait RasterFetcher: Send + Sync {
+    fn raster(&self, request: RasterRequest) -> Reading<Result<Raster, Failure>>;
+}
+
+#[cfg(feature = "legacy-map")]
+pub use legacy::*;
+
+#[cfg(feature = "legacy-map")]
+mod legacy {
+    use super::*;
+    use crate::memo::Memo;
+    use std::{
+        sync::Arc,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    pub trait Clock: Send + Sync {
+        /// Monotonic time since an arbitrary origin.
+        fn now(&self) -> Duration;
+        /// Wall-clock seconds, used only to judge a memo's age.
+        fn unix(&self) -> u64;
+    }
+
+    pub struct SystemClock {
+        origin: tokio::time::Instant,
+    }
+
+    impl SystemClock {
+        pub fn new() -> Self {
+            Self {
+                origin: tokio::time::Instant::now(),
+            }
         }
     }
-}
 
-impl Default for SystemClock {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Clock for SystemClock {
-    fn now(&self) -> Duration {
-        self.origin.elapsed()
+    impl Default for SystemClock {
+        fn default() -> Self {
+            Self::new()
+        }
     }
 
-    fn unix(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs())
-    }
-}
+    impl Clock for SystemClock {
+        fn now(&self) -> Duration {
+            self.origin.elapsed()
+        }
 
-#[derive(Clone)]
-pub struct Io {
-    pub results: Arc<dyn ResultsSource>,
-    pub fetch: Arc<dyn Fetcher>,
-    pub memo: Arc<dyn Memo>,
-    pub clock: Arc<dyn Clock>,
+        fn unix(&self) -> u64 {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs())
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct Io {
+        pub results: Arc<dyn ResultsSource>,
+        pub fetch: Arc<dyn Fetcher>,
+        pub memo: Arc<dyn Memo>,
+        pub clock: Arc<dyn Clock>,
+    }
 }

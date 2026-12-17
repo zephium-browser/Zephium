@@ -123,6 +123,16 @@ pub(crate) const fn after_refresh(result: SyncResult) -> AfterRefresh {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn origin_session_scope(
+    document: &ContextNavigationTarget,
+) -> Result<ContextCookieScope, ()> {
+    ContextCookieScope::try_new(vec![
+        ContextCookieOrigin::parse(document.as_url().as_str()).map_err(|_| ())?
+    ])
+    .map_err(|_| ())
+}
+
 /// The origins a site's session is carried for: the page's document origin,
 /// the site's own origin (where sign-in pages usually set host cookies), and
 /// the page's current origin when it is another host of the same site. Every

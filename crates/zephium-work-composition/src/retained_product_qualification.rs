@@ -462,8 +462,6 @@ mod tests {
         for kind in [
             AgentBrowserToolKind::Act,
             AgentBrowserToolKind::Back,
-            AgentBrowserToolKind::Forward,
-            AgentBrowserToolKind::Reload,
             AgentBrowserToolKind::Wait,
             AgentBrowserToolKind::Screenshot,
             AgentBrowserToolKind::ShowForHuman,

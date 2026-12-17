@@ -514,7 +514,7 @@ struct FrameCaptureJob;
 impl FrameCaptureJob {
     fn acquire() -> Option<Self> {
         FRAME_CAPTURE_JOBS
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < MAX_FRAME_CAPTURE_JOBS).then_some(count + 1)
             })
             .ok()
@@ -535,7 +535,7 @@ struct FrameImageWorker;
 impl FrameImageWorker {
     fn acquire() -> Option<Self> {
         FRAME_IMAGE_WORKERS
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < MAX_FRAME_IMAGE_WORKERS).then_some(count + 1)
             })
             .ok()

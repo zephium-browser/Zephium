@@ -2134,7 +2134,7 @@ impl AgentRuntimeWorkerGroup {
         }
         self.0
             .active
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
                 (active < self.0.capacity).then_some(active + 1)
             })
             .map_err(|_| RuntimeSpawnError::Group)?;

@@ -157,6 +157,21 @@ pub(crate) fn has_execution_driver(
 }
 /// A same-process orphan retains its durable facts and reservations, but the
 /// projection cannot describe it as live just because abandonment failed to save.
+pub(crate) fn waiting_steps(projection: &WorkRuntimeProjection) -> Vec<WorkStepId> {
+    projection
+        .executions
+        .iter()
+        .rev()
+        .find(|run| {
+            run.status == WorkExecutionStatus::Running && !projection.interrupted.contains(&run.id)
+        })
+        .into_iter()
+        .flat_map(|run| &run.steps)
+        .filter(|step| step.waiting_for_human())
+        .map(|step| step.id)
+        .collect()
+}
+
 pub(crate) fn project_driver_liveness(profile: ProfileId, projection: &mut WorkRuntimeProjection) {
     let registered = lifetimes().lock().unwrap_or_else(|e| e.into_inner());
     for execution in &projection.executions {
@@ -353,6 +368,8 @@ impl WorkNodeAttempt {
     /// restart the attempt.
     pub fn probe(&self) -> WorkAttemptProbe {
         WorkAttemptProbe {
+            page_budget: None,
+            public_page: None,
             no_usage_charge: matches!(&self.spec.capability, WorkCapability::Agent { grant } if grant.no_usage_charge),
             screenshots: self.screenshots.clone(),
             lifetime: self.lifetime.clone(),
@@ -709,6 +726,8 @@ pub struct WorkPageFrame {
     pub url: String,
     pub live: bool,
     pub frame: Option<Arc<zephium_agentic::WorkBrowserFrame>>,
+    /// Without a frame: whether one may still come.
+    pub picture: zephium_ipc::work::WorkPagePictureV1,
 }
 type Pages = Arc<Mutex<BTreeMap<WorkStepId, WorkPageFrame>>>;
 
@@ -738,6 +757,7 @@ fn publish_page_frame(
                 url,
                 live: true,
                 frame,
+                picture: zephium_ipc::work::WorkPagePictureV1::Coming,
             },
         );
         changed
@@ -755,6 +775,9 @@ fn settle_page_frame(pages: &Pages, wake: &PageProjectionWake, step: WorkStepId)
         if let Some(page) = pages.get_mut(&step) {
             let changed = page.live;
             page.live = false;
+            if page.frame.is_none() {
+                page.picture = zephium_ipc::work::WorkPagePictureV1::Missing;
+            }
             changed
         } else {
             false
@@ -764,6 +787,399 @@ fn settle_page_frame(pages: &Pages, wake: &PageProjectionWake, step: WorkStepId)
     };
     if changed {
         wake.notify();
+    }
+}
+
+/// Pictures one run may take in all, counted apart from its page budget.
+pub const MAX_RUN_PICTURES: u8 = 8;
+/// Picture views one run holds open at once.
+pub const MAX_LIVE_PICTURES: usize = 2;
+/// Views one run holds open at once, its browser pages and pictures
+/// together: the seats of its native page group.
+pub const RUN_VIEW_SEATS: usize = 3;
+/// From a picture's view opening to its first settled frame.
+pub const PICTURE_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// The reader's robots and pacing answer for one picture; no view is open yet.
+pub type WorkPictureAdmission = std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>;
+/// Opens one look-only view before the deadline and resolves with its first
+/// settled frame. Dropping the future closes the view.
+pub type WorkPictureOpen = Box<
+    dyn FnOnce(
+            Instant,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Option<Arc<zephium_agentic::WorkBrowserFrame>>>
+                    + Send,
+            >,
+        > + Send,
+>;
+
+struct PictureTarget {
+    pages: Pages,
+    wake: Arc<PageProjectionWake>,
+    step: WorkStepId,
+    url: String,
+}
+
+/// One attempt's pictures of pages it read as text. Closed with the attempt:
+/// every view still waiting or open is dropped then.
+#[derive(Clone)]
+struct PagePictures(Arc<PictureShared>);
+struct PictureShared {
+    state: Mutex<PictureState>,
+    changed: tokio::sync::Notify,
+    timeout: Duration,
+}
+#[derive(Default)]
+struct PictureState {
+    closed: bool,
+    taken: u8,
+    next: u64,
+    /// Seated pictures, oldest first.
+    live: Vec<u64>,
+    browsing: usize,
+    /// Seated pictures a browser page took the seat from.
+    stopped: std::collections::BTreeSet<u64>,
+}
+impl Default for PagePictures {
+    fn default() -> Self {
+        Self::with_timeout(PICTURE_TIMEOUT)
+    }
+}
+impl PagePictures {
+    fn with_timeout(timeout: Duration) -> Self {
+        Self(Arc::new(PictureShared {
+            state: Mutex::default(),
+            changed: tokio::sync::Notify::new(),
+            timeout,
+        }))
+    }
+    fn state(&self) -> std::sync::MutexGuard<'_, PictureState> {
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+    fn close(&self) {
+        self.state().closed = true;
+        self.0.changed.notify_waiters();
+    }
+    fn stopped(&self, id: u64) -> bool {
+        let state = self.state();
+        state.closed || state.stopped.contains(&id)
+    }
+    async fn until_stopped(&self, id: u64) {
+        loop {
+            let notified = self.0.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.stopped(id) {
+                return;
+            }
+            notified.await;
+        }
+    }
+    fn request(
+        &self,
+        target: PictureTarget,
+        admit: WorkPictureAdmission,
+        open: WorkPictureOpen,
+        deadline: Instant,
+    ) -> bool {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return false;
+        };
+        let id = {
+            let mut state = self.state();
+            if state.closed || state.taken >= MAX_RUN_PICTURES {
+                return false;
+            }
+            state.taken += 1;
+            state.next += 1;
+            state.next
+        };
+        publish_page_frame(&target.pages, &target.wake, target.step, &target.url, None);
+        let pictures = self.clone();
+        runtime.spawn(async move {
+            let frame = pictures.take(id, admit, open, deadline).await;
+            pictures.release(id);
+            if let Some(frame) = frame {
+                publish_page_frame(
+                    &target.pages,
+                    &target.wake,
+                    target.step,
+                    &target.url,
+                    Some(frame),
+                );
+            }
+            settle_page_frame(&target.pages, &target.wake, target.step);
+        });
+        true
+    }
+    async fn take(
+        &self,
+        id: u64,
+        admit: WorkPictureAdmission,
+        open: WorkPictureOpen,
+        deadline: Instant,
+    ) -> Option<Arc<zephium_agentic::WorkBrowserFrame>> {
+        let admitted = tokio::select! {
+            biased;
+            _ = self.until_stopped(id) => false,
+            admitted = tokio::time::timeout_at(
+                (Instant::now() + self.0.timeout).min(deadline).into(),
+                admit,
+            ) => admitted.unwrap_or(false),
+        };
+        if !admitted {
+            return None;
+        }
+        loop {
+            let notified = self.0.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut state = self.state();
+                if state.closed {
+                    return None;
+                }
+                if state.live.len() < MAX_LIVE_PICTURES
+                    && state.live.len() + state.browsing < RUN_VIEW_SEATS
+                {
+                    state.live.push(id);
+                    break;
+                }
+            }
+            tokio::select! {
+                _ = notified => {}
+                _ = tokio::time::sleep_until(deadline.into()) => return None,
+            }
+        }
+        let captured = (Instant::now() + self.0.timeout).min(deadline);
+        tokio::select! {
+            biased;
+            _ = self.until_stopped(id) => None,
+            frame = tokio::time::timeout_at(captured.into(), open(deadline)) => frame.ok().flatten(),
+        }
+    }
+    fn release(&self, id: u64) {
+        {
+            let mut state = self.state();
+            state.live.retain(|seated| *seated != id);
+            state.stopped.remove(&id);
+        }
+        self.0.changed.notify_waiters();
+    }
+    fn browse(self) -> WorkBrowserSeat {
+        {
+            let mut state = self.state();
+            state.browsing += 1;
+            while state.live.len() + state.browsing > RUN_VIEW_SEATS {
+                let Some(newest) = state.live.pop() else {
+                    break;
+                };
+                state.stopped.insert(newest);
+            }
+        }
+        self.0.changed.notify_waiters();
+        WorkBrowserSeat(self)
+    }
+}
+#[cfg(test)]
+mod page_picture_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use zephium_ipc::work::WorkPagePictureV1;
+
+    #[derive(Clone, Default)]
+    struct Views {
+        open: Arc<AtomicUsize>,
+        opened: Arc<AtomicUsize>,
+    }
+    struct View(Arc<AtomicUsize>);
+    impl Drop for View {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    #[derive(Clone, Copy)]
+    enum Look {
+        Frame,
+        Never,
+    }
+    impl Views {
+        fn open(&self) -> usize {
+            self.open.load(Ordering::Acquire)
+        }
+        fn opened(&self) -> usize {
+            self.opened.load(Ordering::Acquire)
+        }
+        fn port(&self, look: Look) -> WorkPictureOpen {
+            let views = self.clone();
+            Box::new(move |_| {
+                views.open.fetch_add(1, Ordering::AcqRel);
+                views.opened.fetch_add(1, Ordering::AcqRel);
+                let view = View(views.open.clone());
+                Box::pin(async move {
+                    let _view = view;
+                    match look {
+                        Look::Frame => Some(Arc::new(zephium_agentic::WorkBrowserFrame {
+                            generation: 1,
+                            width: 2,
+                            height: 2,
+                            png: Arc::new(vec![1]),
+                        })),
+                        Look::Never => std::future::pending().await,
+                    }
+                })
+            })
+        }
+    }
+    struct Run {
+        pictures: PagePictures,
+        pages: Pages,
+        wake: Arc<PageProjectionWake>,
+        views: Views,
+    }
+    impl Run {
+        fn new(timeout: Duration) -> Self {
+            Self {
+                pictures: PagePictures::with_timeout(timeout),
+                pages: Arc::default(),
+                wake: Arc::default(),
+                views: Views::default(),
+            }
+        }
+        fn read(&self, look: Look, robots: bool) -> (WorkStepId, bool) {
+            let step = WorkStepId::generate();
+            let asked = self.pictures.request(
+                PictureTarget {
+                    pages: self.pages.clone(),
+                    wake: self.wake.clone(),
+                    step,
+                    url: "https://fixture.invalid/".into(),
+                },
+                Box::pin(async move { robots }),
+                self.views.port(look),
+                Instant::now() + Duration::from_secs(60),
+            );
+            (step, asked)
+        }
+        fn page(&self, step: WorkStepId) -> Option<WorkPageFrame> {
+            self.pages.lock().unwrap().get(&step).cloned()
+        }
+        fn missing(&self, step: WorkStepId) -> bool {
+            self.page(step).is_some_and(|page| {
+                !page.live && page.frame.is_none() && page.picture == WorkPagePictureV1::Missing
+            })
+        }
+        async fn until(&self, done: impl Fn(&Self) -> bool) {
+            for _ in 0..400 {
+                if done(self) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("the pictures never settled");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_text_read_gets_its_frame_and_closes_its_view() {
+        let run = Run::new(PICTURE_TIMEOUT);
+        let (step, asked) = run.read(Look::Frame, true);
+        assert!(asked);
+        let coming = run.page(step).unwrap();
+        assert!(coming.frame.is_none());
+        assert_eq!(coming.picture, WorkPagePictureV1::Coming);
+        run.until(|run| run.page(step).is_some_and(|page| !page.live))
+            .await;
+        assert_eq!(run.page(step).unwrap().frame.unwrap().generation, 1);
+        assert_eq!(run.views.open(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_slow_page_times_out_without_a_view_left_open() {
+        let run = Run::new(Duration::from_millis(40));
+        let (step, _) = run.read(Look::Never, true);
+        run.until(|run| run.missing(step)).await;
+        assert_eq!(run.views.opened(), 1);
+        assert_eq!(run.views.open(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_robots_refusal_never_opens_a_view() {
+        let run = Run::new(PICTURE_TIMEOUT);
+        let (step, asked) = run.read(Look::Frame, false);
+        assert!(asked);
+        run.until(|run| run.missing(step)).await;
+        assert_eq!(run.views.opened(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_run_caps_its_pictures_and_drops_every_view_when_it_ends() {
+        let run = Run::new(PICTURE_TIMEOUT);
+        let steps: Vec<_> = (0..MAX_RUN_PICTURES)
+            .map(|_| {
+                let (step, asked) = run.read(Look::Never, true);
+                assert!(asked);
+                step
+            })
+            .collect();
+        let (over, asked) = run.read(Look::Frame, true);
+        assert!(!asked);
+        assert!(run.page(over).is_none());
+        run.until(|run| run.views.open() == MAX_LIVE_PICTURES).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(run.views.opened(), MAX_LIVE_PICTURES);
+        run.pictures.close();
+        run.until(|run| steps.iter().all(|step| run.missing(*step)))
+            .await;
+        assert_eq!(run.views.open(), 0);
+        let (late, asked) = run.read(Look::Frame, true);
+        assert!(!asked);
+        assert!(run.page(late).is_none());
+        assert_eq!(run.views.opened(), MAX_LIVE_PICTURES);
+    }
+
+    #[tokio::test]
+    async fn a_browser_page_takes_a_seat_from_a_picture() {
+        let run = Run::new(PICTURE_TIMEOUT);
+        let (first, _) = run.read(Look::Never, true);
+        let (second, _) = run.read(Look::Never, true);
+        run.until(|run| run.views.open() == 2).await;
+        let one = run.pictures.clone().browse();
+        assert_eq!(run.views.open(), 2);
+        let (queued, _) = run.read(Look::Frame, true);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(run.views.opened(), 2);
+        let two = run.pictures.clone().browse();
+        run.until(|run| run.missing(first) || run.missing(second))
+            .await;
+        run.until(|run| run.views.open() == 1).await;
+        assert!(!(run.missing(first) && run.missing(second)));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(run.views.opened(), 2);
+        assert_eq!(run.page(queued).unwrap().picture, WorkPagePictureV1::Coming);
+        drop(two);
+        run.until(|run| run.page(queued).is_some_and(|page| page.frame.is_some()))
+            .await;
+        drop(one);
+        run.pictures.close();
+        run.until(|run| run.views.open() == 0).await;
+    }
+}
+/// One browser page of a run holds a view seat while this lives.
+#[must_use]
+pub struct WorkBrowserSeat(PagePictures);
+impl Drop for WorkBrowserSeat {
+    fn drop(&mut self) {
+        {
+            let mut state = self.0.state();
+            state.browsing = state.browsing.saturating_sub(1);
+        }
+        self.0 .0.changed.notify_waiters();
     }
 }
 
@@ -927,6 +1343,7 @@ mod page_mailbox_tests {
                 url: "https://fixture.invalid/consent".into(),
                 live: true,
                 frame: None,
+                picture: zephium_ipc::work::WorkPagePictureV1::Coming,
             },
         )])));
         let weak_pages = Arc::downgrade(&pages);
@@ -1024,6 +1441,7 @@ pub enum WorkCancelCause {
 #[derive(Clone)]
 struct Lifetime(Arc<Mutex<LifetimeState>>);
 struct LifetimeState {
+    pictures: PagePictures,
     deadline: Instant,
     session: zephium_agentic::WorkBrowserSession,
     closed: bool,
@@ -1048,6 +1466,7 @@ impl Lifetime {
         deadline: Instant,
     ) -> Self {
         let lifetime = Self(Arc::new(Mutex::new(LifetimeState {
+            pictures: PagePictures::default(),
             deadline,
             session: zephium_agentic::WorkBrowserSession::new(profile, work, deadline),
             closed: false,
@@ -1101,12 +1520,13 @@ impl Lifetime {
         state.session.clone()
     }
     fn close(&self) {
-        let session = {
+        let (session, pictures) = {
             let mut state = self.state();
             state.closed = true;
-            state.session.clone()
+            (state.session.clone(), state.pictures.clone())
         };
         session.close();
+        pictures.close();
     }
     fn cancel(&self, cause: WorkCancelCause) {
         self.close();
@@ -1151,6 +1571,8 @@ impl Drop for WorkPersonHold {
 }
 #[derive(Clone)]
 pub struct WorkAttemptProbe {
+    pub(crate) page_budget: Option<crate::work_agent::PageBudget>,
+    public_page: Option<(crate::work_agent::walls::PublicPageDeadline, bool)>,
     no_usage_charge: bool,
     screenshots: Arc<crate::work_screenshots::consent::RunScreenshots>,
     lifetime: Lifetime,
@@ -1167,6 +1589,18 @@ pub struct WorkAttemptProbe {
     node: WorkPlanNodeId,
 }
 impl WorkAttemptProbe {
+    pub(crate) fn limit_public_page(
+        &mut self,
+        page: crate::work_agent::walls::PublicPageDeadline,
+        read_only: bool,
+    ) {
+        self.public_page = Some((page, read_only));
+    }
+
+    pub fn guarded_public_page(&self) -> bool {
+        self.public_page.is_some()
+    }
+
     /// Original admitted pricing fact; it grants no page or provider authority.
     pub fn no_usage_charge(&self) -> bool {
         self.no_usage_charge
@@ -1194,6 +1628,7 @@ impl WorkAttemptProbe {
     pub async fn admit_read_page(
         &self,
         step: WorkStepId,
+        kind: &WorkStepKindV1,
     ) -> Result<crate::RetainedPageAdmission, WorkError> {
         if self.cancellation_requested().await? || Instant::now() >= self.deadline() {
             return Err(WorkError::Invalid);
@@ -1207,6 +1642,7 @@ impl WorkAttemptProbe {
         if execution.authorization != WorkExecutionAuthorization::UserDirectedAgent
             || !execution.steps.iter().any(|fact| {
                 fact.id == step
+                    && &fact.kind == kind
                     && fact.status == WorkStepStatus::Running
                     && matches!(
                         fact.kind,
@@ -1245,7 +1681,11 @@ impl WorkAttemptProbe {
         self.node
     }
     pub fn deadline(&self) -> Instant {
-        self.lifetime.deadline()
+        let attempt = self.lifetime.deadline();
+        self.public_page
+            .as_ref()
+            .and_then(|(page, _)| page.reached())
+            .map_or(attempt, |at| at.min(attempt))
     }
     /// Time spent waiting for the person does not count against the attempt.
     pub(crate) fn resume_after_wait(&self, waited: Duration) {
@@ -1336,8 +1776,40 @@ impl WorkAttemptProbe {
         }
         Ok(())
     }
+    /// A second load of this page through the native engine spends the same run allowance.
+    pub fn reserve_render_fallback(&self) -> Result<(), WorkError> {
+        self.page_budget
+            .as_ref()
+            .filter(|budget| budget.take())
+            .map(|_| ())
+            .ok_or(WorkError::Capacity)
+    }
+
+    pub async fn record_public_page(
+        &self,
+        step: WorkStepId,
+        url: String,
+        title: String,
+        source: zephium_core::work::WorkArtifactId,
+    ) -> Result<(), WorkError> {
+        self.commit_step(WorkRuntimeUpdate::RecordPublicPage {
+            execution: self.execution,
+            attempt: self.attempt,
+            step,
+            url,
+            title,
+            source,
+        })
+        .await
+        .map(|_| ())
+    }
     /// Persists the observed public title of a running page-read step.
     pub async fn record_page_title(&self, step: WorkStepId, title: &str) -> Result<(), WorkError> {
+        if let Some((page, _)) = &self.public_page {
+            if let Some(heading) = zephium_agentic::WallHeading::classify(title) {
+                page.close(crate::work_agent::walls::DeadlineSignal::Title(heading));
+            }
+        }
         self.commit_step(WorkRuntimeUpdate::PageTitle {
             execution: self.execution,
             attempt: self.attempt,
@@ -1360,7 +1832,57 @@ impl WorkAttemptProbe {
     pub fn settle_page(&self, step: WorkStepId) {
         settle_page_frame(&self.pages, &self.page_wake, step);
     }
+    /// One look-only picture of a page this attempt read as text. `admit`
+    /// applies the reader's robots and pacing rule before any view opens;
+    /// `open` makes the view and must close it when its future is dropped.
+    /// False when the run takes no more pictures; its page then has no row.
+    pub fn request_page_picture(
+        &self,
+        step: WorkStepId,
+        url: &str,
+        admit: WorkPictureAdmission,
+        open: WorkPictureOpen,
+    ) -> bool {
+        if Instant::now() >= self.deadline() || !self.browser_session().is_current() {
+            return false;
+        }
+        let pictures = self.lifetime.state().pictures.clone();
+        pictures.request(
+            PictureTarget {
+                pages: self.pages.clone(),
+                wake: self.page_wake.clone(),
+                step,
+                url: url.to_owned(),
+            },
+            admit,
+            open,
+            self.deadline(),
+        )
+    }
+    /// Held while one of this attempt's browser pages is open: it takes a
+    /// seat from a picture view rather than wait for one.
+    pub fn browser_seat(&self) -> WorkBrowserSeat {
+        self.lifetime.state().pictures.clone().browse()
+    }
+    pub fn record_moment_contact(&self, contact: zephium_core::work::threads::MomentContact) {
+        let _ = self.handle.dispatch(crate::Command::Home(Box::new(
+            crate::home::HomeCommand::MomentContact {
+                profile: self.profile,
+                moment: self.work.to_string(),
+                contact,
+            },
+        )));
+    }
+
     pub fn record_activity(&self, activity: zephium_ipc::work::WorkActivityV1) {
+        if activity == zephium_ipc::work::WorkActivityV1::WaitingForHuman {
+            if let Some((page, read_only)) = &self.public_page {
+                if *read_only {
+                    page.close(crate::work_agent::walls::DeadlineSignal::WaitingForHuman);
+                }
+                return;
+            }
+        }
         if let Ok(mut signal) = self.progress.lock() {
             *signal = Some(zephium_ipc::work::WorkSignalV1 {
                 version: 1,
@@ -1527,16 +2049,61 @@ impl WorkAttemptProbe {
     /// to a failed one without its payload rather than losing the record.
     pub(crate) async fn commit_step(
         &self,
-        mut update: WorkRuntimeUpdate,
+        update: WorkRuntimeUpdate,
     ) -> Result<WorkRuntimeProjection, WorkError> {
+        Box::pin(self.try_commit_step(update, self.deadline().max(Instant::now() + STORE_WAIT)))
+            .await?
+            .ok_or(WorkError::Capacity)
+    }
+
+    /// None means this revision has no worker for a new step.
+    pub(crate) async fn try_commit_step(
+        &self,
+        mut update: WorkRuntimeUpdate,
+        mut deadline: Instant,
+    ) -> Result<Option<WorkRuntimeProjection>, WorkError> {
         // Parallel parts commit to the same run at once: a lost race reads
         // the fresh revision and tries again after a short, growing pause.
-        for attempt in 0..COMMIT_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(5 * u64::from(attempt))).await;
+        let mut conflicts = 0;
+        loop {
+            if conflicts > 0 {
+                tokio::time::sleep(Duration::from_millis(5 * u64::from(conflicts))).await;
             }
-            let state = read(&self.handle, self.profile, self.work).await?;
-            match request(
+            let state = match request_until(
+                &self.handle,
+                self.profile,
+                WorkRequest::RuntimeRead { id: self.work },
+                deadline,
+            )
+            .await
+            {
+                Ok(WorkReply::Runtime(state)) => state,
+                Err(WorkError::Capacity) if record_capacity_refusal(&mut update) => {
+                    deadline = deadline.max(Instant::now() + STORE_WAIT);
+                    conflicts = 0;
+                    continue;
+                }
+                Err(error) => return Err(error),
+                Ok(_) => return Err(WorkError::Invalid),
+            };
+            if let WorkRuntimeUpdate::BeginStep {
+                execution, step, ..
+            } = &update
+            {
+                if step.occupies_worker()
+                    && state
+                        .executions
+                        .iter()
+                        .find(|e| e.id == *execution)
+                        .is_some_and(|e| {
+                            e.steps.iter().filter(|s| s.occupies_worker()).count()
+                                >= usize::from(e.spec.limits.max_workers)
+                        })
+                {
+                    return Ok(None);
+                }
+            }
+            match request_until(
                 &self.handle,
                 self.profile,
                 WorkRequest::RuntimeUpdate {
@@ -1544,6 +2111,7 @@ impl WorkAttemptProbe {
                     expected: state.work.revision,
                     update: update.clone(),
                 },
+                deadline,
             )
             .await
             {
@@ -1559,46 +2127,89 @@ impl WorkAttemptProbe {
                     {
                         probe_source_icons(&self.handle, self.profile, record);
                     }
-                    return Ok(*state);
+                    return Ok(Some(*state));
                 }
-                Err(WorkError::Conflict) => continue,
-                Err(WorkError::Capacity) => match &mut update {
-                    WorkRuntimeUpdate::SettleStep {
-                        status,
-                        artifacts,
-                        evidence,
-                        file,
-                        note,
-                        ..
-                    } if *status == WorkStepStatus::Succeeded => {
-                        *status = WorkStepStatus::Failed;
-                        artifacts.clear();
-                        *evidence = None;
-                        *file = None;
-                        *note = Some(KEPT_NOTHING.into());
+                Err(WorkError::Conflict) => {
+                    conflicts += 1;
+                    if conflicts >= COMMIT_ATTEMPTS {
+                        return Err(WorkError::Conflict);
                     }
-                    WorkRuntimeUpdate::BeginStep {
-                        step,
-                        artifacts,
-                        evidence,
-                        file,
-                        ..
-                    } if !artifacts.is_empty() => {
-                        step.status = WorkStepStatus::Failed;
-                        step.artifacts.clear();
-                        step.evidence = None;
-                        step.note = Some(KEPT_NOTHING.into());
-                        artifacts.clear();
-                        *evidence = None;
-                        *file = None;
+                }
+                Err(WorkError::Capacity) => {
+                    if !record_capacity_refusal(&mut update) {
+                        return Err(WorkError::Capacity);
                     }
-                    _ => return Err(WorkError::Capacity),
-                },
+                    deadline = deadline.max(Instant::now() + STORE_WAIT);
+                    conflicts = 0;
+                }
                 Err(error) => return Err(error),
                 Ok(_) => return Err(WorkError::Invalid),
             }
         }
-        Err(WorkError::Conflict)
+    }
+}
+fn record_capacity_refusal(update: &mut WorkRuntimeUpdate) -> bool {
+    match update {
+        WorkRuntimeUpdate::BeginStep {
+            step,
+            artifacts,
+            evidence,
+            file,
+            ..
+        } if (matches!(
+            step.kind,
+            WorkStepKindV1::Read { .. } | WorkStepKindV1::Search { .. }
+        ) && step.status == WorkStepStatus::Running)
+            || !artifacts.is_empty() =>
+        {
+            if step.status == WorkStepStatus::Running {
+                step.usage = Some(WorkUsage::default());
+            }
+            step.status = WorkStepStatus::Failed;
+            step.artifacts.clear();
+            step.evidence = None;
+            step.note = Some(KEPT_NOTHING.into());
+            artifacts.clear();
+            *evidence = None;
+            *file = None;
+            true
+        }
+        WorkRuntimeUpdate::SettleStep {
+            status,
+            artifacts,
+            evidence,
+            file,
+            note,
+            measurements,
+            ..
+        } if matches!(status, WorkStepStatus::Succeeded | WorkStepStatus::Failed)
+            && note.as_deref().and_then(|n| n.lines().next()) != Some(KEPT_NOTHING) =>
+        {
+            *status = WorkStepStatus::Failed;
+            artifacts.clear();
+            *evidence = None;
+            *file = None;
+            *measurements = measurements.and_then(|m| {
+                (m.image_disclosure.is_some() || m.resolved_handoff.is_some()).then_some(
+                    WorkStepMeasurementsV1 {
+                        image_disclosure: m.image_disclosure,
+                        resolved_handoff: m.resolved_handoff,
+                        ..Default::default()
+                    },
+                )
+            });
+            let mut reason = KEPT_NOTHING.to_owned();
+            if let Some(prior) = note {
+                let (_, receipts) = crate::work_agent::split_ledger(prior);
+                for receipt in receipts {
+                    reason.push('\n');
+                    reason.push_str(receipt);
+                }
+            }
+            *note = Some(reason);
+            true
+        }
+        _ => false,
     }
 }
 /// Tries one runtime commit gets against concurrent commits of its run.
@@ -1621,7 +2232,7 @@ fn probe_source_icons(
     }
 }
 /// A step whose result the execution record had no room left to keep.
-const KEPT_NOTHING: &str = "The work has grown too large to keep this result";
+const KEPT_NOTHING: &str = "The run reached capacity for this step";
 impl Drop for WorkNodeAttempt {
     fn drop(&mut self) {
         self.lifetime.close();
@@ -1851,12 +2462,24 @@ impl WorkRuntimeService {
         Ok(owned)
     }
 }
-async fn request(
+fn request(
     handle: &crate::Handle,
     profile: ProfileId,
     request: WorkRequest,
+) -> impl std::future::Future<Output = Result<WorkReply, WorkError>> + '_ {
+    request_until(handle, profile, request, Instant::now() + STORE_WAIT)
+}
+const STORE_WAIT: Duration = Duration::from_secs(8);
+async fn request_until(
+    handle: &crate::Handle,
+    profile: ProfileId,
+    request: WorkRequest,
+    deadline: Instant,
 ) -> Result<WorkReply, WorkError> {
-    let submitted = admitted(|| handle.submit_owned_work_runtime(request.clone(), profile)).await?;
+    let submitted = admitted_until(deadline, || {
+        handle.submit_owned_work_runtime(request.clone(), profile)
+    })
+    .await?;
     let response = tokio::time::timeout(Duration::from_secs(10), submitted)
         .await
         .map_err(|_| WorkError::OutcomeUnknown)??;
@@ -1869,15 +2492,21 @@ async fn request(
 /// refusal at that bound sent nothing: a run's reads and writes wait for a
 /// place in line instead of failing their step.
 pub(crate) async fn admitted<T>(
+    submit: impl FnMut() -> Result<T, WorkError>,
+) -> Result<T, WorkError> {
+    admitted_until(Instant::now() + STORE_WAIT, submit).await
+}
+async fn admitted_until<T>(
+    deadline: Instant,
     mut submit: impl FnMut() -> Result<T, WorkError>,
 ) -> Result<T, WorkError> {
-    const WAIT: Duration = Duration::from_secs(8);
     let started = Instant::now();
     let mut delay = Duration::from_millis(10);
     loop {
         match submit() {
-            Err(WorkError::Capacity) if started.elapsed() < WAIT => {
-                tokio::time::sleep(delay).await;
+            Err(WorkError::Capacity) if Instant::now() < deadline => {
+                tokio::time::sleep(delay.min(deadline.saturating_duration_since(Instant::now())))
+                    .await;
                 delay = (delay * 2).min(Duration::from_millis(200));
             }
             result => {
@@ -1926,7 +2555,7 @@ pub(crate) fn assignment_objective(
     Ok(text)
 }
 
-async fn read(
+pub(crate) async fn read(
     handle: &crate::Handle,
     profile: ProfileId,
     work: WorkId,
@@ -1993,6 +2622,71 @@ fn compact_dependency_artifacts(
 #[cfg(test)]
 mod driver_liveness_tests {
     use super::*;
+
+    #[test]
+    fn refused_search_begin_records_a_valid_zero_cost_failure_without_a_worker() {
+        let step: WorkStepFact = serde_json::from_value(serde_json::json!({
+            "id": WorkStepId::generate(), "turn": 1, "kind": {"kind":"search","query":"entry requirements"},
+            "status":"running"
+        })).unwrap();
+        let id = step.id;
+        let mut update = WorkRuntimeUpdate::BeginStep {
+            execution: WorkExecutionId::generate(),
+            attempt: WorkAttemptId::generate(),
+            step,
+            artifacts: vec![],
+            evidence: None,
+            file: None,
+        };
+        assert!(record_capacity_refusal(&mut update));
+        let WorkRuntimeUpdate::BeginStep { step, .. } = update else {
+            panic!()
+        };
+        assert_eq!(step.id, id);
+        assert_eq!(step.status, WorkStepStatus::Failed);
+        assert_eq!(step.note.as_deref(), Some(KEPT_NOTHING));
+        assert_eq!(step.usage, Some(WorkUsage::default()));
+        assert!(!step.occupies_worker());
+        step.validate().unwrap();
+    }
+
+    #[test]
+    fn refused_settlement_keeps_known_usage_and_never_replays_a_page() {
+        let usage = WorkUsage {
+            operations: 1,
+            model_tokens: 234,
+            cost_micro_usd: 56,
+            ..Default::default()
+        };
+        for status in [
+            WorkStepStatus::Succeeded,
+            WorkStepStatus::Failed,
+            WorkStepStatus::OutcomeUnknown,
+        ] {
+            let step = WorkStepId::generate();
+            let mut update = WorkRuntimeUpdate::SettleStep {
+                execution: WorkExecutionId::generate(),
+                attempt: WorkAttemptId::generate(),
+                step,
+                status,
+                usage: (status != WorkStepStatus::OutcomeUnknown).then_some(usage),
+                artifacts: vec![],
+                evidence: None,
+                file: None,
+                note: None,
+                measurements: Some(Default::default()),
+            };
+            if status == WorkStepStatus::OutcomeUnknown {
+                assert!(!record_capacity_refusal(&mut update));
+                continue;
+            }
+            assert!(record_capacity_refusal(&mut update));
+            assert!(!record_capacity_refusal(&mut update));
+            assert!(
+                matches!(update, WorkRuntimeUpdate::SettleStep {step: id, status: WorkStepStatus::Failed, usage: Some(actual), note: Some(note), ..} if step == id && actual == usage && note == KEPT_NOTHING)
+            );
+        }
+    }
 
     #[test]
     fn work_pending_begin_drop_revokes_liveness_and_notifies_before_abandonment() {

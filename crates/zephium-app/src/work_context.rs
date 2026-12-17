@@ -231,6 +231,147 @@ impl WorkContextAdmission {
     }
 
     /// The focused window's open HTTPS tabs as title, host and path, capped.
+    pub(crate) async fn admit_desk(
+        &self,
+        profile: ProfileId,
+        selection: zephium_core::work::desk::DeskAgentSelection,
+    ) -> Result<WorkAdmittedContext, WorkError> {
+        use zephium_core::work::desk::{DeskCall, DeskContextItem, DeskReply};
+
+        let request = self.handle.submit_work_document(
+            WorkRequest::Desk {
+                call: DeskCall::AgentContext {
+                    environment: selection.desk,
+                    space: selection.space,
+                    items: selection.items.clone(),
+                },
+                space_available: true,
+            },
+            Some(profile),
+        )?;
+        let checked = tokio::time::timeout(READ_TIMEOUT, request)
+            .await
+            .map_err(|_| WorkError::Unavailable)??;
+        if checked.profile != profile || !matches!(checked.reply, WorkReply::Desk(DeskReply::Saved))
+        {
+            return Err(WorkError::NotFound);
+        }
+        let environment = self.environment(profile, selection.desk).await?;
+        if environment.space != selection.space || environment.lifecycle != WorkLifecycle::Active {
+            return Err(WorkError::NotFound);
+        }
+        let contents = if selection.items.iter().any(|item| {
+            matches!(
+                item,
+                DeskContextItem::Page { .. } | DeskContextItem::Search { .. }
+            )
+        }) {
+            let request = self.handle.submit_work_document(
+                WorkRequest::Desk {
+                    call: DeskCall::Contents { id: selection.desk },
+                    space_available: true,
+                },
+                Some(profile),
+            )?;
+            let result = tokio::time::timeout(READ_TIMEOUT, request)
+                .await
+                .map_err(|_| WorkError::Unavailable)??;
+            match result.reply {
+                WorkReply::Desk(DeskReply::Contents(contents))
+                    if result.profile == profile && contents.space == selection.space =>
+                {
+                    Some(contents)
+                }
+                _ => return Err(WorkError::NotFound),
+            }
+        } else {
+            None
+        };
+        let mut items = Vec::with_capacity(selection.items.len());
+        let mut sources = Vec::with_capacity(selection.items.len());
+        for selected in selection.items {
+            let id = WorkElementId::generate();
+            let source = match selected {
+                DeskContextItem::Element { element } => {
+                    let element = environment
+                        .elements
+                        .iter()
+                        .find(|node| node.id == element)
+                        .ok_or(WorkError::NotFound)?;
+                    self.resolve(profile, element).await?
+                }
+                DeskContextItem::Artifact {
+                    work,
+                    execution,
+                    artifact,
+                } => {
+                    self.resolve(
+                        profile,
+                        &WorkEnvironmentElement {
+                            id,
+                            area: None,
+                            reference: WorkEnvironmentReference::Artifact {
+                                objective: work,
+                                execution,
+                                artifact,
+                            },
+                        },
+                    )
+                    .await?
+                }
+                DeskContextItem::Page { page } => {
+                    let page = contents
+                        .as_ref()
+                        .and_then(|desk| desk.pages.iter().find(|node| node.id == page))
+                        .ok_or(WorkError::NotFound)?;
+                    WorkContextSource {
+                        element: id,
+                        kind: WorkContextItemKind::Tab,
+                        title: page.title.clone(),
+                        revision: url_revision(&page.url),
+                        visibility: WorkContextVisibility::Private,
+                        text: format!("{}\n{}", page.title, page.url),
+                    }
+                }
+                DeskContextItem::Search { search } => {
+                    let search = contents
+                        .as_ref()
+                        .and_then(|desk| desk.searches.iter().find(|node| node.id == search))
+                        .ok_or(WorkError::NotFound)?;
+                    WorkContextSource {
+                        element: id,
+                        kind: WorkContextItemKind::Objective,
+                        title: "Desk search".to_owned(),
+                        revision: search.id.to_string(),
+                        visibility: WorkContextVisibility::Private,
+                        text: desk_search_text(search),
+                    }
+                }
+            };
+            for text in [&source.title, &source.revision, &source.text] {
+                require_model_safe_text(text)?;
+            }
+            items.push(WorkContextSelectionItem {
+                element: source.element,
+                revision: source.revision.clone(),
+            });
+            sources.push(source);
+        }
+        WorkAdmittedContext::admit(
+            environment.id,
+            environment.revision,
+            WorkContextPurpose::Agent,
+            &WorkContextSelectionV1 {
+                environment: environment.id,
+                items,
+                tabs: false,
+                blocks: false,
+            },
+            sources,
+            Vec::new(),
+        )
+    }
+
     async fn window_tabs(&self, profile: ProfileId) -> Result<Vec<WorkContextTabV1>, WorkError> {
         let receiver = self.handle.window_tabs(profile);
         let tabs = tokio::task::spawn_blocking(move || receiver.recv_timeout(READ_TIMEOUT))
@@ -289,6 +430,10 @@ impl WorkContextAdmission {
             }
             // A folder reaches the agent as a grant, never as context text.
             WorkEnvironmentReference::Folder { .. } => Err(WorkError::Invalid),
+            WorkEnvironmentReference::Search { .. }
+            | WorkEnvironmentReference::Session { .. }
+            | WorkEnvironmentReference::DeskPage { .. }
+            | WorkEnvironmentReference::DeskResource { .. } => Err(WorkError::Invalid),
             // A placed link is public by construction; the agent may read it.
             WorkEnvironmentReference::Link { url, title } => Ok(WorkContextSource {
                 element: id,
@@ -615,6 +760,61 @@ fn block_context_body(record: &zephium_core::resources::ResourceRecord) -> Strin
 
 /// Context consent is not authority to disclose recognizable credentials.
 /// Check materialized context before its final byte limit; return no matched content.
+const DESK_SEARCH_RESULTS: usize = 8;
+
+/// A desk search as the agent reads it: what the person searched and the
+/// result pages its card shows, each with its address.
+fn desk_search_text(search: &zephium_core::work::desk::DeskSearch) -> String {
+    let body: serde_json::Value = serde_json::from_str(search.body.as_str()).unwrap_or_default();
+    let titles: Vec<(&str, &str)> = body["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|change| change["type"] == "destinations")
+        .flat_map(|change| change["destinations"].as_array().into_iter().flatten())
+        .filter_map(|d| Some((d["id"].as_str()?, d["title"].as_str()?)))
+        .collect();
+    let mut lines: Vec<String> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for target in body["targets"].as_array().into_iter().flatten() {
+        let (Some(id), Some(url)) = (
+            target[1]["id"]
+                .as_str()
+                .filter(|_| target[1]["kind"] == "destination"),
+            target[2].as_str(),
+        ) else {
+            continue;
+        };
+        if seen.len() == DESK_SEARCH_RESULTS
+            || seen.contains(&url)
+            || !url::Url::parse(url).is_ok_and(|u| u.scheme() == "https")
+        {
+            continue;
+        }
+        let title = titles
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map_or("", |(_, title)| *title);
+        let line = format!(
+            "- {} {url}",
+            title.split_whitespace().collect::<Vec<_>>().join(" ")
+        );
+        if require_model_safe_text(&line).is_err() {
+            continue;
+        }
+        seen.push(url);
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return search.text.clone();
+    }
+    format!(
+        "{}\nResult pages on the desk for this search:\n{}",
+        search.text,
+        lines.join("\n")
+    )
+}
+
 pub(crate) fn require_model_safe_text(text: &str) -> Result<(), WorkError> {
     if zephium_agentic::contains_recognized_secret(text) {
         Err(WorkError::Unavailable)
@@ -652,5 +852,41 @@ mod credential_disclosure_tests {
             serde_json::json!({"title":"My calendar","rows":[{"title":"Lunch","done":false}]})
                 .to_string();
         assert!(require_model_safe_text(&body).is_ok());
+    }
+}
+#[cfg(test)]
+mod desk_search_tests {
+    use super::*;
+    use zephium_core::work::desk::{DeskSearch, DeskSearchBody};
+
+    #[test]
+    fn a_desk_search_gives_the_agent_its_result_pages() {
+        let body = r#"{"v":3,"changes":[{"type":"destinations","seq":1,"destinations":[
+            {"id":"0000000000000001","rank":0,"kind":"page","title":"Harbor Market and TradeBay: a comparison","host":"retail.example.com"},
+            {"id":"0000000000000002","rank":1,"kind":"page","title":"Seller fees at Harbor Market and TradeBay","host":"fees.example.org"},
+            {"id":"aaaaaaaaaaaaaaaa","rank":2,"kind":"page","title":"Plain","host":"plain.example"}]}],
+            "targets":[[0,{"kind":"also","index":0},"https://retail.example.com/compare/"],
+            [0,{"kind":"destination","id":"0000000000000001"},"https://retail.example.com/compare/"],
+            [0,{"kind":"destination","id":"0000000000000002"},"https://fees.example.org/markets/"],
+            [0,{"kind":"destination","id":"aaaaaaaaaaaaaaaa"},"http://plain.example/"]]}"#;
+        let search = DeskSearch {
+            id: zephium_core::home::SearchId::generate(),
+            text: "Harbor Market vs TradeBay".into(),
+            kind: zephium_core::home::SearchKind::Other,
+            engine: zephium_core::search::SearchEngine::default(),
+            asked_ms: 1,
+            body: DeskSearchBody::new(body.into()).unwrap(),
+        };
+        assert_eq!(
+            desk_search_text(&search),
+            "Harbor Market vs TradeBay\nResult pages on the desk for this search:\n\
+             - Harbor Market and TradeBay: a comparison https://retail.example.com/compare/\n\
+             - Seller fees at Harbor Market and TradeBay https://fees.example.org/markets/"
+        );
+        let failed = DeskSearch {
+            body: DeskSearchBody::failed(),
+            ..search
+        };
+        assert_eq!(desk_search_text(&failed), "Harbor Market vs TradeBay");
     }
 }

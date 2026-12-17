@@ -1,0 +1,372 @@
+use super::*;
+use crate::pages::runs::{replay::Scripted, Activity, Output};
+use answer::{AnswerIntent, Now, RunIntent};
+use field::Pick;
+use flow::FlowIntent;
+use places::{Panel, PlaceIntent};
+use zephium_app::product as p;
+
+impl<H: Capture> Check<'_, H> {
+    async fn fresh(&mut self) -> Result<()> {
+        let previous = self.update(|s, _, _| s.workspace())?;
+        self.update(Shell::create_workspace)?;
+        ensure!(
+            self.wait("fresh workspace", |s| s.workspace().is_some()
+                && s.workspace() != previous
+                && s.cards().is_empty())
+                .await?
+        );
+        self.update(|s, w, cx| s.escape(w, cx))
+    }
+    fn submit(&mut self, text: &str, accept: impl FnOnce(&Pick) -> bool) -> Result<()> {
+        ensure!(self.update(|s, w, cx| {
+            s.new_field(w, cx);
+            s.type_in_field(text, w, cx);
+            if !s
+                .field
+                .rows
+                .get(s.field.highlight)
+                .is_some_and(|r| accept(&r.pick))
+            {
+                return false;
+            }
+            s.accept_field(w, cx);
+            true
+        })?);
+        Ok(())
+    }
+    fn flow(&mut self, intent: FlowIntent) -> Result<()> {
+        self.update(|s, _, cx| s.flow_intent(intent, cx))
+    }
+    fn run_button(&mut self, make: impl FnOnce(u64) -> RunIntent) -> Result<()> {
+        self.update(|s, w, cx| {
+            let id = s.running.as_ref().context("missing bar")?.view.id;
+            s.run_intent(make(id), w, cx);
+            Ok(())
+        })?
+    }
+    pub(super) async fn agent(&mut self, port: u16) -> Result<()> {
+        self.fresh().await?;
+        let words = "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?";
+        let agent = |p: &Pick| matches!(p, Pick::Agent(_));
+        self.submit(words, agent)?;
+        ensure!(
+            self.wait("not set up", |s| matches!(
+                s.running.as_ref().map(|r| &r.view.now),
+                Some(Now::NotSetUp)
+            ))
+            .await?
+        );
+        self.picture("11-setup", None).await?;
+        self.run_button(RunIntent::Dismiss)?;
+        let script = Scripted::local(port).ok().context("local script")?;
+        self.update(|s, _, _| s.connected.agent.script = Some(script.clone()))?;
+        self.submit(words, agent)?;
+        let target = self.url.trim_end_matches('/').to_owned();
+        for (calls, choice) in [(2, FlowIntent::DoItMyself), (5, FlowIntent::AllowOnce)] {
+            ensure!(
+                self.wait("host permission", |s| script.calls() == calls
+                    && s.flow
+                        .stop
+                        .as_ref()
+                        .is_some_and(|q| q.target.as_deref() == Some(target.as_str())
+                            && q.kind == flow::Consequence::Irreversible
+                            && q.step.contains("Compare body")))
+                    .await?
+            );
+            if calls == 2 {
+                self.picture("12-permission", None).await?
+            }
+            self.flow(choice)?;
+        }
+        ensure!(
+            self.wait("model waiting", |s| script.calls() == 6
+                && s.flow.stop.is_none())
+                .await?
+        );
+        self.run_button(RunIntent::Stop)?;
+        ensure!(
+            self.wait("agent paused", |s| matches!(
+                s.running.as_ref().map(|r| &r.view.now),
+                Some(Now::Stopped(_))
+            ))
+            .await?
+        );
+        self.run_button(RunIntent::Continue)?;
+        ensure!(
+            self.wait("answer complete", |s| {
+                let a = &s.connected.agent;
+                a.done
+                    && a.load.is_none()
+                    && a.document.as_ref().is_some_and(|d| {
+                        matches!(
+                            d.outputs.get(&3),
+                            Some(Output::Comparison {
+                                recommended: Some(1),
+                                ..
+                            })
+                        )
+                    })
+            })
+            .await?
+        );
+        self.picture("13-agent", None).await?;
+        let (runs, key, id, local) = self
+            .update(|s, _, cx| {
+                let a = &s.connected.agent;
+                let id = a.answer?;
+                let result = (s.runs()?, a.key?, id, s.local(id)?);
+                s.answer_layer
+                    .update(cx, |l, cx| l.set_control(2, 1600, cx));
+                Some(result)
+            })?
+            .context("missing answer")?;
+        ensure!(
+            self.wait("adjustment settled", |s| {
+                let a = &s.connected.agent;
+                a.edit.is_none()
+                    && a.load.is_none()
+                    && a.document.as_ref().is_some_and(|d| {
+                        matches!(
+                            d.outputs.get(&3),
+                            Some(Output::Comparison {
+                                recommended: Some(2),
+                                ..
+                            })
+                        )
+                    })
+            })
+            .await?
+        );
+        let doc = runs.document(id).await.ok().context("answer")?;
+        record(
+            "budget changed",
+            matches!(doc.outputs.get(&4),Some(Output::Chart(v)) if v==&[-599,101])
+                && doc.answer.written_for().get(&2) == Some(&2400),
+        );
+        self.picture("14-budget", None).await?;
+        self.update(|_, _, cx| cx.emit(AnswerIntent::Rewrite(local)))?;
+        ensure!(
+            self.wait("opening rewritten", |s| s
+                .connected
+                .agent
+                .document
+                .as_ref()
+                .is_some_and(|d| d.answer.written_for().get(&2) == Some(&1600)))
+                .await?
+        );
+        let log = runs.history(key).await.ok().context("history")?;
+        record("agent refused", log.contains(&Activity::Declined));
+        record(
+            "agent allowed",
+            log.contains(&Activity::Approved)
+                && log
+                    .iter()
+                    .filter(|e| matches!(e, Activity::Used(..)))
+                    .count()
+                    == 1,
+        );
+        record(
+            "agent replay",
+            script.calls() == 11
+                && log.contains(&Activity::Paused)
+                && log.contains(&Activity::Continued)
+                && log.contains(&Activity::Adjusted(2)),
+        );
+        Ok(())
+    }
+    pub(super) async fn workflow(&mut self) -> Result<()> {
+        self.fresh().await?;
+        let url = format!("{}workflow", self.url);
+        self.submit(&url, |p| matches!(p,Pick::Go(u) if u==&url))?;
+        ensure!(
+            self.wait("workflow page", |s| s.cards().iter().any(|c| s
+                .info
+                .get(&c.id)
+                .is_some_and(|i| i.url == url && !i.failed && !i.loading)
+                && s.pages.borrow().presented(c.id)))
+                .await?
+        );
+        let page = self
+            .update(|s, _, _| s.cards().first().map(|c| c.id))?
+            .context("missing page")?;
+        ensure!(self.open(page).await?);
+        self.host()?.borrow().click(page, &url, 280.)?;
+        ensure!(
+            self.wait("download permission", |s| s.asking.iter().any(|a| a.card
+                == page
+                && matches!(a.question, Question::Download { .. })))
+                .await?
+        );
+        self.picture("15-download", Some(page)).await?;
+        let ticket = self
+            .update(|s, _, _| {
+                s.asking
+                    .iter()
+                    .find(|a| a.card == page && matches!(a.question, Question::Download { .. }))
+                    .map(|a| a.id)
+            })?
+            .context("download")?;
+        ensure!(self.press(ticket, 1).await?);
+        ensure!(
+            self.wait("download refused", |s| s
+                .pages
+                .borrow()
+                .questions()
+                .is_empty()
+                && s.downloads
+                    .iter()
+                    .any(|d| matches!(d.got, downloads::Got::Stopped)))
+                .await?
+        );
+        self.flow(FlowIntent::Record)?;
+        ensure!(
+            self.wait("recording", |s| s.flow.recorder.is_some())
+                .await?
+        );
+        for paused in [true, false] {
+            self.flow(FlowIntent::PauseRecording(paused))?;
+            ensure!(
+                self.wait("recording pause", |s| s
+                    .flow
+                    .recorder
+                    .as_ref()
+                    .is_some_and(|v| v.paused == paused))
+                    .await?
+            );
+        }
+        self.flow(FlowIntent::Grab)?;
+        ensure!(
+            self.wait("picker ready", |s| s.connected.workflow.pointing)
+                .await?
+        );
+        self.host()?.borrow().click(page, &url, 100.)?;
+        ensure!(
+            self.wait("grab preview", |s| s
+                .flow
+                .grab
+                .as_ref()
+                .is_some_and(|v| v.preview.contains("Coastal walks")))
+                .await?
+        );
+        self.picture("16-grab", Some(page)).await?;
+        self.flow(FlowIntent::Keep)?;
+        ensure!(
+            self.wait("piece captured", |s| s.flow.grab.is_none()
+                && s.flow.recorder.as_ref().is_some_and(|r| r.steps.len() >= 2))
+                .await?
+        );
+        self.flow(FlowIntent::FinishRecording)?;
+        ensure!(
+            self.wait("workflow review", |s| s.flow.review.is_some())
+                .await?
+        );
+        self.picture("17-review", None).await?;
+        self.update(|s, _, cx| s.save_review(cx))?;
+        ensure!(
+            self.wait("workflow saved", |s| s.flow.review.is_none()
+                && !s.flow.workflows.is_empty()
+                && s.connected.workflow.rect.is_some()
+                && s.store.product().is_some_and(|p| p.state.pieces.keys().any(
+                    |id| s.card(*id).is_some_and(|c| c.origin == Origin::Card(page))
+                )))
+            .await?
+        );
+        let count = |s: &Shell| {
+            s.store.product().map_or(0, |p| {
+                p.state
+                    .tasks
+                    .values()
+                    .filter(|(t, _)| {
+                        matches!(t.context.owner, p::Owner::Workflow(_))
+                            && t.state == p::TaskState::Done
+                    })
+                    .count()
+            })
+        };
+        let before = self.update(|s, _, _| count(s))?;
+        self.submit("/recording", |p| matches!(p, Pick::Workflow(_)))?;
+        ensure!(
+            self.wait("workflow run", |s| count(s) > before
+                && s.running.is_none()
+                && s.store.product().is_some_and(|p| p
+                    .state
+                    .pieces
+                    .values()
+                    .any(|v| !v.stale && v.value.contains("Coastal walks"))))
+                .await?
+        );
+        self.picture("18-board", None).await
+    }
+    pub(super) async fn places(&mut self) -> Result<()> {
+        ensure!(self.wait("tasks", |s| s.has_places().0).await?);
+        self.update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+        self.picture("19-tasks", None).await?;
+        self.update(|s, _, _| {
+            let workspace = s.store.product()?.scope().0.workspace?;
+            s.enqueue(
+                s.scope,
+                m::Job::Native(p::Intent::Learn {
+                    text: "Prefer coastal walks".into(),
+                    source: "Field notes".into(),
+                    learned_by: p::Owner::Person,
+                    applies: p::AppliesTo::Workspace(workspace),
+                }),
+                m::After::Sync,
+            );
+            Some(())
+        })?
+        .context("workspace")?;
+        ensure!(self.wait("knowledge", |s| s.has_places().1).await?);
+        let id = self
+            .update(|s, _, cx| {
+                s.show_panel(Some(Panel::Knows), cx);
+                s.store
+                    .product()?
+                    .state
+                    .facts
+                    .iter()
+                    .find_map(|(&k, (f, _))| (f.text == "Prefer coastal walks").then_some(k))
+            })?
+            .context("fact")?;
+        self.picture("20-knowledge", None).await?;
+        self.update(|s, w, cx| {
+            s.place_intent(
+                PlaceIntent::Correct {
+                    fact: id,
+                    text: "Prefer short walks".into(),
+                },
+                w,
+                cx,
+            )
+        })?;
+        ensure!(
+            self.wait("knowledge corrected", |s| s
+                .store
+                .product()
+                .and_then(|p| p.state.facts.get(&id))
+                .is_some_and(|(f, _)| f.text == "Prefer short walks"))
+                .await?
+        );
+        self.update(|s, w, cx| s.place_intent(PlaceIntent::Forget(id), w, cx))?;
+        ensure!(
+            self.wait("knowledge forgotten", |s| !s.has_places().1
+                && s.store
+                    .product()
+                    .is_some_and(|p| !p.state.facts.contains_key(&id)))
+                .await?
+        );
+        self.update(|s, _, cx| s.show_panel(None, cx))
+    }
+    pub(super) async fn map(&mut self) -> Result<()> {
+        self.fresh().await?;
+        self.submit("Lume", |p| matches!(p, Pick::Search { .. }))?;
+        ensure!(
+            self.wait("search map", |s| s.cards().iter().any(|c| s
+                .subject(c.id)
+                .is_some_and(|v| !v.subject.hits().is_empty())))
+                .await?
+        );
+        self.picture("21-map", None).await
+    }
+}

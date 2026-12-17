@@ -15,14 +15,14 @@ use tokio::{
 use url::Url;
 use zephium_core::search::SearchEngine;
 use zephium_map::{
-    query::Confidence,
-    read_query,
+    query::{map_intent, Confidence},
     session::{Failure, HeldSite, Id, ReadState, Sections, MAX_CONCURRENT, MAX_HOST_CONCURRENT},
-    Config, Effect, Input, MapEvent, QueryKind, Session,
+    Config, Effect, Input, MapEvent, Session,
 };
 
 use crate::{
     io::{FetchRequest, Io},
+    media::PlaceMedia,
     page,
     wire::{self, Change, OpenRefusal, OpenResult, StartRefusal, Target, Targets},
 };
@@ -32,7 +32,7 @@ pub const CHANGE_BUFFER: usize = 64;
 pub const MAX_WAITING_OPENS: usize = 4;
 /// The longest a run waits for its first results page when its source sets
 /// no bound of its own.
-pub const RESULTS_WAIT: Duration = Duration::from_secs(60);
+pub const RESULTS_WAIT: Duration = zephium_map::session::MAX_ELAPSED;
 const SLOTS: usize = 2;
 
 pub struct MapRequest {
@@ -43,6 +43,8 @@ pub struct MapRequest {
     /// Opaque; memos are kept apart per profile.
     pub profile: String,
     pub private: bool,
+    /// The page the person spread: its links are the map, read from their screen.
+    pub page: Option<Url>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,18 +77,47 @@ impl Shared {
 }
 
 fn bump(counter: &AtomicU32) {
-    let _ = counter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1));
+    let _ = counter.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1));
 }
 
 #[derive(Default)]
 struct Published {
     slots: [Option<PublishedPlace>; SLOTS],
     also: Vec<Url>,
+    result_icons: BTreeMap<String, zephium_map::results::ResultIcon>,
+    destinations: Vec<zephium_map::destinations::Destination>,
+    destination_media: BTreeMap<String, (Option<Url>, Option<Url>)>,
+    /// The profiles each destination's own page named, by destination id.
+    destination_social: BTreeMap<String, Vec<(wire::Network, Url)>>,
+    /// The profiles the results page named beside the official site.
+    first_social: BTreeMap<wire::Network, Url>,
+    result_delivery: wire::ResultDelivery,
+    quality: Option<zephium_map::session::DestinationStats>,
+}
+
+/// A profile the map named without a place read: the results page's, else
+/// the one the official site's own page named, else any destination's, best first.
+fn social_target(published: &Published, network: wire::Network) -> Option<Url> {
+    let named = |id: &str| {
+        published
+            .destination_social
+            .get(id)?
+            .iter()
+            .find(|(held, _)| *held == network)
+            .map(|(_, url)| url.clone())
+    };
+    let url = published.first_social.get(&network).cloned().or_else(|| {
+        let mut order: Vec<_> = published.destinations.iter().collect();
+        order.sort_by_key(|d| !d.official);
+        order.into_iter().find_map(|d| named(d.id.as_str()))
+    })?;
+    (url.scheme() == "https").then_some(url)
 }
 
 struct PublishedPlace {
     targets: Targets,
     held: Option<Arc<HeldSite>>,
+    media: PlaceMedia,
     confidence: Confidence,
     stale: bool,
 }
@@ -99,10 +130,19 @@ struct OpenRequest {
 enum Publication {
     Place(usize, Box<PublishedPlace>),
     PlaceFailed(usize),
-    Also(Vec<Url>),
+    Also(
+        Vec<Url>,
+        wire::ResultDelivery,
+        BTreeMap<String, zephium_map::results::ResultIcon>,
+        BTreeMap<wire::Network, Url>,
+    ),
+    Destinations(Vec<zephium_map::destinations::Destination>),
+    DestinationMedia(String, Option<Url>, Option<Url>, Vec<(wire::Network, Url)>),
+    Quality(zephium_map::session::DestinationStats),
 }
 
 pub struct Driver {
+    private: bool,
     cancel: watch::Sender<bool>,
     task: JoinHandle<()>,
     shared: Arc<Shared>,
@@ -124,31 +164,59 @@ impl Driver {
         runtime: &Handle,
         buffer: usize,
     ) -> Result<(Self, mpsc::Receiver<Change>), StartRefusal> {
-        let read = read_query(&request.query).map_err(|_| StartRefusal::Invalid)?;
-        if !matches!(
-            read.kind(),
-            QueryKind::Place { .. } | QueryKind::Compare { .. }
-        ) {
+        Self::start_configured_buffered(request, io, runtime, buffer, String::new())
+    }
+
+    pub fn start_configured(
+        request: MapRequest,
+        io: Io,
+        runtime: &Handle,
+        custom_template: String,
+    ) -> Result<(Self, mpsc::Receiver<Change>), StartRefusal> {
+        Self::start_configured_buffered(request, io, runtime, CHANGE_BUFFER, custom_template)
+    }
+
+    fn start_configured_buffered(
+        request: MapRequest,
+        io: Io,
+        runtime: &Handle,
+        buffer: usize,
+        custom_template: String,
+    ) -> Result<(Self, mpsc::Receiver<Change>), StartRefusal> {
+        if request.page.is_none()
+            && map_intent(&request.query)
+                .map_err(|_| StartRefusal::Invalid)?
+                .is_none()
+        {
             return Err(StartRefusal::NotAMap);
         }
-        if request.engine == SearchEngine::Custom {
+        if request.engine == SearchEngine::Custom
+            && !zephium_core::search::valid_template(&custom_template)
+        {
             return Err(StartRefusal::UnsupportedEngine);
         }
         let config = Config {
             session_id: request.session_id,
             engine: request.engine,
+            custom_template,
             now: io.clock.unix(),
             sections: Sections::Asked,
             ..Config::default()
         };
-        let (session, effects) =
-            Session::start(config, &request.query).map_err(|_| StartRefusal::Invalid)?;
+        let (mut session, effects) = match request.page {
+            Some(page) => Session::spread(config, page),
+            None => Session::start(config, &request.query),
+        }
+        .map_err(|_| StartRefusal::Invalid)?;
+        if !request.private {
+            session.set_destination_cache(io.memo.destination_cache(&request.profile));
+        }
         let (tx, rx) = mpsc::channel(buffer);
         let (cancel, cancelled) = watch::channel(false);
         let (opens, open_requests) = mpsc::channel(MAX_WAITING_OPENS);
         let shared = Arc::new(Shared::default());
         let run = Run {
-            started: None,
+            started: Some(io.clock.now()),
             session: Some(session),
             io,
             profile: request.profile,
@@ -170,6 +238,7 @@ impl Driver {
         let task = runtime.spawn(run.run(effects));
         Ok((
             Self {
+                private: request.private,
                 cancel,
                 task,
                 shared,
@@ -215,15 +284,102 @@ impl Driver {
 
     pub fn target(&self, slot: u8, target: &Target) -> Option<Url> {
         let published = self.shared.published();
+        match target {
+            Target::Destination { id } => {
+                return published
+                    .destinations
+                    .iter()
+                    .find(|d| d.id.as_str() == id)
+                    .map(|d| d.url.clone())
+            }
+            Target::Sub { id, sub } => {
+                return published
+                    .destinations
+                    .iter()
+                    .find(|d| d.id.as_str() == id)?
+                    .sublinks
+                    .iter()
+                    .find(|link| wire::destination::sub_id(link).as_deref() == Some(sub))
+                    .map(|link| link.url.clone())
+            }
+            _ => {}
+        }
         if let Target::Also { index } = target {
             return wire::also_target(&published.also, *index);
         }
-        published
+        let held = published
             .slots
-            .get(usize::from(slot))?
-            .as_ref()?
-            .targets
-            .resolve(target)
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .and_then(|place| place.targets.resolve(target));
+        match target {
+            Target::Social { network } if held.is_none() => social_target(&published, *network),
+            _ => held,
+        }
+    }
+
+    pub fn result_icon(&self, origin: &str) -> zephium_map::results::ResultIcon {
+        self.shared
+            .published()
+            .result_icons
+            .get(origin)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn release_result_icons(&self) {
+        let mut published = self.shared.published();
+        for icon in published.result_icons.values_mut() {
+            *icon = zephium_map::results::ResultIcon::Unavailable;
+        }
+    }
+
+    pub fn destination_media(&self, id: &str) -> Option<PlaceMedia> {
+        if self.private {
+            return None;
+        }
+        let published = self.shared.published();
+        let item = published
+            .destinations
+            .iter()
+            .find(|d| d.id.as_str() == id)?;
+        let (icon, picture) = published
+            .destination_media
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+        Some(PlaceMedia {
+            entry: Some(item.url.clone()),
+            icon,
+            picture,
+            ..Default::default()
+        })
+    }
+
+    /// What the place in `slot` offers for its marks, once it was read.
+    pub fn media(&self, slot: u8) -> Option<PlaceMedia> {
+        let published = self.shared.published();
+        Some(
+            published
+                .slots
+                .get(usize::from(slot))?
+                .as_ref()?
+                .media
+                .clone(),
+        )
+    }
+
+    /// The first layer's results, in the order the wire lists them.
+    pub fn also(&self) -> Vec<Url> {
+        self.shared.published().also.clone()
+    }
+
+    pub fn result_delivery(&self) -> wire::ResultDelivery {
+        self.shared.published().result_delivery
+    }
+
+    pub fn destination_stats(&self) -> Option<zephium_map::session::DestinationStats> {
+        self.shared.published().quality
     }
 
     pub fn counts(&self) -> Counts {
@@ -477,9 +633,7 @@ impl Run {
 
     async fn handle(&mut self, input: Option<Input>) -> Option<Vec<Effect>> {
         let mut session = self.session.take()?;
-        if matches!(input, Some(Input::Results { .. })) {
-            self.started.get_or_insert_with(|| self.io.clock.now());
-        }
+
         let time = self.elapsed();
         let cancelling = self.cancelling;
         let shared = Arc::clone(&self.shared);
@@ -496,12 +650,11 @@ impl Run {
                     } = &input
                     {
                         let size = answer.bytes.len() as u64;
-                        let _ =
-                            shared
-                                .bytes
-                                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                                    Some(n.saturating_add(size))
-                                });
+                        let _ = shared
+                            .bytes
+                            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                                Some(n.saturating_add(size))
+                            });
                     }
                     effects.extend(session.handle(input));
                 }
@@ -555,7 +708,29 @@ impl Run {
                 match self.unsent.take() {
                     Some(Publication::Place(index, place)) => published.slots[index] = Some(*place),
                     Some(Publication::PlaceFailed(index)) => published.slots[index] = None,
-                    Some(Publication::Also(targets)) => published.also = targets,
+                    Some(Publication::Destinations(mut list)) => {
+                        for dest in &mut list {
+                            if dest.brand.icon != zephium_map::results::ResultIcon::Missing {
+                                published.result_icons.insert(dest.url.origin().ascii_serialization(), std::mem::take(&mut dest.brand.icon));
+                            }
+                        }
+                        published.destinations = list;
+                    },
+                    Some(Publication::DestinationMedia(id, icon, picture, social)) => {
+                        if social.is_empty() {
+                            published.destination_social.remove(&id);
+                        } else {
+                            published.destination_social.insert(id.clone(), social);
+                        }
+                        published.destination_media.insert(id, (icon, picture));
+                    }
+                    Some(Publication::Quality(stats)) => published.quality = Some(stats),
+                    Some(Publication::Also(targets, delivery, icons, social)) => {
+                        published.also = targets;
+                        published.first_social = social;
+                        published.result_icons = icons;
+                        published.result_delivery = delivery;
+                    }
                     None => {}
                 }
                 permit.send(change);
@@ -674,14 +849,15 @@ impl Run {
                 .await
                 .unwrap_or(Err(Failure::Timeout));
             let result = match loaded {
-                Ok(page) => {
-                    if page.truncated || page.html.len() > page::MAX_RESULTS_SOURCE_BYTES {
+                Ok(page) => task::spawn_blocking(move || {
+                    let result = page::parse(&page);
+                    if result.as_ref().is_ok_and(zephium_map::Doc::truncated) {
                         bump(&shared.truncated_results);
                     }
-                    task::spawn_blocking(move || page::parse(&page))
-                        .await
-                        .unwrap_or(Err(Failure::Unavailable))
-                }
+                    result
+                })
+                .await
+                .unwrap_or(Err(Failure::Unavailable)),
                 Err(failure) => Err(failure),
             };
             Input::Results { id, result }
@@ -709,6 +885,9 @@ impl Run {
             return;
         }
         let fetcher = Arc::clone(&self.io.fetch);
+        if let Some(rules) = self.session.as_ref().and_then(|s| s.rules(&request.url)) {
+            fetcher.learn_robots(&request.url, rules);
+        }
         let clock = Arc::clone(&self.io.clock);
         let shared = Arc::clone(&self.shared);
         let read = self.reads.spawn(async move {
@@ -748,6 +927,46 @@ impl Run {
 
     fn project(&mut self, event: MapEvent) -> Option<Change> {
         Some(match event {
+            MapEvent::Destinations { list, more } => {
+                let destinations = list.iter().map(wire::destination).collect();
+                self.unsent = Some(Publication::Destinations(list));
+                Change::Destinations {
+                    seq: self.next_seq(),
+                    destinations,
+                    more,
+                }
+            }
+            MapEvent::Glance { id, glance } => {
+                let id = id.as_str().to_owned();
+                let mut projected = wire::MapGlance::from(&glance);
+                if self.private {
+                    projected.picture = false;
+                    projected.social.clear();
+                } else {
+                    let social = glance
+                        .social
+                        .iter()
+                        .map(|profile| (wire::Network::from(profile.network), profile.url.clone()))
+                        .filter(|(network, _)| projected.social.contains(network))
+                        .collect();
+                    self.unsent = Some(Publication::DestinationMedia(
+                        id.clone(),
+                        glance.icon.map(|icon| *icon),
+                        glance.picture,
+                        social,
+                    ));
+                }
+                Change::Glance {
+                    seq: self.next_seq(),
+                    id,
+                    glance: projected,
+                }
+            }
+            MapEvent::GlanceFailed { id, failure } => Change::GlanceFailed {
+                seq: self.next_seq(),
+                id: id.as_str().to_owned(),
+                failure: failure.into(),
+            },
             MapEvent::FirstLayer { layer } => {
                 let places = self
                     .session
@@ -757,11 +976,31 @@ impl Run {
                 let wire::Layer {
                     official,
                     social,
+                    social_targets,
                     organic,
                     also,
                     targets,
+                    mut delivery,
                 } = wire::first_layer(&layer, &places);
-                self.unsent = Some(Publication::Also(targets));
+                let repeats = self
+                    .session
+                    .as_ref()
+                    .map_or(0, |session| session.result_stats().repeat)
+                    as usize;
+                delivery.found += repeats;
+                delivery.repeat += repeats;
+                let icons = layer
+                    .organic
+                    .iter()
+                    .filter(|hit| hit.brand.icon != zephium_map::results::ResultIcon::Missing)
+                    .map(|hit| {
+                        (
+                            hit.url.origin().ascii_serialization(),
+                            hit.brand.icon.clone(),
+                        )
+                    })
+                    .collect();
+                self.unsent = Some(Publication::Also(targets, delivery, icons, social_targets));
                 Change::FirstLayer {
                     seq: self.next_seq(),
                     official,
@@ -785,12 +1024,22 @@ impl Run {
                     .session
                     .as_ref()
                     .and_then(|session| session.hold_place(slot, place.clone()));
+                let media = PlaceMedia {
+                    entry: Some(place.entry.as_url().clone()),
+                    icon: place.icon.as_deref().cloned(),
+                    picture: place.picture.as_deref().cloned(),
+                    robots: held
+                        .as_ref()
+                        .map(|held| held.robots().clone())
+                        .unwrap_or_default(),
+                };
                 let (place, targets) = wire::place(&place, held.as_ref().map(HeldSite::robots));
                 self.unsent = Some(Publication::Place(
                     index,
                     Box::new(PublishedPlace {
                         targets,
                         held: held.map(Arc::new),
+                        media,
                         confidence,
                         stale,
                     }),
@@ -834,7 +1083,10 @@ impl Run {
                     rows,
                 }
             }
-            MapEvent::End { outcome, .. } => self.end(outcome.into()),
+            MapEvent::End { outcome, stats } => {
+                self.unsent = Some(Publication::Quality(stats.destination));
+                self.end(outcome.into())
+            }
             MapEvent::Kind { .. } | MapEvent::Passages { .. } => return None,
         })
     }

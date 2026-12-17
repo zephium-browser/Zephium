@@ -14,6 +14,9 @@ mod decision_eval;
 #[cfg(all(target_os = "macos", feature = "decision-eval"))]
 mod decision_observation;
 #[cfg(target_os = "macos")]
+const PROBE_CREDENTIAL_IDENTITY: &str = "app.zephium";
+
+#[cfg(target_os = "macos")]
 mod lead_smoke;
 #[cfg(target_os = "macos")]
 mod loopback_support;
@@ -58,6 +61,8 @@ fn main() {
     #[cfg(feature = "durable-runtime")]
     zephium_app::work_commands::private_guard_main();
     use std::io::Write as _;
+    // The lead resolves its models by the running identity, as the app does.
+    let _ = zephium_credentials::set_identity(PROBE_CREDENTIAL_IDENTITY);
 
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     let result = match arguments.as_slice() {
@@ -93,9 +98,11 @@ fn main() {
         }
         [argument] if argument == "--check-provider-keychain" => {
             let started = std::time::Instant::now();
-            let result = zephium_agentic::load_macos_probe_openai_credential()
-                .map(|_| ())
-                .map_err(|_| ProbeFailure::Keychain);
+            let result = zephium_agentic::load_macos_probe_openai_credential(
+                crate::PROBE_CREDENTIAL_IDENTITY,
+            )
+            .map(|_| ())
+            .map_err(|_| ProbeFailure::Keychain);
             let _ = writeln!(
                 std::io::stderr(),
                 "keychain_check available={} elapsed_ms={}",
@@ -595,8 +602,6 @@ impl ProbeFailure {
         match kind {
             AgentBrowserToolKind::Navigate => "navigate",
             AgentBrowserToolKind::Back => "back",
-            AgentBrowserToolKind::Forward => "forward",
-            AgentBrowserToolKind::Reload => "reload",
             AgentBrowserToolKind::Snapshot => "snapshot",
             AgentBrowserToolKind::Locate => "locate",
             AgentBrowserToolKind::Act => "act",
@@ -736,8 +741,10 @@ fn run_fixed_click() -> Result<(), ProbeFailure> {
         .enable_time()
         .build()
         .map_err(|_| ProbeFailure::Runtime)?;
-    let mut credential =
-        Some(load_macos_probe_openai_credential().map_err(|_| ProbeFailure::Keychain)?);
+    let mut credential = Some(
+        load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY)
+            .map_err(|_| ProbeFailure::Keychain)?,
+    );
     let mut bridge = None;
     let mut metrics = None;
     let mut callback_failure = None;
@@ -900,8 +907,10 @@ fn run_public_wikipedia_fill() -> Result<(), ProbeFailure> {
         .enable_time()
         .build()
         .map_err(|_| ProbeFailure::Runtime)?;
-    let mut credential =
-        Some(load_macos_probe_openai_credential().map_err(|_| ProbeFailure::Keychain)?);
+    let mut credential = Some(
+        load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY)
+            .map_err(|_| ProbeFailure::Keychain)?,
+    );
     let mut bridge = None;
     let mut metrics = None;
     let mut callback_failure = None;
@@ -1272,7 +1281,8 @@ fn run_variable_workflow() -> Result<(), ProbeFailure> {
                 )
                 .map_err(|_| ProbeFailure::Authority)?;
                 let credential =
-                    load_macos_probe_openai_credential().map_err(|_| ProbeFailure::Keychain)?;
+                    load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY)
+                        .map_err(|_| ProbeFailure::Keychain)?;
                 let mut workflow = workflow
                     .try_borrow_mut()
                     .map_err(|_| ProbeFailure::Authority)?;
@@ -1524,7 +1534,10 @@ fn run_two_action(
         .build()
         .map_err(|_| ProbeFailure::Runtime)?;
     let state = RefCell::new(WorkflowState {
-        credential: Some(load_macos_probe_openai_credential().map_err(|_| ProbeFailure::Keychain)?),
+        credential: Some(
+            load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY)
+                .map_err(|_| ProbeFailure::Keychain)?,
+        ),
         session: None,
         bridge: None,
         metrics: Vec::with_capacity(3),

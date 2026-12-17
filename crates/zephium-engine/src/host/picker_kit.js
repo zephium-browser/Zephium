@@ -102,7 +102,7 @@ const pickerKit = (() => {
   // shadow root. `bar` lists [tag, text] parts, the first one bright;
   // `label` names the hovered element. The caller shows it and owns what
   // a pick does.
-  function session(bar, label, reduced) {
+  function session(bar, label, reduced, frame = null) {
     if (!replace || !document.documentElement) return null;
     const cover = make("div");
     cover.popover = "manual";
@@ -126,15 +126,15 @@ const pickerKit = (() => {
       cover.style.pointerEvents = "none";
       const target = apply(fromPoint, document, [x, y]);
       cover.style.pointerEvents = "auto";
-      return target;
+      return frame ? frame.hit(target, x, y) : target;
     };
-    const eligible = target => target instanceof Element && target !== cover && target !== document.documentElement && target !== document.body;
+    const eligible = target => frame ? frame.eligible(target) : target instanceof Element && target !== cover && target !== document.documentElement && target !== document.body;
     function highlight(target) {
       if (!eligible(target)) {
         box.style.display = "none"; chip.style.display = "none";
         return;
       }
-      const rect = target.getBoundingClientRect();
+      const rect = frame ? frame.rect(target) : target.getBoundingClientRect();
       box.style.display = "block";
       box.style.left = `${rect.left}px`; box.style.top = `${rect.top}px`;
       box.style.width = `${rect.width}px`; box.style.height = `${rect.height}px`;
@@ -165,9 +165,10 @@ const pickerKit = (() => {
       // A key can come before the frame that follows the pointer.
       if (!ui.hovered && ui.point && !ui.trail.length) ui.hovered = targetAt(...ui.point);
       const hovered = ui.hovered;
-      if (event.key === "ArrowUp" && eligible(hovered?.parentElement)) {
+      const parent = frame ? frame.parent(hovered) : hovered?.parentElement;
+      if (event.key === "ArrowUp" && eligible(parent)) {
         ui.trail.push(hovered);
-        ui.hovered = hovered.parentElement;
+        ui.hovered = parent;
       } else if (event.key === "ArrowDown" && ui.trail.length) {
         ui.hovered = ui.trail.pop();
       } else return false;

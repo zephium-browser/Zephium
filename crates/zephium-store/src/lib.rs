@@ -2,10 +2,13 @@
 
 mod actor;
 mod bounded_json;
+mod desk_pictures;
 mod essentials;
 mod hub;
 pub use hub::media::{admit as admit_media, MediaAdmissionError, MediaStore};
+pub use hub::product::{CanvasEdit, ProductEdit, ProductStore, RecordRows, RecordTable};
 pub use hub::profile_avatars::prepare_avatar_photo;
+pub use hub::{agent_sessions, github, map_cache};
 mod legacy;
 mod migrations;
 mod pane;
@@ -15,6 +18,11 @@ pub use window_frame::{WindowFrame, WindowMonitor, WindowRect};
 mod windows_file_identity;
 
 pub use actor::SqliteStore;
+pub use hub::control_clients::{
+    ControlAuditClass, ControlAuditRecord, ControlClientPreset, ControlClientRecord,
+    ControlStoreError, ControlStoreSnapshot,
+};
+pub use hub::StoreOpenError;
 #[cfg(all(windows, feature = "work-execution"))]
 pub use hub::WindowsWorkStorage;
 

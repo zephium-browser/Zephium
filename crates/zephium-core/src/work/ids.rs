@@ -26,6 +26,11 @@ macro_rules! durable_id {
             pub const fn bytes(self) -> [u8; 16] {
                 self.0 .0.to_be_bytes()
             }
+
+            /// Milliseconds since the Unix epoch at which the identity was minted.
+            pub fn timestamp_ms(self) -> u64 {
+                self.0.timestamp_ms()
+            }
         }
 
         impl From<u128> for $name {
@@ -110,6 +115,10 @@ durable_id!(
     "Explicit relationship between two canvas elements."
 );
 durable_id!(
+    DeskPageId,
+    "One page opened on a desk; outlives the tab that showed it."
+);
+durable_id!(
     WorkCommandId,
     "Idempotency correlation only, never an entity capability."
 );
@@ -117,3 +126,4 @@ durable_id!(
     WorkRuntimeSessionId,
     "Store incarnation; never serialized as execution authority."
 );
+durable_id!(ThreadId, "A topic on one desk.");

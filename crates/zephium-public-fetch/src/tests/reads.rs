@@ -86,12 +86,20 @@ async fn a_page_is_read_with_its_shape_and_timings() {
 async fn every_request_carries_only_the_fixed_product_identity() {
     let server = Server::start(|_| ok("text/plain", b"User-agent: *\n"));
     let (reader, _) = reader();
-    for expect in [Expect::Html, Expect::Xml, Expect::Text] {
-        let _ = reader
-            .read(request(server.url("/robots.txt"), expect))
-            .await;
+    let session = reader.session().with_map_budget(14 * 1024 * 1024);
+    for (path, expect) in [
+        ("/glance", Expect::Html),
+        ("/robots.txt", Expect::Text),
+        ("/sitemap", Expect::Xml),
+        ("/photo", Expect::Raster),
+        ("/article", Expect::Html),
+        ("/article/image", Expect::Raster),
+    ] {
+        let _ = session.read(request(server.url(path), expect)).await;
     }
-    for seen in server.seen() {
+    let seen = server.seen();
+    assert_eq!(seen.len(), 6);
+    for seen in seen {
         let mut names: Vec<&str> = seen.headers.iter().map(|(name, _)| name.as_str()).collect();
         names.sort_unstable();
         assert_eq!(
@@ -348,21 +356,22 @@ async fn each_status_class_is_refused_by_class() {
             _ => reply("200 OK", &[]),
         }
     });
-    let (reader, _) = reader();
+
     for (path, refusal) in [
-        ("/401", StatusRefusal::Denied),
+        ("/401", StatusRefusal::LoginRequired),
         ("/403", StatusRefusal::Denied),
         ("/429", StatusRefusal::RateLimited),
         ("/404", StatusRefusal::Client),
         ("/410", StatusRefusal::Client),
         ("/500", StatusRefusal::Server),
-        ("/503", StatusRefusal::Server),
+        ("/503", StatusRefusal::RateLimited),
         ("/204", StatusRefusal::Unexpected),
         ("/300", StatusRefusal::Unexpected),
         ("/cf", StatusRefusal::Challenge),
         ("/cf-ok", StatusRefusal::Challenge),
         ("/waf", StatusRefusal::Challenge),
     ] {
+        let (reader, _) = self::reader();
         assert_eq!(
             reader.read(html(server.url(path))).await,
             Err(ReadRefusal::Status(refusal)),
@@ -1141,4 +1150,61 @@ async fn cross_host_redirect_releases_global_capacity_before_waiting() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn rate_limits_stop_map_work_spread_and_render_on_the_responding_origin() {
+    for status in ["429 Too Many Requests", "503 Service Unavailable"] {
+        let server =
+            Server::start(move |_| Reply::Keep(response(status, &[("Retry-After", "120")], b"")));
+        let other = Server::start(|_| ok("text/html", PAGE));
+        let (reader, _) = reader();
+        let refusal = ReadRefusal::Status(StatusRefusal::RateLimited);
+        let map = reader.session().with_map_budget(1024 * 1024);
+        let work = reader.session().with_map_budget(1024 * 1024);
+        let spread = reader.session();
+        assert_eq!(map.read(html(server.url("/first"))).await, Err(refusal));
+        assert_eq!(work.read(html(server.url("/work"))).await, Err(refusal));
+        assert_eq!(spread.read(html(server.url("/spread"))).await, Err(refusal));
+        assert_eq!(
+            reader.admit_render(&server.url("/render"), false).await,
+            Err(refusal)
+        );
+        assert!(spread.read(html(other.url("/other-origin"))).await.is_ok());
+        assert_eq!(server.seen().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn document_negotiation_uses_cached_index_and_preserves_html_on_miss() {
+    let server = Server::start(|seen| match seen.path() {
+        "/direct" | "/guide.md" | "/advertised.md" => ok("text/markdown", b"# Guide"),
+        "/hint" => ok(
+            "text/html",
+            br#"<html><head><link rel="alternate" href="/advertised.md"></head></html>"#,
+        ),
+        "/llms.txt" => ok("text/plain", b"- [guide](/guide.md)\n"),
+        _ => ok("text/html", PAGE),
+    });
+    let (reader, _) = reader();
+    for path in ["/direct", "/hint", "/guide", "/guide", "/miss"] {
+        let body = reader
+            .read(request(server.url(path), Expect::Document))
+            .await
+            .unwrap();
+        assert_eq!(body.bytes, if path == "/miss" { PAGE } else { b"# Guide" });
+    }
+    let seen = server.seen();
+    assert_eq!(seen.iter().filter(|s| s.path() == "/llms.txt").count(), 1);
+    assert_eq!(
+        seen.iter().filter(|s| s.path() == "/advertised.md").count(),
+        1
+    );
+    assert!(seen[0]
+        .header("accept")
+        .unwrap()
+        .starts_with("text/markdown"));
+    assert!(seen
+        .iter()
+        .all(|s| s.header("cookie").is_none() && s.header("referer").is_none()));
 }

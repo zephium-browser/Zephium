@@ -185,6 +185,7 @@ impl<'a> Options<'a> {
             session_id: 1,
             profile: "terminal".into(),
             private: self.private,
+            page: None,
         };
         Ok((request, stand_in))
     }

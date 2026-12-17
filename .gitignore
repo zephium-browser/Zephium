@@ -6,20 +6,14 @@ dist
 /vendor/adblock/target/
 /crates/zephium-blocker/fuzz/artifacts/
 /crates/zephium-blocker/fuzz/target/
-gen/schemas
+/packaging/binaries/
+/crates/zephium-host/windows-log-tests/target/
 .DS_Store
 *.log
 /eval/agentic-browsing/local-results/
 __pycache__/
 *.py[cod]
 
-/frame/src/shared/i18n/
-/frame/project.inlang/cache/
-
-/frame/.vitest-attachments/
-
-/frame/dist-work-preview/
-/frame/reports/
 
 # Local tooling and secrets
 .claude/

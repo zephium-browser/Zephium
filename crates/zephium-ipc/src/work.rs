@@ -171,21 +171,21 @@ pub struct WorkAccountApprovalRequestV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pages: Option<u8>,
 }
-/// A run sent without accounts may stop at a drafted origin grant instead of
-/// starting: the reply is then `account_grant_draft`, and the person's answer
-/// sends the request again with the grant or declined. Nothing is granted
-/// without that answer.
+/// A person's signed-in continuation choice. The prior step identifies the
+/// offer; Rust resolves its origin from the settled read.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Eq, PartialEq, Type)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkSignedInV1 {
-    /// Draft a grant when the request names the site of an attached tab the
-    /// profile holds a session for.
     #[default]
     Offer,
-    /// The person said not now: this request reads anonymously.
     Declined,
-    /// The person signed in to this origin and asked to read it as themselves.
-    Origin { origin: String },
+    Origin {
+        origin: String,
+    },
+    ContinueSite {
+        execution: WorkExecutionId,
+        step: WorkStepId,
+    },
 }
 impl WorkSignedInV1 {
     pub fn is_offer(&self) -> bool {
@@ -449,6 +449,8 @@ pub enum WorkFailureV1 {
     Invalid,
     Capacity,
     Conflict,
+    Running,
+    CorruptRun,
     NotFound,
     ProfileUnavailable,
     Unavailable,
@@ -462,12 +464,15 @@ impl From<WorkError> for WorkFailureV1 {
             WorkError::Invalid => Self::Invalid,
             WorkError::Capacity => Self::Capacity,
             WorkError::Conflict => Self::Conflict,
+            WorkError::Running => Self::Running,
+            WorkError::CorruptRun => Self::CorruptRun,
             WorkError::NotFound => Self::NotFound,
             WorkError::ProfileUnavailable => Self::ProfileUnavailable,
             WorkError::Unavailable => Self::Unavailable,
             WorkError::Shutdown => Self::Shutdown,
             WorkError::OutcomeUnknown => Self::OutcomeUnknown,
             WorkError::ReviewRequired => Self::ReviewRequired,
+            WorkError::Expired | WorkError::AiOff => Self::Conflict,
         }
     }
 }
@@ -520,6 +525,7 @@ impl WorkResponseV1 {
                 | port::WorkReply::SiteAccess(_)
                 | port::WorkReply::ScreenshotAccess(_)
                 | port::WorkReply::Personal(_)
+                | port::WorkReply::Desk(_)
                 | port::WorkReply::MediaContext(_)
                 | port::WorkReply::RecordMedia(_)
                 | port::WorkReply::RecordMediaStored(_),
@@ -601,6 +607,16 @@ pub struct WorkPageV1 {
     /// The page's public title once it was read; never a signed-in page's.
     #[specta(optional)]
     pub title: Option<String>,
+    /// Whether a picture of the page may still come; none for a stored page.
+    #[specta(optional)]
+    pub picture: Option<WorkPagePictureV1>,
+}
+/// A page without a frame yet: one is on the way, or none will come.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkPagePictureV1 {
+    Coming,
+    Missing,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq, Type)]
 #[serde(deny_unknown_fields)]
@@ -725,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn live_work_fixtures_preserve_terminal_facts_and_linked_evidence() {
+    fn work_fixtures_preserve_terminal_facts_and_linked_evidence() {
         let evidence: Vec<WorkEvidencePreviewV1> =
             serde_json::from_str(include_str!("../fixtures/work-research-evidence-v1.json"))
                 .unwrap();

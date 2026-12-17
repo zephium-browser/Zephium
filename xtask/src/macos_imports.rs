@@ -22,14 +22,14 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
     let [binary] = arguments else {
         return Err("usage: cargo xtask check-macos-imports <binary>".into());
     };
-    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/tauri.conf.json");
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packaging/release.json");
     let config: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(config).map_err(|error| error.to_string())?)
             .map_err(|error| error.to_string())?;
     let minimum = config
         .pointer("/bundle/macOS/minimumSystemVersion")
         .and_then(serde_json::Value::as_str)
-        .ok_or("desktop/tauri.conf.json has no macOS minimumSystemVersion")?;
+        .ok_or("packaging/release.json has no macOS minimumSystemVersion")?;
     let output = Command::new("nm")
         .args(["-m", "-u", binary])
         .output()

@@ -572,7 +572,10 @@ fn hash_field(hasher: &mut Sha256, field: &crate::SemanticExtractionFieldSchema)
     hasher.update((field.name().len() as u64).to_be_bytes());
     hasher.update(field.name().as_bytes());
     hasher.update([u8::from(field.required())]);
-    hasher.update([u8::from(field.verbatim_text()) | (u8::from(field.document_address()) << 1)]);
+    hasher.update([u8::from(field.verbatim_text())
+        | (u8::from(field.document_address()) << 1)
+        | (u8::from(field.kind() == SemanticExtractionValueKind::Url && field.is_row_addition())
+            << 2)]);
     hasher.update([match field.kind() {
         SemanticExtractionValueKind::Text => 1,
         SemanticExtractionValueKind::Url => 6,
@@ -660,6 +663,23 @@ mod tests {
         assert_ne!(
             extraction_schema_guard(&schema("USD")),
             extraction_schema_guard(&schema("EUR"))
+        );
+    }
+
+    #[test]
+    fn deferring_an_optional_listing_url_changes_its_schema_guard() {
+        let field = SemanticExtractionFieldSchema::try_url("url".into(), false, 512).unwrap();
+        let guard = |field| {
+            let schema = SemanticExtractionSchema::try_new(
+                SemanticExtractionSchemaId::new(1).unwrap(),
+                vec![field],
+            )
+            .unwrap();
+            extraction_schema_guard(&schema)
+        };
+        assert_ne!(
+            guard(field.clone()),
+            guard(field.with_optional_card_detail())
         );
     }
 
@@ -832,10 +852,7 @@ mod tests {
             SemanticModelEncodingBudget::INITIAL_PROVIDER_EXACT_CONSERVATIVE,
         )
         .unwrap();
-        assert_eq!(
-            encoded.stats().bytes(),
-            13316 + " default_fields_complete=unproven".len() as u32
-        );
+        assert_eq!(encoded.stats().bytes(), 13440);
         assert!(encoded.content.contains("default_fields_complete=unproven"));
         assert_eq!(encoded.stats().read().items(), 117);
         assert_eq!(

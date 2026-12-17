@@ -1,0 +1,2 @@
+add-01 ai-brain-01 alert-02 alert-circle arrow-down-01 arrow-up-01 arrow-left-01 arrow-right-01 bot calendar-03 cancel-01 cards-01 command comment-01 delete-02 download-01 discord figma file-01 film-01 folder-01 github globe-02 image-01 inbox link-01 lock mail-01 maximize-01 mic-01 minus-sign more-horizontal new-twitter note-01 play refresh search-01 settings-01 share-08 sidebar-left sparkles split stop table-01 task-01 task-done-01 tick-02 user-circle video-01 wifi-disconnected-01 youtube
+ square copy-01 arrow-left-02 arrow-right-02 dashboard-square-01 pencil-edit-01 sun-03

@@ -1,0 +1,639 @@
+//! Profile-owned product state. References describe content and never grant access to it.
+pub use crate::{
+    home::SearchId,
+    ids::{CardId, GroupId, ItemId, ProfileId, ResourceId, SpaceId, WorkId},
+    spaces::SpaceLook,
+    tasks::{Date, Repeat, TaskState},
+    work::WorkEnvironmentId as WorkspaceId,
+};
+use crate::{navigation, work::environment::valid_work_coordinates};
+use serde::{Deserialize, Serialize};
+
+pub type Revision = i64;
+pub const MAX_SELECTION: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scope {
+    pub profile: ProfileId,
+    pub space: SpaceId,
+    pub workspace: Option<WorkspaceId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Space {
+    pub id: SpaceId,
+    pub name: String,
+    pub look: SpaceLook,
+    pub order: i32,
+    pub context: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Camera {
+    pub x: i32,
+    pub y: i32,
+    pub zoom_milli: u16,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            zoom_milli: 1000,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workspace {
+    pub id: WorkspaceId,
+    pub space: SpaceId,
+    pub name: String,
+    pub day: Option<Date>,
+    pub camera: Camera,
+    pub opened_ms: Option<i64>,
+    pub seen: Revision,
+    pub changed: Revision,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl Bounds {
+    pub fn valid(self) -> bool {
+        valid_work_coordinates(self.x, self.y) && self.width > 0 && self.height > 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlacedBy {
+    Person,
+    System,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Origin {
+    Field,
+    External,
+    App(ResourceId),
+    Card(CardId),
+    Search(CardId),
+    Agent(CardId),
+}
+
+impl Origin {
+    pub fn parent(self) -> Option<CardId> {
+        match self {
+            Self::Card(id) | Self::Search(id) | Self::Agent(id) => Some(id),
+            _ => None,
+        }
+    }
+    pub fn accepts(self, parent: &CardKind) -> bool {
+        match self {
+            Self::Search(_) => matches!(parent, CardKind::Search(_)),
+            Self::Agent(_) => matches!(parent, CardKind::AgentSession(_) | CardKind::Objective(_)),
+            Self::Card(_) => true,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CardKind {
+    Page(ItemId),
+    Note(ResourceId),
+    Image(ResourceId),
+    File(ResourceId),
+    Search(SearchId),
+    Answer(ResourceId),
+    Table(ResourceId),
+    AgentSession(ResourceId),
+    WorkflowBoard(ResourceId),
+    Piece(ResourceId),
+    Objective(WorkId),
+    Artifact {
+        work: WorkId,
+        execution: crate::work::WorkExecutionId,
+        artifact: crate::work::WorkArtifactId,
+        part: Option<ArtifactPart>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArtifactPart {
+    Subject(u16),
+    Finding(u16),
+    Source(u16),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    pub id: CardId,
+    pub kind: CardKind,
+    pub title: String,
+    pub origin: Origin,
+    pub group: GroupId,
+    pub bounds: Bounds,
+    pub placed_by: PlacedBy,
+    pub open: bool,
+    pub changed: Revision,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub id: GroupId,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Canvas {
+    pub workspace: Workspace,
+    pub cards: Vec<Card>,
+    pub groups: Vec<Group>,
+    pub connections: Vec<(CardId, CardId)>,
+    pub removed_since_open: Vec<CardId>,
+    pub tasks_changed_since_open: Vec<ResourceId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct App {
+    pub id: ResourceId,
+    pub title: String,
+    pub url: String,
+    pub order: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub profile: ProfileId,
+    pub revision: Revision,
+    pub spaces: Vec<Space>,
+    pub active: Vec<Workspace>,
+    pub apps: Vec<App>,
+    pub canvas: Option<Canvas>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PagePlace {
+    pub url: String,
+    pub selector: String,
+    pub quote: String,
+}
+
+impl AppliesTo {
+    pub fn includes(self, scope: Scope) -> bool {
+        match self {
+            Self::Profile => true,
+            Self::Space(id) => scope.space == id,
+            Self::Workspace(id) => scope.workspace == Some(id),
+        }
+    }
+}
+
+impl PagePlace {
+    pub fn valid(&self) -> bool {
+        valid_url(&self.url) && bounded(&self.selector, 2048) && text(&self.quote, 4096)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Condition {
+    Appeared,
+    TextEquals(String),
+    Below(i64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Watch {
+    pub at: PagePlace,
+    pub condition: Condition,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Observation {
+    Present,
+    Text(String),
+    Number(i64),
+}
+
+impl Watch {
+    pub fn satisfied(&self, at: &PagePlace, value: &Observation) -> bool {
+        self.at == *at
+            && match (&self.condition, value) {
+                (Condition::Appeared, Observation::Present) => true,
+                (Condition::TextEquals(want), Observation::Text(got)) => want == got,
+                (Condition::Below(limit), Observation::Number(got)) => got < limit,
+                _ => false,
+            }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Owner {
+    Person,
+    Agent,
+    OutsideAgent(ResourceId),
+    Workflow(ResourceId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskContext {
+    pub owner: Owner,
+    pub workspace: Option<WorkspaceId>,
+    pub cards: Vec<CardId>,
+    pub source: Option<PagePlace>,
+    pub watch: Option<Watch>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Task {
+    pub id: ResourceId,
+    pub title: String,
+    pub notes: String,
+    pub due: Option<Date>,
+    pub due_time: Option<String>,
+    pub deadline: Option<Date>,
+    pub repeat: Option<Repeat>,
+    pub project: Option<ResourceId>,
+    pub context: TaskContext,
+    pub state: TaskState,
+    pub run: bool,
+    pub review: bool,
+}
+
+impl Task {
+    pub fn complete(&mut self, today: Date) {
+        if let Some(next) = self
+            .repeat
+            .zip(self.due)
+            .and_then(|(r, d)| r.next_after(d, today))
+        {
+            self.due = Some(next);
+            self.state = TaskState::Ready;
+        } else {
+            self.state = TaskState::Done;
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Attention {
+    Decision(ResourceId),
+    Review(ResourceId),
+    Due(ResourceId),
+    Inbox(ResourceId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Step {
+    Visit(String),
+    Open {
+        url: String,
+        name: String,
+    },
+    /// A handoff to the person. The entered text is never part of a step.
+    Ask {
+        url: String,
+        name: String,
+    },
+    Read(PagePlace),
+    /// Descriptive only. Replay must stop for approval before any side effect.
+    Action {
+        at: PagePlace,
+        description: String,
+    },
+    Instruction(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Collection {
+    pub id: ResourceId,
+    pub name: String,
+    pub at: PagePlace,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    pub hour: u8,
+    pub minute: u8,
+    pub weekdays: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workflow {
+    pub id: ResourceId,
+    pub name: String,
+    pub command: String,
+    pub steps: Vec<Step>,
+    pub collects: Vec<Collection>,
+    pub schedule: Option<Schedule>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Piece {
+    pub id: ResourceId,
+    pub picture: ResourceId,
+    pub value: String,
+    pub captured_ms: i64,
+    pub stale: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultBoard {
+    pub summary: String,
+    pub pieces: Vec<Piece>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowDetail {
+    pub workflow: Workflow,
+    pub runs: Vec<ResourceId>,
+    pub last_good: Option<ResultBoard>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppliesTo {
+    Profile,
+    Space(SpaceId),
+    Workspace(WorkspaceId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Knowledge {
+    pub id: ResourceId,
+    pub text: String,
+    pub source: String,
+    pub learned_by: Owner,
+    pub applies: AppliesTo,
+    pub learned_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// A single level of siblings. Omitted bounds continue the group's row.
+    Batch(Vec<(Open, Option<Bounds>)>),
+    Picture {
+        title: String,
+        url: String,
+        bytes: std::sync::Arc<[u8]>,
+    },
+    Page {
+        url: String,
+        title: String,
+    },
+    Search(String),
+    Reference {
+        kind: CardKind,
+        title: String,
+    },
+    /// A Markdown file resolved by the profile's note index.
+    Note {
+        profile: ProfileId,
+        id: ResourceId,
+        title: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Existing(WorkspaceId),
+    New { space: SpaceId, name: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Intent {
+    SaveSpace(Space),
+    RemoveSpace,
+    UndoRemoveSpace,
+    RemoveWorkspace,
+    UndoRemoveWorkspace,
+    Today,
+    CreateWorkspace(String),
+    Enter,
+    RenameWorkspace(String),
+    Camera(Camera),
+    Open {
+        content: Open,
+        origin: Origin,
+    },
+    /// Revision returned by the opening operation, scoped to this workspace.
+    UndoOpen(Revision),
+    Place {
+        card: CardId,
+        bounds: Bounds,
+        by: PlacedBy,
+    },
+    SetOpen(CardId, bool),
+    PageChanged {
+        card: CardId,
+        url: String,
+        title: String,
+        scroll: i64,
+        zoom_percent: u16,
+    },
+    SearchFinished {
+        card: CardId,
+        results: String,
+    },
+    Connect {
+        from: CardId,
+        to: CardId,
+        connected: bool,
+    },
+    Move {
+        cards: Vec<CardId>,
+        to: Destination,
+    },
+    RenameGroup(GroupId, String),
+    Merge {
+        from: GroupId,
+        into: GroupId,
+    },
+    Split {
+        cards: Vec<CardId>,
+        name: String,
+    },
+    Remove(CardId),
+    UndoRemove(CardId),
+    SaveApp(App),
+    RemoveApp(ResourceId),
+    /// Ingest bytes through the profile media store before referring to the asset.
+    ImportMedia {
+        name: String,
+        bytes: Vec<u8>,
+    },
+    CreateObject(Box<crate::resources::ResourceDraft>),
+    SaveTask(Box<Task>),
+    Complete(ResourceId),
+    Observe {
+        task: ResourceId,
+        at: PagePlace,
+        value: Observation,
+    },
+    SaveWorkflow(Workflow),
+    StartRun {
+        owner: Owner,
+        title: String,
+        cards: Vec<CardId>,
+    },
+    SetRun {
+        run: ResourceId,
+        state: TaskState,
+        result: Option<ResultBoard>,
+    },
+    Reviewed(ResourceId),
+    Learn {
+        text: String,
+        source: String,
+        learned_by: Owner,
+        applies: AppliesTo,
+    },
+    Correct(ResourceId, String),
+    Forget(ResourceId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FieldTarget {
+    App(ResourceId),
+    Card(SpaceId, WorkspaceId, CardId),
+    Workspace(SpaceId, WorkspaceId),
+    History,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldEntry {
+    pub title: String,
+    pub address: String,
+    pub target: FieldTarget,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Query {
+    Snapshot,
+    Field,
+    FindWorkspaces(String),
+    Workspace(WorkspaceId),
+    Card(CardId),
+    Resource(ResourceId),
+    RunResult(ResourceId),
+    Piece(ResourceId),
+    Page(ItemId),
+    Search(SearchId),
+    Tasks { after: Option<ResourceId> },
+    Task(ResourceId),
+    NeedsMe,
+    Workflows,
+    Workflow(ResourceId),
+    Knowledge,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum View {
+    Snapshot(Snapshot),
+    Field(Vec<FieldEntry>),
+    Workspaces(Vec<Workspace>),
+    Workspace(Workspace),
+    Card(Option<Card>),
+    Resource(Box<crate::resources::ResourceRecord>),
+    RunResult(ResultBoard),
+    Piece(Piece),
+    Page {
+        url: String,
+        title: String,
+        zoom: f64,
+        scroll: i64,
+    },
+    Search {
+        query: String,
+        results: Option<String>,
+    },
+    Tasks(Vec<Task>),
+    Task(Box<Task>),
+    NeedsMe(Vec<Attention>),
+    Workflows(Vec<Workflow>),
+    Workflow(WorkflowDetail),
+    Knowledge(Vec<Knowledge>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Space(SpaceId),
+    Workspace(WorkspaceId),
+    Card(WorkspaceId, CardId),
+    Groups(WorkspaceId),
+    Resource(ResourceId),
+    App(ResourceId),
+    Task(ResourceId),
+    Workflow(ResourceId),
+    Learned(ResourceId),
+    Knowledge(ResourceId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Operation {
+    pub profile: ProfileId,
+    pub revision: Revision,
+    /// The resolved Today, created workspace or move destination.
+    pub workspace: Option<WorkspaceId>,
+    pub changes: Vec<Change>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Invalid,
+    Missing,
+    Conflict,
+    Capacity,
+    Unavailable,
+}
+
+pub fn bounded(s: &str, max: usize) -> bool {
+    text(s, max) && !s.trim().is_empty()
+}
+pub fn text(s: &str, max: usize) -> bool {
+    s.len() <= max && !s.contains('\0')
+}
+pub fn valid_url(s: &str) -> bool {
+    bounded(s, 8192) && navigation::is_allowed_str(s)
+}
+
+impl Workflow {
+    pub fn valid(&self) -> bool {
+        bounded(&self.name, 1024)
+            && self.command.starts_with('/')
+            && (2..=64).contains(&self.command.len())
+            && self.command[1..]
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            && (1..=128).contains(&self.steps.len())
+            && self.steps.iter().all(|s| match s {
+                Step::Visit(url) => valid_url(url),
+                Step::Open { url, name } | Step::Ask { url, name } => {
+                    valid_url(url) && bounded(name, 256)
+                }
+                Step::Read(at) => at.valid(),
+                Step::Action { at, description } => at.valid() && bounded(description, 2048),
+                Step::Instruction(s) => bounded(s, 8192),
+            })
+            && self.collects.len() <= 64
+            && self
+                .collects
+                .iter()
+                .all(|p| bounded(&p.name, 256) && p.at.valid())
+            && self.schedule.as_ref().is_none_or(|s| {
+                s.hour < 24
+                    && s.minute < 60
+                    && s.weekdays.len() <= 7
+                    && s.weekdays
+                        .iter()
+                        .enumerate()
+                        .all(|(i, d)| (1..=7).contains(d) && !s.weekdays[..i].contains(d))
+            })
+    }
+}

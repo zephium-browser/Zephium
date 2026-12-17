@@ -724,6 +724,35 @@ impl Handle {
             Some(profile),
         )
     }
+    pub fn store_desk_asset(
+        &self,
+        profile: zephium_core::ids::ProfileId,
+        environment: zephium_core::work::WorkEnvironmentId,
+        element: zephium_core::work::WorkElementId,
+        digest: [u8; zephium_core::work::desk::DESK_ASSET_DIGEST_BYTES],
+        bytes: Vec<u8>,
+    ) -> Result<crate::WorkDocumentRequest, zephium_core::work::WorkError> {
+        use zephium_core::work::desk::{
+            DeskCall, DeskPictureKey, DeskPictureMime, DeskPictureNode,
+        };
+        use zephium_core::work::port::WorkRequest;
+        let mime = DeskPictureMime::sniff(&bytes).ok_or(zephium_core::work::WorkError::Invalid)?;
+        self.submit_work_document(
+            WorkRequest::Desk {
+                call: DeskCall::PicturePut {
+                    key: DeskPictureKey {
+                        environment,
+                        node: DeskPictureNode::Asset { element, digest },
+                    },
+                    mime,
+                    bytes,
+                },
+                space_available: false,
+            },
+            Some(profile),
+        )
+    }
+
     pub(crate) fn submit_work_document(
         &self,
         request: zephium_core::work::port::WorkRequest,
@@ -1136,6 +1165,7 @@ impl Handle {
             let _ = sender.send(reply);
         });
         let command = Command::ResourceCall {
+            panel_capture: false,
             expected_profile: profile,
             call: Arc::new(call),
             done,
@@ -1261,6 +1291,31 @@ fn finish_unprocessed_command(command: Command, outcome: ShutdownOutcome) {
         Command::WebExtensionStatus { reply, .. } => {
             let _ = reply.try_send(Vec::new());
         }
+        Command::Home(home) => match *home {
+            crate::home::HomeCommand::ReadDeskResults { done, .. }
+            | crate::home::HomeCommand::ReadResults { done, .. }
+            | crate::home::HomeCommand::ReadAgain { done, .. } => {
+                done.finish(Err(crate::home::ResultsRefusal::Unavailable))
+            }
+            crate::home::HomeCommand::Records { done } => done.finish(None),
+            crate::home::HomeCommand::Desk { done, .. }
+            | crate::home::HomeCommand::DeskNotes { done, .. } => {
+                done.finish(zephium_ipc::desk::DeskResponseV1::Error {
+                    error: zephium_ipc::work::WorkFailureV1::Unavailable,
+                })
+            }
+            crate::home::HomeCommand::DeskAgentScope { done, .. } => {
+                done.finish(Err(zephium_ipc::desk_agent::DeskAgentRefusalV1::Busy));
+            }
+            crate::home::HomeCommand::DeskAgent { done, .. } => {
+                done.finish(Err(zephium_ipc::desk_agent::DeskAgentRefusalV1::Busy));
+            }
+            crate::home::HomeCommand::DeskPictureScope { done, .. } => done.finish(false),
+            crate::home::HomeCommand::DeskPicture { done, .. } => done.finish(None),
+            crate::home::HomeCommand::DeliverFrame { done, .. } => done.finish(None),
+            crate::home::HomeCommand::ReadPicture { done, .. } => done.finish(None),
+            _ => {}
+        },
         _ => {}
     }
 }
@@ -1270,21 +1325,24 @@ fn tracked_operation_command(command: &Command) -> bool {
     if matches!(command, Command::SetWorkScreenshots(_)) {
         return true;
     }
+    if let Command::Home(home) = command {
+        return home.is_intent();
+    }
     matches!(
         command,
         Command::Open
             | Command::ShowBrowserPage(_)
             | Command::WorkPaneShow { .. }
-            | Command::WorkPaneHide
+            | Command::WorkPaneHide { .. }
             | Command::SetTabEssential { .. }
             | Command::KeepSite(_)
             | Command::ReleaseSite(_)
-            | Command::RenameFocusedProfile(_)
             | Command::CreateProfile { .. }
             | Command::SwitchProfile(_)
             | Command::RenameProfile { .. }
             | Command::SetProfileAvatar { .. }
             | Command::Activate(_)
+            | Command::ActivateVisible(_)
             | Command::Close(_)
             | Command::Navigate { .. }
             | Command::Reload(_)
@@ -1609,7 +1667,7 @@ fn spawn_suspended_with_worker_spawner<Agent: PendingAgentLifecycle>(
         let ports = ports.with_agent_lifecycle(agent_lifecycle.into_shell_lifecycle());
         #[cfg(not(feature = "agentic-browser"))]
         drop(agent_lifecycle);
-        let shell = Shell::new_suspended(
+        let shell = Shell::with_store_reads_deferred_blocker_catalog(
             ports,
             shell_store_reads,
             #[cfg(test)]
@@ -1630,9 +1688,10 @@ fn spawn_suspended_with_worker_spawner<Agent: PendingAgentLifecycle>(
             }
             return;
         }
-        // A panic in a settings read or the blocker catalog now reaches
-        // the owner that published this Shell.
-        shell.initialize_after_admission();
+        // A panic in the initial blocker snapshot now runs only after the
+        // composition root can route the early terminal signal to this exact
+        // managed Shell.
+        shell.initialize_blocker_catalog();
         shell.attach_queue(actor_queue.clone());
         while let Some(command) = actor_queue.recv() {
             shell.handle(command);

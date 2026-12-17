@@ -67,6 +67,141 @@ fn starts_with_any(text: &str, phrases: &[&str]) -> bool {
     phrases.iter().any(|phrase| lower.starts_with(phrase))
 }
 
+fn person_prompt(text: &str, interactive: bool) -> bool {
+    let text = text.trim().to_lowercase();
+    if text.len() > 256 {
+        return false;
+    }
+    if starts_with_any(&text, &AUTOMATIC_PHRASES) {
+        return false;
+    }
+    let has = |stems: &[&str]| stems.iter().any(|stem| text.contains(stem));
+    let person = has(&[
+        "human",
+        "robot",
+        "człowiek",
+        "człowie",
+        "mensch",
+        "humain",
+        "humano",
+        "persona",
+        "umano",
+    ]);
+    let confirm = has(&[
+        "verify",
+        "confirm",
+        "prove",
+        "are you",
+        "potwierd",
+        "udowod",
+        "zweryfik",
+        "czy jeste",
+        "bestätig",
+        "überprüf",
+        "vérifi",
+        "confirme",
+        "verific",
+        "comprueb",
+        "demuestr",
+    ]);
+    let hold = has(&[
+        "press", "naciś", "kliknij", "drück", "appuy", "mantén", "pulsa", "premi",
+    ]) && has(&[
+        "hold", "przytrzy", "halt", "mainten", "enfoncé", "pulsad", "premuto",
+    ]);
+    hold || (person
+        && (confirm || interactive && has(&["not", "nie ", "kein", "pas ", "no ", "non "])))
+}
+
+fn person_control(node: &SemanticNode) -> bool {
+    let interactive = matches!(node.role(), SemanticRole::Checkbox | SemanticRole::Button);
+    if !interactive
+        && !matches!(
+            node.role(),
+            SemanticRole::Document
+                | SemanticRole::Dialog
+                | SemanticRole::Heading
+                | SemanticRole::FrameBoundary
+        )
+    {
+        return false;
+    }
+    if interactive && node.geometry().is_none() {
+        return false;
+    }
+    if node.role() == SemanticRole::Heading
+        && node.heading_level().is_some_and(|level| level.get() > 1)
+    {
+        return false;
+    }
+    [node.name(), node.text()]
+        .into_iter()
+        .flatten()
+        .any(|words| {
+            let name = words.as_str();
+            if person_prompt(name, interactive) {
+                return true;
+            }
+            if node.role() != SemanticRole::FrameBoundary || node.geometry().is_none() {
+                return false;
+            }
+            let name = name.to_ascii_lowercase();
+            name.contains("hcaptcha")
+                || name.contains("arkose")
+                || name.contains("funcaptcha")
+                || (name.contains("captcha")
+                    && (name.contains("challenge")
+                        || name.contains("checkbox")
+                        || name.contains("datadome")))
+        })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BlankResults {
+    Empty,
+    Embedded,
+}
+
+pub(super) fn blank_results(look: &SemanticObservation) -> Option<BlankResults> {
+    let frame = look.frames().first()?;
+    let root = frame.nodes().first()?;
+    if frame.completeness() != SemanticCompleteness::Complete
+        || root.role() != SemanticRole::Document
+    {
+        return None;
+    }
+    let mut results = false;
+    let mut body = BlankResults::Empty;
+    for node in frame.nodes() {
+        match node.role() {
+            SemanticRole::Document | SemanticRole::Heading => {
+                let Some(title) = node.name().or_else(|| node.text()) else {
+                    continue;
+                };
+                let title = title.as_str().to_lowercase();
+                let result_title = ["result", "wynik", "résultat", "ergebnis", "risultat"]
+                    .iter()
+                    .any(|stem| title.contains(stem));
+                if !result_title && node.role() == SemanticRole::Heading {
+                    return None;
+                }
+                results |= result_title;
+            }
+            SemanticRole::FrameBoundary
+                if node.geometry().is_some_and(|r| {
+                    r.width() >= RECAPTCHA_CHECKBOX_MIN_WIDTH && r.height() >= 60
+                }) =>
+            {
+                body = BlankResults::Embedded
+            }
+            SemanticRole::Landmark | SemanticRole::Group | SemanticRole::Paragraph
+                if node.name().is_none() && node.text().is_none() => {}
+            _ => return None,
+        }
+    }
+    results.then_some(body)
+}
+
 /// The check this look shows, if it is a small page of a well-known one.
 pub(super) fn known_check(observation: &SemanticObservation) -> Option<KnownCheck> {
     let nodes = || {
@@ -75,10 +210,39 @@ pub(super) fn known_check(observation: &SemanticObservation) -> Option<KnownChec
             .iter()
             .flat_map(SemanticSnapshot::nodes)
     };
-    if nodes().count() > MAX_HUMAN_CHALLENGE_NODES {
-        return None;
+    if nodes().any(person_control) || blank_results(observation) == Some(BlankResults::Embedded) {
+        return Some(KnownCheck::Person);
     }
-    let mut automatic = false;
+    let heading =
+        document_wall_heading(observation).filter(|h| h.reason() == WorkReadFailure::Challenge);
+    if heading.is_some_and(|h| !h.automatic_check()) {
+        return Some(KnownCheck::Person);
+    }
+    if nodes().count() > MAX_HUMAN_CHALLENGE_NODES {
+        let visible_widget = nodes()
+            .filter(|n| n.role() == SemanticRole::FrameBoundary)
+            .any(|n| {
+                let (Some(rect), Some(name)) = (n.geometry(), n.name()) else {
+                    return false;
+                };
+                let name = name.as_str().trim().to_ascii_lowercase();
+                rect.width() > 0
+                    && rect.height() > 0
+                    && (matches!(
+                        name.as_str(),
+                        "captcha"
+                            | "hcaptcha"
+                            | "recaptcha challenge"
+                            | "verify you are human"
+                            | "arkose"
+                    ) || (name == "recaptcha" && rect.width() >= RECAPTCHA_CHECKBOX_MIN_WIDTH))
+            });
+        if visible_widget {
+            return Some(KnownCheck::Person);
+        }
+        return heading.map(|_| KnownCheck::Automatic);
+    }
+    let mut automatic = heading.is_some();
     let mut person = false;
     let mut client_challenge_title = false;
     let mut browser_verification = false;
@@ -113,7 +277,7 @@ pub(super) fn known_check(observation: &SemanticObservation) -> Option<KnownChec
                     && lower == "client challenge";
             browser_verification |= lower.starts_with("verifying your browser")
                 || lower.contains(" is verifying your browser");
-            if starts_with_any(text, &PERSON_PHRASES) {
+            if person_prompt(text, false) || starts_with_any(text, &PERSON_PHRASES) {
                 person = true;
             } else if starts_with_any(text, &AUTOMATIC_PHRASES) {
                 automatic = true;
@@ -280,6 +444,76 @@ mod tests {
                 .unwrap();
         }
         assembler.finish().unwrap()
+    }
+
+    #[test]
+    fn localized_controls_and_blank_results_with_an_interstitial_stop_on_first_look() {
+        for (role, label) in [
+            ("button", "Naciśnij i przytrzymaj"),
+            ("checkbox", "Nie jestem robotem"),
+            ("heading", "Confirmez que vous êtes humain"),
+            ("heading", "Bestätigen Sie, dass Sie ein Mensch sind"),
+        ] {
+            let level = if role == "heading" { r#","l":1"# } else { "" };
+            let nodes = format!(
+                r#"{{"k":1,"r":"document"}},{{"k":2,"r":"{role}"{level},"p":0,"n":"{label}","b":{{"x":1,"y":1,"w":300,"h":60}}}}"#
+            );
+            assert_eq!(
+                known_check(&look(&nodes)),
+                Some(KnownCheck::Person),
+                "{label}"
+            );
+        }
+        let title = r#"{"k":1,"r":"document","n":"Flight results"}"#;
+        assert_eq!(known_check(&look(title)), None);
+        assert_eq!(blank_results(&look(title)), Some(BlankResults::Empty));
+        let widget = r#"{"k":2,"p":0,"r":"frame_boundary","b":{"x":1,"y":1,"w":800,"h":600}}"#;
+        assert_eq!(
+            known_check(&look(&format!("{title},{widget}"))),
+            Some(KnownCheck::Person)
+        );
+    }
+
+    #[test]
+    fn a_primary_person_check_is_recognised_on_a_large_document() {
+        for (heading, expected) in [
+            ("Press & Hold", Some(KnownCheck::Person)),
+            ("Flight results", None),
+        ] {
+            let mut nodes = vec![
+                serde_json::json!({"k":1,"r":"document"}),
+                serde_json::json!({"k":2,"p":0,"r":"heading","l":1,"n":heading}),
+            ];
+            nodes.extend((3..=97).map(
+                |k| serde_json::json!({"k":k,"p":0,"r":"paragraph","t":"Verify you are human"}),
+            ));
+            let nodes = nodes
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            assert_eq!(known_check(&look(&nodes)), expected);
+        }
+    }
+
+    #[test]
+    fn large_results_with_a_challenge_frame_distinguish_the_checkbox_from_the_badge() {
+        for (width, expected) in [(304, Some(KnownCheck::Person)), (256, None)] {
+            let mut nodes = vec![
+                serde_json::json!({"k":1,"r":"document"}),
+                serde_json::json!({"k":2,"r":"heading","l":1,"p":0,"n":"Flight results"}),
+                serde_json::json!({"k":3,"r":"frame_boundary","p":0,"n":"reCAPTCHA","b":{"x":4,"y":12,"w":width,"h":60}}),
+            ];
+            nodes.extend(
+                (4..=97).map(|k| serde_json::json!({"k":k,"r":"paragraph","p":0,"t":"Fare"})),
+            );
+            let nodes = nodes
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            assert_eq!(known_check(&look(&nodes)), expected);
+        }
     }
 
     #[test]

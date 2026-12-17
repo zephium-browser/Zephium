@@ -1,10 +1,6 @@
 //! Login-Keychain generic passwords addressed by service, under one account.
 
-use std::sync::OnceLock;
-
-use core_foundation::bundle::CFBundle;
 use core_foundation::data::CFData;
-use core_foundation::string::CFString;
 use security_framework::item::{
     update_item, ItemClass, ItemSearchOptions, ItemUpdateOptions, ItemUpdateValue,
 };
@@ -13,33 +9,25 @@ use security_framework::os::macos::passwords::find_generic_password;
 use security_framework_sys::base::{errSecDuplicateItem, errSecItemNotFound};
 use zeroize::Zeroizing;
 
-use crate::VaultError;
+use crate::{native_name, running_identity, CredentialIdentity, LogicalName, VaultError};
 
-const SHARED: &str = "zephium";
 const MAX_SECRET_BYTES: usize = 4096;
 
-/// Builds under another identity (QA, probes, benchmarks) keep items of their
-/// own: reading an item the shipped app made, from a build signed as something
-/// else, makes macOS ask the person for their login password.
-fn account() -> &'static str {
-    static ACCOUNT: OnceLock<String> = OnceLock::new();
-    ACCOUNT.get_or_init(|| account_for(bundle_identifier().as_deref()))
+fn exact_name<'a>(
+    identity: Option<&CredentialIdentity>,
+    service: &'a str,
+    account: &'a str,
+) -> Result<(String, &'a str), VaultError> {
+    let name = native_name(
+        identity,
+        LogicalName::Keychain {
+            service,
+            account: Some(account),
+        },
+    )?;
+    Ok((name.name, name.account.ok_or(VaultError::Invalid)?))
 }
 
-fn account_for(identifier: Option<&str>) -> String {
-    identifier
-        .and_then(crate::isolated_identity)
-        .unwrap_or(SHARED)
-        .to_owned()
-}
-
-fn bundle_identifier() -> Option<String> {
-    let info = CFBundle::main_bundle().info_dictionary();
-    let value = info.find(CFString::from_static_string("CFBundleIdentifier"))?;
-    value
-        .downcast::<CFString>()
-        .map(|identifier| identifier.to_string())
-}
 fn login() -> Result<SecKeychain, VaultError> {
     let path = dirs::home_dir()
         .ok_or(VaultError::Inaccessible)?
@@ -47,13 +35,13 @@ fn login() -> Result<SecKeychain, VaultError> {
     SecKeychain::open(path).map_err(|_| VaultError::Inaccessible)
 }
 
-fn search(service: &str, keychain: &SecKeychain) -> ItemSearchOptions {
+fn search(service: &str, account: &str, keychain: &SecKeychain) -> ItemSearchOptions {
     let mut options = ItemSearchOptions::new();
     options
         .class(ItemClass::generic_password())
         .keychains(std::slice::from_ref(keychain))
         .service(service)
-        .account(account());
+        .account(account);
     options
 }
 
@@ -66,20 +54,35 @@ fn not_found(code: i32) -> VaultError {
 }
 
 /// Copies one bounded secret into zeroizing storage.
-pub fn read(service: &str) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+pub fn read(
+    identity: Option<&CredentialIdentity>,
+    service: &str,
+    account: &str,
+) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    let (service, account) = exact_name(identity, service, account)?;
     let keychain = login()?;
-    let (password, _item) = find_generic_password(Some(&[keychain]), service, account())
+    let (password, _item) = find_generic_password(Some(&[keychain]), &service, account)
         .map_err(|error| not_found(error.code()))?;
     if password.len() > MAX_SECRET_BYTES {
         return Err(VaultError::Invalid);
     }
-    Ok(Zeroizing::new(password.as_ref().to_vec()))
+    let mut bytes = Zeroizing::new(Vec::new());
+    bytes
+        .try_reserve_exact(password.len())
+        .map_err(|_| VaultError::Capacity)?;
+    bytes.extend_from_slice(password.as_ref());
+    Ok(bytes)
 }
 
 /// Tests presence from attributes alone, never reading the secret.
-pub fn present(service: &str) -> Result<bool, VaultError> {
+pub fn present(
+    identity: Option<&CredentialIdentity>,
+    service: &str,
+    account: &str,
+) -> Result<bool, VaultError> {
+    let (service, account) = exact_name(identity, service, account)?;
     let keychain = login()?;
-    let mut options = search(service, &keychain);
+    let mut options = search(&service, account, &keychain);
     options.load_attributes(true);
     match options.search() {
         Ok(items) => Ok(!items.is_empty()),
@@ -89,7 +92,8 @@ pub fn present(service: &str) -> Result<bool, VaultError> {
 }
 
 /// Replaces the item.
-pub fn write(service: &str, bytes: &[u8]) -> Result<(), VaultError> {
+pub fn write(service: &str, account: &str, bytes: &[u8]) -> Result<(), VaultError> {
+    let (service, account) = exact_name(running_identity(), service, account)?;
     if bytes.is_empty() || bytes.len() > MAX_SECRET_BYTES {
         return Err(VaultError::Invalid);
     }
@@ -98,14 +102,34 @@ pub fn write(service: &str, bytes: &[u8]) -> Result<(), VaultError> {
     let mut replacement = ItemUpdateOptions::new();
     replacement.set_value(ItemUpdateValue::Data(CFData::from_buffer(bytes)));
     replace_with(
-        || update_item(&search(service, &keychain), &replacement).map_err(|error| error.code()),
+        || {
+            update_item(&search(&service, account, &keychain), &replacement)
+                .map_err(|error| error.code())
+        },
         || {
             keychain
-                .add_generic_password(service, account(), bytes)
+                .add_generic_password(&service, account, bytes)
                 .map_err(|error| error.code())
         },
     )
     .map_err(|_| VaultError::Inaccessible)
+}
+
+pub(crate) fn replace_provider(
+    service: &str,
+    account: &str,
+    bytes: &[u8],
+) -> Result<(), VaultError> {
+    let (service, account) = exact_name(running_identity(), service, account)?;
+    if bytes.is_empty() || bytes.len() > MAX_SECRET_BYTES {
+        return Err(VaultError::Invalid);
+    }
+    let keychain = login()?;
+    let _ = search(&service, account, &keychain).delete();
+    keychain
+        .add_generic_password(&service, account, bytes)
+        .or_else(|_| keychain.set_generic_password(&service, account, bytes))
+        .map_err(|_| VaultError::Inaccessible)
 }
 
 fn replace_with(
@@ -123,9 +147,10 @@ fn replace_with(
 }
 
 /// Deletes the item; deleting a missing item succeeds.
-pub fn delete(service: &str) -> Result<(), VaultError> {
+pub fn delete(service: &str, account: &str) -> Result<(), VaultError> {
+    let (service, account) = exact_name(running_identity(), service, account)?;
     let keychain = login()?;
-    match search(service, &keychain).delete() {
+    match search(&service, account, &keychain).delete() {
         Ok(()) => Ok(()),
         Err(error) if error.code() == errSecItemNotFound => Ok(()),
         Err(_) => Err(VaultError::Inaccessible),
@@ -134,7 +159,7 @@ pub fn delete(service: &str) -> Result<(), VaultError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{account_for, replace_with};
+    use super::replace_with;
 
     struct MockItem {
         value: std::cell::RefCell<Option<Vec<u8>>>,
@@ -216,16 +241,5 @@ mod tests {
             Ok(())
         );
         assert_eq!(updates.get(), 2);
-    }
-
-    #[test]
-    fn only_other_identities_get_items_of_their_own() {
-        assert_eq!(account_for(Some("app.zephium")), "zephium");
-        assert_eq!(account_for(Some("app.zephium.dev")), "zephium");
-        assert_eq!(account_for(None), "zephium");
-        assert_eq!(
-            account_for(Some("app.zephium.webext-qa")),
-            "app.zephium.webext-qa"
-        );
     }
 }

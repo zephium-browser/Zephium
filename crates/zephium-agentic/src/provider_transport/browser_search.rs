@@ -146,7 +146,7 @@ impl BrowserSearch {
         };
         if self
             .fallbacks
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
                 (used < BROWSER_SEARCH_FALLBACKS).then_some(used + 1)
             })
             .is_err()
@@ -220,7 +220,20 @@ impl WorkPublicSearchProvider for BrowserSearch {
         scope: &WorkPublicSearchScope,
         _context: &[WorkContextBody],
     ) -> Option<WorkUsage> {
-        self.mine(scope).then_some(BROWSER_SEARCH_USAGE)
+        if !self.mine(scope) {
+            return None;
+        }
+        let fallback = self.fallback.as_ref().and_then(|(provider, grant)| {
+            provider.minimum_reservation(
+                &WorkPublicSearchScope {
+                    provider: grant.provider,
+                    model: grant.model.clone(),
+                    query: scope.query.clone(),
+                },
+                &[],
+            )
+        });
+        Some(fallback.unwrap_or(BROWSER_SEARCH_USAGE))
     }
 
     fn results_page(&self, scope: &WorkPublicSearchScope) -> Option<WorkResultsPage> {

@@ -22,8 +22,11 @@ pub enum VoiceEngine {
 
 const ENGINE_KEY: &str = "voice.engine";
 const LANGUAGE_KEY: &str = "voice.language";
-/// The order a fallback tries the cloud: the account first, then the keys.
-const CLOUD_ORDER: [VoiceEngine; 3] =
+/// Recording is unavailable while the product exposes Voice as a preview.
+pub const RECORDING_ENABLED: bool = false;
+
+/// Settings display order.
+const CLOUD_ENGINES: [VoiceEngine; 3] =
     [VoiceEngine::Zephium, VoiceEngine::OpenAi, VoiceEngine::Groq];
 
 impl VoiceEngine {
@@ -84,10 +87,10 @@ pub fn choose_language(tag: Option<&str>) -> bool {
     }
 }
 
-/// The cloud engines usable now, in fallback order.
+/// The cloud engines usable now, in display order.
 pub async fn cloud_engines() -> Vec<VoiceEngine> {
     let mut usable = Vec::new();
-    for engine in CLOUD_ORDER {
+    for engine in CLOUD_ENGINES {
         let ready = match engine {
             VoiceEngine::Zephium => work_models::hosted_transcriber().await.is_some(),
             VoiceEngine::OpenAi => work_models::key_usable(WorkModelProvider::OpenAi).await,
@@ -101,23 +104,16 @@ pub async fn cloud_engines() -> Vec<VoiceEngine> {
     usable
 }
 
-/// The engine a take uses: a cloud engine the person chose while it is
-/// usable; otherwise this device when it recognizes the language, and then
-/// the first usable cloud engine.
+/// An unset preference permits only local recognition.
 pub fn effective(
     chosen: Option<VoiceEngine>,
     on_device: bool,
     cloud: &[VoiceEngine],
 ) -> Option<VoiceEngine> {
-    if let Some(engine) = chosen.filter(|engine| engine.cloud() && cloud.contains(engine)) {
-        return Some(engine);
+    match chosen.unwrap_or(VoiceEngine::OnDevice) {
+        VoiceEngine::OnDevice => on_device.then_some(VoiceEngine::OnDevice),
+        engine => cloud.contains(&engine).then_some(engine),
     }
-    if on_device {
-        return Some(VoiceEngine::OnDevice);
-    }
-    CLOUD_ORDER
-        .into_iter()
-        .find(|engine| cloud.contains(engine))
 }
 
 /// Uploads one WAV take to `engine`. `language` is a hint; without it the
@@ -127,6 +123,9 @@ pub async fn transcribe(
     wav: &[u8],
     language: Option<&str>,
 ) -> Result<String, WorkModelError> {
+    if !RECORDING_ENABLED || chosen() != Some(engine) {
+        return Err(WorkModelError::BadRequest);
+    }
     let provider = match engine {
         VoiceEngine::OnDevice => return Err(WorkModelError::BadRequest),
         VoiceEngine::Zephium => {
@@ -176,19 +175,29 @@ mod tests {
     use VoiceEngine::*;
 
     #[test]
-    fn this_device_comes_first_and_the_cloud_only_when_it_cannot() {
+    fn local_or_unset_never_admits_cloud() {
         assert_eq!(effective(None, true, &[Zephium, OpenAi]), Some(OnDevice));
         assert_eq!(effective(Some(OnDevice), true, &[OpenAi]), Some(OnDevice));
-        assert_eq!(effective(None, false, &[OpenAi, Zephium]), Some(Zephium));
-        assert_eq!(effective(Some(OnDevice), false, &[Groq]), Some(Groq));
+        assert_eq!(effective(None, false, &[OpenAi, Zephium]), None);
+        assert_eq!(effective(Some(OnDevice), false, &[Groq]), None);
         assert_eq!(effective(None, false, &[]), None);
     }
 
     #[test]
     fn a_chosen_cloud_engine_wins_while_it_is_usable() {
         assert_eq!(effective(Some(Groq), true, &[OpenAi, Groq]), Some(Groq));
-        assert_eq!(effective(Some(Groq), true, &[OpenAi]), Some(OnDevice));
-        assert_eq!(effective(Some(Zephium), false, &[OpenAi]), Some(OpenAi));
+        assert_eq!(effective(Some(Groq), true, &[OpenAi]), None);
+        assert_eq!(effective(Some(Zephium), false, &[OpenAi]), None);
+    }
+
+    #[tokio::test]
+    async fn preview_refuses_audio_before_resolving_any_credential() {
+        for engine in [OnDevice, Zephium, OpenAi, Groq] {
+            assert_eq!(
+                transcribe(engine, b"fixture", None).await,
+                Err(WorkModelError::BadRequest)
+            );
+        }
     }
 
     #[test]

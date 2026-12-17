@@ -1,6 +1,6 @@
 {
   "id": "search_mixed_01",
-  "source_sha256": "b32a933df483e1078e486dcefc3ddc0a60b6c8843ace1ffb5d2690d0fda24887",
+  "source_sha256": "961e72f306335b62735dd6212c24bb5c69d606a17a5d8eacff478a9819bbad98",
   "request": {
     "state": {
       "public_query": "Svelte Flow npm bundle size license GitHub maintenance 2026",

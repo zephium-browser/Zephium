@@ -151,7 +151,8 @@ impl WorkAgentTurnDisclosure {
                 validate_text(&preview.text, 8192)?;
             }
             let (title, url) = match &preview.source {
-                WorkEvidenceSourceV1::ProviderSearch { url, title, .. } => {
+                WorkEvidenceSourceV1::PublicPage { url, title }
+                | WorkEvidenceSourceV1::ProviderSearch { url, title, .. } => {
                     (title.clone(), url.clone())
                 }
                 WorkEvidenceSourceV1::NativeExtraction => {
@@ -187,6 +188,7 @@ impl WorkAgentTurnDisclosure {
                 },
                 acquired_by: match &preview.source {
                     WorkEvidenceSourceV1::NativeExtraction => "native_browser",
+                    WorkEvidenceSourceV1::PublicPage { .. } => "public_reader",
                     WorkEvidenceSourceV1::ProviderSearch { .. } => "provider_search",
                     WorkEvidenceSourceV1::File { .. } => "file",
                     WorkEvidenceSourceV1::Command { .. } => "command",

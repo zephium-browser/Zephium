@@ -1541,7 +1541,7 @@ impl Context<'_> {
                             let key = match key {
                                 Some(key) => key,
                                 None => tokio::task::spawn_blocking(
-                                    zephium_agentic::load_probe_openai_credential,
+                                    || zephium_agentic::load_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY),
                                 )
                                 .await
                                 .map_err(|_| WorkError::Unavailable)?
@@ -1753,9 +1753,11 @@ impl Context<'_> {
                             );
                             let key = match key {
                                 Some(key) => key,
-                                None => tokio::task::spawn_blocking(
-                                    zephium_agentic::load_probe_openai_credential,
-                                )
+                                None => tokio::task::spawn_blocking(|| {
+                                    zephium_agentic::load_probe_openai_credential(
+                                        crate::PROBE_CREDENTIAL_IDENTITY,
+                                    )
+                                })
                                 .await
                                 .map_err(|_| WorkError::Unavailable)?
                                 .map_err(|_| WorkError::Unavailable)?,

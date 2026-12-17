@@ -5,10 +5,41 @@
 //! invocations; nothing page-derived is ever executed, and every answer is
 //! decoded as hostile data.
 
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use zephium_core::ids::ItemId;
+
+#[cfg(feature = "agentic-browser")]
+pub fn public_target(target: &str) -> bool {
+    use zephium_agentic::{ContextNavigationTarget, WorkBrowserDocumentPolicy};
+    use zephium_core::work::{
+        artifact::public_host,
+        runtime::{path_class, WorkPathClass},
+    };
+    let Ok(url) = ContextNavigationTarget::parse(target) else {
+        return false;
+    };
+    let u = url.as_url();
+    WorkBrowserDocumentPolicy::PublicQueryFinalization.admits_request(&url)
+        && u.host_str().is_some_and(public_host)
+        && u.port().is_none()
+        && path_class(target) != WorkPathClass::Action
+}
+
+// A replay runs in its own throwaway process. Never admit loopback through
+// public_target, which is also used to vet links and search results.
+#[cfg(debug_assertions)]
+pub static CAMERA_REPLAY: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+#[cfg(debug_assertions)]
+pub fn camera_page(url: &str) -> bool {
+    CAMERA_REPLAY.get().is_some_and(|port| {
+        ["a7c-ii", "a7-iii"]
+            .iter()
+            .any(|path| url == format!("http://127.0.0.1:{port}/{path}"))
+    })
+}
 
 /// An sRGB colour.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -258,8 +289,9 @@ impl std::fmt::Debug for PageReaderPolicy {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct TabState {
+    url_digest: [u8; 32],
     epoch: u64,
     ready: bool,
 }
@@ -277,13 +309,21 @@ pub fn committed_epoch(tab: ItemId) -> Option<u64> {
     with_tabs(|tabs| tabs.get(&tab).map(|state| state.epoch))
 }
 
+pub fn matches_document(tab: ItemId, epoch: u64, url: &str) -> bool {
+    let digest: [u8; 32] = Sha256::digest(url.as_bytes()).into();
+    with_tabs(|tabs| {
+        tabs.get(&tab)
+            .is_some_and(|s| s.epoch == epoch && s.url_digest == digest)
+    })
+}
+
 /// Whether `tab`'s current document can be read now.
 pub fn readable(tab: ItemId) -> bool {
     with_tabs(|tabs| tabs.get(&tab).is_some_and(|state| state.ready))
 }
 
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-pub(crate) fn publish_commit(tab: ItemId, epoch: u64) {
+pub(crate) fn publish_commit(tab: ItemId, epoch: u64, url: &str) {
     with_tabs(|tabs| {
         if tabs.len() >= 4_096 && !tabs.contains_key(&tab) {
             tabs.clear();
@@ -291,6 +331,7 @@ pub(crate) fn publish_commit(tab: ItemId, epoch: u64) {
         tabs.insert(
             tab,
             TabState {
+                url_digest: Sha256::digest(url.as_bytes()).into(),
                 epoch,
                 ready: false,
             },
@@ -320,6 +361,8 @@ pub(crate) fn forget(tab: ItemId) {
 /// Why a step did not run or did not take.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PageActFailure {
+    /// The field retained a different value after typing.
+    FillValueMismatch,
     /// The tab navigated or closed, or the step was planned on another page.
     PageChanged,
     /// The control is not one this step can use, or it changed.
@@ -332,6 +375,7 @@ pub enum PageActFailure {
 
 /// The read a step is planned on: its passages' nodes, as observed.
 pub struct PageRead {
+    guard: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
     id: u64,
     epoch: u64,
     observation: zephium_agentic::SemanticObservation,
@@ -340,6 +384,14 @@ pub struct PageRead {
 }
 
 impl PageRead {
+    /// Checked after the fresh native observation, immediately before dispatch.
+    pub fn guard_action(&self, guard: impl Fn() -> bool + Send + Sync + 'static) -> bool {
+        self.guard.set(Box::new(guard)).is_ok()
+    }
+    pub(crate) fn admitted(&self) -> bool {
+        self.guard.get().is_none_or(|guard| guard())
+    }
+
     /// Its identity, as its readout carries it.
     pub fn id(&self) -> u64 {
         self.id
@@ -628,6 +680,7 @@ pub(crate) mod read {
         Ok((
             passages.into_iter().map(|(passage, _)| passage).collect(),
             super::PageRead {
+                guard: Default::default(),
                 id: 0,
                 epoch,
                 observation,
@@ -861,6 +914,9 @@ pub(crate) mod read {
             .ok_or(PageActFailure::Failed)?
             .prepare(current)
             .map_err(|_| PageActFailure::Unsuitable)?;
+        if !stored.admitted() {
+            return Err(PageActFailure::Refused);
+        }
         zephium_agentic::PersonDirectedAction::prepare(
             &prepared,
             zephium_agentic::SemanticActionAttemptId::new(attempt).ok_or(PageActFailure::Failed)?,
@@ -894,6 +950,7 @@ pub(crate) mod read {
             | Failure::TargetOccluded
             | Failure::UnsupportedInteraction => super::PageActFailure::Unsuitable,
             Failure::StaleReference => super::PageActFailure::PageChanged,
+            Failure::FillValueMismatch => super::PageActFailure::FillValueMismatch,
             _ => super::PageActFailure::Failed,
         }
     }
@@ -1075,5 +1132,23 @@ pub(crate) mod read {
             }
             let _ = snapshot;
         }
+    }
+}
+
+#[cfg(test)]
+mod attachment_epoch_tests {
+    use super::*;
+
+    #[test]
+    fn navigation_during_metadata_lookup_refuses_the_read() {
+        let tab = ItemId::generate();
+        publish_commit(tab, 1, "https://old.example/");
+        let selected = committed_epoch(tab).unwrap();
+        publish_commit(tab, 2, "https://new.example/");
+        assert!(!matches_document(tab, selected, "https://old.example/"));
+        assert!(!matches_document(tab, 2, "https://old.example/"));
+        assert!(matches_document(tab, 2, "https://new.example/"));
+        forget(tab);
+        assert!(!matches_document(tab, 2, "https://new.example/"));
     }
 }

@@ -51,6 +51,7 @@ pub(crate) const MAX_PICK_ID: u64 = 9_999_999_999_999_999;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Kind {
+    Workflow,
     Selection,
     Outline,
     Mark,
@@ -118,6 +119,14 @@ pub(crate) enum MarkOutcome {
 }
 
 impl PageRecipe {
+    pub(crate) fn workflow(url: &str, request: &crate::workflow::Request) -> Option<Self> {
+        let data = serde_json::to_string(&(url, request)).ok()?;
+        (data.len() <= 8192).then(|| Self {
+            kind: Kind::Workflow,
+            encoded: format!("Q1:workflow:{data}"),
+        })
+    }
+
     pub(crate) fn selection() -> Self {
         Self {
             kind: Kind::Selection,
@@ -310,7 +319,7 @@ impl PageRecipe {
     pub(crate) fn decode(&self, bytes: &[u8]) -> Option<String> {
         let limit = match self.kind {
             Kind::Selection => MAX_SELECTION_WIRE_BYTES,
-            Kind::Outline => MAX_OUTLINE_WIRE_BYTES,
+            Kind::Outline | Kind::Workflow => MAX_OUTLINE_WIRE_BYTES,
             Kind::Mark | Kind::Touched | Kind::Short => 1,
             Kind::Marks { .. } => MAX_MARKS_WIRE_BYTES,
             Kind::Pick => MAX_PICK_WIRE_BYTES,
@@ -329,7 +338,7 @@ impl PageRecipe {
                 let selected = text.strip_prefix("T:")?;
                 Some(bounded(selected.trim(), MAX_SELECTION_BYTES).to_owned())
             }
-            Kind::Outline => text.starts_with('{').then(|| text.to_owned()),
+            Kind::Outline | Kind::Workflow => text.starts_with('{').then(|| text.to_owned()),
             Kind::Mark => matches!(text, "0" | "1" | "2").then(|| text.to_owned()),
             Kind::Touched | Kind::Short => matches!(text, "0" | "1").then(|| text.to_owned()),
             Kind::Marks { .. } => text.starts_with("M:").then(|| text.to_owned()),

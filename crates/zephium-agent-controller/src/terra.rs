@@ -150,6 +150,9 @@ pub enum AgentBrowserModel {
 }
 
 impl AgentBrowserModel {
+    /// Catalog selection for the shipping browser adapter.
+    pub const SHIPPING: Self = Self::Gpt6Luna;
+
     /// Exact provider model alias used by this adapter.
     pub const fn revision(self) -> &'static str {
         match self {
@@ -2006,6 +2009,7 @@ pub struct AgentBrowserSession {
     extraction_output: Option<zephium_agentic::AgentProviderExtractionOutputCollector>,
     /// The one corrective mapping call a run may make was spent.
     extraction_corrected: bool,
+    reserve_record_read: bool,
     model_receipts: Vec<(
         AgentModelCallReceipt,
         zephium_agentic::AgentProviderInputMetricReceipt,
@@ -2265,6 +2269,7 @@ impl AgentBrowserSession {
             retained_terminal: None,
             extraction_output: None,
             extraction_corrected: false,
+            reserve_record_read: false,
             model_receipts: Vec::with_capacity(usize::from(max_model_calls)),
             config,
             objective: Some(objective),
@@ -2316,6 +2321,16 @@ impl AgentBrowserSession {
         if self.initial_provider_started || self.objective.is_none() {
             return Err(crate::continuation!());
         }
+        self.send_document_observation(observation, action_authority)
+            .await
+    }
+
+    /// Sends the current document after the caller validates its initial or navigation authority.
+    async fn send_document_observation(
+        &mut self,
+        observation: &zephium_agentic::SemanticObservation,
+        action_authority: Option<&zephium_agentic::AgentProviderActionAuthority>,
+    ) -> Result<AgentBrowserProviderTurn, AgentBrowserProviderError> {
         let payload = encode_semantic_observation(
             observation,
             SemanticModelEncodingBudget::INITIAL_PROVIDER_EXACT_CONSERVATIVE,
@@ -2997,6 +3012,7 @@ impl AgentBrowserSession {
             None => AgentBrowserProviderError::NoExtractionEvidence,
         };
         if self.extraction_corrected
+            || (self.reserve_record_read && self.turns >= self.max_model_calls)
             || refusal.is_some_and(|refusal| !semantic_extraction_refusal_is_retryable(refusal))
             || read.fragments().is_empty()
         {
@@ -3253,6 +3269,10 @@ impl AgentBrowserSession {
         let started = Instant::now();
         let mut repaired = false;
         loop {
+            if self.reserve_record_read && self.turns.saturating_add(1) >= self.max_model_calls {
+                let _ = request_input.cancel(&mut self.policy);
+                return Err(AgentBrowserProviderError::TurnLimit);
+            }
             let (mut terminal, input, _) = self.drive_terminal(request_input, None).await?;
             if let Some(refusal) = terminal.take_rejected_action() {
                 let error = refusal.error();
@@ -4055,6 +4075,7 @@ impl AgentBrowserSession {
                     || matches!(
                         failure,
                         zephium_agentic::SemanticActionFailure::NeedsHuman
+                            | zephium_agentic::SemanticActionFailure::FillValueMismatch
                             | zephium_agentic::SemanticActionFailure::Timeout
                     ) =>
             {

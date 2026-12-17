@@ -15,7 +15,7 @@ impl OpenAiWorkPlanner {
             .ok_or(WorkPlanningError::Invalid)?;
         let schema = execution_schema(draft)?;
         let body = self.structured_request(
-            serde_json::to_value(input.context()).map_err(|_| WorkPlanningError::Invalid)?,
+            self.planning_context(&input)?,
             INSTRUCTIONS,
             "work_responsibilities",
             schema,

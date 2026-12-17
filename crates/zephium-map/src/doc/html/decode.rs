@@ -1,3 +1,4 @@
+use super::Truncation;
 use super::{
     arena::Arena,
     sink::{Handle, Sink},
@@ -229,7 +230,7 @@ impl TokenSink for Tokens {
             if self.pending_count.get() > MAX_PENDING_TEXT_TOKENS
                 || self.pending_bytes.get() > self.text_limit
             {
-                sink.arena.borrow_mut().stopped = true;
+                sink.arena.borrow_mut().stop(Truncation::PendingText);
             }
         }
         result
@@ -309,11 +310,14 @@ pub(super) fn parse(bytes: &[u8], label: Option<&str>, limits: DocLimits) -> Are
             }
             unfinished += decoded.len();
             let mut arena = tok.sink.builder.sink.arena.borrow_mut();
-            if unfinished >= MAX_UNFINISHED_TOKEN_BYTES
-                || live.handles.get() > MAX_LIVE_HANDLES
-                || live.bytes.get() > MAX_LIVE_MARKUP_BYTES
-            {
-                arena.stopped = true
+            if unfinished >= MAX_UNFINISHED_TOKEN_BYTES {
+                arena.stop(Truncation::UnfinishedToken);
+            }
+            if live.handles.get() > MAX_LIVE_HANDLES {
+                arena.stop(Truncation::LiveHandles);
+            }
+            if live.bytes.get() > MAX_LIVE_MARKUP_BYTES {
+                arena.stop(Truncation::LiveMarkup);
             }
             if arena.stopped {
                 break 'decode;

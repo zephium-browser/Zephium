@@ -19,9 +19,9 @@ mod results;
 mod rows;
 mod search;
 pub use apps::{app_view_control, app_views, read_app_view, read_cited_rows, AppView, DailyApp};
-#[cfg(feature = "probe-harness")]
-pub use capture::capture_app_views;
 pub use capture::{app_view_wire, captured_app_view, AppViewSink};
+#[cfg(feature = "probe-harness")]
+pub use capture::{capture_app_views, fixture_document};
 pub use model::ModelDecisionCall;
 pub use projection::{
     DecisionActionSelection, DecisionObservation, DecisionObservationAnswers,

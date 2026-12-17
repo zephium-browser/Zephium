@@ -397,7 +397,7 @@ medium: WorkMediaKindV1; url: string; title?: string | null; provider?: WorkMedi
 ({ kind: "subject";
 /**  The service's own word for it: Pull request, Issue, Thread. */
 noun: string;
-/**  Its handle there: crynta/terax#1337, UBER-5671. */
+/**  Its handle there: sample/desktop#24, DOCS-42. */
 reference?: string | null; title: string; state?: WorkSubjectStateV1 | null;
 /**  Roles and names: Author, Assignee, From. */
 people?: WorkLabelledV1[]; facts?: WorkLabelledV1[]; labels?: string[];
@@ -468,7 +468,7 @@ medium: WorkMediaKindV1; url: string; title?: string | null; provider?: WorkMedi
 ({ kind: "subject";
 /**  The service's own word for it: Pull request, Issue, Thread. */
 noun: string;
-/**  Its handle there: crynta/terax#1337, UBER-5671. */
+/**  Its handle there: sample/desktop#24, DOCS-42. */
 reference?: string | null; title: string; state?: WorkSubjectStateV1 | null;
 /**  Roles and names: Author, Assignee, From. */
 people?: WorkLabelledV1[]; facts?: WorkLabelledV1[]; labels?: string[];

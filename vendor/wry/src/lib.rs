@@ -2324,6 +2324,21 @@ impl WebViewBuilderExtIos for WebViewBuilder<'_> {
   }
 }
 
+/// A visual host on the controller's STA. The returned action disconnects the
+/// visual before Close, including when a later construction step fails.
+#[cfg(windows)]
+pub trait WebView2CompositionHost {
+  /// Gate the host visual and its input together with controller visibility.
+  fn set_presented(&self, visible: bool) -> windows_core::Result<()>;
+
+  /// Runs with a hidden controller before the first navigation.
+  fn attach(
+    self: Rc<Self>,
+    environment: &ICoreWebView2Environment,
+    controller: &ICoreWebView2Controller,
+  ) -> windows_core::Result<Box<dyn FnOnce()>>;
+}
+
 #[cfg(windows)]
 #[derive(Clone)]
 pub(crate) struct PlatformSpecificWebViewAttributes {
@@ -2338,6 +2353,7 @@ pub(crate) struct PlatformSpecificWebViewAttributes {
       dyn Fn(&ICoreWebView2Environment, &ICoreWebView2) -> windows_core::Result<()> + 'static,
     >,
   >,
+  composition_host: Option<Rc<dyn WebView2CompositionHost>>,
   controller_initialization_hook: Option<
     std::sync::Arc<
       dyn Fn(&ICoreWebView2Environment, &ICoreWebView2) -> windows_core::Result<()> + 'static,
@@ -2370,6 +2386,7 @@ impl Default for PlatformSpecificWebViewAttributes {
       scroll_bar_style: ScrollBarStyle::default(),
       browser_extensions_enabled: false,
       browser_extension_startup_gate: None,
+      composition_host: None,
       controller_initialization_hook: None,
       extension_path: None,
       environment: None,
@@ -2385,6 +2402,10 @@ impl Default for PlatformSpecificWebViewAttributes {
 
 #[cfg(windows)]
 pub trait WebViewBuilderExtWindows {
+  /// Use a composition controller with the supplied visual host. Requires
+  /// build_as_child, initially hidden and unfocused, without IPC or a Wry drop handler.
+  fn with_composition_host(self, host: Rc<dyn WebView2CompositionHost>) -> Self;
+
   /// Opt in to a host-filtered native context menu. The event is handled by
   /// default; only a true return permits displaying the filtered native items.
   fn with_native_context_menu_handler(
@@ -2567,6 +2588,11 @@ pub trait WebViewBuilderExtWindows {
 
 #[cfg(windows)]
 impl WebViewBuilderExtWindows for WebViewBuilder<'_> {
+  fn with_composition_host(mut self, host: Rc<dyn WebView2CompositionHost>) -> Self {
+    self.platform_specific.composition_host = Some(host);
+    self
+  }
+
   fn with_native_resource_save_handler(
     mut self,
     handler: impl Fn(&ICoreWebView2Controller) -> bool + 'static,
@@ -3133,7 +3159,11 @@ pub trait WebViewExtWindows {
   fn reparent(&self, hwnd: isize) -> Result<()>;
 
   /// Returns the child HWND hosting this webview.
+  /// In visual mode this is a message-only dispatch endpoint, never the borrowed host.
   fn hwnd(&self) -> windows::Win32::Foundation::HWND;
+
+  /// Whether this controller presents into an embedder's visual tree.
+  fn composition_host(&self) -> Option<std::rc::Weak<dyn WebView2CompositionHost>>;
 
   /// Explicitly closes the controller, removes Wry's parent subclass, and
   /// destroys its container HWND. A failed native step is returned as an
@@ -3171,7 +3201,10 @@ impl WebViewExtWindows for WebView {
     self.webview.reparent(hwnd)
   }
 
-  /// Returns the child HWND hosting this webview.
+  fn composition_host(&self) -> Option<std::rc::Weak<dyn WebView2CompositionHost>> {
+    self.webview.composition_host.clone()
+  }
+
   fn hwnd(&self) -> windows::Win32::Foundation::HWND {
     self.webview.hwnd()
   }

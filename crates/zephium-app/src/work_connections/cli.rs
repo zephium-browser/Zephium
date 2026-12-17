@@ -473,52 +473,39 @@ mod tests {
     #[test]
     fn startup_discovery_and_legacy_calls_cannot_execute_shell_or_gh() {
         use std::os::unix::fs::PermissionsExt;
-        let _serial = crate::WORK_RUNTIME_TEST_SERIAL
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         assert!(ensure_available().is_err());
-        let directory = tempfile::Builder::new()
-            .prefix("work-cli-gate-")
-            .tempdir_in("/private/tmp")
+        const CHILD: &str = "ZEPHIUM_CLI_GATE_CHILD";
+        let Some(program) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            let directory = tempfile::Builder::new()
+                .prefix("work-cli-gate-")
+                .tempdir_in("/private/tmp")
+                .unwrap();
+            let marker = directory.path().join("executed");
+            let program = directory.path().join("fixture-cli");
+            std::fs::write(
+                &program,
+                format!("#!/bin/sh\nprintf ran > '{}'\n", marker.display()),
+            )
             .unwrap();
-        let marker = directory.path().join("executed");
-        let program = directory.path().join("fixture-cli");
-        std::fs::write(
-            &program,
-            format!("#!/bin/sh\nprintf ran > '{}'\n", marker.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        struct Restore {
-            shell: Option<std::ffi::OsString>,
-            located: Option<Option<PathBuf>>,
-        }
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                match &self.shell {
-                    Some(value) => std::env::set_var("SHELL", value),
-                    None => std::env::remove_var("SHELL"),
-                }
-                let mut cache = located().lock().unwrap();
-                match &self.located {
-                    Some(value) => {
-                        cache.insert("gh", value.clone());
-                    }
-                    None => {
-                        cache.remove("gh");
-                    }
-                }
-            }
-        }
-        let previous = located()
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "work_connections::cli::tests::startup_discovery_and_legacy_calls_cannot_execute_shell_or_gh"])
+                .env(CHILD, &program)
+                .env("SHELL", &program)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert!(!marker.exists());
+            return;
+        };
+        assert_eq!(
+            std::env::var_os("SHELL").as_deref(),
+            Some(program.as_os_str())
+        );
+        located()
             .lock()
             .unwrap()
             .insert("gh", Some(program.clone()));
-        let _restore = Restore {
-            shell: std::env::var_os("SHELL"),
-            located: previous,
-        };
-        std::env::set_var("SHELL", &program);
         assert!(login_shell("ignored").is_none());
         let _ = login_path();
         assert_eq!(
@@ -537,7 +524,6 @@ mod tests {
                 assert!(!status.usable());
                 assert_eq!(status.auth, CliAuth::Unknown);
             });
-        assert!(!marker.exists());
     }
 
     #[test]

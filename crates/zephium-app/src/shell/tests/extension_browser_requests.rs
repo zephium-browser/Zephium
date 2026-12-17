@@ -708,6 +708,7 @@ fn extensions_cannot_query_or_mutate_work_owned_borrowed_or_agent_tabs() {
         let profile = window.profile;
         shell.work_pane = Some(crate::shell::work_pane::WorkPane {
             window: window.id,
+            desk: zephium_core::work::WorkEnvironmentId::generate(),
             tab,
             rect: Rect::new(200.0, 100.0, 600.0, 500.0),
             generation: 1,

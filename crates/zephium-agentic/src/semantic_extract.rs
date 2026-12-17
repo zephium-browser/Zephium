@@ -6,6 +6,11 @@
 //! cannot express arbitrary JSON Schema, arbitrarily nested objects, DOM identity,
 //! selectors, script, native handles, or generated markup.
 
+mod row_audit;
+pub use row_audit::{SemanticRowAudit, SemanticRowDrop, SemanticRowReport};
+mod travel;
+pub use travel::booking_property_name;
+
 use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU64;
@@ -93,17 +98,29 @@ pub enum SemanticExtractionValueKind {
     Rows,
 }
 
+#[derive(Clone, Debug)]
+struct RowSchema {
+    fields: Vec<SemanticExtractionFieldSchema>,
+    max_items: usize,
+    audit: Option<SemanticRowAudit>,
+}
+
+impl PartialEq for RowSchema {
+    fn eq(&self, other: &Self) -> bool {
+        self.fields == other.fields && self.max_items == other.max_items
+    }
+}
+impl Eq for RowSchema {}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum SemanticExtractionFieldSpec {
-    Rows {
-        fields: Vec<SemanticExtractionFieldSchema>,
-        max_items: usize,
-    },
+    Rows(RowSchema),
     Text {
         max_bytes: usize,
     },
     Url {
         max_bytes: usize,
+        card_detail: bool,
     },
     ImageUrl {
         max_bytes: usize,
@@ -166,7 +183,10 @@ impl SemanticExtractionFieldSchema {
             required,
             verbatim: false,
             document_address: false,
-            spec: SemanticExtractionFieldSpec::Url { max_bytes },
+            spec: SemanticExtractionFieldSpec::Url {
+                max_bytes,
+                card_detail: false,
+            },
         })
     }
 
@@ -296,14 +316,26 @@ impl SemanticExtractionFieldSchema {
             required,
             verbatim: false,
             document_address: false,
-            spec: SemanticExtractionFieldSpec::Rows { fields, max_items },
+            spec: SemanticExtractionFieldSpec::Rows(RowSchema {
+                fields,
+                max_items,
+                audit: None,
+            }),
         })
+    }
+
+    /// Attach the diagnostic owner for this task's final candidate set.
+    pub fn with_row_audit(mut self, audit: SemanticRowAudit) -> Self {
+        if let SemanticExtractionFieldSpec::Rows(rows) = &mut self.spec {
+            rows.audit = Some(audit);
+        }
+        self
     }
 
     /// Fields of each row, in schema order.
     pub fn row_fields(&self) -> Option<&[Self]> {
         match &self.spec {
-            SemanticExtractionFieldSpec::Rows { fields, .. } => Some(fields),
+            SemanticExtractionFieldSpec::Rows(rows) => Some(&rows.fields),
             _ => None,
         }
     }
@@ -316,6 +348,59 @@ impl SemanticExtractionFieldSchema {
     /// Whether omission of this field is a refusal.
     pub const fn required(&self) -> bool {
         self.required
+    }
+
+    /// Optional card details that are admitted after every record's base values.
+    pub fn is_row_addition(&self) -> bool {
+        !self.required && (self.is_card_detail() || self.nightly_price())
+    }
+
+    /// Mark a supporting column as optional in a host-selected collection.
+    pub fn optional(mut self) -> Self {
+        self.required = false;
+        self
+    }
+
+    fn nightly_price(&self) -> bool {
+        self.name.contains("nightly")
+            || self.name.contains("per_night")
+            || self.name == "night_price"
+    }
+
+    /// Keep a travel listing's supporting details optional, including explicitly named columns.
+    pub fn with_optional_card_detail(mut self) -> Self {
+        if let SemanticExtractionFieldSpec::Url { card_detail, .. } = &mut self.spec {
+            *card_detail = true;
+        }
+        if self.is_card_detail() {
+            self.required = false;
+        }
+        self
+    }
+
+    fn is_card_detail(&self) -> bool {
+        matches!(
+            self.spec,
+            SemanticExtractionFieldSpec::ImageUrl { .. }
+                | SemanticExtractionFieldSpec::Url {
+                    card_detail: true,
+                    ..
+                }
+        ) || matches!(
+            self.name(),
+            "photo"
+                | "image"
+                | "rating"
+                | "guest_rating"
+                | "kind"
+                | "property_type"
+                | "area"
+                | "nightly_rate"
+                | "price_basis"
+                | "members_only"
+                | "before_discount"
+                | "legs"
+        )
     }
 
     /// Requires a text cell to equal one complete cited source fragment.
@@ -340,6 +425,27 @@ impl SemanticExtractionFieldSchema {
             .then(|| crate::semantic_money::single_currency_amount(exact))
             .flatten()
             .unwrap_or(exact)
+    }
+
+    pub(crate) fn price_source<'a>(&self, text: &'a str) -> Option<&'a str> {
+        const EARLIER: &str = "Earlier price:";
+        if !text.contains(EARLIER) || !self.money_like() {
+            return Some(text);
+        }
+        let name = self.name.to_ascii_lowercase();
+        let earlier = ["earlier", "previous", "list", "original", "was", "regular"]
+            .iter()
+            .any(|label| name.split('_').any(|word| word == *label));
+        let mut rest = text;
+        let mut chosen = None;
+        for amount in crate::semantic_money::currency_amounts(text) {
+            let (before, after) = rest.split_once(amount)?;
+            rest = after;
+            if before.trim_end().ends_with(EARLIER) == earlier && chosen.replace(amount).is_some() {
+                return None;
+            }
+        }
+        chosen
     }
 
     fn money_like(&self) -> bool {
@@ -375,7 +481,7 @@ impl SemanticExtractionFieldSchema {
             SemanticExtractionFieldSpec::Boolean => SemanticExtractionValueKind::Boolean,
             SemanticExtractionFieldSpec::Unsigned { .. } => SemanticExtractionValueKind::Unsigned,
             SemanticExtractionFieldSpec::TextList { .. } => SemanticExtractionValueKind::TextList,
-            SemanticExtractionFieldSpec::Rows { .. } => SemanticExtractionValueKind::Rows,
+            SemanticExtractionFieldSpec::Rows(_) => SemanticExtractionValueKind::Rows,
         }
     }
 
@@ -383,7 +489,7 @@ impl SemanticExtractionFieldSchema {
     pub const fn max_text_bytes(&self) -> Option<usize> {
         match &self.spec {
             SemanticExtractionFieldSpec::Text { max_bytes }
-            | SemanticExtractionFieldSpec::Url { max_bytes }
+            | SemanticExtractionFieldSpec::Url { max_bytes, .. }
             | SemanticExtractionFieldSpec::ImageUrl { max_bytes } => Some(*max_bytes),
             _ => None,
         }
@@ -401,7 +507,7 @@ impl SemanticExtractionFieldSchema {
     pub const fn max_list_items(&self) -> Option<usize> {
         match &self.spec {
             SemanticExtractionFieldSpec::TextList { max_items, .. }
-            | SemanticExtractionFieldSpec::Rows { max_items, .. } => Some(*max_items),
+            | SemanticExtractionFieldSpec::Rows(RowSchema { max_items, .. }) => Some(*max_items),
             _ => None,
         }
     }
@@ -1427,6 +1533,27 @@ impl fmt::Debug for SemanticExtractionResult<'_> {
     }
 }
 
+/// Content-free reason a proposed citation could not establish its value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SemanticSourceCheck {
+    /// The currency is outside the column's approved set.
+    Currency,
+    /// No delivered fragment shows this amount in that currency.
+    MoneyEvidence,
+    /// The source token cannot be parsed.
+    FragmentToken,
+    /// No admissible picture belongs to this card.
+    CardImage,
+    /// The read has no admitted document address.
+    DocumentAddress,
+    /// No observed link matches the proposed value or record.
+    LinkDestination,
+    /// No observed picture matches the proposal.
+    ImageSource,
+    /// The chosen node is outside the offered record.
+    RowTarget,
+}
+
 /// Closed refusal from hostile model-output extraction admission.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum SemanticExtractionError {
@@ -1493,7 +1620,10 @@ pub enum SemanticExtractionError {
     SourceLimit,
     /// A provenance token was not the exact canonical `@rN` form.
     #[error("semantic extraction source token is invalid")]
-    SourceInvalid,
+    SourceInvalid {
+        /// The failed evidence check.
+        check: SemanticSourceCheck,
+    },
     /// One record combined sources from different observed cards in the same capture.
     #[error("semantic extraction crossed record boundaries")]
     RecordBoundary,
@@ -1548,7 +1678,7 @@ pub fn semantic_extraction_refusal_note(error: SemanticExtractionError) -> Strin
         SemanticExtractionError::MissingRequiredField => {
             "a required field, or every record's required field, was missing or had no admissible evidence. Give each required field a value cited from a fragment that shows it"
         }
-        SemanticExtractionError::SourceInvalid | SemanticExtractionError::VerbatimMismatch => {
+        SemanticExtractionError::SourceInvalid { .. } | SemanticExtractionError::VerbatimMismatch => {
             "a cited fragment did not show its value. A url cites the link's own link_destination fragment, an image_url its image_source fragment, money the fragment showing that amount with its currency, and copied text exactly one fragment"
         }
         SemanticExtractionError::SourceMissing
@@ -1613,6 +1743,14 @@ pub(crate) fn extract_semantic_read_inner<'a>(
     sensitivity_limit: SemanticReadSensitivityLimit,
     model_output: &[u8],
 ) -> Result<SemanticExtractionResult<'a>, SemanticExtractionError> {
+    for field in schema.fields() {
+        if let SemanticExtractionFieldSpec::Rows(RowSchema {
+            audit: Some(audit), ..
+        }) = &field.spec
+        {
+            audit.begin(read, read.property_cards.len(), 0);
+        }
+    }
     if schema.source_roles() != read.source_roles() || schema.url_sources() != read.url_sources() {
         return Err(SemanticExtractionError::SchemaMismatch);
     }
@@ -1648,7 +1786,7 @@ pub(crate) fn extract_semantic_read_inner<'a>(
         sensitivity_limit,
         &mut sources,
         &mut counters,
-        false,
+        FieldScope::Top,
     )?;
 
     #[cfg(feature = "probe-harness")]
@@ -1743,8 +1881,12 @@ struct RecordIdentity {
     sources: Vec<SemanticReadFragmentId>,
 }
 
-/// `record`: the fields of one row, where an optional field whose own
-/// evidence fails is left out instead of failing the record.
+enum FieldScope<'a> {
+    Top,
+    Record,
+    Additions(&'a [SemanticExtractedField], std::ops::Range<usize>),
+}
+
 fn admit_fields<'a>(
     schemas: &[SemanticExtractionFieldSchema],
     raw_fields: Vec<RawField>,
@@ -1752,7 +1894,7 @@ fn admit_fields<'a>(
     sensitivity_limit: SemanticReadSensitivityLimit,
     sources: &mut Vec<SemanticExtractionSource<'a>>,
     counters: &mut ExtractionCounters,
-    record: bool,
+    scope: FieldScope<'_>,
 ) -> Result<Vec<SemanticExtractedField>, SemanticExtractionError> {
     if raw_fields.len() > MAX_SEMANTIC_EXTRACTION_FIELDS {
         return Err(SemanticExtractionError::FieldLimit);
@@ -1765,11 +1907,97 @@ fn admit_fields<'a>(
         }
     }
 
+    let row_start = sources.len();
     let mut present = vec![false; schemas.len()];
     let mut previous_schema_index = None;
-    // Keep exact name provenance for native card-to-image association. A
-    // model's copied name or picture label never creates that relationship.
-    let mut subject: Option<RecordIdentity> = None;
+    let record = !matches!(scope, FieldScope::Top);
+    let bind = |text: &SemanticExtractedText, sources: &[SemanticExtractionSource<'a>]| {
+        let span = text.source_span();
+        let name_sources =
+            &sources[usize::from(span.start)..usize::from(span.start) + usize::from(span.len)];
+        let observed = if schemas.iter().any(|field| {
+            matches!(
+                field.name(),
+                "price"
+                    | "displayed_price"
+                    | "nightly_rate"
+                    | "price_basis"
+                    | "members_only"
+                    | "before_discount"
+                    | "rating"
+                    | "kind"
+                    | "guest_rating"
+                    | "area"
+                    | "property_type"
+                    | "availability"
+                    | "offer_basis"
+                    | "currency"
+                    | "legs"
+            )
+        }) {
+            travel::facts(read, name_sources[0].fragment())
+        } else {
+            travel::Facts::new()
+        };
+        let subject = RecordIdentity {
+            name: text.as_str().to_owned(),
+            sources: read.record_identity_sources(
+                &name_sources
+                    .iter()
+                    .map(|s| s.fragment().id())
+                    .collect::<Vec<_>>(),
+            ),
+        };
+        (Some(subject), observed)
+    };
+    let (mut subject, mut observed) = match &scope {
+        FieldScope::Additions(fields, _) => {
+            let Some(SemanticExtractedValue::Text(name)) =
+                fields.first().map(SemanticExtractedField::value)
+            else {
+                return Err(SemanticExtractionError::Invariant);
+            };
+            let (subject, mut observed) = bind(name, sources);
+            if let Some(SemanticExtractedValue::Text(price)) =
+                ["displayed_price", "price"].iter().find_map(|name| {
+                    fields
+                        .iter()
+                        .find(|f| f.name() == *name)
+                        .map(SemanticExtractedField::value)
+                })
+            {
+                if !observed
+                    .get("price")
+                    .and_then(Option::as_ref)
+                    .is_some_and(|fact| {
+                        crate::semantic_money::single_currency_amount(price.as_str())
+                            == Some(fact.value.as_str())
+                    })
+                {
+                    for key in ["price_basis", "nightly_rate"] {
+                        if let Some(fact) = observed.get_mut(key) {
+                            *fact = None;
+                        }
+                    }
+                }
+            }
+            (subject, observed)
+        }
+        _ => (None, travel::Facts::new()),
+    };
+    let check = |sources: &[SemanticExtractionSource<'a>], start| {
+        if record {
+            validate_record_sources(&sources[row_start..start], &sources[start..])?;
+        }
+        if let FieldScope::Additions(_, base) = &scope {
+            validate_record_sources(&sources[base.clone()], &sources[start..])?;
+            if !archive_sources_fit(sources) {
+                return Err(SemanticExtractionError::SourceLimit);
+            }
+        }
+        Ok(())
+    };
+
     let mut fields = Vec::with_capacity(raw_fields.len());
     for raw_field in raw_fields {
         let Some(schema_index) = schemas
@@ -1783,6 +2011,39 @@ fn admit_fields<'a>(
         }
         previous_schema_index = Some(schema_index);
         let field_schema = &schemas[schema_index];
+        if field_schema.nightly_price() && observed.contains_key("nightly_rate") {
+            // Generated nightly amounts are copied or calculated only from the same card.
+            continue;
+        }
+        if field_schema.kind() == SemanticExtractionValueKind::Text
+            && observed.contains_key(field_schema.name())
+        {
+            continue;
+        }
+        if observed.contains_key("offer_basis") {
+            if let RawValue::Money {
+                amount,
+                currency,
+                sources: cited,
+            } = &raw_field.value
+            {
+                if observed.contains_key(field_schema.name())
+                    && !observed
+                        .get(field_schema.name())
+                        .and_then(Option::as_ref)
+                        .is_some_and(|offer| {
+                            offer.sources.iter().any(|token| cited.contains(token))
+                                && crate::semantic_money::supports_money(
+                                    &offer.value,
+                                    amount,
+                                    currency,
+                                )
+                        })
+                {
+                    continue;
+                }
+            }
+        }
         let kept = (sources.len(), counters.clone());
         let value = match admit_value(
             field_schema,
@@ -1792,11 +2053,21 @@ fn admit_fields<'a>(
             sources,
             counters,
             subject.as_ref(),
-        ) {
+        )
+        .and_then(|value| {
+            check(sources, kept.0)?;
+            Ok(value)
+        }) {
             Ok(value) => value,
             // An optional value whose own evidence fails is left out, at the
             // top level as in a record; what is kept holds every limit.
-            Err(error) if !field_schema.required() && droppable(error) => {
+            Err(error)
+                if droppable(error)
+                    && (!field_schema.required()
+                        || observed
+                            .get(field_schema.name())
+                            .is_some_and(Option::is_some)) =>
+            {
                 sources.truncate(kept.0);
                 *counters = kept.1;
                 counters.dropped += 1;
@@ -1807,17 +2078,7 @@ fn admit_fields<'a>(
         present[schema_index] = true;
         if record && subject.is_none() {
             if let SemanticExtractedValue::Text(text) = &value {
-                let span = text.source_span();
-                subject = Some(RecordIdentity {
-                    name: text.as_str().to_owned(),
-                    sources: read.record_identity_sources(
-                        &sources[usize::from(span.start)
-                            ..(usize::from(span.start) + usize::from(span.len))]
-                            .iter()
-                            .map(|source| source.fragment().id())
-                            .collect::<Vec<_>>(),
-                    ),
-                });
+                (subject, observed) = bind(text, sources);
             }
         }
         fields.push(SemanticExtractedField {
@@ -1829,39 +2090,76 @@ fn admit_fields<'a>(
     // its existing evidence rules. Both copy only real cited source values.
     if let Some(subject) = subject.as_ref().filter(|_| record) {
         for (index, field_schema) in schemas.iter().enumerate() {
-            let (field, max_bytes) = match (&field_schema.spec, present[index]) {
-                (SemanticExtractionFieldSpec::Url { max_bytes }, false)
+            if present[index] {
+                continue;
+            }
+            let (kind, value, max_bytes, tokens) = match &field_schema.spec {
+                SemanticExtractionFieldSpec::Text { max_bytes } => {
+                    let key = if field_schema.nightly_price() {
+                        "nightly_rate"
+                    } else {
+                        field_schema.name()
+                    };
+                    let Some(fact) = observed.get(key).cloned().flatten() else {
+                        continue;
+                    };
+                    let value = if field_schema.verbatim_text() {
+                        let Some(value) = fact.verbatim else {
+                            continue;
+                        };
+                        value
+                    } else {
+                        fact.value
+                    };
+                    (
+                        SemanticExtractionValueKind::Text,
+                        value,
+                        *max_bytes,
+                        fact.sources,
+                    )
+                }
+                SemanticExtractionFieldSpec::Url { max_bytes, .. }
+                | SemanticExtractionFieldSpec::ImageUrl { max_bytes }
                     if !field_schema.document_address() =>
                 {
-                    (crate::SemanticReadField::LinkDestination, *max_bytes)
-                }
-                (SemanticExtractionFieldSpec::ImageUrl { max_bytes }, false) => {
-                    (crate::SemanticReadField::ImageSource, *max_bytes)
+                    let field = if field_schema.kind() == SemanticExtractionValueKind::Url {
+                        crate::SemanticReadField::LinkDestination
+                    } else {
+                        crate::SemanticReadField::ImageSource
+                    };
+                    let Ok((value, token)) =
+                        resolve_source_url(None, &[], read, field, Some(subject))
+                    else {
+                        continue;
+                    };
+                    (field_schema.kind(), value, *max_bytes, vec![token])
                 }
                 _ => continue,
-            };
-            let Ok((value, token)) = resolve_source_url(None, &[], read, field, Some(subject))
-            else {
-                continue;
             };
             let kept = (sources.len(), counters.clone());
             match admit_text(
                 value,
                 max_bytes,
-                vec![token],
+                tokens,
                 read,
                 sensitivity_limit,
                 sources,
                 counters,
-            ) {
+            )
+            .and_then(|text| {
+                check(sources, kept.0)?;
+                Ok(text)
+            }) {
                 Ok(text) => {
                     present[index] = true;
                     fields.push(SemanticExtractedField {
                         name: field_schema.name().to_owned(),
-                        value: if field == crate::SemanticReadField::LinkDestination {
-                            SemanticExtractedValue::Url(text)
-                        } else {
-                            SemanticExtractedValue::ImageUrl(text)
+                        value: match kind {
+                            SemanticExtractionValueKind::Url => SemanticExtractedValue::Url(text),
+                            SemanticExtractionValueKind::ImageUrl => {
+                                SemanticExtractedValue::ImageUrl(text)
+                            }
+                            _ => SemanticExtractedValue::Text(text),
                         },
                     });
                 }
@@ -1889,28 +2187,49 @@ fn admit_fields<'a>(
 }
 
 fn validate_record_sources(
-    sources: &[SemanticExtractionSource<'_>],
+    prior: &[SemanticExtractionSource<'_>],
+    added: &[SemanticExtractionSource<'_>],
 ) -> Result<(), SemanticExtractionError> {
-    for (index, source) in sources.iter().enumerate() {
+    for (index, source) in added.iter().enumerate() {
         let fragment = source.fragment();
         let Some(root) = fragment.record_root() else {
             continue;
         };
         let provenance = fragment.provenance();
-        for other in &sources[..index] {
-            let other = other.fragment();
-            if other
-                .record_root()
-                .is_some_and(|other_root| other_root != root)
-                && other.provenance().frame() == provenance.frame()
-                && other.provenance().observation() == provenance.observation()
-                && other.provenance().snapshot() == provenance.snapshot()
-            {
-                return Err(SemanticExtractionError::RecordBoundary);
-            }
+        if prior
+            .iter()
+            .chain(&added[..index])
+            .map(|s| s.fragment())
+            .any(|other| {
+                other
+                    .record_root()
+                    .is_some_and(|other_root| other_root != root)
+                    && other.provenance().frame() == provenance.frame()
+                    && other.provenance().observation() == provenance.observation()
+                    && other.provenance().snapshot() == provenance.snapshot()
+            })
+        {
+            return Err(SemanticExtractionError::RecordBoundary);
         }
     }
     Ok(())
+}
+
+fn archive_sources_fit(sources: &[SemanticExtractionSource<'_>]) -> bool {
+    use crate::agent_work_artifact::{MAX_ARCHIVED_SOURCES, MAX_ARCHIVED_SOURCE_BYTES};
+    let mut seen = BTreeSet::new();
+    let mut bytes = 0;
+    for source in sources {
+        let f = source.fragment();
+        if seen.insert(f.id()) {
+            bytes += match f.content() {
+                crate::SemanticReadContent::Text(t) => t.as_str().len(),
+                crate::SemanticReadContent::ValuePreview(v) => v.text().len(),
+                _ => 0,
+            };
+        }
+    }
+    seen.len() <= MAX_ARCHIVED_SOURCES && bytes <= MAX_ARCHIVED_SOURCE_BYTES
 }
 
 #[derive(Clone)]
@@ -1954,47 +2273,117 @@ fn admit_value<'a>(
     subject: Option<&RecordIdentity>,
 ) -> Result<SemanticExtractedValue, SemanticExtractionError> {
     match (&field.spec, raw) {
-        (SemanticExtractionFieldSpec::Rows { fields, max_items }, RawValue::Rows { mut items }) => {
-            if items.len() > *max_items {
-                counters.dropped += items.len() - *max_items;
-                items.truncate(*max_items);
+        (
+            SemanticExtractionFieldSpec::Rows(RowSchema {
+                fields,
+                max_items,
+                audit,
+            }),
+            RawValue::Rows { items },
+        ) => {
+            let proposed = items.len();
+            let items = travel::complete_booking_rows(fields, read, items);
+            if let Some(audit) = audit {
+                audit.begin(read, items.len(), proposed);
             }
-            let mut rows = Vec::with_capacity(items.len());
+            let drop_row = |reason| {
+                if let Some(audit) = audit {
+                    audit.dropped(reason);
+                }
+            };
+            let mut rows = Vec::with_capacity(items.len().min(*max_items));
+            let (additions, base): (Vec<_>, Vec<_>) = fields.iter().cloned().partition(|field| {
+                fields.first().is_some_and(|first| {
+                    first.kind() == SemanticExtractionValueKind::Text && first.required()
+                }) && field.is_row_addition()
+            });
+            let mut pending = Vec::new();
             let mut refused = None;
             #[cfg(feature = "probe-harness")]
             let proposed = items.len();
             for row in items {
+                let row = match row {
+                    Ok(row) => row,
+                    Err(reason) => {
+                        refused.get_or_insert(SemanticExtractionError::MissingRequiredField);
+                        drop_row(reason);
+                        counters.dropped += 1;
+                        continue;
+                    }
+                };
+                if rows.len() == *max_items {
+                    drop_row(SemanticRowDrop::RowLimit);
+                    counters.dropped += 1;
+                    continue;
+                }
                 let kept = (sources.len(), counters.clone());
-                let admitted = if row.fields.is_empty() {
+                let (extra, core): (Vec<_>, Vec<_>) = row
+                    .fields
+                    .into_iter()
+                    .partition(|raw| additions.iter().any(|field| field.name() == raw.name));
+                let admitted = if core.is_empty() {
                     Err(SemanticExtractionError::MissingRequiredField)
                 } else {
                     admit_fields(
-                        fields,
-                        row.fields,
+                        &base,
+                        core,
                         read,
                         sensitivity_limit,
                         sources,
                         counters,
-                        true,
+                        FieldScope::Record,
                     )
                 };
                 match admitted {
                     Ok(fields) if !fields.is_empty() => {
-                        validate_record_sources(&sources[kept.0..])?;
+                        pending.push((extra, kept.0..sources.len()));
                         rows.push(SemanticExtractedRow { fields });
                     }
                     Ok(_) => {
+                        drop_row(SemanticRowDrop::EmptyRow);
                         sources.truncate(kept.0);
                         *counters = kept.1;
                         counters.dropped += 1;
                     }
                     Err(error) if droppable(error) => {
+                        drop_row(match error {
+                            SemanticExtractionError::MissingRequiredField => {
+                                SemanticRowDrop::MissingRequired
+                            }
+                            SemanticExtractionError::RecordBoundary => {
+                                SemanticRowDrop::CardBoundary
+                            }
+                            SemanticExtractionError::VerbatimMismatch => {
+                                SemanticRowDrop::VerbatimMismatch
+                            }
+                            SemanticExtractionError::SourceLimit => SemanticRowDrop::SourceLimit,
+                            SemanticExtractionError::SourceMissing => {
+                                SemanticRowDrop::SourceMissing
+                            }
+                            _ => SemanticRowDrop::InvalidValue,
+                        });
                         sources.truncate(kept.0);
                         *counters = kept.1;
                         counters.dropped += 1;
                         refused.get_or_insert(error);
                     }
                     Err(error) => return Err(error),
+                }
+            }
+            if !additions.is_empty() {
+                for (row, (raw, base_sources)) in rows.iter_mut().zip(pending) {
+                    let extra = admit_fields(
+                        &additions,
+                        raw,
+                        read,
+                        sensitivity_limit,
+                        sources,
+                        counters,
+                        FieldScope::Additions(&row.fields, base_sources),
+                    )?;
+                    row.fields.extend(extra);
+                    row.fields
+                        .sort_by_key(|field| fields.iter().position(|f| f.name() == field.name()));
                 }
             }
             #[cfg(feature = "probe-harness")]
@@ -2029,6 +2418,7 @@ fn admit_value<'a>(
                         SemanticReadFragmentId::parse_model_token(token)
                             .and_then(|id| read.fragment(id))
                             .and_then(|fragment| fragment.verbatim_text())
+                            .and_then(|exact| field.price_source(exact))
                             .map(|exact| (token, exact))
                     })
                     .collect();
@@ -2121,7 +2511,7 @@ fn admit_value<'a>(
             )?))
         }
         (
-            SemanticExtractionFieldSpec::Url { max_bytes },
+            SemanticExtractionFieldSpec::Url { max_bytes, .. },
             RawValue::Url {
                 value,
                 sources: raw_sources,
@@ -2190,11 +2580,15 @@ fn admit_value<'a>(
             },
         ) => {
             if !currencies.contains(&currency) {
-                return Err(SemanticExtractionError::SourceInvalid);
+                return Err(SemanticExtractionError::SourceInvalid {
+                    check: SemanticSourceCheck::Currency,
+                });
             }
             let raw_sources = resolvable_sources(raw_sources, read, sensitivity_limit);
             let token = money_source(&raw_sources, read, sensitivity_limit, &amount, &currency)
-                .ok_or(SemanticExtractionError::SourceInvalid)?;
+                .ok_or(SemanticExtractionError::SourceInvalid {
+                    check: SemanticSourceCheck::MoneyEvidence,
+                })?;
             let amount = admit_text(
                 amount,
                 24,
@@ -2609,8 +3003,11 @@ fn admit_sources<'a>(
     let mut ids = raw_sources
         .iter()
         .map(|token| {
-            SemanticReadFragmentId::parse_model_token(token)
-                .ok_or(SemanticExtractionError::SourceInvalid)
+            SemanticReadFragmentId::parse_model_token(token).ok_or(
+                SemanticExtractionError::SourceInvalid {
+                    check: SemanticSourceCheck::FragmentToken,
+                },
+            )
         })
         .collect::<Result<Vec<_>, _>>()?;
     // Citations are a set; normalize only IDs, never evidence or extracted values.
@@ -2708,6 +3105,27 @@ fn resolve_source_url(
             {
                 return Ok(found);
             }
+            if subject
+                .sources
+                .first()
+                .and_then(|id| read.fragment(*id))
+                .is_some_and(|name| {
+                    name.record_root()
+                        .is_some_and(|root| read.property_cards.contains(&root))
+                        || name
+                            .provenance()
+                            .origin()
+                            .as_url()
+                            .domain()
+                            .is_some_and(|host| {
+                                host == "booking.com" || host.ends_with(".booking.com")
+                            })
+                })
+            {
+                return Err(SemanticExtractionError::SourceInvalid {
+                    check: SemanticSourceCheck::CardImage,
+                });
+            }
             // Native matching is optional enrichment. The existing observed,
             // cited/labelled URL path below supplies candidates, never pixels.
         }
@@ -2718,7 +3136,9 @@ fn resolve_source_url(
             .fragments()
             .iter()
             .find_map(|fragment| observed(*fragment))
-            .ok_or(SemanticExtractionError::SourceInvalid);
+            .ok_or(SemanticExtractionError::SourceInvalid {
+                check: SemanticSourceCheck::DocumentAddress,
+            });
     }
     let cited: Vec<_> = raw_sources
         .iter()
@@ -2814,7 +3234,13 @@ fn resolve_source_url(
             return Ok(found);
         }
     }
-    Err(SemanticExtractionError::SourceInvalid)
+    Err(SemanticExtractionError::SourceInvalid {
+        check: if field == crate::SemanticReadField::ImageSource {
+            SemanticSourceCheck::ImageSource
+        } else {
+            SemanticSourceCheck::LinkDestination
+        },
+    })
 }
 
 /// A link a cited text itself prints, such as a page-facts summary's
@@ -3159,6 +3585,20 @@ mod tests {
         completeness: &str,
         media: Value,
     ) -> SemanticObservation {
+        observation_on(
+            "https://extract.example.test/private",
+            nodes,
+            completeness,
+            media,
+        )
+    }
+
+    fn observation_on(
+        origin: &str,
+        nodes: Value,
+        completeness: &str,
+        media: Value,
+    ) -> SemanticObservation {
         let identity = ContextIdentity::new(
             ContextId::from_raw(731),
             ContextRunId::from_raw(732),
@@ -3186,7 +3626,7 @@ mod tests {
             context,
             FrameId::MAIN,
             context.frame_generation(),
-            SemanticOrigin::parse("https://extract.example.test/private").expect("origin"),
+            SemanticOrigin::parse(origin).expect("origin"),
             SemanticFrameTrust::SameOrigin,
         )
         .expect("frame");
@@ -3269,6 +3709,16 @@ mod tests {
             .expect("admit")
             .settle_delivery(SemanticModelDeliverySettlement::Committed)
             .expect("commit")
+    }
+
+    #[test]
+    fn current_and_earlier_price_keep_their_own_source_values() {
+        let field =
+            |name: &str| SemanticExtractionFieldSchema::try_text(name.into(), false, 128).unwrap();
+        let row = "Widget Earlier price: $79.00 $49.95";
+        assert_eq!(field("price").price_source(row), Some("$49.95"));
+        assert_eq!(field("earlier_price").price_source(row), Some("$79.00"));
+        assert_eq!(field("price").price_source("Earlier price: $79.00"), None);
     }
 
     fn schema() -> SemanticExtractionSchema {
@@ -3357,7 +3807,9 @@ mod tests {
                 &output
             )
             .unwrap_err(),
-            SemanticExtractionError::SourceInvalid
+            SemanticExtractionError::SourceInvalid {
+                check: SemanticSourceCheck::MoneyEvidence
+            }
         );
     }
 
@@ -4066,6 +4518,696 @@ mod tests {
             .unwrap()
             .push(output["fields"][0]["value"]["items"][0].clone());
         assert_eq!(rows_of(&excess), (vec![2, 1], 1));
+    }
+
+    fn travel_rows(
+        origin: &str,
+        nodes: Value,
+        names: &[&str],
+        columns: &[&str],
+    ) -> Vec<std::collections::BTreeMap<String, String>> {
+        mapped_travel_rows(
+            origin,
+            nodes,
+            names,
+            columns,
+            |_, token, _| json!({"name":{"sources":[token]}, "price_basis":{"value":"per night","sources":[token]}, "legs":{"value":"outbound only","sources":[token]}}),
+        )
+    }
+
+    fn mapped_travel_rows(
+        origin: &str,
+        nodes: Value,
+        names: &[&str],
+        columns: &[&str],
+        map: impl Fn(usize, String, &SemanticReadResult<'_>) -> Value,
+    ) -> Vec<std::collections::BTreeMap<String, String>> {
+        audited_travel_rows(origin, nodes, names, columns, map).0
+    }
+
+    fn audited_travel_rows(
+        origin: &str,
+        nodes: Value,
+        names: &[&str],
+        columns: &[&str],
+        map: impl Fn(usize, String, &SemanticReadResult<'_>) -> Value,
+    ) -> (
+        Vec<std::collections::BTreeMap<String, String>>,
+        SemanticRowReport,
+    ) {
+        let audit = SemanticRowAudit::default();
+        let observation = observation_on(origin, nodes, "complete", json!([]));
+        let mut fields = vec![
+            SemanticExtractionFieldSchema::try_text("name".into(), true, 128)
+                .unwrap()
+                .with_verbatim_text()
+                .unwrap(),
+        ];
+        fields.extend(columns.iter().map(|name| {
+            if *name == "listing_url" {
+                SemanticExtractionFieldSchema::try_url("listing_url".into(), true, 2048)
+                    .unwrap()
+                    .with_optional_card_detail()
+            } else if *name == "image" {
+                SemanticExtractionFieldSchema::try_image_url("image".into(), false, 2048).unwrap()
+            } else {
+                SemanticExtractionFieldSchema::try_text((*name).into(), *name == "price", 256)
+                    .unwrap()
+            }
+        }));
+        let schema = SemanticExtractionSchema::try_new(
+            SemanticExtractionSchemaId::new(1).unwrap(),
+            vec![
+                SemanticExtractionFieldSchema::try_rows("records".into(), true, fields, 8)
+                    .unwrap()
+                    .with_row_audit(audit.clone()),
+            ],
+        )
+        .unwrap();
+        let read = crate::read_semantic_observation_for_schema(
+            &observation,
+            SemanticReadAuthority::Initial,
+            SemanticCaptureInstant::from_millis(1),
+            SemanticReadSensitivityLimit::PublicOnly,
+            schema.extraction_read_budget(),
+            &schema,
+        )
+        .unwrap();
+        let items: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let token = read
+                    .fragments()
+                    .iter()
+                    .find(|f| f.verbatim_text() == Some(name))
+                    .unwrap()
+                    .id()
+                    .model_token();
+                map(index, token, &read)
+            })
+            .collect();
+        let output = json!({"records":items});
+        let extraction = extract_semantic_read(
+            &schema,
+            &read,
+            &delivered(&read),
+            SemanticReadSensitivityLimit::PublicOnly,
+            &serde_json::to_vec(&output).unwrap(),
+        )
+        .unwrap();
+        let SemanticExtractedValue::Rows(rows) = extraction.fields()[0].value() else {
+            panic!("expected rows")
+        };
+        let values = rows
+            .items()
+            .iter()
+            .map(|row| {
+                row.fields()
+                    .iter()
+                    .map(|f| {
+                        let value = match f.value() {
+                            SemanticExtractedValue::Text(v)
+                            | SemanticExtractedValue::ImageUrl(v)
+                            | SemanticExtractedValue::Url(v) => v.as_str(),
+                            _ => panic!("unexpected field"),
+                        };
+                        (f.name().to_owned(), value.to_owned())
+                    })
+                    .collect()
+            })
+            .collect();
+        (values, audit.report())
+    }
+
+    #[test]
+    fn tracking_links_require_observed_destinations_and_never_cost_a_stay() {
+        let tracked = "https://stays.example.com/rooms/201?adults=1&check_in=2030-04-10&check_out=2030-04-20&search_mode=regular_search&source_impression_id=fixture-impression&previous_page_section_name=1000&federated_search_id=fixture-search";
+        assert!(exact_public_url(tracked));
+        let rows = mapped_travel_rows(
+            "https://stays.example.com",
+            json!([
+                {"k":1,"r":"document"},
+                {"k":2,"p":0,"r":"link","n":"Rose flat","u":tracked},
+                {"k":3,"p":0,"r":"link","n":"Palm studio"},
+                {"k":4,"p":0,"r":"link","n":"Garden cottage"},
+                {"k":5,"p":0,"r":"paragraph","t":"€119"}
+            ]),
+            &["Rose flat", "Palm studio", "Garden cottage"],
+            &["price", "listing_url"],
+            |_, name, read| {
+                let price = read
+                    .fragments()
+                    .iter()
+                    .find(|f| f.verbatim_text() == Some("€119"))
+                    .unwrap()
+                    .id()
+                    .model_token();
+                json!({"name":{"sources":[name]}, "price":{"value":"€119","sources":[price]}, "listing_url":{"value":"/rooms/missing","sources":[name]}})
+            },
+        );
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row["price"] == "€119"));
+        assert_eq!(rows[0]["listing_url"], tracked);
+        assert!(rows[1..].iter().all(|row| !row.contains_key("listing_url")));
+    }
+
+    #[test]
+    fn product_detail_prefers_bound_offers_or_copies_the_visible_availability() {
+        let reason = "This item cannot be shipped to your selected delivery location.";
+        for (label, amount, basis) in [
+            ("Product offer", "$149.99", Some("current offer")),
+            (
+                "Other seller offer",
+                "From $129.99",
+                Some("other sellers from"),
+            ),
+            ("Product offer", "From $119.99", Some("starting price")),
+            ("Other seller offer", "$125.00", Some("other seller")),
+            ("Product offer", "$12.99/mo", None),
+            (
+                "Page facts",
+                "product: Kindle Paperwhite | price: from 125 USD",
+                Some("starting price"),
+            ),
+            ("Page facts", "product: Kindle cover | price: 19 USD", None),
+            ("Unrelated accessory", "$19.99", None),
+        ] {
+            let rows = mapped_travel_rows(
+                "https://www.amazon.com",
+                json!([
+                    {"k":1,"r":"document"},
+                    {"k":2,"p":0,"r":"paragraph","n":"Product title","t":"Kindle Paperwhite"},
+                    {"k":3,"p":0,"r":"paragraph","n":label,"t":amount},
+                    {"k":4,"p":0,"r":"paragraph","n":"Product availability","t":reason},
+                    {"k":5,"p":0,"r":"paragraph","n":"Recommended cover","t":"$19.00"}
+                ]),
+                &["Kindle Paperwhite"],
+                &["displayed_price", "availability", "offer_basis"],
+                |_, name, read| {
+                    let accessory = read
+                        .fragments()
+                        .iter()
+                        .find(|f| f.verbatim_text() == Some("$19.00"))
+                        .unwrap()
+                        .id()
+                        .model_token();
+                    json!({"name":{"sources":[name]}, "displayed_price":{"value":"$19.00","sources":[accessory]}})
+                },
+            );
+            assert_eq!(rows.len(), 1);
+            if let Some(basis) = basis {
+                assert_eq!(
+                    rows[0]["displayed_price"],
+                    crate::single_currency_amount(amount).unwrap()
+                );
+                assert_eq!(rows[0]["offer_basis"], basis);
+            } else {
+                assert_eq!(rows[0]["availability"], reason);
+                assert!(!rows[0].contains_key("displayed_price"));
+            }
+        }
+    }
+
+    #[test]
+    fn one_mapped_hotel_recovers_all_priced_booking_cards_before_the_shortlist() {
+        let mut nodes = vec![json!({"k":1,"r":"document"})];
+        for (i, total) in [129, 162, 225, 465, 510, 900, 600, 800, 700]
+            .into_iter()
+            .enumerate()
+        {
+            let at = nodes.len();
+            let title = if i == 0 {
+                "Hostel Crespo".into()
+            } else {
+                format!("Lisbon hotel {i}")
+            };
+            nodes.extend([
+                json!({"k":at+1,"p":0,"r":"list_item","n":"Property card"}),
+                json!({"k":at+2,"p":at,"r":"link","n":format!("{title} Opens in new window"),"u":format!("https://booking.com/hotel/pt/{i}")}),
+                if i == 1 {
+                    json!({"k":at+3,"p":at+1,"r":"paragraph"})
+                } else {
+                    json!({"k":at+3,"p":at+1,"r":"paragraph","n":"Property title","t":title})
+                },
+                json!({"k":at+4,"p":at,"r":"paragraph","n":"Guest review score","t":"Scored 7.3 Good 941 reviews"}),
+                json!({"k":at+5,"p":at,"r":"image","n":"Property photo","m":format!("https://images.example.com/{i}.jpg")}),
+                json!({"k":at+6,"p":at,"r":"image","m":"https://images.example.com/badge.png"}),
+                json!({"k":at+7,"p":at,"r":"paragraph","n":"Displayed price","t":format!("€ {total} Includes taxes and fees")}),
+                json!({"k":at+8,"p":at,"r":"paragraph","n":"Stay duration","t":"total for 3 nights"}),
+            ]);
+            if i % 2 == 1 {
+                nodes.push(json!({"k":at+9,"p":at,"r":"paragraph","t":"Sponsored"}));
+            }
+            if i == 0 {
+                let at = nodes.len();
+                nodes.extend([
+                    json!({"k":at+1,"p":0,"r":"list_item","n":"Property card"}),
+                    json!({"k":at+2,"p":at,"r":"heading","l":3,"n":"Sold out"}),
+                ]);
+            }
+        }
+        let (rows, report) = audited_travel_rows(
+            "https://booking.com",
+            json!(nodes),
+            &["Hostel Crespo Opens in new window"],
+            &[
+                "price",
+                "guest_rating",
+                "price_basis",
+                "nightly_rate",
+                "listing_url",
+                "image",
+            ],
+            |_, name, _| json!({"name":{"sources":[name]}}),
+        );
+        assert_eq!(
+            (report.snapshot_roots, report.read_roots, report.proposed),
+            (10, 10, 1)
+        );
+        assert_eq!(report.candidates, 10);
+        assert_eq!(
+            report.drops,
+            [
+                (SemanticRowDrop::MissingPrice, 1),
+                (SemanticRowDrop::RowLimit, 1)
+            ]
+            .into()
+        );
+        assert_eq!(rows.len(), 8);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(
+                row["price_basis"],
+                "total for 3 nights, taxes and fees included"
+            );
+            assert_eq!(row["image"], format!("https://images.example.com/{i}.jpg"));
+            assert_eq!(row["guest_rating"], "7.3/10 (941)");
+            assert_eq!(
+                row["listing_url"],
+                format!("https://booking.com/hotel/pt/{i}")
+            );
+        }
+        assert_eq!(rows[0]["name"], "Hostel Crespo");
+        assert_eq!(rows[1]["name"], "Lisbon hotel 1");
+        assert_eq!(rows[0]["price"], "€ 129");
+        assert_eq!(rows[0]["nightly_rate"], "€43 per night");
+        assert_eq!(rows[3]["nightly_rate"], "€155 per night");
+    }
+
+    #[test]
+    fn a_submitted_sold_out_label_is_not_a_booking_price() {
+        let (rows, report) = audited_travel_rows(
+            "https://booking.com",
+            json!([
+                {"k":1,"r":"document"},
+                {"k":2,"p":0,"r":"list_item","n":"Property card"},
+                {"k":3,"p":1,"r":"heading","l":3,"n":"Available"},
+                {"k":4,"p":1,"r":"paragraph","t":"€129"},
+                {"k":5,"p":0,"r":"list_item","n":"Property card"},
+                {"k":6,"p":4,"r":"heading","l":3,"n":"Other hotel"},
+                {"k":7,"p":4,"r":"paragraph","t":"Sold out"}
+            ]),
+            &["Other hotel"],
+            &["price"],
+            |_, name, read| {
+                let sold_out = read
+                    .fragments()
+                    .iter()
+                    .find(|f| f.verbatim_text() == Some("Sold out"))
+                    .unwrap();
+                json!({"name":{"sources":[name]},"price":{"sources":[sold_out.id().model_token()]}})
+            },
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "Available");
+        assert_eq!(report.candidates, 2);
+        assert_eq!(report.drops, [(SemanticRowDrop::MissingPrice, 1)].into());
+    }
+
+    #[test]
+    fn booking_read_limit_accounts_for_cards_with_no_delivered_fragments() {
+        let mut nodes = vec![json!({"k":1,"r":"document"})];
+        for title in ["First", "Second", "Third"] {
+            let at = nodes.len();
+            nodes.extend([
+                json!({"k":at+1,"p":0,"r":"list_item","n":"Property card"}),
+                json!({"k":at+2,"p":at,"r":"heading","l":3,"n":title}),
+                json!({"k":at+3,"p":at,"r":"paragraph","n":"Displayed price","t":"€129"}),
+            ]);
+        }
+        let observation =
+            observation_on("https://booking.com", json!(nodes), "complete", json!([]));
+        let audit = SemanticRowAudit::default();
+        let fields = ["name", "price"]
+            .map(|name| SemanticExtractionFieldSchema::try_text(name.into(), true, 128).unwrap());
+        let schema = SemanticExtractionSchema::try_new(
+            SemanticExtractionSchemaId::new(1).unwrap(),
+            vec![
+                SemanticExtractionFieldSchema::try_rows("records".into(), true, fields.into(), 8)
+                    .unwrap()
+                    .with_row_audit(audit.clone()),
+            ],
+        )
+        .unwrap();
+        let read = crate::read_semantic_observation_for_schema(
+            &observation,
+            SemanticReadAuthority::Initial,
+            SemanticCaptureInstant::from_millis(1),
+            SemanticReadSensitivityLimit::PublicOnly,
+            crate::SemanticReadBudget::try_new(1, 1024).unwrap(),
+            &schema,
+        )
+        .unwrap();
+        assert_eq!(read.fragments().len(), 1);
+        assert!(extract_semantic_read(
+            &schema,
+            &read,
+            &delivered(&read),
+            SemanticReadSensitivityLimit::PublicOnly,
+            br#"{"records":[]}"#,
+        )
+        .is_err());
+        let report = audit.report();
+        assert_eq!(report.candidates, 3);
+        assert_eq!(report.drops[&SemanticRowDrop::ReadLimit], 2);
+        assert_eq!(report.drops.values().sum::<usize>(), 3);
+    }
+
+    #[test]
+    fn seven_fares_without_departure_times_keep_names_and_prices() {
+        let names = [
+            "Flight A", "Flight B", "Flight C", "Flight D", "Flight E", "Flight F", "Flight G",
+        ];
+        let mut nodes = vec![
+            json!({"k":1,"r":"document"}),
+            json!({"k":2,"p":0,"r":"heading","l":2,"n":"Departing flights"}),
+        ];
+        for (i, name) in names.iter().enumerate() {
+            let card = nodes.len();
+            nodes.extend([
+                json!({"k":card+1,"p":0,"r":"list_item","n":name}),
+                json!({"k":card+2,"p":card,"r":"paragraph","t":format!("€{} round trip",100+i)}),
+            ]);
+        }
+        nodes.push(json!({"k":99,"p":2,"r":"image","m":"https://images.example.com/first.png"}));
+        let rows = mapped_travel_rows(
+            "https://www.google.com",
+            json!(nodes),
+            &names,
+            &["price", "legs", "image"],
+            |index, name, read| {
+                let text = format!("€{} round trip", 100 + index);
+                let fare = read
+                    .fragments()
+                    .iter()
+                    .find(|f| f.verbatim_text() == Some(&text))
+                    .unwrap();
+                let photo = read
+                    .fragments()
+                    .iter()
+                    .find(|f| f.field() == crate::SemanticReadField::ImageSource)
+                    .unwrap()
+                    .id()
+                    .model_token();
+                json!({"name":{"sources":[name]},"price":{"sources":[fare.id().model_token()]},"image":{"sources":[photo]},"legs":{"value":"outbound only","sources":[name]}})
+            },
+        );
+        assert_eq!(rows.len(), 7);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row["name"], names[i]);
+            assert_eq!(row["price"], format!("€{}", 100 + i));
+            assert!(!row.contains_key("legs"));
+            assert_eq!(row.contains_key("image"), i == 0);
+        }
+    }
+
+    #[test]
+    fn three_identified_prices_survive_unbound_photos_or_scores_and_an_ambiguous_fourth_card() {
+        let names = ["Alpha", "Beta", "Gamma"];
+        let mut nodes = vec![
+            json!({"k":1,"r":"document"}),
+            json!({"k":2,"p":0,"r":"image","m":"https://images.example.com/outside.png"}),
+        ];
+        for (i, name) in names.iter().enumerate() {
+            let card = nodes.len();
+            nodes.extend([json!({"k":card+1,"p":0,"r":"list_item","n":"Property card"}),
+                json!({"k":card+2,"p":card,"r":"heading","l":2,"n":name}),
+                json!({"k":card+3,"p":card,"r":"paragraph","t":format!("€{}",120+i)}),
+                json!({"k":card+4,"p":card,"r":"paragraph","t":"Earlier price: €190"}),
+                json!({"k":card+5,"p":card,"r":"paragraph","n":"Guest review score","t":"18 reviews"})]);
+        }
+        nodes.extend([
+            json!({"k":90,"p":0,"r":"list_item","n":"Property card"}),
+            json!({"k":91,"p":17,"r":"heading","l":2,"n":"Ambiguous"}),
+            json!({"k":92,"p":17,"r":"paragraph","t":"€219"}),
+            json!({"k":93,"p":17,"r":"paragraph","t":"€313"}),
+        ]);
+        let (rows, report) = audited_travel_rows(
+            "https://booking.com",
+            json!(nodes),
+            &names,
+            &["price", "image", "guest_rating", "price_basis"],
+            |index, name, read| {
+                let text = format!("€{}", 120 + index);
+                let amount = read
+                    .fragments()
+                    .iter()
+                    .find(|f| f.verbatim_text() == Some(&text))
+                    .unwrap();
+                let image = read
+                    .fragments()
+                    .iter()
+                    .find(|f| f.field() == crate::SemanticReadField::ImageSource)
+                    .unwrap();
+                json!({"name":{"sources":[name]},"price":{"sources":[amount.id().model_token()]},
+                "image":{"sources":[image.id().model_token()]},"guest_rating":{"value":"9/10","sources":[name]}})
+            },
+        );
+        assert_eq!(report.drops[&SemanticRowDrop::MissingPrice], 1);
+        assert_eq!(rows.len(), 3);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row["name"], names[i]);
+            assert_eq!(row["price"], format!("€{}", 120 + i));
+            assert_eq!(row.len(), 2);
+        }
+    }
+
+    #[test]
+    fn booking_cards_keep_their_own_price_basis_score_area_and_photo() {
+        let rows = travel_rows(
+            "https://www.booking.com",
+            json!([
+                {"k":1,"r":"document"},
+                {"k":2,"p":0,"r":"list_item","n":"Property card"},
+                {"k":3,"p":1,"r":"link","n":"Hostel Crespo, Property"},
+                {"k":4,"p":1,"r":"image","m":"https://images.example.com/crespo.jpg"},
+                {"k":5,"p":1,"r":"paragraph","n":"Guest review score","t":"Scored 8.7 Excellent 1,234 reviews"},
+                {"k":6,"p":1,"r":"paragraph","n":"Property type","t":"Hostel"},
+                {"k":7,"p":1,"r":"paragraph","n":"Property area","t":"Baixa"},
+                {"k":8,"p":1,"r":"paragraph","n":"Stay duration","t":"3 nights, 2 adults"},
+                {"k":9,"p":1,"r":"paragraph","n":"Displayed price","t":"€ 129"},
+                {"k":10,"p":0,"r":"list_item","n":"Property card"},
+                {"k":11,"p":9,"r":"link","n":"Suites"},
+                {"k":12,"p":9,"r":"paragraph","n":"Displayed price","t":"779 zł per night"},
+                {"k":13,"p":0,"r":"list_item","n":"Property card"},
+                {"k":14,"p":12,"r":"link","n":"Rooms"},
+                {"k":15,"p":12,"r":"paragraph","n":"Displayed price","t":"1,383 zł"},
+                {"k":16,"p":12,"r":"paragraph","n":"Stay duration","t":"2 nights","q":"sensitive"}
+            ]),
+            &["Hostel Crespo, Property", "Suites", "Rooms"],
+            &[
+                "price",
+                "currency",
+                "price_basis",
+                "guest_rating",
+                "property_type",
+                "area",
+                "image",
+            ],
+        );
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["price"], "€ 129");
+        assert_eq!(rows[0]["currency"], "EUR");
+        assert_eq!(rows[1]["currency"], "PLN");
+        assert_eq!(rows[2]["currency"], "PLN");
+        assert_eq!(rows[2]["price"], "1,383 zł");
+        assert_eq!(rows[0]["price_basis"], "total for 3 nights");
+        assert_eq!(rows[0]["guest_rating"], "8.7/10 (1234)");
+        assert_eq!(rows[0]["property_type"], "Hostel");
+        assert_eq!(rows[0]["area"], "Baixa");
+        assert_eq!(rows[0]["image"], "https://images.example.com/crespo.jpg");
+        assert_eq!(rows[1]["price_basis"], "per night");
+        assert!(!rows[1].contains_key("image"));
+        assert!(!rows[2].contains_key("price_basis"));
+    }
+
+    #[test]
+    fn stay_price_uses_cited_offer_conditions_even_when_the_mapper_selects_the_member_rate() {
+        let rows = mapped_travel_rows(
+            "https://lodging.example",
+            json!([
+                {"k":1,"r":"document"},
+                {"k":2,"p":0,"r":"list_item","n":"Property card"},
+                {"k":3,"p":1,"r":"heading","l":2,"n":"Lisbon stay"},
+                {"k":4,"p":1,"r":"paragraph","n":"Displayed price","t":"Earlier price: €659 €386 Includes taxes and fees"},
+                {"k":5,"p":1,"r":"paragraph","t":"Members-only price: €230"},
+                {"k":6,"p":1,"r":"paragraph","t":"€230"},
+                {"k":7,"p":1,"r":"paragraph","n":"Stay duration","t":"3 nights, 2 adults"},
+                {"k":8,"p":1,"r":"paragraph","t":"Scored 8.4 Very Good 668 reviews"}
+            ]),
+            &["Lisbon stay"],
+            &[
+                "price",
+                "guest_rating",
+                "price_basis",
+                "nightly_rate",
+                "before_discount",
+                "members_only",
+            ],
+            |_, name, read| {
+                let wrong = read
+                    .fragments()
+                    .iter()
+                    .find(|f| f.verbatim_text() == Some("€230"))
+                    .unwrap()
+                    .id()
+                    .model_token();
+                json!({"name":{"sources":[name]},"price":{"sources":[wrong]}})
+            },
+        );
+        let row = &rows[0];
+        assert_eq!(row["price"], "€386");
+        assert_eq!(row["before_discount"], "€659");
+        assert_eq!(row["members_only"], "€230");
+        assert_eq!(row["guest_rating"], "8.4/10 (668)");
+        assert_eq!(
+            row["price_basis"],
+            "total for 3 nights, taxes and fees included"
+        );
+        assert_eq!(row["nightly_rate"], "€128.67 per night");
+    }
+
+    #[test]
+    fn a_members_only_stay_keeps_its_condition_without_an_unconditional_rate() {
+        let (rows, report) = audited_travel_rows(
+            "https://lodging.example",
+            json!([
+                {"k":1,"r":"document"},
+                {"k":2,"p":0,"r":"list_item","n":"Property card"},
+                {"k":3,"p":1,"r":"heading","l":2,"n":"Hills"},
+                {"k":4,"p":1,"r":"paragraph","n":"Displayed price","t":"Double Room 3 nights , 2 adults Earlier price: €345 €313 Sign in for this members-only price Includes taxes and fees"},
+                {"k":6,"p":1,"r":"paragraph","t":"313.00 EUR"}
+            ]),
+            &["Hills"],
+            &[
+                "displayed_price",
+                "before_discount",
+                "members_only",
+                "price_basis",
+                "nightly_rate",
+            ],
+            |_, name, _| json!({"name":{"sources":[name]}}),
+        );
+        let row = &rows[0];
+        assert!(!row.contains_key("displayed_price") && !row.contains_key("nightly_rate"));
+        assert_eq!(row["members_only"], "€313");
+        assert_eq!(row["before_discount"], "€345");
+        assert_eq!(
+            row["price_basis"],
+            "total for 3 nights, taxes and fees included"
+        );
+        assert_eq!(
+            (report.snapshot_roots, report.read_roots, report.proposed),
+            (1, 1, 1)
+        );
+    }
+
+    #[test]
+    fn a_stay_total_and_its_nightly_breakdown_bind_only_the_total_to_price() {
+        let rows = mapped_travel_rows(
+            "https://lodging.example",
+            json!([
+                {"k":1,"r":"document"},
+                {"k":2,"p":0,"r":"list_item","n":"Property card"},
+                {"k":3,"p":1,"r":"heading","l":2,"n":"City stay"},
+                {"k":4,"p":1,"r":"link","n":"City stay","u":"https://lodging.example/stays/city"},
+                {"k":5,"p":1,"r":"paragraph","t":"€240 total (€80/night)"},
+                {"k":6,"p":1,"r":"paragraph","n":"Stay duration","t":"3 nights, 2 adults"},
+                {"k":7,"p":1,"r":"paragraph","t":"€80"}
+            ]),
+            &["City stay"],
+            &["price", "price_basis", "nightly_rate", "listing_url"],
+            |_, name, _| json!({"name":{"sources":[name]}}),
+        );
+        let row = &rows[0];
+        assert_eq!(row["price"], "€240");
+        assert_eq!(row["price_basis"], "total for 3 nights");
+        assert_eq!(row["nightly_rate"], "€80 per night");
+        assert_eq!(row["listing_url"], "https://lodging.example/stays/city");
+    }
+
+    #[test]
+    fn booking_refuses_conflicting_basis_and_a_review_count_without_a_score() {
+        let rows = travel_rows(
+            "https://booking.com",
+            json!([
+                {"k":1,"r":"document"}, {"k":2,"p":0,"r":"list_item","n":"Property card"},
+                {"k":3,"p":1,"r":"heading","l":2,"n":"Praça"},
+                {"k":4,"p":1,"r":"paragraph","n":"Guest review score","t":"3 reviews"},
+                {"k":5,"p":1,"r":"paragraph","n":"Displayed price","t":"€ 144 total per night"},
+                {"k":6,"p":0,"r":"list_item","n":"Property card"}, {"k":7,"p":5,"r":"heading","l":2,"n":"Loft"},
+                {"k":8,"p":5,"r":"paragraph","t":"1 night, 2 adults"},
+                {"k":9,"p":5,"r":"paragraph","t":"€ 120"}
+            ]),
+            &["Praça", "Loft"],
+            &["price", "price_basis", "guest_rating", "nightly_rate"],
+        );
+        assert!(!rows[0].contains_key("price_basis") && !rows[0].contains_key("guest_rating"));
+        assert!(!rows[0].contains_key("nightly_rate"));
+        assert_eq!(rows[1]["price_basis"], "total for 1 night");
+    }
+
+    #[test]
+    fn split_flight_fields_join_only_inside_the_departing_option() {
+        let rows = travel_rows(
+            "https://www.google.com",
+            json!([
+                {"k":1,"r":"document"}, {"k":2,"p":0,"r":"heading","l":2,"n":"Other departing flights"},
+                {"k":3,"p":0,"r":"list_item"}, {"k":4,"p":2,"r":"heading","l":3,"n":"Airline A"},
+                {"k":5,"p":2,"r":"paragraph","t":"08:15"}, {"k":6,"p":2,"r":"paragraph","t":"10:20"},
+                {"k":7,"p":2,"r":"paragraph","t":"€ 110 round trip"},
+                {"k":8,"p":0,"r":"list_item"}, {"k":9,"p":7,"r":"heading","l":3,"n":"Airline B"},
+                {"k":10,"p":7,"r":"paragraph","t":"07:00 to 09:00"}
+            ]),
+            &["Airline A", "Airline B"],
+            &["legs"],
+        );
+        assert_eq!(rows[0]["legs"], "outbound only");
+        assert!(!rows[1].contains_key("legs"));
+    }
+
+    #[test]
+    fn outbound_scope_requires_a_departure_list_round_trip_and_one_schedule() {
+        let names = [
+            "06:20 – 09:30 Airline €101 round trip",
+            "07:15 – 10:00 Airline €80 one way",
+            "06:20 – 09:30 Return 14:15 – 17:00 €200 round trip",
+            "08:20 – 11:30 Airline €121 round trip",
+        ];
+        let rows = travel_rows(
+            "https://www.google.com",
+            json!([
+                {"k":1,"r":"document"},
+                {"k":2,"p":0,"r":"heading","l":2,"n":"Top departing flights"},
+                {"k":3,"p":0,"r":"list_item","t":names[0]}, {"k":4,"p":0,"r":"list_item","t":names[1]},
+                {"k":5,"p":0,"r":"list_item","t":names[2]},
+                {"k":6,"p":0,"r":"heading","l":2,"n":"Returning flights"}, {"k":7,"p":0,"r":"list_item","t":names[3]}
+            ]),
+            &names,
+            &["legs"],
+        );
+        assert_eq!(rows[0]["legs"], "outbound only");
+        assert!(rows[1..].iter().all(|row| !row.contains_key("legs")));
     }
 
     #[test]

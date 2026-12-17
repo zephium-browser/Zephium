@@ -10,13 +10,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class ReleaseTagRefTests(unittest.TestCase):
     def test_tag_binding_and_release_regressions_are_wired_into_workflows(self):
-        workflow = (ROOT / '.github/workflows/release.yml').read_text()
+        workflow = (ROOT / 'packaging/signing.yml').read_text()
         self.assertIn('run: bash scripts/release/check_tag_ref.sh', workflow)
         self.assertIn("python3 -m unittest discover -s scripts/release -p 'test_*.py'",
                       (ROOT / '.github/workflows/ci.yml').read_text())
 
     def test_builds_and_ci_retain_the_gated_commit_when_the_tag_moves(self):
-        workflow = (ROOT / '.github/workflows/release.yml').read_text()
+        workflow = (ROOT / 'packaging/signing.yml').read_text()
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             def git(*arguments):

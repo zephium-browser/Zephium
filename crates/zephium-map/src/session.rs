@@ -29,8 +29,11 @@ enum Work {
     Section(usize, PageMatch),
     Llms(usize),
     Sitemap(usize),
+    Glance(usize),
     Passage(usize),
     Render(usize),
+    /// A spread page as a stranger sees it: read cookieless, its links are the only ones read.
+    Stranger,
 }
 impl Work {
     fn phase(&self) -> Phase {
@@ -41,8 +44,10 @@ impl Work {
             Self::Section(..) => Phase::Section,
             Self::Llms(_) => Phase::Llms,
             Self::Sitemap(_) => Phase::Sitemap,
+            Self::Glance(_) => Phase::Glance,
             Self::Passage(_) => Phase::Passage,
             Self::Render(_) => Phase::Render,
+            Self::Stranger => Phase::Entry,
         }
     }
     fn expect(&self) -> Expect {
@@ -53,7 +58,9 @@ impl Work {
         }
     }
     fn byte_cap(&self, cfg: &Config) -> u32 {
-        if *self == Self::Robots && cfg.text_bytes == MAX_TEXT_BYTES as u32 {
+        if matches!(self, Self::Glance(_)) {
+            cfg.glance_bytes.min(cfg.html_bytes)
+        } else if *self == Self::Robots && cfg.text_bytes == MAX_TEXT_BYTES as u32 {
             crate::robots::MAX_ROBOTS_BYTES as u32
         } else {
             cfg.bytes(self.expect())
@@ -187,7 +194,18 @@ impl SiteState {
         Some(place)
     }
 }
+pub trait DestinationCache: Send + Sync {
+    fn robots(&self, origin: &str) -> Option<(u64, Robots)>;
+    fn remember_robots(&self, origin: &str, at: u64, rules: &Robots);
+    fn glance(&self, key: &destinations::DestinationId) -> Option<(u64, glance::Glance)>;
+    fn remember_glance(&self, key: &destinations::DestinationId, at: u64, glance: &glance::Glance);
+}
+
 pub struct Session {
+    destination_cache: Option<std::sync::Arc<dyn DestinationCache>>,
+    stale_glances: u32,
+    successful_glances: u32,
+    declared_pictures: u32,
     cfg: Config,
     query: Option<QueryRead>,
     opening: Option<Opening>,
@@ -201,6 +219,14 @@ pub struct Session {
     robots: BTreeMap<String, Robots>,
     landings: BTreeMap<String, Vec<(Job, FetchResult)>>,
     hosts: BTreeMap<String, u32>,
+    results_url: Option<Url>,
+    /// The page the person spread: its links are the map, read once from their screen.
+    spread: Option<Url>,
+    /// The links a stranger sees on the spread page, read cookieless; until then none is read.
+    stranger: Option<BTreeSet<PageMatch>>,
+    destinations: Vec<destinations::Destination>,
+    stopped_hosts: BTreeSet<String>,
+    reserved: BTreeMap<Id, u32>,
     started: u32,
     sections: u32,
     sites: [Option<SiteState>; SEARCH_SLOTS],
@@ -310,9 +336,32 @@ impl Session {
         let mut out = Vec::new();
         s.emit(MapEvent::Kind { kind }, &mut out);
         let id = s.id();
+        s.results_url = Some(url.clone());
         s.pending.insert(id, Pending::Results);
         s.counts(Phase::Results).started += 1;
         out.push(Effect::LoadResults { id, url });
+        Ok((s, out))
+    }
+
+    /// A map of the links a page shows: the page is read from the person's
+    /// screen once, then only the links a stranger may open are read.
+    pub fn spread(mut cfg: Config, page: Url) -> Result<(Self, Vec<Effect>), QueryError> {
+        if page.scheme() != "https" || page.as_str().len() > crate::key::MAX_URL_BYTES {
+            return Err(QueryError::Search);
+        }
+        cfg.destinations = true;
+        cfg.sections = Sections::Asked;
+        cfg.concurrent = cfg.concurrent.min(SPREAD_CONCURRENT);
+        let mut s = Self::new(cfg, None);
+        // Only a spread reads more of one site than a search may: its links share the page's site.
+        s.cfg.host_fetches = MAX_SPREAD_HOST_FETCHES as u32;
+        let mut out = Vec::new();
+        let id = s.id();
+        s.results_url = Some(page.clone());
+        s.spread = Some(page.clone());
+        s.pending.insert(id, Pending::Results);
+        s.counts(Phase::Results).started += 1;
+        out.push(Effect::LoadResults { id, url: page });
         Ok((s, out))
     }
 
@@ -363,6 +412,18 @@ impl Session {
             memo,
         }
         .bounded()
+    }
+
+    pub fn set_destination_cache(&mut self, cache: Option<std::sync::Arc<dyn DestinationCache>>) {
+        self.destination_cache = cache;
+    }
+
+    pub fn rules(&self, url: &Url) -> Option<&Robots> {
+        self.robots.get(&origin(url))
+    }
+
+    pub fn result_stats(&self) -> &results::ResultStats {
+        &self.stats.results
     }
 
     pub fn result_places(&self) -> impl Iterator<Item = (&PlaceKey, SiteKey)> {
@@ -430,6 +491,16 @@ impl Session {
             robots: BTreeMap::new(),
             landings: BTreeMap::new(),
             hosts: BTreeMap::new(),
+            destination_cache: None,
+            stale_glances: 0,
+            successful_glances: 0,
+            declared_pictures: 0,
+            results_url: None,
+            spread: None,
+            stranger: None,
+            destinations: Vec::new(),
+            stopped_hosts: BTreeSet::new(),
+            reserved: BTreeMap::new(),
             started: 0,
             sections: 0,
             sites: [None, None],
@@ -562,6 +633,22 @@ impl Session {
         Seed::official(&self.read(doc, &read).ok()?)
     }
     fn results(&mut self, doc: Doc, out: &mut Vec<Effect>) -> Result<(), Failure> {
+        if let Some(page) = self.spread.clone() {
+            let page = &page;
+            let layer = crate::spread::links(&doc, page);
+            self.destinations = destinations::spread(&layer);
+            self.emit(MapEvent::FirstLayer { layer }, out);
+            self.publish_destinations(0, false, out);
+            // Its links are read only once a stranger is seen to get the same page.
+            if crate::spread::public(page) {
+                let page = page.clone();
+                if let Ok(rules) = page.join("/robots.txt") {
+                    self.enqueue(Work::Robots, rules);
+                }
+                self.enqueue(Work::Stranger, page);
+            }
+            return Ok(());
+        }
         let query = self.query.as_ref().ok_or(Failure::Unreadable)?;
         let layer = match results::read_results_with_stats(
             self.cfg.engine,
@@ -576,7 +663,15 @@ impl Session {
         let mut seeds = Vec::new();
         let mut missing = Vec::new();
         match query.kind() {
-            QueryKind::Instant | QueryKind::List => {}
+            QueryKind::Instant => {}
+            QueryKind::List | QueryKind::Passage { .. } if self.cfg.destinations => {
+                if let Some(seed) =
+                    Seed::official(&layer).filter(|s| s.confidence == Confidence::High)
+                {
+                    seeds.push((0, seed));
+                }
+            }
+            QueryKind::List => {}
             QueryKind::Place { .. } => {
                 let seed = Seed::official(&layer).or_else(|| {
                     let hit = layer.organic.first()?;
@@ -628,7 +723,18 @@ impl Session {
                 }
             }
         }
+        let mapped = self.cfg.destinations
+            && !matches!(
+                self.query.as_ref().map(QueryRead::kind),
+                Some(QueryKind::Instant)
+            );
+        if mapped {
+            self.destinations = destinations::destinations(&layer, None);
+        }
         self.emit(MapEvent::FirstLayer { layer }, out);
+        if mapped {
+            self.publish_destinations(0, false, out);
+        }
         if self.first_passage.is_some() {
             self.update_passages(out);
         }
@@ -650,6 +756,126 @@ impl Session {
             }
         }
         Ok(())
+    }
+    fn publish_destinations(&mut self, start: usize, more: bool, out: &mut Vec<Effect>) {
+        self.emit(
+            MapEvent::Destinations {
+                list: self.destinations.clone(),
+                more,
+            },
+            out,
+        );
+        self.stats.destination.destinations = self.destinations.len() as u8;
+        if !self.destinations.is_empty() {
+            self.stats
+                .destination
+                .first_destination
+                .get_or_insert(self.elapsed);
+        }
+        self.plan_glances(start, out);
+    }
+
+    fn plan_glances(&mut self, start: usize, out: &mut Vec<Effect>) {
+        for index in start..self.destinations.len() {
+            let url = self.destinations[index].url.clone();
+            let host = origin(&url);
+            if let Some(still) = glance::video_still(&url) {
+                self.glanced(index, still, out);
+                continue;
+            }
+            // A spread page's links may carry the person's session: only a public link a
+            // stranger also sees on the page is read.
+            if self.spread.is_some() && !self.stranger_sees(&url) {
+                continue;
+            }
+            let id = &self.destinations[index].id;
+            let cache = self.destination_cache.as_ref();
+            if !self.robots.contains_key(&host) {
+                if let Some((_, rules)) = cache.and_then(|c| c.robots(&host)).filter(|(at, r)| {
+                    self.cfg
+                        .now
+                        .checked_sub(*at)
+                        .is_some_and(|age| age < MEMO_TTL)
+                        && r.valid()
+                }) {
+                    self.robots.insert(host.clone(), rules);
+                }
+            }
+            if let Some((age, glance)) = cache
+                .and_then(|c| c.glance(id))
+                .and_then(|(at, g)| Some((self.cfg.now.checked_sub(at)?, g)))
+                .filter(|(age, _)| {
+                    *age < (if index < destinations::EAGER_GLANCES {
+                        7 * MEMO_TTL
+                    } else {
+                        MEMO_TTL
+                    }) && self
+                        .robots
+                        .get(&host)
+                        .is_none_or(|r| r.allows(&url[Position::BeforePath..Position::AfterQuery]))
+                })
+                .and_then(|(age, g)| Some((age, g.into_cached_preview()?)))
+            {
+                self.glanced(index, glance, out);
+                if age < MEMO_TTL {
+                    continue;
+                }
+                self.stale_glances |= 1 << index;
+            }
+            if index >= destinations::EAGER_GLANCES {
+                continue;
+            }
+            if !self.robots.contains_key(&host) {
+                if let Ok(rules) = url.join("/robots.txt") {
+                    self.enqueue(Work::Robots, rules);
+                }
+            }
+            self.enqueue(Work::Glance(index), url);
+        }
+    }
+
+    fn stranger_sees(&self, url: &Url) -> bool {
+        crate::spread::public(url)
+            && self.stranger.as_ref().is_some_and(|seen| {
+                PageKey::from_url(url).is_ok_and(|key| seen.contains(&key.page_match()))
+            })
+    }
+
+    /// The spread page as a stranger got it: its links, and only those, are read now.
+    fn strangers_page(&mut self, doc: &Doc, out: &mut Vec<Effect>) -> Result<(), Failure> {
+        let page = self.spread.clone().ok_or(Failure::Unreadable)?;
+        if !key::same_page(doc.page(), &page) {
+            return Err(Failure::External);
+        }
+        let seen = crate::spread::links(doc, &page)
+            .organic
+            .into_iter()
+            .map(|hit| hit.key.page_match().clone())
+            .collect();
+        self.stranger = Some(seen);
+        self.plan_glances(0, out);
+        Ok(())
+    }
+
+    fn glanced(&mut self, index: usize, glance: glance::Glance, out: &mut Vec<Effect>) {
+        let mask = 1 << index;
+        self.successful_glances &= !mask;
+        self.declared_pictures &= !mask;
+        if glance.title.is_some() && glance.text.is_some() {
+            self.successful_glances |= mask;
+        }
+        if glance.picture.is_some() {
+            self.declared_pictures |= mask;
+        }
+        self.stats.destination.glance_success = self.successful_glances.count_ones() as u8;
+        self.stats.destination.declared_pictures = self.declared_pictures.count_ones() as u8;
+        self.emit(
+            MapEvent::Glance {
+                id: self.destinations[index].id.clone(),
+                glance,
+            },
+            out,
+        );
     }
     fn cache(&mut self, i: usize, raw: Option<Vec<u8>>, out: &mut Vec<Effect>) {
         let Some(state) = self.sites[i].as_mut() else {
@@ -1095,6 +1321,14 @@ impl Session {
                     return out;
                 }
                 if let Some(Pending::Job(job)) = self.pending.remove(&id) {
+                    let cap = self.reserved.remove(&id).unwrap_or_default() as usize;
+                    let result = result.map(|mut reply| {
+                        if reply.bytes.len() > cap {
+                            reply.bytes.truncate(cap);
+                            reply.truncated = true;
+                        }
+                        reply
+                    });
                     self.receive(job, result, &mut out);
                 }
             }
@@ -1131,6 +1365,7 @@ impl Session {
         out
     }
     fn fail_initial_results(&mut self, failure: Failure, out: &mut Vec<Effect>) {
+        self.stats.destination.settled = self.elapsed;
         self.finished = true;
         self.pending.clear();
         self.refused(Phase::Results, failure);
@@ -1144,6 +1379,7 @@ impl Session {
     }
 
     fn done(&mut self, out: &mut Vec<Effect>) {
+        self.stats.destination.settled = self.elapsed;
         self.finished = true;
         self.pending.clear();
         self.queue.clear();
@@ -1275,7 +1511,8 @@ impl Session {
         {
             self.update_passages(out);
         }
-        if matches!(kind, Some(QueryKind::Passage { .. }))
+        if !self.cfg.destinations
+            && matches!(kind, Some(QueryKind::Passage { .. }))
             && self.passages.is_empty()
             && self
                 .stats

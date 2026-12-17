@@ -83,7 +83,7 @@ impl WorkModelClient for Script {
                     call(
                         "c",
                         "search_history",
-                        json!({"query": "flights warsaw", "why": "Looking for the flight comparison you read last week."}),
+                        json!({"query": "flights dublin", "why": "Looking for the flight comparison you read last week."}),
                     ),
                 ],
                 1 => vec![
@@ -271,8 +271,8 @@ async fn work_lead_remembers_asks_once_for_history_and_shows_what_it_read() {
     let (mut shell, queue, handle, profile) = fixture(store.clone());
     store.record_visit(
         profile,
-        "https://www.google.com/travel/flights?q=WAW-SFO".into(),
-        "Flights from Warsaw to San Francisco".into(),
+        "https://www.google.com/travel/flights?q=DUB-BOS".into(),
+        "Flights from Dublin to Boston".into(),
     );
     store.record_visit(
         profile,
@@ -282,7 +282,7 @@ async fn work_lead_remembers_asks_once_for_history_and_shows_what_it_read() {
     assert!(store.flush());
     let create = handle
         .work_document(WorkIntent::Create {
-            objective: "Plan my YC batch trip from Warsaw".into(),
+            objective: "Plan my design conference trip from Dublin".into(),
         })
         .unwrap();
     let work = create.work_id().unwrap();
@@ -331,7 +331,7 @@ async fn work_lead_remembers_asks_once_for_history_and_shows_what_it_read() {
     assert!(seen.contains("Remembered."), "{seen}");
     assert!(seen.contains("never remember secrets"), "{seen}");
     assert!(
-        seen.contains("Flights from Warsaw to San Francisco") && seen.contains("google.com"),
+        seen.contains("Flights from Dublin to Boston") && seen.contains("google.com"),
         "{seen}"
     );
     assert!(
@@ -512,7 +512,7 @@ impl WorkModelClient for Day {
                     vec![call(
                         "f",
                         "finish",
-                        json!({"say": "Your day is on the canvas.", "title": "Tuesday plan"}),
+                        json!({"title":"Tuesday plan", "reply":{"headline":"Today’s tasks", "text":"No open task is due today."}}),
                     )]
                 }
                 _ => vec![],
@@ -582,7 +582,7 @@ async fn a_day_plan_asks_for_its_sources_once_and_remembers_them() {
         })
         .await;
         let run = &state.unwrap().executions[0];
-        assert_eq!(run.status, WorkExecutionStatus::NeedsReview);
+        assert_eq!(run.status, WorkExecutionStatus::Completed);
         asked_each.push(asked.into_inner().unwrap());
     }
     // gh on this Mac may add GitHub; the history found Gmail.

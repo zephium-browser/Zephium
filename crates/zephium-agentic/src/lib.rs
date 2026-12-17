@@ -54,6 +54,7 @@ mod context_registry;
 mod work_browser_document;
 mod work_browser_resource;
 mod work_browser_session;
+mod work_wall;
 pub use work_browser_document::{
     registrable_site, same_site as same_work_site, site_scheme as work_site_scheme,
     WorkBrowserDocumentPolicy, WorkBrowserRedirect, WorkBrowserUnreachable,
@@ -91,6 +92,8 @@ pub use work_browser_resource::{
 pub use work_browser_session::{
     WeakWorkBrowserSession, WorkBrowserSession, WorkBrowserSessionHumanHold,
 };
+pub use work_wall::{document_wall_heading, wall_address_reason, WallHeading};
+pub use zephium_core::work::runtime::WorkReadFailure;
 #[cfg(feature = "probe-harness")]
 mod contract;
 #[cfg(feature = "probe-harness")]
@@ -555,7 +558,7 @@ pub use semantic_execute_coordinator::{
     SemanticModelClickQualificationExecution,
 };
 pub use semantic_extract::{
-    extract_delivered_semantic_read, extract_semantic_read,
+    booking_property_name, extract_delivered_semantic_read, extract_semantic_read,
     semantic_extraction_refusal_is_retryable, semantic_extraction_refusal_note,
     SemanticExtractedBoolean, SemanticExtractedField, SemanticExtractedMoney, SemanticExtractedRow,
     SemanticExtractedRows, SemanticExtractedText, SemanticExtractedTextList,
@@ -564,13 +567,14 @@ pub use semantic_extract::{
     SemanticExtractionSchemaError, SemanticExtractionSchemaId, SemanticExtractionSource,
     SemanticExtractionSourceSpan, SemanticExtractionStats, SemanticExtractionTrust,
     SemanticExtractionValueKind, SemanticOwnedExtractionResult, SemanticOwnedExtractionSource,
-    SemanticOwnedReadContent, MAX_SEMANTIC_EXTRACTION_FIELDS,
-    MAX_SEMANTIC_EXTRACTION_FIELD_NAME_BYTES, MAX_SEMANTIC_EXTRACTION_INPUT_BYTES,
-    MAX_SEMANTIC_EXTRACTION_LIST_ITEMS, MAX_SEMANTIC_EXTRACTION_LIST_ITEM_BYTES,
-    MAX_SEMANTIC_EXTRACTION_SCHEMA_NAME_BYTES, MAX_SEMANTIC_EXTRACTION_SOURCES_PER_VALUE,
-    MAX_SEMANTIC_EXTRACTION_SOURCE_EDGES, MAX_SEMANTIC_EXTRACTION_TEXT_BYTES,
-    MAX_SEMANTIC_EXTRACTION_TOTAL_TEXT_BYTES, MAX_SEMANTIC_EXTRACTION_VALUES,
-    SEMANTIC_EXTRACTION_EMPTY_NOTE, SEMANTIC_EXTRACTION_SCHEMA_VERSION,
+    SemanticOwnedReadContent, SemanticRowAudit, SemanticRowDrop, SemanticRowReport,
+    SemanticSourceCheck, MAX_SEMANTIC_EXTRACTION_FIELDS, MAX_SEMANTIC_EXTRACTION_FIELD_NAME_BYTES,
+    MAX_SEMANTIC_EXTRACTION_INPUT_BYTES, MAX_SEMANTIC_EXTRACTION_LIST_ITEMS,
+    MAX_SEMANTIC_EXTRACTION_LIST_ITEM_BYTES, MAX_SEMANTIC_EXTRACTION_SCHEMA_NAME_BYTES,
+    MAX_SEMANTIC_EXTRACTION_SOURCES_PER_VALUE, MAX_SEMANTIC_EXTRACTION_SOURCE_EDGES,
+    MAX_SEMANTIC_EXTRACTION_TEXT_BYTES, MAX_SEMANTIC_EXTRACTION_TOTAL_TEXT_BYTES,
+    MAX_SEMANTIC_EXTRACTION_VALUES, SEMANTIC_EXTRACTION_EMPTY_NOTE,
+    SEMANTIC_EXTRACTION_SCHEMA_VERSION,
 };
 pub use semantic_extract_model::{
     encode_semantic_extraction_request, SemanticEncodedExtractionRequest,
@@ -578,17 +582,18 @@ pub use semantic_extract_model::{
     SemanticExtractionModelPayload, SEMANTIC_EXTRACTION_MODEL_SCHEMA_VERSION,
 };
 pub use semantic_model::{
-    encode_semantic_observation, fit_semantic_observation_for_model, SemanticEncodedObservation,
-    SemanticEncodingStats, SemanticModelDeliveryError, SemanticModelDeliverySettlement,
-    SemanticModelEncodingBudget, SemanticModelEncodingError, SemanticModelPayload,
-    SemanticTokenCountQuality, SemanticTokenCountRequirement, SemanticTokenCounter,
-    SemanticTokenCounterError, SemanticTokenMeasurement, SemanticTokenMeasurementError,
-    SemanticTokenizerRevision, SemanticTokenizerRevisionError,
+    encode_semantic_observation, fit_semantic_observation_for_model, PageDataBoundary,
+    SemanticEncodedObservation, SemanticEncodingStats, SemanticModelDeliveryError,
+    SemanticModelDeliverySettlement, SemanticModelEncodingBudget, SemanticModelEncodingError,
+    SemanticModelPayload, SemanticTokenCountQuality, SemanticTokenCountRequirement,
+    SemanticTokenCounter, SemanticTokenCounterError, SemanticTokenMeasurement,
+    SemanticTokenMeasurementError, SemanticTokenizerRevision, SemanticTokenizerRevisionError,
     ACTION_DIFF_PROVIDER_EXACT_CONSERVATIVE_TOKEN_CEILING, ACTION_SEMANTIC_DIFF_TOKEN_TARGET,
     INITIAL_SEMANTIC_MODEL_TOKEN_TARGET, MAX_SEMANTIC_MODEL_BYTES, MAX_SEMANTIC_MODEL_TOKENS,
     MAX_SEMANTIC_TOKENIZER_REVISION_BYTES, SEMANTIC_LOCATE_RESULT_TOKEN_CEILING,
     SEMANTIC_MODEL_SCHEMA_VERSION,
 };
+pub use semantic_money::{displays_currency_amount, single_currency_amount};
 pub use semantic_observation::{
     SemanticExpansionKind, SemanticFrameBoundary, SemanticFrameBoundaryStatus,
     SemanticFrameDeferral, SemanticFrameUnsupported, SemanticObservation,
@@ -702,8 +707,6 @@ pub use sign_in_handoff::{
 pub use provider_transport::agent::agent_turn_wire_faults;
 #[cfg(feature = "provider-transport")]
 pub use provider_transport::agent::{OpenAiWorkAgent, WorkAgentWireFault};
-#[cfg(all(feature = "probe-harness", feature = "provider-transport"))]
-pub use provider_transport::decision::capture_app_views;
 #[cfg(feature = "provider-transport")]
 pub use provider_transport::decision::{
     app_view_control, app_view_wire, app_views, captured_app_view, native_listing_census,
@@ -716,6 +719,8 @@ pub use provider_transport::decision::{
     DecisionRowDiscovery, JevDecisionClient, ModelDecisionCall, NativeListingCensus,
     NativeListingContinuation, OpenAiDecisionCall, OpenAiDecisionClient, SearchQueryTerms,
 };
+#[cfg(all(feature = "probe-harness", feature = "provider-transport"))]
+pub use provider_transport::decision::{capture_app_views, fixture_document};
 #[cfg(feature = "provider-transport")]
 pub use provider_transport::decision::{read_search_page, SearchPageRead, SEARCH_PAGE_RESULTS};
 #[cfg(feature = "provider-transport")]

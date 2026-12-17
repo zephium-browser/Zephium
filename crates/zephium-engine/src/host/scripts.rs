@@ -556,7 +556,8 @@ pub(super) const SUSPEND_ACTIVITY_QUERY_JS: &str = "(()=>{try{const mask=globalT
 // The locked function returns one primitive string: truncation flag + at most
 // the requested number of UTF-16 units. This gives native JSON conversion a
 // calculable bound and never traverses a page-controlled object/toJSON hook.
-pub(super) const EXTRACT_HTML_BOOTSTRAP_JS: &str = r#"(function(){
+pub(super) const EXTRACT_HTML_BOOTSTRAP_JS: &str = concat!(
+    r#"(function(){
   'use strict';
   var key = '__zephium_extract_html_v1__';
   if (Object.prototype.hasOwnProperty.call(globalThis, key)) return;
@@ -566,8 +567,20 @@ pub(super) const EXTRACT_HTML_BOOTSTRAP_JS: &str = r#"(function(){
     var descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'outerHTML');
     var getter = descriptor && descriptor.get;
     if (typeof apply !== 'function' || typeof slice !== 'function' || typeof getter !== 'function') return;
-    var extract = function(max) {
+    var readResults;
+    var host = location.hostname;
+    if (host === 'www.google.com' || host === 'www.bing.com' || host === 'search.brave.com' ||
+        host === 'duckduckgo.com' || host === 'html.duckduckgo.com') {
       try {
+ "#,
+    include_str!("results_snapshot.js"),
+    r#"
+        readResults = results;
+      } catch (_) {}
+    }
+    var extract = function(max, engine) {
+      try {
+        if (engine) return readResults ? readResults(engine) : null;
         var root = document.documentElement;
         var html = root ? apply(getter, root, []) : '';
         if (typeof html !== 'string') return null;
@@ -578,7 +591,8 @@ pub(super) const EXTRACT_HTML_BOOTSTRAP_JS: &str = r#"(function(){
       value: extract, writable: false, configurable: false, enumerable: false
     });
   } catch (_) {}
-})()"#;
+})()"#
+);
 
 pub(super) const MAX_HTML_CHARS: usize = 2 * 1024 * 1024;
 // JSON may encode each UTF-16 unit as six ASCII bytes (`\uXXXX`), plus the

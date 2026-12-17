@@ -1008,14 +1008,24 @@ fn validate_component(
     {
         return Err(format!("{name} capability pin drifted"));
     }
-    let provenance = std::fs::read_to_string(repository.join(provenance_path))
+    // Historical qualification evidence pins the retired adapters too.
+    let (source, manifest_file) = if matches!(name, "tauri" | "tauri-runtime-wry") {
+        let archive = repository.join("packaging/provenance").join(name);
+        (archive.join("UPSTREAM.md"), archive.join("Cargo.toml.txt"))
+    } else {
+        (
+            repository.join(provenance_path),
+            repository.join(manifest_path),
+        )
+    };
+    let provenance = std::fs::read_to_string(source)
         .map_err(|error| format!("cannot read {provenance_path}: {error}"))?;
     if !provenance.contains(version) || !provenance.contains(revision) {
         return Err(format!(
             "{name} capability pin disagrees with {provenance_path}"
         ));
     }
-    let manifest = std::fs::read_to_string(repository.join(manifest_path))
+    let manifest = std::fs::read_to_string(manifest_file)
         .map_err(|error| format!("cannot read {manifest_path}: {error}"))?;
     let manifest: toml::Value = toml::from_str(&manifest)
         .map_err(|error| format!("cannot decode {manifest_path}: {error}"))?;

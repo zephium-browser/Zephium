@@ -82,6 +82,10 @@ pub struct WorkEvidencePreviewV1 {
 pub enum WorkEvidenceSourceV1 {
     #[default]
     NativeExtraction,
+    PublicPage {
+        url: String,
+        title: String,
+    },
     /// A file step inside a granted folder.
     File {
         path: String,
@@ -459,7 +463,7 @@ pub enum WorkArtifactDataV1 {
     Subject {
         /// The service's own word for it: Pull request, Issue, Thread.
         noun: String,
-        /// Its handle there: crynta/terax#1337, UBER-5671.
+        /// Its handle there: sample/desktop#24, DOCS-42.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reference: Option<String>,
         title: String,
@@ -2114,6 +2118,34 @@ impl std::fmt::Debug for WorkArtifactV1 {
 }
 
 impl WorkArtifactDataV1 {
+    pub fn record_media_references(&self) -> Vec<&super::media::WorkRecordMediaRefV1> {
+        match self {
+            Self::Picks { items, .. } => items
+                .iter()
+                .filter_map(|item| item.record_media.as_ref())
+                .collect(),
+            Self::Sheet { rows, .. } => rows
+                .iter()
+                .filter_map(|row| {
+                    row.entity
+                        .as_ref()
+                        .and_then(|entity| entity.record_media.as_ref())
+                })
+                .collect(),
+            Self::List { items, .. } => items
+                .iter()
+                .filter_map(|item| item.record_media.as_ref())
+                .collect(),
+            Self::ComparisonMatrix { subjects, .. }
+            | Self::Findings { subjects, .. }
+            | Self::EvidenceCollection { subjects, .. } => subjects
+                .iter()
+                .filter_map(|subject| subject.record_media.as_ref())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Model-authored data cannot mint or copy privileged native image references.
     /// Exact host provenance hydration happens after this boundary.
     pub fn clear_record_media(&mut self) {

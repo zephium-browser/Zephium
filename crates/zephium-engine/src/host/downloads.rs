@@ -8,6 +8,8 @@ mod platform;
 #[cfg(target_os = "windows")]
 #[path = "downloads/platform_windows.rs"]
 mod platform;
+#[cfg(windows)]
+pub(in crate::host) use platform::Click;
 mod recovery;
 mod site;
 mod ui;
@@ -191,8 +193,7 @@ struct Transfer {
     resuming: bool,
     /// Waits for the person before it may choose its destination.
     site: Option<site::SiteHold>,
-    /// The person answered for this download on its card, which counts as
-    /// their click.
+    /// A native user gesture or the person's answer for this transfer.
     confirmed: bool,
     deadline: DecisionDeadline,
 }
@@ -266,6 +267,7 @@ pub(crate) struct Downloads {
     sites: RefCell<HashMap<ProfileId, HashMap<PageOrigin, bool>>>,
     prompts: RefCell<HashMap<u32, site::Prompt>>,
     next_prompt: Cell<u32>,
+    recent_sites: RefCell<HashMap<(ProfileId, PageOrigin), Instant>>,
 }
 
 impl Downloads {
@@ -351,6 +353,7 @@ impl Downloads {
             sites: RefCell::new(HashMap::new()),
             prompts: RefCell::new(HashMap::new()),
             next_prompt: Cell::new(1),
+            recent_sites: Default::default(),
         });
         manager.initialize_recovery();
         manager

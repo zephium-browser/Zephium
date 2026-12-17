@@ -29,7 +29,7 @@ psl = "=2.1.220"
 tokio = { workspace = true, features = ["time", "signal"] }
 url.workspace = true
 zephium-map = { version = "=0.1.0", path = "../crates/zephium-map" }
-zephium-map-driver = { version = "=0.1.0", path = "../crates/zephium-map-driver" }
+zephium-map-driver = { version = "=0.1.0", path = "../crates/zephium-map-driver", features = ["legacy-map"] }
 zephium-public-fetch = { version = "=0.1.0", path = "../crates/zephium-public-fetch" }
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -59,7 +59,7 @@ fn a_new_space_is_drawn_switched_to_and_opens_a_tab_of_its_own() {
         .iter()
         .map(|view| (view.name.as_str(), view.tabs, view.color))
         .collect();
-    assert_eq!(views, vec![("Space", 1, 0), ("Studio", 1, 5)]);
+    assert_eq!(views, vec![("Personal", 1, 0), ("Studio", 1, 5)]);
     assert_eq!(
         state.spaces[1].icon,
         Some(zephium_ipc::SpaceIconView::Emoji {
@@ -79,7 +79,7 @@ fn a_new_space_is_drawn_switched_to_and_opens_a_tab_of_its_own() {
         },
     );
     assert_ne!(blank.outcome, OperationOutcome::Rejected);
-    assert_eq!(shell.spaces.get(current(&shell)).unwrap().name, "Space 3");
+    assert_eq!(shell.spaces.get(current(&shell)).unwrap().name, "Area 3");
     let bad = space_op(
         &mut shell,
         SpaceCommand::Create {
@@ -129,23 +129,26 @@ fn switching_returns_to_the_tab_each_space_left_and_drops_an_untouched_new_tab()
 }
 
 #[test]
-fn switching_spaces_from_work_keeps_the_window_in_work() {
+fn switching_spaces_returns_from_the_window_page() {
     let (mut shell, _engine, screen, _store) = browsed();
     let home = current(&shell);
     navigate_and_commit(&mut shell, active_id(&screen), "home.example");
     let studio = create(&mut shell, "Studio", SpaceLook::default());
-    shell.handle_operation(Command::ShowBrowserPage(Some(crate::BrowserPage::Work)));
-    assert_eq!(shell.active_browser_page(), Some(crate::BrowserPage::Work));
+    shell.handle_operation(Command::ShowBrowserPage(Some(crate::BrowserPage::Settings)));
+    assert_eq!(
+        shell.active_browser_page(),
+        Some(crate::BrowserPage::Settings)
+    );
 
     let back = space_op(&mut shell, SpaceCommand::Switch(home));
     assert_ne!(back.outcome, OperationOutcome::Rejected);
     assert_eq!(current(&shell), home);
-    assert_eq!(shell.active_browser_page(), Some(crate::BrowserPage::Work));
+    assert_eq!(shell.active_browser_page(), None);
 
     let step = space_op(&mut shell, SpaceCommand::Step(1));
     assert_ne!(step.outcome, OperationOutcome::Rejected);
     assert_eq!(current(&shell), studio);
-    assert_eq!(shell.active_browser_page(), Some(crate::BrowserPage::Work));
+    assert_eq!(shell.active_browser_page(), None);
 }
 
 #[test]
@@ -203,7 +206,7 @@ fn spaces_are_edited_reordered_and_kept_across_a_restart() {
     );
     assert_eq!(moved.outcome, OperationOutcome::Applied);
     let names: Vec<_> = last(&screen).spaces.into_iter().map(|s| s.name).collect();
-    assert_eq!(names, ["Atelier", "Space"]);
+    assert_eq!(names, ["Atelier", "Personal"]);
 
     shell.persist();
     let saved = store.saved.lock().unwrap().clone().unwrap();
@@ -278,7 +281,13 @@ fn deleting_a_space_closes_its_tabs_and_never_the_last_one() {
     navigate_and_commit(&mut shell, c, "c.example");
     assert_eq!(last(&screen).spaces[1].tabs, 2);
 
-    let deleted = space_op(&mut shell, SpaceCommand::Delete(studio));
+    let deleted = space_op(
+        &mut shell,
+        SpaceCommand::Delete {
+            id: studio,
+            disposal: zephium_core::areas::AreaDisposal::Trash,
+        },
+    );
     assert_ne!(deleted.outcome, OperationOutcome::Rejected);
     assert!(shell.spaces.get(studio).is_none());
     assert_eq!(current(&shell), home);
@@ -291,7 +300,13 @@ fn deleting_a_space_closes_its_tabs_and_never_the_last_one() {
         .any(|entry| entry.space == studio));
     assert_eq!(last(&screen).spaces.len(), 1);
 
-    let last_one = space_op(&mut shell, SpaceCommand::Delete(home));
+    let last_one = space_op(
+        &mut shell,
+        SpaceCommand::Delete {
+            id: home,
+            disposal: zephium_core::areas::AreaDisposal::Trash,
+        },
+    );
     assert_eq!(last_one.outcome, OperationOutcome::Rejected);
     assert!(shell.items.tab(kept).is_some());
 }
@@ -543,7 +558,13 @@ fn deleting_a_space_takes_its_essentials_and_their_pages_with_it() {
         "Idle",
     ));
 
-    let deleted = space_op(&mut shell, SpaceCommand::Delete(studio));
+    let deleted = space_op(
+        &mut shell,
+        SpaceCommand::Delete {
+            id: studio,
+            disposal: zephium_core::areas::AreaDisposal::Trash,
+        },
+    );
 
     assert_ne!(deleted.outcome, OperationOutcome::Rejected);
     assert!(shell.items.get(board).is_none());
@@ -594,4 +615,156 @@ fn imported_essentials_keep_the_admitted_space_after_switching() {
 
     assert_eq!(essentials_of(&shell, studio).len(), 2);
     assert!(essentials_of(&shell, home).is_empty());
+}
+
+#[test]
+fn moving_a_sleeping_tab_keeps_its_native_restoration_state() {
+    let (mut shell, engine, screen, _) = browsed();
+    let destination = current(&shell);
+    let source = create(&mut shell, "Studio", SpaceLook::default());
+    let tab = active_id(&screen);
+    navigate_and_commit(&mut shell, tab, "https://www.wikipedia.org/");
+    navigate_and_commit(&mut shell, tab, "https://www.wikipedia.org/about/");
+    shell.residency.warm_view_limit = 1;
+    shell.residency.live_view_pressure_limit = 1;
+    shell.handle(Command::Open);
+    let front = active_id(&screen);
+    navigate_and_commit(&mut shell, front, "https://www.mozilla.org/");
+    let (candidate, probe) = first_probing_discard(&shell);
+    assert_eq!(candidate, tab);
+    acknowledge_safe_discard(&mut shell, tab, probe);
+    assert!(!shell.items.tab(tab).unwrap().has_view());
+
+    let profile = shell.profile_of_item(tab).unwrap();
+    let before = engine.calls().len();
+    let moved = space_op(
+        &mut shell,
+        SpaceCommand::MoveTab {
+            tab,
+            space: destination,
+        },
+    );
+    assert!(matches!(
+        moved.outcome,
+        OperationOutcome::Applied | OperationOutcome::Deferred
+    ));
+    assert_eq!(current(&shell), source);
+    assert!(shell.item_in_scope(tab, profile, destination));
+    assert!(
+        !engine.calls()[before..].contains(&format!("forget-discarded {profile} {tab}")),
+        "a Space move erased the native state saved for this still-open tab"
+    );
+}
+
+#[test]
+fn moving_there_and_back_keeps_the_tabs_history_until_close() {
+    for sleep in [false, true] {
+        let (mut shell, engine, screen, _) = browsed();
+        let target = current(&shell);
+        let source = create(&mut shell, "Studio", SpaceLook::default());
+        let tab = active_id(&screen);
+        let middle = "https://www.wikipedia.org/about/";
+        for address in [
+            "https://www.wikipedia.org/",
+            middle,
+            "https://www.mozilla.org/",
+        ] {
+            navigate_and_commit(&mut shell, tab, address);
+        }
+        commit_url(&mut shell, tab, middle);
+        shell.handle(Command::Engine(EngineEvent::NavState {
+            id: tab,
+            can_go_back: true,
+            can_go_forward: true,
+        }));
+        if sleep {
+            shell.residency.warm_view_limit = 1;
+            shell.residency.live_view_pressure_limit = 1;
+        }
+        shell.handle(Command::Open);
+        navigate_and_commit(&mut shell, active_id(&screen), "https://example.com/");
+        if sleep {
+            let (candidate, probe) = first_probing_discard(&shell);
+            assert_eq!(candidate, tab);
+            acknowledge_safe_discard(&mut shell, tab, probe);
+            let resident = ItemId::generate();
+            assert!(shell.items.insert_tab(
+                resident,
+                Placement::Space {
+                    space: target,
+                    section: SpaceSection::Today
+                },
+            ));
+            assert!(shell
+                .items
+                .set_committed_url_str(resident, "https://example.com/"));
+        } else {
+            shell.handle(Command::Activate(tab));
+        }
+        assert_eq!(shell.items.tab(tab).unwrap().has_view(), !sleep);
+        let profile = shell.profile_of_item(tab).unwrap();
+        let forget = format!("forget-discarded {profile} {tab}");
+        let before = engine.calls().len();
+        for space in [target, source] {
+            let movement = if sleep {
+                SpaceCommand::MoveTab { tab, space }
+            } else {
+                SpaceCommand::MoveActive(space)
+            };
+            assert_ne!(
+                space_op(&mut shell, movement).outcome,
+                OperationOutcome::Rejected
+            );
+            let state = shell.items.tab(tab).unwrap();
+            assert_eq!(state.has_view(), !sleep);
+            assert_eq!(state.url.as_ref().map(url::Url::as_str), Some(middle));
+            assert!(state.can_go_back && state.can_go_forward);
+            assert!(state.desk.is_none() && state.desk_admission.is_none());
+            assert!(!engine.calls()[before..].contains(&forget));
+            space_op(&mut shell, SpaceCommand::Switch(space));
+        }
+        shell.handle(Command::Activate(tab));
+        assert!(shell.items.tab(tab).unwrap().has_view());
+        for (forward, call) in [(false, "back"), (true, "forward")] {
+            assert_ne!(
+                shell.operation_history(tab, forward).outcome,
+                OperationOutcome::Rejected
+            );
+            assert!(engine.calls()[before..].contains(&format!("{call} {tab}")));
+        }
+        shell.handle(Command::Close(tab));
+        assert!(shell.items.tab(tab).is_none());
+        assert!(engine.calls()[before..].contains(&forget));
+    }
+}
+
+#[test]
+fn refused_area_disposal_preserves_space_and_tabs() {
+    let (mut shell, engine, screen, store) = browsed();
+    let studio = create(&mut shell, "Studio", SpaceLook::default());
+    let tab = active_id(&screen);
+    store
+        .reject_area_disposal
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let before = engine.calls();
+    let result = space_op(
+        &mut shell,
+        SpaceCommand::Delete {
+            id: studio,
+            disposal: zephium_core::areas::AreaDisposal::Trash,
+        },
+    );
+    assert_eq!(result.outcome, OperationOutcome::Rejected);
+    assert_eq!(current(&shell), studio);
+    assert!(shell.items.get(tab).is_some());
+    assert_eq!(engine.calls(), before);
+}
+
+#[test]
+fn a_first_run_area_is_named_after_its_profile_never_generically() {
+    let (shell, _engine, _screen, _store) = browsed();
+    let space = shell.spaces.get(current(&shell)).unwrap();
+    let profile = shell.profiles.get(space.profile).unwrap();
+    assert_eq!(space.name, profile.name);
+    assert_ne!(space.name, "Area");
 }

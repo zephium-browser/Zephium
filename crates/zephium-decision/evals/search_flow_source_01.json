@@ -36,9 +36,9 @@
     ],
     "model": "gpt-5.6-luna",
     "provider": "open_ai",
-    "response_id": "resp_03d74bd5d54b1ee7006aa85861b34887d2ac7663d193145588",
+    "response_id": "resp_fixture_13",
     "response_model": "gpt-5.6-luna",
-    "search_call_id": "ws_03d74bd5d54b1ee7006aa85862f7dc87d2bf0f244c4e65b698",
+    "search_call_id": "ws_fixture_14",
     "version": 1
   }
 }

@@ -143,6 +143,10 @@ impl Robots {
         result.rules = std::mem::take(&mut groups[usize::from(specific)]);
         result
     }
+    pub fn allows_url(&self, url: &url::Url) -> bool {
+        self.allows(&url[url::Position::BeforePath..url::Position::AfterQuery])
+    }
+
     pub fn allows(&self, path: &str) -> bool {
         if path.len() > MAX_URL_BYTES
             || matches!(

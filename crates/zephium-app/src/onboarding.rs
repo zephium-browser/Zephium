@@ -6,6 +6,7 @@
 use zephium_core::ports::store::{ProfileDeletionLoad, SessionLoad, Store};
 
 const KEY: &str = "onboarding";
+const INTRO: &str = "notice.desk-intro";
 
 /// True on a clean first run, and on every launch after one until it is
 /// finished. The answer is recorded the first time it is worked out, so an
@@ -40,4 +41,19 @@ pub fn onboarding_due<S: Store + ?Sized>(store: &S) -> bool {
 /// Records onboarding as finished, so the next launch opens the browser.
 pub fn finish_onboarding<S: Store + ?Sized>(store: &S) -> bool {
     store.set_app_setting(KEY.into(), "done".into())
+}
+
+/// Records how this install first meets the desk.
+pub fn decide_desk_intro<S: Store + ?Sized>(store: &S, onboarding_first: bool, forced: bool) {
+    if forced || store.app_setting(INTRO).is_some() {
+        return;
+    }
+    let value = if onboarding_first {
+        "done"
+    } else if store.app_setting(KEY).as_deref() == Some("done") {
+        "pending"
+    } else {
+        return;
+    };
+    let _ = store.set_app_setting(INTRO.into(), value.into());
 }

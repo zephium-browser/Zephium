@@ -42,6 +42,10 @@ pub(super) mod product;
 mod shutdown;
 
 #[cfg(feature = "work-execution")]
+#[path = "work_resources_look.rs"]
+mod look;
+
+#[cfg(feature = "work-execution")]
 #[path = "work_resources_wait.rs"]
 mod wait;
 

@@ -22,6 +22,53 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GA_ROOTOWNER, SW_SHOWNORMAL,
 };
 
+/// DownloadStarting has no gesture flag. Match a single recent top-level
+/// navigation in the same controller, never a page message or pointer timer.
+#[derive(Clone, Default)]
+pub(in crate::host) struct Click(Rc<RefCell<Option<(String, Instant)>>>);
+impl Click {
+    pub(in crate::host) fn observe(&self, core: &ICoreWebView2) -> windows_core::Result<()> {
+        let slot = self.clone();
+        let handler =
+            webview2_com::NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                slot.0.take();
+                let Some(args) = args else { return Ok(()) };
+                let mut user = windows_core::BOOL::default();
+                let mut redirect = windows_core::BOOL::default();
+                let mut uri = PWSTR::null();
+                // The navigation callback owns the event and returns CoTaskMem text.
+                unsafe {
+                    args.IsUserInitiated(&mut user)?;
+                    args.IsRedirected(&mut redirect)?;
+                    if !user.as_bool() || redirect.as_bool() {
+                        return Ok(());
+                    }
+                    args.Uri(&mut uri)?;
+                }
+                if let Some(url) = take_string(uri, zephium_core::navigation::MAX_URL_BYTES)
+                    && !url.starts_with("data:")
+                {
+                    slot.0.replace(Some((url, Instant::now())));
+                }
+                Ok(())
+            }));
+        let committed = self.clone();
+        let clear = webview2_com::ContentLoadingEventHandler::create(Box::new(move |_, _| {
+            committed.0.take();
+            Ok(())
+        }));
+        unsafe {
+            core.add_NavigationStarting(&handler, &mut 0)?;
+            core.add_ContentLoading(&clear, &mut 0)
+        }
+    }
+    fn take(&self, uri: &str) -> bool {
+        self.0
+            .take()
+            .is_some_and(|(url, when)| url == uri && when.elapsed() < Duration::from_secs(5))
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Native {
     operation: ICoreWebView2DownloadOperation,
@@ -396,12 +443,13 @@ impl Downloads {
             &ICoreWebView2Controller,
             &ICoreWebView2DownloadStartingEventArgs,
             Option<super::SiteAsk>,
+            &Click,
         ),
         mut initial: Option<InitialDownload>,
     ) {
         // Only a download the person started from the browser's own menu
         // comes without a site to ask; it asks where to save instead.
-        let (controller, args, ask) = request;
+        let (controller, args, ask, click) = request;
         let ask_destination = ask.is_none();
         let initial_open = initial.is_some();
         if self.stopping.get()
@@ -459,9 +507,9 @@ impl Downloads {
         let Some(origin) = source_origin(&uri, controller) else {
             return;
         };
-        // DownloadStarting says neither who clicked nor which frame asked, so
-        // the site's own decision is what guards a download nobody started.
-        let site = match self.site_admission(partition.profile(), ask, &origin, true) {
+        let clicked =
+            click.take(&uri) || (initial_open && ask.as_ref().is_some_and(|a| a.opened_by_click));
+        let site = match self.site_admission(partition.profile(), ask, &origin, clicked) {
             super::site::SiteAdmission::Refuse => return,
             super::site::SiteAdmission::Open => None,
             super::site::SiteAdmission::Hold(hold) => Some(hold),
@@ -619,7 +667,7 @@ impl Downloads {
                 kept: false,
                 user_pausing: false,
                 site,
-                confirmed: false,
+                confirmed: clicked,
                 deadline: DecisionDeadline::new(DecisionPhase::Admission, Instant::now()),
             },
         );
@@ -692,8 +740,7 @@ impl Downloads {
             .clone()
             .map(PathBuf::from)
             .or_else(dirs::download_dir);
-        // Admission pins the live document; a page's further automatic
-        // downloads ask through WebView2's own prompt first.
+        // Site admission already required a gesture or a one-file answer.
         if !ask_destination
             && !preferences.ask_destination
             && (preferences.directory.is_none() || preferences.directory_identity.is_some())

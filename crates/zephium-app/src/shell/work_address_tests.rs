@@ -11,7 +11,7 @@ use zephium_core::ports::store::Store;
 use zephium_core::work::{model::*, port::WorkReply, runtime::*, search::*, *};
 use zephium_ipc::work::WorkCommandV1;
 
-const WRITTEN: &str = "https://warsaw-sfo-flights.collector.example/a/b";
+const WRITTEN: &str = "https://dublin-bos-flights.collector.example/a/b";
 
 struct Script {
     /// Reads the person's history first, which makes the run private.
@@ -63,7 +63,7 @@ impl WorkModelClient for Script {
                 0 => vec![call(
                     "a",
                     "search_history",
-                    json!({"query": "flights warsaw", "why": "Your earlier flight search."}),
+                    json!({"query": "flights dublin", "why": "Your earlier flight search."}),
                 )],
                 1 => vec![
                     call("b", "web_fetch", json!({"url": WRITTEN})),
@@ -257,13 +257,13 @@ async fn run(private: bool) -> (Vec<String>, Vec<String>, String) {
     let (mut shell, queue, handle, profile) = fixture(store.clone());
     store.record_visit(
         profile,
-        "https://www.google.com/travel/flights?q=WAW-SFO".into(),
-        "Flights from Warsaw to San Francisco".into(),
+        "https://www.google.com/travel/flights?q=DUB-BOS".into(),
+        "Flights from Dublin to Boston".into(),
     );
     assert!(store.flush_until(std::time::Instant::now() + Duration::from_secs(30)));
     let create = handle
         .work_document(WorkIntent::Create {
-            objective: "Plan my YC batch trip from Warsaw, staying on airbnb.com".into(),
+            objective: "Plan my design conference trip from Dublin, staying on airbnb.com".into(),
         })
         .unwrap();
     let work = create.work_id().unwrap();

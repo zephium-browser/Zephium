@@ -7,6 +7,7 @@ use std::{cell::RefCell, ffi::c_void, panic::AssertUnwindSafe, ptr::NonNull};
 use wry::WebViewExtMacOS;
 
 const LIMIT: usize = 80 * 1024;
+pub(super) const MAX_SIDE: usize = 480;
 
 #[link(name = "ImageIO", kind = "framework")]
 unsafe extern "C-unwind" {
@@ -29,6 +30,11 @@ unsafe extern "C-unwind" {
     fn CFRelease(value: *mut c_void);
 }
 
+struct Sink {
+    bytes: RefCell<Vec<u8>>,
+    limit: usize,
+}
+
 struct Destination(NonNull<c_void>);
 impl Drop for Destination {
     fn drop(&mut self) {
@@ -43,9 +49,10 @@ unsafe extern "C-unwind" fn write(
 ) -> usize {
     std::panic::catch_unwind(AssertUnwindSafe(|| {
         // ImageIO invokes this synchronously while encode owns the sink.
-        let sink = unsafe { &*(info.cast::<RefCell<Vec<u8>>>()) };
-        let mut sink = sink.borrow_mut();
-        if count > LIMIT.saturating_sub(sink.len()) {
+        let sink = unsafe { &*(info.cast::<Sink>()) };
+        let limit = sink.limit;
+        let mut sink = sink.bytes.borrow_mut();
+        if count > limit.saturating_sub(sink.len()) {
             return 0;
         }
         let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), count) };
@@ -58,22 +65,40 @@ unsafe extern "C-unwind" fn write(
 fn encode(cg: &CGImage) -> Option<Vec<u8>> {
     if CGImage::width(Some(cg)) == 0
         || CGImage::height(Some(cg)) == 0
-        || CGImage::width(Some(cg)).max(CGImage::height(Some(cg))) > 480
+        || CGImage::width(Some(cg)).max(CGImage::height(Some(cg))) > MAX_SIDE
     {
         return None;
     }
-    let sink = RefCell::new(Vec::new());
+    [0.8, 0.6, 0.35]
+        .into_iter()
+        .find_map(|quality| encode_image(cg, Some(quality)))
+}
+
+fn encode_image(cg: &CGImage, quality: Option<f64>) -> Option<Vec<u8>> {
+    let sink = Sink {
+        bytes: RefCell::new(Vec::new()),
+        limit: if quality.is_some() {
+            LIMIT
+        } else {
+            8 * 1024 * 1024
+        },
+    };
     let callbacks = CGDataConsumerCallbacks {
         putBytes: Some(write),
         releaseConsumer: None,
     };
     let consumer =
         unsafe { CGDataConsumer::new(std::ptr::from_ref(&sink).cast_mut().cast(), &callbacks) }?;
-    let kind = CFString::from_static_str("public.jpeg");
+    let kind = if quality.is_some() {
+        CFString::from_static_str("public.jpeg")
+    } else {
+        CFString::from_static_str("public.png")
+    };
     let destination = Destination(NonNull::new(unsafe {
         CGImageDestinationCreateWithDataConsumer(Some(&consumer), Some(&kind), 1, std::ptr::null())
     })?);
-    let quality = NSNumber::new_f64(0.8);
+    let lossless = quality.is_none();
+    let quality = NSNumber::new_f64(quality.unwrap_or(1.));
     let key = unsafe {
         &*(std::ptr::from_ref(kCGImageDestinationLossyCompressionQuality)
             .cast::<objc2_foundation::NSString>())
@@ -83,23 +108,48 @@ fn encode(cg: &CGImage) -> Option<Vec<u8>> {
         CGImageDestinationAddImage(
             destination.0.as_ptr(),
             Some(cg),
-            std::ptr::from_ref(&*properties).cast(),
+            if lossless {
+                std::ptr::null()
+            } else {
+                std::ptr::from_ref(&*properties).cast()
+            },
         );
     }
     let finalized = unsafe { CGImageDestinationFinalize(destination.0.as_ptr()) };
     drop(destination);
     drop(consumer);
-    let bytes = sink.into_inner();
+    let bytes = sink.bytes.into_inner();
     (finalized && !bytes.is_empty()).then_some(bytes)
 }
 
-pub(crate) fn capture(view: &wry::WebView, done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>) {
+pub(super) fn snapshot_width(size: objc2_foundation::NSSize, scale: f64) -> Option<f64> {
+    if ![size.width, size.height, scale]
+        .iter()
+        .all(|v| v.is_finite() && *v > 0.0)
+    {
+        return None;
+    }
+    // WebKit rounds the snapshot's dimensions to backing pixels.
+    let side = (MAX_SIDE - 2) as f64;
+    let fit = (side / (size.width.max(size.height) * scale)).min(1.0);
+    let pixels = (size.width * scale * fit).floor();
+    if pixels < 1.0 {
+        return None;
+    }
+    Some(pixels / scale)
+}
+
+pub(crate) fn capture(
+    view: &wry::WebView,
+    background: bool,
+    done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
+) {
     let Some(mtm) = MainThreadMarker::new() else {
         done(None);
         return;
     };
     let page = view.webview();
-    if page.window().is_none() || page.isHiddenOrHasHiddenAncestor() {
+    if !background && (page.window().is_none() || page.isHiddenOrHasHiddenAncestor()) {
         done(None);
         return;
     }
@@ -108,26 +158,59 @@ pub(crate) fn capture(view: &wry::WebView, done: Box<dyn FnOnce(Option<Vec<u8>>)
         .window()
         .map(|window| window.backingScaleFactor())
         .unwrap_or(1.0);
-    if ![bounds.size.width, bounds.size.height, scale]
-        .iter()
-        .all(|v| v.is_finite() && *v > 0.0)
-    {
+    let Some(width) = snapshot_width(bounds.size, scale) else {
         done(None);
         return;
-    }
-    let fit = (480.0 / (bounds.size.width.max(bounds.size.height) * scale)).min(1.0);
-    let pixels = (bounds.size.width * scale * fit).floor();
-    if pixels < 1.0 {
-        done(None);
-        return;
-    }
-    let width = NSNumber::new_f64(pixels / scale);
+    };
+    let width = NSNumber::new_f64(width);
     let configuration = unsafe { WKSnapshotConfiguration::new(mtm) };
     unsafe {
         configuration.setRect(bounds);
         configuration.setSnapshotWidth(Some(&width));
+        configuration.setAfterScreenUpdates(!background);
+    }
+    snapshot(&page, &configuration, done, encode);
+}
+
+#[cfg(feature = "agentic-browser")]
+pub(crate) fn capture_piece(
+    view: &wry::WebView,
+    clip: crate::workflow::Clip,
+    done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
+) {
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    let Some(mtm) = MainThreadMarker::new() else {
+        return done(None);
+    };
+    let page = view.webview();
+    let bounds = page.bounds();
+    let ratio = bounds.size.width / clip.viewport;
+    let scale = page.window().map_or(1., |w| w.backingScaleFactor());
+    let rect = NSRect::new(
+        NSPoint::new(clip.x * ratio, clip.y * ratio),
+        NSSize::new(clip.width * ratio, clip.height * ratio),
+    );
+    if !(0.1..=10.).contains(&ratio)
+        || rect.origin.y + rect.size.height > bounds.size.height + 0.5
+        || rect.size.width * rect.size.height * scale * scale > 16_000_000.
+    {
+        return done(None);
+    }
+    // SAFETY: the retained view and configuration stay on the main thread.
+    let configuration = unsafe { WKSnapshotConfiguration::new(mtm) };
+    unsafe {
+        configuration.setRect(rect);
         configuration.setAfterScreenUpdates(false);
     }
+    snapshot(&page, &configuration, done, |cg| encode_image(cg, None));
+}
+
+fn snapshot(
+    page: &objc2_web_kit::WKWebView,
+    configuration: &WKSnapshotConfiguration,
+    done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
+    encoder: fn(&CGImage) -> Option<Vec<u8>>,
+) {
     let pending = std::rc::Rc::new(RefCell::new(Some(done)));
     let completed = pending.clone();
     let callback = block2::RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
@@ -148,19 +231,18 @@ pub(crate) fn capture(view: &wry::WebView, done: Box<dyn FnOnce(Option<Vec<u8>>)
         ))
         .exec_async(move || {
             let bytes =
-                std::panic::catch_unwind(AssertUnwindSafe(|| cg.as_deref().and_then(encode)))
+                std::panic::catch_unwind(AssertUnwindSafe(|| cg.as_deref().and_then(encoder)))
                     .ok()
                     .flatten();
             done(bytes);
         });
     });
     if objc2::exception::catch(AssertUnwindSafe(|| unsafe {
-        page.takeSnapshotWithConfiguration_completionHandler(Some(&configuration), &callback);
+        page.takeSnapshotWithConfiguration_completionHandler(Some(configuration), &callback);
     }))
     .is_err()
+        && let Some(done) = pending.borrow_mut().take()
     {
-        if let Some(done) = pending.borrow_mut().take() {
-            done(None);
-        }
+        done(None);
     }
 }

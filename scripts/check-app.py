@@ -1,0 +1,194 @@
+"""Supervise just this throwaway shell. No desktop automation or screen capture."""
+import ctypes
+import datetime
+import http.server
+import os
+from pathlib import Path
+import re
+import subprocess
+import threading
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+SITE = b"""<!doctype html><meta charset=utf-8><title>Field notes</title>
+<style>
+body{background:#e5efeb;color:#153a34;font:20px system-ui;margin:0}
+main{padding:48px; background:#174c42;color:white;min-height:220px}
+h1{font:64px Georgia;margin:30px 0 16px}
+a,button{position:absolute;left:40px;width:230px;height:48px;background:white;
+color:#174c42;border:0;border-radius:8px;font:18px/48px system-ui;text-align:center}
+</style><main><small>FIELD NOTES &nbsp; / &nbsp; ISSUE 08</small>
+<h1>Along the coast</h1>Photographs and observations from a summer walk.</main>
+<a style="top:200px" href="/link" target="_blank">Read the journal</a>
+<button style="top:260px" onclick="window.open('/window')">Open the map</button>
+<button style="top:320px" onclick="document.title=confirm('Keep this walk?')?'Kept':'Discarded'">Keep walk</button>
+<button style="top:380px" onclick="document.title=prompt('Name this walk','Cliffs')??'Skipped'">Name walk</button>"""
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.path != "/v1/search" or not 0 < length <= 8192:
+            self.send_error(400)
+            return
+        self.rfile.read(length)
+        data = (ROOT / "crates/zephium-search/examples/recordings/everything.sse").read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        title = {"/link": "Coastal journal", "/window": "Walking map"}.get(self.path)
+        if title:
+            data = SITE.split(b"<a ")[0].replace(b"Field notes", title.encode()).replace(
+                b"Along the coast", title.encode())
+        elif self.path in ("/a7c-ii", "/a7-iii") and "Cookie" not in self.headers:
+            body = ("A7C II | price: 2199 USD | resolution: 33 MP" if self.path == "/a7c-ii"
+                    else "A7 III | price: 1499 USD | resolution: 24 MP")
+            data = (f'<main><p>product: {body} | body only</p><label>'
+                    '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
+        elif self.path == "/workflow":
+            data = SITE.split(b"<h1>")[0] + b"""
+            <h1 id="walks" style="position:absolute;left:40px;top:80px;margin:0;
+            width:360px;height:60px;font-size:32px">Coastal walks</h1></main>
+            <a style="top:260px" href="/journal.txt" download>Save journal</a>"""
+        elif self.path == "/journal.txt":
+            data = b"Coastal walks"
+            self.send_response(200)
+            self.send_header("Content-Disposition", 'attachment; filename="journal.txt"')
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        elif self.path == "/":
+            data = SITE
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def memory(process):
+    if os.name == "nt":
+        class Counters(ctypes.Structure):
+            _fields_ = [("size", ctypes.c_uint32), ("faults", ctypes.c_uint32),
+                        ("peak", ctypes.c_size_t), ("working", ctypes.c_size_t),
+                        ("rest", ctypes.c_size_t * 6)]
+        counters = Counters()
+        if not ctypes.windll.psapi.GetProcessMemoryInfo(
+                ctypes.c_void_p(int(process._handle)), ctypes.byref(counters), ctypes.sizeof(counters)):
+            raise OSError("Working set unavailable")
+        return counters.working / 1048576
+    return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(process.pid)])) / 1024
+
+
+def report(out, log, status, samples):
+    failures, passes, errors = [], [], []
+    elapsed = "missing"
+    for line in log.splitlines():
+        if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}", line):
+            (passes if line.startswith("PASS ") else failures).append(line[5:])
+        elif line.startswith("PAGE_MS ") and line[8:].isdigit():
+            elapsed = line[8:] + " ms"
+        elif any(s in line.lower() for s in ("error", "failed", "refused", "panic", "unavailable", "incomplete", "cannot", "could not", "no longer waits")):
+            # Keep diagnostics categorical. Never persist URLs, paths or arbitrary site text.
+            errors.append(next((term for term in ("panic", "shutdown", "cleanup", "workspace", "policy", "page", "window", "profile") if term in line.lower()), "other"))
+    if status != 0:
+        failures.append(f"process exit {status}")
+    for required in ("clean quit", "journey complete", "Today", "not set up", "agent refused",
+                     "agent allowed", "agent paused", "agent replay", "budget changed", "opening rewritten",
+                     "recording", "grab preview", "workflow review", "workflow saved", "workflow run",
+                     "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map"):
+        if required not in passes and required not in failures:
+            failures.append(f"missing {required}")
+    if len(samples) != 2 or elapsed == "missing":
+        failures.append("missing measurements")
+    if errors:
+        failures.append(f"{len(errors)} diagnostics ({', '.join(sorted(set(errors)))})")
+    pictures = sorted(out.glob("*.png"))
+    if not pictures:
+        failures.append("no pictures")
+    pairs = {}
+    for picture in pictures:
+        name, _, theme = picture.stem.rpartition("-")
+        with picture.open("rb") as stream:
+            header = stream.read(24)
+        if (header[:8] != b"\x89PNG\r\n\x1a\n" or int.from_bytes(header[16:20], "big") != 1500
+                or not int.from_bytes(header[20:24], "big")):
+            failures.append(f"invalid picture {picture.stem}")
+            continue
+        pairs.setdefault(name, {})[theme] = picture.name
+    if any(set(pair) != {"light", "dark"} for pair in pairs.values()):
+        failures.append("incomplete light and dark pair")
+    lines = ["# " + ("Failed" if failures else "Passed")]
+    lines.extend("- " + name for name in failures[:10])
+    if len(failures) > 10:
+        lines.append(f"- Plus {len(failures) - 10} more failures")
+    lines.extend([f"{len(passes)} passed, {len(failures)} failures, {len(pictures)} pictures",
+                  "Shell RSS " + ", ".join(f"{s}s {samples[s]:.1f} MiB" if s in samples else f"{s}s missing" for s in (5, 60)),
+                  f"Address to presented page {elapsed}",
+                  "## Review"])
+    for name, pair in sorted(pairs.items()):
+        links = " · ".join(f"[{theme}]({pair[theme]})" for theme in ("light", "dark") if theme in pair)
+        lines.append(f"- {name}  {links}")
+    (out / "result.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(out / "result.md")
+    return int(bool(failures))
+
+
+def main():
+    common = subprocess.check_output(["git", "rev-parse", "--git-common-dir"], text=True).strip()
+    out = Path(common).resolve().parent / ".claude/plans/zephium-2/build/checks" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    out.mkdir(mode=0o700, parents=True)
+    samples = {}
+    binary = ROOT / "target/debug" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        env = dict(os.environ, ZEPHIUM_CHECK_PORT=str(site.server_port), ZEPHIUM_CHECK_OUT=str(out))
+        env.pop("ZEPHIUM_MODEL_ORIGIN", None)
+        env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
+        started = time.monotonic()
+        with subprocess.Popen([binary, "--temporary", "--check-app"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as app:
+            log = []
+            def drain():
+                for raw in app.stdout:
+                    if len(log) < 4096:
+                        log.append(raw[:512].decode(errors="replace"))
+            reader = threading.Thread(target=drain, daemon=True)
+            reader.start()
+            try:
+                for second in (5, 60, 420):
+                    try:
+                        app.wait(timeout=max(0, started + second - time.monotonic()))
+                        break
+                    except subprocess.TimeoutExpired:
+                        if second == 420:
+                            log.append("FAIL timeout\n")
+                        else:
+                            try:
+                                samples[second] = memory(app)
+                            except (OSError, ValueError, subprocess.SubprocessError):
+                                pass
+            finally:
+                if app.poll() is None:
+                    app.kill()
+                app.wait()
+                reader.join(timeout=3)
+                site.shutdown()
+    return report(out, "".join(log), app.returncode, samples)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

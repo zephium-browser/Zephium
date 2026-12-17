@@ -24,17 +24,17 @@ fn every_kind_round_trips_its_wire_shape() {
     let shapes = [
         json!({"kind":"reply","headline":"128 PLN","text":"At today's rate, **30 EUR** is about 128 PLN.",
             "figures":[{"label":"Rate","value":"4.27","note":"ECB, 28 Sep"}],"points":["Cards add about 2%"]}),
-        json!({"kind":"picks","facet":"flight","items":[{"name":"LOT LO 3","subtitle":"Direct",
+        json!({"kind":"picks","facet":"flight","items":[{"name":"Example Air EA 51","subtitle":"Direct",
             "price":{"display":"$1,240 return","amount":"1240","currency":"USD","was":"$1,480"},
             "facts":[{"label":"Bags","value":"1 checked","kind":"yes"}],
             "rating":{"value":"4.5","max":5,"count":120},"why":"Only direct flight","tags":["direct"],
-            "recommended":true,"route":{"from":"WAW","to":"SFO","depart":"10:05","arrive":"13:40",
-            "duration":"12h 35m","stops":0,"carrier":"LOT","carrier_host":"lot.com"},"source":0}]}),
-        json!({"kind":"plan","steps":[{"when":"Mon 6 Jan","date":"2027-01-04","title":"Fly WAW to SFO","kind":"travel",
-            "cost":"$1,240","place":"SFO","pick":{"artifact":"01J00000000000000000000000","index":0}}],
+            "recommended":true,"route":{"from":"DUB","to":"BOS","depart":"10:05","arrive":"13:40",
+            "duration":"12h 35m","stops":0,"carrier":"Example Air","carrier_host":"airline.example.com"},"source":0}]}),
+        json!({"kind":"plan","steps":[{"when":"Thu 12 Sep","date":"2030-09-12","title":"Fly DUB to BOS","kind":"travel",
+            "cost":"$1,240","place":"BOS","pick":{"artifact":"01J00000000000000000000000","index":0}}],
             "total":{"label":"Total","value":"$4,380"},"checkable":true}),
-        json!({"kind":"list","style":"messages","items":[{"title":"Reply to Ana about the deck",
-            "due":"Today","priority":"high","from":{"host":"slack.com","app":"Slack","who":"Ana",
+        json!({"kind":"list","style":"messages","items":[{"title":"Reply to Casey about the deck",
+            "due":"Today","priority":"high","from":{"host":"slack.com","app":"Slack","who":"Casey",
             "when":"09:12","quote":"Can you look at the deck?","url":"https://app.slack.com/client/T1/C2"}}]}),
         json!({"kind":"sheet","columns":[{"label":"Provider","kind":"entity"},
             {"label":"Price","kind":"money","currency":"USD","best":"min"},
@@ -48,11 +48,11 @@ fn every_kind_round_trips_its_wire_shape() {
         json!({"kind":"diff","path":"src/lib.rs","language":"rust","summary":"Guard the empty case",
             "hunks":[{"old_start":10,"new_start":10,"lines":[{"op":"ctx","text":"fn f() {"},
             {"op":"del","text":"    x.unwrap()"},{"op":"add","text":"    x.unwrap_or_default()"}]}]}),
-        json!({"kind":"draft","destination":"email","to":"ana@example.com","subject":"The deck",
-            "body":"Hi Ana,\n\nThe deck looks good. See [the notes](https://example.com/notes).",
+        json!({"kind":"draft","destination":"email","to":"casey@example.com","subject":"The deck",
+            "body":"Hi Casey,\n\nThe deck looks good. See [the notes](https://example.com/notes).",
             "target_url":"https://mail.google.com/"}),
-        json!({"kind":"project","name":"Lunios","summary":"A Tauri desktop app with a SvelteKit front end",
-            "root":"/Users/ana/Dev/Lunios",
+        json!({"kind":"project","name":"Pebble Notes","summary":"A Tauri desktop app with a SvelteKit front end",
+            "root":"/Users/sample/Dev/Pebble Notes",
             "stack":[{"name":"SvelteKit","version":"2.8","role":"Frontend","host":"svelte.dev","manifest":"package.json"},
             {"name":"Tauri","version":"2","role":"Desktop shell","host":"tauri.app","manifest":"src-tauri/Cargo.toml"}],
             "tree":[{"path":"src","kind":"folder"},{"path":"src/routes","kind":"folder","more":3},
@@ -61,12 +61,12 @@ fn every_kind_round_trips_its_wire_shape() {
             "git":{"branch":"main","changed":2,"ahead":1}}),
         json!({"kind":"media","medium":"video","url":"https://www.youtube.com/watch?v=abc","title":"Lecture 1",
             "provider":"youtube","poster":"https://i.ytimg.com/vi/abc/hqdefault.jpg","duration":"1:12:03","start_secs":30}),
-        json!({"kind":"subject","noun":"Pull request","reference":"crynta/terax#1337",
-            "title":"feat(explorer): support pasting files from OS clipboard",
-            "state":{"label":"Open","tone":"active"},"people":[{"label":"Author","value":"drunkardleo-10"}],
+        json!({"kind":"subject","noun":"Pull request","reference":"sample/desktop#24",
+            "title":"feat(notes): add export to text",
+            "state":{"label":"Open","tone":"active"},"people":[{"label":"Author","value":"sample-author"}],
             "facts":[{"label":"Changed files","value":"6"},{"label":"Checks","value":"Passing"}],
-            "labels":["enhancement"],"summary":"Adds pasting files from the **OS clipboard** with Cmd+V.",
-            "url":"https://github.com/crynta/terax/pull/1337"}),
+            "labels":["enhancement"],"summary":"Exports a note as **plain text**.",
+            "url":"https://forge.example.com/sample/desktop/pull/24"}),
     ];
     for shape in &shapes {
         let parsed = data(shape.clone());
@@ -578,7 +578,7 @@ fn a_connection_call_is_a_settled_step_with_closed_fields() {
 #[test]
 fn a_project_keeps_its_tree_shallow_and_ordered() {
     let project = |tree: serde_json::Value| {
-        json!({"kind":"project","name":"Lunios","summary":"A Tauri app","root":"/Users/ana/Dev/Lunios",
+        json!({"kind":"project","name":"Pebble Notes","summary":"A Tauri app","root":"/Users/sample/Dev/Pebble Notes",
             "tree": tree})
     };
     assert_eq!(
@@ -601,7 +601,7 @@ fn a_project_keeps_its_tree_shallow_and_ordered() {
         assert_eq!(field(project(broken)), Some(F::ProjectTree));
     }
     let mut relative_root = project(json!([{"path":"src","kind":"folder"}]));
-    relative_root["root"] = json!("Dev/Lunios");
+    relative_root["root"] = json!("Dev/Pebble Notes");
     assert_eq!(field(relative_root), Some(F::ProjectRoot));
     let mut twice = project(json!([{"path":"src","kind":"folder"}]));
     twice["stack"] = json!([{"name":"Rust"},{"name":"rust"}]);
@@ -660,7 +660,7 @@ fn a_part_needs_something_only_once_it_cannot_go_on() {
             host: "https://state.gov/check?token=private".into(),
         },
         WorkPartNeedV1::AllowFolder {
-            path: "Dev/Lunios".into(),
+            path: "Dev/Pebble Notes".into(),
         },
         WorkPartNeedV1::UseConnection {
             connection: String::new(),
@@ -676,13 +676,13 @@ fn a_part_needs_something_only_once_it_cannot_go_on() {
     let wire = serde_json::to_value(with(
         WorkPartStateV1::Failed,
         WorkPartNeedV1::AllowFolder {
-            path: "/Users/ana/Dev/Lunios".into(),
+            path: "/Users/sample/Dev/Pebble Notes".into(),
         },
     ))
     .unwrap();
     assert_eq!(
         wire["need"],
-        json!({"kind": "allow_folder", "path": "/Users/ana/Dev/Lunios"})
+        json!({"kind": "allow_folder", "path": "/Users/sample/Dev/Pebble Notes"})
     );
     let read = serde_json::to_value(with(
         WorkPartStateV1::Failed,
@@ -705,7 +705,7 @@ fn a_folder_question_names_its_folder() {
         id: 1.into(),
         turn: 1,
         kind: WorkStepKindV1::Ask {
-            prompt: "Read Lunios?".into(),
+            prompt: "Read Pebble Notes?".into(),
             options: vec!["Allow for this work".into(), "Not now".into()],
             answer: None,
             purpose: Some(WorkAskPurposeV1::Folder),
@@ -724,14 +724,14 @@ fn a_folder_question_names_its_folder() {
         folder: Some(path.into()),
         ..Default::default()
     };
-    assert!(ask(Some(folder("/Users/ana/Dev/Lunios")))
+    assert!(ask(Some(folder("/Users/sample/Dev/Pebble Notes")))
         .validate()
         .is_ok());
     assert!(ask(None).validate().is_err());
     assert!(ask(Some(WorkLocalStepV1::default())).validate().is_ok());
     assert!(WorkPartNeedV1::ChooseFolder.validate().is_ok());
-    assert!(ask(Some(folder("Dev/Lunios"))).validate().is_err());
-    let mut question = ask(Some(folder("/Users/ana/Dev/Lunios")));
+    assert!(ask(Some(folder("Dev/Pebble Notes"))).validate().is_err());
+    let mut question = ask(Some(folder("/Users/sample/Dev/Pebble Notes")));
     question.kind = WorkStepKindV1::Ask {
         prompt: "Which dates?".into(),
         options: vec![],
@@ -749,6 +749,8 @@ fn a_first_run_names_its_work_from_its_finish() {
         id: 9.into(),
         turn: 2,
         kind: WorkStepKindV1::Finish {
+            budget_ended: false,
+            answered: false,
             followups: vec![],
             title: title.map(str::to_owned),
         },
@@ -763,21 +765,21 @@ fn a_first_run_names_its_work_from_its_finish() {
         part: None,
     };
     for refused in [
-        "Plan a trip from Warsaw to San Francisco",
-        " YC trip",
+        "Plan a trip from Dublin to Boston",
+        " Conference trip",
         "",
         "A name that runs well past forty-eight characters",
     ] {
         assert!(finish(Some(refused)).validate().is_err(), "{refused}");
     }
-    fact.steps.push(finish(Some("YC trip from Warsaw")));
+    fact.steps.push(finish(Some("Conference trip from Dublin")));
     assert!(fact.validate(&plan, revision).is_err());
     fact.refresh_accounts();
-    assert_eq!(fact.title.as_deref(), Some("YC trip from Warsaw"));
+    assert_eq!(fact.title.as_deref(), Some("Conference trip from Dublin"));
     fact.validate(&plan, revision).unwrap();
     let wire = serde_json::to_value(&fact).unwrap();
-    assert_eq!(wire["title"], "YC trip from Warsaw");
-    assert_eq!(wire["steps"][0]["kind"]["title"], "YC trip from Warsaw");
+    assert_eq!(wire["title"], "Conference trip from Dublin");
+    assert_eq!(wire["steps"][0]["kind"]["title"], "Conference trip from Dublin");
     let (_, mut unnamed, _) = lead_execution();
     unnamed.steps.push(finish(None));
     unnamed.refresh_accounts();

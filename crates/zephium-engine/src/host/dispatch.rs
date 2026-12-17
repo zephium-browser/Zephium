@@ -428,6 +428,8 @@ pub(crate) fn install(
             content_rule_cache,
             #[cfg(target_os = "windows")]
             private_runtime,
+            #[cfg(feature="agentic-browser")]
+            public_cards:None,
             views: HashMap::new(),
             #[cfg(all(
                 feature = "agentic-browser",
@@ -493,6 +495,7 @@ pub(crate) fn install(
             #[cfg(not(target_os = "windows"))]
             content_rule_cache_gc_removed_in_cycle: false,
             spare: None,
+            panels:None,
             memory_pressure: zephium_core::ports::engine::MemoryPressure::Normal,
             #[cfg(target_os = "macos")]
             discarded_states: HashMap::new(),
@@ -513,6 +516,8 @@ pub(crate) fn install(
             #[cfg(target_os = "macos")]
             next_fullscreen_retirement: 0,
             stages: HashMap::new(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            chrome: Default::default(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             window_parents: HashMap::new(),
             native_terminal_failure,
@@ -647,7 +652,24 @@ pub(super) fn try_open_native_tab(
     })
 }
 
-/// Synchronous: a key monitor must answer whether it consumed the event.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn stage_screen_bounds(
+    window: zephium_core::ids::WindowId,
+) -> Option<zephium_core::geometry::Rect> {
+    if HOST_SEALED.with(Cell::get) {
+        return None;
+    }
+    let stage = HOST.with(|slot| {
+        slot.try_borrow()
+            .ok()?
+            .as_ref()?
+            .stages
+            .get(&window)
+            .cloned()
+    })?;
+    stage.screen_bounds()
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn try_perform_extension_command(event: &objc2_app_kit::NSEvent) -> bool {
     if HOST_SEALED.with(Cell::get) || HOST_INSTALLING.with(Cell::get) {
@@ -1429,7 +1451,7 @@ where
                 }
                 if !accepted
                     && PENDING_OVERFLOW_LOGS_REMAINING
-                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                             value.checked_sub(1)
                         })
                         .is_ok()

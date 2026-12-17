@@ -724,6 +724,8 @@ impl ReadMediaAssociation {
 
 /// Bounded borrowed readable projection of one exact semantic observation.
 pub struct SemanticReadResult<'a> {
+    pub(crate) snapshot_main_roots: usize,
+    pub(crate) property_cards: Vec<crate::semantic::SemanticNodeKey>,
     observed_images: usize,
     eligible_image_geometry: usize,
     media: Vec<ReadMediaAssociation>,
@@ -964,7 +966,7 @@ impl<'a> SemanticReadResult<'a> {
             })
             .collect();
         candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.area));
-        candidates
+        let mut images: Vec<_> = candidates
             .into_iter()
             .flat_map(|association| {
                 self.fragments.iter().copied().filter(move |fragment| {
@@ -973,7 +975,49 @@ impl<'a> SemanticReadResult<'a> {
                         && fragment.provenance().reference() == association.media.reference()
                 })
             })
-            .collect()
+            .collect();
+        if let Some(name) = identity.first().and_then(|id| self.fragment(*id)) {
+            if name
+                .record_root()
+                .is_some_and(|root| self.property_cards.contains(&root))
+                && name.provenance().frame().frame() == crate::FrameId::MAIN
+            {
+                let card_image = |fragment: &SemanticReadFragment<'_>| {
+                    fragment.record_root() == name.record_root()
+                        && fragment.provenance().frame() == name.provenance().frame()
+                        && fragment.provenance().snapshot() == name.provenance().snapshot()
+                        && fragment.provenance().observation() == name.provenance().observation()
+                        && fragment.field() == SemanticReadField::ImageSource
+                        && fragment.provenance().sensitivity() == SemanticSensitivity::Public
+                };
+                let primary = self
+                    .fragments
+                    .iter()
+                    .copied()
+                    .filter(card_image)
+                    .find(|image| {
+                        self.fragments.iter().any(|label| {
+                            label.provenance() == image.provenance()
+                                && label.field() == SemanticReadField::AccessibleName
+                                && label.verbatim_text() == Some("Property photo")
+                        })
+                    });
+                if let Some(primary) = primary {
+                    return vec![primary];
+                }
+                images.retain(card_image);
+                images.truncate(1);
+                if images.is_empty() {
+                    let mut structural = self.fragments.iter().copied().filter(card_image);
+                    if let Some(first) = structural.next() {
+                        if structural.all(|other| other.content() == first.content()) {
+                            images.push(first);
+                        }
+                    }
+                }
+            }
+        }
+        images
     }
 
     /// The ceilings this read was projected under.
@@ -1493,6 +1537,8 @@ fn validate_authority(
 }
 
 struct SemanticReadBuilder<'a> {
+    property_cards: Vec<crate::semantic::SemanticNodeKey>,
+    property_base: std::collections::BTreeSet<SemanticReferenceId>,
     record_roots: std::collections::BTreeMap<(u64, u64), crate::semantic::SemanticNodeKey>,
     facts_priority: bool,
     url_sources: u8,
@@ -1513,18 +1559,54 @@ impl<'a> SemanticReadBuilder<'a> {
         roles: SemanticReadRoleSelection,
     ) -> Self {
         let mut record_roots = std::collections::BTreeMap::new();
+        let mut property_cards = Vec::new();
+        let mut property_base = std::collections::BTreeSet::new();
         for frame in observation.frames() {
+            let booking = frame.frame().frame() == crate::FrameId::MAIN
+                && frame
+                    .frame()
+                    .origin()
+                    .as_url()
+                    .domain()
+                    .is_some_and(|host| host == "booking.com" || host.ends_with(".booking.com"));
             for (node, root) in frame
                 .nodes()
                 .iter()
                 .zip(crate::semantic_record::roots(frame))
             {
                 if let Some(root) = root {
+                    if frame.frame().frame() == crate::FrameId::MAIN
+                        && node.sensitivity() == SemanticSensitivity::Public
+                    {
+                        let marked = root == node.key()
+                            && node.role() == SemanticRole::ListItem
+                            && node.name().is_some_and(|s| s.as_str() == "Property card");
+                        let property_link = node.link_destination().is_some_and(|dest| {
+                            dest.as_url().origin() == frame.frame().origin().as_url().origin()
+                                && dest.as_url().path().starts_with("/hotel/")
+                        });
+                        if (marked || booking && property_link) && !property_cards.contains(&root) {
+                            property_cards.push(root);
+                        }
+                        if (booking || property_cards.contains(&root))
+                            && (node.name().is_some_and(|s| {
+                                matches!(s.as_str(), "Property title" | "Displayed price")
+                            }) || node.role() == SemanticRole::Heading
+                                || node.role() == SemanticRole::Link
+                                    && node.name().is_some_and(|s| {
+                                        s.as_str().ends_with("Opens in new window")
+                                    }))
+                        {
+                            property_base.insert(node.reference());
+                        }
+                    }
                     record_roots.insert((frame.frame().frame().get(), node.key().get()), root);
                 }
             }
         }
         Self {
+            property_cards,
+            property_base,
             record_roots,
             facts_priority: false,
             url_sources: 0,
@@ -1872,9 +1954,16 @@ impl<'a> SemanticReadBuilder<'a> {
                     // A fact read keeps actual prose and sidebar metadata over
                     // a preceding directory of links. Catalogs keep their URLs.
                     if self.facts_priority {
-                        (fragment.rank, fragment.region, *index)
+                        (false, fragment.rank, fragment.region, *index)
                     } else {
-                        (fragment.region, fragment.rank, *index)
+                        (
+                            !self
+                                .property_base
+                                .contains(&fragment.provenance().reference()),
+                            fragment.region,
+                            fragment.rank,
+                            *index,
+                        )
                     }
                 })
                 .map(|(index, _)| index)
@@ -1953,6 +2042,14 @@ impl<'a> SemanticReadBuilder<'a> {
             .take(crate::MAX_SEMANTIC_MEDIA)
             .collect();
         SemanticReadResult {
+            snapshot_main_roots: self
+                .record_roots
+                .iter()
+                .filter(|((frame, _), _)| *frame == crate::FrameId::MAIN.get())
+                .map(|(_, root)| root)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            property_cards: self.property_cards,
             budget: self.budget,
             eligible_image_geometry: self
                 .observation

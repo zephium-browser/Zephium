@@ -46,11 +46,14 @@ impl OpenAiWorkSynthesizer {
         input: &WorkSynthesisDisclosure,
         trace: Option<WorkSynthesisTrace>,
     ) -> Result<WorkSynthesisResult, WorkSynthesisError> {
-        #[cfg(not(feature = "probe-harness"))]
-        let _ = trace;
+        let boundary = trace.map_or_else(crate::PageDataBoundary::fresh, |trace| {
+            crate::PageDataBoundary::for_run(trace.execution.bytes())
+        });
         let limits = input.limits();
-        let context = serde_json::to_value(input.context())
+        let mut context = serde_json::to_value(input.context())
             .map_err(|_| WorkSynthesisError::NotDispatched(WorkError::Invalid))?;
+        bound_evidence(&mut context, &boundary, &["context", "sources", "evidence"])
+            .map_err(map_error)?;
         let body = self
             .planner
             .structured_request(context, INSTRUCTIONS, "work_synthesis", schema())

@@ -1,5 +1,22 @@
 use super::*;
 use zephium_core::ids::ProfileId;
+fn adopt(db: &mut Connection) {
+    use zephium_core::ports::store::*;
+    assert!(matches!(
+        areas::run(
+            db,
+            SystemStoreCall::Adopt {
+                first: 1.into(),
+                areas: vec![1.into()]
+            }
+        )
+        .unwrap(),
+        SystemStoreReply::Applied
+    ));
+}
+fn rows(page: &TaskPage) -> Vec<&TaskRow> {
+    page.sections.iter().flat_map(|s| &s.rows).collect()
+}
 fn task() -> ResourceDraft {
     ResourceDraft {
         title: "Research a topic".into(),
@@ -10,9 +27,15 @@ fn task() -> ResourceDraft {
             completed: false,
             due_date: Some("2028-02-29".into()),
             due_time: None,
-            status: TaskStatus::Open,
-            assignee: TaskActor::User,
-            origin: TaskActor::User,
+            status: TaskState::Ready,
+            owner: TaskOwner::You,
+            area: Some(1.into()),
+            project: None,
+            agent: None,
+            repeat: None,
+            reminders: vec![],
+            next_action: None,
+            origin: TaskOrigin::You,
             context: None,
             sort_key: None,
             work: None,
@@ -148,7 +171,9 @@ fn unknown_profiles_and_cross_profile_links_fail_closed() {
         }
     ));
     hub.registry.insert(a);
+    hub.session_scopes.insert((a, 1.into()));
     hub.registry.insert(b);
+    hub.session_scopes.insert((b, 2.into()));
     let record = applied(hub.resource_call(a, call));
     assert!(matches!(
         hub.resource_call(
@@ -180,6 +205,7 @@ fn acknowledged_updates_still_cannot_reapply_an_old_revision() {
     let mut hub = Hub::in_memory().unwrap();
     let profile = ProfileId::from(1);
     hub.registry.insert(profile);
+    hub.session_scopes.insert((profile, 1.into()));
     let create = command("create", ResourceIntent::Create { draft: task() });
     let first = applied(hub.resource_call(
         profile,
@@ -243,15 +269,10 @@ fn schema28_widens_resource_kinds_and_keeps_receipts_joined() {
     let mut conn = Connection::open(&path).unwrap();
     configure(&conn).unwrap();
     migrations::apply(&mut conn, &migrations::PROFILE[..30]).unwrap();
-    let create = command("create", ResourceIntent::Create { draft: task() });
-    let first = applied(mutate(&mut conn, ProfileId::from(1), create.clone()).unwrap());
-    let bytes_before: i64 = conn
-        .query_row(
-            "SELECT bytes FROM user_resource_usage WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let id = ResourceId::generate().to_string();
+    let body = r#"{"title":"Old task","pinned":false,"content":{"kind":"task","description":"","completed":false,"status":"open","due_date":null},"related":[]}"#;
+    conn.execute("INSERT INTO user_resources(id,kind,revision,title,completed,pinned,trashed,created_at,updated_at,body,search_text,status) VALUES(?1,'task',1,'Old task',0,0,0,1,1,?2,'old task','open')",params![id,body]).unwrap();
+    conn.execute("INSERT INTO user_resource_receipts(request_id,digest,resource_id,revision,retained) VALUES('old-create',zeroblob(32),?1,1,1)",[&id]).unwrap();
     migrations::apply(&mut conn, migrations::PROFILE).unwrap();
     assert!(migrations::apply(&mut conn, &migrations::PROFILE[..30]).is_err());
     conn.execute(
@@ -274,17 +295,25 @@ fn schema28_widens_resource_kinds_and_keeps_receipts_joined() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(bytes_before, bytes_after);
+    assert_eq!(
+        bytes_after,
+        conn.query_row(
+            "SELECT sum(length(CAST(body AS BLOB))) FROM user_resources",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap()
+    );
     let joined: i64 = conn
         .query_row(
             "SELECT count(*) FROM user_resource_receipts r JOIN user_resources u ON u.id=r.resource_id WHERE r.request_id=?1",
-            [&create.request_id],
+            ["old-create"],
             |r| r.get(0),
         )
         .unwrap();
     assert_eq!(joined, 1);
-    let replay = applied(mutate(&mut conn, ProfileId::from(1), create).unwrap());
-    assert_eq!(replay.id, first.id);
+    adopt(&mut conn);
+    assert_eq!(get(&conn, &id).unwrap().unwrap().draft.title, "Old task");
     let object = ResourceDraft {
         title: "Shortlist".into(),
         pinned: false,
@@ -336,6 +365,7 @@ fn legacy_notes_are_read_out_once_and_never_written_again() {
     let mut hub = Hub::in_memory().unwrap();
     let profile = ProfileId::from(1);
     hub.registry.insert(profile);
+    hub.session_scopes.insert((profile, 1.into()));
     let conn = hub.profile_conn(profile).unwrap();
     conn.execute("INSERT INTO user_resources(id,kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text) VALUES('01J9ZQ3V6Q4M8Y2K7T5R1N0B3A','note',1,'Plans',1,0,1,1,'{\"title\":\"Plans\",\"pinned\":true,\"content\":{\"kind\":\"note\",\"document\":{\"version\":1,\"document\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\"}]}}},\"related\":[]}','plans')", []).unwrap();
     conn.execute("INSERT INTO user_resource_receipts(request_id,digest,resource_id,revision,retained) VALUES('request-legacy-note-0001',zeroblob(32),'01J9ZQ3V6Q4M8Y2K7T5R1N0B3A',1,1)", []).unwrap();
@@ -384,10 +414,11 @@ fn tasks_written_before_the_lifecycle_load_and_adopt_the_state_they_implied() {
     conn.execute("INSERT INTO user_resources(id,kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text,completed) VALUES('00000000000000000000000001','task',1,'Renew the certificate',0,0,1,1,?1,'renew the certificate',1)",[legacy]).unwrap();
     migrations::apply(&mut conn, migrations::PROFILE).unwrap();
 
+    adopt(&mut conn);
     let record = get(&conn, "00000000000000000000000001").unwrap().unwrap();
     let ResourceContent::Task {
         status,
-        assignee,
+        owner,
         origin,
         completed,
         ..
@@ -396,9 +427,9 @@ fn tasks_written_before_the_lifecycle_load_and_adopt_the_state_they_implied() {
         panic!("task")
     };
     assert!(completed);
-    assert_eq!(status, TaskStatus::Done);
-    assert_eq!(assignee, TaskActor::User);
-    assert_eq!(origin, TaskActor::User);
+    assert_eq!(status, TaskState::Done);
+    assert_eq!(owner, TaskOwner::You);
+    assert_eq!(origin, TaskOrigin::You);
 
     let items = match list(
         &conn,
@@ -416,9 +447,9 @@ fn tasks_written_before_the_lifecycle_load_and_adopt_the_state_they_implied() {
         ResourceResponse::Page { items, .. } => items,
         other => panic!("unexpected {other:?}"),
     };
-    assert_eq!(items[0].status, Some(TaskStatus::Done));
-    assert_eq!(items[0].assignee, Some(TaskActor::User));
-    assert_eq!(items[0].origin, Some(TaskActor::User));
+    assert_eq!(items[0].status, Some(TaskState::Done));
+    assert_eq!(items[0].owner, Some(TaskOwner::You));
+    assert_eq!(items[0].origin, Some(TaskOrigin::You));
 }
 
 #[test]
@@ -432,9 +463,15 @@ fn a_listed_task_carries_everything_its_row_draws() {
         completed: false,
         due_date: Some("2028-02-29".into()),
         due_time: Some("09:30".into()),
-        status: TaskStatus::Blocked,
-        assignee: TaskActor::Agent,
-        origin: TaskActor::Agent,
+        status: TaskState::Waiting,
+        owner: TaskOwner::Agent,
+        area: Some(1.into()),
+        project: None,
+        agent: None,
+        repeat: None,
+        reminders: vec![],
+        next_action: None,
+        origin: TaskOrigin::Agent { session: None },
         context: Some(TaskContext {
             url: "https://example.com/pricing".into(),
             title: "Pricing".into(),
@@ -467,9 +504,9 @@ fn a_listed_task_carries_everything_its_row_draws() {
         other => panic!("unexpected {other:?}"),
     };
     let row = &items[0];
-    assert_eq!(row.status, Some(TaskStatus::Blocked));
-    assert_eq!(row.assignee, Some(TaskActor::Agent));
-    assert_eq!(row.origin, Some(TaskActor::Agent));
+    assert_eq!(row.status, Some(TaskState::Waiting));
+    assert_eq!(row.owner, Some(TaskOwner::Agent));
+    assert_eq!(row.origin, Some(TaskOrigin::Agent { session: None }));
     assert_eq!(row.due_date.as_deref(), Some("2028-02-29"));
     assert_eq!(row.due_time.as_deref(), Some("09:30"));
     assert_eq!(row.sort_key.as_deref(), Some("m"));
@@ -510,32 +547,26 @@ fn task_views_filter_before_paging_and_counts_ignore_search() {
         .unwrap();
     }
     let query = TaskQuery {
-        list: None,
+        area: None,
+        project: None,
         view: TaskView::Today,
-        today: "2026-09-22".into(),
+        today: "2026-09-22".parse().unwrap(),
         search: String::new(),
         after: None,
         limit: 2,
     };
-    let ResourceResponse::TaskPage {
-        items,
-        counts,
-        next,
-        ..
-    } = task_query::list(&conn, query.clone()).unwrap()
-    else {
+    let ResourceResponse::TaskPage(page) = task_query::list(&conn, query.clone()).unwrap() else {
         panic!()
     };
+    let items = rows(&page);
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].id, old.id);
-    assert_eq!(counts.all, 106);
-    assert_eq!(counts.overdue, 1);
-    assert_eq!(counts.upcoming, 105);
-    assert!(next.is_none());
-    let ResourceResponse::TaskPage { items, counts, .. } = task_query::list(
+    assert_eq!(items[0].id.to_string(), old.id);
+    assert_eq!(page.counts.overdue, 1);
+    assert_eq!(page.counts.upcoming, 105);
+    assert!(page.next.is_none());
+    let ResourceResponse::TaskPage(empty) = task_query::list(
         &conn,
         TaskQuery {
-            list: None,
             search: "missing".into(),
             ..query
         },
@@ -543,8 +574,8 @@ fn task_views_filter_before_paging_and_counts_ignore_search() {
     .unwrap() else {
         panic!()
     };
-    assert!(items.is_empty());
-    assert_eq!(counts.all, 106);
+    assert!(empty.sections.is_empty());
+    assert_eq!(empty.counts, page.counts);
 }
 
 #[test]
@@ -563,50 +594,47 @@ fn task_cursor_survives_boundary_deletion_and_rejects_other_views() {
         .unwrap();
     }
     let query = TaskQuery {
-        list: None,
-        view: TaskView::All,
-        today: "2026-09-22".into(),
+        area: None,
+        project: None,
+        view: TaskView::Search,
+        today: "2026-09-22".parse().unwrap(),
         search: String::new(),
         after: None,
         limit: 2,
     };
-    let ResourceResponse::TaskPage { items, next, .. } =
-        task_query::list(&conn, query.clone()).unwrap()
-    else {
+    let ResourceResponse::TaskPage(page) = task_query::list(&conn, query.clone()).unwrap() else {
         panic!()
     };
+    let items = rows(&page);
+    let next = page.next.clone();
     assert_eq!(items.len(), 2);
     conn.execute(
         "UPDATE user_resources SET trashed=1 WHERE id=?1",
-        [&items[1].id],
+        [items[1].id.to_string()],
     )
     .unwrap();
-    let ResourceResponse::TaskPage {
-        items: rest,
-        next: end,
-        ..
-    } = task_query::list(
+    let ResourceResponse::TaskPage(second) = task_query::list(
         &conn,
         TaskQuery {
-            list: None,
             after: next.clone(),
             ..query.clone()
         },
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!()
     };
+    let rest = rows(&second);
     assert_eq!(rest.len(), 2);
     assert!(rest
         .iter()
-        .all(|row| items.iter().all(|first| first.id != row.id)));
-    assert!(end.is_none());
+        .all(|r| items.iter().all(|first| first.id != r.id)));
+    assert!(second.next.is_none());
     assert!(matches!(
         task_query::list(
             &conn,
             TaskQuery {
-                list: None,
+                area: None,
+                project: None,
                 view: TaskView::Today,
                 after: next,
                 ..query
@@ -625,24 +653,36 @@ fn task_lists_preserve_tasks_and_replay_creation_exactly() {
     let mut conn = connection(&dir.path().join("lists.sqlite"));
     let create = command(
         "list-create",
-        ResourceIntent::CreateTaskList {
-            title: "Zephium".into(),
+        ResourceIntent::CreateProject {
+            draft: zephium_core::projects::ProjectDraft {
+                area: 1.into(),
+                title: "Zephium".into(),
+                state: Default::default(),
+                goal: String::new(),
+                start: None,
+                target: None,
+                sort_key: None,
+            },
         },
     );
-    let ResourceResponse::TaskListApplied { list, .. } =
+    let ResourceResponse::ProjectApplied { project: list, .. } =
         mutate(&mut conn, ProfileId::from(1), create.clone()).unwrap()
     else {
         panic!()
     };
-    let ResourceResponse::TaskListApplied { list: replay, .. } =
-        mutate(&mut conn, ProfileId::from(1), create).unwrap()
+    let ResourceResponse::ProjectApplied {
+        project: replay, ..
+    } = mutate(&mut conn, ProfileId::from(1), create).unwrap()
     else {
         panic!()
     };
     assert_eq!(list.id, replay.id);
     let mut draft = task();
-    if let ResourceContent::Task { details, .. } = &mut draft.content {
-        details.list = Some(list.id.clone());
+    if let ResourceContent::Task {
+        details, project, ..
+    } = &mut draft.content
+    {
+        *project = Some(list.id);
         details.steps = vec![TaskStep {
             id: "step-00000000000001".into(),
             title: "Check the keyboard flow".into(),
@@ -658,52 +698,54 @@ fn task_lists_preserve_tasks_and_replay_creation_exactly() {
         )
         .unwrap(),
     );
-    let ResourceResponse::TaskPage {
-        items,
-        metadata,
-        lists,
-        ..
-    } = task_query::list(
+    let ResourceResponse::TaskPage(page) = task_query::list(
         &conn,
         TaskQuery {
-            view: TaskView::All,
-            list: Some(list.id.clone()),
-            today: "2026-09-22".into(),
+            view: TaskView::Project,
+            area: None,
+            project: Some(list.id),
+            today: "2026-09-22".parse().unwrap(),
             search: String::new(),
             after: None,
             limit: 100,
         },
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!()
     };
+    let items = rows(&page);
     assert_eq!(items.len(), 1);
-    assert_eq!(metadata[0].steps, 1);
-    assert_eq!(lists[0].count, 1);
+    assert_eq!(items[0].steps, (0, 1));
+    assert_eq!(projects::summaries(&conn).unwrap()[0].open, 1);
     assert!(matches!(
         mutate(
             &mut conn,
             ProfileId::from(1),
             command(
                 "remove-list",
-                ResourceIntent::DeleteTaskList {
+                ResourceIntent::TrashProject {
                     id: list.id,
                     expected_revision: list.revision
                 }
             )
         )
         .unwrap(),
-        ResourceResponse::TaskListApplied { .. }
+        ResourceResponse::ProjectApplied { .. }
     ));
     let kept = get(&conn, &record.id).unwrap().unwrap();
     assert_eq!(kept.draft.title, record.draft.title);
     assert_eq!(kept.revision, "2");
-    let ResourceContent::Task { details, .. } = kept.draft.content else {
+    let ResourceContent::Task {
+        details,
+        project,
+        area,
+        ..
+    } = kept.draft.content
+    else {
         panic!()
     };
-    assert!(details.inbox);
-    assert!(details.list.is_none());
+    assert_eq!(area, Some(1.into()));
+    assert!(project.is_none());
     assert_eq!(details.steps.len(), 1);
     assert_eq!(details.priority, TaskPriority::High);
 }
@@ -713,8 +755,8 @@ fn task_completion_time_is_native_and_foreign_lists_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let mut conn = connection(&dir.path().join("complete.sqlite"));
     let mut draft = task();
-    if let ResourceContent::Task { details, .. } = &mut draft.content {
-        details.list = Some(ResourceId::generate().to_string());
+    if let ResourceContent::Task { project, .. } = &mut draft.content {
+        *project = Some(ResourceId::generate());
     }
     assert!(matches!(
         mutate(
@@ -735,7 +777,7 @@ fn task_completion_time_is_native_and_foreign_lists_are_rejected() {
         ..
     } = &mut draft.content
     {
-        *status = TaskStatus::Done;
+        *status = TaskState::Done;
         *completed = true;
         details.completed_at = Some("1".into());
     }
@@ -764,7 +806,7 @@ fn task_completion_time_is_native_and_foreign_lists_are_rejected() {
         status, completed, ..
     } = &mut draft.content
     {
-        *status = TaskStatus::Open;
+        *status = TaskState::Ready;
         *completed = false;
     }
     let reopened = applied(
@@ -840,7 +882,7 @@ fn field_updates_merge_independent_edits_and_refuse_stale_expectations() {
                     },
                     TaskField::Duration { minutes: Some(45) },
                     TaskField::Status {
-                        value: TaskStatus::Done,
+                        value: TaskState::Done,
                     },
                 ],
                 vec![TaskField::Title {
@@ -945,35 +987,32 @@ fn a_deadline_places_a_task_by_whichever_day_comes_first() {
     create("deadline-future", Some("2026-09-25"), Some("2026-09-28"));
     create("deadline-none", None, None);
     let query = TaskQuery {
-        list: None,
+        area: None,
+        project: None,
         view: TaskView::Today,
-        today: "2026-09-22".into(),
+        today: "2026-09-22".parse().unwrap(),
         search: String::new(),
         after: None,
         limit: 10,
     };
-    let ResourceResponse::TaskPage {
-        items,
-        counts,
-        metadata,
-        ..
-    } = task_query::list(&conn, query).unwrap()
-    else {
+    let ResourceResponse::TaskPage(page) = task_query::list(&conn, query).unwrap() else {
         panic!()
     };
-    let ids: Vec<_> = items.iter().map(|item| item.id.clone()).collect();
+    let items = rows(&page);
+    let counts = &page.counts;
+    let ids: Vec<_> = items.iter().map(|item| item.id.to_string()).collect();
     assert_eq!(ids[0], missed);
-    assert_eq!(ids.len(), 3);
+    assert_eq!(ids.len(), 4);
     assert!(ids.contains(&owed) && ids.contains(&planned));
-    assert_eq!(metadata[0].deadline.as_deref(), Some("2026-09-21"));
-    assert_eq!((counts.today, counts.overdue, counts.upcoming), (3, 1, 1));
+    assert_eq!(items[0].deadline, Some("2026-09-21".parse().unwrap()));
+    assert_eq!((counts.today, counts.overdue, counts.upcoming), (2, 1, 1));
     let ResourceResponse::TaskOverview {
         counts: overview, ..
     } = task_query::overview(&conn, "2026-09-22").unwrap()
     else {
         panic!()
     };
-    assert_eq!((overview.today, overview.all), (3, 5));
+    assert_eq!(&overview, counts);
 }
 
 #[test]
@@ -989,6 +1028,7 @@ fn a_new_run_keeps_only_the_newest_receipts() {
             )
             .unwrap();
         hub.load_registry().unwrap();
+        hub.session_scopes.insert((profile, 1.into()));
         hub
     };
     let mutate = |hub: &mut Hub, command: ResourceCommand| {

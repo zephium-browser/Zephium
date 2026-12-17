@@ -3,7 +3,10 @@ use arena::NodeRef;
 use std::borrow::Cow;
 mod arena;
 mod decode;
+mod picture;
 mod sink;
+mod watch;
+pub use watch::watch_text;
 
 const GENERIC_TEXT_CHILDREN: usize = 8;
 const FORMATTING_TAGS: &[&str] = &[
@@ -22,6 +25,7 @@ impl Doc {
             return Err(DocError::Input);
         }
         let dom = decode::parse(bytes, charset_label, limits);
+        builder.doc.truncations.merge(dom.truncations);
         let mut base = page.clone();
         let Some(root) = dom
             .node(0)
@@ -31,6 +35,7 @@ impl Doc {
             builder.doc.truncated |= dom.stopped || dom.lifted;
             return Ok(builder.finish());
         };
+        builder.doc.head.language = link_language(&root).map(str::to_owned);
         if let Some(head) = root.children().find(|n| tag_is(n, "head") && !hidden(n)) {
             if let Some(element) = head
                 .children()
@@ -81,6 +86,165 @@ fn hidden(n: &NodeRef) -> bool {
         || tag_is(n, "input")
             && n.attr("type")
                 .is_some_and(|v| v.eq_ignore_ascii_case("hidden"))
+}
+
+fn chrome(n: &NodeRef) -> bool {
+    n.attr("role").is_some_and(|v| {
+        v.split_ascii_whitespace()
+            .any(|t| t.eq_ignore_ascii_case("note"))
+    }) || ["class", "id"]
+        .into_iter()
+        .filter_map(|a| n.attr(a))
+        .flat_map(str::split_ascii_whitespace)
+        .any(|token| {
+            matches!(
+                token,
+                "ambox"
+                    | "hatnote"
+                    | "mw-editsection"
+                    | "navbox"
+                    | "metadata"
+                    | "noprint"
+                    | "sr-only"
+                    | "visually-hidden"
+                    | "screen-reader-only"
+                    | "screen-reader-text"
+            ) || author_chrome(token)
+                || banner_token(token)
+        })
+}
+
+fn author_chrome(token: &str) -> bool {
+    let mut parts = token.split(['-', '_']);
+    let author = parts
+        .clone()
+        .any(|part| matches!(part, "author" | "byline"));
+    let bio = parts
+        .clone()
+        .any(|part| matches!(part, "bio" | "biography"));
+    (author
+        && (bio
+            || parts
+                .clone()
+                .any(|part| matches!(part, "avatar" | "tooltip" | "card"))))
+        || (bio && parts.any(|part| part == "tooltip"))
+}
+
+fn author_link(n: &NodeRef) -> bool {
+    tag_is(n, "a")
+        && n.attr("rel").is_some_and(|v| {
+            v.split_ascii_whitespace()
+                .any(|p| p.eq_ignore_ascii_case("author"))
+        })
+}
+
+fn byline(n: &NodeRef) -> bool {
+    if !matches!(
+        n.tag(),
+        "div" | "p" | "span" | "a" | "address" | "ul" | "li" | "section"
+    ) {
+        return false;
+    }
+    let marked = |token: &str| {
+        token
+            .split(['-', '_'])
+            .any(|part| matches!(part, "byline" | "bylines"))
+            || matches!(token, "author" | "author-name" | "article-author")
+    };
+    if author_link(n)
+        || ["class", "id"]
+            .iter()
+            .filter_map(|key| n.attr(key))
+            .flat_map(str::split_ascii_whitespace)
+            .any(marked)
+        || n.attr("itemprop")
+            .is_some_and(|v| v.split_ascii_whitespace().any(|p| p == "author"))
+    {
+        return true;
+    }
+    if !matches!(n.tag(), "p" | "div" | "span") {
+        return false;
+    }
+    let mut credit = false;
+    let mut link = false;
+    for (i, child) in n.children().enumerate() {
+        if i == GENERIC_TEXT_CHILDREN {
+            return false;
+        }
+        if tag_is(&child, "a") && child.has_attr("href") {
+            link = true;
+            credit |= author_link(&child);
+        } else if child.is_text() {
+            match child.text().trim() {
+                "" => {}
+                word if word.eq_ignore_ascii_case("by") => credit = true,
+                _ => return false,
+            }
+        } else if !tag_is(&child, "img") {
+            return false;
+        }
+    }
+    link && credit
+}
+
+fn banner_token(token: &str) -> bool {
+    const SUBJECT: &[&str] = &["cookie", "cookies", "consent", "promo", "newsletter"];
+    const WIDGET: &[&str] = &[
+        "banner",
+        "bar",
+        "dialog",
+        "modal",
+        "notice",
+        "overlay",
+        "popup",
+        "message",
+        "signup",
+        "form",
+        "wrapper",
+        "container",
+        "preferences",
+        "consent",
+    ];
+    let parts = token.split(['-', '_']);
+    let has = |words: &[&str]| {
+        parts
+            .clone()
+            .any(|part| words.iter().any(|w| part.eq_ignore_ascii_case(w)))
+    };
+    token.starts_with("onetrust-")
+        || token.eq_ignore_ascii_case("CybotCookiebotDialog")
+        || SUBJECT.iter().any(|word| token.eq_ignore_ascii_case(word))
+        || (has(SUBJECT) && has(WIDGET))
+        || [
+            "cookiebanner",
+            "consentbanner",
+            "promobanner",
+            "newsletterbanner",
+            "cookieconsent",
+        ]
+        .iter()
+        .any(|word| token.eq_ignore_ascii_case(word))
+}
+
+fn prose_space(prev: &str, next: char) -> bool {
+    !prev.ends_with('(') && !matches!(next, '.' | ',' | ';' | ':' | '!' | '?' | ')')
+}
+
+fn icon_size(n: &NodeRef, touch: bool) -> u32 {
+    if !touch || n.clipped("sizes") {
+        return 0;
+    }
+    n.attr("sizes")
+        .unwrap_or_default()
+        .split_ascii_whitespace()
+        .take(16)
+        .filter_map(|size| {
+            let (w, h) = size.split_once(['x', 'X'])?;
+            let w = w.parse::<u32>().ok()?;
+            (w == h.parse::<u32>().ok()?).then_some(w)
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 fn excluded(marks: Marks) -> bool {
@@ -166,7 +330,7 @@ impl DocBuilder {
     fn resolve(&mut self, node: &NodeRef, attr: &str, base: &Url) -> Option<Url> {
         let raw = node.attr(attr)?;
         if node.clipped(attr) || raw.len() > self.limits.url_bytes as usize {
-            self.mark_truncated();
+            self.record_truncation(Truncation::UrlBytes);
             return None;
         }
         if raw.trim().is_empty() {
@@ -176,7 +340,7 @@ impl DocBuilder {
         match check_url(&url, self.limits.url_bytes as usize) {
             Ok(()) => Some(url),
             Err(KeyError::UrlLength) => {
-                self.mark_truncated();
+                self.record_truncation(Truncation::UrlBytes);
                 None
             }
             Err(_) => None,
@@ -187,7 +351,7 @@ impl DocBuilder {
         let end =
             value.floor_char_boundary(room.min(self.limits.text_bytes as usize - self.text_bytes));
         if end < value.len() {
-            self.mark_truncated();
+            self.record_text_truncation(room);
         }
         &value[..end]
     }
@@ -196,6 +360,13 @@ impl DocBuilder {
         let text = self.bounded_prefix(value, room);
         self.text_bytes += text.len();
         text.to_owned()
+    }
+
+    fn head_description(&mut self, raw: &str) -> Option<String> {
+        let text =
+            self.words_with_room(raw.chars(), 1024.min(self.limits.node_text_bytes as usize));
+        self.text_bytes += text.len();
+        crate::shown(&text, 1024)
     }
 
     fn head_element(&mut self, node: &NodeRef, base: &Url) {
@@ -211,6 +382,17 @@ impl DocBuilder {
                     .map_or("", |c| c.text());
                 let value = self.words(raw.chars());
                 self.doc.head.title = self.head_text(&value, limit);
+            }
+            "meta"
+                if self.doc.head.title.is_empty()
+                    && node
+                        .attr("property")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("og:title")) =>
+            {
+                if let Some(value) = node.attr("content").filter(|_| !node.clipped("content")) {
+                    let text = self.words(value.chars());
+                    self.doc.head.title = self.head_text(&text, limit);
+                }
             }
             "meta"
                 if self.doc.head.site_name.is_empty()
@@ -240,12 +422,19 @@ impl DocBuilder {
                     rel.split_ascii_whitespace()
                         .any(|v| v.eq_ignore_ascii_case(word))
                 };
+                let touch = has("apple-touch-icon") || has("apple-touch-icon-precomposed");
+                if touch || has("icon") {
+                    self.head_icon(node, base, touch);
+                }
+                if has("image_src") {
+                    self.head_image_candidate(node, "href", base, 1);
+                }
                 if has("canonical") && self.doc.head.canonical.is_none() {
                     self.doc.head.canonical = self.resolve(node, "href", base);
                 }
                 if has("alternate") || has("feed") {
                     if self.doc.head.alternates.len() >= MAX_HEAD_ITEMS {
-                        self.mark_truncated();
+                        self.record_truncation(Truncation::HeadItems);
                         return;
                     }
                     if let Some(url) = self.resolve(node, "href", base) {
@@ -270,17 +459,148 @@ impl DocBuilder {
                     .children()
                     .find(|c| c.is_text())
                     .map_or("", |c| c.text());
-                if node.loss()
-                    || self.doc.head.linked_data.len() >= MAX_HEAD_ITEMS
-                    || raw.len() > limit.min(self.limits.text_bytes as usize - self.text_bytes)
-                {
-                    self.mark_truncated();
-                } else {
+                let list_full = self.doc.head.linked_data.len() >= MAX_HEAD_ITEMS;
+                let text_full =
+                    raw.len() > limit.min(self.limits.text_bytes as usize - self.text_bytes);
+                if list_full {
+                    self.record_truncation(Truncation::HeadItems);
+                }
+                if text_full {
+                    self.record_text_truncation(limit);
+                }
+                if !node.loss() && !list_full && !text_full {
                     self.text_bytes += raw.len();
                     self.doc.head.linked_data.push(raw.to_string());
                 }
             }
+            "meta" => {
+                self.head_image(node, base);
+                self.publication_meta(node, "content");
+                let name = node
+                    .attr("property")
+                    .or_else(|| node.attr("name"))
+                    .unwrap_or_default();
+                let Some(raw) = node.attr("content").filter(|_| !node.clipped("content")) else {
+                    return;
+                };
+
+                match name.to_ascii_lowercase().as_str() {
+                    "description" if !self.meta_description => {
+                        if let Some(text) = self.head_description(raw) {
+                            self.doc.head.description = Some(text);
+                            self.meta_description = true;
+                        }
+                    }
+                    "og:description" if self.doc.head.description.is_none() => {
+                        self.doc.head.description = self.head_description(raw)
+                    }
+                    "og:type" if self.doc.head.kind.is_none() => {
+                        self.doc.head.kind = crate::shown(&self.head_text(raw, limit.min(80)), 80)
+                    }
+                    "og:video" | "og:video:url" | "og:video:secure_url" => {
+                        self.doc.head.video |= !raw.trim().is_empty()
+                    }
+                    "og:image:width" => self.image_width = raw.parse().ok(),
+                    "og:image:height" => self.image_height = raw.parse().ok(),
+                    _ => {}
+                }
+                self.doc.head.image_size = self
+                    .image_width
+                    .zip(self.image_height)
+                    .filter(|&(w, h)| w > 0 && h > 0);
+            }
             _ => (),
+        }
+    }
+
+    fn publication_meta(&mut self, n: &NodeRef, attr: &str) {
+        let field = n
+            .attr("itemprop")
+            .or_else(|| n.attr("property"))
+            .unwrap_or_default();
+        let published = field.eq_ignore_ascii_case("datePublished")
+            || field.eq_ignore_ascii_case("article:published_time");
+        let modified = field.eq_ignore_ascii_case("dateModified")
+            || field.eq_ignore_ascii_case("article:modified_time");
+        if !(published && self.doc.head.published.is_none()
+            || modified && self.doc.head.modified.is_none())
+            || n.clipped(attr)
+        {
+            return;
+        }
+        let Some(raw) = n.attr(attr).filter(|s| s.len() <= 80) else {
+            return;
+        };
+        let text = self.head_text(raw, 80.min(self.limits.node_text_bytes as usize));
+        if text.len() == raw.len() {
+            let value = crate::shown(&text, 80);
+            if published {
+                self.doc.head.published = value;
+            } else {
+                self.doc.head.modified = value;
+            }
+        }
+    }
+
+    /// An address the head names, resolved without touching the page's
+    /// truncation or text budget: HTTPS only, never clipped, never data.
+    fn head_address(&self, node: &NodeRef, attr: &str, base: &Url) -> Option<Url> {
+        let raw = node.attr(attr)?.trim();
+        if node.clipped(attr) || raw.is_empty() || raw.len() > self.limits.url_bytes as usize {
+            return None;
+        }
+        let url = base.join(raw).ok()?;
+        (url.scheme() == "https"
+            && check_url(&url, self.limits.url_bytes as usize).is_ok()
+            && (!self.limits.article_content || crate::destinations::target_key(&url).is_some()))
+        .then_some(url)
+    }
+
+    fn head_icon(&mut self, node: &NodeRef, base: &Url, touch: bool) {
+        let svg = node
+            .attr("type")
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("image/svg+xml"))
+            || node.attr("href").is_some_and(|href| {
+                href.split(['?', '#'])
+                    .next()
+                    .is_some_and(|path| path.trim().to_ascii_lowercase().ends_with(".svg"))
+            });
+        let side = icon_size(node, touch);
+        let rank = (touch, side);
+        if svg || self.icon_rank.is_some_and(|held| held >= rank) {
+            return;
+        }
+        if let Some(url) = self.head_address(node, "href", base) {
+            self.icon_rank = Some(rank);
+            self.doc.head.icon = Some(url);
+        }
+    }
+
+    fn head_image(&mut self, node: &NodeRef, base: &Url) {
+        let named = |attr: &str, names: &[&str]| {
+            node.attr(attr)
+                .is_some_and(|value| names.iter().any(|name| value.eq_ignore_ascii_case(name)))
+        };
+        let og = named("property", &["og:image", "og:image:url"]);
+        let twitter = named("name", &["twitter:image", "twitter:image:src"])
+            || named("property", &["twitter:image"]);
+        if og {
+            self.head_image_candidate(node, "content", base, 4);
+        } else if named("property", &["og:image:secure_url"]) {
+            self.head_image_candidate(node, "content", base, 3);
+        } else if twitter {
+            self.head_image_candidate(node, "content", base, 2);
+        }
+    }
+
+    fn head_image_candidate(&mut self, node: &NodeRef, attr: &str, base: &Url, rank: u8) {
+        if rank <= self.image_rank {
+            return;
+        }
+        if let Some(url) = self.head_address(node, attr, base) {
+            self.image_rank = rank;
+            self.doc.head.social_image = rank >= 2;
+            self.doc.head.image = Some(url);
         }
     }
 
@@ -292,12 +612,19 @@ impl DocBuilder {
             - node.text.len()
             - node.name.len()
             - node.element_id.as_deref().map_or(0, str::len);
-        let separator = !verbatim && gap && !node.text.is_empty();
-        let room = room.min(self.limits.text_bytes as usize - self.text_bytes);
+        let separator = !verbatim
+            && gap
+            && !node.text.is_empty()
+            && (!self.limits.article_content
+                || raw
+                    .chars()
+                    .next()
+                    .is_some_and(|c| prose_space(&node.text, c)));
+        let cap = room.min(self.limits.text_bytes as usize - self.text_bytes);
         let extra = usize::from(separator);
-        let end = raw.floor_char_boundary(room.saturating_sub(extra));
+        let end = raw.floor_char_boundary(cap.saturating_sub(extra));
         if end < raw.len() {
-            self.mark_truncated();
+            self.record_text_truncation(room);
         }
         if end > 0 {
             self.text_bytes += extra + end;
@@ -322,8 +649,9 @@ impl DocBuilder {
                 gap = !out.is_empty();
                 continue;
             }
+            gap &= !self.limits.article_content || prose_space(&out, c);
             if out.len() + usize::from(gap) + c.len_utf8() > cap {
-                self.mark_truncated();
+                self.record_text_truncation(room);
                 break;
             }
             if gap {
@@ -341,13 +669,14 @@ impl DocBuilder {
         raw: &str,
         verbatim: bool,
         level: usize,
+        style: Style,
     ) -> Result<(), DocError> {
         let mut ancestor = parent;
         let space = |c: char| c.is_control() || c.is_whitespace();
         let words = if verbatim {
             Cow::Borrowed(raw)
         } else {
-            Cow::Owned(self.words(raw.chars()))
+            Cow::Owned(self.words(raw.chars().filter(|&c| crate::visible_char(c))))
         };
         if words.is_empty() {
             self.gap |= !raw.is_empty();
@@ -357,6 +686,7 @@ impl DocBuilder {
         let mut captured = false;
         let mut inline = false;
         let mut prose = false;
+        let mut heading = false;
         let mut inside_list_or_code = false;
         while let Some(at) = ancestor {
             let n = &self.doc.nodes[at];
@@ -378,7 +708,7 @@ impl DocBuilder {
                     n.role,
                     Role::Term | Role::Definition | Role::Cell | Role::CellHeader
                 )
-                || !prose && takes_prose
+                || !prose && takes_prose && !(heading && n.role == Role::Document)
                 || matches!(
                     n.role,
                     Role::Heading { level: _ } | Role::Link | Role::Button
@@ -386,7 +716,21 @@ impl DocBuilder {
             {
                 captured = true;
                 let first_link_run = n.role == Role::Link && n.text.is_empty();
+                let before = n.text.len();
+                let styled = self.limits.reading_runs
+                    && matches!(n.role, Role::Paragraph | Role::ListItem | Role::Document);
                 self.append(at, &words, verbatim, gap);
+                if styled && self.doc.nodes[at].text.len() > before {
+                    let end = self.doc.nodes[at].text.len();
+                    let runs = self.doc.spans.entry(at).or_default();
+                    if let Some(last) = runs.last_mut().filter(|(_, held)| *held == style) {
+                        last.0 = end;
+                    } else if runs.len() < 400 {
+                        runs.push((end, style));
+                    } else {
+                        self.mark_truncated();
+                    }
+                }
                 if first_link_run {
                     self.doc.nodes[at].link_prefix_bytes = self.doc.nodes[at].text.len();
                 }
@@ -397,8 +741,28 @@ impl DocBuilder {
             );
             inline |= self.doc.nodes[at].role == Role::Text;
             prose |= takes_prose;
+            heading |=
+                self.limits.reading_runs && matches!(self.doc.nodes[at].role, Role::Heading { .. });
             let marks = self.doc.nodes[at].marks;
-            if marks.has(Marks::ANCILLARY) || excluded(marks) {
+            if marks.has(Marks::BYLINE)
+                || marks.has(Marks::ANCILLARY)
+                || excluded(marks)
+                || self.limits.article_content
+                    && matches!(
+                        self.doc.nodes[at].role,
+                        Role::Dialog
+                            | Role::Landmark {
+                                landmark: Some(
+                                    Landmark::Form
+                                        | Landmark::Banner
+                                        | Landmark::Navigation
+                                        | Landmark::Contentinfo
+                                        | Landmark::Complementary
+                                        | Landmark::Search
+                                )
+                            }
+                    )
+            {
                 break;
             }
         }
@@ -409,7 +773,8 @@ impl DocBuilder {
             node.marks.insert(excluded);
             match self.push(node) {
                 Ok(at) => self.append(at as usize, &words, verbatim, gap),
-                Err(DocError::Nodes | DocError::Depth) => self.mark_truncated(),
+                Err(DocError::Nodes) => self.record_truncation(Truncation::Nodes),
+                Err(DocError::Depth) => self.record_truncation(Truncation::Depth),
                 Err(e) => return Err(e),
             }
         }
@@ -420,7 +785,12 @@ impl DocBuilder {
         let mut excluded = Marks::default();
         if level >= self.limits.depth as usize {
             if let Some(at) = parent {
-                for mark in [Marks::ANCILLARY, Marks::GENERATED, Marks::SPONSORED] {
+                for mark in [
+                    Marks::ANCILLARY,
+                    Marks::GENERATED,
+                    Marks::SPONSORED,
+                    Marks::BYLINE,
+                ] {
                     if self.doc.nodes[at].marks.has(mark) {
                         excluded.insert(mark);
                     }
@@ -432,7 +802,7 @@ impl DocBuilder {
 
     fn fit_parent(&mut self, parent: Option<usize>, level: usize) -> (Option<usize>, usize) {
         if level >= self.limits.depth as usize {
-            self.mark_truncated();
+            self.record_truncation(Truncation::Depth);
             (
                 parent.and_then(|at| self.doc.nodes[at].parent_index()),
                 level.saturating_sub(1),
@@ -500,7 +870,7 @@ impl DocBuilder {
             };
             let size = url.as_str().len();
             if size > self.limits.text_bytes as usize - self.text_bytes {
-                self.mark_truncated();
+                self.record_truncation(Truncation::TextBytes);
                 break;
             }
             self.text_bytes += size;
@@ -538,32 +908,41 @@ impl DocBuilder {
     }
 
     fn walk(&mut self, body: NodeRef<'_>, base: &Url) -> Result<(), DocError> {
-        let mut pending = vec![Some((body, None::<usize>, 0, false))];
+        let mut pending = vec![Some((body, None::<usize>, 0, false, Style::default()))];
         while let Some(step) = pending.pop() {
-            let Some((n, parent, level, verbatim)) = step else {
+            let Some((n, parent, level, verbatim, mut style)) = step else {
                 self.gap = true;
                 continue;
             };
             if let Some(next) = n.sibling() {
-                pending.push(Some((next, parent, level, verbatim)));
+                pending.push(Some((next, parent, level, verbatim, style)));
             }
             if n.is_text() {
                 if !excluded(n.lifted_marks())
                     || parent.is_some_and(|at| excluded(self.doc.nodes[at].marks))
                 {
-                    self.capture_text(parent, n.text(), verbatim, level)?;
+                    self.capture_text(parent, n.text(), verbatim, level, style)?;
                 }
                 continue;
             }
             let formatting = FORMATTING_TAGS.contains(&n.tag());
             self.gap |= !formatting;
-            if self.doc.nodes.len() >= self.limits.nodes as usize || self.limits.depth as usize == 0
-            {
-                self.mark_truncated();
+            if self.doc.nodes.len() >= self.limits.nodes as usize {
+                self.record_truncation(Truncation::Nodes);
+                continue;
+            }
+            if self.limits.depth == 0 {
+                self.record_truncation(Truncation::Depth);
+                continue;
+            }
+            if self.limits.article_content && chrome(&n) {
                 continue;
             }
             if tag_is(&n, "script")
                 && !hidden(&n)
+                && !excluded(marks(&n))
+                && !excluded(n.lifted_marks())
+                && parent.is_none_or(|p| crate::visible(&self.doc.nodes, p))
                 && n.attr("type")
                     .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/ld+json"))
             {
@@ -577,8 +956,21 @@ impl DocBuilder {
             }
             let mut node_marks = marks(&n);
             node_marks.insert(n.lifted_marks());
+            if matches!(n.tag(), "meta" | "time")
+                && !excluded(node_marks)
+                && parent.is_none_or(|p| crate::visible(&self.doc.nodes, p))
+            {
+                self.publication_meta(
+                    &n,
+                    if n.tag() == "time" {
+                        "datetime"
+                    } else {
+                        "content"
+                    },
+                );
+            }
             if verbatim && tag_is(&n, "br") && !excluded(node_marks) {
-                self.capture_text(parent, "\n", true, level)?;
+                self.capture_text(parent, "\n", true, level, style)?;
             }
             if n.loss() {
                 self.mark_truncated()
@@ -602,7 +994,7 @@ impl DocBuilder {
                 std::iter::successors(parent, |&at| self.doc.nodes[at].parent_index())
                     .any(|at| self.doc.nodes[at].role == Role::Link)
             });
-            let role = if ancillary {
+            let mut role = if ancillary {
                 Some(Role::Group)
             } else if tag_is(&n, "code") && in_sink && !verbatim {
                 Some(Role::Text)
@@ -612,6 +1004,31 @@ impl DocBuilder {
                     role => role.or_else(|| excluded(node_marks).then_some(Role::Group)),
                 }
             };
+            if self.limits.reading_runs
+                && matches!(
+                    role,
+                    None | Some(
+                        Role::Group
+                            | Role::Paragraph
+                            | Role::Link
+                            | Role::Text
+                            | Role::List
+                            | Role::ListItem
+                    )
+                )
+                && byline(&n)
+                && !std::iter::successors(parent, |&at| self.doc.nodes[at].parent_index()).any(
+                    |at| {
+                        let node = &self.doc.nodes[at];
+                        node.marks.has(Marks::BYLINE)
+                            || matches!(n.tag(), "a" | "span")
+                                && matches!(node.role, Role::Paragraph | Role::Heading { .. })
+                    },
+                )
+            {
+                node_marks.insert(Marks::BYLINE);
+                role = Some(Role::Paragraph);
+            }
             let (parent, level) = if let Some(role) = role {
                 let lifted = self.lift_exclusions(parent, level);
                 let (parent, level) = self.fit_parent(parent, level);
@@ -631,7 +1048,15 @@ impl DocBuilder {
                     node.destination = self.resolve(&n, "href", base);
                 }
                 if role == Role::Image {
-                    node.image_source = self.resolve(&n, "src", base);
+                    if self.limits.article_content {
+                        let (source, large) = picture::image(self, &n, base);
+                        node.image_source = source;
+                        if large {
+                            node.marks.insert(Marks::LARGE_IMAGE);
+                        }
+                    } else {
+                        node.image_source = self.resolve(&n, "src", base);
+                    }
                 }
                 let name = n
                     .attr("aria-label")
@@ -641,15 +1066,15 @@ impl DocBuilder {
                     node.name = self.words(name.chars());
                 }
                 if let Some(id) = n.attr("id") {
-                    if !n.clipped("id")
-                        && id.len()
-                            <= (self.limits.node_text_bytes as usize)
-                                .min(self.limits.text_bytes as usize - self.text_bytes)
-                                - node.name.len()
-                    {
-                        node.element_id = Some(id.to_string());
-                    } else {
+                    let room = self.limits.node_text_bytes as usize;
+                    if n.clipped("id") {
                         self.mark_truncated();
+                    } else if id.len() + node.name.len()
+                        > room.min(self.limits.text_bytes as usize - self.text_bytes)
+                    {
+                        self.record_text_truncation(room);
+                    } else {
+                        node.element_id = Some(id.to_string());
                     }
                 }
                 if role == Role::CodeBlock {
@@ -697,7 +1122,52 @@ impl DocBuilder {
                         node.marks.insert(Marks::LANGUAGE_HOST);
                     }
                 }
+                match n.tag() {
+                    "ol" => node.marks.insert(Marks::ORDERED),
+                    "blockquote" => node.marks.insert(Marks::QUOTE),
+                    "hr" => node.marks.insert(Marks::RULE),
+                    "figcaption" => node.marks.insert(Marks::CAPTION),
+                    _ => {}
+                }
                 let index = self.push(node)? as usize;
+                if role == Role::Link
+                    && self.limits == DocLimits::RESULTS
+                    && self.doc.result_brands.len() < crate::results::MAX_RESULTS
+                {
+                    let site = n
+                        .attr("data-result-site")
+                        .and_then(|s| crate::shown(s, 100));
+                    use crate::results::ResultIcon;
+                    let icon = match n.attr("data-result-icon") {
+                        None | Some("") => ResultIcon::Missing,
+                        Some(src) if !n.clipped("data-result-icon") => base
+                            .join(src)
+                            .ok()
+                            .map(|url| ResultIcon::Source(std::sync::Arc::new(url)))
+                            .unwrap_or(ResultIcon::Unavailable),
+                        _ => ResultIcon::Unavailable,
+                    };
+                    if site.is_some() || icon != ResultIcon::Missing {
+                        self.doc
+                            .result_brands
+                            .insert(index, crate::results::ResultBrand { site, icon });
+                    }
+                }
+                if self.limits.reading_runs && role == Role::Image {
+                    if let Some(ratio) = n
+                        .attr("width")
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .zip(n.attr("height").and_then(|s| s.parse::<u32>().ok()))
+                        .and_then(|(w, h)| w.checked_mul(1000)?.checked_div(h))
+                        .and_then(|r| u16::try_from(r).ok())
+                        .filter(|&r| r > 0)
+                    {
+                        self.doc.image_ratios.insert(index, ratio);
+                    }
+                }
+                if role == Role::Link {
+                    style.link = Some(index);
+                }
                 if matches!(role, Role::Button | Role::Link) {
                     self.disclosure_links(n, base, index);
                 }
@@ -709,11 +1179,15 @@ impl DocBuilder {
                 if !formatting {
                     pending.push(None);
                 }
+                style.strong |= matches!(n.tag(), "strong" | "b");
+                style.emphasis |= matches!(n.tag(), "em" | "i");
+                style.code |= n.tag() == "code";
                 pending.push(Some((
                     child,
                     parent,
                     level,
                     verbatim || role == Some(Role::CodeBlock),
+                    style,
                 )));
             }
         }
@@ -859,7 +1333,7 @@ fn classify(n: &NodeRef, tag: &str, in_sink: bool) -> Option<Role> {
         {
             Paragraph
         }
-        "body" | "div" | "fieldset" | "details" | "figure" => Group,
+        "body" | "div" | "fieldset" | "details" | "figure" | "hr" => Group,
         "article" => Document,
         "main" => Landmark {
             landmark: Some(L::Main),
@@ -879,7 +1353,10 @@ fn classify(n: &NodeRef, tag: &str, in_sink: bool) -> Option<Role> {
         "search" => Landmark {
             landmark: Some(L::Search),
         },
-        "section" | "form"
+        "form" => Landmark {
+            landmark: Some(L::Form),
+        },
+        "section"
             if ["aria-label", "aria-labelledby", "title"]
                 .iter()
                 .any(|k| n.has_attr(k)) =>
@@ -935,3 +1412,22 @@ fn classify(n: &NodeRef, tag: &str, in_sink: bool) -> Option<Role> {
 #[cfg(test)]
 mod tests;
 pub use decode::MAX_CHARSET_LABEL_BYTES;
+
+#[cfg(test)]
+mod link_title_tests {
+    use super::*;
+    #[test]
+    fn open_graph_title_uses_the_bounded_document_parser() {
+        let url = Url::parse("https://example.com/").unwrap();
+        let page = br#"<head><meta property="og:title" content="North &amp; South"></head>"#;
+        let doc = Doc::from_html(&url, page, None, DocLimits::default()).unwrap();
+        assert_eq!(doc.head().title, "North & South");
+        let empty =
+            br#"<head><meta property="og:title"><meta property="og:title" content=" "></head>"#;
+        assert!(Doc::from_html(&url, empty, None, DocLimits::default())
+            .unwrap()
+            .head()
+            .title
+            .is_empty());
+    }
+}

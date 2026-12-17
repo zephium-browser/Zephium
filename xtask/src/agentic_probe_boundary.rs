@@ -76,7 +76,7 @@ const APP_ROOT: &str = "crates/zephium-app/src/lib.rs";
 const APP_API: &str = "crates/zephium-app/src/api.rs";
 const APP_ACTOR: &str = "crates/zephium-app/src/actor/mod.rs";
 const APP_SHELL: &str = "crates/zephium-app/src/shell/mod.rs";
-const DESKTOP_MANIFEST: &str = "desktop/Cargo.toml";
+const DESKTOP_MANIFEST: &str = "crates/zephium-host/Cargo.toml";
 const STORE_ACTOR: &str = "crates/zephium-store/src/actor.rs";
 const STORE_AGENT_AUDIT_ACTOR: &str = "crates/zephium-store/src/actor/agent_audit.rs";
 const STORE_AGENT_AUDIT_HUB: &str = "crates/zephium-store/src/hub/agent_audit.rs";
@@ -200,7 +200,11 @@ const AGENTIC_DIAGNOSTIC_MODULES: [&str; 11] = [
     "windows_agentic_input_evidence_review.rs",
     "windows_agentic_semantic_evidence_review.rs",
 ];
-const SHIPPING_ROOTS: [&str; 2] = ["desktop", "crates/zephium-app"];
+const SHIPPING_ROOTS: [&str; 3] = [
+    "crates/zephium-native",
+    "crates/zephium-host",
+    "crates/zephium-app",
+];
 const RELEASE_REFUSAL: &str = concat!(
     "#[cfg(all(feature=\"probe-harness\",not(debug_assertions)))]",
     "compile_error!(\"theagenticprobeharnessisforbiddeninoptimizedbuilds\");"
@@ -809,6 +813,7 @@ fn validate_engine_manifest(source: &str) -> Result<(), String> {
         != [
             toml::Value::String("dep:zephium-agentic".to_owned()),
             toml::Value::String("dep:image".to_owned()),
+            toml::Value::String("dep:serde".to_owned()),
         ]
     {
         return Err(
@@ -2486,11 +2491,21 @@ fn validate_engine_windows_semantic_protocol(module: &str, source: &str) -> Resu
     if source.contains("\"userGesture\":true") {
         return Err("production Windows semantic CDP protocol grants user activation".to_owned());
     }
+    if source.contains("Network.enable")
+        && !production.contains(
+            r##"parameters:r#"{"maxTotalBufferSize":0,"maxResourceBufferSize":0,"maxPostDataSize":0}"#"##,
+        )
+    {
+        return Err(
+            "production Windows semantic CDP protocol enables Network with buffered bodies"
+                .to_owned(),
+        );
+    }
     if production.contains("expect(")
         || production.contains("unwrap(")
         || production.contains("panic!")
         || production.contains("unreachable!")
-        || production.matches("empty_control_command(").count() != 4
+        || production.matches("empty_control_command(").count() != 5
     {
         return Err(
             "production Windows semantic CDP protocol regained an invariant abort or non-fixed empty command"
@@ -2757,7 +2772,7 @@ fn validate_engine_semantic_runtime_boundary(source: &str) -> Result<(), String>
         "message.webView()",
         "message.frameInfo()",
         "frame.isMainFrame()",
-        "NEXT_SEMANTIC_RUNTIME_WORLD.fetch_update",
+        "NEXT_SEMANTIC_RUNTIME_WORLD.try_update",
         "SEMANTIC_RUNTIME_WORLD_NAME_PREFIX",
         "channel.world_matches(&world)",
         "body.lengthOfBytesUsingEncoding(NSUTF8StringEncoding)",
@@ -6342,38 +6357,14 @@ fn validate_provider_transport_http2_ingress_boundary(source: &str) -> Result<()
 // one unanswered OS prompt cannot queue every later load. No other thread or
 // sleep is exempted.
 const KEYCHAIN_RETRY_SLEEP: &str = "std::thread::sleep(std::time::Duration::from_millis(40));";
-const KEYCHAIN_LOGIN_LOADER: &str = r#"fn load_keychain_login_credential<P: AgentCredentialBinding>(
+const NATIVE_VAULT_RETRY_SLEEP: &str = "std::thread::sleep(Duration::from_millis(40));";
+const NATIVE_VAULT_LOADER: &str = r#"fn load_native_credential<P: AgentCredentialBinding>(
     provider: P,
-    service: &'static str,
-    account: &'static str,
-) -> Result<AgentProviderCredential<P>, MacosAgentProviderCredentialError> {
-    let _turn = keychain_turn().map_err(vault_error)?;
-    match read_keychain_login_credential(provider, service, account) {
-        Err(MacosAgentProviderCredentialError::Inaccessible) => {
-            std::thread::sleep(std::time::Duration::from_millis(40));
-            read_keychain_login_credential(provider, service, account)
-        }
-        loaded => loaded,
-    }
-}"#;
-const LEAD_KEYCHAIN_LOADER: &str = r#"pub(super) fn read(service: &str) -> Result<LeadSecret, LeadKeyError> {
-        let _turn = turn()?;
-        match read_once(service) {
-            Err(LeadKeyError::Inaccessible) => {
-                std::thread::sleep(std::time::Duration::from_millis(40));
-                read_once(service)
-            }
-            read => read,
-        }
-    }"#;
-
-const WINDOWS_VAULT_RETRY_SLEEP: &str = "std::thread::sleep(Duration::from_millis(40));";
-const WINDOWS_VAULT_LOADER: &str = r#"fn load_windows_credential<P: AgentCredentialBinding>(
-    provider: P,
-    target: &str,
+    identity: Option<&zephium_credentials::CredentialIdentity>,
+    service: &str,
 ) -> Result<AgentProviderCredential<P>, AgentProviderVaultError> {
     let _turn = keychain_turn().map_err(vault_error)?;
-    let read = || zephium_credentials::read(target);
+    let read = || zephium_credentials::read_password(identity, service, lead::keys::PROVIDER_ACCOUNT);
     let loaded = match read() {
         Err(zephium_credentials::VaultError::Inaccessible) => {
             std::thread::sleep(Duration::from_millis(40));
@@ -6387,12 +6378,18 @@ const WINDOWS_VAULT_LOADER: &str = r#"fn load_windows_credential<P: AgentCredent
         AgentProviderCredentialError::Capacity => AgentProviderVaultError::Capacity,
     })
 }"#;
-const LEAD_WINDOWS_VAULT_LOADER: &str = r#"pub(super) fn read(service: &str) -> Result<LeadSecret, LeadKeyError> {
+const LEAD_VAULT_LOADER: &str = r#"pub(super) fn read(
+        service: &str,
+        identifier: Option<&str>,
+    ) -> Result<LeadSecret, LeadKeyError> {
+        let identity = identifier.map(CredentialIdentity::new).transpose().map_err(map)?;
+        let identity = identity.as_ref().or_else(|| zephium_credentials::running_identity());
         let _turn = crate::provider_transport::keychain_turn().map_err(map)?;
-        let loaded = match zephium_credentials::read(service) {
+        let read = || zephium_credentials::read_password(identity, service, PROVIDER_ACCOUNT);
+        let loaded = match read() {
             Err(VaultError::Inaccessible) => {
                 std::thread::sleep(std::time::Duration::from_millis(40));
-                zephium_credentials::read(service)
+                read()
             }
             loaded => loaded,
         };
@@ -6410,7 +6407,7 @@ fn without_exact_keychain_retry(source: &str, loader: &str) -> Result<String, St
         &loader,
         &loader
             .replace(KEYCHAIN_RETRY_SLEEP, "")
-            .replace(WINDOWS_VAULT_RETRY_SLEEP, ""),
+            .replace(NATIVE_VAULT_RETRY_SLEEP, ""),
         1,
     ))
 }
@@ -6445,7 +6442,7 @@ fn validate_provider_transport_shutdown_contract(
     );
     for required in [
         "pubconstMAX_AGENT_PROVIDER_TRANSPORT_SHUTDOWN_PROOF_BYTES:usize=32;",
-        "#[cfg(feature=\"probe-harness\")]pubfnload_probe_openai_credential()->Result<AgentProviderCredential,AgentProviderVaultError>{#[cfg(target_os=\"macos\")]letloaded=load_macos_probe_openai_credential();#[cfg(not(target_os=\"macos\"))]letloaded=load_development_openai_credential();loaded}",
+        "#[cfg(feature=\"probe-harness\")]pubfnload_probe_openai_credential(identifier:&str,)->Result<AgentProviderCredential,AgentProviderVaultError>{#[cfg(any(target_os=\"macos\",target_os=\"windows\"))]{letidentity=zephium_credentials::CredentialIdentity::new(identifier).map_err(vault_error)?;load_native_credential(AgentProviderKind::OpenAiResponses,Some(&identity),lead::keys::OPENAI_SERVICE,)}#[cfg(not(any(target_os=\"macos\",target_os=\"windows\")))]{let_=identifier;Err(AgentProviderVaultError::Inaccessible)}}",
         "pubconstfnis_idle(self)->bool{self.active==0}",
         "pubconstfnis_quiescent(self)->bool{self.sealed&&self.active==0}",
         "drained:Notify,",
@@ -6481,10 +6478,8 @@ fn validate_provider_transport_shutdown_contract(
             ));
         }
     }
-    let source = without_exact_keychain_retry(&source, KEYCHAIN_LOGIN_LOADER)?;
-    let source = without_exact_keychain_retry(&source, WINDOWS_VAULT_LOADER)?;
-    let lead_keys = without_exact_keychain_retry(&compact(lead_keys), LEAD_KEYCHAIN_LOADER)?;
-    let lead_keys = without_exact_keychain_retry(&lead_keys, LEAD_WINDOWS_VAULT_LOADER)?;
+    let source = without_exact_keychain_retry(&source, NATIVE_VAULT_LOADER)?;
+    let lead_keys = without_exact_keychain_retry(&compact(lead_keys), LEAD_VAULT_LOADER)?;
     for forbidden in ["std::thread", "thread::sleep("] {
         if lead_keys.contains(forbidden) {
             return Err(format!(
@@ -8972,14 +8967,6 @@ fn validate_agent_app_lifecycle(
         }
     }
     let desktop_manifest = compact_without_line_comments(desktop_manifest);
-    // Admits only the debug QA inspection lane (17dc25ff); that engine feature
-    // refuses optimized builds and stays out of the ordinary graph.
-    const QA_LANE: &str = "work-integration-qa=[\"work-development-traces\",\"tauri/custom-protocol\",\"zephium-engine/agentic-browser-qa\"]";
-    let desktop_manifest = if desktop_manifest.matches("agentic-browser-qa").count() == 1 {
-        desktop_manifest.replacen(QA_LANE, "", 1)
-    } else {
-        desktop_manifest
-    };
     for forbidden in [
         "zephium-app/agentic-browser",
         "zephium-engine/agentic-browser",
@@ -9509,8 +9496,8 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
         .map(|package| (package.name.as_str(), package.id.as_str()))
         .collect::<BTreeMap<_, _>>();
     let desktop = package_names
-        .get("zephium-desktop")
-        .ok_or_else(|| "cargo metadata is missing zephium-desktop".to_owned())?;
+        .get("zephium-native")
+        .ok_or_else(|| "cargo metadata is missing zephium-native".to_owned())?;
     let agentic = package_names
         .get("zephium-agentic")
         .ok_or_else(|| "cargo metadata is missing zephium-agentic".to_owned())?;
@@ -9535,14 +9522,11 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
         .iter()
         .map(|node| (node.id.as_str(), node))
         .collect::<BTreeMap<_, _>>();
-    // a119435e ships Work by default: desktop's `work-product` links the
-    // provider-transport runtime and the app/engine agent lifecycle. Only those
-    // product features are admitted; every probe/harness feature stays refused.
-    let work_product = graph.get(*desktop).is_some_and(|node| {
-        node.features
-            .iter()
-            .any(|feature| feature == "work-product")
-    });
+    // The host enables the application runtime. Only its production feature set
+    // is admitted in the graph rooted at the actual window executable.
+    let work_product = graph
+        .get(*app)
+        .is_some_and(|node| node.features.iter().any(|f| f == "work-runtime"));
     let mut pending = vec![*desktop];
     let mut visited = BTreeSet::new();
     while let Some(package) = pending.pop() {
@@ -9575,7 +9559,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
                     .any(|feature| !admitted.contains(&feature.as_str()))
             {
                 return Err(
-                    "ordinary zephium-desktop Work product graph activates an unreviewed agentic feature"
+                    "ordinary zephium-native Work product graph activates an unreviewed agentic feature"
                         .to_owned(),
                 );
             }
@@ -9590,7 +9574,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
                 })
             {
                 return Err(
-                    "ordinary zephium-desktop Work product graph activates a native agentic probe"
+                    "ordinary zephium-native Work product graph activates a native agentic probe"
                         .to_owned(),
                 );
             }
@@ -9599,7 +9583,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
         }
         if package == *provider_transport {
             return Err(
-                "ordinary zephium-desktop release graph links the dormant agent provider transport"
+                "ordinary zephium-native release graph links the dormant agent provider transport"
                     .to_owned(),
             );
         }
@@ -9611,7 +9595,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
                     .any(|feature| feature == "agentic-browser")
             {
                 return Err(
-                    "ordinary zephium-desktop release graph activates the dormant agent lifecycle"
+                    "ordinary zephium-native release graph activates the dormant agent lifecycle"
                         .to_owned(),
                 );
             }
@@ -9621,7 +9605,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
                 })
             {
                 return Err(
-                    "ordinary zephium-desktop release graph activates an opt-in agentic runtime"
+                    "ordinary zephium-native release graph activates an opt-in agentic runtime"
                         .to_owned(),
                 );
             }
@@ -9632,7 +9616,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
                     .any(|feature| feature == "native-agentic-input-probe")
             {
                 return Err(
-                    "ordinary zephium-desktop release graph activates native agentic input probe"
+                    "ordinary zephium-native release graph activates native agentic input probe"
                         .to_owned(),
                 );
             }
@@ -9643,7 +9627,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
                     .any(|feature| feature == "native-agentic-semantic-probe")
             {
                 return Err(
-                    "ordinary zephium-desktop release graph activates native agentic semantic probe"
+                    "ordinary zephium-native release graph activates native agentic semantic probe"
                         .to_owned(),
                 );
             }
@@ -9654,7 +9638,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
                     .any(|feature| feature == "agentic-browser")
             {
                 return Err(
-                    "ordinary zephium-desktop release graph activates the unwired native agent-context adapter"
+                    "ordinary zephium-native release graph activates the unwired native agent-context adapter"
                         .to_owned(),
                 );
             }
@@ -10196,7 +10180,7 @@ mod tests {
         let api = include_str!("../../crates/zephium-app/src/api.rs");
         let actor = include_str!("../../crates/zephium-app/src/actor/mod.rs");
         let shell = include_str!("../../crates/zephium-app/src/shell/mod.rs");
-        let desktop = include_str!("../../desktop/Cargo.toml");
+        let desktop = include_str!("../../crates/zephium-host/Cargo.toml");
         validate_agent_app_lifecycle(manifest, root, api, actor, shell, desktop)
             .expect("application agent lifecycle boundary");
 
@@ -10303,8 +10287,8 @@ mod tests {
         }
 
         let invalid_desktop = desktop.replace(
-            "macos-page-permission-prompts = [",
-            "agentic-browser = [\"zephium-app/agentic-browser\"]\nmacos-page-permission-prompts = [",
+            "[dependencies]",
+            "agentic-browser = [\"zephium-app/agentic-browser\"]\n[dependencies]",
         );
         assert!(
             validate_agent_app_lifecycle(manifest, root, api, actor, shell, &invalid_desktop)
@@ -10312,13 +10296,10 @@ mod tests {
         );
         for invalid_desktop in [
             desktop.replace(
-                "work-product = [",
-                "work-product = [\n    \"zephium-engine/agentic-browser-qa\",",
+                "[dependencies]",
+                "[dependencies]\n    \"zephium-engine/agentic-browser-qa\",",
             ),
-            desktop.replace(
-                "\"zephium-engine/agentic-browser-qa\"]",
-                "\"zephium-engine/agentic-browser\"]",
-            ),
+            desktop.replace("[dependencies]", "\"zephium-engine/agentic-browser\"]"),
         ] {
             assert!(validate_agent_app_lifecycle(
                 manifest,
@@ -10540,7 +10521,7 @@ mod tests {
             packages: vec![
                 CargoPackage {
                     id: "desktop".to_owned(),
-                    name: "zephium-desktop".to_owned(),
+                    name: "zephium-native".to_owned(),
                 },
                 CargoPackage {
                     id: "engine".to_owned(),
@@ -10662,7 +10643,6 @@ mod tests {
                 "controller".to_owned(),
                 "agentic".to_owned(),
             ]);
-            let graph = with_features(graph, "desktop", &["default", "work-product"]);
             let graph = with_features(graph, "agentic", &["default", "provider-transport"]);
             let graph = with_features(graph, "transport", &["default", "provider-transport"]);
             let graph = with_features(graph, "controller", &["default", "provider-transport"]);
@@ -13596,13 +13576,11 @@ mod tests {
         let keys = include_str!("../../crates/zephium-agentic/src/provider_transport/lead/keys.rs");
         validate_provider_transport_shutdown_contract(root, keys).expect("reviewed retries");
         for (source, loader, is_lead) in [
-            (root, KEYCHAIN_LOGIN_LOADER, false),
-            (keys, LEAD_KEYCHAIN_LOADER, true),
-            (root, WINDOWS_VAULT_LOADER, false),
-            (keys, LEAD_WINDOWS_VAULT_LOADER, true),
+            (root, NATIVE_VAULT_LOADER, false),
+            (keys, LEAD_VAULT_LOADER, true),
         ] {
-            let sleep = if loader == WINDOWS_VAULT_LOADER {
-                WINDOWS_VAULT_RETRY_SLEEP
+            let sleep = if loader == NATIVE_VAULT_LOADER {
+                NATIVE_VAULT_RETRY_SLEEP
             } else {
                 KEYCHAIN_RETRY_SLEEP
             };
@@ -13613,14 +13591,27 @@ mod tests {
                 loader.replace("::Inaccessible)", "::Missing)"),
                 loader
                     .replace("let _turn = keychain_turn().map_err(vault_error)?;", "")
-                    .replace("let _turn = turn()?;", "")
                     .replace(
                         "let _turn = crate::provider_transport::keychain_turn().map_err(map)?;",
                         "",
                     ),
             ] {
                 assert_ne!(changed, loader);
-                let invalid = source.replacen(loader, &changed, 1);
+                let loader = compact(loader);
+                let changed = compact(&changed);
+                let start = source
+                    .find(if is_lead {
+                        "    pub(super) fn read("
+                    } else {
+                        "fn load_native_credential<P:"
+                    })
+                    .expect("credential loader starts");
+                let end = start
+                    + source[start..]
+                        .find("\n\n")
+                        .expect("credential loader ends");
+                assert_eq!(compact(&source[start..end]), loader);
+                let invalid = format!("{}{changed}{}", &source[..start], &source[end..]);
                 let result = if is_lead {
                     validate_provider_transport_shutdown_contract(root, &invalid)
                 } else {
@@ -13784,7 +13775,7 @@ mod tests {
               "dep:zephium-agentic",
               "zephium-agentic/probe-harness",
             ]
-            agentic-browser = ["dep:zephium-agentic", "dep:image"]
+            agentic-browser = ["dep:zephium-agentic", "dep:image", "dep:serde"]
             native-agentic-semantic-probe = [
               "agentic-browser",
               "dep:tempfile",
@@ -13833,7 +13824,7 @@ mod tests {
         )
         .is_err());
         assert!(validate_engine_manifest(&valid.replace(
-            "agentic-browser = [\"dep:zephium-agentic\", \"dep:image\"]",
+            "agentic-browser = [\"dep:zephium-agentic\", \"dep:image\", \"dep:serde\"]",
             "agentic-browser = [\"zephium-agentic/probe-harness\"]",
         ))
         .is_err());
@@ -14503,7 +14494,7 @@ mod tests {
             message.webView();
             message.frameInfo();
             frame.isMainFrame();
-            NEXT_SEMANTIC_RUNTIME_WORLD.fetch_update();
+            NEXT_SEMANTIC_RUNTIME_WORLD.try_update();
             SEMANTIC_RUNTIME_WORLD_NAME_PREFIX;
             channel.world_matches(&world);
             body.lengthOfBytesUsingEncoding(NSUTF8StringEncoding);

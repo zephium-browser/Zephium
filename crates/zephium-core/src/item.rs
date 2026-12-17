@@ -138,6 +138,8 @@ pub struct TabState {
     /// When the person last had this tab in front, in Unix milliseconds.
     /// Persisted, so archiving idle tabs holds across a relaunch.
     pub last_active_ms: Option<u64>,
+    pub desk: Option<Box<crate::work::desk::TabDesk>>,
+    pub desk_admission: Option<Box<crate::work::desk::DeskPageAdmission>>,
     /// The last navigation the person asked for that did not load. Runtime
     /// only: never persisted, and cleared by the next attempt or commit.
     pub failure: Option<Box<NavigationFailure>>,
@@ -206,6 +208,8 @@ impl TabState {
             zoom: 1.0,
             lifecycle: Lifecycle::Inactive,
             last_active_ms: None,
+            desk: None,
+            desk_admission: None,
             failure: None,
             capture: None,
             audio: crate::audio::TabAudio::default(),

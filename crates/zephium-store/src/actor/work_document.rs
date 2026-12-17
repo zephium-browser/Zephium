@@ -30,7 +30,7 @@ impl SqliteStore {
                 .get_or_init(|| Arc::new(AtomicUsize::new(0)))
                 .clone();
             counter
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                     (n < 4).then_some(n + 1)
                 })
                 .map_err(|_| WorkError::Capacity)?;

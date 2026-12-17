@@ -125,10 +125,7 @@ jobs:
             sep=$'\x1f'
             test_env=(env "CARGO_ENCODED_RUSTFLAGS=-Ccontrol-flow-guard=yes${sep}-Clink-arg=/MANIFEST:EMBED${sep}-Clink-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'")
           fi
-          for adapter in \
-            "vendor/wry/Cargo.toml:" \
-            "vendor/tauri-runtime-wry/Cargo.toml:macos-private-api" \
-            "vendor/tauri/Cargo.toml:macos-private-api,specta"
+          for adapter in "vendor/wry/Cargo.toml:"
           do
             manifest="${adapter%%:*}"
             features="${adapter#*:}"

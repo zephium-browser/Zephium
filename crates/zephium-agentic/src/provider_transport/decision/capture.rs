@@ -1,32 +1,71 @@
-//! QA builds keep a daily app's observed view as its public semantic wire, so
-//! the structure real apps render becomes reader fixtures. Only public nodes
-//! leave; nothing is kept unless a QA host installs a sink.
+//! Opt-in QA captures of designated local fixture documents.
 
 use serde_json::{json, Map, Value};
 
 use super::apps::DailyApp;
 use crate::*;
 
-/// Receives one app view: the app, the page address and its public wire.
-pub type AppViewSink = fn(DailyApp, &str, Value);
+/// Receives a fixture's semantic wire with addresses omitted.
+pub type AppViewSink = Box<dyn Fn(DailyApp, Value) + Send + Sync>;
 
 #[cfg(feature = "probe-harness")]
-static SINK: std::sync::OnceLock<AppViewSink> = std::sync::OnceLock::new();
+static SINK: std::sync::OnceLock<(std::num::NonZeroU16, AppViewSink)> = std::sync::OnceLock::new();
 
-/// Installs the QA capture sink once per process.
+/// Opt in to captures from one designated loopback fixture server.
 #[cfg(feature = "probe-harness")]
-pub fn capture_app_views(sink: AppViewSink) {
-    let _ = SINK.set(sink);
+pub fn capture_app_views(
+    port: std::num::NonZeroU16,
+    sink: impl Fn(DailyApp, Value) + Send + Sync + 'static,
+) {
+    let _ = SINK.set((port, Box::new(sink)));
 }
 
-/// Hands an observed app view to the installed sink; nothing without one.
-pub fn captured_app_view(app: DailyApp, page: &url::Url, observation: &SemanticObservation) {
+#[cfg(any(test, feature = "probe-harness"))]
+/// Matches one named QA fixture on the explicitly selected loopback port.
+pub fn fixture_document(port: u16, page: &url::Url) -> Option<DailyApp> {
+    if port == 0
+        || page.scheme() != "http"
+        || page.host_str() != Some("127.0.0.1")
+        || page.port_or_known_default() != Some(port)
+        || !page.username().is_empty()
+        || page.password().is_some()
+        || page.query().is_some()
+        || page.fragment().is_some()
+    {
+        return None;
+    }
+    let name = page.path().strip_prefix("/zephium-fixtures/")?;
+    [
+        DailyApp::Slack,
+        DailyApp::Gmail,
+        DailyApp::Calendar,
+        DailyApp::Linear,
+        DailyApp::Notion,
+        DailyApp::GitHub,
+    ]
+    .into_iter()
+    .find(|app| app.name() == name)
+}
+
+#[cfg(any(test, feature = "probe-harness"))]
+fn fixture_app(port: u16, page: &url::Url, observation: &SemanticObservation) -> Option<DailyApp> {
+    let frame = observation.frames().first()?;
+    if frame.frame().origin().as_url().origin() != page.origin() {
+        return None;
+    }
+    fixture_document(port, page)
+}
+
+/// Admit the native page and the observed frame before projecting any content.
+pub fn captured_app_view(page: &url::Url, observation: &SemanticObservation) {
     #[cfg(feature = "probe-harness")]
-    if let Some(sink) = SINK.get() {
-        sink(app, page.as_str(), app_view_wire(observation));
+    if let Some((port, sink)) = SINK.get() {
+        if let Some(app) = fixture_app(port.get(), page, observation) {
+            sink(app, app_view_wire(observation));
+        }
     }
     #[cfg(not(feature = "probe-harness"))]
-    let _ = (app, page, observation);
+    let _ = (page, observation);
 }
 
 /// The main frame's public nodes in the page script's own wire, re-parented
@@ -70,6 +109,26 @@ pub fn app_view_wire(observation: &SemanticObservation) -> Value {
     json!({"v": SEMANTIC_WIRE_VERSION, "c": completeness, "n": wire})
 }
 
+fn fixture_text(text: &str) -> Option<&str> {
+    let lower = text.to_ascii_lowercase();
+    let address = lower.split_whitespace().any(|word| {
+        let word = word.trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '/' && ch != ':');
+        let host = word.split_once(':').map_or(word, |(host, _)| host);
+        word.contains('/')
+            || word.contains("::")
+            || word.parse::<std::net::Ipv6Addr>().is_ok()
+            || url::Url::parse(word).is_ok()
+            || host == "localhost"
+            || host.parse::<std::net::IpAddr>().is_ok()
+            || host.rsplit_once('.').is_some_and(|(_, last)| {
+                last.starts_with("xn--")
+                    || (last.len() >= 2 && last.chars().all(char::is_alphabetic))
+            })
+    });
+    (!address && !lower.contains("://") && !lower.contains("mailto:") && !lower.contains('@'))
+        .then_some(text)
+}
+
 fn node_wire(node: &SemanticNode, key: usize, parent: Option<u16>) -> Value {
     let role = node.role();
     let mut out = Map::new();
@@ -87,21 +146,17 @@ fn node_wire(node: &SemanticNode, key: usize, parent: Option<u16>) -> Value {
     if let Some(kind) = node.landmark_kind() {
         out.insert("lm".into(), json!(kind.label()));
     }
-    if let Some(target) = node.link_destination() {
-        out.insert("u".into(), json!(target.as_url().as_str()));
+    if let Some(name) = node.name().and_then(|s| fixture_text(s.as_str())) {
+        out.insert("n".into(), json!(name));
     }
-    if let Some(target) = node.image_source() {
-        out.insert("m".into(), json!(target.as_url().as_str()));
-    }
-    if let Some(name) = node.name() {
-        out.insert("n".into(), json!(name.as_str()));
-    }
-    if let Some(text) = node.text() {
-        out.insert("t".into(), json!(text.as_str()));
+    if let Some(text) = node.text().and_then(|s| fixture_text(s.as_str())) {
+        out.insert("t".into(), json!(text));
     }
     match node.value() {
         Some(SemanticValueSummary::Text(text)) => {
-            out.insert("v".into(), json!({"k": "text", "value": text.as_str()}));
+            if let Some(text) = fixture_text(text.as_str()) {
+                out.insert("v".into(), json!({"k": "text", "value": text}));
+            }
         }
         Some(SemanticValueSummary::Boolean(value)) => {
             out.insert("v".into(), json!({"k": "boolean", "value": value}));
@@ -202,6 +257,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_designated_fixture_origin_and_document_are_admitted() {
+        let wire = json!({"v":SEMANTIC_WIRE_VERSION,"c":"complete","n":[{"k":1,"r":"document"}]});
+        let fixture = "http://127.0.0.1:8123/zephium-fixtures/slack";
+        let look = observation_of(fixture, &wire);
+        let check = |url: &str| fixture_app(8123, &url.parse().unwrap(), &look);
+        assert_eq!(check(fixture), Some(DailyApp::Slack));
+        for other in [
+            "https://app.slack.com/client",
+            "http://127.0.0.1:8124/zephium-fixtures/slack",
+            "http://127.0.0.1:8123/account",
+            "http://127.0.0.1:8123/zephium-fixtures/slack?token=private",
+        ] {
+            assert_eq!(check(other), None);
+        }
+        let stale = observation_of("https://app.slack.com/", &wire);
+        assert_eq!(fixture_app(8123, &fixture.parse().unwrap(), &stale), None);
+    }
+
+    #[test]
     fn a_capture_keeps_public_nodes_under_their_nearest_kept_ancestor_and_reads_back() {
         let page = json!({"v": SEMANTIC_WIRE_VERSION, "c": "complete", "n": [
             {"k": 10, "r": "document", "n": "Slack"},
@@ -223,6 +297,20 @@ mod tests {
         assert_eq!(nodes[2]["p"], json!(1));
         assert_eq!(nodes[4]["l"], json!(2));
         assert!(!wire.to_string().contains("Password"));
+        assert!(!wire.to_string().contains("https://"));
+        assert_eq!(fixture_text("Visit HTTPS://fixture.test/?code=one"), None);
+        assert_eq!(fixture_text("Email fixture@example.test"), None);
+        assert_eq!(fixture_text("See example.com/account"), None);
+        for address in [
+            "example.com:8080",
+            "127.0.0.1",
+            "[::1]:8123",
+            "localhost",
+            "about:blank",
+        ] {
+            assert_eq!(fixture_text(address), None);
+        }
+        assert_eq!(fixture_text("Next message."), Some("Next message."));
         let again = observation_of("https://app.slack.com/", &wire);
         assert_eq!(app_view_wire(&again), wire);
     }

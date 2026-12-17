@@ -4,7 +4,7 @@
       "approved_revision": "3",
       "artifacts": [
         {
-          "attempt": "01M291HFMGGJER7VSE2TWKWZD0",
+          "attempt": "01J0000000000000000000000R",
           "data": {
             "kind": "comparison_matrix",
             "subjects": [
@@ -74,17 +74,17 @@
           },
           "evidence": [
             {
-              "extraction_id": "01M291JWGRYCV0DCCGCMGTYT7D",
+              "extraction_id": "01J0000000000000000000000S",
               "source_id": 38
             },
             {
-              "extraction_id": "01M291JWGRYCV0DCCGCMGTYT7D",
+              "extraction_id": "01J0000000000000000000000S",
               "source_id": 49
             }
           ],
-          "execution": "01M291HFM8M8GWP3T4PWEDXA6C",
-          "id": "01M291JWMAE6QYGFEDTXSEHSER",
-          "node": "01M291HFM1RHNXE5AQEFRV1R56",
+          "execution": "01J0000000000000000000000P",
+          "id": "01J0000000000000000000000T",
+          "node": "01J0000000000000000000000N",
           "output": "sqlite_wal_network_filesystem_findings",
           "presentation": "automatic",
           "review": "source_mapped_needs_review",
@@ -92,7 +92,7 @@
           "version": 1
         },
         {
-          "attempt": "01M291HFM9J614W5MVVPKFA4J6",
+          "attempt": "01J0000000000000000000000Q",
           "data": {
             "kind": "findings",
             "subjects": [
@@ -120,17 +120,17 @@
           },
           "evidence": [
             {
-              "extraction_id": "01M291JWGRYCV0DCCGCMGTYT7D",
+              "extraction_id": "01J0000000000000000000000S",
               "source_id": 38
             },
             {
-              "extraction_id": "01M291JWGRYCV0DCCGCMGTYT7D",
+              "extraction_id": "01J0000000000000000000000S",
               "source_id": 49
             }
           ],
-          "execution": "01M291HFM8M8GWP3T4PWEDXA6C",
-          "id": "01M291K0Q0T79KME1RXP55TMQA",
-          "node": "01M291HFM1J1PX3203Y9B0PGW8",
+          "execution": "01J0000000000000000000000P",
+          "id": "01J0000000000000000000000V",
+          "node": "01J0000000000000000000000M",
           "output": "sqlite_wal_network_filesystem_explanation",
           "presentation": "automatic",
           "review": "source_mapped_needs_review",
@@ -140,8 +140,8 @@
       ],
       "attempts": [
         {
-          "id": "01M291HFM9J614W5MVVPKFA4J6",
-          "node": "01M291HFM1J1PX3203Y9B0PGW8",
+          "id": "01J0000000000000000000000Q",
+          "node": "01J0000000000000000000000M",
           "status": "succeeded",
           "usage": {
             "accounting": "conservative_reservation",
@@ -151,8 +151,8 @@
           }
         },
         {
-          "id": "01M291HFMGGJER7VSE2TWKWZD0",
-          "node": "01M291HFM1RHNXE5AQEFRV1R56",
+          "id": "01J0000000000000000000000R",
+          "node": "01J0000000000000000000000N",
           "status": "succeeded",
           "usage": {
             "accounting": "conservative_reservation",
@@ -162,7 +162,7 @@
           }
         }
       ],
-      "id": "01M291HFM8M8GWP3T4PWEDXA6C",
+      "id": "01J0000000000000000000000P",
       "spec": {
         "limits": {
           "cost_micro_usd": 1000000,
@@ -197,8 +197,8 @@
               "operations": 48,
               "timeout_seconds": 180
             },
-            "node": "01M291HFM1RHNXE5AQEFRV1R56",
-            "parent": "01M291HFM1J1PX3203Y9B0PGW8"
+            "node": "01J0000000000000000000000N",
+            "parent": "01J0000000000000000000000M"
           },
           {
             "capability": {
@@ -225,7 +225,7 @@
               "operations": 48,
               "timeout_seconds": 180
             },
-            "node": "01M291HFM1J1PX3203Y9B0PGW8",
+            "node": "01J0000000000000000000000M",
             "parent": null
           }
         ],
@@ -238,7 +238,7 @@
   "version": 1,
   "work": {
     "context_revision": "1",
-    "id": "01M291H9MYJTTPGW56P6ZX11QD",
+    "id": "01J0000000000000000000000J",
     "lifecycle": "active",
     "objective": "Explain SQLite's official reason that WAL mode does not work when clients on different machines share a database over a network filesystem. Use exactly two plan responsibilities: a delegated public-documentation research worker with one source-backed findings output, then a primary agent that depends on those findings and produces one concise source-backed explanation. Both outputs require source_mapped_needs_review. Use only sqlite.org or www.sqlite.org. No accounts, writes, installations or external communication are needed.",
     "objective_author": "user",
@@ -247,11 +247,11 @@
       "author": "primary_agent",
       "basis_revision": "1",
       "draft": {
-        "id": "01M291HFM14RE3E3YA585G7FBS",
+        "id": "01J0000000000000000000000K",
         "nodes": [
           {
             "dependencies": [],
-            "id": "01M291HFM1RHNXE5AQEFRV1R56",
+            "id": "01J0000000000000000000000N",
             "objective": "Research SQLite's official documentation on why WAL mode does not work when clients on different machines share a database over a network filesystem. Use only sqlite.org or www.sqlite.org, identify the relevant official statements, and preserve precise source locations and quotations or faithful excerpts.",
             "outputs": [
               {
@@ -263,9 +263,9 @@
           },
           {
             "dependencies": [
-              "01M291HFM1RHNXE5AQEFRV1R56"
+              "01J0000000000000000000000N"
             ],
-            "id": "01M291HFM1J1PX3203Y9B0PGW8",
+            "id": "01J0000000000000000000000M",
             "objective": "Use the research findings to write a concise explanation of SQLite's official reason that WAL mode does not work for clients on different machines sharing a database over a network filesystem. Use only the supplied sqlite.org or www.sqlite.org evidence and distinguish the documented mechanism or limitation from any unsupported inference.",
             "outputs": [
               {
@@ -279,7 +279,7 @@
       },
       "revision": "2"
     },
-    "profile": "01M291H20DG213EYB2W72XZV63",
+    "profile": "01J0000000000000000000000H",
     "questions": [],
     "revision": "7",
     "schema_version": 2,

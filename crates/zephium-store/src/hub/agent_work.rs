@@ -272,7 +272,10 @@ impl Hub {
     /// with their results, and makes `room` result bytes available. Results a
     /// Work execution still cites stay. Best effort: nothing waits on it.
     pub(crate) fn prune_agent_work(&mut self, room: usize, limit: usize) {
-        if self.recovery_required.is_some() || limit == 0 {
+        if self.recovery_required.is_some()
+            || limit == 0
+            || self.require_complete_desk_inventory().is_err()
+        {
             return;
         }
         let Ok((settled, bytes)) = self.with_work_connection(|connection| {
@@ -306,6 +309,7 @@ impl Hub {
     }
 
     // Any verbatim occurrence counts: a false positive only keeps a result.
+    // A saved object citing the result keeps it too: its pictures live there.
     fn work_result_cited(&mut self, profile: ProfileId, id: [u8; 16]) -> bool {
         if !self.registry.contains(&profile) {
             return false;
@@ -316,10 +320,18 @@ impl Hub {
         };
         connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM work_executions WHERE instr(body, ?1) > 0)",
+                "SELECT EXISTS(SELECT 1 FROM work_executions WHERE instr(body, ?1) > 0)
+                     OR EXISTS(SELECT 1 FROM user_resources WHERE kind = 'object' AND instr(body, ?1) > 0)",
                 [needle],
                 |row| row.get::<_, bool>(0),
             )
+            .and_then(|cited| {
+                if cited {
+                    Ok(true)
+                } else {
+                    super::work_record_media::extraction_cited_by_object(connection, profile, id)
+                }
+            })
             .unwrap_or(true)
     }
 

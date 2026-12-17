@@ -34,6 +34,8 @@ mod decision;
 #[path = "work_inspection.rs"]
 mod inspection;
 
+#[path = "work_consent.rs"]
+mod consent;
 #[path = "work_listing.rs"]
 mod listing;
 #[path = "work_navigation.rs"]
@@ -159,10 +161,12 @@ fn announces_loading(observation: &SemanticObservation) -> bool {
         .flat_map(SemanticSnapshot::nodes)
         .filter(|node| matches!(node.role(), SemanticRole::Status | SemanticRole::Progress))
         .flat_map(|node| [node.name(), node.text()].into_iter().flatten())
-        .any(|words| {
-            let words = words.as_str().trim().to_lowercase();
-            words.len() <= 64 && LOADING_WORDS.iter().any(|lead| words.starts_with(lead))
-        })
+        .any(|words| loading_label(words.as_str()))
+}
+
+fn loading_label(text: &str) -> bool {
+    let words = text.trim().to_lowercase();
+    words.len() <= 64 && LOADING_WORDS.iter().any(|lead| words.starts_with(lead))
 }
 
 /// A page with next to nothing rendered yet: a client-side app still
@@ -215,9 +219,28 @@ fn validate_initial_readiness_successor(
     prior: &SemanticObservation,
     next: &SemanticObservation,
 ) -> Result<(), AgentWorkFailure> {
+    if prior.request().scope() != next.request().scope() {
+        return Err(AgentWorkFailure::Context);
+    }
+    validate_document_successor(prior, next)
+}
+
+fn validate_document_successor(
+    prior: &SemanticObservation,
+    next: &SemanticObservation,
+) -> Result<(), AgentWorkFailure> {
+    if prior.request().generation() != next.request().generation() {
+        return Err(AgentWorkFailure::Context);
+    }
+    validate_fresh_document_capture(prior, next)
+}
+
+// Independent viewport and document-root reads have separate progressive chains.
+fn validate_fresh_document_capture(
+    prior: &SemanticObservation,
+    next: &SemanticObservation,
+) -> Result<(), AgentWorkFailure> {
     if prior.request().context() != next.request().context()
-        || prior.request().scope() != next.request().scope()
-        || prior.request().generation() != next.request().generation()
         || prior.request().id() == next.request().id()
         || prior.frames().len() != next.frames().len()
         || prior.frames().iter().zip(next.frames()).any(|(a, b)| {
@@ -400,8 +423,17 @@ pub trait AgentWorkTask: Send {
         None
     }
 
-    /// The look shows a consent banner or page whose controls it may have
-    /// cut off: a whole look decides.
+    /// The observed notice's choices for this task.
+    fn consent_controls(&self, look: &SemanticObservation) -> crate::ConsentControls {
+        crate::ConsentControls {
+            preferred: self
+                .consent_dismissal(look)
+                .map(|id| (crate::ConsentChoice::RefuseByList, id)),
+            ..Default::default()
+        }
+    }
+
+    /// A fitted look may have omitted consent controls.
     fn consent_suspected(&self, _: &SemanticObservation) -> bool {
         false
     }
@@ -413,11 +445,8 @@ pub trait AgentWorkTask: Send {
         None
     }
 
-    /// Rust presses a cookie banner's refusal (true), and the press came
-    /// back (false). A page that saved the choice by loading another document
-    /// ends between the two; the task may run the page again once, with the
-    /// choice in place.
-    fn consent_pressing(&self, _: bool) {}
+    /// Binds the active code-owned press to its target until it settles.
+    fn consent_pressing(&self, _: Option<SemanticReferenceId>) {}
 
     /// A collapsed disclosure the task's own closed name list says may hold
     /// the read's values; toggled once by Rust when a value is unlocated.
@@ -429,6 +458,14 @@ pub trait AgentWorkTask: Send {
     /// the page agent can raise a wall itself but never clear one.
     fn human_wall(&self, _: &SemanticObservation) -> Option<AgentBrowserHumanReason> {
         None
+    }
+    /// A closed access-wall outcome that does not admit a page interaction.
+    fn read_block(&self, _: &SemanticObservation) -> Option<WorkReadFailure> {
+        None
+    }
+    /// Whether this task can ask the person to take over an access wall.
+    fn allows_access_handoff(&self) -> bool {
+        true
     }
     /// The page shows no sign-in form of its own: a page agent's request
     /// that the person sign in is refused, and it carries on as a guest.
@@ -653,22 +690,32 @@ impl AgentWorkRunInput {
         self.isolated_store = true;
         self
     }
-    /// Opens the page in Work's own persistent website data, never the
-    /// profile's. A private profile has none: its pages keep isolated storage.
-    pub fn with_work_website_data(mut self) -> Self {
+    /// Reuses the profile's separate Work store for an unsigned site task.
+    pub fn with_work_website_data(mut self) -> Result<Self, AgentWorkFailure> {
+        if self.context.storage != ContextProfileStorageClass::Durable
+            || self.context.document_policy != WorkBrowserDocumentPolicy::SiteSession
+            || self.manifest.scope().accounts() != [AgentAccountScope::Anonymous]
+            || self.original_anonymous_read.is_some()
+        {
+            return Err(crate::contract!());
+        }
         self.isolated_store = true;
-        self.work_store = self.context.storage == ContextProfileStorageClass::Durable;
-        self
+        self.work_store = true;
+        Ok(self)
     }
-    /// Whether the page opens in Work's own persistent website data.
-    pub const fn uses_work_website_data(&self) -> bool {
-        self.work_store
+    /// Native Work requests without a single authorized account use temporary website data.
+    pub fn with_account_storage(mut self) -> Self {
+        self.isolated_store |= !matches!(
+            self.manifest.scope().accounts(),
+            [AgentAccountScope::Authenticated(_)]
+        );
+        self
     }
     /// Marks trusted original read-only intent before resource construction.
     /// Exact anonymous manifest/node/profile/run scope is independently checked;
     /// this flag is neither cookie absence nor screenshot permission.
     pub fn mark_original_anonymous_read(&mut self) {
-        if self.original_anonymous_read.is_none() && self.isolated_store {
+        if self.original_anonymous_read.is_none() && self.isolated_store && !self.work_store {
             self.original_anonymous_read = self.settings.clock.now().ok().and_then(|now| {
                 zephium_agentic::WorkBrowserAnonymousReadAuthority::from_original_read(
                     &self.manifest,
@@ -788,15 +835,15 @@ impl AgentWorkRunInput {
             model_image_host: None,
             decision_provider: None,
             decision_model: None,
+            isolated_store: false,
             manifest,
             lease,
             context,
             objective: Some(objective),
             settings,
             durable_result: false,
-            original_anonymous_read: None,
-            isolated_store: false,
             work_store: false,
+            original_anonymous_read: None,
         })
     }
     /// Explicitly opts a trusted extraction task into profile-owned result
@@ -1537,7 +1584,9 @@ impl AgentWorkController {
                     extraction: None,
                     retained_read_evidence: SemanticRetainedReadEvidence::default(),
                     follow: zephium_agentic::SemanticActionFollow::default(),
-                    consent_press: false,
+                    consent_refusal: None,
+                    tried_banner: false,
+                    asked_consent: false,
                     keep_follow: false,
                     covered_controls: Vec::new(),
                     no_progress: NoProgress::default(),
@@ -1547,6 +1596,10 @@ impl AgentWorkController {
                     look_run: LookRun::default(),
                     sign_in_refusals: 0,
                     loading_extract_waits: 0,
+                    last_look: None,
+                    record_wait: listing::RecordWait::default(),
+                    polled_rows: None,
+                    classified_document: None,
                     failure: None,
                     cleanup_failure: None,
                     observation: None,
@@ -1570,12 +1623,21 @@ struct RecordCropGrant<'a> {
     account: AgentContextAccountBinding,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnedRead {
+    Initial,
+    Prepared,
+    PolledRows,
+}
+
 struct WorkState {
     retained_read_evidence: SemanticRetainedReadEvidence,
     /// A same-site load the page started during the last action.
     follow: zephium_agentic::SemanticActionFollow,
     /// The action in flight is Rust's press of a cookie banner's refusal.
-    consent_press: bool,
+    consent_refusal: Option<(SemanticObservationId, SemanticReferenceId)>,
+    tried_banner: bool,
+    asked_consent: bool,
     /// Rust's own read keeps the load its press diverted, for following.
     keep_follow: bool,
     /// Controls of this document a click found covered, by role and name
@@ -1593,6 +1655,10 @@ struct WorkState {
     sign_in_refusals: u8,
     /// Extractions answered with a later look because the page still loaded.
     loading_extract_waits: u8,
+    last_look: Option<(bool, Option<WallHeading>, bool)>,
+    record_wait: listing::RecordWait,
+    polled_rows: Option<(SemanticObservation, SemanticCaptureInstant, u64)>,
+    classified_document: Option<ContextJoin>,
     navigation_target: Option<ContextNavigationTarget>,
     navigation_route: Option<AgentNavigationRoute>,
     navigation_discovery: Option<AgentNavigationDiscovery>,
@@ -1756,11 +1822,31 @@ impl WorkState {
         self.check_task_contract()
     }
 
+    fn record_look(&mut self, look: &SemanticObservation) -> Result<(), AgentWorkFailure> {
+        let loading =
+            has_dominant_loading_placeholders(look) || announces_loading(look) || unrendered(look);
+        let heading = document_wall_heading(look);
+        let consent_host = look.frames().first().is_some_and(|frame| {
+            wall_address_reason(frame.frame().origin().as_url()) == Some(WorkReadFailure::Consent)
+        });
+        if self.last_look != Some((loading, heading, consent_host)) {
+            self.last_look = Some((loading, heading, consent_host));
+            self.journal_mut()?.emit(AgentWorkEventKind::PageLook {
+                nodes: look.node_count(),
+                loading,
+                heading,
+                consent_host,
+            })?;
+        }
+        Ok(())
+    }
+
     fn task_progress(
         &mut self,
         observation: &SemanticObservation,
     ) -> Result<AgentWorkTaskProgress, AgentWorkFailure> {
         self.check_task_contract()?;
+        self.record_look(observation)?;
         let progress = self.task.evaluate(observation)?;
         self.check_task_contract()?;
         if self.navigation_discovery.is_some() {
@@ -2425,6 +2511,7 @@ impl AgentWorkController {
             state.retention,
         )
         .map_err(AgentWorkFailure::Browser)?;
+        session.reserve_record_read = state.record_schema() && decision_budget;
         if let Some(host) = input.model_image_host.take() {
             let source = state
                 .native
@@ -2582,6 +2669,12 @@ impl AgentWorkController {
             return Ok((observation, true));
         }
         if !state.human_request
+            || ((state.classified_document == Some(observation.request().context())
+                || (state.record_schema()
+                    && !state.task.allows_access_handoff()
+                    && challenge::blank_results(&observation).is_some()))
+                && known_check(&observation).is_none()
+                && !looks_like_human_challenge(&observation))
             || !Self::classify_human_challenge(state, worker, browser, &observation, false).await?
         {
             return Ok((observation, false));
@@ -2590,6 +2683,10 @@ impl AgentWorkController {
         // well-known script check is looked at again each second until it
         // clears, never shown to the person when it does.
         let known = known_check(&observation);
+        if known.is_none() && !state.task.allows_access_handoff() {
+            state.log_record_count(&observation)?;
+            return Err(AgentWorkFailure::ReadBlocked(WorkReadFailure::Challenge));
+        }
         let schedule: &[u64] = match known {
             Some(KnownCheck::Person) => &[],
             Some(KnownCheck::Automatic) if state.task.patient_checks() => {
@@ -2640,6 +2737,9 @@ impl AgentWorkController {
                 return Ok((observation, false));
             }
         }
+        if !state.task.allows_access_handoff() {
+            return Err(AgentWorkFailure::ReadBlocked(WorkReadFailure::Challenge));
+        }
         let reason = AgentBrowserHumanReason::HumanChallenge;
         state
             .journal_mut()?
@@ -2686,6 +2786,16 @@ impl AgentWorkController {
         else {
             return Ok(false);
         };
+        if !state.task.allows_access_handoff() {
+            let block = match reason {
+                AgentBrowserHumanReason::SignIn => Some(WorkReadFailure::LoginRequired),
+                AgentBrowserHumanReason::HumanChallenge => Some(WorkReadFailure::Challenge),
+                _ => None,
+            };
+            if let Some(block) = block {
+                return Err(AgentWorkFailure::ReadBlocked(block));
+            }
+        }
         state
             .journal_mut()?
             .emit(AgentWorkEventKind::ModelRequestedHuman(reason))?;
@@ -2709,6 +2819,7 @@ impl AgentWorkController {
         browser: &WorkBrowser<'_>,
     ) -> Result<SemanticObservation, AgentWorkFailure> {
         let look = Self::observe_page(state, worker, browser).await?;
+        state.record_look(&look)?;
         Self::capture_app_view(state, &look);
         Ok(look)
     }
@@ -2718,10 +2829,11 @@ impl AgentWorkController {
         let Some(browser) = state.native.retained.as_ref() else {
             return;
         };
-        let page = browser.binding().document().as_url();
-        if let Some(app) = page.host_str().and_then(zephium_agentic::DailyApp::of) {
-            zephium_agentic::captured_app_view(app, page, look);
+        if !browser.binding().isolated_public() || !browser.binding().is_admission_document() {
+            return;
         }
+        let page = browser.binding().document().as_url();
+        zephium_agentic::captured_app_view(page, look);
     }
 
     async fn observe_page(
@@ -2982,8 +3094,10 @@ impl AgentWorkController {
             state.check_task_contract()?;
             state.native.check_control(worker, browser)?;
             if readiness == AgentWorkInitialReadiness::Ready
-                && !has_dominant_loading_placeholders(&observation)
-                && !(site && (unrendered(&observation) || announces_loading(&observation)))
+                && (state.record_schema()
+                    || (!has_dominant_loading_placeholders(&observation)
+                        && !(site
+                            && (unrendered(&observation) || announces_loading(&observation)))))
             {
                 return Ok(observation);
             }
@@ -3061,21 +3175,64 @@ impl AgentWorkController {
         let capability = state.observation_capability();
         match state
             .native
-            .observe_retained_scope(worker, Some((&initial, &baseline, root, kind)), capability)
+            .observe_retained_scope(
+                worker,
+                Some((&initial, &baseline, root, kind.clone())),
+                capability,
+            )
             .await
         {
             // A catalog's records may sit under landmarks the region capture
             // leaves truncated; it keeps whichever look holds more of the page.
             Ok(page)
-                if state
-                    .extraction_schema
-                    .as_ref()
-                    .is_some_and(SemanticExtractionSchema::is_row_collection)
-                    && node_count(&page) < node_count(&initial) =>
+                if state.extraction_schema.as_ref().is_some_and(|schema| {
+                    listing::prefer_initial_listing(&initial, &page, schema)
+                }) =>
             {
-                Ok(initial)
+                Box::pin(Self::observe(state, worker, browser)).await
             }
             Ok(page) => {
+                if state.extraction_schema.as_ref().is_some_and(|schema| {
+                    schema.is_row_collection() && listing::record_count(&page, schema) == 0
+                }) && state.task.read_block(&page).is_none()
+                    && state.task.human_wall(&page).is_none()
+                    && !looks_like_human_challenge(&page)
+                {
+                    if let Some(region) = page.oversized_listing_region(
+                        SemanticModelEncodingBudget::INITIAL_PROVIDER_EXACT_CONSERVATIVE,
+                    ) {
+                        let ack = SemanticObservationAcknowledgement::exact_scope(&page)
+                            .ok_or_else(|| crate::contract!())?;
+                        state.refresh_account(worker, browser)?;
+                        state.journal_mut()?.emit(AgentWorkEventKind::Observing)?;
+                        match state
+                            .native
+                            .observe_retained_scope(
+                                worker,
+                                Some((&page, &ack, region, kind)),
+                                capability,
+                            )
+                            .await
+                        {
+                            Ok(region) => {
+                                Self::capture_app_view(state, &region);
+                                return Ok(region);
+                            }
+                            Err(AgentWorkFailure::InspectionAnchorLost) => {}
+                            Err(AgentWorkFailure::Observation(
+                                SemanticRuntimePortFailure::NotReady
+                                | SemanticRuntimePortFailure::Stale
+                                | SemanticRuntimePortFailure::DocumentReplaced,
+                            )) => {
+                                return Box::pin(Self::observe_initial_ready(
+                                    state, worker, browser,
+                                ))
+                                .await
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                }
                 Self::capture_app_view(state, &page);
                 Ok(page)
             }
@@ -3097,6 +3254,115 @@ impl AgentWorkController {
         worker: &mut AgentRuntimeWorker,
         browser: &WorkBrowser<'_>,
     ) -> Result<(), AgentWorkFailure> {
+        let result = Box::pin(self.plan_on_page(worker, browser)).await;
+        let state = self.state.as_mut().ok_or_else(|| crate::contract!())?;
+        let blocked = matches!(
+            result,
+            Err(AgentWorkFailure::ReadBlocked(WorkReadFailure::Challenge))
+        ) || result.is_ok()
+            && state.model_human_request.as_ref().is_some_and(|request| {
+                matches!(request.reason, AgentBrowserHumanReason::HumanChallenge)
+            });
+        if blocked && state.task.terminal_extraction_ready() {
+            if let Some((look, captured, action)) = state.polled_rows.take() {
+                if state.native.context()? == look.request().context()
+                    && state.session.as_ref().is_some_and(|s| {
+                        s.next_action == action
+                            && s.account.account() == AgentAccountScope::Anonymous
+                            && s.action.is_none()
+                            && s.navigation.is_none()
+                            && s.attempt.is_none()
+                            && s.turns < s.max_model_calls
+                    })
+                {
+                    match Box::pin(Self::finish_owned_extraction(
+                        state,
+                        worker,
+                        browser,
+                        &look,
+                        captured,
+                        OwnedRead::PolledRows,
+                    ))
+                    .await
+                    {
+                        Ok(()) => {
+                            state.model_human_request = None;
+                            return Ok(());
+                        }
+                        Err(AgentWorkFailure::Browser(
+                            AgentBrowserProviderError::NoExtractionEvidence
+                            | AgentBrowserProviderError::Extraction(_),
+                        )) => return result,
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+        }
+        let Err(
+            failure @ AgentWorkFailure::Browser(
+                AgentBrowserProviderError::TurnLimit
+                | AgentBrowserProviderError::ActionProposalLoop
+                | AgentBrowserProviderError::NoProgress,
+            ),
+        ) = result
+        else {
+            return result;
+        };
+        let session = state.session.as_ref().ok_or_else(|| crate::contract!())?;
+        if !session.reserve_record_read
+            || session.turns >= session.max_model_calls
+            || session.action.is_some()
+            || session.navigation.is_some()
+            || session.attempt.is_some()
+            || session.retained_terminal.is_some()
+            || session.extraction_output.is_some()
+            || state.model_human_request.is_some()
+            || !state.task.terminal_extraction_ready()
+            || (state.navigation_discovery.is_none() && !state.navigation_complete())
+        {
+            return Err(failure);
+        }
+        state.native.check_control(worker, browser)?;
+        state.refresh_account(worker, browser)?;
+        let at = SemanticCaptureInstant::from_millis(Self::look_begins(state)?.millis());
+        let fresh = Box::pin(Self::observe(state, worker, browser)).await?;
+        if let Some(reason) = state.task.read_block(&fresh) {
+            return Err(AgentWorkFailure::ReadBlocked(reason));
+        }
+        if state.human_request && Self::raise_human_wall(state, &fresh)? {
+            state.observation = Some(fresh);
+            return Ok(());
+        }
+        if known_check(&fresh).is_some() || looks_like_human_challenge(&fresh) {
+            return Err(AgentWorkFailure::ReadBlocked(WorkReadFailure::Challenge));
+        }
+        let progress = state.task_progress(&fresh)?;
+        if !state.task.terminal_extraction_ready()
+            || (state.navigation_discovery.is_none()
+                && progress != AgentWorkTaskProgress::ReadyForExtraction)
+        {
+            return Err(failure);
+        }
+        let session = state.session.as_mut().ok_or_else(|| crate::contract!())?;
+        session.max_model_calls = session.max_model_calls.min(session.turns.saturating_add(1));
+        Box::pin(Self::finish_owned_extraction(
+            state,
+            worker,
+            browser,
+            &fresh,
+            at,
+            OwnedRead::Prepared,
+        ))
+        .await?;
+        state.observation = Some(fresh);
+        Ok(())
+    }
+
+    async fn plan_on_page(
+        &mut self,
+        worker: &mut AgentRuntimeWorker,
+        browser: &WorkBrowser<'_>,
+    ) -> Result<(), AgentWorkFailure> {
         let state = self.state.as_mut().ok_or_else(|| crate::contract!())?;
         // A whole-page findings or catalog read decides over its whole
         // capture; only the page planner, if it is needed, sees the fitted
@@ -3113,6 +3379,21 @@ impl AgentWorkController {
             .is_some_and(SemanticExtractionSchema::is_single_record);
         // A single product needs the document budget, but recursive gallery
         // expansion can crowd its later identity metadata out of that budget.
+        let site_session = state
+            .navigation_discovery
+            .as_ref()
+            .is_some_and(AgentNavigationDiscovery::is_site_session);
+        if known_check(&observation) == Some(KnownCheck::Person) {
+            state.record_look(&observation)?;
+            state.log_record_count(&observation)?;
+            if !state.human_request {
+                return Err(AgentWorkFailure::ReadBlocked(WorkReadFailure::Challenge));
+            }
+            if Self::raise_human_wall(state, &observation)? {
+                state.observation = Some(observation);
+                return Ok(());
+            }
+        }
         let observation = if (whole_page && !single_record) || first_look {
             // Boxed: the read loop's future must stay well inside the
             // runtime worker's stack.
@@ -3128,17 +3409,54 @@ impl AgentWorkController {
                 kind,
             ))
             .await?
+        } else if site_session {
+            observation
         } else {
             Self::fit_model_observation(observation)?
         };
+        state.record_look(&observation)?;
+        let observation = match state.task.read_block(&observation) {
+            Some(WorkReadFailure::Consent) => {
+                if state.human_request && Self::raise_human_wall(state, &observation)? {
+                    state.observation = Some(observation);
+                    return Ok(());
+                }
+                Box::pin(Self::clear_consent(state, worker, browser, observation)).await?
+            }
+            Some(reason) => {
+                state.log_record_count(&observation)?;
+                return Err(AgentWorkFailure::ReadBlocked(reason));
+            }
+            None if site_session => {
+                Box::pin(Self::clear_consent(state, worker, browser, observation)).await?
+            }
+            None => observation,
+        };
+        if state.task.reads_results_page() {
+            return Box::pin(Self::read_results_page(state, worker, browser, observation)).await;
+        }
+        let observation = if site_session && !whole_page && !first_look {
+            Self::fit_model_observation(observation)?
+        } else {
+            observation
+        };
+        let page_deadline = state.native.deadline;
+        if Box::pin(Self::classify_record_page(
+            state,
+            worker,
+            browser,
+            &observation,
+            page_deadline,
+        ))
+        .await?
+        {
+            return Err(AgentWorkFailure::ReadBlocked(WorkReadFailure::Challenge));
+        }
         let (mut observation, challenged) =
             Self::settle_human_challenge(state, worker, browser, observation).await?;
         if challenged {
             state.observation = Some(observation);
             return Ok(());
-        }
-        if state.task.reads_results_page() {
-            return Box::pin(Self::read_results_page(state, worker, browser, observation)).await;
         }
         if state.task.reads_app_view() {
             if let Some(look) = Box::pin(Self::read_app_rows(state, worker, browser)).await? {
@@ -3154,6 +3472,15 @@ impl AgentWorkController {
             )?;
         }
         observation = Box::pin(Self::clear_offers(state, worker, browser, observation)).await?;
+        observation = Box::pin(Self::wait_for_records(state, worker, browser, observation)).await?;
+        if state.human_request && Self::raise_human_wall(state, &observation)? {
+            state.observation = Some(observation);
+            return Ok(());
+        }
+        if (site_session && !state.tried_banner) || state.task.read_block(&observation).is_some() {
+            observation =
+                Box::pin(Self::clear_consent(state, worker, browser, observation)).await?;
+        }
         let mut captured_at = SemanticCaptureInstant::from_millis(
             state
                 .journal_mut()?
@@ -3183,8 +3510,15 @@ impl AgentWorkController {
                         && node.role() != SemanticRole::Dialog
                 });
         if direct {
-            Self::finish_owned_extraction(state, worker, browser, &observation, captured_at, false)
-                .await?;
+            Self::finish_owned_extraction(
+                state,
+                worker,
+                browser,
+                &observation,
+                captured_at,
+                OwnedRead::Initial,
+            )
+            .await?;
             state.observation = Some(observation);
             return Ok(());
         }
@@ -3198,14 +3532,8 @@ impl AgentWorkController {
             state.observation = Some(observation);
             return Ok(());
         }
-        // Fit the exact current bounded whole-page capture. Replacing it with
-        // another compact initial look loses content beneath landmark anchors
-        // and leaves a title-only extraction after a legitimate human resume.
         if whole_page {
             state.refresh_account(worker, browser)?;
-            observation = Self::fit_model_observation(observation)?;
-            // A banner or offer the page put up after its first look (a
-            // consent dialog its scripts add late) is cleared the same way.
             observation = Box::pin(Self::clear_offers(state, worker, browser, observation)).await?;
             captured_at = SemanticCaptureInstant::from_millis(
                 state
@@ -3215,7 +3543,28 @@ impl AgentWorkController {
                     .map_err(|_| crate::contract!())?
                     .millis(),
             );
+        }
+        let nodes_before_fit = observation.node_count();
+        let mut whole_listing;
+        (observation, whole_listing) = if state
+            .extraction_schema
+            .as_ref()
+            .is_some_and(SemanticExtractionSchema::is_row_collection)
+            && SemanticObservationAcknowledgement::whole_page_scope(&observation).is_some()
+        {
+            listing::WholeListing::fit(
+                observation,
+                SemanticModelEncodingBudget::INITIAL_PROVIDER_EXACT_CONSERVATIVE,
+            )?
+        } else {
+            (Self::fit_model_observation(observation)?, None)
+        };
+        if whole_page || observation.node_count() != nodes_before_fit {
             progress = state.task_progress(&observation)?;
+            if progress == AgentWorkTaskProgress::Complete {
+                state.observation = Some(observation);
+                return Ok(());
+            }
         }
         state.refresh_account(worker, browser)?;
         let action_authority = state
@@ -3249,8 +3598,17 @@ impl AgentWorkController {
             && !state.subtree_extraction
             && !state.baseline_read
         {
-            Self::extract_current(state, worker, browser, turn, &observation, captured_at).await?;
-            state.observation = Some(observation);
+            let loaded = Self::extract_current(
+                state,
+                worker,
+                browser,
+                turn,
+                &observation,
+                captured_at,
+                whole_listing,
+            )
+            .await?;
+            state.observation = Some(loaded.unwrap_or(observation));
             return Ok(());
         }
         let mut frames = observation
@@ -3277,6 +3635,9 @@ impl AgentWorkController {
         let mut refused_looks = 0u8;
         let mut compound_form_offered = false;
         loop {
+            if turn.turn.proposal().kind() != AgentBrowserToolKind::Extract {
+                whole_listing = None;
+            }
             state.check_task_contract()?;
             // Deliver acknowledged audit batches while idle so long runs keep
             // their fixed pending-event bound and leave room for terminal debt.
@@ -3288,7 +3649,13 @@ impl AgentWorkController {
             // local inspection can consume the reserved mapping call.
             let session = state.session.as_ref().ok_or_else(|| crate::contract!())?;
             if state.requires_decision_budget()
-                && (session.turns.saturating_add(1) >= session.max_model_calls
+                && ((state.record_schema()
+                    && state.task.terminal_extraction_ready()
+                    && (state.navigation_discovery.is_some()
+                        || progress == AgentWorkTaskProgress::ReadyForExtraction)
+                    && (fruitless.0 >= MAX_FRUITLESS_STEPS - 2
+                        || session.turns.saturating_add(2) >= session.max_model_calls))
+                    || session.turns.saturating_add(1) >= session.max_model_calls
                     || session
                         .policy
                         .remaining_operations(session.lease.lease())
@@ -3925,9 +4292,11 @@ impl AgentWorkController {
             }
             if step.turn.proposal().kind() == AgentBrowserToolKind::Extract
                 && state.actions_before_extraction
-                && state.loading_extract_waits < MAX_LOADING_EXTRACT_WAITS
-                && (has_dominant_loading_placeholders(&observation)
-                    || announces_loading(&observation))
+                && (state.should_wait_for_records(&observation)
+                    || (!state.record_schema()
+                        && state.loading_extract_waits < MAX_LOADING_EXTRACT_WAITS
+                        && (has_dominant_loading_placeholders(&observation)
+                            || announces_loading(&observation))))
             {
                 state.loading_extract_waits = state.loading_extract_waits.saturating_add(1);
                 let session = state.session.as_ref().ok_or_else(|| crate::contract!())?;
@@ -3938,7 +4307,9 @@ impl AgentWorkController {
                     .into_loading_extract_refresh(&observation, &session.config)
                     .map_err(|_| AgentWorkFailure::Browser(crate::continuation!()))?;
                 let wake = Instant::now() + Duration::from_millis(LOADING_EXTRACT_PAUSE_MILLIS);
-                if wake < state.native.deadline {
+                if state.record_schema() {
+                    state.record_wait.expected = true;
+                } else if wake < state.native.deadline {
                     tokio::select! {
                         biased;
                         event = state.native.next_event(worker, browser) => {
@@ -4025,7 +4396,12 @@ impl AgentWorkController {
                                 .millis(),
                         );
                         Self::finish_owned_extraction(
-                            state, worker, browser, &current, captured, true,
+                            state,
+                            worker,
+                            browser,
+                            &current,
+                            captured,
+                            OwnedRead::Prepared,
                         )
                         .await?;
                         state.observation = Some(*current);
@@ -4087,6 +4463,7 @@ impl AgentWorkController {
                         step,
                         &observation,
                         captured_at,
+                        whole_listing,
                     )
                     .await?;
                     state.observation = Some(loaded.unwrap_or(observation));
@@ -4289,6 +4666,7 @@ impl AgentWorkController {
                     if matches!(
                         refusal.reason(),
                         SemanticActionBindingError::Unverified
+                            | SemanticActionBindingError::FillValueMismatch
                             | SemanticActionBindingError::OutcomeUnknown
                     ) {
                         state.task.action_outcome_unknown();
@@ -4515,6 +4893,31 @@ impl AgentWorkController {
                         .iter()
                         .map(|snapshot| snapshot.frame().clone()),
                 );
+                continue;
+            }
+            if state.record_wait.expected && state.progressive_observation {
+                let (continuation, verified) =
+                    transition.into_parts().ok_or_else(|| crate::contract!())?;
+                let result = verified.action_result().ok_or_else(|| crate::contract!())?;
+                let config = &state
+                    .session
+                    .as_ref()
+                    .ok_or_else(|| crate::contract!())?
+                    .config;
+                let checkpoint = continuation.with_verified_action_progress(result)
+                    .map_err(|_| AgentWorkFailure::Browser(crate::continuation!()))?
+                    .into_post_action_refresh(&observation, config, "The submitted action was verified. Read its results from this fresh observation.")
+                    .map_err(|_| AgentWorkFailure::Browser(crate::continuation!()))?;
+                let next =
+                    Self::inspect_current(state, worker, browser, checkpoint, &observation).await?;
+                (observation, captured_at, progress) = (next.0, next.1, next.2);
+                let Some(next_turn) = next.3 else {
+                    state.observation = Some(observation);
+                    return Ok(());
+                };
+                turn = next_turn;
+                frames.clear();
+                frames.extend(observation.frames().iter().map(|f| f.frame().clone()));
                 continue;
             }
             observation = current;
@@ -4912,39 +5315,9 @@ impl AgentWorkController {
         browser: &WorkBrowser<'_>,
         mut observation: SemanticObservation,
     ) -> Result<SemanticObservation, AgentWorkFailure> {
-        // A cookie banner on a page worked for the person is refused by Rust
-        // before any model sees the page. Rust presses on a whole look of the
-        // page: the model's fitted look may shorten the banner's fields or cut
-        // its buttons off, and a press needs them whole.
-        if state.actions_before_extraction
-            && state
-                .navigation_discovery
-                .as_ref()
-                .is_some_and(AgentNavigationDiscovery::is_site_session)
-            && (state.task.consent_dismissal(&observation).is_some()
-                || state.task.consent_suspected(&observation))
-        {
-            state.refresh_account(worker, browser)?;
-            let initial = Box::pin(Self::observe(state, worker, browser)).await?;
-            let whole = Box::pin(Self::whole_page_capture(
-                state,
-                worker,
-                browser,
-                initial,
-                SemanticExpansionKind::Subtree,
-            ))
-            .await?;
-            if let Some(target) = state.task.consent_dismissal(&whole) {
-                observation =
-                    Box::pin(Self::dismiss_consent(state, worker, browser, whole, target)).await?;
-            } else {
-                // The looks taken to find the banner replaced the one held:
-                // acting on that one is refused by the page's runtime.
-                state.refresh_account(worker, browser)?;
-                observation = Self::fit_model_observation(
-                    Box::pin(Self::observe(state, worker, browser)).await?,
-                )?;
-            }
+        observation = Box::pin(Self::clear_consent(state, worker, browser, observation)).await?;
+        if known_check(&observation).is_some() || state.task.human_wall(&observation).is_some() {
+            return Ok(observation);
         }
         // So is a sign-in, newsletter or app offer the site laid over the
         // page with its own close control.
@@ -4966,38 +5339,6 @@ impl AgentWorkController {
             }
         }
         Ok(observation)
-    }
-
-    async fn dismiss_consent(
-        state: &mut WorkState,
-        worker: &mut AgentRuntimeWorker,
-        browser: &WorkBrowser<'_>,
-        look: SemanticObservation,
-        target: SemanticReferenceId,
-    ) -> Result<SemanticObservation, AgentWorkFailure> {
-        let press = SemanticActionProposal::try_new(
-            SemanticActionIntent::Click { target },
-            SemanticEffectClass::Read,
-            SemanticWaitCondition::MutationQuiet(
-                SemanticMutationQuietPeriod::try_new(100).map_err(|_| crate::contract!())?,
-            ),
-            SemanticVerification::PageChanged,
-            SemanticSettleBudget::try_new(MIN_AGENT_BROWSER_SNAPSHOT_SETTLE_MILLIS)
-                .map_err(|_| crate::contract!())?,
-        )
-        .map_err(|_| crate::contract!())?;
-        state.consent_press = true;
-        state.task.consent_pressing(true);
-        let pressed = Box::pin(Self::code_owned_read(state, worker, browser, &look, press)).await;
-        state.consent_press = false;
-        state.task.consent_pressing(false);
-        match pressed? {
-            Some(after) => Self::fit_model_observation(after),
-            None => {
-                state.refresh_account(worker, browser)?;
-                Self::fit_model_observation(Box::pin(Self::observe(state, worker, browser)).await?)
-            }
-        }
     }
 
     /// Clicks the suggestion a verified fill opened, then answers the fill
@@ -5258,6 +5599,10 @@ impl AgentWorkController {
             return Err(AgentWorkFailure::Browser(
                 AgentBrowserProviderError::Authority,
             ));
+        }
+        if reason == AgentBrowserHumanReason::HumanChallenge && !state.task.allows_access_handoff()
+        {
+            return Err(AgentWorkFailure::ReadBlocked(WorkReadFailure::Challenge));
         }
         let request = AgentWorkHumanRequest {
             context: observation.request().context(),
@@ -5636,7 +5981,7 @@ impl AgentWorkController {
                 }
                 result => result?,
             };
-            let Ok(step) = wait.advance(current) else {
+            let Ok(step) = wait.advance(Self::fit_model_observation(current)?) else {
                 return Ok(Err(Box::new((turn, original))));
             };
             if Instant::now() >= wait_deadline {
@@ -5681,7 +6026,7 @@ impl AgentWorkController {
         browser: &WorkBrowser<'_>,
         observation: &SemanticObservation,
         captured_at: SemanticCaptureInstant,
-        after_preparation: bool,
+        read: OwnedRead,
     ) -> Result<(), AgentWorkFailure> {
         state.refresh_account(worker, browser)?;
         let schema = state
@@ -5704,7 +6049,7 @@ impl AgentWorkController {
             browser,
             session.cancellation.clone(),
             async {
-                if after_preparation {
+                if read != OwnedRead::Initial {
                     session
                         .extract_owned_observation(observation, captured_at, schema, None)
                         .await
@@ -5731,18 +6076,20 @@ impl AgentWorkController {
         state.native.check_control(worker, browser)?;
         let dropped = result.stats().dropped();
         let mut owned = result.into_owned().map_err(|_| crate::contract!())?;
-        Self::attach_record_crop_permission(
-            state,
-            worker,
-            browser,
-            &mut owned,
-            observation,
-            RecordCropGrant {
-                baseline: &crop_baseline,
-                config: &crop_config,
-                account: crop_account,
-            },
-        )?;
+        if read != OwnedRead::PolledRows {
+            Self::attach_record_crop_permission(
+                state,
+                worker,
+                browser,
+                &mut owned,
+                observation,
+                RecordCropGrant {
+                    baseline: &crop_baseline,
+                    config: &crop_config,
+                    account: crop_account,
+                },
+            )?;
+        }
         state.extraction = Some(owned);
         if dropped > 0 {
             state
@@ -5759,6 +6106,7 @@ impl AgentWorkController {
         turn: AgentBrowserProviderTurn,
         observation: &SemanticObservation,
         captured_at: SemanticCaptureInstant,
+        whole_listing: Option<listing::WholeListing>,
     ) -> Result<Option<SemanticObservation>, AgentWorkFailure> {
         state.check_task_contract()?;
         let session = state.session.as_ref().ok_or_else(|| crate::contract!())?;
@@ -5820,7 +6168,9 @@ impl AgentWorkController {
                 state,
                 worker,
                 browser,
-                observation.clone(),
+                whole_listing
+                    .and_then(|listing| listing.source(observation))
+                    .unwrap_or_else(|| observation.clone()),
             ))
             .await?;
             // A look rooted inside a modal sheet (a filter drawer) is no whole
@@ -7483,6 +7833,30 @@ pub enum AgentWorkEventKind {
         /// Why the loading stopped.
         stop: listing::ListingStop,
     },
+    /// One code-owned consent choice and the subsequent look.
+    ConsentChoice {
+        /// Selected action, if a safe choice existed.
+        choice: Option<crate::ConsentChoice>,
+        /// Whether the press produced a look before the optional return wait.
+        after_press_look: bool,
+        /// Native consent-host departure when the source was a consent host.
+        left_host: Option<bool>,
+        /// Size of the subsequent look, if available.
+        nodes: Option<u16>,
+    },
+    /// Number of observable records in a sample of the bounded loading wait.
+    RecordPoll(u16),
+    /// Closed readiness facts at first look and when readiness changes.
+    PageLook {
+        /// Nodes in this observation.
+        nodes: u16,
+        /// Whether the document still looks like a loading shell.
+        loading: bool,
+        /// Recognized small-document heading, without page text.
+        heading: Option<WallHeading>,
+        /// The observed main document is on a consent host.
+        consent_host: bool,
+    },
     /// Closed size facts of one observation a typed read decides on.
     ObservationFacts {
         /// Nodes across every captured frame.
@@ -7646,6 +8020,8 @@ pub enum AgentWorkFailure {
     ScreenshotRequest(zephium_agentic::SemanticScreenshotRequestError),
     /// Renderer or navigation authority changed; stale refs are revoked.
     ContextLost,
+    /// The page exposes a closed reason why it cannot be read.
+    ReadBlocked(WorkReadFailure),
     /// The public page's first load was redirected before it was ready.
     /// The gate refused it; the destination stays with the read's owner.
     Redirected,
@@ -8023,12 +8399,4 @@ fn control_digest(node: &SemanticNode) -> u64 {
     format!("{:?}", node.role()).hash(&mut hasher);
     node.name().map(SemanticText::as_str).hash(&mut hasher);
     hasher.finish()
-}
-
-fn node_count(observation: &SemanticObservation) -> usize {
-    observation
-        .frames()
-        .iter()
-        .map(|frame| frame.nodes().len())
-        .sum()
 }

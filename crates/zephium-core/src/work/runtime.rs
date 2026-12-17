@@ -10,6 +10,9 @@ pub const MAX_WORK_EXECUTIONS: usize = 16;
 pub const MAX_WORK_ATTEMPTS: usize = 128;
 pub const MAX_WORK_COMMANDS: usize = 256;
 pub const MAX_WORK_STEPS: usize = 48;
+pub const MAX_WORK_ASK_OPTIONS: usize = 8;
+pub const WORK_HUMAN_WAIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+pub const WORK_ASK_DECLINED: &str = "Declined by the person";
 /// A lead run's steps: its parts' pages and searches share one run.
 pub const MAX_LEAD_STEPS: usize = 255;
 /// A lead run's objects, their revisions and its pages' records.
@@ -553,6 +556,8 @@ pub fn path_class(url: &str) -> WorkPathClass {
 pub struct WorkPageAccountV1 {
     pub host: String,
     pub badge: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub task_only: bool,
 }
 /// One granted origin as the request uses it: "Using your session on host".
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
@@ -1152,6 +1157,9 @@ pub struct WorkStepMeasurementsV1 {
     /// Closed page outcome, independent of explanatory text. Absent on older steps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<WorkPageOutcomeV1>,
+    /// A required public source can be retried using an explicit site-session grant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub site_session_offer: bool,
     /// A wall verified clear before the same retained task resumed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_handoff: Option<WorkPageHandoffKindV1>,
@@ -1187,6 +1195,8 @@ impl<'de> Deserialize<'de> for WorkStepMeasurementsV1 {
             #[serde(default)]
             outcome: Option<WorkPageOutcomeV1>,
             #[serde(default)]
+            site_session_offer: bool,
+            #[serde(default)]
             resolved_handoff: Option<WorkPageHandoffKindV1>,
             #[serde(default)]
             image_disclosure: Option<WorkPageImageDisclosureV1>,
@@ -1206,6 +1216,7 @@ impl<'de> Deserialize<'de> for WorkStepMeasurementsV1 {
         Ok(Self {
             settled_revision: wire.settled_revision,
             outcome: wire.outcome,
+            site_session_offer: wire.site_session_offer,
             resolved_handoff: wire.resolved_handoff,
             image_disclosure: wire.image_disclosure,
             wall_millis: wire.wall_millis,
@@ -1240,6 +1251,51 @@ impl WorkPageHandoffKindV1 {
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkReadFailure {
+    LoginRequired,
+    Consent,
+    Challenge,
+    RateLimited,
+    Denied,
+    Unreadable,
+    ContentType,
+    NoResults,
+    Robots,
+    OutsideScope,
+    NotFound,
+    Unavailable,
+    Timeout,
+    ResourceLimit,
+    Cancelled,
+    InvalidQuery,
+}
+
+impl WorkReadFailure {
+    pub const fn note(self) -> &'static str {
+        match self {
+            Self::LoginRequired => "This site requires sign-in.",
+            Self::Consent => "This site asks for a privacy choice before showing the page.",
+            Self::Challenge => "This site requires a person to pass a check.",
+            Self::RateLimited => "This site is temporarily limiting requests. Try again later.",
+            Self::Denied => "This site denied access to the page.",
+            Self::Unreadable => "The page did not provide readable content.",
+            Self::ContentType => "The site did not return a readable page.",
+            Self::NoResults => "The search engine found no results.",
+            Self::Robots => "The site restricts automated reading of this page.",
+            Self::OutsideScope => "The page is outside the permitted browsing scope.",
+            Self::NotFound => "The site could not find this page.",
+            Self::Unavailable => "The page is unavailable. Try again later.",
+            Self::Timeout => "The page took too long to respond. Try again later.",
+            Self::ResourceLimit => "The page exceeded the reading limits.",
+            Self::Cancelled => "The read was stopped.",
+            Self::InvalidQuery => "The search terms could not be used.",
+        }
+    }
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkPageOutcomeV1 {
     Completed,
@@ -1251,9 +1307,25 @@ pub enum WorkPageOutcomeV1 {
     TooManySteps,
     Redirected,
     Refused { stage: WorkPageFailureStageV1 },
+    ReadBlocked { reason: WorkReadFailure },
     SiteError,
     Cancelled,
     OutcomeUnknown,
+}
+
+impl WorkPageOutcomeV1 {
+    pub const fn allows_site_continuation(self) -> bool {
+        matches!(
+            self,
+            Self::NeedsSignIn
+                | Self::NeedsCheck
+                | Self::ReadBlocked {
+                    reason: WorkReadFailure::LoginRequired
+                        | WorkReadFailure::Challenge
+                        | WorkReadFailure::Denied
+                }
+        )
+    }
 }
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
@@ -1313,6 +1385,10 @@ pub enum WorkExecutionAuthorization {
     UserDirectedPublicRead,
     /// The user sent an objective; the routine public envelope is the grant.
     UserDirectedAgent,
+    Automation {
+        id: crate::ids::ResourceId,
+        grant: [u8; 32],
+    },
 }
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
@@ -1464,6 +1540,11 @@ pub enum WorkStepKindV1 {
         decision: Option<bool>,
     },
     Finish {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        budget_ended: bool,
+        /// The lead finished the request with its published answer. Older runs omit this.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        answered: bool,
         /// Up to three short next requests the person may choose.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         followups: Vec<String>,
@@ -1784,7 +1865,7 @@ impl WorkStepKindV1 {
                 ..
             } => {
                 validate_text(prompt, MAX_WORK_TEXT_BYTES)?;
-                if options.len() > 8 {
+                if options.len() > MAX_WORK_ASK_OPTIONS {
                     return Err(WorkError::Invalid);
                 }
                 let mut unique = BTreeSet::new();
@@ -1862,7 +1943,9 @@ impl WorkStepKindV1 {
                 }
                 Ok(())
             }
-            Self::Finish { followups, title } => {
+            Self::Finish {
+                followups, title, ..
+            } => {
                 if followups.len() > MAX_WORK_FOLLOWUPS
                     || title
                         .as_deref()
@@ -1940,6 +2023,33 @@ impl WorkStepKindV1 {
     }
 }
 impl WorkStepFact {
+    pub fn ask_declined(&self) -> bool {
+        self.status == WorkStepStatus::Cancelled
+            && matches!(self.kind, WorkStepKindV1::Ask { answer: None, .. })
+            && self.note.as_deref() == Some(WORK_ASK_DECLINED)
+    }
+
+    pub fn waiting_for_human(&self) -> bool {
+        self.status == WorkStepStatus::Running
+            && match &self.kind {
+                WorkStepKindV1::Ask { answer, .. } => answer.is_none(),
+                WorkStepKindV1::Confirm { confirm } => confirm.decision.is_none(),
+                WorkStepKindV1::RunCommand { decision, .. } => {
+                    decision.is_none()
+                        && self
+                            .local
+                            .as_ref()
+                            .and_then(|local| local.policy.as_ref())
+                            .is_some_and(|policy| policy.scope != WorkCommandApprovalScopeV1::None)
+                }
+                WorkStepKindV1::WriteFile { decision, .. }
+                | WorkStepKindV1::EditFile { decision, .. }
+                | WorkStepKindV1::MoveFile { decision, .. }
+                | WorkStepKindV1::DeleteFile { decision, .. } => decision.is_none(),
+                _ => false,
+            }
+    }
+
     /// Interruption never proves a dispatched effect did not happen.
     pub fn interruption_status(&self) -> WorkStepStatus {
         if self.status != WorkStepStatus::Running {
@@ -2214,7 +2324,27 @@ pub enum WorkArtifactDecision {
 }
 
 impl WorkExecutionFact {
+    pub fn agent_budget_ended(&self) -> bool {
+        self.status.terminal()
+            && self.steps.iter().any(|step| {
+                matches!(
+                    step.kind,
+                    WorkStepKindV1::Finish {
+                        budget_ended: true,
+                        ..
+                    }
+                ) || matches!(&step.kind, WorkStepKindV1::Ask {
+                purpose: Some(WorkAskPurposeV1::Budget), answer: Some(answer), ..
+            } if answer == "Stop")
+            })
+    }
+
     pub fn needs_review(&self) -> bool {
+        let answered = self.is_agent()
+            && self.steps.last().is_some_and(|step| {
+                matches!(step.kind, WorkStepKindV1::Finish { answered: true, .. })
+                    && step.status == WorkStepStatus::Succeeded
+            });
         self.artifacts.iter().any(|artifact| {
             let edit = self
                 .user_artifacts
@@ -2224,7 +2354,9 @@ impl WorkExecutionFact {
                 Some(WorkArtifactDecision::Accepted) => false,
                 Some(WorkArtifactDecision::Rejected) => true,
                 None => {
-                    artifact.review != WorkOutputReview::Mechanical
+                    (artifact.review == WorkOutputReview::UserAcceptance
+                        || (!answered
+                            && artifact.review == WorkOutputReview::SourceMappedNeedsReview))
                         || edit.is_some_and(|u| u.edited_data.is_some())
                 }
             }
@@ -2235,6 +2367,13 @@ impl WorkExecutionFact {
         plan: &WorkPlanRevision,
         revision: WorkRevision,
     ) -> Result<(), WorkError> {
+        // Automation attempts are admitted against their live profile store.
+        if matches!(
+            self.authorization,
+            WorkExecutionAuthorization::Automation { .. }
+        ) {
+            return Err(WorkError::Invalid);
+        }
         self.spec.validate(plan)?;
         if self.authorization == WorkExecutionAuthorization::UserDirectedPublicRead {
             let [node] = self.spec.nodes.as_slice() else {
@@ -2842,6 +2981,14 @@ impl WorkExecutionFact {
                 }
             }
             if matches!(step.kind, WorkStepKindV1::Finish { .. }) {
+                if matches!(step.kind, WorkStepKindV1::Finish { answered: true, .. })
+                    && !self
+                        .artifacts
+                        .iter()
+                        .any(|a| matches!(a.data, WorkArtifactDataV1::Reply { .. }))
+                {
+                    return Err(WorkError::Invalid);
+                }
                 finished = true;
             }
         }
@@ -2888,6 +3035,14 @@ impl WorkExecutionFact {
             }
         }
         let mut sources = BTreeSet::new();
+        for step in &self.steps {
+            if let Some(source) = step.local.as_ref().and_then(|local| local.public_source) {
+                if step.account.is_some() || !sources.insert(source) || artifacts.contains(&source)
+                {
+                    return Err(WorkError::Invalid);
+                }
+            }
+        }
         for source in &self.provider_evidence {
             source.evidence.validate()?;
             let fact = attempt.ok_or(WorkError::Invalid)?;
@@ -2995,6 +3150,10 @@ pub enum WorkRuntimeIntent {
         step: WorkStepId,
         answer: String,
     },
+    DeclineAsk {
+        execution: WorkExecutionId,
+        step: WorkStepId,
+    },
     /// Hand the running agent a message; it reads it at its next turn.
     Steer {
         execution: WorkExecutionId,
@@ -3020,6 +3179,14 @@ pub enum WorkRuntimeUpdate {
         attempt: WorkAttemptId,
         step: WorkStepId,
         disclosure: WorkPageImageDisclosureV1,
+    },
+    RecordPublicPage {
+        execution: WorkExecutionId,
+        attempt: WorkAttemptId,
+        step: WorkStepId,
+        url: String,
+        title: String,
+        source: WorkArtifactId,
     },
     PageTitle {
         execution: WorkExecutionId,
@@ -3123,6 +3290,33 @@ pub struct WorkExecutionOwnership {
     pub execution: WorkExecutionId,
     /// Observation identity only. Never a worker token or restart authority.
     pub owner: WorkRuntimeSessionId,
+}
+
+pub fn routine_agent_intent() -> WorkRuntimeIntent {
+    WorkRuntimeIntent::BeginAgent {
+        grant: WorkAgentGrantV1 {
+            provider: super::search::WorkSearchProvider::OpenAi,
+            model: "gpt-6-luna".to_owned(),
+            max_turns: 10,
+            max_steps: 32,
+            browse_hops: 4,
+            no_usage_charge: false,
+            folders: Vec::new(),
+            accounts: Vec::new(),
+            private: false,
+            lead: None,
+            skill: None,
+            draft: None,
+            search_fallback: None,
+        },
+        limits: WorkExecutionLimits {
+            model_tokens: 1_000_000,
+            cost_micro_usd: 3_000_000,
+            operations: 256,
+            timeout_seconds: 1800,
+            max_workers: 4,
+        },
+    }
 }
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]

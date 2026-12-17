@@ -1,0 +1,76 @@
+use crate::{Error, Item, Keep, Picture, Result};
+use zephium_canvas_model::Image;
+use zephium_core::{
+    home::picture_revision,
+    product::{CardId, Intent, Open, Origin},
+};
+use zephium_map_driver::{media, PublicIo};
+use zephium_public_fetch::PublicReader;
+
+/// One bounded read session per search. The returned bytes are the input to
+/// the canvas's two decode workers and resolution-aware texture cache.
+pub struct Pictures {
+    io: PublicIo,
+    robots: media::RobotsBook,
+}
+
+pub struct Fetched {
+    url: url::Url,
+    image: Image,
+}
+
+impl Fetched {
+    pub fn image(&self) -> Image {
+        self.image.clone()
+    }
+
+    pub fn keep(&self, search: CardId, item: &Item) -> Result<Intent> {
+        if item.keep != Keep::Always || item.picture.as_ref().is_none_or(|p| p.url != self.url) {
+            return Err(Error::Refused);
+        }
+        Ok(Intent::Open {
+            content: Open::Picture {
+                title: item.title.clone(),
+                url: self.url.to_string(),
+                bytes: self.image.bytes.clone(),
+            },
+            origin: Origin::Search(search),
+        })
+    }
+}
+
+impl Pictures {
+    pub fn new(reader: &PublicReader) -> Self {
+        Self {
+            io: PublicIo::new(reader).only(media::admitted),
+            robots: Default::default(),
+        }
+    }
+
+    pub async fn fetch(&self, picture: &Picture) -> Result<Fetched> {
+        let bytes = media::read_raster(
+            &self.io,
+            &self.io,
+            &self.robots,
+            &picture.url,
+            media::MAX_PICTURE_BYTES,
+            media::PICTURE_READ_TIMEOUT,
+        )
+        .await
+        .map_err(|e| match e {
+            media::MediaRefusal::NotPublic | media::MediaRefusal::Robots => Error::Refused,
+            media::MediaRefusal::Bound => Error::Limit,
+            _ => Error::Unavailable,
+        })?;
+        let image = tokio::task::spawn_blocking(move || Image {
+            key: picture_revision(&bytes),
+            bytes: bytes.into(),
+        })
+        .await
+        .map_err(|_| Error::Unavailable)?;
+        Ok(Fetched {
+            url: picture.url.clone(),
+            image,
+        })
+    }
+}

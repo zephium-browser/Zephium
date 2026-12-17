@@ -55,6 +55,13 @@ pub(super) fn enabled() -> bool {
 
 /// Whether a document at `target` may receive the reader's script.
 pub(super) fn admits(target: &str) -> bool {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    if super::workflow::CHECK_PAGE
+        .get()
+        .is_some_and(|(_, url)| url == target)
+    {
+        return enabled();
+    }
     policy().is_some_and(|policy| !(policy.sensitive)(target))
 }
 
@@ -347,7 +354,13 @@ impl EngineHost {
         }
     }
 
-    fn page_recipe(&mut self, id: ItemId, epoch: u64, recipe: PageRecipe, done: RecipeDone) {
+    pub(super) fn page_recipe(
+        &mut self,
+        id: ItemId,
+        epoch: u64,
+        recipe: PageRecipe,
+        done: RecipeDone,
+    ) {
         if let Err(_failure) = self.reader_target(id, epoch) {
             return done(None);
         }
@@ -360,6 +373,30 @@ impl EngineHost {
         if let (false, Some(done)) = (found, done) {
             done(None);
         }
+    }
+
+    pub(crate) fn page_input(
+        &mut self,
+        id: ItemId,
+        epoch: u64,
+        done: Box<dyn FnOnce(Option<bool>) + Send>,
+    ) {
+        self.page_recipe(
+            id,
+            epoch,
+            PageRecipe::touched(),
+            Box::new(move |result| {
+                let touched = match result.as_deref() {
+                    Some("0") => Some(false),
+                    Some("1") => {
+                        report_human_input(id);
+                        Some(true)
+                    }
+                    _ => None,
+                };
+                done(touched);
+            }),
+        );
     }
 
     pub(crate) fn page_selection(

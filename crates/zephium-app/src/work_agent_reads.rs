@@ -41,14 +41,31 @@ impl Driver {
                 self.notice("Native discovery is not available in this run: provider search covers the web. Use search for facts and read for exact URLs listed in sources.");
                 continue;
             }
-            let mut kind = job_listing(kind);
+            let scoped_account = self.account_reads.contains(&kind);
+            let mut kind = listing_schema(kind);
             let WorkStepKindV1::Read { url, goal, .. } = &mut kind else {
                 continue;
             };
             let Some(site) = crate::work_sites::site_of(url) else {
                 continue;
             };
-            if let Some(blocked) = blockers.iter().find(|blocked| blocked.site == site) {
+            let account = if self.lead {
+                scoped_account
+            } else {
+                state.work.objective_author == zephium_core::work::WorkAuthor::User
+                    && crate::work_sites::account_request(&state.work.objective, &site, url)
+            };
+            if account {
+                self.sites.personal(&site);
+            } else {
+                self.sites.public(&site);
+            }
+            let anonymous = self.lead && !account;
+            let continuation = self.sites.continuation_session(&self.probe, url);
+            if let Some(blocked) = blockers
+                .iter()
+                .find(|blocked| continuation.is_none() && !anonymous && blocked.site == site)
+            {
                 if !retrying.insert(site.clone()) {
                     self.notice(&blocked.notice());
                     continue;
@@ -81,15 +98,17 @@ impl Driver {
                     continue;
                 }
             }
-            let session = match goal.clone() {
-                Some(goal) => {
-                    let view = self.views.contains(url);
+            let session = match (continuation, goal.clone()) {
+                (Some(session), _) => session,
+                (None, Some(goal)) => {
+                    let view = account && self.views.contains(url);
                     if let Some(entry) = view
                         .then(|| crate::work_sites::view_home(url))
                         .flatten()
                         .or_else(|| {
-                            crate::work_sites::entry_url(url)
-                                .filter(|_| view || !crate::work_sites::public_app(url))
+                            crate::work_sites::entry_url(url).filter(|_| {
+                                account && (view || !crate::work_sites::public_app(url))
+                            })
                         })
                     {
                         *url = entry.to_owned();
@@ -120,13 +139,17 @@ impl Driver {
                         Err(status) => return Ok(Some(status)),
                     }
                 }
-                None => self.sites.read_session(&site),
+                (None, None) if self.lead => SiteSession::Private,
+                (None, None) => self.sites.read_session(
+                    &site,
+                    state.work.objective_author == zephium_core::work::WorkAuthor::User
+                        && names_site(&state.work.objective, &site),
+                ),
             };
             reads.push((kind, session));
         }
         let cap = usize::from(self.limits.max_workers).clamp(1, MAX_CONCURRENT_PAGE_READS);
         let mut offset = 0;
-        let mut capacity_races = 0;
         while offset < reads.len() {
             let steps = usize::from(self.grant.max_steps).saturating_sub(self.steps as usize + 1);
             if steps == 0 {
@@ -182,6 +205,13 @@ impl Driver {
                     continue;
                 };
                 let task = goal.is_some();
+                if task {
+                    if let Some(note) = self.probe.declined_page_step(url).await? {
+                        self.notice(&note);
+                        consumed += 1;
+                        continue;
+                    }
+                }
                 let limits = if task {
                     page_task_limits(limits)
                 } else {
@@ -189,12 +219,30 @@ impl Driver {
                 };
                 let mut step = self.step(kind.clone(), WorkStepStatus::Running);
                 if *session != SiteSession::Private {
-                    step.account = crate::work_sites::host_of(url)
-                        .map(|host| Box::new(WorkPageAccountV1 { host, badge: true }));
+                    step.account = crate::work_sites::host_of(url).map(|host| {
+                        Box::new(WorkPageAccountV1 {
+                            host,
+                            badge: true,
+                            task_only: matches!(session, SiteSession::Continuation(_)),
+                        })
+                    });
                 }
-                let id = match self.begin(step, vec![], None).await {
-                    Ok(id) => id,
-                    Err(WorkError::Capacity) => {
+                if !self.page_budget.take() {
+                    self.notice(PAGE_LIMIT);
+                    consumed += 1;
+                    continue;
+                }
+                let admission = self.begin_fetch(step).await;
+                if !matches!(admission, Ok(FetchBegin::Running(_))) {
+                    self.page_budget.refund();
+                }
+                let id = match admission {
+                    Ok(FetchBegin::Running(id)) => id,
+                    Ok(FetchBegin::Failed) => {
+                        consumed += 1;
+                        continue;
+                    }
+                    Ok(FetchBegin::Busy) => {
                         at_capacity = true;
                         break;
                     }
@@ -231,8 +279,9 @@ impl Driver {
                     });
                 }
                 self.probe.record_activity(WorkActivityV1::Reading);
-                let board = matches!(kind, WorkStepKindV1::Read { ref url, .. } if job_board(url));
+                let board = matches!(kind, WorkStepKindV1::Read { url, .. } if job_board(url));
                 let request = WorkAgentBrowseRequest {
+                    research_budget: None,
                     image_entry_blocked: crate::work_sites::site_of(url)
                         .is_some_and(|site| self.sites.image_entry_blocked(&site)),
                     // A board's listings render late: its page gets the longer
@@ -259,14 +308,17 @@ impl Driver {
                     entry: task && entries.contains(&url.clone()),
                     view: task && viewing.contains(url),
                     allow_edits: task
+                        && !matches!(session, SiteSession::Continuation(_))
                         && crate::work_sites::site_of(url)
                             .is_some_and(|site| self.sites.edits_allowed(&site)),
                     hold_typing: task
+                        && !matches!(session, SiteSession::Continuation(_))
                         && crate::work_sites::site_of(url)
                             .is_some_and(|site| self.typing_held.contains(&site)),
                     results: None,
                     redirected_from: None,
-                    private_run: self.grant.private,
+                    private_run: self.grant.private
+                        || (self.lead && !task && *session == SiteSession::Private),
                 };
                 chains.push((id, vec![url.clone()]));
                 let future = Box::pin(browser(self.probe.clone(), request.clone()));
@@ -276,7 +328,39 @@ impl Driver {
                     prior: None,
                 });
             }
-            while !pending.is_empty() || !retries.is_empty() {
+            let mut redirects = std::collections::VecDeque::new();
+            while !pending.is_empty() || !retries.is_empty() || !redirects.is_empty() {
+                if pending.is_empty() && retries.is_empty() {
+                    let Some((request, destination, used, read)): Option<(
+                        WorkAgentBrowseRequest,
+                        String,
+                        WorkUsage,
+                        Vec<String>,
+                    )> = redirects.pop_front() else {
+                        break;
+                    };
+                    if terminal.is_none() && failure.is_none() {
+                        match self
+                            .redirect_read(&request, &destination, used, &read)
+                            .await
+                        {
+                            Ok(Some(next)) => {
+                                let mut read = read;
+                                read.push(destination);
+                                chains.push((next.id, read));
+                                let future = Box::pin(browser(self.probe.clone(), next.clone()));
+                                pending.push(PendingRead {
+                                    request: next,
+                                    future,
+                                    prior: None,
+                                });
+                            }
+                            Ok(None) => {}
+                            Err(error) => failure = Some(error),
+                        }
+                    }
+                    continue;
+                }
                 let (request, outcome, prior) = if pending.is_empty() {
                     let (request, outcome) = retries.pop().expect("pending read or retry");
                     if terminal.is_none() && failure.is_none() && !self.cancelled().await {
@@ -285,7 +369,9 @@ impl Driver {
                             .ok()
                             .and_then(|outcome: &WorkBrowserOutcome| outcome.usage)
                             .unwrap_or_default();
-                        if let Some(limits) = retry_limits(request.limits, first) {
+                        if let Some(limits) =
+                            retry_limits(request.limits, first).filter(|_| self.page_budget.take())
+                        {
                             self.report(WorkAgentDiagnostic::ReadRetried);
                             let request = retry_request(request, &outcome, limits);
                             let future = Box::pin(browser(self.probe.clone(), request.clone()));
@@ -301,7 +387,10 @@ impl Driver {
                 } else {
                     self.next_read_confirming(&mut pending).await?
                 };
-                let outcome = checked_outcome(outcome, request.limits);
+                let mut outcome = checked_outcome(outcome, request.limits);
+                if let Ok(result) = &mut outcome {
+                    walls::screen(&request, result);
+                }
                 // A page task may have drafted something: it is never run
                 // twice, unless it ended to start over (the person signed in
                 // or passed a check on it, or a saved cookie refusal replaced
@@ -321,9 +410,11 @@ impl Driver {
                         .ok()
                         .and_then(|outcome| outcome.usage)
                         .unwrap_or_default();
-                    if let Some(limits) = retry_limits(request.limits, first) {
+                    if let Some(limits) =
+                        retry_limits(request.limits, first).filter(|_| self.page_budget.take())
+                    {
                         self.report(WorkAgentDiagnostic::ReadRetried);
-                        if signed_in {
+                        if signed_in && matches!(&outcome, Ok(outcome) if outcome.helped) {
                             if let WorkStepKindV1::Read { url, .. } = &request.step {
                                 if let Some(site) = crate::work_sites::site_of(url) {
                                     self.sites
@@ -365,7 +456,11 @@ impl Driver {
                 let Some((destination, used)) = redirect else {
                     continue;
                 };
-                if terminal.is_some() || failure.is_some() || self.cancelled().await {
+                if terminal.is_some()
+                    || failure.is_some()
+                    || !self.redirects.iter().any(|(step, _, _)| *step == id)
+                    || self.cancelled().await
+                {
                     continue;
                 }
                 let read = chains
@@ -373,24 +468,7 @@ impl Driver {
                     .find(|(step, _)| *step == id)
                     .map(|(_, read)| read.clone())
                     .unwrap_or_default();
-                match self
-                    .redirect_read(&request, &destination, used, &read)
-                    .await
-                {
-                    Ok(Some(next)) => {
-                        let mut read = read;
-                        read.push(destination);
-                        chains.push((next.id, read));
-                        let future = Box::pin(browser(self.probe.clone(), next.clone()));
-                        pending.push(PendingRead {
-                            request: next,
-                            future,
-                            prior: None,
-                        });
-                    }
-                    Ok(None) => {}
-                    Err(error) => failure = Some(error),
-                }
+                redirects.push_back((request, destination, used, read));
             }
             if let Some(error) = failure {
                 return Err(error);
@@ -399,13 +477,7 @@ impl Driver {
                 return Ok(terminal);
             }
             offset += consumed;
-            if consumed > 0 {
-                capacity_races = 0;
-            }
-            if at_capacity
-                && consumed == 0
-                && !self.wait_for_step_capacity(&mut capacity_races).await?
-            {
+            if at_capacity && consumed == 0 && !self.wait_for_step_capacity().await {
                 return Ok(Some(WorkAttemptStatus::Cancelled));
             }
         }
@@ -452,13 +524,37 @@ impl Driver {
         let Some(kind) = kind else {
             return Ok(None);
         };
-        let id = self
-            .begin(
-                self.step(kind.clone(), WorkStepStatus::Running),
-                vec![],
-                None,
-            )
-            .await?;
+        if matches!(&kind, WorkStepKindV1::Read { goal: Some(_), .. }) {
+            if let Some(note) = self.probe.declined_page_step(destination).await? {
+                self.notice(&note);
+                return Ok(None);
+            }
+        }
+        let mut step = self.step(kind.clone(), WorkStepStatus::Running);
+        if let Some((_, purpose)) = self.purposes.iter().find(|(k, _)| k == &request.step) {
+            let purpose = purpose.clone();
+            step.local = Some(Box::new(WorkLocalStepV1 {
+                purpose: Some(purpose.clone()),
+                ..Default::default()
+            }));
+            self.purposes.push((kind.clone(), purpose));
+        }
+        let id = loop {
+            if !self.page_budget.take() {
+                self.notice(PAGE_LIMIT);
+                return Ok(None);
+            }
+            let admission = self.begin_fetch(step.clone()).await;
+            if !matches!(admission, Ok(FetchBegin::Running(_))) {
+                self.page_budget.refund();
+            }
+            match admission {
+                Ok(FetchBegin::Running(id)) => break id,
+                Ok(FetchBegin::Busy) if self.wait_for_step_capacity().await => continue,
+                Ok(FetchBegin::Busy | FetchBegin::Failed) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        };
         if let Some(site) = crate::work_sites::site_of(destination) {
             self.page_sites.push((id, site));
         }
@@ -471,6 +567,9 @@ impl Driver {
             redirect.2 = Some(id);
         }
         self.probe.record_activity(WorkActivityV1::Reading);
+        if let Some(port) = &request.confirm {
+            port.mailbox().looks = Default::default();
+        }
         Ok(Some(WorkAgentBrowseRequest {
             image_entry_blocked: crate::work_sites::site_of(destination)
                 .is_some_and(|site| self.sites.image_entry_blocked(&site)),
@@ -550,16 +649,30 @@ impl Drop for SiteRetryClaim {
 
 /// Whether the person's words name a site: its address, a known service's
 /// name, or the site's own name (nvidia for nvidia.com).
-fn names_site(text: &str, site: &str) -> bool {
-    let lower = text.to_lowercase();
+pub(crate) fn names_site(text: &str, site: &str) -> bool {
     let name = site.split('.').next().unwrap_or(site);
-    lower.contains(site)
-        || crate::work_sites::named_services(text)
-            .iter()
-            .any(|named| named == site)
-        || lower
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| word == name)
+    text.split_whitespace().any(|word| {
+        let word = word
+            .trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '(' | ')' | '[' | ']' | '<' | '>' | ',' | '.' | '!' | '?' | '\'' | '"' | '`'
+                )
+            })
+            .to_lowercase();
+        if word.contains(['/', '@', '.', '=', '?']) {
+            let address = if word.contains("://") {
+                word
+            } else {
+                format!("https://{word}")
+            };
+            return crate::work_sites::site_of(&address).as_deref() == Some(site);
+        }
+        word == name
+            || crate::work_sites::named_services(&word)
+                .iter()
+                .any(|s| s == site)
+    })
 }
 
 const OPEN_BLOCKED_SITE: &str = "Open the page";
@@ -700,6 +813,9 @@ fn fold_site_blockers<'a>(
                     && (prior.account.is_none() || goal.is_some());
                 !(receipt || read_target)
             });
+            if step.note.as_deref() == Some(walls::SKIPPED) {
+                continue;
+            }
             let kind = match (step.status, measurements.and_then(|m| m.outcome)) {
                 (
                     WorkStepStatus::Failed
@@ -937,11 +1053,12 @@ impl Driver {
                 Some((
                     request.confirm.clone()?,
                     request.id,
+                    !self.lead || request.session != crate::work_sites::SiteSession::Private,
                     crate::work_sites::site_of(url)?,
                     crate::work_sites::host_of(url).unwrap_or_default(),
                 ))
             };
-            let ports: Vec<(WorkConfirmPort, WorkStepId, String, String)> = pending
+            let ports: Vec<_> = pending
                 .iter()
                 .filter_map(|read| port_of(&read.request))
                 .chain(
@@ -950,8 +1067,8 @@ impl Driver {
                         .and_then(|(request, _, _)| port_of(request)),
                 )
                 .collect();
-            for (port, page, site, host) in ports {
-                if port.take_entry_ask() && entry.is_none() {
+            for (port, page, account_handoff, site, host) in ports {
+                if port.take_entry_ask() && account_handoff && entry.is_none() {
                     let (prompt, options) =
                         crate::work_sites::entry_question_for(&[crate::work_sites::service_name(
                             &host,
@@ -969,7 +1086,7 @@ impl Driver {
                     let step = self.begin(step, vec![], None).await?;
                     entry = Some((port.clone(), step, site.clone(), options));
                 }
-                if let Some(wait) = port.take_needs_you() {
+                if let Some(wait) = port.take_needs_you().filter(|_| account_handoff) {
                     self.part_needs_you(wait.map(|wait| (site.as_str(), wait)))
                         .await;
                 }
@@ -1078,6 +1195,7 @@ impl Driver {
                     .find(|execution| execution.id == self.probe.execution())
                     .and_then(|execution| execution.steps.iter().find(|s| s.id == step))
                     .and_then(|asked| match &asked.kind {
+                        _ if asked.ask_declined() => Some(crate::work_sites::NOT_NOW.to_owned()),
                         WorkStepKindV1::Ask {
                             answer: Some(answer),
                             ..
@@ -1355,7 +1473,7 @@ impl Driver {
             }
         }
         self.probe.record_activity(WorkActivityV1::WaitingForHuman);
-        let step = self.step(
+        let mut step = self.step(
             WorkStepKindV1::Confirm {
                 confirm: Box::new(WorkConfirmV1 {
                     site: site.to_owned(),
@@ -1372,6 +1490,11 @@ impl Driver {
             },
             WorkStepStatus::Running,
         );
+        // The native page preview can fold or omit operand text and facts.
+        step.local = Some(Box::new(WorkLocalStepV1 {
+            preview_incomplete: true,
+            ..Default::default()
+        }));
         self.begin(step, vec![], None).await
     }
 }
@@ -1431,7 +1554,82 @@ fn job_board(url: &str) -> bool {
 
 /// A board read the model left without records extracts each listing as
 /// one: title, location and link. A collection the model chose stands.
-fn job_listing(kind: WorkStepKindV1) -> WorkStepKindV1 {
+pub(crate) fn listing_schema(kind: WorkStepKindV1) -> WorkStepKindV1 {
+    if let WorkStepKindV1::Read {
+        url,
+        goal: Some(goal),
+        verbatim: None,
+        collection: None,
+    } = &kind
+    {
+        let goal_lower = goal.to_ascii_lowercase();
+        let terms: Vec<_> = goal_lower
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        const LISTINGS: &[&str] = &[
+            "hotels",
+            "stays",
+            "listings",
+            "products",
+            "flights",
+            "rooms",
+            "offers",
+            "properties",
+        ];
+        let has = |choices: &[&str]| terms.iter().any(|term| choices.contains(term));
+        if has(LISTINGS)
+            && has(&[
+                "price", "prices", "priced", "under", "nightly", "cheapest", "budget", "rates",
+                "cost",
+            ])
+            && has(&[
+                "find",
+                "list",
+                "compare",
+                "search",
+                "shortlist",
+                "show",
+                "return",
+                "read",
+                "identify",
+                "look",
+                "check",
+                "collect",
+            ])
+        {
+            let max_items = terms
+                .windows(2)
+                .find_map(|pair| {
+                    if !LISTINGS.contains(&pair[1]) {
+                        return None;
+                    }
+                    match pair[0] {
+                        "two" => Some(2),
+                        "three" => Some(3),
+                        "four" => Some(4),
+                        "five" => Some(5),
+                        n => n.parse::<u8>().ok().filter(|n| (1..=32).contains(n)),
+                    }
+                })
+                .unwrap_or(8);
+            return WorkStepKindV1::Read {
+                url: url.clone(),
+                goal: Some(goal.clone()),
+                verbatim: None,
+                collection: Some(WorkBrowseCollection {
+                    title: "Listed offers".into(),
+                    max_items,
+                    columns: vec![WorkBrowseColumn {
+                        name: "price".into(),
+                        value: WorkBrowseValue::Text,
+                        required: false,
+                        extraction: WorkBrowseExtraction::Verbatim,
+                    }],
+                }),
+            };
+        }
+    }
     match kind {
         WorkStepKindV1::Read {
             url,
@@ -1465,6 +1663,44 @@ fn job_listing(kind: WorkStepKindV1) -> WorkStepKindV1 {
     }
 }
 
+impl WorkAttemptProbe {
+    pub async fn declined_page_step(&self, url: &str) -> Result<Option<String>, WorkError> {
+        let state = self.runtime_projection().await?;
+        let run = state
+            .executions
+            .iter()
+            .find(|run| run.id == self.execution())
+            .ok_or(WorkError::NotFound)?;
+        Ok(declined_on_page(&run.steps, url))
+    }
+}
+
+fn declined_on_page(steps: &[WorkStepFact], url: &str) -> Option<String> {
+    let mut target = url::Url::parse(url).ok()?;
+    target.set_fragment(None);
+    steps.iter().find_map(|step| {
+        let WorkStepKindV1::Confirm { confirm } = &step.kind else {
+            return None;
+        };
+        if confirm.decision != Some(WorkConfirmDecisionV1::Declined) {
+            return None;
+        }
+        let page = steps.iter().find(|step| Some(step.id) == confirm.page)?;
+        let WorkStepKindV1::Read { url, .. } = &page.kind else {
+            return None;
+        };
+        let mut previous = url::Url::parse(url).ok()?;
+        previous.set_fragment(None);
+        (target == previous).then(|| {
+            format!(
+                "I needed to {} on {}. You declined.",
+                confirm.action,
+                crate::work_sites::site_name(&confirm.site)
+            )
+        })
+    })
+}
+
 /// A read that ended so it can start over on a fresh page in the same
 /// session: a saved cookie refusal replaced its page, or the person signed in
 /// or passed a check on it and the page then failed (a sign-in that moves on
@@ -1495,7 +1731,11 @@ fn retryable_read(step: &WorkStepKindV1, outcome: &Result<WorkBrowserOutcome, Wo
     let Ok(outcome) = outcome else {
         return false;
     };
-    if outcome.status != WorkStepStatus::Failed || outcome.usage.is_none() {
+    if outcome.status != WorkStepStatus::Failed
+        || outcome.usage.is_none()
+        || outcome.held_back
+        || !outcome.committed.is_empty()
+    {
         return false;
     }
     if matches!(step, WorkStepKindV1::Read { goal: Some(_), .. }) {
@@ -1536,7 +1776,11 @@ fn retry_request(
         request.construction_attempt
     };
     // A sign-in the person finished counts as their yes for the site.
-    let entry = request.entry && !matches!(outcome, Ok(outcome) if starts_over(outcome));
+    let entry =
+        request.entry && !matches!(outcome, Ok(outcome) if outcome.helped && starts_over(outcome));
+    if let Some(port) = &request.confirm {
+        port.mailbox().looks = Default::default();
+    }
     WorkAgentBrowseRequest {
         limits,
         construction_attempt,
@@ -1608,7 +1852,10 @@ pub(super) fn budget_shares(
     )
 }
 
-fn retry_limits(limits: WorkExecutionLimits, used: WorkUsage) -> Option<WorkExecutionLimits> {
+pub(super) fn retry_limits(
+    limits: WorkExecutionLimits,
+    used: WorkUsage,
+) -> Option<WorkExecutionLimits> {
     remaining_limits(
         limits,
         WorkUsage {
@@ -1673,6 +1920,22 @@ pub(super) fn combined_usage(
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_named_service_or_its_actual_host_can_scope_an_account() {
+        assert!(names_site("Read my GitHub issues", "github.com"));
+        assert!(names_site(
+            "Read https://www.github.com/org/repo",
+            "github.com"
+        ));
+        assert!(!names_site(
+            "Read https://github.com.evil.example/github",
+            "github.com"
+        ));
+        assert!(!names_site(
+            "Read https://example.com/?account=github.com",
+            "github.com"
+        ));
+    }
     #[test]
     fn typed_turn_limit_can_retry_only_a_failed_read_with_known_usage() {
         for goal in [None, Some("Send the message".into())] {
@@ -1742,6 +2005,12 @@ mod tests {
             redirect: None,
         };
         assert!(retryable_read(&step, &Ok(outcome(read_note::UNSETTLED, 0))));
+        let mut lost_clean = outcome(read_note::UNSETTLED, 0);
+        lost_clean.usage = None;
+        assert!(!retryable_read(&step, &Ok(lost_clean)));
+        let mut lost_clean = outcome(read_note::UNSETTLED, 0);
+        lost_clean.held_back = true;
+        assert!(!retryable_read(&step, &Ok(lost_clean)));
         let mut helped = outcome("The page asked to sign in", 3);
         assert!(!starts_over(&helped));
         helped.helped = true;
@@ -1875,6 +2144,34 @@ mod tests {
             model_fault: None,
         }
     }
+    #[test]
+    fn later_work_on_the_same_page_keeps_its_declined_control() {
+        let page = blocker_read("https://amazon.com/", WorkStepStatus::Failed, None);
+        let mut card = page.clone();
+        card.id = WorkStepId::generate();
+        card.kind = WorkStepKindV1::Confirm {
+            confirm: Box::new(WorkConfirmV1 {
+                site: "amazon.com".into(),
+                category: WorkConfirmCategoryV1::Save,
+                headline: "Save changes on amazon.com?".into(),
+                action: "press kindle paperwhite".into(),
+                facts: vec![],
+                provenance: vec![],
+                text: None,
+                page: Some(page.id),
+                run_option: false,
+                decision: Some(WorkConfirmDecisionV1::Declined),
+            }),
+        };
+        let steps = [page, card];
+        assert_eq!(
+            declined_on_page(&steps, "https://amazon.com/#search").as_deref(),
+            Some("I needed to press kindle paperwhite on Amazon. You declined.")
+        );
+        assert_eq!(declined_on_page(&steps, "https://amazon.com/books"), None);
+        assert_eq!(declined_on_page(&steps[..1], "https://amazon.com/"), None);
+    }
+
     fn blocked_then(earlier: &[WorkStepFact], later: &[WorkStepFact]) -> Vec<WorkSiteBlocker> {
         fold_site_blockers([
             (WorkExecutionId::generate(), earlier, &[][..]),
@@ -1931,6 +2228,7 @@ mod tests {
         first[0].account = Some(Box::new(WorkPageAccountV1 {
             host: "example.com".into(),
             badge: true,
+            task_only: false,
         }));
         let mut help = blocker_read(
             "https://example.com/help/login",
@@ -1955,6 +2253,7 @@ mod tests {
         public.account = Some(Box::new(WorkPageAccountV1 {
             host: "example.com".into(),
             badge: true,
+            task_only: false,
         }));
         if let WorkStepKindV1::Read { goal, .. } = &mut public.kind {
             *goal = Some("Read my inbox".into());
@@ -2196,6 +2495,7 @@ mod tests {
         wall.account = Some(Box::new(WorkPageAccountV1 {
             host: "mail.example.com".into(),
             badge: true,
+            task_only: false,
         }));
         let mut resumed = blocker_read(
             "https://docs.example.com/login",
@@ -2528,7 +2828,7 @@ mod tests {
             let WorkStepKindV1::Read {
                 collection: Some(collection),
                 ..
-            } = job_listing(WorkStepKindV1::Read {
+            } = listing_schema(WorkStepKindV1::Read {
                 verbatim: None,
                 url: url.into(),
                 collection: None,
@@ -2555,7 +2855,7 @@ mod tests {
                 collection: None,
                 goal: None,
             };
-            assert_eq!(job_listing(kind.clone()), kind);
+            assert_eq!(listing_schema(kind.clone()), kind);
         }
         // A collection the model chose is its own.
         let chosen = WorkStepKindV1::Read {
@@ -2573,7 +2873,26 @@ mod tests {
             }),
             goal: None,
         };
-        assert_eq!(job_listing(chosen.clone()), chosen);
+        assert_eq!(listing_schema(chosen.clone()), chosen);
+    }
+
+    #[test]
+    fn priced_listings_without_a_schema_request_structured_offers() {
+        let read = WorkStepKindV1::Read {
+            url: "https://example.com/".into(),
+            goal: Some("Find three hotels under 200 per night".into()),
+            verbatim: None,
+            collection: None,
+        };
+        let WorkStepKindV1::Read {
+            collection: Some(schema),
+            ..
+        } = listing_schema(read)
+        else {
+            panic!()
+        };
+        assert_eq!(schema.columns[0].name, "price");
+        assert_eq!(schema.max_items, 3);
     }
 
     #[test]

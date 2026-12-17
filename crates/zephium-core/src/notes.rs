@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use crate::ids::ResourceId;
 use crate::resources::{valid_id, valid_request};
 
 /// Largest note the editor accepts. A larger file stays in the folder and in
@@ -67,6 +68,11 @@ pub enum NoteCall {
     Get {
         id: String,
     },
+    #[serde(skip)]
+    #[specta(skip)]
+    DeskTitles {
+        ids: Vec<ResourceId>,
+    },
     Create {
         request_id: String,
         markdown: String,
@@ -114,6 +120,11 @@ pub enum NoteCall {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NoteResponse {
     Done,
+    #[serde(skip)]
+    #[specta(skip)]
+    DeskTitles {
+        titles: DeskNoteTitles,
+    },
     Page {
         items: Vec<NoteSummary>,
         next: Option<String>,
@@ -154,6 +165,8 @@ pub struct NoteReply {
     pub profile: Option<String>,
     pub response: NoteResponse,
 }
+
+pub type DeskNoteTitles = std::collections::BTreeMap<ResourceId, String>;
 
 pub type NoteDone = Box<dyn FnOnce(NoteResponse) + Send>;
 
@@ -197,6 +210,9 @@ impl NoteCall {
                     && (1..=MAX_NOTE_PAGE).contains(&query.limit)
                     && query.after.as_ref().is_none_or(|cursor| cursor.len() <= 64)
             }
+            Self::DeskTitles { ids } => {
+                (1..=crate::work::desk::MAX_DESK_NON_REQUEST_ELEMENTS).contains(&ids.len())
+            }
             Self::Get { id }
             | Self::SetPinned { id, .. }
             | Self::Trash { id }
@@ -235,6 +251,12 @@ mod tests {
     use super::*;
 
     const ID: &str = "01J9ZQ3V6Q4M8Y2K7T5R1N0B3C";
+
+    #[test]
+    fn desk_title_lookup_is_internal() {
+        let wire = format!(r#"{{"kind":"desk_titles","ids":["{ID}"]}}"#);
+        assert!(serde_json::from_str::<NoteCall>(&wire).is_err());
+    }
 
     #[test]
     fn writes_carry_a_content_revision() {

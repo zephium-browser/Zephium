@@ -5,8 +5,12 @@ use zephium_core::{
     ids::ProfileId,
     work::{
         port::{WorkReply, WorkRequest},
+        runtime::{
+            WorkExecutionAuthorization, WorkPageOutcomeV1, WorkRuntimeProjection, WorkStepKindV1,
+            WorkStepStatus,
+        },
         sites::*,
-        WorkError,
+        WorkError, WorkExecutionId,
     },
 };
 
@@ -146,10 +150,32 @@ const VENDORS: &[(&str, &str, Option<&str>)] = &[
 /// Todoist"), as if they had named the sites themselves.
 pub fn named_services(text: &str) -> Vec<String> {
     const ALSO: &[(&str, &str)] = &[("gmail", "google.com"), ("allegro", "allegro.pl")];
-    let words: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric() && c != '.')
-        .map(|word| word.trim_matches('.').to_lowercase())
-        .collect();
+    let mut words = Vec::new();
+    let mut hosts = Vec::new();
+    for token in text.split_whitespace() {
+        let token = token.trim_matches(|c: char| {
+            matches!(
+                c,
+                '(' | ')' | '[' | ']' | '<' | '>' | ',' | '\'' | '"' | '`'
+            )
+        });
+        if token.contains(['/', '@', '?', '=']) {
+            let url = if token.contains("://") {
+                token.to_owned()
+            } else {
+                format!("https://{token}")
+            };
+            if let Some(host) = site_of(&url) {
+                hosts.push(host);
+            }
+            continue;
+        }
+        words.extend(
+            token
+                .split(|c: char| !c.is_alphanumeric() && c != '.')
+                .map(|word| word.trim_matches('.').to_lowercase()),
+        );
+    }
     let named = |name: &str| {
         let name = name.to_lowercase();
         words
@@ -158,12 +184,16 @@ pub fn named_services(text: &str) -> Vec<String> {
     };
     let mut sites: Vec<String> = Vec::new();
     for (site, name, _) in VENDORS {
-        if named(name) && !sites.iter().any(|known| known == site) {
+        if (named(name) || hosts.iter().any(|host| host == site))
+            && !sites.iter().any(|known| known == site)
+        {
             sites.push((*site).to_owned());
         }
     }
     for (name, site) in ALSO {
-        if named(name) && !sites.iter().any(|known| known == site) {
+        if (named(name) || hosts.iter().any(|host| host == site))
+            && !sites.iter().any(|known| known == site)
+        {
             sites.push((*site).to_owned());
         }
     }
@@ -305,6 +335,88 @@ pub fn personal_page(url: &str) -> bool {
     })
 }
 
+fn account_noun(word: &str) -> bool {
+    matches!(
+        word,
+        "account"
+            | "order"
+            | "orders"
+            | "inbox"
+            | "messages"
+            | "mail"
+            | "email"
+            | "calendar"
+            | "tasks"
+            | "issues"
+            | "drafts"
+            | "files"
+            | "workspace"
+            | "bookings"
+            | "reservations"
+            | "balance"
+            | "saved"
+            | "lists"
+            | "notifications"
+    )
+}
+
+pub(crate) fn account_goal(goal: &str) -> bool {
+    goal.split(|c: char| !c.is_alphabetic())
+        .any(|word| account_noun(&word.to_lowercase()))
+}
+
+/// A grant applies to the account task the person requested on this service.
+pub(crate) fn account_request(said: &str, site: &str, url: &str) -> bool {
+    let said = said.to_lowercase();
+    let host = host_of(url).unwrap_or_default();
+    let names = |word: &str| crate::work_agent::names_site(word, site);
+    said.split([';', '\n', ','])
+        .flat_map(|part| part.split(" and "))
+        .any(|part| {
+            let words: Vec<_> = part
+                .split_whitespace()
+                .map(|w| w.trim_end_matches(['.', '?', '!']))
+                .collect();
+            let own = |word: &str| matches!(word, "my" | "our");
+            // A clause pointing the account data at another named site cannot opt this site in.
+            if words.windows(2).any(|w| {
+                matches!(w[0], "on" | "from" | "at")
+                    && !names(w[1])
+                    && !named_services(w[1]).is_empty()
+            }) {
+                return false;
+            }
+            let account_app = match host.as_str() {
+                "mail.google.com" => &["gmail", "inbox", "email"][..],
+                "calendar.google.com" => &["calendar"][..],
+                "drive.google.com" => &["drive"][..],
+                _ => &[],
+            };
+            if words
+                .windows(2)
+                .any(|w| own(w[0]) && account_app.contains(&w[1]))
+            {
+                return true;
+            }
+            if !names(part)
+                || (site == "google.com" && words.contains(&"gmail") && host != "mail.google.com")
+            {
+                return false;
+            }
+            words.windows(2).any(|w| own(w[0]) && account_noun(w[1]))
+                || words
+                    .windows(3)
+                    .any(|w| own(w[0]) && names(w[1]) && account_noun(w[2]))
+                || (matches!(
+                    site,
+                    "slack.com" | "notion.so" | "notion.com" | "todoist.com" | "linear.app"
+                ) || !account_app.is_empty())
+                    && matches!(words.as_slice(),
+                [name] | [name, "again"] | ["check" | "open" | "my" | "our", name] if names(name))
+                || site == "slack.com" && words.iter().any(|w| w.starts_with('#') && w.len() > 1)
+        })
+}
+
 /// The page's host, for its session badge.
 pub fn host_of(url: &str) -> Option<String> {
     url::Url::parse(url).ok()?.host_str().map(str::to_owned)
@@ -320,9 +432,135 @@ pub fn site_of(url: &str) -> Option<String> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SiteSession {
     /// The person's own session on the site, under this run's account key.
-    Yours { site: String, account: String },
-    /// The run's own empty storage.
+    Yours {
+        site: String,
+        account: String,
+    },
+    Continuation(SiteContinuation),
+    /// Work-owned website data, isolated from the person's browser session.
     Private,
+}
+
+#[derive(Clone, Debug)]
+pub struct SiteContinuation {
+    session: zephium_agentic::WorkBrowserSession,
+    execution: WorkExecutionId,
+    origin: url::Origin,
+    account: zephium_agentic::AgentAccountId,
+}
+
+impl PartialEq for SiteContinuation {
+    fn eq(&self, other: &Self) -> bool {
+        self.account == other.account
+    }
+}
+impl Eq for SiteContinuation {}
+
+impl SiteContinuation {
+    pub(crate) fn from_person(
+        offer: SiteContinuationOffer,
+        probe: &crate::work_runtime::WorkAttemptProbe,
+    ) -> Self {
+        Self {
+            session: probe.browser_session(),
+            execution: probe.execution(),
+            origin: offer.origin,
+            account: zephium_agentic::AgentAccountId::generate(),
+        }
+    }
+
+    pub fn account_for(
+        &self,
+        probe: &crate::work_runtime::WorkAttemptProbe,
+        url: &str,
+    ) -> Option<zephium_agentic::AgentAccountId> {
+        self.admits(&probe.browser_session(), probe.execution(), url)
+            .then_some(self.account)
+    }
+
+    fn admits(
+        &self,
+        session: &zephium_agentic::WorkBrowserSession,
+        execution: WorkExecutionId,
+        url: &str,
+    ) -> bool {
+        self.session.id() == session.id()
+            && self.execution == execution
+            && self.session.is_current()
+            && zephium_agentic::ContextNavigationTarget::parse(url).is_ok_and(|target| {
+                target.as_url().origin() == self.origin
+                    && zephium_agentic::WorkBrowserDocumentPolicy::SiteSession
+                        .admits_request(&target)
+            })
+    }
+}
+
+pub(crate) struct SiteContinuationOffer {
+    origin: url::Origin,
+    pub(crate) url: String,
+}
+
+pub(crate) fn sign_in_wall(outcome: WorkPageOutcomeV1) -> bool {
+    matches!(
+        outcome,
+        WorkPageOutcomeV1::NeedsSignIn
+            | WorkPageOutcomeV1::ReadBlocked {
+                reason: zephium_core::work::runtime::WorkReadFailure::LoginRequired
+            }
+    )
+}
+
+pub(crate) fn continuation_offer(
+    state: &WorkRuntimeProjection,
+    intent: &zephium_ipc::work::WorkSignedInV1,
+) -> Result<SiteContinuationOffer, WorkError> {
+    let zephium_ipc::work::WorkSignedInV1::ContinueSite { execution, step } = *intent else {
+        return Err(WorkError::Invalid);
+    };
+    let previous = state
+        .executions
+        .last()
+        .filter(|previous| {
+            previous.id == execution
+                && previous.status.terminal()
+                && previous.authorization == WorkExecutionAuthorization::UserDirectedAgent
+                && previous.agent_grant().is_some_and(|grant| !grant.private)
+                && previous.spec.request.as_deref() == Some(state.work.objective.as_str())
+        })
+        .ok_or(WorkError::Invalid)?;
+    let step = previous
+        .steps
+        .iter()
+        .find(|fact| {
+            fact.id == step
+                && fact.status == WorkStepStatus::Failed
+                && fact.account.is_none()
+                && fact
+                    .measurements
+                    .is_some_and(|m| m.site_session_offer && m.outcome.is_some_and(sign_in_wall))
+        })
+        .ok_or(WorkError::Invalid)?;
+    let WorkStepKindV1::Read { url, .. } = &step.kind else {
+        return Err(WorkError::Invalid);
+    };
+    let target = continuation_target(&state.work.objective, url).ok_or(WorkError::Invalid)?;
+    Ok(SiteContinuationOffer {
+        origin: target.as_url().origin(),
+        url: url.clone(),
+    })
+}
+
+pub(crate) fn continuation_target(
+    objective: &str,
+    url: &str,
+) -> Option<zephium_agentic::ContextNavigationTarget> {
+    let target = zephium_agentic::ContextNavigationTarget::parse(url).ok()?;
+    let site = zephium_agentic::registrable_site(&target)?;
+    (!is_sensitive(&site)
+        && crate::work_agent::names_site(objective, &site)
+        && target.as_url().scheme() == "https"
+        && zephium_agentic::WorkBrowserDocumentPolicy::SiteSession.admits_request(&target))
+    .then_some(target)
 }
 
 /// Why a page task works without the person's session.
@@ -439,12 +677,11 @@ pub struct RunSites {
     private: bool,
     standing: Vec<WorkSiteEntryV1>,
     decided: BTreeMap<String, Option<String>>,
-    /// Sites this run reads publicly, without the person's session.
-    public: Vec<String>,
     /// Sites this run works on as the person: their account there.
     account: Vec<String>,
     /// Sites where the person allowed edits for this run.
     edits: Vec<String>,
+    continuation: Option<SiteContinuation>,
 }
 impl RunSites {
     pub fn new(private: bool, standing: Vec<WorkSiteEntryV1>) -> Self {
@@ -452,21 +689,40 @@ impl RunSites {
             private,
             standing,
             decided: BTreeMap::new(),
-            public: Vec::new(),
             account: Vec::new(),
             edits: Vec::new(),
+            continuation: None,
         }
     }
+    pub(crate) fn set_continuation(&mut self, grant: SiteContinuation) {
+        self.continuation = Some(grant);
+    }
+
+    pub(crate) fn continuation_session(
+        &self,
+        probe: &crate::work_runtime::WorkAttemptProbe,
+        url: &str,
+    ) -> Option<SiteSession> {
+        let grant = self.continuation.as_ref()?;
+        Some(
+            if !self.private && grant.account_for(probe, url).is_some() {
+                SiteSession::Continuation(grant.clone())
+            } else {
+                SiteSession::Private
+            },
+        )
+    }
+
     /// A page task on the site reads what anyone sees there: it never asks,
     /// and where the person is signed in it opens without their session.
     /// Undone by `personal`.
     pub fn public(&mut self, site: &str) {
-        if !self.public.iter().any(|known| known == site) {
-            self.public.push(site.to_owned());
-        }
+        self.account.retain(|known| known != site);
+    }
+    pub(crate) fn public_only(&self, site: &str) -> bool {
+        !self.account.iter().any(|known| known == site)
     }
     pub fn personal(&mut self, site: &str) {
-        self.public.retain(|known| known != site);
         if !self.account.iter().any(|known| known == site) {
             self.account.push(site.to_owned());
         }
@@ -515,7 +771,24 @@ impl RunSites {
     }
     /// A page task's entry: `present` says whether the profile holds a
     /// session for the site (a cookie record, never its contents).
-    pub fn entry(&mut self, site: &str, present: bool) -> Entry {
+    pub(crate) fn entry_for_read(&mut self, site: &str, present: bool) -> Entry {
+        if self.private {
+            return Entry::Private(PrivateBecause::PrivateRun);
+        }
+        if self.public_only(site) {
+            let reason = match self.standing(site) {
+                Some(WorkSiteAccessV1::Never) => PrivateBecause::Never,
+                None if is_sensitive(site) => PrivateBecause::Sensitive,
+                _ if matches!(self.decided.get(site), Some(None)) => PrivateBecause::Declined,
+                _ => PrivateBecause::Public,
+            };
+            return Entry::Private(reason);
+        }
+        self.entry(site, present)
+    }
+
+    /// Evaluates account entry after the caller has established account intent.
+    pub(crate) fn entry(&mut self, site: &str, present: bool) -> Entry {
         if self.private {
             return Entry::Private(PrivateBecause::PrivateRun);
         }
@@ -532,21 +805,18 @@ impl RunSites {
             None if is_sensitive(site) => return Entry::Private(PrivateBecause::Sensitive),
             _ => {}
         }
-        match (present, self.public.iter().any(|known| known == site)) {
-            // A public read where the person is signed in stays out of their
-            // session rather than asking to use it.
-            (true, true) => Entry::Private(PrivateBecause::Public),
-            (true, false) => Entry::Ask,
+        match present {
+            true => Entry::Ask,
             // Signed out of an account the run works on as the person: there
             // is nothing of theirs to ask about, so it opens in their profile
             // without a question; signing in there is their own act, and the
             // sign-in is theirs in normal browsing too.
-            (false, _) if self.account.iter().any(|known| known == site) => {
+            false if self.account.iter().any(|known| known == site) => {
                 Entry::Session(self.yours(site))
             }
             // Nothing of the person's to use: the page opens in Work's own
             // website data, which keeps what the site remembers for Work.
-            (false, _) => Entry::Private(PrivateBecause::Public),
+            false => Entry::Private(PrivateBecause::Public),
         }
     }
     /// Records the person's answer; Always also needs the standing write.
@@ -570,11 +840,13 @@ impl RunSites {
     }
     /// A plain page read uses the person's session only on a site this run
     /// already works on as them.
-    pub fn read_session(&mut self, site: &str) -> SiteSession {
+    pub fn read_session(&mut self, site: &str, named: bool) -> SiteSession {
         if !self.private
+            && !self.public_only(site)
             && !is_sensitive(site)
             && (matches!(self.decided.get(site), Some(Some(_)))
-                || (!self.decided.contains_key(site)
+                || (named
+                    && !self.decided.contains_key(site)
                     && self.standing(site) == Some(WorkSiteAccessV1::Always)))
         {
             self.yours(site)
@@ -584,6 +856,9 @@ impl RunSites {
     }
     /// Whether the person let this run work on the site as them.
     pub fn works_as_person(&self, site: &str) -> bool {
+        if self.public_only(site) {
+            return false;
+        }
         match self.decided.get(site) {
             Some(decided) => decided.is_some(),
             None => {
@@ -656,6 +931,160 @@ mod tests {
     use super::*;
 
     #[test]
+    fn signed_in_continuation_admits_only_safe_pages_for_a_site_the_person_named() {
+        let task = "Compare SSDs on Allegro";
+        assert!(continuation_target(task, "https://allegro.pl/listing?string=ssd").is_some());
+        for (request, url) in [
+            ("Compare SSDs", "https://allegro.pl/listing"),
+            (task, "https://allegro.pl.evil.com/listing"),
+            (task, "https://allegro.pl/listing?access_token=secret"),
+            (task, "http://allegro.pl/listing"),
+            ("Check Paypal", "https://paypal.com/activity"),
+            (task, "not a URL"),
+        ] {
+            assert!(continuation_target(request, url).is_none());
+        }
+        assert!(RunSites::default().continuation.is_none());
+    }
+
+    #[test]
+    fn a_session_choice_without_a_settled_offer_cannot_create_a_grant() {
+        use zephium_ipc::work::WorkSignedInV1;
+        let state = WorkRuntimeProjection {
+            version: 1,
+            work: zephium_core::work::WorkSnapshot::create(
+                2.into(),
+                1.into(),
+                "Compare SSDs on Allegro".into(),
+            )
+            .unwrap(),
+            executions: vec![],
+            interrupted: vec![],
+            owners: vec![],
+        };
+        for intent in [
+            WorkSignedInV1::Offer,
+            WorkSignedInV1::Declined,
+            WorkSignedInV1::Origin {
+                origin: "https://allegro.pl".into(),
+            },
+            WorkSignedInV1::ContinueSite {
+                execution: 3.into(),
+                step: 4.into(),
+            },
+        ] {
+            assert_eq!(
+                continuation_offer(&state, &intent).err(),
+                Some(WorkError::Invalid)
+            );
+        }
+    }
+
+    #[test]
+    fn a_site_grant_refuses_other_origins_and_runs_and_expires_on_close_or_deadline() {
+        use std::time::{Duration, Instant};
+        let profile = ProfileId::from(1);
+        let work = zephium_core::work::WorkId::from(2);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let session = zephium_agentic::WorkBrowserSession::new(profile, work, deadline);
+        let execution = WorkExecutionId::from(3);
+        let url = "https://allegro.pl/listing?string=ssd";
+        let grant = SiteContinuation {
+            session: session.clone(),
+            execution,
+            origin: url::Url::parse(url).unwrap().origin(),
+            account: zephium_agentic::AgentAccountId::generate(),
+        };
+        assert!(grant.admits(&session, execution, url));
+        assert!(!grant.admits(&session, execution, "https://konto.allegro.pl/"));
+        assert!(!grant.admits(&session, execution, "https://allegro.pl:8443/"));
+        assert!(!grant.admits(&session, WorkExecutionId::from(4), url));
+        let next = zephium_agentic::WorkBrowserSession::new(profile, work, deadline);
+        assert!(!grant.admits(&next, execution, url));
+        session.close();
+        assert!(!grant.admits(&session, execution, url));
+        let expired = zephium_agentic::WorkBrowserSession::new(profile, work, Instant::now());
+        let grant = SiteContinuation {
+            session: expired.clone(),
+            ..grant
+        };
+        assert!(!grant.admits(&expired, execution, url));
+    }
+
+    #[test]
+    fn named_public_reads_and_own_orders_choose_different_sessions() {
+        for (request, url, expected) in [
+            ("Check my inbox", "https://mail.google.com/", true),
+            (
+                "Check my Gmail inbox and get directions on Google Maps",
+                "https://maps.google.com/",
+                false,
+            ),
+            ("Check Slack pricing", "https://slack.com/", false),
+            ("Open GitHub", "https://github.com/", false),
+            (
+                "Find a price on Amazon from my orders on Allegro",
+                "https://amazon.com/",
+                false,
+            ),
+            (
+                "Find walking time on Google Maps",
+                "https://maps.google.com/",
+                false,
+            ),
+            ("Check my orders on Amazon", "https://amazon.com/", true),
+            (
+                "Find an Amazon price for my trip",
+                "https://amazon.com/",
+                false,
+            ),
+            (
+                "Read my orders on Amazon and find a route on Google Maps",
+                "https://maps.google.com/",
+                false,
+            ),
+        ] {
+            let site = site_of(url).unwrap();
+            let mut run = RunSites::new(
+                false,
+                vec![WorkSiteEntryV1 {
+                    site: site.clone(),
+                    access: WorkSiteAccessV1::Always,
+                }],
+            );
+            if account_request(request, &site, url) {
+                run.personal(&site);
+            }
+            assert_eq!(
+                matches!(
+                    run.entry_for_read(&site, true),
+                    Entry::Session(SiteSession::Yours { .. })
+                ),
+                expected,
+                "{request}"
+            );
+        }
+    }
+
+    #[test]
+    fn public_reads_need_current_site_intent_to_use_standing_access() {
+        let mut sites = RunSites::new(
+            false,
+            vec![WorkSiteEntryV1 {
+                site: "slack.com".into(),
+                access: WorkSiteAccessV1::Always,
+            }],
+        );
+        assert_eq!(sites.read_session("slack.com", false), SiteSession::Private);
+        assert_eq!(sites.read_session("slack.com", true), SiteSession::Private);
+        sites.personal("slack.com");
+        assert!(matches!(
+            sites.read_session("slack.com", true),
+            SiteSession::Yours { .. }
+        ));
+    }
+
+    #[test]
     fn screenshot_entry_constraint_only_removes_authority() {
         let mut sites = RunSites::new(
             false,
@@ -688,6 +1117,32 @@ mod tests {
             named_services("a slack rope and linear algebra").contains(&"linear.app".to_owned())
         );
         assert!(named_services("Find a flat").is_empty());
+        assert!(named_services("Read https://example.com/slack?next=gmail").is_empty());
+        assert_eq!(
+            named_services("Read https://slack.com/messages"),
+            ["slack.com"]
+        );
+    }
+
+    #[test]
+    fn public_reads_ignore_both_standing_and_current_account_grants() {
+        let mut sites = RunSites::new(
+            false,
+            vec![WorkSiteEntryV1 {
+                site: "notion.so".into(),
+                access: WorkSiteAccessV1::Always,
+            }],
+        );
+        sites.answer("slack.com", EntryAnswer::Allow);
+        for site in ["notion.so", "slack.com"] {
+            sites.public(site);
+            assert_eq!(
+                sites.entry_for_read(site, true),
+                Entry::Private(PrivateBecause::Public)
+            );
+            assert_eq!(sites.read_session(site, true), SiteSession::Private);
+            assert!(!sites.works_as_person(site));
+        }
     }
 
     #[test]
@@ -705,21 +1160,30 @@ mod tests {
                 },
             ],
         );
-        assert_eq!(run.entry("slack.com", true), Entry::Ask);
+        for site in [
+            "slack.com",
+            "notion.so",
+            "reddit.com",
+            "chase.com",
+            "figma.com",
+        ] {
+            run.personal(site);
+        }
+        assert_eq!(run.entry_for_read("slack.com", true), Entry::Ask);
         assert_eq!(
-            run.entry("fresh.com", false),
+            run.entry_for_read("fresh.com", false),
             Entry::Private(PrivateBecause::Public)
         );
         assert!(matches!(
-            run.entry("notion.so", true),
+            run.entry_for_read("notion.so", true),
             Entry::Session(SiteSession::Yours { .. })
         ));
         assert_eq!(
-            run.entry("reddit.com", true),
+            run.entry_for_read("reddit.com", true),
             Entry::Private(PrivateBecause::Never)
         );
         assert_eq!(
-            run.entry("chase.com", true),
+            run.entry_for_read("chase.com", true),
             Entry::Private(PrivateBecause::Sensitive)
         );
         let mut lifted = RunSites::new(
@@ -729,52 +1193,59 @@ mod tests {
                 access: WorkSiteAccessV1::Ask,
             }],
         );
-        assert_eq!(lifted.entry("chase.com", true), Entry::Ask);
+        lifted.personal("chase.com");
+        assert_eq!(lifted.entry_for_read("chase.com", true), Entry::Ask);
         let Entry::Session(first) = run.answer("slack.com", EntryAnswer::Allow) else {
             panic!()
         };
-        assert_eq!(run.entry("slack.com", true), Entry::Session(first.clone()));
-        assert_eq!(run.read_session("slack.com"), first);
-        assert_eq!(run.read_session("example.com"), SiteSession::Private);
+        assert_eq!(
+            run.entry_for_read("slack.com", true),
+            Entry::Session(first.clone())
+        );
+        assert_eq!(run.read_session("slack.com", true), first);
+        assert_eq!(run.read_session("example.com", true), SiteSession::Private);
         run.answer("figma.com", EntryAnswer::NotNow);
         assert_eq!(
-            run.entry("figma.com", true),
+            run.entry_for_read("figma.com", true),
             Entry::Private(PrivateBecause::Declined)
         );
-        assert_eq!(run.read_session("figma.com"), SiteSession::Private);
+        assert_eq!(run.read_session("figma.com", true), SiteSession::Private);
         run.public("lego.com");
         assert_eq!(
-            run.entry("lego.com", true),
+            run.entry_for_read("lego.com", true),
             Entry::Private(PrivateBecause::Public)
         );
         run.public("kayak.com");
         assert_eq!(
-            run.entry("kayak.com", false),
+            run.entry_for_read("kayak.com", false),
             Entry::Private(PrivateBecause::Public)
         );
         assert!(matches!(
-            run.entry("notion.so", true),
+            run.entry_for_read("notion.so", true),
             Entry::Session(SiteSession::Yours { .. })
         ));
         run.personal("lego.com");
-        assert_eq!(run.entry("lego.com", true), Entry::Ask);
+        assert_eq!(run.entry_for_read("lego.com", true), Entry::Ask);
         // Signed out of an account the run works on as the person: nothing
         // to ask about; the page and the sign-in are in their own profile.
         run.personal("linear.app");
         assert!(matches!(
-            run.entry("linear.app", false),
+            run.entry_for_read("linear.app", false),
             Entry::Session(SiteSession::Yours { .. })
         ));
         assert_eq!(
-            run.entry("airbnb.com", false),
+            run.entry_for_read("airbnb.com", false),
             Entry::Private(PrivateBecause::Public)
         );
         let mut private = RunSites::new(true, vec![]);
         assert_eq!(
-            private.entry("slack.com", true),
+            private.entry_for_read("slack.com", true),
             Entry::Private(PrivateBecause::PrivateRun)
         );
-        assert_eq!(private.read_session("slack.com"), SiteSession::Private);
+        assert_eq!(
+            private.read_session("slack.com", true),
+            SiteSession::Private
+        );
         assert_eq!(
             run.view(),
             [

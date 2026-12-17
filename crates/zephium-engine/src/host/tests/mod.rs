@@ -194,7 +194,11 @@ fn windows_reentrant_hide_preserves_newer_cache_and_forces_an_exact_redrive() {
         .next()
         .expect("bounded Windows immediate hide");
     assert!(hide.contains("revision: state.revision"));
-    for primitive in ["ShowWindow(hide.container, SW_HIDE)", "SetIsVisible(false)"] {
+    for primitive in [
+        "ShowWindow(child, SW_HIDE)",
+        "visual.set_presented(false)",
+        "SetIsVisible(false)",
+    ] {
         let boundary = hide.find(primitive).expect("native hide boundary");
         assert!(hide[boundary..].contains("hide_is_current("));
         assert!(hide[boundary..].contains("redrive_uncertain_visibility("));
@@ -370,11 +374,13 @@ fn macos_divider_capture_survives_geometry_only_relayout_but_not_topology_change
         .split("pub fn content_update_is_current")
         .next()
         .expect("bounded content-update reservation");
-    let hidden = begin_update
-        .split("if !visible")
-        .nth(1)
-        .expect("hidden-stage capture revocation");
-    assert!(hidden.contains("self.cancel_split_drag(false)"));
+    assert!(
+        begin_update
+            .split("if !visible")
+            .skip(1)
+            .any(|hidden| hidden.contains("self.cancel_split_drag(false)")),
+        "hidden-stage capture revocation"
+    );
 }
 
 #[test]
@@ -593,10 +599,24 @@ fn every_identity_bearing_commit_rearms_presentation_but_history_observation_doe
         .split("if let Some(guard) = navigation_presentation_guard.as_ref()")
         .nth(1)
         .expect("WebView2 commit guard");
-    assert!(
-        guarded_webview2.find("guard();").unwrap()
-            < guarded_webview2.find("ShowWindow(hwnd, SW_HIDE)").unwrap()
-    );
+    let revoke = guarded_webview2.find("guard();").unwrap();
+    let hide_controller = guarded_webview2
+        .find("committed_controller.SetIsVisible(false)")
+        .unwrap();
+    for hide in ["ShowWindow(hwnd, SW_HIDE)", "host.set_presented(false)"] {
+        let hide = guarded_webview2
+            .find(hide)
+            .expect("native commit concealment");
+        assert!(revoke < hide && hide < hide_controller);
+    }
+    let loading = guarded_webview2
+        .split_once("webview.add_ContentLoading(")
+        .unwrap()
+        .1;
+    let (before_commit, _) = loading
+        .split_once("committed_handler(NavigationEvent")
+        .unwrap();
+    assert_eq!(before_commit.matches("conceal();").count(), 2);
 
     let webkitgtk = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -739,24 +759,21 @@ fn every_native_stage_revalidates_the_generation_permit_around_reveal() {
         .split("fn finish_native_placement")
         .next()
         .expect("bounded Windows native placement");
-    let controller_reveal = windows_reveal
-        .find("placement.controller.SetIsVisible(true)")
-        .expect("WebView2 controller reveal");
-    assert!(windows_reveal[..controller_reveal]
-        .rfind("placement_may_reveal(state, placement)")
-        .is_some());
-    assert!(windows_reveal[controller_reveal..]
-        .find("placement_may_reveal(state, placement)")
-        .is_some());
-    let window_reveal = windows_reveal
-        .find("ShowWindow(placement.container, SW_SHOWNA)")
-        .expect("WebView2 child window reveal");
-    assert!(windows_reveal[..window_reveal]
-        .rfind("placement_may_reveal(state, placement)")
-        .is_some());
-    assert!(windows_reveal[window_reveal..]
-        .find("placement_may_reveal(state, placement)")
-        .is_some());
+    let (visual, child) = windows_reveal
+        .split_once("let presentation_revoked =")
+        .expect("separate visual and child placement");
+    for (path, reveal) in [
+        (visual, "host.set_presented(true)"),
+        (child, "ShowWindow(child, SW_SHOWNA)"),
+    ] {
+        let (before, after) = path.split_once(reveal).expect("native page reveal");
+        let (before_controller, after_controller) = before
+            .split_once("placement.controller.SetIsVisible(true)")
+            .expect("WebView2 controller reveal");
+        for boundary in [before_controller, after_controller, after] {
+            assert!(boundary.contains("placement_may_reveal(state, placement)"));
+        }
+    }
 
     let mac_container = mac
         .split("fn sync_container_visibility(&self)")

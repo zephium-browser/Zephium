@@ -2371,6 +2371,9 @@ const fn role_code(role: SemanticRole) -> u8 {
 /// Refusal while binding pre-policy proposals to exact observation authority.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum SemanticActionBindingError {
+    /// The field rewrote the value after dispatch.
+    #[error("filled field value mismatch")]
+    FillValueMismatch,
     /// A batch must contain at least one action.
     #[error("semantic action batch is empty")]
     Empty,

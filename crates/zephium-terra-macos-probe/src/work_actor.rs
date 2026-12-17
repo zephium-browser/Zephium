@@ -496,7 +496,8 @@ pub(super) fn run() -> Result<(), super::ProbeFailure> {
     let data = tempfile::tempdir().map_err(|_| Error::Runtime)?;
     let store =
         Arc::new(zephium_store::SqliteStore::open(data.path()).map_err(|_| Error::Runtime)?);
-    let credential = load_macos_probe_openai_credential().map_err(|_| Error::Keychain)?;
+    let credential = load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY)
+        .map_err(|_| Error::Keychain)?;
     let transport = AgentProviderTransport::try_new(AgentProviderTransportConfig::STANDARD)
         .map_err(|_| Error::Runtime)?;
     let (controller, mut handle) = AgentWorkController::try_new_for_probe(

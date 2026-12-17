@@ -27,6 +27,17 @@ impl From<&str> for RecordError {
 pub(crate) struct Records {
     rows: Vec<Record>,
     intents: Vec<(String, zephium_core::work::collection::WorkBrowseCollection)>,
+    listings: Vec<Listing>,
+}
+/// What a part listed: the kind of things its rows are and what its search
+/// said of them, so its picks read the same whoever revises them.
+#[derive(Clone, Debug)]
+pub(crate) struct Listing {
+    pub part: zephium_core::work::WorkPartId,
+    pub facet: super::found::Facet,
+    /// The searched airports, for a flight's route.
+    pub ends: Option<(String, String)>,
+    pub nights: Option<u32>,
 }
 struct Record {
     artifact: WorkArtifactId,
@@ -89,6 +100,24 @@ fn words(text: &str) -> std::collections::BTreeSet<String> {
         .filter(|word| !word.is_empty())
         .map(str::to_lowercase)
         .collect()
+}
+
+const PICK_CARD_FACTS: usize = 2;
+
+/// "Rental unit in Eixample" as its type and its area; the city the whole
+/// search is in is no area.
+fn type_and_area(
+    said: &str,
+    collection: Option<&zephium_core::work::collection::WorkBrowseCollection>,
+) -> (Option<String>, Option<String>) {
+    let said = said.trim();
+    let (kind, area) = match said.split_once(" in ") {
+        Some((kind, area)) => (Some(kind.trim()), area.trim()),
+        None => (None, said),
+    };
+    let searched = collection.map(|c| words(&c.title)).unwrap_or_default();
+    let area = (!area.is_empty() && !searched.is_superset(&words(area))).then(|| area.to_owned());
+    (kind.filter(|k| !k.is_empty()).map(str::to_owned), area)
 }
 
 /// Facts with a label that reads as one ("Model specs", not "model_specs"),
@@ -247,22 +276,40 @@ impl Records {
     /// not only the lead's short list. Damaged or parts-only offers never fill.
     fn with_more_found(&self, request: &Presentation) -> Vec<Selection> {
         let mut records: Vec<Selection> = request.records.iter().map(Selection::copied).collect();
-        if !matches!(request.layout, Layout::Picks) || records.len() >= FOUND_PICKS {
-            return records;
-        }
         let index = |key: &str| {
             key.trim()
                 .strip_prefix('r')
                 .and_then(|s| s.parse::<usize>().ok())
                 .and_then(|i| i.checked_sub(1))
         };
+        let listed = records
+            .iter()
+            .find_map(|record| self.listing(self.rows.get(index(&record.source)?)?))
+            .map(|listing| super::found::listed(listing.facet));
+        let fill = listed.unwrap_or(FOUND_PICKS);
+        if !matches!(request.layout, Layout::Picks) {
+            return records;
+        }
+        if records.len() >= fill {
+            // A part's picks hold as many as it listed, the one marked among them.
+            if listed.is_some() && records.len() > fill {
+                if let Some(at) = records.iter().position(|record| record.recommended) {
+                    if at >= fill {
+                        let marked = records.remove(at);
+                        records.insert(fill - 1, marked);
+                    }
+                }
+                records.truncate(fill);
+            }
+            return records;
+        }
         let reads: Vec<WorkArtifactId> = records
             .iter()
             .filter_map(|record| self.rows.get(index(&record.source)?))
             .map(|row| row.artifact)
             .collect();
         for (at, row) in self.rows.iter().enumerate() {
-            if records.len() >= FOUND_PICKS {
+            if records.len() >= fill {
                 break;
             }
             let key = format!("r{}", at + 1);
@@ -311,7 +358,151 @@ impl Records {
         })
     }
 
+    /// The nights a part's stay search asked for, for a stay price's unit.
+    pub fn nights(&self) -> Option<u32> {
+        self.listings.iter().find_map(|listing| listing.nights)
+    }
+
+    /// Whether a part's pages gave rows.
+    pub fn has_rows(&self, part: zephium_core::work::WorkPartId) -> bool {
+        self.rows.iter().any(|row| row.part == Some(part))
+    }
+
+    /// The part whose listed rows these keys select, when one does.
+    pub fn part_of(&self, keys: &[String]) -> Option<zephium_core::work::WorkPartId> {
+        keys.iter().find_map(|key| {
+            let index = key.trim().strip_prefix('r')?.parse::<usize>().ok()?;
+            self.listing(self.rows.get(index.checked_sub(1)?)?)
+                .map(|listing| listing.part)
+        })
+    }
+
+    fn listing(&self, row: &Record) -> Option<&Listing> {
+        self.listings
+            .iter()
+            .find(|listing| Some(listing.part) == row.part)
+    }
+
+    /// A part's own picks: the first rows its pages listed, in their order,
+    /// none recommended. None when the part read no rows.
+    pub fn list_part(&mut self, listing: Listing, title: &str) -> Option<Presentation> {
+        let part = listing.part;
+        let count = super::found::listed(listing.facet);
+        self.listings.retain(|known| known.part != part);
+        self.listings.push(listing);
+        let mut names: Vec<String> = Vec::new();
+        let mut records = Vec::new();
+        for (at, row) in self.rows.iter().enumerate() {
+            if records.len() >= count {
+                break;
+            }
+            let name = row.subject.name.trim().to_lowercase();
+            if row.part != Some(part) || names.contains(&name) || unusable(row) {
+                continue;
+            }
+            names.push(name);
+            records.push(Selection {
+                source: format!("r{}", at + 1),
+                annotation: None,
+                recommended: false,
+                subtitle: None,
+                facts: vec![],
+            });
+        }
+        (!records.is_empty()).then(|| Presentation {
+            title: title.to_owned(),
+            layout: Layout::Picks,
+            records,
+        })
+    }
+
     /// The name of the record a key names, as read.
+    pub(super) fn candidate(
+        &self,
+        key: &str,
+        required: &[String],
+    ) -> Option<zephium_core::work::comparison::WorkCandidateV1> {
+        use zephium_core::work::comparison::{WorkCandidateV1, WorkComparisonValueV1};
+        let row = self.rows.get(
+            key.strip_prefix('r')?
+                .parse::<usize>()
+                .ok()?
+                .checked_sub(1)?,
+        )?;
+        let url = row.subject.homepage.clone()?;
+        let mut values = Vec::new();
+        for (criterion, cell) in &row.fields {
+            let label = super::comparison::field_label(&criterion.name);
+            let Some(field) = required
+                .iter()
+                .find(|f| super::comparison::field_label(f) == label)
+                .cloned()
+            else {
+                continue;
+            };
+            if values
+                .iter()
+                .any(|v: &WorkComparisonValueV1| v.field == field)
+                || matches!(field.as_str(), "picture" | "image" | "photo" | "link")
+                || cell.general_knowledge
+            {
+                continue;
+            }
+            let Some(source) = cell
+                .evidence
+                .first()
+                .and_then(|i| row.evidence.get(usize::from(*i)))
+            else {
+                continue;
+            };
+            let Some(value) = observed_cell(criterion, cell) else {
+                continue;
+            };
+            values.push(WorkComparisonValueV1 {
+                field,
+                value,
+                source: source.clone(),
+            });
+        }
+        let source = values
+            .first()
+            .map(|v| &v.source)
+            .or_else(|| {
+                row.fields
+                    .iter()
+                    .filter(|(_, c)| !c.general_knowledge)
+                    .flat_map(|(_, c)| &c.evidence)
+                    .find_map(|i| row.evidence.get(usize::from(*i)))
+            })?
+            .clone();
+        if required.iter().any(|f| f == "link") {
+            values.push(WorkComparisonValueV1 {
+                field: "link".into(),
+                value: url.clone(),
+                source: source.clone(),
+            });
+        }
+        Some(WorkCandidateV1 {
+            id: String::new(),
+            name: row.subject.name.clone(),
+            url,
+            source,
+            values,
+        })
+    }
+
+    pub(super) fn candidates(
+        &self,
+        fields: &[String],
+    ) -> impl Iterator<Item = zephium_core::work::comparison::WorkCandidateV1> + '_ {
+        let fields = fields.to_vec();
+        (1..=self.rows.len()).filter_map(move |i| self.candidate(&format!("r{i}"), &fields))
+    }
+
+    pub fn has_shortlist(&self) -> bool {
+        self.rows.len() >= 2
+    }
+
     pub fn name_of(&self, key: &str) -> Option<&str> {
         let index = key
             .trim()
@@ -548,13 +739,25 @@ impl Records {
         }
         let data = match request.layout {
             Layout::Picks => {
+                let listing = selected
+                    .first()
+                    .and_then(|(_, record, ..)| self.listing(record))
+                    .cloned();
+                let stays = listing
+                    .as_ref()
+                    .filter(|l| l.facet == super::found::Facet::Stay)
+                    .map(|l| l.nights);
                 let mut items = Vec::new();
                 for (_, record, source, selection) in &selected {
                     let mut value = json!({"name":record.subject.name, "image_candidates":record.subject.image_candidates, "media_attempted":record.subject.media_attempted, "source":source, "recommended":selection.recommended});
+                    // Why it was chosen is said once, on the one recommended.
+                    let why = selection.annotation.as_ref().filter(|_| {
+                        selection.recommended || !request.records.iter().any(|r| r.recommended)
+                    });
                     for (key, text) in [
-                        ("subtitle", &record.subject.descriptor),
-                        ("url", &record.subject.homepage),
-                        ("why", &selection.annotation),
+                        ("subtitle", record.subject.descriptor.as_ref()),
+                        ("url", record.subject.homepage.as_ref()),
+                        ("why", why),
                     ] {
                         if let Some(text) = text {
                             value[key] = json!(text);
@@ -562,6 +765,22 @@ impl Records {
                     }
                     if let Some(media) = &record.subject.record_media {
                         value["record_media"] = json!(media);
+                    }
+                    if let Some(flight) = listing.as_ref().and_then(|l| flown(l, record)) {
+                        let (route, name, price) = flight;
+                        value["route"] = route;
+                        value["name"] = json!(name);
+                        if let Some(price) = price {
+                            value["price"] = price;
+                        }
+                        if let Some(object) = value.as_object_mut() {
+                            object.remove("subtitle");
+                        }
+                        items.push(
+                            serde_json::from_value::<WorkPickV1>(value)
+                                .map_err(|_| "native pick projection failed")?,
+                        );
+                        continue;
                     }
                     if record.subject.descriptor.is_none() {
                         if let Some(subtitle) = selection.subtitle.as_deref().map(str::trim) {
@@ -578,6 +797,7 @@ impl Records {
                         .filter(|(label, value)| {
                             !label.is_empty()
                                 && !value.is_empty()
+                                && !super::found::form_label(label)
                                 && !super::objects::says_not_found(value)
                                 && super::found::price_rank(&label.to_lowercase()).is_none()
                                 && !record.fields.iter().any(|(criterion, cell)| {
@@ -592,10 +812,26 @@ impl Records {
                         .map(|(label, value)| json!({"label":label,"value":value,"kind":"text"}))
                         .collect();
                     let mut has_price = false;
+                    let mut placed: Option<(Option<String>, Option<String>)> = None;
                     for (criterion, cell) in &record.fields {
                         let Some(text) = display(&cell.value) else {
                             continue;
                         };
+                        let name = criterion.name.to_lowercase();
+                        let is = |words: &[&str]| words.iter().any(|w| name.contains(w));
+                        if is(&["rating", "stars", "score", "review"])
+                            && value.get("rating").is_none()
+                        {
+                            if let Some((rated, max, count)) = super::found::rated(&text) {
+                                value["rating"] =
+                                    json!({"value": rated, "max": max, "count": count});
+                                continue;
+                            }
+                        }
+                        if is(&["neighbo", "area", "district", "location"]) && placed.is_none() {
+                            placed = Some(type_and_area(&text, record.collection.as_ref()));
+                            continue;
+                        }
                         if matches!(
                             record.field_kind(&criterion.name),
                             Some(zephium_core::work::collection::WorkBrowseValue::ImageUrl)
@@ -618,12 +854,27 @@ impl Records {
                             continue;
                         }
                         if !has_price
+                            && text.chars().count()
+                                <= zephium_core::work::objects::limit::PICK_PRICE
                             && super::found::price_rank(&criterion.name.to_lowercase()).is_some()
                         {
-                            let mut price = json!({"display": super::objects::words_within(
-                                &text,
-                                zephium_core::work::objects::limit::PICK_PRICE,
-                            )});
+                            let mut price = json!({"display": text});
+                            if let Some(nights) = stays {
+                                let (shown, was) = super::found::stay_price(&text, nights);
+                                if shown.chars().count()
+                                    <= zephium_core::work::objects::limit::PICK_PRICE
+                                {
+                                    price["display"] = json!(shown);
+                                }
+                                if let Some(was) = was {
+                                    price["was"] = json!(was);
+                                }
+                                let (amount, currency) = super::found::price(&shown);
+                                if let (Some(amount), Some(currency)) = (amount, currency) {
+                                    price["amount"] = json!(amount);
+                                    price["currency"] = json!(currency);
+                                }
+                            }
                             if let WorkCellValue::Money {
                                 amount, currency, ..
                             } = &cell.value
@@ -633,16 +884,40 @@ impl Records {
                             }
                             value["price"] = price;
                             has_price = true;
-                        } else if !facts.iter().any(|fact| {
-                            fact["label"]
-                                .as_str()
-                                .is_some_and(|label| label.eq_ignore_ascii_case(&criterion.name))
-                        }) {
+                        } else if !super::found::form_label(&criterion.name)
+                            && !facts.iter().any(|fact| {
+                                fact["label"].as_str().is_some_and(|label| {
+                                    label.eq_ignore_ascii_case(&criterion.name)
+                                })
+                            })
+                        {
                             facts.push(json!({"label":criterion.name,"value":text,"kind":"text"}));
                         }
                     }
+                    if let Some((kind, area)) = placed.clone() {
+                        let kind = kind.or_else(|| record.subject.descriptor.clone());
+                        match [kind, area].into_iter().flatten().collect::<Vec<_>>() {
+                            said if !said.is_empty() => value["subtitle"] = json!(said.join(" · ")),
+                            _ => {}
+                        }
+                    }
+                    if let Some(subtitle) = value["subtitle"].as_str() {
+                        let subtitle = super::found::without_party(subtitle);
+                        if subtitle.is_empty() {
+                            if let Some(object) = value.as_object_mut() {
+                                object.remove("subtitle");
+                            }
+                        } else {
+                            value["subtitle"] = json!(subtitle);
+                        }
+                    }
+                    // A place's card answers what was asked in a line or two, never a form.
                     let mut facts = said_once(facts);
-                    facts.truncate(zephium_core::work::objects::limit::PICK_FACTS);
+                    facts.truncate(if placed.is_some() || stays.is_some() {
+                        PICK_CARD_FACTS
+                    } else {
+                        zephium_core::work::objects::limit::PICK_FACTS
+                    });
                     value["facts"] = json!(facts);
                     items.push(
                         serde_json::from_value::<WorkPickV1>(value)
@@ -650,7 +925,9 @@ impl Records {
                     );
                 }
                 WorkArtifactDataV1::Picks {
-                    facet: WorkPickFacetV1::Other,
+                    facet: listing
+                        .as_ref()
+                        .map_or(WorkPickFacetV1::Other, |l| l.facet.pick_facet()),
                     items,
                 }
             }
@@ -748,11 +1025,66 @@ impl Records {
         })
     }
 }
+/// A flight row as its route, its name in carrier and times, and its price,
+/// when its listing searched airports and the row reads as an itinerary.
+fn flown(listing: &Listing, record: &Record) -> Option<(Value, String, Option<Value>)> {
+    if listing.facet != super::found::Facet::Flight {
+        return None;
+    }
+    let (from, to) = listing.ends.as_ref()?;
+    let said: Vec<String> = std::iter::once(record.subject.name.clone())
+        .chain(
+            record
+                .fields
+                .iter()
+                .filter_map(|(_, cell)| display(&cell.value)),
+        )
+        .collect();
+    let flight = super::found::flight(&said.iter().map(String::as_str).collect::<Vec<_>>())?;
+    let mut route = json!({"from": from, "to": to, "depart": flight.depart, "arrive": flight.arrive, "stops": flight.stops});
+    if let Some(duration) = &flight.duration {
+        route["duration"] = json!(duration);
+    }
+    if let Some(carrier) = &flight.carrier {
+        route["carrier"] = json!(carrier);
+    }
+    let name = match &flight.carrier {
+        Some(carrier) => format!("{carrier} · {} → {}", flight.depart, flight.arrive),
+        None => format!("{} → {}", flight.depart, flight.arrive),
+    };
+    let price = flight.price.map(|display| {
+        let (amount, currency) = super::found::price(&display);
+        let mut price = json!({"display": display});
+        if let (Some(amount), Some(currency)) = (amount, currency) {
+            price["amount"] = json!(amount);
+            price["currency"] = json!(currency);
+        }
+        price
+    });
+    Some((route, name, price))
+}
+
 /// A field as the lead reads it: a value the page did not show says so,
 /// so a gap is never read as "none" or "not set".
 fn shown(value: &WorkCellValue) -> String {
     display(value).unwrap_or_else(|| "unknown".into())
 }
+pub(super) fn observed_cell(criterion: &WorkCriterion, cell: &WorkCell) -> Option<String> {
+    let value = display(&cell.value)?;
+    Some(match (&criterion.kind, &cell.value) {
+        (WorkCriterionKind::Measurement { unit, .. }, WorkCellValue::Measurement { .. }) => {
+            format!("{value} {unit}")
+        }
+        (WorkCriterionKind::Rating { scale_max, .. }, WorkCellValue::Rating { .. }) => {
+            format!("{value}/{scale_max}")
+        }
+        _ if super::comparison::field_label(&criterion.name) == "price" => {
+            super::comparison::priced_cell(&criterion.name, &value)
+        }
+        _ => value,
+    })
+}
+
 fn display(value: &WorkCellValue) -> Option<String> {
     Some(match value {
         WorkCellValue::Text { text } => text.clone(),
@@ -938,6 +1270,277 @@ mod tests {
             .is_none());
         bank.rows[1].subject.homepage = Some(url.into());
         assert!(bank.collection_for_document(url).is_none());
+    }
+
+    #[test]
+    fn a_stay_card_says_type_and_area_rating_with_count_and_two_facts() {
+        let mut artifact = fixture();
+        let WorkArtifactDataV1::ComparisonMatrix {
+            criteria, cells, ..
+        } = &mut artifact.data
+        else {
+            panic!()
+        };
+        let text = |text: &str| WorkCell {
+            value: WorkCellValue::Text { text: text.into() },
+            evidence: vec![0],
+            note: None,
+            general_knowledge: false,
+        };
+        *criteria = ["price", "neighborhood", "rating", "beds", "baths", "wifi"]
+            .map(|name| WorkCriterion {
+                name: name.into(),
+                kind: WorkCriterionKind::Text,
+            })
+            .to_vec();
+        cells[0] = [
+            "€92 night",
+            "Rental unit in Eixample",
+            "4.85 out of 5 average rating, 778 reviews",
+            "2 beds",
+            "1 bath",
+            "Fast wifi",
+        ]
+        .map(text)
+        .to_vec();
+        cells[1] = [
+            "€61 night",
+            "Room in Lisbon",
+            "4.97 (30)",
+            "1 bed",
+            "1 bath",
+            "Wifi",
+        ]
+        .map(text)
+        .to_vec();
+        let schema = serde_json::from_value(
+            json!({"title":"Lisbon stays · Jan 12–19","max_items":5,"columns":[]}),
+        )
+        .unwrap();
+        let mut bank = Records::default();
+        bank.register(&artifact, Some(&schema));
+        let request: Presentation = serde_json::from_value(json!({"title":"Stays","layout":"picks","records":[
+            {"source":"r1","annotation":"Quiet street, a desk and fast wifi.","recommended":true,"facts":[{"label":"Workspace","value":"Desk by the window"}]},
+            {"source":"r2","annotation":"Cheapest of the three.","subtitle":"Room in Lisbon · low displayed total"}
+        ]})).unwrap();
+        let WorkArtifactDataV1::Picks { items, .. } = bank.present(&request).unwrap().data else {
+            panic!()
+        };
+        assert_eq!(items[0].subtitle.as_deref(), Some("Rental unit · Eixample"));
+        assert_eq!(items[1].subtitle.as_deref(), Some("Room"));
+        let rating = items[0].rating.as_ref().unwrap();
+        assert_eq!(
+            (rating.value.as_str(), rating.max, rating.count),
+            ("4.85", 5, Some(778))
+        );
+        assert_eq!(items[1].rating.as_ref().unwrap().count, Some(30));
+        assert_eq!(items[0].price.as_ref().unwrap().display, "€92 night");
+        assert!(
+            items.iter().all(|item| item.facts.len() <= 2),
+            "{:?}",
+            items.iter().map(|i| i.facts.len()).collect::<Vec<_>>()
+        );
+        assert_eq!(items[0].facts[0].label, "Workspace");
+        assert!(items[0].why.is_some() && items[1].why.is_none());
+    }
+
+    fn listing_read(
+        part: WorkPartId,
+        criteria: &[&str],
+        rows: &[(String, Vec<String>)],
+    ) -> WorkArtifactV1 {
+        let cell = |text: &String| {
+            if text.is_empty() {
+                json!({"value":{"kind":"unknown"},"evidence":[0]})
+            } else {
+                json!({"value":{"kind":"text","text":text},"evidence":[0]})
+            }
+        };
+        serde_json::from_value(json!({
+            "version":1,"id":WorkArtifactId::generate(),"execution":WorkExecutionId::generate(),"node":WorkPlanNodeId::generate(),
+            "attempt":WorkAttemptId::generate(),"output":"result","title":"Native rows","review":"source_mapped_needs_review",
+            "presentation":"automatic","general_knowledge":false,"part":part,
+            "evidence":[{"extraction_id":WorkArtifactId::generate(),"source_id":1}],
+            "data":{"kind":"comparison_matrix",
+                "subjects":rows.iter().map(|(name, _)| json!({"name":name})).collect::<Vec<_>>(),
+                "criteria":criteria.iter().map(|name| json!({"name":name,"kind":{"kind":"text"}})).collect::<Vec<_>>(),
+                "cells":rows.iter().map(|(_, cells)| cells.iter().map(cell).collect::<Vec<_>>()).collect::<Vec<_>>()}
+        }))
+        .unwrap()
+    }
+
+    fn stays_and_flights() -> (Records, WorkPartId, WorkPartId) {
+        let (stays, flights) = (WorkPartId::generate(), WorkPartId::generate());
+        let homes: Vec<(String, Vec<String>)> = (1..=8)
+            .map(|n| {
+                (
+                    format!("Home {n}"),
+                    vec![
+                        if n == 3 {
+                            "Hotel in Eixample".into()
+                        } else {
+                            "Room in Lisbon".into()
+                        },
+                        format!("€{}29 total, originally €550", n + 3),
+                        format!("4.9{n} out of 5 average rating, {n}0 reviews"),
+                        format!("https://www.airbnb.com/rooms/{n}"),
+                        String::new(),
+                    ],
+                )
+            })
+            .collect();
+        let fares: Vec<(String, Vec<String>)> = (1..=10)
+            .map(|n| {
+                let line = format!("{n}:20\u{202f}AM – {}:30\u{202f}AM Wizz Air 3 hr 10 min Nonstop €1{n:02} round trip", n + 3);
+                (line.clone(), vec![line.clone(), line.clone(), line, "https://about.google/?hl=en-US".into()])
+            })
+            .collect();
+        let mut bank = Records::default();
+        let schema =
+            serde_json::from_value(json!({"title":"Lisbon stays","max_items":10,"columns":[]}))
+                .unwrap();
+        bank.register(
+            &listing_read(
+                stays,
+                &[
+                    "neighborhood and type",
+                    "price and unit",
+                    "rating and count",
+                    "url",
+                    "fit",
+                ],
+                &homes,
+            ),
+            Some(&schema),
+        );
+        bank.register(
+            &listing_read(
+                flights,
+                &["itinerary carrier", "round trip fare", "times", "link"],
+                &fares,
+            ),
+            None,
+        );
+        (bank, stays, flights)
+    }
+
+    fn listed(
+        bank: &mut Records,
+        part: WorkPartId,
+        facet: super::super::found::Facet,
+    ) -> Vec<WorkPickV1> {
+        let listing = Listing {
+            part,
+            facet,
+            ends: Some(("DUB".into(), "BCN".into())),
+            nights: Some(10),
+        };
+        let request = bank.list_part(listing, "Rows").unwrap();
+        let WorkArtifactDataV1::Picks { items, .. } = bank.present(&request).unwrap().data else {
+            panic!()
+        };
+        items
+    }
+
+    #[test]
+    fn a_parts_rows_become_its_picks_three_homes_and_four_flights() {
+        use super::super::found::Facet;
+        let (mut bank, stays, flights) = stays_and_flights();
+        let homes = listed(&mut bank, stays, Facet::Stay);
+        assert_eq!(
+            homes.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+            ["Home 1", "Home 2", "Home 3"]
+        );
+        assert!(homes
+            .iter()
+            .all(|home| !home.recommended && home.why.is_none()));
+        let price = homes[0].price.as_ref().unwrap();
+        assert_eq!(price.display, "€429 total · 10 nights");
+        assert_eq!(price.was.as_deref(), Some("€550"));
+        assert_eq!(homes[0].subtitle.as_deref(), Some("Room"));
+        assert_eq!(homes[2].subtitle.as_deref(), Some("Hotel · Eixample"));
+        assert_eq!(homes[0].rating.as_ref().unwrap().count, Some(10));
+        assert!(homes.iter().all(|home| home
+            .facts
+            .iter()
+            .all(|f| !f.label.to_lowercase().contains("fit"))));
+
+        let fares = listed(&mut bank, flights, Facet::Flight);
+        assert_eq!(fares.len(), 4);
+        let route = fares[0].route.as_ref().unwrap();
+        assert_eq!((route.from.as_str(), route.to.as_str()), ("DUB", "BCN"));
+        assert_eq!(
+            (route.depart.as_deref(), route.arrive.as_deref()),
+            (Some("1:20 AM"), Some("4:30 AM"))
+        );
+        assert_eq!(
+            (
+                route.carrier.as_deref(),
+                route.duration.as_deref(),
+                route.stops
+            ),
+            (Some("Wizz Air"), Some("3 hr 10 min"), 0)
+        );
+        assert_eq!(fares[0].name, "Wizz Air · 1:20 AM → 4:30 AM");
+        assert_eq!(fares[0].price.as_ref().unwrap().display, "€101 round trip");
+        assert!(fares
+            .iter()
+            .all(|fare| fare.facts.is_empty() && !fare.recommended));
+    }
+
+    #[test]
+    fn the_lead_marks_one_listed_row_recommended_or_swaps_a_row() {
+        use super::super::found::Facet;
+        let (mut bank, stays, _) = stays_and_flights();
+        listed(&mut bank, stays, Facet::Stay);
+        let request: Presentation = serde_json::from_value(json!({"title":"Stays","layout":"picks","records":[
+            {"source":"r1"}, {"source":"r2","recommended":true,"annotation":"Closest to the venue."}, {"source":"r3"}
+        ]})).unwrap();
+        let proposed = bank.present(&request).unwrap();
+        let WorkArtifactDataV1::Picks { facet, items } = proposed.data else {
+            panic!()
+        };
+        assert_eq!(facet, WorkPickFacetV1::Stay);
+        assert_eq!(items.len(), 3);
+        let marked: Vec<_> = items
+            .iter()
+            .filter(|i| i.recommended)
+            .map(|i| i.name.as_str())
+            .collect();
+        assert_eq!(marked, ["Home 2"]);
+        assert_eq!(items[1].why.as_deref(), Some("Closest to the venue."));
+        assert!(items[0].why.is_none() && items[2].why.is_none());
+
+        let swap: Presentation = serde_json::from_value(json!({"title":"Stays","layout":"picks","records":[{"source":"r1"},{"source":"r5"},{"source":"r3"}]})).unwrap();
+        let WorkArtifactDataV1::Picks { items, .. } = bank.present(&swap).unwrap().data else {
+            panic!()
+        };
+        assert_eq!(
+            items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(),
+            ["Home 1", "Home 5", "Home 3"]
+        );
+        let one: Presentation = serde_json::from_value(json!({"title":"Stays","layout":"picks","records":[{"source":"r4","recommended":true}]})).unwrap();
+        let WorkArtifactDataV1::Picks { items, .. } = bank.present(&one).unwrap().data else {
+            panic!()
+        };
+        assert_eq!(
+            items.len(),
+            3,
+            "a lone choice is filled to the part's three, not six"
+        );
+    }
+
+    #[test]
+    fn a_part_without_rows_lists_nothing() {
+        use super::super::found::Facet;
+        let (mut bank, ..) = stays_and_flights();
+        let listing = Listing {
+            part: WorkPartId::generate(),
+            facet: Facet::Stay,
+            ends: None,
+            nights: None,
+        };
+        assert!(bank.list_part(listing, "Rows").is_none());
     }
 
     #[test]

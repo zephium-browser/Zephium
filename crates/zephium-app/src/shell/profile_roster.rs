@@ -95,7 +95,13 @@ impl Shell {
 
     pub(super) fn project_profiles(&self) {
         if let Some(view) = self.profiles_view() {
-            (self.emit)(Projection::Profiles(view));
+            let areas = self
+                .spaces
+                .iter()
+                .filter(|s| self.rostered(s.profile))
+                .map(|s| (s.profile, s.id, s.name.clone()))
+                .collect();
+            (self.emit)(Projection::Profiles(view, areas));
         }
     }
 
@@ -171,7 +177,8 @@ impl Shell {
             self.spaces.insert(Space {
                 id: *id,
                 profile,
-                name: "Space".into(),
+                // A profile's first area carries its name, never a generic one.
+                name: name.clone(),
                 look: Default::default(),
             })
         });
@@ -320,16 +327,16 @@ impl Shell {
             window.active = None;
             window.splits = None;
         }
+        self.desk_leave_scope(profile, space);
+        self.desk_open_profile(profile);
         if !self.start_blocker_profile(profile) {
             crate::diagnostic!("profiles: content policy compilation was not admitted");
         }
+        let remembered = self.roster.left_at.get(&profile).copied();
         let returning = self
-            .roster
-            .left_at
-            .get(&profile)
-            .copied()
-            .filter(|id| self.item_in_scope(*id, profile, space))
-            .or_else(|| self.today_tabs(space).first().copied());
+            .windows
+            .focused()
+            .and_then(|window| self.restored_tab(window, remembered));
         match returning {
             Some(id) => effects.extend(self.focus_tab(id)),
             None => effects.extend(self.open_tab()),

@@ -1570,6 +1570,15 @@ impl PreparedChange {
         WorkLocalStepV1 {
             proposal: Some(self.proposal.clone()),
             before_digest: self.before.clone(),
+            approval_path: self
+                .file
+                .to_str()
+                .filter(|path| {
+                    validate_file_path(path).is_ok()
+                        && self.destination.is_none()
+                        && self.next.is_some()
+                })
+                .map(str::to_owned),
             ..Default::default()
         }
     }

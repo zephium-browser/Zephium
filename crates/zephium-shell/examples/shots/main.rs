@@ -1,0 +1,2401 @@
+//! Renders the shell with made-up pages to PNG files, light and dark.
+//! `cargo run -p zephium-shell --example shots -- <dir> [only]`
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::*;
+use image::{Rgba, RgbaImage};
+use zephium_canvas_model::Rect;
+use zephium_shell::ask::{Access, Question};
+use zephium_shell::model::{Change, Intent, Memory, Open, Origin, Scope, Store};
+use zephium_shell::pages::{PageEvent, StandIn};
+use zephium_shell::search::{About, Face, Found, Mode, Picture, Search};
+use zephium_shell::{answer, flow, places};
+use zephium_shell::{Chrome, Command, Shell};
+use zephium_ui::Appearance;
+
+mod sites;
+
+thread_local! {
+    static PAGES: RefCell<Vec<(Site, RgbaImage)>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shot {
+    Start,
+    Canvas,
+    Field,
+    Open,
+    Hidden,
+    HiddenOpen,
+    Peek,
+    Switcher,
+    Opening(u8),
+    Return(u8),
+    Count(usize),
+    Search(Mode, u8),
+    /// The Everything map with this many results, with or without a subject.
+    Map(usize, bool),
+    Modes,
+    Ask(u8),
+    Windows,
+    /// A search beside the cards, with a result kept as a card.
+    Pulled,
+    /// The first card arriving on an empty canvas, at a few moments.
+    First(u8),
+    /// A page with no picture yet.
+    Loading,
+    /// An empty Today whose other workspaces have no pictures yet.
+    StartBare,
+    Grab(u8),
+    Pieces,
+    Recorder,
+    Review,
+    Run,
+    /// The stop before a step: pay, send, delete, publish.
+    Stop(u8),
+    Board,
+    /// An answer: arriving, whole, after the budget moved.
+    Answer(u8),
+    RunFailed,
+    RunSetUp,
+    Tasks,
+    Knows(u8),
+    FirstRun,
+    EmptySpace,
+    Command,
+    Downloads,
+}
+
+impl Shot {
+    fn name(self) -> String {
+        match self {
+            Shot::Start => "start".into(),
+            Shot::Canvas => "canvas".into(),
+            Shot::Field => "field".into(),
+            Shot::Open => "open".into(),
+            Shot::Hidden => "hidden".into(),
+            Shot::HiddenOpen => "hidden-open".into(),
+            Shot::Peek => "peek".into(),
+            Shot::Switcher => "switcher".into(),
+            Shot::Opening(i) => format!("opening-{i}"),
+            Shot::Return(i) => format!("return-{i}"),
+            Shot::Count(n) => format!("count-{n:02}"),
+            Shot::Search(m, 9) => format!("search-{}", m.name().to_lowercase()),
+            Shot::Search(_, k) => format!("search-arriving-{k}"),
+            Shot::Map(n, true) => format!("map-{n:02}"),
+            Shot::Map(n, false) => format!("map-{n:02}-no-subject"),
+            Shot::Modes => "field-modes".into(),
+            Shot::Ask(k) => format!(
+                "ask-{}",
+                [
+                    "access",
+                    "signin",
+                    "certificate",
+                    "download",
+                    "files",
+                    "dialog",
+                    "credentials",
+                    "prompt"
+                ][k as usize]
+            ),
+            Shot::Windows => "windows".into(),
+            Shot::Pulled => "search-pulled".into(),
+            Shot::First(i) => format!("first-card-{i}"),
+            Shot::Loading => "loading".into(),
+            Shot::StartBare => "start-bare".into(),
+            Shot::Grab(k) => format!("grab-{}", ["item", "list"][k as usize]),
+            Shot::Pieces => "pieces".into(),
+            Shot::Recorder => "recorder".into(),
+            Shot::Review => "review".into(),
+            Shot::Run => "run".into(),
+            Shot::Stop(k) => format!(
+                "permit-{}",
+                ["pay", "send", "delete", "publish"][k.min(3) as usize]
+            ),
+            Shot::Answer(k) => format!(
+                "answer-{}",
+                ["arriving", "whole", "budget", "source"][k.min(3) as usize]
+            ),
+            Shot::RunFailed => "run-failed".into(),
+            Shot::Tasks => "tasks".into(),
+            Shot::Knows(0) => "knows".into(),
+            Shot::Knows(_) => "knows-correcting".into(),
+            Shot::FirstRun => "first-run".into(),
+            Shot::EmptySpace => "empty-space".into(),
+            Shot::RunSetUp => "run-not-set-up".into(),
+            Shot::Downloads => "downloads".into(),
+            Shot::Board => "run-board".into(),
+            Shot::Command => "field-command".into(),
+        }
+    }
+}
+
+const ALL: &[Shot] = &[
+    Shot::Start,
+    Shot::Canvas,
+    Shot::Field,
+    Shot::Open,
+    Shot::Hidden,
+    Shot::HiddenOpen,
+    Shot::Peek,
+    Shot::Switcher,
+    Shot::Opening(1),
+    Shot::Opening(2),
+    Shot::Opening(3),
+    Shot::Return(1),
+    Shot::Return(2),
+    Shot::Return(3),
+    Shot::Return(4),
+    Shot::Count(1),
+    Shot::Count(3),
+    Shot::Count(8),
+    Shot::Count(20),
+    Shot::Count(60),
+    Shot::Search(Mode::Shopping, 9),
+    Shot::Search(Mode::Companies, 9),
+    Shot::Search(Mode::People, 9),
+    Shot::Search(Mode::Finance, 9),
+    Shot::Search(Mode::Research, 9),
+    Shot::Search(Mode::Pictures, 9),
+    Shot::Map(4, true),
+    Shot::Map(12, true),
+    Shot::Map(20, true),
+    Shot::Map(30, true),
+    Shot::Map(12, false),
+    Shot::Search(Mode::Everything, 1),
+    Shot::Search(Mode::Everything, 2),
+    Shot::Search(Mode::Everything, 3),
+    Shot::Modes,
+    Shot::Ask(0),
+    Shot::Ask(1),
+    Shot::Ask(2),
+    Shot::Ask(3),
+    Shot::Ask(4),
+    Shot::Ask(5),
+    Shot::Ask(6),
+    Shot::Ask(7),
+    Shot::Windows,
+    Shot::Pulled,
+    Shot::First(1),
+    Shot::First(2),
+    Shot::First(3),
+    Shot::Loading,
+    Shot::StartBare,
+    Shot::Grab(0),
+    Shot::Grab(1),
+    Shot::Pieces,
+    Shot::Recorder,
+    Shot::Review,
+    Shot::Run,
+    Shot::Stop(0),
+    Shot::Stop(1),
+    Shot::Stop(2),
+    Shot::Stop(3),
+    Shot::Board,
+    Shot::Answer(0),
+    Shot::Answer(1),
+    Shot::Answer(2),
+    Shot::Answer(3),
+    Shot::RunFailed,
+    Shot::RunSetUp,
+    Shot::Tasks,
+    Shot::Knows(0),
+    Shot::Knows(1),
+    Shot::FirstRun,
+    Shot::EmptySpace,
+    Shot::Command,
+    Shot::Downloads,
+];
+
+fn flow_shot(shot: Shot) -> bool {
+    matches!(
+        shot,
+        Shot::Grab(_)
+            | Shot::Pieces
+            | Shot::Recorder
+            | Shot::Review
+            | Shot::Run
+            | Shot::Stop(_)
+            | Shot::Board
+            | Shot::Command
+            | Shot::Downloads
+    )
+}
+
+thread_local! {
+    static WIDTH: std::cell::Cell<f32> = const { std::cell::Cell::new(1440.) };
+}
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let dir = PathBuf::from(args.get(1).cloned().unwrap_or_else(|| "shots".into()));
+    let only = args.get(2).cloned();
+    let appearances = match args.get(3).map(String::as_str) {
+        Some("light") => vec![Appearance::Light],
+        Some("dark") => vec![Appearance::Dark],
+        _ => vec![Appearance::Light, Appearance::Dark],
+    };
+    if args.get(4).map(String::as_str) == Some("narrow") {
+        WIDTH.with(|w| w.set(1000.));
+    }
+    std::fs::create_dir_all(&dir)?;
+    let drawn = sites::draw_all()?;
+    PAGES.with(|p| *p.borrow_mut() = drawn);
+    for &shot in ALL {
+        if only
+            .as_deref()
+            .is_some_and(|o| o != "all" && !shot.name().starts_with(o))
+        {
+            continue;
+        }
+        for &appearance in &appearances {
+            render(&dir, shot, appearance)?;
+        }
+    }
+    Ok(())
+}
+
+struct Sample {
+    memory: Memory,
+    space: u64,
+    pages: Vec<(u64, Site, &'static str, String)>,
+    other: Option<u64>,
+    home: Option<u64>,
+}
+
+/// A first start: only an empty Today.
+fn fresh() -> Sample {
+    let mut m = Memory::new("2026-12-16");
+    let space = m.first_space();
+    let mut scope = Scope {
+        space,
+        workspace: None,
+    };
+    submit(&mut m, &mut scope, Intent::Today);
+    submit(&mut m, &mut scope, Intent::Enter);
+    Sample {
+        memory: m,
+        space,
+        pages: vec![],
+        other: None,
+        home: None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Site {
+    Video,
+    Code,
+    Wiki,
+    Docs,
+    Shop,
+    Mail,
+    Product,
+    News,
+}
+
+const SITES: [(Site, &str, &str); 8] = [
+    (
+        Site::Video,
+        "Building fast native apps with GPUI",
+        "https://video.example/watch?v=",
+    ),
+    (
+        Site::Code,
+        "zed-industries/zed: the editor",
+        "https://code.example/zed/",
+    ),
+    (
+        Site::Docs,
+        "Elements and layout · GPUI docs",
+        "https://docs.example/gpui/",
+    ),
+    (
+        Site::Wiki,
+        "Immediate mode GUI",
+        "https://wiki.example/wiki/",
+    ),
+    (
+        Site::Shop,
+        "Walnut desk, 160 cm",
+        "https://shop.example/desk/",
+    ),
+    (Site::Mail, "Inbox", "https://mail.example/inbox/"),
+    (Site::Wiki, "Lisbon", "https://wiki.example/wiki/Lisbon"),
+    (
+        Site::Docs,
+        "Text layout in practice",
+        "https://docs.example/text/",
+    ),
+];
+
+/// `n` cards in groups of different sizes, with a note now and then.
+fn crowd(
+    m: &mut Memory,
+    scope: &mut Scope,
+    n: usize,
+    pages: &mut Vec<(u64, Site, &'static str, String)>,
+) {
+    const SIZES: [usize; 12] = [3, 1, 2, 1, 1, 4, 1, 2, 1, 1, 3, 1];
+    let mut made = 0;
+    let mut g = 0;
+    while made < n {
+        let size = SIZES[g % SIZES.len()].min(n - made);
+        let mut opener = None;
+        for k in 0..size {
+            let i = made + k;
+            if opener.is_none() && size == 1 && g % 5 == 3 {
+                if let Some(note) = submit(
+                    m,
+                    scope,
+                    Intent::CreateObject(zephium_shell::model::Draft::Note {
+                        text: "Questions for Thursday\nHow does the layout engine cache text?\nCompare frame times".into(),
+                    }),
+                ) {
+                    submit(
+                        m,
+                        scope,
+                        Intent::Open {
+                            content: Open::Reference {
+                                kind: zephium_shell::model::CardKind::Note(note),
+                                title: "Questions for Thursday".into(),
+                            },
+                            origin: Origin::Field,
+                        },
+                    );
+                }
+                continue;
+            }
+            let (site, title, base) = SITES[i % SITES.len()];
+            let url = format!("{base}{i}");
+            let origin = opener.map_or(Origin::Field, Origin::Card);
+            if let Some(id) = page(m, scope, &url, origin) {
+                opener.get_or_insert(id);
+                pages.push((id, site, title, url));
+            }
+        }
+        made += size;
+        g += 1;
+    }
+}
+
+fn sample(empty: bool, count: Option<usize>, flow: bool, answer: bool) -> Sample {
+    let mut m = Memory::new("2026-12-16");
+    let space = m.first_space();
+    let mut scope = Scope {
+        space,
+        workspace: None,
+    };
+    let today = submit(&mut m, &mut scope, Intent::Today);
+    let mut pages = vec![];
+    let mut other = None;
+    let mut home = None;
+    if let Some(n) = count {
+        crowd(&mut m, &mut scope, n, &mut pages);
+    } else {
+        let v = page(
+            &mut m,
+            &mut scope,
+            "https://video.example/watch?v=gpui",
+            Origin::Field,
+        );
+        if let Some(v) = v {
+            pages.push((
+                v,
+                Site::Video,
+                "Building fast native apps with GPUI",
+                "https://video.example/watch?v=gpui".into(),
+            ));
+            if let Some(c) = page(
+                &mut m,
+                &mut scope,
+                "https://code.example/zed-industries/zed",
+                Origin::Card(v),
+            ) {
+                pages.push((
+                    c,
+                    Site::Code,
+                    "zed-industries/zed: the editor",
+                    "https://code.example/zed-industries/zed".into(),
+                ));
+            }
+            if let Some(d) = page(
+                &mut m,
+                &mut scope,
+                "https://docs.example/gpui/elements",
+                Origin::Card(v),
+            ) {
+                pages.push((
+                    d,
+                    Site::Docs,
+                    "Elements and layout · GPUI docs",
+                    "https://docs.example/gpui/elements".into(),
+                ));
+            }
+        }
+        if let Some(w) = page(
+            &mut m,
+            &mut scope,
+            "https://wiki.example/wiki/Immediate_mode_GUI",
+            Origin::Field,
+        ) {
+            pages.push((
+                w,
+                Site::Wiki,
+                "Immediate mode GUI",
+                "https://wiki.example/wiki/Immediate_mode_GUI".into(),
+            ));
+        }
+        if flow {
+            for (url, site, title) in [
+                (
+                    "https://shop.example/espresso/bambino",
+                    Site::Product,
+                    "Bambino espresso machine, brushed steel",
+                ),
+                (
+                    "https://news.example/latest",
+                    Site::News,
+                    "The Morning Ledger",
+                ),
+                ("https://mail.example/inbox", Site::Mail, "Inbox (3)"),
+            ] {
+                if let Some(id) = page(&mut m, &mut scope, url, Origin::Field) {
+                    pages.push((id, site, title, url.into()));
+                }
+            }
+        }
+        if let Some(note) = submit(
+            &mut m,
+            &mut scope,
+            Intent::CreateObject(zephium_shell::model::Draft::Note {
+                text: "Questions for Thursday\nHow does the layout engine cache text?\nCompare frame times with the old build\nAsk about the Windows renderer".into(),
+            }),
+        ) {
+            submit(
+                &mut m,
+                &mut scope,
+                Intent::Open {
+                    content: Open::Reference {
+                        kind: zephium_shell::model::CardKind::Note(note),
+                        title: "Questions for Thursday".into(),
+                    },
+                    origin: Origin::Field,
+                },
+            );
+        }
+        let trip = submit(
+            &mut m,
+            &mut scope,
+            Intent::CreateWorkspace("Trip to Lisbon".into()),
+        );
+        if trip.is_some() {
+            for (url, site, title) in [
+                (
+                    "https://shop.example/flights/lis",
+                    Site::Shop,
+                    "Flights to Lisbon",
+                ),
+                ("https://mail.example/inbox", Site::Mail, "Inbox"),
+                ("https://wiki.example/wiki/Lisbon", Site::Wiki, "Lisbon"),
+            ] {
+                if let Some(id) = page(&mut m, &mut scope, url, Origin::Field) {
+                    pages.push((id, site, title, url.into()));
+                }
+            }
+        }
+        other = trip;
+        submit(
+            &mut m,
+            &mut scope,
+            Intent::CreateWorkspace("Reading".into()),
+        );
+        for (url, site, title) in [
+            (
+                "https://docs.example/text/shaping",
+                Site::Docs,
+                "Text layout in practice",
+            ),
+            (
+                "https://wiki.example/wiki/Typography",
+                Site::Wiki,
+                "Typography",
+            ),
+        ] {
+            if let Some(id) = page(&mut m, &mut scope, url, Origin::Field) {
+                pages.push((id, site, title, url.into()));
+            }
+        }
+        home = submit(
+            &mut m,
+            &mut scope,
+            Intent::CreateWorkspace("Home renovation".into()),
+        );
+        if answer {
+            other = submit(
+                &mut m,
+                &mut scope,
+                Intent::CreateWorkspace("Espresso machine".into()),
+            );
+            for (url, site, title) in [
+                (
+                    "https://shop.example/espresso/bambino",
+                    Site::Product,
+                    "Bambino espresso machine, brushed steel",
+                ),
+                (
+                    "https://shop.example/espresso",
+                    Site::Shop,
+                    "Espresso machines",
+                ),
+            ] {
+                if let Some(id) = page(&mut m, &mut scope, url, Origin::Field) {
+                    pages.push((id, site, title, url.into()));
+                }
+            }
+        }
+        scope.workspace = today;
+        submit(&mut m, &mut scope, Intent::Enter);
+        if empty {
+            let ids: Vec<u64> = m
+                .snapshot(scope)
+                .ok()
+                .and_then(|s| s.canvas)
+                .map(|c| c.cards.iter().map(|c| c.id).collect())
+                .unwrap_or_default();
+            for id in ids {
+                submit(&mut m, &mut scope, Intent::Remove(id));
+            }
+        }
+    }
+    Sample {
+        memory: m,
+        space,
+        pages,
+        other,
+        home,
+    }
+}
+
+fn submit(m: &mut Memory, scope: &mut Scope, intent: Intent) -> Option<u64> {
+    let rev = m.snapshot(*scope).ok()?.revision;
+    let op = m.submit(*scope, rev, intent).ok()?;
+    if let Some(w) = op.workspace {
+        scope.workspace = Some(w);
+    }
+    op.changes.iter().find_map(|c| match c {
+        Change::Card(_, id) | Change::Workspace(id) | Change::Resource(id) => Some(*id),
+        _ => None,
+    })
+}
+
+fn page(m: &mut Memory, scope: &mut Scope, url: &str, origin: Origin) -> Option<u64> {
+    submit(
+        m,
+        scope,
+        Intent::Open {
+            content: Open::Page {
+                url: url.into(),
+                title: String::new(),
+            },
+            origin,
+        },
+    )
+}
+
+fn render(dir: &Path, shot: Shot, appearance: Appearance) -> anyhow::Result<()> {
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_platform::current_text_system(),
+        Arc::new(zephium_ui::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        zephium_ui::theme::install(appearance, cx);
+        zephium_shell::bind_keys(cx);
+    });
+    let Sample {
+        memory,
+        space,
+        pages: made,
+        other,
+        home,
+    } = if shot == Shot::FirstRun {
+        fresh()
+    } else {
+        sample(
+            matches!(shot, Shot::Start | Shot::StartBare | Shot::First(_)),
+            match shot {
+                Shot::Count(n) => Some(n),
+                _ => None,
+            },
+            flow_shot(shot),
+            matches!(shot, Shot::Answer(_) | Shot::RunFailed),
+        )
+    };
+    let stand_in = Rc::new(RefCell::new(StandIn::new()));
+    let dark = false;
+    for (i, (id, site, _, _)) in made.iter().enumerate() {
+        if shot == Shot::StartBare || shot == Shot::Loading && i == 3 {
+            continue;
+        }
+        let picture = page_picture(*site, dark);
+        stand_in
+            .borrow_mut()
+            .pictures
+            .insert(*id, Arc::new(zephium_shell::media::render(picture)));
+    }
+    let chrome = if shot == Shot::Windows {
+        Chrome::Windows
+    } else {
+        Chrome::Mac
+    };
+    let pages: Rc<RefCell<dyn zephium_shell::pages::Pages>> = stand_in.clone();
+    let mut shell_entity = None;
+    let handle = cx.open_window(size(px(WIDTH.with(|w| w.get())), px(900.)), |window, cx| {
+        let shell = cx.new(|cx| Shell::new(Box::new(memory), space, pages, chrome, window, cx));
+        shell_entity = Some(shell.clone());
+        cx.new(|cx| gpui_component::Root::new(shell, window, cx))
+    })?;
+    let Some(shell) = shell_entity else {
+        anyhow::bail!("no shell");
+    };
+    let any: AnyWindowHandle = handle.into();
+    let draw = |cx: &mut HeadlessAppContext| -> anyhow::Result<()> {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update_window(any, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx)
+            })?;
+        }
+        Ok(())
+    };
+    // Pages report what they are, as a real engine would.
+    cx.update_window(any, |_, window, cx| {
+        shell.update(cx, |s, cx| {
+            for (id, site, title, url) in &made {
+                s.page_event(
+                    PageEvent::Address {
+                        id: *id,
+                        url: url.clone(),
+                    },
+                    window,
+                    cx,
+                );
+                s.page_event(
+                    PageEvent::Title {
+                        id: *id,
+                        title: (*title).into(),
+                    },
+                    window,
+                    cx,
+                );
+                s.page_event(
+                    PageEvent::Icon {
+                        id: *id,
+                        icon: Arc::new(zephium_shell::media::render(site_icon(*site))),
+                    },
+                    window,
+                    cx,
+                );
+                let bare = (shot == Shot::Loading && Some(*id) == made.get(3).map(|m| m.0))
+                    || shot == Shot::StartBare;
+                if bare {
+                    continue;
+                }
+                let mut png = Vec::new();
+                let _ = image::DynamicImage::ImageRgba8(page_picture(*site, dark))
+                    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
+                s.page_event(
+                    PageEvent::Picture {
+                        id: *id,
+                        bytes: png.into(),
+                    },
+                    window,
+                    cx,
+                );
+            }
+            for (url, site) in [
+                ("https://www.youtube.com/", Site::Video),
+                ("https://github.com/", Site::Code),
+                ("https://www.wikipedia.org/", Site::Wiki),
+                ("https://mail.google.com/", Site::Mail),
+            ] {
+                s.page_event(
+                    PageEvent::SiteIcon {
+                        url: url.into(),
+                        icon: Arc::new(zephium_shell::media::render(site_icon(site))),
+                    },
+                    window,
+                    cx,
+                );
+            }
+        });
+    })?;
+    draw(&mut cx)?;
+    let first = made.first().map(|m| m.0);
+    let wiki = made.get(3).map(|m| m.0);
+    let act = |cx: &mut HeadlessAppContext,
+               f: &dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)| {
+        cx.update_window(any, |_, window, cx| {
+            shell.update(cx, |s, cx| f(s, window, cx))
+        })
+    };
+    match shot {
+        Shot::Start | Shot::Windows => {}
+        Shot::Canvas => {
+            if let Some(id) = made.get(1).map(|m| m.0) {
+                act(&mut cx, &|s, _, cx| s.select(id, cx))?;
+            }
+        }
+        Shot::Field => act(&mut cx, &|s, w, cx| s.type_in_field("gpui", w, cx))?,
+        Shot::Open | Shot::HiddenOpen => {
+            if shot == Shot::HiddenOpen {
+                act(&mut cx, &|s, w, cx| s.command(Command::Sidebar, w, cx))?;
+            }
+            if let Some(id) = first {
+                act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
+                for _ in 0..12 {
+                    std::thread::sleep(Duration::from_millis(80));
+                    draw(&mut cx)?;
+                }
+            }
+        }
+        Shot::Hidden => act(&mut cx, &|s, w, cx| s.command(Command::Sidebar, w, cx))?,
+        Shot::Peek => act(&mut cx, &|s, _, cx| s.peek_at(other, cx))?,
+        Shot::Switcher => {
+            for id in [wiki, first].into_iter().flatten() {
+                act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
+                for _ in 0..10 {
+                    std::thread::sleep(Duration::from_millis(80));
+                    draw(&mut cx)?;
+                }
+            }
+            act(&mut cx, &|s, w, cx| s.command(Command::Recent, w, cx))?;
+        }
+        Shot::Return(i) => {
+            act(&mut cx, &|s, w, cx| s.open_app_at(0, w, cx))?;
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(80));
+                draw(&mut cx)?;
+            }
+            act(&mut cx, &|s, w, cx| {
+                s.set_travel(Duration::from_secs(4), cx);
+                s.command(Command::Escape, w, cx);
+            })?;
+            draw(&mut cx)?;
+            let at = [0., 0.3, 0.8, 1.5, 4.5][i as usize];
+            std::thread::sleep(Duration::from_secs_f32(at));
+        }
+        Shot::Search(..) | Shot::Map(..) => {
+            let (mode, stage) = match shot {
+                Shot::Search(m, k) => (m, k),
+                _ => (Mode::Everything, 9),
+            };
+            let (mut search, found) = results(mode);
+            let keep = match (shot, stage) {
+                (Shot::Map(n, _), _) => n,
+                (_, 1) => 0,
+                (_, 2) => 6,
+                (_, 3) => 14,
+                _ => found.len(),
+            };
+            if let Shot::Map(_, false) = shot {
+                search.about = None;
+                search.query = s("what should I read to understand text rendering");
+            }
+            act(&mut cx, &|s, _, cx| {
+                s.begin_search(search.clone(), cx);
+                s.set_travel(Duration::ZERO, cx);
+            })?;
+            for _ in 0..4 {
+                std::thread::sleep(Duration::from_millis(120));
+                draw(&mut cx)?;
+            }
+            let layer = cx.update_window(any, |_, _, cx| shell.read(cx).search())?;
+            cx.update(|cx| {
+                layer.update(cx, |l, cx| {
+                    l.add(found[..keep].iter().cloned(), cx);
+                    if stage == 9 {
+                        l.done(cx);
+                    }
+                })
+            });
+            for _ in 0..4 {
+                std::thread::sleep(Duration::from_millis(120));
+                draw(&mut cx)?;
+            }
+        }
+        Shot::Modes => act(&mut cx, &|s, w, cx| {
+            s.draw_searches(true);
+            s.type_in_field("espresso machine under 300", w, cx);
+        })?,
+        Shot::Ask(k) => {
+            if let Some(id) = first {
+                act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
+                for _ in 0..12 {
+                    std::thread::sleep(Duration::from_millis(80));
+                    draw(&mut cx)?;
+                }
+                let question = match k {
+                    0 => Question::Access(Access::Camera),
+                    1 => Question::SignIn {
+                        accounts: vec!["ana.lima@example.com".into(), "ana@studio.example".into()],
+                    },
+                    2 => Question::Certificate {
+                        problem: "The certificate for video.example expired 12 days ago.".into(),
+                        can_continue: true,
+                    },
+                    3 => Question::Download {
+                        name: "gpui-talk-slides.pdf".into(),
+                        size: Some(4_812_000),
+                    },
+                    4 => Question::Files {
+                        multiple: true,
+                        kinds: vec!["Images".into(), "PDF".into()],
+                    },
+                    5 => Question::Dialog {
+                        text: String::new(),
+                        confirm: true,
+                        leaving: true,
+                    },
+                    6 => Question::Credentials {
+                        proxy: false,
+                        insecure: false,
+                        retry: true,
+                    },
+                    _ => Question::Prompt {
+                        text: "Name this playlist".into(),
+                        default: "Watch later".into(),
+                    },
+                };
+                act(&mut cx, &|s, w, cx| {
+                    s.ask(id, 1, "video.example".into(), question.clone(), w, cx);
+                    if k == 0 {
+                        s.ask(
+                            id,
+                            2,
+                            "video.example".into(),
+                            Question::Access(Access::Microphone),
+                            w,
+                            cx,
+                        );
+                    }
+                })?;
+            }
+        }
+        Shot::Pulled => {
+            let (search, found) = results(Mode::Everything);
+            act(&mut cx, &|s, _, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                s.begin_search(search.clone(), cx);
+            })?;
+            draw(&mut cx)?;
+            let layer = cx.update_window(any, |_, _, cx| shell.read(cx).search())?;
+            cx.update(|cx| {
+                layer.update(cx, |l, cx| {
+                    l.add(found[..12].iter().cloned(), cx);
+                    l.done(cx);
+                    l.choose(8, true, cx);
+                })
+            });
+            draw(&mut cx)?;
+            act(&mut cx, &|s, _, cx| s.show_search(cx))?;
+            for _ in 0..6 {
+                std::thread::sleep(Duration::from_millis(100));
+                draw(&mut cx)?;
+            }
+        }
+        Shot::First(i) => {
+            act(&mut cx, &|s, w, cx| {
+                s.type_in_field("https://video.example/watch?v=gpui", w, cx);
+                s.accept_field(w, cx);
+            })?;
+            let at = [0., 0.08, 0.22, 0.45][i as usize];
+            let start = std::time::Instant::now();
+            while start.elapsed().as_secs_f32() < at {
+                draw(&mut cx)?;
+            }
+        }
+        Shot::Loading | Shot::StartBare => {}
+        Shot::Grab(k) => {
+            let target = made
+                .iter()
+                .find(|m| m.1 == if k == 0 { Site::Product } else { Site::News });
+            if let Some(&(id, ..)) = target {
+                act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
+                for _ in 0..12 {
+                    std::thread::sleep(Duration::from_millis(80));
+                    draw(&mut cx)?;
+                }
+                let grab = if k == 0 {
+                    flow::GrabView {
+                        card: id,
+                        at: (0.54, 0.266, 0.085, 0.06),
+                        name: "Price".into(),
+                        preview: "$279".into(),
+                        list: None,
+                        follow: flow::Follow::Item,
+                    }
+                } else {
+                    flow::GrabView {
+                        card: id,
+                        at: (0.505, 0.19, 0.47, 0.42),
+                        name: "Latest".into(),
+                        preview: "5 headlines".into(),
+                        list: Some(7),
+                        follow: flow::Follow::Top(5),
+                    }
+                };
+                act(&mut cx, &|s, _, cx| s.point(Some(grab.clone()), cx))?;
+            }
+        }
+        Shot::Pieces | Shot::Board => {
+            let spot = cx.update_window(any, |_, _, cx| shell.read(cx).free_spot())?;
+            let layer = cx.update_window(any, |_, _, cx| shell.read(cx).flow_layer())?;
+            let list = pieces();
+            let area = if shot == Shot::Pieces {
+                let mut cols = [spot.y, spot.y];
+                let mut placed = Vec::new();
+                for p in list {
+                    let c = if cols[0] <= cols[1] { 0 } else { 1 };
+                    let h = flow::piece_height(&p, flow::PIECE_W);
+                    let r = Rect::new(
+                        spot.x + c as f32 * (flow::PIECE_W + 24.),
+                        cols[c],
+                        flow::PIECE_W,
+                        h,
+                    );
+                    cols[c] += h + 24.;
+                    placed.push((p, r));
+                }
+                let all = Rect::new(
+                    spot.x,
+                    spot.y,
+                    flow::PIECE_W * 2. + 24.,
+                    cols[0].max(cols[1]) - spot.y,
+                );
+                cx.update(|cx| layer.update(cx, |l, cx| l.set_pieces(placed, cx)));
+                all
+            } else {
+                let board = flow::BoardView {
+                    command: "/morning".into(),
+                    when: "Today at 8:30 · took 41 s".into(),
+                    summary: "The espresso machine dropped to $279, three emails wait, and the tram line made the news.".into(),
+                    pieces: pieces().into_iter().take(4).collect(),
+                    problems: vec![("Read the weather".into(), flow::Why::Unclear)],
+                };
+                let (_, h) = flow::board_places(&board, 940.);
+                let r = Rect::new(spot.x, spot.y, 940., h);
+                cx.update(|cx| layer.update(cx, |l, cx| l.set_board(Some((board, r)), cx)));
+                r
+            };
+            act(&mut cx, &|s, _, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                s.set_workflows(workflows(), cx);
+                s.look_at(area, cx);
+            })?;
+            for _ in 0..6 {
+                std::thread::sleep(Duration::from_millis(100));
+                draw(&mut cx)?;
+            }
+        }
+        Shot::Recorder | Shot::Stop(_) | Shot::Downloads => {
+            if let Some(&(id, ..)) = made.iter().find(|m| m.1 == Site::Product) {
+                act(&mut cx, &|s, w, cx| s.open(id, w, cx))?;
+                for _ in 0..12 {
+                    std::thread::sleep(Duration::from_millis(80));
+                    draw(&mut cx)?;
+                }
+                act(&mut cx, &|s, _, cx| {
+                    s.set_workflows(workflows(), cx);
+                    if shot == Shot::Downloads {
+                        use zephium_shell::downloads::{Downloading, Got};
+                        let d =
+                            |id: &str, name: &str, received: u64, total: Option<u64>, got: Got| {
+                                Downloading {
+                                    id: id.to_string().into(),
+                                    name: name.to_string().into(),
+                                    site: "shop.example".into(),
+                                    received,
+                                    total,
+                                    got,
+                                    insecure: false,
+                                }
+                            };
+                        s.set_downloads(
+                            vec![
+                                d(
+                                    "1",
+                                    "Bambino-manual.pdf",
+                                    4_200_000,
+                                    Some(18_000_000),
+                                    Got::Coming,
+                                ),
+                                d(
+                                    "2",
+                                    "descaling-guide.pdf",
+                                    2_400_000,
+                                    Some(2_400_000),
+                                    Got::Done,
+                                ),
+                                d(
+                                    "3",
+                                    "warranty-setup.exe",
+                                    6_100_000,
+                                    Some(6_100_000),
+                                    Got::Held,
+                                ),
+                                d("4", "receipt.pdf", 90_000, Some(90_000), Got::Done),
+                            ],
+                            cx,
+                        );
+                    } else if shot == Shot::Recorder {
+                        s.recording(
+                            Some(flow::RecorderView {
+                                command: "/morning".into(),
+                                steps: vec![
+                                    "Open shop.example".into(),
+                                    "Search for “espresso machine”".into(),
+                                    "Open “Bambino espresso machine”".into(),
+                                    "Read the price: $279".into(),
+                                ],
+                                paused: false,
+                                started: std::time::Instant::now() - Duration::from_secs(74),
+                            }),
+                            cx,
+                        );
+                    } else {
+                        let k = match shot {
+                            Shot::Stop(k) => k,
+                            _ => 0,
+                        };
+                        s.stop_before(Some(stop_view(k)), cx);
+                    }
+                })?;
+            }
+        }
+        Shot::Review => act(&mut cx, &|s, w, cx| {
+            s.set_workflows(workflows(), cx);
+            s.review(
+                "Morning check",
+                "/morning",
+                vec![
+                    review_step(0, "Open shop.example", flow::StepKind::Visit, None),
+                    review_step(
+                        1,
+                        "Read the price of the Bambino espresso machine",
+                        flow::StepKind::Read,
+                        Some(true),
+                    ),
+                    review_step(2, "Open news.example", flow::StepKind::Visit, None),
+                    review_step(
+                        3,
+                        "Read the top 5 latest headlines",
+                        flow::StepKind::Read,
+                        Some(true),
+                    ),
+                    review_step(
+                        4,
+                        "Read how many emails are unread",
+                        flow::StepKind::Read,
+                        Some(true),
+                    ),
+                    review_step(
+                        5,
+                        "Read the weather for Lisbon",
+                        flow::StepKind::Read,
+                        Some(false),
+                    ),
+                    review_step(
+                        6,
+                        "Press “Archive” on read newsletters",
+                        flow::StepKind::Changes,
+                        None,
+                    ),
+                ],
+                w,
+                cx,
+            );
+        })?,
+        Shot::Run => {
+            let marks = [
+                (Site::Product, flow::RunState::Done, "Read the price: $279"),
+                (
+                    Site::News,
+                    flow::RunState::Working,
+                    "Reading the top 5 headlines",
+                ),
+                (
+                    Site::Mail,
+                    flow::RunState::Waiting,
+                    "Next: count unread email",
+                ),
+            ];
+            act(&mut cx, &|s, _, cx| {
+                s.set_workflows(workflows(), cx);
+                for (site, state, label) in marks {
+                    if let Some(&(id, ..)) = made.iter().find(|m| m.1 == site) {
+                        s.mark_run(id, Some((state, label.into())), cx);
+                    }
+                }
+                s.show_everything(cx);
+            })?;
+            for _ in 0..6 {
+                std::thread::sleep(Duration::from_millis(100));
+                draw(&mut cx)?;
+            }
+        }
+        Shot::Answer(_) | Shot::RunFailed | Shot::RunSetUp => {
+            let product = made
+                .iter()
+                .rev()
+                .find(|m| m.1 == Site::Product)
+                .map(|m| m.0);
+            let shop = made.iter().rev().find(|m| m.1 == Site::Shop).map(|m| m.0);
+            let (stage, budget) = match shot {
+                Shot::Answer(0) => (0, 300),
+                Shot::Answer(2) => (2, 200),
+                Shot::Answer(k) => (k, 300),
+                Shot::RunFailed => (0, 300),
+                _ => (9, 300),
+            };
+            if let Some(w) = other.filter(|_| shot != Shot::RunSetUp) {
+                act(&mut cx, &|s, win, cx| {
+                    s.enter_workspace(w, win, cx);
+                    for (id, _, title, _) in &made {
+                        s.page_event(
+                            PageEvent::Title {
+                                id: *id,
+                                title: (*title).into(),
+                            },
+                            win,
+                            cx,
+                        );
+                    }
+                })?;
+                draw(&mut cx)?;
+            }
+            act(&mut cx, &|s, w, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                if shot == Shot::RunSetUp {
+                    s.set_run(
+                        Some(answer::RunView {
+                            id: 1,
+                            asked: "Which espresso machine should I get for under $300?".into(),
+                            now: answer::Now::NotSetUp,
+                        }),
+                        w,
+                        cx,
+                    );
+                    return;
+                }
+                let failed = shot == Shot::RunFailed;
+                let mut view = espresso_answer(product, shop, if failed { 0 } else { stage }, 300);
+                if failed {
+                    view.next = None;
+                }
+                s.show_answer(Some(view), cx);
+                let now = if failed {
+                    answer::Now::Failed {
+                        what: "shop.example wants you to sign in before it shows prices.".into(),
+                        remedies: [answer::Remedy::TryAgain]
+                            .into_iter()
+                            .chain(
+                                product
+                                    .map(|c| answer::Remedy::Open(c, "Sign in on the page".into())),
+                            )
+                            .collect(),
+                    }
+                } else {
+                    answer::Now::Working(
+                        "Reading 5 machines on shop.example · price and rating".into(),
+                    )
+                };
+                if stage == 0 {
+                    s.set_run(
+                        Some(answer::RunView {
+                            id: 1,
+                            asked: "Which espresso machine should I get for under $300?".into(),
+                            now,
+                        }),
+                        w,
+                        cx,
+                    );
+                    if let Some(p) = product {
+                        s.mark_run(
+                            p,
+                            Some(if failed {
+                                (flow::RunState::NeedsYou, "Asks you to sign in".into())
+                            } else {
+                                (flow::RunState::Done, "Read price and rating".into())
+                            }),
+                            cx,
+                        );
+                    }
+                    if let Some(c) = shop.filter(|_| !failed) {
+                        s.mark_run(
+                            c,
+                            Some((flow::RunState::Working, "Reading 5 machines".into())),
+                            cx,
+                        );
+                    }
+                }
+            })?;
+            draw(&mut cx)?;
+            if budget != 0 && stage == 2 {
+                act(&mut cx, &|s, _, cx| {
+                    s.show_answer(Some(espresso_answer(product, shop, 2, budget)), cx)
+                })?;
+            }
+            if stage == 3 {
+                act(&mut cx, &|s, _, cx| s.point_at_source(Some(1), cx))?;
+            }
+            act(&mut cx, &|s, _, cx| {
+                let mut all = s.answer_bounds(cx).unwrap_or(Rect::new(0., 0., 680., 600.));
+                // While it works, every card it reads; after, the answer and
+                // the card beside it.
+                let cards = s.card_rects();
+                let near = cards
+                    .iter()
+                    .copied()
+                    .max_by(|a, b| (a.origin.x + a.size.x).total_cmp(&(b.origin.x + b.size.x)));
+                if stage == 0 {
+                    for r in cards {
+                        all = join(all, r);
+                    }
+                } else if let Some(r) = near.filter(|_| stage == 3) {
+                    all = join(all, r);
+                }
+                // The answer keeps a readable size; cards beside it may be cut.
+                s.look_near(all, 0.5, cx);
+            })?;
+            for _ in 0..8 {
+                std::thread::sleep(Duration::from_millis(100));
+                draw(&mut cx)?;
+            }
+        }
+        Shot::FirstRun => {}
+        Shot::EmptySpace => {
+            if let Some(h) = home {
+                act(&mut cx, &|s, w, cx| s.enter_workspace(h, w, cx))?;
+            }
+        }
+        Shot::Tasks | Shot::Knows(_) => {
+            act(&mut cx, &|s, w, cx| {
+                s.set_workflows(workflows(), cx);
+                s.set_tasks(tasks(other, home), cx);
+                s.set_known(known(other, home), cx);
+                s.show_panel(
+                    Some(if shot == Shot::Tasks {
+                        places::Panel::Tasks
+                    } else {
+                        places::Panel::Knows
+                    }),
+                    cx,
+                );
+                if shot == Shot::Knows(1) {
+                    s.correct_fact(1, w, cx);
+                }
+            })?;
+        }
+        Shot::Command => act(&mut cx, &|s, w, cx| {
+            s.set_workflows(workflows(), cx);
+            s.type_in_field("/", w, cx);
+        })?,
+        Shot::Count(_) => {
+            act(&mut cx, &|s, _, cx| s.show_everything(cx))?;
+            for _ in 0..6 {
+                std::thread::sleep(Duration::from_millis(100));
+                draw(&mut cx)?;
+            }
+        }
+        Shot::Opening(i) => {
+            if let Some(id) = first {
+                act(&mut cx, &|s, w, cx| {
+                    s.set_travel(Duration::from_secs(4), cx);
+                    s.open(id, w, cx);
+                })?;
+                draw(&mut cx)?;
+                let at = [0., 0.35, 0.8, 1.5][i as usize];
+                std::thread::sleep(Duration::from_secs_f32(at));
+            }
+        }
+    }
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(60));
+        draw(&mut cx)?;
+    }
+    let image = cx.capture_screenshot(any)?;
+    let suffix = if appearance == Appearance::Dark {
+        "dark"
+    } else {
+        "light"
+    };
+    let narrow = if WIDTH.with(|w| w.get()) < 1440. {
+        "-narrow"
+    } else {
+        ""
+    };
+    let path = dir.join(format!("{}-{}{narrow}.png", shot.name(), suffix));
+    image.save(&path)?;
+    println!("{}", path.display());
+    Ok(())
+}
+
+// Made-up pages ------------------------------------------------------------------
+
+fn fill(img: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32, c: [u8; 3]) {
+    let (iw, ih) = img.dimensions();
+    for yy in y.min(ih)..(y + h).min(ih) {
+        for xx in x.min(iw)..(x + w).min(iw) {
+            img.put_pixel(xx, yy, Rgba([c[0], c[1], c[2], 255]));
+        }
+    }
+}
+
+fn round(img: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32, r: u32, c: [u8; 3]) {
+    let (iw, ih) = img.dimensions();
+    for yy in y..(y + h).min(ih) {
+        for xx in x..(x + w).min(iw) {
+            let dx = if xx < x + r {
+                x + r - xx
+            } else if xx >= x + w - r {
+                xx + r + 1 - x - w
+            } else {
+                0
+            };
+            let dy = if yy < y + r {
+                y + r - yy
+            } else if yy >= y + h - r {
+                yy + r + 1 - y - h
+            } else {
+                0
+            };
+            if dx * dx + dy * dy <= r * r {
+                img.put_pixel(xx, yy, Rgba([c[0], c[1], c[2], 255]));
+            }
+        }
+    }
+}
+
+fn page_picture(site: Site, _dark: bool) -> RgbaImage {
+    PAGES.with(|p| {
+        p.borrow()
+            .iter()
+            .find(|(k, _)| *k == site)
+            .map(|(_, img)| img.clone())
+            .unwrap_or_else(|| RgbaImage::from_pixel(1200, 900, Rgba([255, 255, 255, 255])))
+    })
+}
+
+fn site_icon(site: Site) -> RgbaImage {
+    let mut img = RgbaImage::from_pixel(64, 64, Rgba([0, 0, 0, 0]));
+    match site {
+        Site::Video => {
+            round(&mut img, 2, 12, 60, 42, 12, [255, 0, 0]);
+            for y in 22..44u32 {
+                let span = (11 - (y as i32 - 33).unsigned_abs().min(11)) * 16 / 11;
+                fill(&mut img, 26, y, span + 1, 1, [255, 255, 255]);
+            }
+        }
+        Site::Code => round(&mut img, 2, 2, 60, 60, 30, [36, 41, 47]),
+        Site::Wiki => {
+            round(&mut img, 2, 2, 60, 60, 30, [234, 236, 240]);
+            round(&mut img, 14, 22, 36, 6, 3, [32, 33, 34]);
+            round(&mut img, 18, 34, 28, 6, 3, [32, 33, 34]);
+        }
+        Site::Docs => round(&mut img, 4, 4, 56, 56, 14, [92, 84, 230]),
+        Site::Shop | Site::Product => round(&mut img, 4, 4, 56, 56, 14, [11, 61, 145]),
+        Site::News => {
+            round(&mut img, 4, 4, 56, 56, 12, [17, 17, 17]);
+            round(&mut img, 16, 18, 32, 6, 3, [255, 255, 255]);
+            round(&mut img, 16, 30, 32, 4, 2, [180, 180, 180]);
+            round(&mut img, 16, 40, 22, 4, 2, [180, 180, 180]);
+        }
+        Site::Mail => {
+            round(&mut img, 4, 12, 56, 40, 8, [234, 67, 53]);
+            round(&mut img, 12, 18, 40, 28, 4, [255, 255, 255]);
+        }
+    }
+    img
+}
+
+// Made-up search results -------------------------------------------------------------
+
+fn hue(seed: u32) -> [u8; 3] {
+    const H: [[u8; 3]; 8] = [
+        [214, 118, 84],
+        [86, 132, 196],
+        [104, 160, 120],
+        [196, 160, 92],
+        [148, 112, 186],
+        [80, 152, 160],
+        [200, 98, 120],
+        [120, 128, 140],
+    ];
+    H[seed as usize % H.len()]
+}
+
+fn shade(c: [u8; 3], f: f32) -> [u8; 3] {
+    c.map(|v| (v as f32 * f).clamp(0., 255.) as u8)
+}
+
+/// A landscape-like picture of `w` by `h`.
+fn scene(w: u32, h: u32, seed: u32) -> Picture {
+    let sky = hue(seed);
+    let land = hue(seed + 3);
+    let mut img = RgbaImage::new(w, h);
+    for y in 0..h {
+        let t = y as f32 / h as f32;
+        for x in 0..w {
+            let ridge = h as f32
+                * (0.55
+                    + 0.12 * ((x as f32 / w as f32) * 6.3 + seed as f32).sin()
+                    + 0.05 * ((x as f32 / w as f32) * 17. + seed as f32 * 2.).sin());
+            let c = if (y as f32) > ridge {
+                shade(land, 0.75 - 0.25 * t)
+            } else {
+                shade(sky, 1.15 - 0.35 * t)
+            };
+            img.put_pixel(x, y, Rgba([c[0], c[1], c[2], 255]));
+        }
+    }
+    pic(img)
+}
+
+/// An object on a pale ground, as product photos are.
+fn product(seed: u32) -> Picture {
+    let (w, h) = [(320, 320), (360, 300), (300, 360)][seed as usize % 3];
+    let mut img = RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 255]));
+    let c = hue(seed * 3 + 1);
+    let (bw, bh) = (w * 5 / 9, h * 6 / 9);
+    round(
+        &mut img,
+        (w - bw) / 2,
+        (h - bh) / 2,
+        bw,
+        bh,
+        bw / 6,
+        shade(c, 0.9),
+    );
+    round(
+        &mut img,
+        (w - bw) / 2 + bw / 8,
+        (h - bh) / 2 + bh / 10,
+        bw * 3 / 4,
+        bh / 3,
+        bw / 10,
+        shade(c, 1.2),
+    );
+    round(
+        &mut img,
+        (w - bw / 3) / 2,
+        (h + bh) / 2 - bh / 5,
+        bw / 3,
+        bh / 10,
+        bh / 20,
+        [40, 40, 44],
+    );
+    pic(img)
+}
+
+fn portrait(seed: u32) -> Picture {
+    let mut img = RgbaImage::new(240, 240);
+    let bg = hue(seed + 5);
+    let skin = [
+        [236, 200, 170],
+        [198, 150, 112],
+        [140, 98, 70],
+        [224, 184, 150],
+    ][seed as usize % 4];
+    let cloth = hue(seed * 7 + 2);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let t = y as f32 / 240.;
+        let c = shade(bg, 1.1 - 0.3 * t);
+        let head = ((x as f32 - 120.).powi(2) + (y as f32 - 100.).powi(2)).sqrt() < 46.;
+        let body = ((x as f32 - 120.).powi(2) / 9000. + (y as f32 - 250.).powi(2) / 7000.) < 1.;
+        let c = if head {
+            skin
+        } else if body {
+            shade(cloth, 0.8)
+        } else {
+            c
+        };
+        *p = Rgba([c[0], c[1], c[2], 255]);
+    }
+    pic(img)
+}
+
+fn thumb(seed: u32) -> Picture {
+    let mut img = RgbaImage::new(320, 180);
+    let a = shade(hue(seed), 0.45);
+    let b = hue(seed + 2);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let t = (x as f32 / 320. + y as f32 / 360.) / 1.5;
+        let c = [0, 1, 2].map(|i| (a[i] as f32 * (1. - t) + b[i] as f32 * t) as u8);
+        *p = Rgba([c[0], c[1], c[2], 255]);
+    }
+    round(&mut img, 28, 40, 150, 90, 10, shade(b, 1.25));
+    round(&mut img, 196, 52, 96, 18, 6, [250, 250, 250]);
+    round(&mut img, 196, 82, 70, 12, 6, [220, 220, 220]);
+    pic(img)
+}
+
+fn pic(img: RgbaImage) -> Picture {
+    let (width, height) = img.dimensions();
+    Picture {
+        image: Some(Arc::new(zephium_shell::media::render(img))),
+        width,
+        height,
+    }
+}
+
+fn icon(site: Site) -> Option<Arc<RenderImage>> {
+    Some(Arc::new(zephium_shell::media::render(site_icon(site))))
+}
+
+fn found(id: u64, site: &str, ic: Site, face: Face) -> Found {
+    Found::new(
+        id,
+        format!("https://{site}/r/{id}"),
+        site.to_owned(),
+        icon(ic),
+        face,
+    )
+}
+
+fn s(x: &str) -> SharedString {
+    x.to_owned().into()
+}
+
+fn fig(a: &str, b: &str) -> (SharedString, SharedString) {
+    (s(a), s(b))
+}
+
+fn series(seed: u32, n: usize, trend: f32) -> Vec<f32> {
+    (0..n)
+        .map(|i| {
+            let t = i as f32;
+            100. + trend * t + 6. * (t * 0.37 + seed as f32).sin() + 3. * (t * 1.3).cos()
+        })
+        .collect()
+}
+
+/// Thirty results for the Everything map, in the order they might arrive.
+fn everything() -> Vec<Found> {
+    use zephium_shell::search::Topic;
+    let web = |id: u64, site: &str, ic: Site, t: &str, x: &str| {
+        found(
+            id,
+            site,
+            ic,
+            Face::Web {
+                title: s(t),
+                text: s(x),
+            },
+        )
+    };
+    let person = |id: u64, n: &str, r: &str, pl: &str, seed: u32| {
+        found(
+            id,
+            "people.example",
+            Site::Docs,
+            Face::Person {
+                name: s(n),
+                role: s(r),
+                place: s(pl),
+                picture: Some(portrait(seed)),
+            },
+        )
+    };
+    let video = |id: u64, t: &str, ch: &str, len: &str, seed: u32| {
+        found(
+            id,
+            "video.example",
+            Site::Video,
+            Face::Video {
+                title: s(t),
+                channel: s(ch),
+                length: s(len),
+                picture: thumb(seed),
+            },
+        )
+    };
+    let picture = |id: u64, w: u32, h: u32, seed: u32| {
+        found(
+            id,
+            "pictures.example",
+            Site::Wiki,
+            Face::Image {
+                title: s("Glyphs in a texture atlas"),
+                picture: scene(w, h, seed),
+            },
+        )
+    };
+    let talk = |id: u64, t: &str, r: u32, q: &str| {
+        found(
+            id,
+            "forum.example",
+            Site::Mail,
+            Face::Discussion {
+                title: s(t),
+                replies: r,
+                quote: s(q),
+            },
+        )
+    };
+    let side = |id: u64, site: &str, stance: &str, t: &str, x: &str| {
+        found(
+            id,
+            site,
+            Site::Docs,
+            Face::Web {
+                title: s(t),
+                text: s(x),
+            },
+        )
+        .topic(Topic::Disagree)
+        .stance(stance.to_owned())
+    };
+    vec![
+        web(1, "docs.example", Site::Docs, "Rendering text on the GPU: atlases, shaping and subpixel positioning", "How glyphs travel from the shaper into a texture atlas, and why subpixel offsets need their own cache keys.").weight(0.95).picture(scene(780, 330, 5)),
+        person(2, "Lena Fischer", "Staff engineer, text systems. Wrote the atlas cache most editors copy.", "Berlin", 4).weight(0.9).related([1]),
+        video(3, "How GPU text rendering works", "Frame Budget", "18:42", 0),
+        picture(4, 400, 300, 7),
+        web(5, "wiki.example", Site::Wiki, "Font rasterization", "Rasterization turns outline fonts into pixels. Hinting, antialiasing and gamma decide how text looks at small sizes."),
+        side(6, "blog.example", "Bitmap atlases are enough", "Fixed sizes, sharp glyphs", "At the sizes people read, a plain bitmap atlas looks better and costs less than any distance field.").related([7]),
+        side(7, "papers.example", "Distance fields win", "One atlas for every zoom", "A single distance-field atlas stays sharp when zoomed and saves memory once text is scaled often."),
+        web(8, "code.example", Site::Code, "A GPU text renderer in 600 lines", "A small, readable renderer that batches glyph quads and keeps one atlas per font size.").related([1]),
+        talk(9, "Why does my text look blurry on Windows but not macOS?", 84, "It's gamma. The system assumes a different curve than the one your shader uses."),
+        picture(10, 300, 420, 11),
+        person(11, "Kenji Mori", "Rendering engineer, Native Labs", "Tokyo", 1),
+        video(12, "Glyph atlases, explained", "Pixel Notes", "9:07", 1),
+        web(13, "blog.example", Site::Docs, "What I learned shipping a GPU-drawn editor", "Three years of frame budgets, dropped frames and the one cache that fixed most of them.").weight(0.75),
+        picture(14, 420, 280, 3),
+        person(15, "Mei Chen", "Researcher, font hinting", "Taipei", 6),
+        talk(16, "SDF vs. bitmap atlases for a code editor", 41, "Bitmaps at fixed sizes win for body text; SDF only pays off when you zoom."),
+        web(17, "docs.example", Site::Docs, "Signed distance fields for crisp text at any scale", "SDF glyphs stay sharp when zoomed, at the cost of fine detail at body sizes."),
+        picture(18, 360, 360, 9),
+        web(19, "wiki.example", Site::Wiki, "Subpixel rendering", "Treating the red, green and blue stripes of a pixel as separate light sources to triple horizontal resolution."),
+        video(20, "Shaping text with HarfBuzz", "Typecraft", "24:10", 2),
+        person(21, "Tomás Rivera", "Professor of graphics", "Barcelona", 2),
+        picture(22, 300, 450, 13),
+        web(23, "docs.example", Site::Docs, "Gamma and text contrast", "Why light text on dark needs a different blend than dark text on light."),
+        side(24, "blog.example", "Subpixel is over", "High-density screens made it pointless", "On a high-density display, grey antialiasing is indistinguishable and avoids colour fringes.").related([25]),
+        side(25, "forum.example", "Subpixel still matters", "Most screens are not high-density", "Half of desktop displays are still standard density, where grey text looks visibly softer."),
+        picture(26, 480, 270, 5),
+        talk(27, "Reading list for font rendering", 23, "Start with the 2007 distance-field paper, then curve rendering, then exact coverage."),
+        web(28, "wiki.example", Site::Wiki, "Font hinting", "Instructions inside a font that nudge outlines onto the pixel grid at small sizes."),
+        person(29, "Omar Haddad", "Founder, Glyphworks", "Amman", 3),
+        picture(30, 320, 400, 15),
+    ]
+}
+
+fn workflows() -> Vec<flow::WorkflowItem> {
+    vec![
+        flow::WorkflowItem {
+            id: 1,
+            name: "Morning check".into(),
+            command: "/morning".into(),
+            when: Some("8:30".into()),
+        },
+        flow::WorkflowItem {
+            id: 2,
+            name: "Reorder coffee beans".into(),
+            command: "/reorder beans".into(),
+            when: None,
+        },
+        flow::WorkflowItem {
+            id: 3,
+            name: "Flight prices to Lisbon".into(),
+            command: "/flights".into(),
+            when: Some("Mon".into()),
+        },
+    ]
+}
+
+fn review_step(
+    from: usize,
+    sentence: &str,
+    kind: flow::StepKind,
+    collect: Option<bool>,
+) -> flow::ReviewStep {
+    flow::ReviewStep {
+        from,
+        sentence: s(sentence),
+        kind,
+        collect,
+    }
+}
+
+fn pieces() -> Vec<flow::PieceView> {
+    let piece =
+        |id: u64, name: &str, site: &str, ic: Site, reading: flow::Reading| flow::PieceView {
+            id,
+            name: s(name),
+            site: s(site),
+            icon: icon(ic),
+            reading,
+            picture: None,
+            fresh: flow::Fresh::Read(s("2 min ago")),
+            history: Vec::new(),
+        };
+    let mut price = piece(
+        1,
+        "Bambino espresso machine",
+        "shop.example",
+        Site::Product,
+        flow::Reading::Value {
+            value: s("$279"),
+            change: Some((-6.7, s("since Monday"))),
+            better: Some(flow::Better::Down),
+        },
+    );
+    price.history = vec![329., 329., 319., 319., 299., 299., 299., 279.];
+    let mail = piece(
+        2,
+        "Unread email",
+        "mail.example",
+        Site::Mail,
+        flow::Reading::Count {
+            amount: 3,
+            noun: s("unread"),
+        },
+    );
+    let news = piece(
+        3,
+        "Latest headlines",
+        "news.example",
+        Site::News,
+        flow::Reading::List(sites::HEADLINES.iter().take(5).map(|h| s(h.0)).collect()),
+    );
+    let mut rates = piece(
+        4,
+        "Coffee prices",
+        "shop.example",
+        Site::Shop,
+        flow::Reading::Table(vec![
+            vec![s("Machine"), s("Now"), s("Was")],
+            vec![s("Bambino"), s("$279"), s("$349")],
+            vec![s("Stilosa"), s("$119"), s("$119")],
+            vec![s("Essential 3700"), s("$139"), s("$179")],
+            vec![s("Picopresso"), s("$129"), s("$129")],
+        ]),
+    );
+    rates.fresh = flow::Fresh::Read(s("Today 8:30"));
+    let mut photo = piece(
+        5,
+        "Tram line map",
+        "news.example",
+        Site::News,
+        flow::Reading::Picture,
+    );
+    photo.picture = Some(scene(560, 315, 9));
+    let mut stale = piece(
+        6,
+        "Lisbon weather",
+        "weather.example",
+        Site::Wiki,
+        flow::Reading::Value {
+            value: s("17°"),
+            change: None,
+            better: None,
+        },
+    );
+    stale.fresh = flow::Fresh::Stale {
+        since: s("yesterday 8:30"),
+        why: flow::Why::PageChanged,
+    };
+    vec![price, mail, news, rates, photo, stale]
+}
+
+fn results(mode: Mode) -> (Search, Vec<Found>) {
+    let mut out = Vec::new();
+    let mut id = 0;
+    let mut push = |site: &str, ic: Site, face: Face| {
+        id += 1;
+        out.push(found(id, site, ic, face));
+    };
+    let (query, about) = match mode {
+        Mode::Everything => {
+            out = everything();
+            ("gpu text rendering", Some(About {
+                name: s("GPU text rendering"),
+                kind: s("Technique"),
+                text: s("Drawing text by uploading rasterized glyphs to a texture atlas and placing them as quads, so a whole screen of text costs a few draw calls."),
+                picture: Some(scene(920, 340, 2)),
+                figures: vec![fig("Typical atlas", "2048²"), fig("Draw calls", "1–4"), fig("Since", "1990s")],
+            }))
+        }
+        Mode::Shopping => {
+            let items = [
+                (
+                    "Breville Bambino Plus espresso machine",
+                    "$299",
+                    Some("$349"),
+                    (4.7, 2140),
+                ),
+                (
+                    "De'Longhi Stilosa manual espresso maker",
+                    "$119",
+                    None,
+                    (4.2, 9800),
+                ),
+                ("Gaggia Classic Evo Pro", "$449", None, (4.6, 1320)),
+                ("Flair 58 manual lever espresso", "$545", None, (4.8, 410)),
+                (
+                    "Casabrews 3700 Essential",
+                    "$139",
+                    Some("$179"),
+                    (4.3, 5200),
+                ),
+                ("Ninja Luxe Café 3-in-1", "$499", None, (4.4, 860)),
+                (
+                    "Breville Barista Express",
+                    "$599",
+                    Some("$699"),
+                    (4.6, 18400),
+                ),
+                ("Rancilio Silvia M", "$990", None, (4.7, 620)),
+                ("Wacaco Picopresso", "$129", None, (4.5, 2900)),
+                ("Lelit Bianca V3", "$3,199", None, (4.9, 140)),
+                ("Philips 3200 LatteGo", "$649", Some("$799"), (4.4, 7300)),
+            ];
+            for (i, (t, p, was, (r, n))) in items.into_iter().enumerate() {
+                let offers = if i == 0 {
+                    vec![
+                        fig("shop.example", "$299"),
+                        fig("kitchen.example", "$309"),
+                        fig("market.example", "$319"),
+                    ]
+                } else {
+                    Vec::new()
+                };
+                push(
+                    "shop.example",
+                    Site::Shop,
+                    Face::Product {
+                        title: s(t),
+                        price: s(p),
+                        was: was.map(s),
+                        rating: Some((r, n)),
+                        picture: product(i as u32),
+                        offers,
+                    },
+                );
+            }
+            ("espresso machine under 300", None)
+        }
+        Mode::Companies => {
+            push("finance.example", Site::Docs, Face::Company { name: s("Figma"), line: s("Collaborative interface design, from first sketch to shipped product. Based in San Francisco."), ticker: Some(s("FIG · NYSE")), figures: vec![fig("Revenue", "$749 M"), fig("Employees", "1,700"), fig("Founded", "2012"), fig("Market cap", "$18.2 B")], series: series(3, 48, 0.6) });
+            for (n, l, f1, f2) in [
+                (
+                    "Adobe",
+                    "Creative software and document cloud.",
+                    "$21.5 B",
+                    "29,900",
+                ),
+                (
+                    "Canva",
+                    "Design for everyone, in the browser.",
+                    "$2.3 B",
+                    "4,500",
+                ),
+                (
+                    "Framer",
+                    "Sites designed and published in one place.",
+                    "$50 M",
+                    "180",
+                ),
+                ("Penpot", "Open-source design and prototyping.", "—", "90"),
+                ("Sketch", "Design toolkit for the Mac.", "$40 M", "120"),
+                ("Miro", "Online whiteboard for teams.", "$500 M", "1,800"),
+            ] {
+                push(
+                    "finance.example",
+                    Site::Docs,
+                    Face::Company {
+                        name: s(n),
+                        line: s(l),
+                        ticker: None,
+                        figures: vec![fig("Revenue", f1), fig("Employees", f2)],
+                        series: Vec::new(),
+                    },
+                );
+            }
+            ("figma", None)
+        }
+        Mode::People => {
+            for (i, (n, r, p)) in [
+                ("Ana Lima", "Typeface designer at Fontwerk", "Lisbon"),
+                ("Kenji Mori", "Rendering engineer, Native Labs", "Tokyo"),
+                ("Sara Okafor", "Head of design, Northwind", "Lagos"),
+                ("Tomás Rivera", "Professor of graphics, UPC", "Barcelona"),
+                ("Lena Fischer", "Staff engineer, text systems", "Berlin"),
+                ("Omar Haddad", "Founder, Glyphworks", "Amman"),
+                ("Mei Chen", "Researcher, font hinting", "Taipei"),
+                ("Jonas Berg", "Writer on type and interfaces", "Oslo"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                push(
+                    "people.example",
+                    Site::Docs,
+                    Face::Person {
+                        name: s(n),
+                        role: s(r),
+                        place: s(p),
+                        picture: (i % 4 != 3).then(|| portrait(i as u32)),
+                    },
+                );
+            }
+            ("type designers in europe", None)
+        }
+        Mode::Finance => {
+            push(
+                "finance.example",
+                Site::Docs,
+                Face::Quote {
+                    name: s("Apple Inc."),
+                    ticker: s("AAPL"),
+                    price: s("$227.48"),
+                    change: 1.84,
+                    series: series(1, 90, 0.35),
+                    figures: vec![
+                        fig("Open", "$223.40"),
+                        fig("Day range", "222.9–228.1"),
+                        fig("Market cap", "$3.45 T"),
+                        fig("P/E", "34.6"),
+                    ],
+                },
+            );
+            for (t, a) in [
+                (
+                    "Apple's services revenue reaches a record in the quarter",
+                    "2 h",
+                ),
+                (
+                    "Analysts lift targets ahead of the spring product event",
+                    "5 h",
+                ),
+                ("Supplier outlook points to steady iPhone demand", "1 d"),
+            ] {
+                push(
+                    "news.example",
+                    Site::Wiki,
+                    Face::News {
+                        title: s(t),
+                        age: s(a),
+                        picture: Some(thumb(t.len() as u32)),
+                    },
+                );
+            }
+            for (i, (t, n, p, c)) in [
+                ("MSFT", "Microsoft", "$441.06", 0.62),
+                ("GOOGL", "Alphabet", "$178.12", -0.91),
+                ("AMZN", "Amazon", "$201.37", 1.12),
+                ("META", "Meta", "$588.40", -0.24),
+                ("NVDA", "Nvidia", "$131.60", 2.71),
+                ("TSLA", "Tesla", "$248.50", -1.93),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                push(
+                    "finance.example",
+                    Site::Docs,
+                    Face::Quote {
+                        name: s(n),
+                        ticker: s(t),
+                        price: s(p),
+                        change: c,
+                        series: series(i as u32 + 4, 40, c * 0.2),
+                        figures: Vec::new(),
+                    },
+                );
+            }
+            ("aapl stock", None)
+        }
+        Mode::Research => {
+            for (t, a, v, c, x) in [
+                ("Real-time GPU text rendering with multi-channel signed distance fields", "V. Chlumský, J. Sloup, I. Šimeček", "Computer Graphics Forum · 2018", 212, "Extends single-channel SDFs to keep sharp corners, so glyphs stay crisp under magnification."),
+                ("Improved alpha-tested magnification for vector textures", "C. Green", "SIGGRAPH Courses · 2007", 1480, "The original distance-field approach to rendering decals and glyphs from small textures."),
+                ("Resolution independent curve rendering using programmable graphics hardware", "C. Loop, J. Blinn", "ACM Transactions on Graphics · 2005", 690, "Rendering quadratic and cubic curves directly in the fragment shader, with no tessellation."),
+                ("GPU-centered font rendering directly from glyph outlines", "E. Lengyel", "Journal of Computer Graphics Techniques · 2017", 74, "The Slug algorithm: exact coverage computed per pixel from outline bands."),
+                ("A survey of digital typography rendering", "R. Patel, L. Moreau", "Computer Graphics Survey · 2022", 38, "Rasterization, hinting and shaping compared across platforms and decades."),
+            ] {
+                push("papers.example", Site::Docs, Face::Paper { title: s(t), authors: s(a), venue: s(v), cited: c, text: s(x) });
+            }
+            for (t, r, q) in [
+                (
+                    "Is MSDF worth it for UI text?",
+                    56,
+                    "Only if you zoom. At fixed sizes a bitmap atlas looks better and costs less.",
+                ),
+                (
+                    "Reading list for font rendering",
+                    23,
+                    "Start with Green 2007, then Loop–Blinn, then Slug.",
+                ),
+            ] {
+                push(
+                    "forum.example",
+                    Site::Mail,
+                    Face::Discussion {
+                        title: s(t),
+                        replies: r,
+                        quote: s(q),
+                    },
+                );
+            }
+            ("signed distance field text rendering", Some(About {
+                name: s("Signed distance fields"),
+                kind: s("Rendering method"),
+                text: s("Each texel stores the distance to the nearest edge of a shape, so the edge can be reconstructed sharply at any scale."),
+                picture: None,
+                figures: vec![fig("Papers", "1,200+"), fig("First", "2007")],
+            }))
+        }
+        Mode::Pictures => {
+            let shapes = [
+                (400, 300),
+                (300, 420),
+                (420, 280),
+                (360, 360),
+                (300, 450),
+                (480, 270),
+                (320, 400),
+                (400, 300),
+                (280, 420),
+                (420, 300),
+                (360, 480),
+                (450, 300),
+                (300, 300),
+                (400, 260),
+                (300, 400),
+            ];
+            for (i, (w, h)) in shapes.into_iter().enumerate() {
+                push(
+                    ["photos.example", "pictures.example", "travel.example"][i % 3],
+                    Site::Wiki,
+                    Face::Image {
+                        title: s("Mountain light over the valley"),
+                        picture: scene(w, h, i as u32),
+                    },
+                );
+            }
+            ("alpine lakes at dawn", None)
+        }
+    };
+    (
+        Search {
+            query: s(query),
+            mode,
+            about,
+        },
+        out,
+    )
+}
+
+fn join(a: Rect, b: Rect) -> Rect {
+    let x = a.origin.x.min(b.origin.x);
+    let y = a.origin.y.min(b.origin.y);
+    let r = (a.origin.x + a.size.x).max(b.origin.x + b.size.x);
+    let bt = (a.origin.y + a.size.y).max(b.origin.y + b.size.y);
+    Rect::new(x, y, r - x, bt - y)
+}
+
+fn stop_view(k: u8) -> flow::StopView {
+    use flow::Consequence::*;
+    let (command, step, site, kind, target) = match k {
+        1 => (
+            "Plan the Lisbon weekend",
+            "Send “Flights for the weekend” with two options",
+            "mail.example",
+            Send,
+            Some("Anna Costa · anna@mail.example"),
+        ),
+        2 => (
+            "/tidy inbox",
+            "Delete 12 newsletters older than a month",
+            "mail.example",
+            Delete,
+            Some("12 emails in Newsletters, the oldest from 2 Oct"),
+        ),
+        3 => (
+            "Share the reading list",
+            "Publish “Text layout reading list” as a public page",
+            "docs.example",
+            Publish,
+            Some("Anyone with the link"),
+        ),
+        _ => (
+            "/reorder beans",
+            "Pay $36.40 for 2 bags of house blend beans",
+            "shop.example",
+            Pay,
+            Some("Card ending 4242 · delivered Friday"),
+        ),
+    };
+    flow::StopView {
+        command: command.into(),
+        step: step.into(),
+        site: site.into(),
+        kind,
+        target: target.map(Into::into),
+    }
+}
+
+/// The espresso answer at a stage of its run: 0 arriving, then whole.
+fn espresso_answer(
+    product: Option<u64>,
+    shop: Option<u64>,
+    stage: u8,
+    budget: i64,
+) -> answer::AnswerView {
+    use answer::{Block, Candidate, InputKind, Op, Part};
+    let s = |t: &str| -> SharedString { t.to_string().into() };
+    let machine = |name: &str, source: u16, price: i64, rating: i64| Candidate {
+        name: s(name),
+        source,
+        values: vec![
+            s(&format!("${price}")),
+            s(&format!("{:.1}", rating as f32 / 10.)),
+        ],
+        numbers: vec![Some(price), Some(rating)],
+        eligible: vec![Op::Field(0), Op::Control(2), Op::Le],
+        score: vec![Op::Field(1)],
+    };
+    let left = |label: &str, source: u16, price: i64| {
+        (
+            s(label),
+            source,
+            vec![Op::Control(2), Op::Num(price), Op::Sub],
+        )
+    };
+    let mut blocks = vec![
+        Block {
+            id: 1,
+            part: Part::Text {
+                text: s(if stage == 0 {
+                    "The Bambino steams milk on its own and heats in three seconds for $279. Checking what else fits your budget."
+                } else {
+                    "Get the Bambino. It makes café-style milk by itself and heats in three seconds, for $279. The Picopresso makes as good a shot for $129 but by hand, and has no steam wand."
+                }),
+                sources: if stage == 0 { vec![1] } else { vec![1, 2] },
+            },
+        },
+        Block {
+            id: 2,
+            part: Part::Control {
+                label: s("Budget (USD)"),
+                input: InputKind::Range {
+                    min: 100,
+                    max: 600,
+                    step: 10,
+                },
+                value: budget,
+            },
+        },
+    ];
+    if stage > 0 {
+        blocks.push(Block {
+            id: 3,
+            part: Part::Comparison {
+                fields: vec![s("price"), s("rating")],
+                options: vec![
+                    machine("Bambino", 1, 279, 47),
+                    machine("Stilosa", 2, 119, 42),
+                    machine("Picopresso", 2, 129, 45),
+                    machine("Gaggia Classic Evo Pro", 2, 449, 48),
+                    machine("Casabrews 3700", 2, 139, 43),
+                ],
+            },
+        });
+        blocks.push(Block {
+            id: 4,
+            part: Part::Chart {
+                unit: s("USD left"),
+                points: vec![
+                    left("Bambino", 1, 279),
+                    left("Picopresso", 2, 129),
+                    left("Stilosa", 2, 119),
+                    left("Gaggia Classic", 2, 449),
+                ],
+            },
+        });
+        blocks.push(Block {
+            id: 5,
+            part: Part::Excerpt {
+                quote: s("Heats in three seconds and steams milk on its own."),
+                source: 1,
+            },
+        });
+    }
+    let icon = || {
+        Some(Arc::new(zephium_shell::media::render(site_icon(
+            Site::Product,
+        ))))
+    };
+    answer::AnswerView {
+        card: 0,
+        asked: s("Which espresso machine should I get for under $300?"),
+        blocks,
+        sources: vec![
+            answer::Source {
+                card: product,
+                site: s("shop.example · Bambino"),
+                icon: icon(),
+            },
+            answer::Source {
+                card: shop,
+                site: s("shop.example · Espresso machines"),
+                icon: icon(),
+            },
+        ],
+        next: (stage == 0).then(|| s("Comparing price and rating of 5 machines")),
+    }
+}
+
+fn tasks(trip: Option<u64>, home: Option<u64>) -> places::TasksView {
+    use places::{Outside, TaskRow, TaskState::*};
+    let s = |t: &str| -> SharedString { t.to_string().into() };
+    let row =
+        |id, title: &str, state, detail: &str, ws: Option<(u64, &str)>, by: Option<&str>| TaskRow {
+            id,
+            title: s(title),
+            state,
+            detail: s(detail),
+            workspace: ws.map(|(w, n)| (w, s(n))),
+            by: by.map(s),
+        };
+    let trip = trip.map(|w| (w, "Trip to Lisbon"));
+    let home = home.map(|w| (w, "Home renovation"));
+    places::TasksView {
+        tasks: vec![
+            row(
+                1,
+                "Plan the Lisbon weekend",
+                Waiting,
+                "Send “Flights for the weekend” to Anna? It waits for you.",
+                trip,
+                None,
+            ),
+            row(
+                2,
+                "Espresso machine under $300",
+                Failed,
+                "shop.example wants you to sign in before it shows prices.",
+                None,
+                None,
+            ),
+            row(
+                3,
+                "/morning",
+                Running,
+                "Reading the top 5 headlines on news.example",
+                None,
+                None,
+            ),
+            row(
+                4,
+                "Sort newsletters",
+                Running,
+                "Reading 40 emails in Newsletters",
+                None,
+                Some("Inbox Sorter"),
+            ),
+            row(
+                5,
+                "Compare standing desks",
+                Done,
+                "Done at 9:12 · 4 pages and an answer",
+                home,
+                None,
+            ),
+            row(
+                6,
+                "/reorder beans",
+                Done,
+                "Paid $36.40 with your permission · 8:02",
+                None,
+                None,
+            ),
+        ],
+        outside: vec![
+            Outside {
+                id: 1,
+                name: s("Inbox Sorter"),
+                may: vec![s("Read mail.example"), s("Archive email"), s("Never sends")],
+                seen: s("Working now"),
+                cut: false,
+            },
+            Outside {
+                id: 2,
+                name: s("Trip Planner"),
+                may: vec![s("Read pages in Trip to Lisbon"), s("Open new pages")],
+                seen: s("Last used yesterday"),
+                cut: false,
+            },
+        ],
+    }
+}
+
+fn known(trip: Option<u64>, home: Option<u64>) -> Vec<places::Known> {
+    use places::{Fact, Known};
+    let s = |t: &str| -> SharedString { t.to_string().into() };
+    let f = |id, text: &str, from: &str, ws: Option<u64>| Fact {
+        id,
+        text: s(text),
+        from: s(from),
+        workspace: ws,
+    };
+    vec![
+        Known {
+            space: s("Personal"),
+            facts: vec![
+                f(
+                    1,
+                    "Your budget for an espresso machine is $300.",
+                    "You said it · today",
+                    None,
+                ),
+                f(
+                    2,
+                    "You fly from Berlin, and prefer a window seat.",
+                    "From Trip to Lisbon · your flight search, 3 Dec",
+                    trip,
+                ),
+                f(
+                    3,
+                    "Anna Costa writes from anna@mail.example.",
+                    "Read on mail.example · 1 Dec",
+                    None,
+                ),
+                f(
+                    4,
+                    "The living room wall is 3.4 m wide.",
+                    "From Home renovation · a note of yours",
+                    home,
+                ),
+            ],
+        },
+        Known {
+            space: s("Work"),
+            facts: vec![f(
+                5,
+                "Thursday's review is about the Windows renderer.",
+                "From Questions for Thursday · 12 Dec",
+                None,
+            )],
+        },
+    ]
+}

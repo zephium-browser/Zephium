@@ -68,6 +68,7 @@ pub(crate) fn canvas(
     current: WorkExecutionId,
 ) -> Vec<CanvasObject> {
     let mut objects = Vec::new();
+    let mut superseded = std::collections::BTreeSet::new();
     for execution in &projection.executions {
         for step in &execution.steps {
             if !matches!(step.kind, WorkStepKindV1::Publish) {
@@ -75,6 +76,23 @@ pub(crate) fn canvas(
             }
             for id in &step.artifacts {
                 if let Some(artifact) = execution.artifacts.iter().find(|a| a.id == *id) {
+                    superseded.extend(artifact.revises);
+                    let edit = execution
+                        .user_artifacts
+                        .iter()
+                        .find(|edit| edit.artifact == *id);
+                    if edit
+                        .is_some_and(|edit| edit.decision == Some(WorkArtifactDecision::Rejected))
+                    {
+                        continue;
+                    }
+                    let mut artifact = artifact.clone();
+                    if let Some((data, evidence)) = edit.and_then(|edit| {
+                        edit.edited_data.as_ref().map(|data| (data, &edit.evidence))
+                    }) {
+                        artifact.data.clone_from(data);
+                        artifact.evidence.clone_from(evidence);
+                    }
                     let part_title = artifact.part.and_then(|part| {
                         execution
                             .parts
@@ -83,7 +101,7 @@ pub(crate) fn canvas(
                             .map(|p| p.title.clone())
                     });
                     objects.push(CanvasObject {
-                        artifact: artifact.clone(),
+                        artifact,
                         current: true,
                         in_this_run: execution.id == current,
                         part_title,
@@ -92,9 +110,8 @@ pub(crate) fn canvas(
             }
         }
     }
-    let revised: Vec<WorkArtifactId> = objects.iter().filter_map(|o| o.artifact.revises).collect();
     for object in &mut objects {
-        object.current = !revised.contains(&object.artifact.id);
+        object.current = !superseded.contains(&object.artifact.id);
     }
     objects
 }
@@ -111,7 +128,7 @@ pub(crate) fn newest(objects: &[CanvasObject], id: WorkArtifactId) -> Option<&Ca
             None => break,
         }
     }
-    Some(at)
+    at.current.then_some(at)
 }
 
 /// A canvas draft as the person last left it, labelled for a page task to
@@ -216,6 +233,26 @@ pub(crate) fn view(objects: &[CanvasObject]) -> String {
     out
 }
 
+pub(super) fn source_data(run: &LeadRun, artifact: &WorkArtifactV1) -> (Value, Vec<String>) {
+    let keys: Vec<String> = artifact
+        .evidence
+        .iter()
+        .map(|link| run.cite(link.clone(), "", None))
+        .collect();
+    let mut data = serde_json::to_value(&artifact.data).unwrap_or(Value::Null);
+    strip_native_media(&mut data);
+    items_mut(&mut data, |item| {
+        for field in ["source", "record_source"] {
+            if let Some(index) = item.get(field).and_then(Value::as_u64) {
+                if let Some(key) = keys.get(index as usize) {
+                    item.insert(field.into(), Value::String(key.clone()));
+                }
+            }
+        }
+    });
+    (data, keys)
+}
+
 /// Full data of the named objects, their items' sources given as keys.
 pub(crate) fn read(run: &LeadRun, objects: &[CanvasObject], ids: &[String]) -> String {
     let mut out = Vec::new();
@@ -228,22 +265,7 @@ pub(crate) fn read(run: &LeadRun, objects: &[CanvasObject], ids: &[String]) -> S
             continue;
         };
         let artifact = &found.artifact;
-        let keys: Vec<String> = artifact
-            .evidence
-            .iter()
-            .map(|link| run.cite(link.clone(), "", None))
-            .collect();
-        let mut data = serde_json::to_value(&artifact.data).unwrap_or(Value::Null);
-        strip_native_media(&mut data);
-        items_mut(&mut data, |item| {
-            for field in ["source", "record_source"] {
-                if let Some(index) = item.get(field).and_then(Value::as_u64) {
-                    if let Some(key) = keys.get(index as usize) {
-                        item.insert(field.into(), Value::String(key.clone()));
-                    }
-                }
-            }
-        });
+        let (data, keys) = source_data(run, artifact);
         let mut record = serde_json::json!({
             "id": artifact.id.to_string(),
             "title": artifact.title,
@@ -256,9 +278,21 @@ pub(crate) fn read(run: &LeadRun, objects: &[CanvasObject], ids: &[String]) -> S
                 record["newer_version"] = Value::String(newer.artifact.id.to_string());
             }
         }
-        let size = record.to_string().len();
+        let mut size = record.to_string().len();
+        if ids.len() == 1 && size > MAX_READ_BYTES {
+            let field = super::continuation::members(&artifact.data);
+            if let Some(items) = field.and_then(|key| record["data"][key].as_array_mut()) {
+                let total = items.len();
+                items.truncate(1);
+                record["total_members"] = total.into();
+                record["excerpt"] = "First member shown. Use revise with data.append to add members while retaining all originals.".into();
+                size = record.to_string().len();
+            }
+        }
         if bytes + size > MAX_READ_BYTES {
-            out.push(serde_json::json!({"id": id, "error": "too large to return with the others; read it alone"}));
+            out.push(
+                serde_json::json!({"id": id, "error": "object data exceeds this read budget"}),
+            );
             continue;
         }
         bytes += size;
@@ -287,10 +321,8 @@ fn items_mut(data: &mut Value, mut f: impl FnMut(&mut Map<String, Value>)) {
 /// to points while they have room.
 fn shape_reply(data: &mut Value) {
     use zephium_core::work::objects::limit::REPLY_HEADLINE;
-    use zephium_core::work::objects::limit::{REPLY_POINT, REPLY_POINTS, REPLY_TEXT};
-    if let Some(Value::String(headline)) = data.get_mut("headline") {
-        *headline = words_within(headline, REPLY_HEADLINE);
-    }
+    use zephium_core::work::objects::limit::REPLY_TEXT;
+    fit_prose(data.get_mut("headline"), REPLY_HEADLINE);
     let Some(text) = data.get("text").and_then(Value::as_str).map(str::to_owned) else {
         return;
     };
@@ -340,29 +372,54 @@ fn shape_reply(data: &mut Value) {
     }
     let mut text = prose.join("\n").replace("\n\n\n", "\n\n");
     text = text.trim().to_owned();
-    // A reply that was only a list leads with its first item.
-    if text.is_empty() && !listed.is_empty() {
-        text = listed.remove(0);
+    // A reply is said, never listed: its items join the prose as sentences
+    // while there is room, and disclaimers about the reading itself go.
+    listed.append(&mut points);
+    for item in listed {
+        let item = item.trim().trim_end_matches(['.', ';', ',']).trim();
+        if item.is_empty() {
+            continue;
+        }
+        let sentence = format!("{item}.");
+        if text.chars().count() + sentence.chars().count() + 1 > REPLY_TEXT {
+            break;
+        }
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(&sentence);
     }
-    listed.extend(points);
-    points = listed;
+    text = without_disclaimers(&text);
     if text.chars().count() > REPLY_TEXT {
-        let (kept, rest) = sentences_within(&text, REPLY_TEXT);
-        text = kept;
-        let room = REPLY_POINTS.saturating_sub(points.len());
-        let moved: Vec<String> = rest.into_iter().take(room).collect();
-        points.splice(0..0, moved);
+        text = sentences_within(&text, REPLY_TEXT).0;
     }
-    let points: Vec<Value> = points
-        .into_iter()
-        .filter(|point| !point.trim().is_empty())
-        .take(REPLY_POINTS)
-        .map(|point| Value::String(words_within(&point, REPLY_POINT)))
-        .collect();
     data["text"] = Value::String(text);
-    if !points.is_empty() || data.get("points").is_some() {
-        data["points"] = Value::Array(points);
+    if data.get("points").is_some() {
+        data["points"] = Value::Array(Vec::new());
     }
+}
+
+/// Sentences about the reading rather than the answer: "Prices are search
+/// snapshots, not bookings.", "Entry note assumes EU citizenship."
+fn without_disclaimers(text: &str) -> String {
+    const SAID: &[&str] = &[
+        "snapshot",
+        "not bookings",
+        "not a booking",
+        "entry note assumes",
+        "assumes polish",
+        "assumes eu",
+        "prices may change",
+        "subject to change",
+    ];
+    text.split_inclusive(['.', '!', '?'])
+        .filter(|sentence| {
+            let lower = sentence.to_lowercase();
+            !SAID.iter().any(|said| lower.contains(said))
+        })
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 /// Markdown links keep their words and images go; the canvas draws its own.
@@ -387,8 +444,27 @@ fn inline_words(line: &str) -> String {
     out.trim().to_owned()
 }
 
-/// The whole sentences that fit in `max` characters, and the sentences after.
+/// The whole sentences that fit in `max` characters, and the sentences after;
+/// a first sentence too long for the room is set as `complete_within` sets it.
 fn sentences_within(text: &str, max: usize) -> (String, Vec<String>) {
+    let (kept, rest) = whole_sentences(text, max);
+    if kept.is_empty() {
+        let fitted = complete_within(text, max);
+        return (
+            if fitted.is_empty() {
+                text.trim().to_owned()
+            } else {
+                fitted
+            },
+            vec![],
+        );
+    }
+    (kept, rest)
+}
+
+/// The whole sentences that fit in `max` characters, and the sentences after;
+/// empty when the first sentence alone is longer.
+fn whole_sentences(text: &str, max: usize) -> (String, Vec<String>) {
     let mut sentences = Vec::new();
     let mut start = 0;
     let chars: Vec<(usize, char)> = text.char_indices().collect();
@@ -419,23 +495,123 @@ fn sentences_within(text: &str, max: usize) -> (String, Vec<String>) {
         taken += 1;
     }
     if kept.is_empty() {
-        return (words_within(text, max), vec![]);
+        return (String::new(), sentences);
     }
     (kept, sentences.split_off(taken))
 }
 
-/// At most `max` characters, cut between words with an ellipsis.
-pub(crate) fn words_within(text: &str, max: usize) -> String {
+/// At most `max` characters as complete words a person can read: whole
+/// sentences, else the text up to a clause that keeps at least half of the
+/// room. Empty when neither fits; the text is then refused, never cut with an
+/// ellipsis.
+pub(crate) fn complete_within(text: &str, max: usize) -> String {
     let text = text.trim();
     if text.chars().count() <= max {
         return text.to_owned();
     }
-    let cut: String = text.chars().take(max.saturating_sub(1)).collect();
-    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
-    format!("{}…", cut.trim_end_matches([',', ';', ':', ' ']))
+    let (kept, _) = whole_sentences(text, max);
+    if !kept.is_empty() {
+        return kept;
+    }
+    let room: String = text.chars().take(max).collect();
+    const CLAUSES: [&str; 10] = [
+        "; ", ": ", " — ", " – ", ", ", " (", " and ", " with ", " but ", " while ",
+    ];
+    let Some(end) = CLAUSES
+        .iter()
+        .filter_map(|mark| room.rfind(mark))
+        .filter(|end| room[..*end].chars().count() * 2 >= max)
+        .max()
+    else {
+        return String::new();
+    };
+    let head = room[..end].trim_end_matches([',', ';', ':', ' ', '—', '–']);
+    let sentence = text.ends_with(['.', '!', '?']) || text.contains(". ");
+    if sentence && !head.ends_with(['.', '!', '?']) && head.chars().count() < max {
+        format!("{head}.")
+    } else {
+        head.to_owned()
+    }
+}
+
+/// A title on one line within its limit, cut at a word; what was cut is
+/// named in `words`. Empty stays empty.
+fn fit_title(title: &str, words: &mut Vec<String>) -> String {
+    let line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= MAX_TITLE_CHARS {
+        if line != title {
+            words.push("the title's line breaks (joined)".into());
+        }
+        return line;
+    }
+    let mut kept = String::new();
+    for word in line.split(' ') {
+        if kept.chars().count() + word.chars().count() + 1 > MAX_TITLE_CHARS {
+            break;
+        }
+        if !kept.is_empty() {
+            kept.push(' ');
+        }
+        kept.push_str(word);
+    }
+    let kept = kept
+        .trim_end_matches([',', ';', ':', '-', '—', '–', ' '])
+        .to_owned();
+    if kept.is_empty() {
+        return line;
+    }
+    words.push(format!(
+        "the title past {MAX_TITLE_CHARS} characters (cut at a word)"
+    ));
+    kept
+}
+
+/// A headline no whole sentence of which fits its line is never cut mid-clause: the
+/// sentence opens the body and the object's title stands as the headline.
+fn headline_into_body(data: &mut Value, title: &str) {
+    use zephium_core::work::objects::limit::REPLY_HEADLINE;
+    let Some(headline) = data.get("headline").and_then(Value::as_str) else {
+        return;
+    };
+    let headline = super::call::plain(headline.trim());
+    if title.is_empty()
+        || headline.chars().count() <= REPLY_HEADLINE
+        || headline.split_whitespace().count() < 4
+        || !whole_sentences(&headline, REPLY_HEADLINE).0.is_empty()
+    {
+        return;
+    }
+    let text = data
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let sentence = if headline.ends_with(['.', '!', '?']) {
+        headline.clone()
+    } else {
+        format!("{headline}.")
+    };
+    let body = if text.is_empty() {
+        sentence
+    } else {
+        format!("{sentence} {text}")
+    };
+    data["text"] = Value::String(body);
+    data["headline"] = Value::String(title.to_owned());
+}
+
+fn fit_prose(value: Option<&mut Value>, max: usize) {
+    if let Some(Value::String(text)) = value {
+        let fitted = complete_within(text, max);
+        if !fitted.is_empty() {
+            *text = fitted;
+        }
+    }
 }
 
 fn normalize(kind: &str, data: &mut Value) {
+    use zephium_core::work::objects::limit;
+
     fn stringify(value: &mut Value) {
         match value {
             Value::Number(number) => *value = Value::String(number.to_string()),
@@ -476,7 +652,14 @@ fn normalize(kind: &str, data: &mut Value) {
     });
     match kind {
         "reply" => shape_reply(data),
+        "plan" => items_mut(data, |step| {
+            fit_prose(step.get_mut("detail"), limit::STEP_DETAIL)
+        }),
+        "list" => items_mut(data, |item| {
+            fit_prose(item.get_mut("detail"), limit::ITEM_DETAIL)
+        }),
         "picks" => items_mut(data, |item| {
+            fit_prose(item.get_mut("why"), limit::PICK_WHY);
             if let Some(price) = item.get_mut("price").and_then(Value::as_object_mut) {
                 if let Some(amount) = price.get_mut("amount") {
                     stringify(amount);
@@ -488,11 +671,20 @@ fn normalize(kind: &str, data: &mut Value) {
                 }
             }
         }),
-        "sheet" => items_mut(data, |row| {
-            if let Some(Value::Array(cells)) = row.get_mut("cells") {
-                cells.iter_mut().for_each(stringify);
-            }
-        }),
+        "sheet" => {
+            fit_prose(data.get_mut("note"), limit::SHEET_NOTE);
+            items_mut(data, |row| {
+                if let Some(Value::Array(cells)) = row.get_mut("cells") {
+                    cells.iter_mut().for_each(stringify);
+                    for cell in cells.iter_mut() {
+                        if cell.as_str().is_some_and(unknown_cell) {
+                            *cell = Value::String(String::new());
+                        }
+                    }
+                }
+            });
+            drop_empty_columns(data);
+        }
         "plot" => {
             if let Some(Value::Array(series)) = data.get_mut("series") {
                 for series in series {
@@ -516,6 +708,60 @@ fn normalize(kind: &str, data: &mut Value) {
             }
         }
         _ => {}
+    }
+}
+
+/// A cell that only says nothing is known: an empty cell says that already.
+fn unknown_cell(text: &str) -> bool {
+    matches!(
+        text.trim().to_lowercase().as_str(),
+        "-" | "–" | "—" | "?" | "n/a" | "na" | "unknown" | "not listed" | "not found" | "tbd"
+    )
+}
+
+/// A column no row fills is left out: a table never shows a column of dashes.
+/// The first column names the rows and always stays.
+fn drop_empty_columns(data: &mut Value) {
+    let Some(width) = data.get("columns").and_then(Value::as_array).map(Vec::len) else {
+        return;
+    };
+    let Some(rows) = data.get("rows").and_then(Value::as_array) else {
+        return;
+    };
+    if rows.is_empty() {
+        return;
+    }
+    let filled = |index: usize| {
+        rows.iter().any(|row| {
+            row.get("cells")
+                .and_then(Value::as_array)
+                .and_then(|cells| cells.get(index))
+                .is_some_and(|cell| cell.as_str().is_none_or(|text| !text.trim().is_empty()))
+        })
+    };
+    let keep: Vec<bool> = (0..width)
+        .map(|index| index == 0 || filled(index))
+        .collect();
+    if keep.iter().all(|kept| *kept) {
+        return;
+    }
+    let retain = |items: &mut Vec<Value>| {
+        let mut index = 0;
+        items.retain(|_| {
+            let kept = keep.get(index).copied().unwrap_or(true);
+            index += 1;
+            kept
+        });
+    };
+    if let Some(Value::Array(columns)) = data.get_mut("columns") {
+        retain(columns);
+    }
+    if let Some(Value::Array(rows)) = data.get_mut("rows") {
+        for row in rows {
+            if let Some(Value::Array(cells)) = row.get_mut("cells") {
+                retain(cells);
+            }
+        }
     }
 }
 
@@ -598,11 +844,13 @@ pub(crate) fn propose(
             .map_err(|error| (error.message, error.reason));
     }
     let title = super::call::plain(title);
-    let title = title.trim();
+    let mut title_words = Vec::new();
+    let title = fit_title(title.trim(), &mut title_words);
+    let title = title.as_str();
     if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS || title.contains('\n') {
         return Err((
             format!(
-                "title is {} characters; it is one line of 1 to {MAX_TITLE_CHARS}",
+                "title is {} characters; it is one line of 1 to {MAX_TITLE_CHARS}. Rewrite it shorter, complete, without an ellipsis.",
                 title.chars().count()
             ),
             ObjectRefusal::Title,
@@ -621,7 +869,7 @@ pub(crate) fn propose(
     }
     strip_native_media(&mut data);
     super::schema::strip_schema_words(kind, &mut data);
-    let mut left_out: Vec<String> = Vec::new();
+    let mut left_out: Vec<String> = title_words;
     if kind == "list" {
         items_mut(&mut data, |item| {
             if item.get("record_source").is_some_and(|value| {
@@ -642,26 +890,27 @@ pub(crate) fn propose(
     if let Some(found) = super::schema::mismatch(kind, &data) {
         return Err((format!("{kind}: {}", found.words), ObjectRefusal::Shape));
     }
+    if kind == "reply" {
+        headline_into_body(&mut data, title);
+    }
     normalize(kind, &mut data);
     let mut value_sources = Vec::new();
     if kind == "sheet" {
-        let mut uncited = Vec::new();
+        let mut emptied = Vec::new();
         value_sources = super::value_sources::ground_sheet(
             &mut data,
             sources,
             &run.source_previews(),
-            lenient,
-            &mut uncited,
-        )
-        .map_err(|error| (error, ObjectRefusal::Source))?;
-        if !uncited.is_empty() {
-            let rows = uncited
+            &mut emptied,
+        );
+        if !emptied.is_empty() {
+            let cells = emptied
                 .iter()
-                .map(usize::to_string)
+                .map(|(row, cell)| format!("rows[{row}].cells[{cell}]"))
                 .collect::<Vec<_>>()
                 .join(", ");
             left_out.push(format!(
-                "the citation of rows {rows} (their values are not on the page they cited)"
+                "the values of {cells}, which no page read in this run holds as written (left empty; copy the exact page value with its source to fill them)"
             ));
         }
     }
@@ -769,7 +1018,28 @@ pub(crate) fn propose(
         let Some(fault) = parsed.lead_fault(evidence.len()) else {
             break parsed;
         };
-        if clipped < MAX_CLIPS && super::schema::clip_within(&mut data, &fault, words_within) {
+        if clipped < MAX_CLIPS && super::schema::fit_characters(&mut data, &fault) {
+            clipped += 1;
+            left_out.push(format!(
+                "the end of {} past its limit (shortened at a sentence)",
+                fault.fill(fault.path.unwrap_or("text"))
+            ));
+            continue;
+        }
+        let long = matches!(
+            fault.found,
+            Some(zephium_core::work::objects::WorkTextFound::Characters(_))
+        );
+        if long && fault.field != WorkArtifactField::SheetCell {
+            return Err((
+                format!(
+                    "{kind}: {}. Rewrite it shorter, complete, without an ellipsis.",
+                    fault.describe()
+                ),
+                ObjectRefusal::Field(fault.field),
+            ));
+        }
+        if clipped < MAX_CLIPS && super::schema::join_lines(&mut data, &fault) {
             clipped += 1;
             continue;
         }
@@ -784,6 +1054,24 @@ pub(crate) fn propose(
             ObjectRefusal::Field(fault.field),
         ));
     };
+    if let WorkArtifactDataV1::Reply {
+        headline,
+        text,
+        points,
+        ..
+    } = &data
+    {
+        if [headline, text]
+            .into_iter()
+            .chain(points)
+            .any(|line| line.trim_end().ends_with(['…']) || line.trim_end().ends_with("..."))
+        {
+            return Err((
+                "reply: Rewrite it shorter, complete, without an ellipsis.".into(),
+                ObjectRefusal::Shape,
+            ));
+        }
+    }
     if evidence.is_empty() && data.claims_observed_links() {
         return Err((
             format!("{kind}: pictures and links must come from sources; list the keys they came from in sources"),
@@ -802,6 +1090,12 @@ pub(crate) fn propose(
         }
     }
     if let WorkArtifactDataV1::Plan { steps, .. } = &mut data {
+        let before = steps.len();
+        steps.retain(|step| !about_the_plan(&step.title));
+        if steps.len() < before {
+            left_out
+                .push("a step about the plan itself; change the step it concerns instead".into());
+        }
         for (index, step) in steps.iter_mut().enumerate() {
             let Some(pick) = &step.pick else { continue };
             let ok = objects.iter().any(|o| {
@@ -833,6 +1127,32 @@ pub(crate) fn propose(
         evidence,
         left_out,
     })
+}
+
+/// A picks object recommends one thing: the first marked keeps it, the rest are cleared.
+pub(crate) fn one_recommended(data: &mut WorkArtifactDataV1) {
+    if let WorkArtifactDataV1::Picks { items, .. } = data {
+        let mut seen = false;
+        for item in items {
+            if item.recommended && std::mem::replace(&mut seen, true) {
+                item.recommended = false;
+            }
+        }
+    }
+}
+
+/// A step that corrects or comments on the plan is no step of the trip.
+fn about_the_plan(title: &str) -> bool {
+    let title = title.to_lowercase();
+    [
+        "correction",
+        "erratum",
+        "this plan",
+        "plan update",
+        "update to the plan",
+    ]
+    .iter()
+    .any(|said| title.contains(said))
 }
 
 /// The pages behind the picks a plan's steps point to: what a plan that
@@ -891,6 +1211,47 @@ pub(crate) async fn publish(
     part: Option<WorkPartId>,
     revises: Option<WorkArtifactId>,
 ) -> Result<WorkArtifactId, WorkError> {
+    if run.task().comparison
+        && matches!(
+            proposed.data,
+            WorkArtifactDataV1::Sheet { .. }
+                | WorkArtifactDataV1::Picks { .. }
+                | WorkArtifactDataV1::Plot { .. }
+        )
+    {
+        return Err(WorkError::Invalid);
+    }
+    let mut proposed = proposed;
+    one_recommended(&mut proposed.data);
+    if let WorkArtifactDataV1::Picks { items, .. } = &mut proposed.data {
+        let asked = run.task().asked.clone();
+        let nights = run
+            .records
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .nights();
+        for item in items.iter_mut() {
+            super::found::gate_pick(item, &asked, nights);
+        }
+    }
+    if matches!(proposed.data, WorkArtifactDataV1::Reply { .. }) {
+        if let Ok(execution) = run.execution().await {
+            let current: Vec<&WorkArtifactDataV1> = execution
+                .artifacts
+                .iter()
+                .filter(|a| !execution.artifacts.iter().any(|b| b.revises == Some(a.id)))
+                .map(|a| &a.data)
+                .collect();
+            say_unpriced(&mut proposed.data, &current);
+        }
+    }
+    if let Some(revised) = revises {
+        if let Ok(execution) = run.execution().await {
+            if let Some(old) = execution.artifacts.iter().find(|a| a.id == revised) {
+                carry_pictures(&mut proposed.data, &old.data);
+            }
+        }
+    }
     let kind = proposed.data.kind_name();
     let artifact = WorkArtifactV1 {
         version: 1,
@@ -919,6 +1280,76 @@ pub(crate) async fn publish(
     });
     run.begin(step, vec![artifact]).await?;
     Ok(id)
+}
+
+/// A product a page showed without a price, with the page's own reason ("cannot be shipped to
+/// your selected delivery location"): the reply says it, naming the site, unless it already does.
+pub(super) fn say_unpriced(reply: &mut WorkArtifactDataV1, objects: &[&WorkArtifactDataV1]) {
+    let WorkArtifactDataV1::Reply { text, .. } = reply else {
+        return;
+    };
+    let stated = objects.iter().find_map(|data| {
+        let WorkArtifactDataV1::Picks { items, .. } = data else {
+            return None;
+        };
+        items
+            .iter()
+            .filter(|item| item.price.is_none())
+            .find_map(|item| {
+                let fact = item.facts.iter().find(|fact| {
+                    let label = fact.label.to_lowercase();
+                    ["availab", "deliver", "ship"]
+                        .iter()
+                        .any(|word| label.contains(word))
+                })?;
+                let site = item
+                    .url
+                    .as_deref()
+                    .and_then(crate::work_sites::site_of)
+                    .map(|site| crate::work_sites::site_name(&site));
+                Some((site, fact.value.trim().trim_end_matches('.').to_owned()))
+            })
+    });
+    let Some((site, statement)) = stated else {
+        return;
+    };
+    if statement.is_empty() || text.to_lowercase().contains(&statement.to_lowercase()) {
+        return;
+    }
+    let said = match site {
+        Some(site) => format!("{site} shows no price: \"{statement}.\""),
+        None => format!("The page shows no price: \"{statement}.\""),
+    };
+    let joined = if text.trim().is_empty() {
+        said
+    } else {
+        format!("{} {said}", text.trim_end())
+    };
+    if joined.len() <= zephium_core::work::objects::limit::REPLY_TEXT {
+        *text = joined;
+    }
+}
+
+/// A revision of picks that names the same things keeps the photos the rows were read with:
+/// a card never loses its picture because the lead rewrote its words.
+fn carry_pictures(new: &mut WorkArtifactDataV1, old: &WorkArtifactDataV1) {
+    let (WorkArtifactDataV1::Picks { items, .. }, WorkArtifactDataV1::Picks { items: was, .. }) =
+        (new, old)
+    else {
+        return;
+    };
+    for item in items.iter_mut().filter(|item| {
+        item.image_candidates.is_empty() && item.record_media.is_none() && !item.media_attempted
+    }) {
+        let name = item.name.trim().to_lowercase();
+        let same = was.iter().find(|old| {
+            old.name.trim().to_lowercase() == name || (item.url.is_some() && old.url == item.url)
+        });
+        if let Some(old) = same.filter(|old| !old.media_attempted) {
+            item.image_candidates.clone_from(&old.image_candidates);
+            item.record_media.clone_from(&old.record_media);
+        }
+    }
 }
 
 fn noun(kind: &str) -> &'static str {
@@ -1191,10 +1622,24 @@ pub(crate) fn mend(
     data: &WorkArtifactDataV1,
     run: &Honesty,
 ) -> Option<(WorkArtifactDataV1, String)> {
+    mend_with(data, run, None)
+}
+
+/// `mend`, and a headline that claims a finished result while a part failed
+/// loses its claiming words, or becomes `subject` when nothing stands
+/// without them.
+pub(crate) fn mend_with(
+    data: &WorkArtifactDataV1,
+    run: &Honesty,
+    subject: Option<&str>,
+) -> Option<(WorkArtifactDataV1, String)> {
     let mut data = data.clone();
     let mut mended = 0usize;
+    let mut words = Vec::new();
     match &mut data {
-        WorkArtifactDataV1::Reply { figures, .. } => {
+        WorkArtifactDataV1::Reply {
+            figures, headline, ..
+        } => {
             let before = figures.len();
             figures.retain(|f| {
                 !(says(&f.value, &NOT_FOUND)
@@ -1202,12 +1647,64 @@ pub(crate) fn mend(
                     || says(&f.label, &NOT_FOUND))
             });
             mended = before - figures.len();
+            // With no page read the claim is about what was seen: refused.
+            if !run.failed.is_empty() && !run.unread && claims_done(headline) {
+                let plain = unclaimed(headline);
+                let fixed = if !plain.is_empty() && !claims_done(&plain) {
+                    Some(plain)
+                } else {
+                    subject.map(str::to_owned)
+                };
+                if let Some(fixed) = fixed {
+                    *headline = fixed;
+                    words.push("the headline's claim of a finished or checked result, since a part could not do its job".to_owned());
+                }
+            }
         }
         WorkArtifactDataV1::Picks { items, .. } => {
             for item in items.iter_mut() {
                 let before = item.facts.len();
                 item.facts.retain(|f| !says(&f.value, &NOT_FOUND));
                 mended += before - item.facts.len();
+                let tags = item.tags.len();
+                item.tags.retain(|tag| !says(tag, &PICK_TAGS));
+                if item.tags.len() < tags {
+                    item.recommended |= run.sourced;
+                    words.push("a recommendation written as a tag".to_owned());
+                }
+            }
+            let before = items.len();
+            let lost = |item: &zephium_core::work::objects::WorkPickV1| {
+                let mut text = vec![item.name.as_str()];
+                text.extend(item.subtitle.as_deref());
+                text.extend(item.price.as_ref().map(|p| p.display.as_str()));
+                text.iter().any(|t| says(t, &NOT_FOUND))
+            };
+            if items.iter().any(|item| !lost(item)) {
+                items.retain(|item| !lost(item));
+            }
+            if items.len() < before {
+                words.push(format!(
+                    "{} picks that said they were not found",
+                    before - items.len()
+                ));
+            }
+        }
+        WorkArtifactDataV1::List { items, .. } => {
+            let before = items.len();
+            let about_failure = |title: &str| {
+                let lower = title.to_lowercase();
+                (says(title, &REDO) || says(title, &NOT_FOUND))
+                    && run.failed.iter().any(|name| lower.contains(name.as_str()))
+            };
+            if items.iter().any(|item| !about_failure(&item.title)) {
+                items.retain(|item| !about_failure(&item.title));
+            }
+            if items.len() < before {
+                words.push(format!(
+                    "{} items about work that could not be done",
+                    before - items.len()
+                ));
             }
         }
         WorkArtifactDataV1::Sheet { columns, rows, .. } => {
@@ -1224,12 +1721,36 @@ pub(crate) fn mend(
         }
         _ => {}
     }
-    (mended > 0 && honest(&data, run).is_ok()).then(|| {
-        (
-            data,
+    if mended > 0 {
+        words.insert(
+            0,
             format!("{mended} values that said they were not found (left empty)"),
-        )
-    })
+        );
+    }
+    (!words.is_empty() && honest(&data, run).is_ok()).then(|| (data, words.join("; ")))
+}
+
+/// The headline without the words that claim a finished or checked result.
+fn unclaimed(headline: &str) -> String {
+    let kept: Vec<&str> = headline
+        .split_whitespace()
+        .filter(|word| {
+            let bare = word
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase();
+            !CLAIMS.iter().any(|claim| *claim == bare)
+                && !matches!(bare.as_str(), "fully" | "all" | "now")
+        })
+        .collect();
+    let text = kept.join(" ");
+    let text = text
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != ')')
+        .to_owned();
+    if text.split_whitespace().count() < 2 {
+        String::new()
+    } else {
+        text
+    }
 }
 
 /// Significant words of a title, for telling whether two objects are about
@@ -1398,7 +1919,17 @@ fn tidy_picks(data: &mut Value) {
                         .or_insert_with(|| Value::String("text".into()));
                 }
             }
-            facts.retain(Value::is_object);
+            facts.retain(|fact| {
+                fact.is_object() && !fact["label"].as_str().is_some_and(super::found::form_label)
+            });
+        }
+        if let Some(subtitle) = item.get("subtitle").and_then(Value::as_str) {
+            let subtitle = super::found::without_party(subtitle);
+            if subtitle.is_empty() {
+                item.remove("subtitle");
+            } else {
+                item.insert("subtitle".into(), Value::String(subtitle));
+            }
         }
     });
 }
@@ -1584,35 +2115,199 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_reply_names_the_pages_own_reason_a_product_shows_no_price() {
+        let picks: WorkArtifactDataV1 = serde_json::from_value(json!({"kind": "picks", "facet": "product",
+            "items": [{"name": "Cedar Lantern", "url": "https://www.amazon.com/dp/lantern-sample",
+                "facts": [{"label": "Availability", "value": "This item cannot be shipped to your selected delivery location.", "kind": "text"}]}]}))
+        .unwrap();
+        let mut reply: WorkArtifactDataV1 = serde_json::from_value(json!({"kind": "reply",
+            "headline": "Amazon didn't show a price", "text": "The listing is the 400 lm Cedar Lantern."}))
+        .unwrap();
+        say_unpriced(&mut reply, &[&picks]);
+        let WorkArtifactDataV1::Reply { text, .. } = &reply else {
+            panic!("reply")
+        };
+        assert_eq!(
+            text,
+            "The listing is the 400 lm Cedar Lantern. Amazon shows no price: \"This item cannot be shipped to your selected delivery location.\""
+        );
+        let again = text.clone();
+        say_unpriced(&mut reply, &[&picks]);
+        let WorkArtifactDataV1::Reply { text, .. } = &reply else {
+            panic!("reply")
+        };
+        assert_eq!(*text, again, "said once");
+        let priced: WorkArtifactDataV1 =
+            serde_json::from_value(json!({"kind": "picks", "facet": "product",
+            "items": [{"name": "Kindle", "price": {"display": "$159.99"},
+                "facts": [{"label": "Availability", "value": "In stock", "kind": "text"}]}]}))
+            .unwrap();
+        let mut plain: WorkArtifactDataV1 = serde_json::from_value(
+            json!({"kind": "reply", "headline": "Kindle", "text": "It costs $159.99."}),
+        )
+        .unwrap();
+        say_unpriced(&mut plain, &[&priced]);
+        assert!(
+            matches!(&plain, WorkArtifactDataV1::Reply { text, .. } if text == "It costs $159.99.")
+        );
+    }
+
+    #[test]
+    fn a_revision_of_picks_keeps_the_photos_its_rows_were_read_with() {
+        let old: WorkArtifactDataV1 = serde_json::from_value(json!({"kind": "picks", "facet": "stay",
+            "items": [{"name": "Room in Lisbon", "url": "https://www.airbnb.com/rooms/1",
+                "image_candidates": ["https://a0.muscache.com/im/pictures/1.jpg"]},
+                {"name": "Loft", "image_candidates": ["https://a0.muscache.com/im/pictures/2.jpg"]}]}))
+        .unwrap();
+        let mut new: WorkArtifactDataV1 = serde_json::from_value(json!({"kind": "picks", "facet": "stay",
+            "items": [{"name": "Room in Lisbon", "why": "Closest to the centre", "recommended": true},
+                {"name": "Another flat"}]}))
+        .unwrap();
+        carry_pictures(&mut new, &old);
+        let WorkArtifactDataV1::Picks { items, .. } = new else {
+            panic!("picks")
+        };
+        assert_eq!(
+            items[0].image_candidates,
+            ["https://a0.muscache.com/im/pictures/1.jpg"]
+        );
+        assert!(
+            items[1].image_candidates.is_empty(),
+            "a new thing borrows no photo"
+        );
+    }
+
+    #[test]
+    fn a_picks_object_recommends_exactly_one() {
+        let mut data: WorkArtifactDataV1 = serde_json::from_value(json!({"kind":"picks","facet":"stay","items":[
+            {"name":"A"},{"name":"B","recommended":true},{"name":"C","recommended":true},{"name":"D","recommended":true}
+        ]})).unwrap();
+        one_recommended(&mut data);
+        let WorkArtifactDataV1::Picks { items, .. } = &data else {
+            panic!()
+        };
+        let marked: Vec<_> = items
+            .iter()
+            .filter(|i| i.recommended)
+            .map(|i| i.name.as_str())
+            .collect();
+        assert_eq!(marked, ["B"]);
+    }
+
+    #[test]
+    fn a_plan_has_no_step_about_the_plan() {
+        assert!(about_the_plan("Price verification correction"));
+        assert!(about_the_plan("Plan update: flights"));
+        assert!(!about_the_plan("Fly home: LIS to DUB"));
+        assert!(!about_the_plan("Check entry documents"));
+    }
+
+    #[test]
+    fn text_past_its_limit_ends_complete_or_not_at_all() {
+        let point = "No matched independent gaming benchmark set or live prices were verified; NVIDIA's own comparison uses different DLSS frame-generation settings.";
+        let fitted = complete_within(point, 110);
+        assert_eq!(
+            fitted,
+            "No matched independent gaming benchmark set or live prices were verified."
+        );
+        assert!(
+            !complete_within("Supercalifragilisticexpialidocious-everywhere", 20).contains('…')
+        );
+        assert_eq!(
+            complete_within("Supercalifragilisticexpialidocious-everywhere", 20),
+            ""
+        );
+        assert_eq!(complete_within("Short enough.", 80), "Short enough.");
+        let two = "The 5090 has 32 GB. The 4090 and 3090 have 24 GB each, the RX 7900 XTX too.";
+        assert_eq!(complete_within(two, 40), "The 5090 has 32 GB.");
+    }
+
+    #[test]
+    fn a_long_reply_point_is_said_whole_in_the_text() {
+        let mut data = json!({
+            "headline": "RTX 5090 wins on AI headroom",
+            "text": "NVIDIA lists the 5090 at 32 GB.",
+            "points": ["No matched independent gaming benchmark set or live prices were verified; NVIDIA's own comparison uses different DLSS frame-generation settings for each card."]
+        });
+        normalize("reply", &mut data);
+        let text = data["text"].as_str().unwrap();
+        assert!(
+            !text.contains('…') && text.ends_with("each card."),
+            "{text}"
+        );
+        assert_eq!(data["points"], json!([]));
+    }
+
+    #[test]
+    fn a_sheet_leaves_out_columns_nobody_filled_and_dashes_read_as_unknown() {
+        let mut data = json!({
+            "columns": [
+                {"label": "GPU", "kind": "entity"},
+                {"label": "VRAM", "kind": "text"},
+                {"label": "Street price", "kind": "money", "currency": "USD"},
+                {"label": "Bandwidth", "kind": "text"}
+            ],
+            "rows": [
+                {"cells": ["RTX 5090", "32 GB", "–", "1792 GB/s"]},
+                {"cells": ["RTX 4090", "24 GB", "N/A", "-"]},
+                {"cells": ["RX 7900 XTX", "24 GB", null, "960 GB/s"]}
+            ]
+        });
+        normalize("sheet", &mut data);
+        let labels: Vec<_> = data["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(labels, ["GPU", "VRAM", "Bandwidth"]);
+        assert_eq!(data["rows"][1]["cells"], json!(["RTX 4090", "24 GB", ""]));
+        assert_eq!(
+            data["rows"][2]["cells"],
+            json!(["RX 7900 XTX", "24 GB", "960 GB/s"])
+        );
+    }
+
+    #[test]
     fn a_reply_written_as_markdown_is_set_not_refused() {
         let mut data = json!({
-            "headline": "Svelte 5.40 adds attachments, async components and a new way to read state across files",
+            "headline": "Svelte 5.40 adds attachments and async components",
             "text": "## What changed\nSvelte 5.40 is out. See [the release notes](https://svelte.dev/blog).\n\n- Attachments replace actions\n- Async components\n1. Faster hydration",
         });
         normalize("reply", &mut data);
         let headline = data["headline"].as_str().unwrap();
-        assert!(headline.chars().count() <= 80 && headline.ends_with('…'));
+        assert_eq!(
+            headline,
+            "Svelte 5.40 adds attachments and async components"
+        );
+        // A list is said as sentences: a reply never stands as bullets.
         assert_eq!(
             data["text"],
-            "What changed\nSvelte 5.40 is out. See the release notes."
+            "What changed\nSvelte 5.40 is out. See the release notes. Attachments replace actions. Async components. Faster hydration."
         );
-        assert_eq!(
-            data["points"],
-            json!([
-                "Attachments replace actions",
-                "Async components",
-                "Faster hydration"
-            ])
-        );
-        let reply: WorkArtifactDataV1 = serde_json::from_value(
-            json!({"kind":"reply","headline":headline,"text":data["text"],"points":data["points"]}),
-        )
-        .unwrap();
+        assert!(data.get("points").is_none());
+        let reply: WorkArtifactDataV1 =
+            serde_json::from_value(json!({"kind":"reply","headline":headline,"text":data["text"]}))
+                .unwrap();
         assert!(reply.lead_fault(0).is_none());
     }
 
     #[test]
-    fn a_long_reply_ends_at_a_sentence_and_the_rest_become_points() {
+    fn a_headline_sentence_too_long_for_its_line_opens_the_body_under_the_title() {
+        let said = "A budget-conscious 10-night Lisbon plan is: fly Example Air for €117 and stay at the Riverside flat";
+        let mut data = json!({"headline": said, "text": "Pack your ID card."});
+        headline_into_body(&mut data, "Lisbon trip from Dublin");
+        normalize("reply", &mut data);
+        assert_eq!(data["headline"], "Lisbon trip from Dublin");
+        assert_eq!(data["text"], format!("{said}. Pack your ID card."));
+        // A headline that fits, or whose first sentence does, is left to the line.
+        let mut short = json!({"headline": "10 nights in Lisbon for about €1,080", "text": "x"});
+        headline_into_body(&mut short, "Lisbon trip");
+        assert_eq!(short["headline"], "10 nights in Lisbon for about €1,080");
+    }
+
+    #[test]
+    fn a_long_reply_ends_at_a_sentence_and_the_rest_go() {
         let sentence =
             "The updater checks a signed manifest on every launch and installs in the background.";
         let text = [sentence; 8].join(" ");
@@ -1620,11 +2315,7 @@ mod tests {
         normalize("reply", &mut data);
         let text = data["text"].as_str().unwrap();
         assert!(text.chars().count() <= 480 && text.ends_with('.'));
-        let points = data["points"].as_array().unwrap();
-        assert!(!points.is_empty() && points.len() <= 5);
-        assert!(points
-            .iter()
-            .all(|p| p.as_str().unwrap().chars().count() <= 140));
+        assert!(data.get("points").is_none());
     }
 
     #[test]
@@ -1742,7 +2433,7 @@ mod tests {
         let other = picks("01M3RV9DBTWYS7770BES8YYKT4", serde_json::json!([link(5)]));
         let plan = |pick: Option<&str>| -> WorkArtifactDataV1 {
             serde_json::from_value(serde_json::json!({"kind": "plan", "steps": [
-                {"kind": "travel", "title": "Fly to San Francisco", "pick": pick.map(|id| serde_json::json!({"artifact": id, "index": 0}))},
+                {"kind": "travel", "title": "Fly to Boston", "pick": pick.map(|id| serde_json::json!({"artifact": id, "index": 0}))},
                 {"kind": "task", "title": "Apply for ESTA"}
             ]}))
             .unwrap()
@@ -1867,14 +2558,14 @@ mod tests {
             "Modern AI SaaS architecture — provider recommendation"
         ));
         assert!(same_subject(
-            "Warsaw–San Francisco flights",
-            "Flights Warsaw to San Francisco"
+            "Dublin–Boston flights",
+            "Flights Dublin to Boston"
         ));
         assert!(!same_subject(
             "Modern browser architecture",
             "AI coding agent architecture"
         ));
-        assert!(!same_subject("Homes near YC", "Flights to SFO"));
+        assert!(!same_subject("Homes near YC", "Flights to BOS"));
     }
 
     #[test]
@@ -1958,7 +2649,7 @@ mod tests {
         .unwrap();
         assert!(honest(&work, &honest_run).is_ok());
         let pick: WorkArtifactDataV1 = serde_json::from_value(serde_json::json!({
-            "kind": "picks", "facet": "flight", "items": [{"name": "WAW → SFO", "recommended": true,
+            "kind": "picks", "facet": "flight", "items": [{"name": "DUB → BOS", "recommended": true,
             "price": {"display": "$869 route-wide signal"},
             "facts": [{"label": "Fare", "value": "Exact-date fare not verified", "kind": "partial"}]}]
         }))

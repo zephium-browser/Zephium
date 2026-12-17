@@ -102,14 +102,14 @@ mod tests {
     fn a_pause_keeps_what_came_before_it() {
         let mut take = Stitch::default();
         take.take("Plan my", Some((0.4, 0.9)));
-        take.take("Plan my trip to Warsaw.", Some((0.4, 2.1)));
+        take.take("Plan my trip to Dublin.", Some((0.4, 2.1)));
         assert_eq!(
             take.take("Book", Some((4.2, 4.5))),
-            "Plan my trip to Warsaw. Book"
+            "Plan my trip to Dublin. Book"
         );
         assert_eq!(
             take.take("Book a hotel.", Some((4.2, 5.3))),
-            "Plan my trip to Warsaw. Book a hotel."
+            "Plan my trip to Dublin. Book a hotel."
         );
     }
 
@@ -129,8 +129,8 @@ mod tests {
         let mut take = Stitch::default();
         take.take("Plan my trip to work", Some((0.4, 1.8)));
         assert_eq!(
-            take.take("Plan my trip to Warsaw", Some((0.7, 1.9))),
-            "Plan my trip to Warsaw"
+            take.take("Plan my trip to Dublin", Some((0.7, 1.9))),
+            "Plan my trip to Dublin"
         );
     }
 
@@ -145,15 +145,15 @@ mod tests {
     #[test]
     fn an_untimed_result_that_starts_over_is_the_next_utterance() {
         let mut take = Stitch::default();
-        take.take("Plan my trip to Warsaw.", None);
-        assert_eq!(take.take("Book", None), "Plan my trip to Warsaw. Book");
+        take.take("Plan my trip to Dublin.", None);
+        assert_eq!(take.take("Book", None), "Plan my trip to Dublin. Book");
         assert_eq!(
             take.take("Book a hotel", None),
-            "Plan my trip to Warsaw. Book a hotel"
+            "Plan my trip to Dublin. Book a hotel"
         );
         assert_eq!(
-            take.take("Plan my trip to Warsaw. Book a hotel.", None),
-            "Plan my trip to Warsaw. Book a hotel."
+            take.take("Plan my trip to Dublin. Book a hotel.", None),
+            "Plan my trip to Dublin. Book a hotel."
         );
     }
 }

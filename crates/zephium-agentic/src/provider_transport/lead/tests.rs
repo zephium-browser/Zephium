@@ -123,7 +123,7 @@ fn openai_streams_text_parallel_calls_reasoning_and_search() {
     let reasoning =
         json!({"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "gAAA"});
     let search = json!({"type": "web_search_call", "id": "ws_1", "status": "completed",
-        "action": {"type": "search", "query": "YC batch dates 2027",
+        "action": {"type": "search", "query": "Design conference dates 2030",
             "sources": [{"type": "url", "url": "https://www.ycombinator.com/apply"}]}});
     let fixture = sse(&[
         (
@@ -181,7 +181,7 @@ fn openai_streams_text_parallel_calls_reasoning_and_search() {
     assert_eq!(
         searches(&events),
         vec![(
-            "YC batch dates 2027".to_owned(),
+            "Design conference dates 2030".to_owned(),
             vec![(
                 "https://www.ycombinator.com/apply".to_owned(),
                 "Apply to Y Combinator".to_owned(),

@@ -627,7 +627,7 @@ pub fn encode_semantic_read(
         checked_write(&mut output, format_args!("\n"))?;
     }
 
-    let content = output.finish();
+    let content = output.finish_page(read.context())?;
     let lines = content.bytes().filter(|byte| *byte == b'\n').count();
     let stats = SemanticReadEncodingStats {
         bytes: u32::try_from(content.len()).map_err(|_| SemanticModelEncodingError::Budget)?,
@@ -956,7 +956,7 @@ mod tests {
         assert_eq!(first.stats.sensitive_items(), 1);
         assert_eq!(first.stats.omitted_items(), 2);
         assert_eq!(first.stats.frames(), 1);
-        assert_eq!(first.stats.lines(), 7);
+        assert_eq!(first.stats.lines(), 9);
         assert_eq!(read.fragments()[0].id().model_token(), "@r1");
         let debug = format!("{first:?} {:?}", read.fragments()[0].id());
         assert!(!debug.contains("Public \"quoted\""));

@@ -337,7 +337,7 @@ pub fn load_request(
         origin.clone(),
     )?;
     let task = BackTask::new(identity, origin, departure, fixture).map_err(|_| "task")?;
-    let credential = load_probe_openai_credential().map_err(|_| "credential")?;
+    let credential = load_probe_openai_credential("app.zephium").map_err(|_| "credential")?;
     if Instant::now() >= deadline {
         return Err("deadline");
     }

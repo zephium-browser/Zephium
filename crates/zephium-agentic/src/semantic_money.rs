@@ -253,11 +253,24 @@ fn marker_after(after: &str) -> Option<usize> {
 /// The one currency amount `text` displays, marker included, such as
 /// "$349.99" in "Tower Bridge $349.99 New"; none when it shows no amount or
 /// more than one.
-pub(crate) fn single_currency_amount(text: &str) -> Option<&str> {
+pub fn single_currency_amount(text: &str) -> Option<&str> {
     match currency_amounts(text).as_slice() {
         [only] => Some(only),
         _ => None,
     }
+}
+
+/// Whether the text displays an amount in one of the requested currencies.
+pub fn displays_currency_amount(text: &str, currencies: Option<&[String]>) -> bool {
+    currency_amounts(text).into_iter().any(|amount| {
+        currencies.is_none_or(|allowed| {
+            let code = amount.trim_matches(|ch: char| !ch.is_alphabetic());
+            let signs = sign_currencies(amount);
+            allowed.iter().any(|currency| {
+                code.eq_ignore_ascii_case(currency) || signs.contains(&currency.as_str())
+            })
+        })
+    })
 }
 
 /// Every currency amount `text` displays, marker included, in order.

@@ -175,6 +175,7 @@ enum PendingInvocation {
         completion: SemanticCompletion,
     },
     Action {
+        quiet_until: Option<std::time::Instant>,
         invocation: SemanticActionRuntimeInvocation,
         completion: SemanticActionCompletion,
         authority: Option<Box<dyn Fn() -> bool>>,
@@ -298,7 +299,79 @@ impl ChannelActions {
     }
 }
 
+use objc2_foundation::{
+    ns_string, NSDictionary, NSKeyValueChangeKey, NSKeyValueObservingOptions,
+    NSObjectNSKeyValueObserverRegistration,
+};
+
+struct NetworkObserverIvars {
+    view: objc2::rc::Weak<WKWebView>,
+    changed: std::cell::Cell<std::time::Instant>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ZephiumSemanticNetworkObserver"]
+    #[ivars = NetworkObserverIvars]
+    struct NetworkObserver;
+
+    impl NetworkObserver {
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn changed(&self, _key: &NSString, _view: &AnyObject, _change: Option<&NSDictionary<NSKeyValueChangeKey, AnyObject>>, _context: *mut std::ffi::c_void) {
+            self.ivars().changed.set(std::time::Instant::now());
+        }
+    }
+
+    // SAFETY: the observer is a main-thread NSObject subclass.
+    unsafe impl NSObjectProtocol for NetworkObserver {}
+);
+
+impl NetworkObserver {
+    fn install(view: &WKWebView) -> Option<Retained<Self>> {
+        if !view.respondsToSelector(objc2::sel!(_networkRequestsInProgress)) {
+            return None;
+        }
+        let observer = Self::alloc(MainThreadMarker::new()?).set_ivars(NetworkObserverIvars {
+            view: objc2::rc::Weak::from(view),
+            changed: std::cell::Cell::new(std::time::Instant::now()),
+        });
+        // SAFETY: initialization and registration run on the view's main thread. The observer unregisters on drop.
+        unsafe {
+            let observer: Retained<Self> = msg_send![super(observer), init];
+            view.addObserver_forKeyPath_options_context(
+                &observer,
+                ns_string!("_networkRequestsInProgress"),
+                NSKeyValueObservingOptions::empty(),
+                null_mut(),
+            );
+            Some(observer)
+        }
+    }
+
+    fn quiet(&self) -> bool {
+        let Some(view) = self.ivars().view.load() else {
+            return false;
+        };
+        // SAFETY: the matched live view supports this BOOL getter, checked at registration.
+        let busy: bool = unsafe { msg_send![&*view, _networkRequestsInProgress] };
+        !busy && self.ivars().changed.get().elapsed() >= std::time::Duration::from_millis(150)
+    }
+}
+
+impl Drop for NetworkObserver {
+    fn drop(&mut self) {
+        if let Some(view) = self.ivars().view.load() {
+            // SAFETY: this exact main-thread observer registered only this key on this view.
+            unsafe {
+                view.removeObserver_forKeyPath(self, ns_string!("_networkRequestsInProgress"));
+            }
+        }
+    }
+}
+
 struct SemanticRuntimeChannelState {
+    network: Option<Retained<NetworkObserver>>,
     expected_view: Option<usize>,
     active_world: Option<usize>,
     phase: DocumentPhase,
@@ -320,6 +393,7 @@ impl Default for SemanticRuntimeChannelState {
     fn default() -> Self {
         Self {
             expected_view: None,
+            network: None,
             active_world: None,
             phase: DocumentPhase::Loading,
             pull: None,
@@ -353,6 +427,7 @@ impl SemanticRuntimeChannelState {
         let pointer = std::ptr::from_ref(view).addr();
         match self.expected_view {
             None if self.phase == DocumentPhase::Loading => {
+                self.network = NetworkObserver::install(view);
                 self.expected_view = Some(pointer);
                 Ok(())
             }
@@ -452,6 +527,9 @@ impl SemanticRuntimeChannelState {
         }
         self.settling_action = None;
         self.pending = Some(PendingInvocation::Action {
+            quiet_until: invocation
+                .quiet_budget_millis()
+                .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms.into())),
             invocation,
             completion,
             authority,
@@ -831,6 +909,59 @@ impl SemanticRuntimeChannelState {
 
     fn on_result(&mut self, bytes: &[u8], reply: ReplyBlock) -> ChannelActions {
         #[cfg(feature = "native-agentic-semantic-probe")]
+        if matches!(self.pending, Some(PendingInvocation::Action { .. })) {
+            let (witness, payload) = program_probe::normalize_form_result(bytes);
+            if let Some(bits) = witness {
+                return self.settle_result(bytes, Some((bits, payload)), reply);
+            }
+        }
+        self.settle_result(bytes, None, reply)
+    }
+
+    fn settle_result(
+        &mut self,
+        bytes: &[u8],
+        form: Option<(u16, &[u8])>,
+        reply: ReplyBlock,
+    ) -> ChannelActions {
+        let payload = form.map_or(bytes, |(_, payload)| payload);
+        let until = match &self.pending {
+            Some(PendingInvocation::Action { quiet_until, .. })
+                if self.awaiting_result && self.phase == DocumentPhase::Ready =>
+            {
+                *quiet_until
+            }
+            _ => None,
+        };
+        if let Some(until) = until.filter(|until| {
+            payload.starts_with(b"{")
+                && (std::time::Instant::now() >= *until
+                    || !self
+                        .network
+                        .as_ref()
+                        .is_some_and(|observer| observer.quiet()))
+        }) {
+            let left = until
+                .saturating_duration_since(std::time::Instant::now())
+                .as_millis();
+            if left > 150 {
+                return ChannelActions {
+                    first_reply: Some(ReplyAction::success(reply, format!("J1:{left}"))),
+                    ..Default::default()
+                };
+            }
+            return self.complete_result(b"E2:applied_unverified_postcondition", None, reply);
+        }
+        self.complete_result(bytes, form, reply)
+    }
+
+    fn complete_result(
+        &mut self,
+        bytes: &[u8],
+        form: Option<(u16, &[u8])>,
+        reply: ReplyBlock,
+    ) -> ChannelActions {
+        #[cfg(feature = "native-agentic-semantic-probe")]
         if self
             .prepared_fill
             .as_ref()
@@ -977,15 +1108,14 @@ impl SemanticRuntimeChannelState {
             } => {
                 #[cfg(feature = "native-agentic-semantic-probe")]
                 let bytes = program_probe::normalize_diagnostic(bytes);
-                #[cfg(feature = "native-agentic-semantic-probe")]
-                let (form_witness, bytes) = program_probe::normalize_form_result(bytes);
+                let bytes = form.map_or(bytes, |(_, payload)| payload);
                 let outcome = invocation
                     .decode_result(bytes)
                     .map_err(AgentSemanticActionRuntimeFailure::Result);
                 #[cfg(feature = "native-agentic-semantic-probe")]
                 {
                     self.form_receipt = if outcome.is_ok() && self.form_receipt.is_none() {
-                        form_witness.map(|bits| (invocation.attempt(), bits))
+                        form.map(|(bits, _)| (invocation.attempt(), bits))
                     } else {
                         None
                     };
@@ -998,6 +1128,7 @@ impl SemanticRuntimeChannelState {
                         )
                     )) if super::semantic_action::map_runtime_fault(*fault)
                         == zephium_agentic::SemanticActionNativeFailure::AppliedUnverified
+                        || *fault == zephium_agentic::SemanticActionRuntimeFault::FillValueMismatch
                 )
                 .then_some(invocation.attempt());
                 #[cfg(feature = "native-agentic-semantic-probe")]
@@ -1726,7 +1857,8 @@ define_class!(
                 ivars.channel.reject(reply, true);
                 return;
             }
-            ivars.channel.receive(&body.to_string(), reply);
+            let body = body.to_string();
+            ivars.channel.receive(&body, reply);
         }
     }
 );
@@ -1783,7 +1915,7 @@ fn attach_semantic_runtime_epoch(
 
 fn next_semantic_runtime_world(mtm: MainThreadMarker) -> Result<Retained<WKContentWorld>, ()> {
     let identifier = NEXT_SEMANTIC_RUNTIME_WORLD
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             current.checked_add(1)
         })
         .map_err(|_| ())?;

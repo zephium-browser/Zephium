@@ -72,7 +72,7 @@ pub(crate) fn definitions() -> Vec<WorkModelTool> {
     vec![
         tool(
             "list_tabs",
-            "Lists the open tabs of this Space with their handles, titles and hosts.",
+            "Lists the open tabs in this area with their handles, titles and hosts.",
             json!({"type": "object", "properties": {}, "additionalProperties": false}),
         ),
         tool(

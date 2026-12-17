@@ -71,7 +71,7 @@ impl Hub {
     }
 
     pub(crate) fn load_authoritative(&mut self) -> rusqlite::Result<Option<AuthoritativeLoad>> {
-        let Some(state) = self.load()? else {
+        let Some((state, restore)) = self.load_with_restore()? else {
             // An empty registry still has an exact empty settings cohort.
             let configs = load_profile_blocker_configs(&self.meta, &self.registry)?;
             if !configs.is_empty() {
@@ -85,6 +85,7 @@ impl Hub {
         match load_profile_blocker_configs(&self.meta, &self.registry) {
             Ok(blocker_configs) => Ok(Some(AuthoritativeLoad {
                 state,
+                restore,
                 blocker_configs,
             })),
             Err(error) => {

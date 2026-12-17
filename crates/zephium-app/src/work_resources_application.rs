@@ -366,6 +366,8 @@ pub(super) struct RetainedWork {
     redirect: Option<zephium_agentic::WorkBrowserRedirect>,
     /// Where the native view says its first load never reached the site.
     unreachable: Option<zephium_agentic::WorkBrowserUnreachable>,
+    /// A look-only page: its run and lease horizon. It never claims a journal row.
+    look: Option<super::look::Look>,
 }
 impl RetainedWork {
     /// The newest canvas frame of this resource's page, if the engine hosts one.
@@ -459,6 +461,7 @@ impl RetainedWork {
             native_shutdown: None,
             redirect: None,
             unreachable: None,
+            look: None,
         }
     }
 
@@ -830,6 +833,39 @@ impl RetainedWork {
     pub(super) fn leave_group(&mut self) {
         self.runtime_group = None;
     }
+    /// Makes this a look-only page: once built it is read once for its
+    /// frame and returned, with no journal row, actor or provider.
+    pub(super) fn set_look(&mut self, run: ContextRunId, lease_until: AgentPolicyInstant) {
+        self.look = Some(super::look::Look::Idle { run, lease_until });
+    }
+    /// A look-only page finished looking: its frame came or will not.
+    pub(super) fn looked(&self) -> bool {
+        self.look.as_ref().is_some_and(super::look::Look::done)
+    }
+    fn poll_look(&mut self, now: AgentPolicyInstant) {
+        if self.construction.is_some() {
+            return;
+        }
+        let framed = self.latest_frame().is_some();
+        let stopping = self.stopping;
+        let Some(look) = self.look.as_mut() else {
+            return;
+        };
+        if look.done() {
+            return;
+        }
+        let result = look.poll(&self.owner, &self.resource, now, framed, stopping);
+        let done = look.done();
+        match result {
+            Ok(()) if done => {
+                if !matches!(self.phase, AdmissionPhase::Uncertain) {
+                    self.phase = AdmissionPhase::Closing;
+                }
+            }
+            Ok(()) => {}
+            Err(_) => self.fail(AgentWorkFailure::ContextLost),
+        }
+    }
 
     fn activate(&mut self) {
         let Some(staged) = self.staged.take() else {
@@ -899,7 +935,11 @@ impl RetainedWork {
                 Ok(Some(LifecycleResult::Event(WorkBrowserResourceEvent::Retained(resource))))
                     if resource == self.resource =>
                 {
-                    if !self.stopping {
+                    if self.look.is_some() {
+                        if !self.stopping {
+                            self.phase = AdmissionPhase::Running;
+                        }
+                    } else if !self.stopping {
                         self.phase = AdmissionPhase::Loading;
                         self.dispatch(AgentWorkJournalRequest::Claim);
                     }
@@ -907,6 +947,7 @@ impl RetainedWork {
                 _ => self.fail(AgentWorkFailure::ContextLost),
             }
         }
+        self.poll_look(now);
         // Check both original horizons before consuming a raced Running ACK.
         if self.staged.as_ref().is_some_and(|staged| {
             staged.deadline <= Instant::now() || staged.lease.deadline() <= now
@@ -1630,6 +1671,7 @@ impl RetainedWork {
             return Ok(native_clean && self.local_shutdown_settled());
         }
         if self.construction.is_some()
+            || self.look.as_ref().is_some_and(|look| !look.settled())
             || self.acquisition.is_some()
             || self.staged.is_some()
             || self

@@ -366,6 +366,16 @@ impl Service {
         self.lock().origin()
     }
 
+    /// Bind an already loaded session to its issuing origin under one lock.
+    /// Background streams must stop when the token is replaced.
+    pub fn active_session(&self) -> Option<(Origin, Arc<AccountToken>)> {
+        let inner = self.lock();
+        if !inner.signed_in {
+            return None;
+        }
+        Some((inner.client.origin().clone(), inner.token.clone()?))
+    }
+
     /// The plan the server reports for the signed-in account.
     pub fn plan(&self) -> Option<String> {
         let inner = self.lock();

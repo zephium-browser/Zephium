@@ -6,6 +6,9 @@
 compile_error!("Windows Work qualification is forbidden in optimized builds");
 
 #[cfg(target_os = "windows")]
+const PROBE_CREDENTIAL_IDENTITY: &str = "app.zephium.windows-probe";
+
+#[cfg(target_os = "windows")]
 mod loopback_support;
 #[cfg(target_os = "windows")]
 use loopback_support as acceptance;
@@ -57,7 +60,7 @@ fn main() {
             })
         }
         [flag] if flag == "--check-provider-keychain" => {
-            zephium_agentic::load_probe_openai_credential()
+            zephium_agentic::load_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY)
                 .map(|_| ())
                 .map_err(|reason| {
                     let _ = writeln!(

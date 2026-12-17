@@ -308,7 +308,7 @@ const ADAPTER_RULES: &[(&str, &[&str], &[&str])] = &[
         "crates/zephium-work-composition/src/retained_qualification.rs",
         &[
             "owner:RetainedWorkProbeOwner", "admission:ForegroundRenderingAdmission",
-            "load_probe_openai_credential()", "native.take_agent_browser_port(move|event|sink(event))",
+            r#"load_probe_openai_credential("app.zephium")"#, "native.take_agent_browser_port(move|event|sink(event))",
             "task::capture(retire)",
             "self.owner.construct_with_policy(self.target.clone(),task::document_policy(),now()?,)",
             "self.owner.document(now()?)?",

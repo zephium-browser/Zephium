@@ -1,8 +1,5 @@
-//! Whether a site may save files. A site the person has not answered for
-//! waits on a card under the address field of the tab that shows it; one
-//! that is allowed still asks about a download nobody clicked; one that is
-//! blocked is refused before anything is recorded. Downloads the person
-//! starts from browser menus and extensions never come here.
+//! One user gesture admits one transfer. File-type and transport checks
+//! still hold the staged file before publication.
 
 use std::cell::Cell;
 
@@ -23,9 +20,7 @@ pub(in crate::host) struct SiteAsk {
     pub permit: EventPermit,
     pub sink: Sink,
     pub site: Option<PageOrigin>,
-    /// A person's click opened the new tab this download starts in. Only
-    /// macOS reads it: WebView2 never says whether a download was clicked.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// A person's click opened the new tab this download starts in.
     pub opened_by_click: bool,
 }
 
@@ -44,11 +39,7 @@ pub(super) struct Prompt {
     shown_on: ItemId,
     permit: EventPermit,
     sink: Sink,
-    site: PageOrigin,
-    /// Only the site question gathers further downloads; a confirmation of
-    /// one unclicked download stands alone.
-    gathers: bool,
-    transfers: Vec<DownloadId>,
+    transfer: DownloadId,
 }
 
 /// What admission does with a page's download.
@@ -56,6 +47,14 @@ pub(super) enum SiteAdmission {
     Open,
     Hold(SiteHold),
     Refuse,
+}
+
+fn gate(remembered: Option<bool>, clicked: bool, burst: bool) -> DownloadGate {
+    if clicked && !burst && remembered != Some(false) {
+        DownloadGate::Open
+    } else {
+        download_gate(remembered, false)
+    }
 }
 
 impl Downloads {
@@ -76,6 +75,19 @@ impl Downloads {
         fallback: &PageOrigin,
         clicked: bool,
     ) -> SiteAdmission {
+        // The temporary check may exercise refusal, never publish a file.
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let clicked = if crate::host::workflow::CHECK_PAGE
+            .get()
+            .is_some_and(|(id, _)| *id == profile)
+        {
+            if ask.is_none() {
+                return SiteAdmission::Refuse;
+            }
+            false
+        } else {
+            clicked
+        };
         let Some(ask) = ask else {
             return SiteAdmission::Open;
         };
@@ -85,7 +97,14 @@ impl Downloads {
             .borrow()
             .get(&profile)
             .and_then(|sites| sites.get(&site).copied());
-        match download_gate(remembered, clicked) {
+        let burst = {
+            let mut recent = self.recent_sites.borrow_mut();
+            let now = Instant::now();
+            recent.retain(|_, at| now.duration_since(*at) < Duration::from_secs(2));
+            recent.len() >= MAX_DOWNLOAD_SITES
+                || recent.insert((profile, site.clone()), now).is_some()
+        };
+        match gate(remembered, clicked, burst) {
             DownloadGate::Open => SiteAdmission::Open,
             DownloadGate::Refuse => SiteAdmission::Refuse,
             DownloadGate::Ask => SiteAdmission::Hold(SiteHold {
@@ -121,26 +140,8 @@ impl Downloads {
         }
         hold.preferences = Some(preferences);
         let shown_on = hold.ask.item.get();
-        let gathers = !hold.allowed;
+        // A one-file answer must never silently admit another file.
         let mut prompts = self.prompts.borrow_mut();
-        let joined = prompts.iter_mut().find(|(_, prompt)| {
-            prompt.gathers
-                && gathers
-                && prompt.shown_on == shown_on
-                && prompt.item.get() == shown_on
-                && prompt.site == hold.site
-        });
-        if let Some((request, prompt)) = joined {
-            prompt.transfers.push(id);
-            hold.request = Some(*request);
-            transfer.deadline =
-                DecisionDeadline::new(DecisionPhase::SitePermission, Instant::now());
-            drop(prompts);
-            drop(active);
-            // The list shows the file's own name while it waits.
-            self.changed(profile);
-            return true;
-        }
         if prompts.values().any(|prompt| prompt.shown_on == shown_on) {
             // One question per tab: a page that keeps asking while one waits
             // is not heard.
@@ -166,9 +167,7 @@ impl Downloads {
                 shown_on,
                 permit: hold.ask.permit.clone(),
                 sink: hold.ask.sink.clone(),
-                site: hold.site.clone(),
-                gathers,
-                transfers: vec![id],
+                transfer: id,
             },
         );
         hold.request = Some(request);
@@ -207,34 +206,32 @@ impl Downloads {
         let Some(prompt) = prompt else {
             return false;
         };
-        for id in prompt.transfers {
-            let preferences = {
-                let mut active = self.active.borrow_mut();
-                let Some(transfer) = active.get_mut(&id) else {
-                    continue;
-                };
-                let Some(hold) = transfer.site.take() else {
-                    continue;
-                };
-                let remembered = self
-                    .sites
-                    .borrow()
-                    .get(&transfer.partition.profile())
-                    .and_then(|sites| sites.get(&hold.site).copied());
-                let expired = transfer.deadline.expired(Instant::now());
-                if !download_answer_allows(allow, remembered, expired) {
-                    None
-                } else {
-                    transfer.confirmed = true;
-                    transfer.deadline =
-                        DecisionDeadline::new(DecisionPhase::Admission, Instant::now());
-                    hold.preferences
-                }
+        let id = prompt.transfer;
+        let preferences = {
+            let mut active = self.active.borrow_mut();
+            let Some(transfer) = active.get_mut(&id) else {
+                return false;
             };
-            match preferences {
-                Some(preferences) => self.choose_destination(id, preferences),
-                None => self.cancel(id, None),
+            let Some(hold) = transfer.site.take() else {
+                return false;
+            };
+            let remembered = self
+                .sites
+                .borrow()
+                .get(&transfer.partition.profile())
+                .and_then(|sites| sites.get(&hold.site).copied());
+            let expired = transfer.deadline.expired(Instant::now());
+            if !download_answer_allows(allow, remembered, expired) {
+                None
+            } else {
+                transfer.confirmed = true;
+                transfer.deadline = DecisionDeadline::new(DecisionPhase::Admission, Instant::now());
+                hold.preferences
             }
+        };
+        match preferences {
+            Some(preferences) => self.choose_destination(id, preferences),
+            None => self.cancel(id, None),
         }
         true
     }
@@ -253,13 +250,6 @@ impl Downloads {
         };
         let ended = {
             let mut prompts = self.prompts.borrow_mut();
-            let Some(prompt) = prompts.get_mut(&request) else {
-                return;
-            };
-            prompt.transfers.retain(|transfer| *transfer != id);
-            if !prompt.transfers.is_empty() {
-                return;
-            }
             prompts.remove(&request)
         };
         if let Some(prompt) = ended {
@@ -309,6 +299,20 @@ impl crate::host::EngineHost {
     pub(crate) fn answer_download_permission(&mut self, item: ItemId, request: u32, allow: bool) {
         if let Some(downloads) = self.downloads.clone() {
             downloads.answer_site(item, request, allow);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_click_never_overrides_a_block_or_authorizes_a_burst() {
+        assert_eq!(gate(None, true, false), DownloadGate::Open);
+        assert_eq!(gate(Some(false), true, false), DownloadGate::Refuse);
+        for allowed in [None, Some(true)] {
+            assert_eq!(gate(allowed, false, false), DownloadGate::Ask);
+            assert_eq!(gate(allowed, true, true), DownloadGate::Ask);
         }
     }
 }

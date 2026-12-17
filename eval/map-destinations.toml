@@ -1,0 +1,671 @@
+[[query]]
+id = "map-national-gallery-london"
+text = "national gallery london"
+kind = "place"
+site = "nationalgallery.org.uk"
+
+[[query]]
+id = "map-rijksmuseum-tickets"
+text = "rijksmuseum tickets"
+kind = "place"
+site = "rijksmuseum.nl"
+
+[[query]]
+id = "map-museo-del-prado-opening-times"
+text = "museo del prado opening times"
+kind = "place"
+site = "museodelprado.es"
+
+[[query]]
+id = "map-nasa-earth-observatory"
+text = "nasa earth observatory"
+kind = "place"
+site = "nasa.gov"
+
+[[query]]
+id = "map-kew-gardens-plants"
+text = "kew gardens plants"
+kind = "place"
+site = "kew.org"
+
+[[query]]
+id = "map-smithsonian-open-access"
+text = "smithsonian open access"
+kind = "place"
+site = "si.edu"
+
+[[query]]
+id = "map-british-library-collections"
+text = "british library collections"
+kind = "place"
+site = "bl.uk"
+
+[[query]]
+id = "map-met-museum-exhibitions"
+text = "met museum exhibitions"
+kind = "place"
+site = "metmuseum.org"
+
+[[query]]
+id = "map-banff-national-park-trails"
+text = "banff national park trails"
+kind = "place"
+site = "canada.ca"
+
+[[query]]
+id = "map-swiss-federal-railways-timetables"
+text = "swiss federal railways timetables"
+kind = "place"
+site = "sbb.ch"
+
+[[query]]
+id = "map-amtrak-cascades-schedule"
+text = "amtrak cascades schedule"
+kind = "place"
+site = "amtrak.com"
+
+[[query]]
+id = "map-via-rail-canada-passes"
+text = "via rail canada passes"
+kind = "place"
+site = "viarail.ca"
+
+[[query]]
+id = "map-eurail-reservations"
+text = "eurail reservations"
+kind = "place"
+site = "eurail.com"
+
+[[query]]
+id = "map-blender-manual"
+text = "blender manual"
+kind = "place"
+site = "blender.org"
+
+[[query]]
+id = "map-krita-tutorials"
+text = "krita tutorials"
+kind = "place"
+site = "krita.org"
+
+[[query]]
+id = "map-godot-asset-library"
+text = "godot asset library"
+kind = "place"
+site = "godotengine.org"
+
+[[query]]
+id = "map-inkscape-downloads"
+text = "inkscape downloads"
+kind = "place"
+site = "inkscape.org"
+
+[[query]]
+id = "map-audacity-plugins"
+text = "audacity plugins"
+kind = "place"
+site = "audacityteam.org"
+
+[[query]]
+id = "map-darktable-user-manual"
+text = "darktable user manual"
+kind = "place"
+site = "darktable.org"
+
+[[query]]
+id = "map-obs-studio-releases"
+text = "obs studio releases"
+kind = "place"
+site = "obsproject.com"
+
+[[query]]
+id = "map-kicad-libraries"
+text = "kicad libraries"
+kind = "place"
+site = "kicad.org"
+
+[[query]]
+id = "map-qgis-training-manual"
+text = "qgis training manual"
+kind = "place"
+site = "qgis.org"
+
+[[query]]
+id = "map-freecad-documentation"
+text = "freecad documentation"
+kind = "place"
+site = "freecad.org"
+
+[[query]]
+id = "map-openstreetmap-wiki"
+text = "openstreetmap wiki"
+kind = "place"
+site = "openstreetmap.org"
+
+[[query]]
+id = "map-krita-vs-gimp"
+text = "krita vs gimp"
+kind = "compare"
+sites = ["krita.org", "gimp.org"]
+
+[[query]]
+id = "map-freecad-vs-openscad"
+text = "freecad vs openscad"
+kind = "compare"
+sites = ["freecad.org", "openscad.org"]
+
+[[query]]
+id = "map-kdenlive-vs-shotcut"
+text = "kdenlive vs shotcut"
+kind = "compare"
+sites = ["kdenlive.org", "shotcut.org"]
+
+[[query]]
+id = "map-obsidian-vs-joplin"
+text = "obsidian vs joplin"
+kind = "compare"
+sites = ["obsidian.md", "joplinapp.org"]
+
+[[query]]
+id = "map-logseq-vs-standard-notes"
+text = "logseq vs standard notes"
+kind = "compare"
+sites = ["logseq.com", "standardnotes.com"]
+
+[[query]]
+id = "map-duckdb-vs-sqlite"
+text = "duckdb vs sqlite"
+kind = "compare"
+sites = ["duckdb.org", "sqlite.org"]
+
+[[query]]
+id = "map-polars-vs-pandas"
+text = "polars vs pandas"
+kind = "compare"
+sites = ["pola.rs", "pandas.pydata.org"]
+
+[[query]]
+id = "map-zotero-vs-mendeley"
+text = "zotero vs mendeley"
+kind = "compare"
+sites = ["zotero.org", "mendeley.com"]
+
+[[query]]
+id = "map-scribus-vs-affinity-publisher"
+text = "scribus vs affinity publisher"
+kind = "compare"
+sites = ["scribus.net", "affinity.studio"]
+
+[[query]]
+id = "map-darktable-vs-rawtherapee"
+text = "darktable vs rawtherapee"
+kind = "compare"
+sites = ["darktable.org", "rawtherapee.com"]
+
+[[query]]
+id = "map-calibre-vs-koreader"
+text = "calibre vs koreader"
+kind = "compare"
+sites = ["calibre-ebook.com", "koreader.rocks"]
+
+[[query]]
+id = "map-syncthing-vs-nextcloud"
+text = "syncthing vs nextcloud"
+kind = "compare"
+sites = ["syncthing.net", "nextcloud.com"]
+
+[[query]]
+id = "map-restic-vs-borgbackup"
+text = "restic vs borgbackup"
+kind = "compare"
+sites = ["restic.net", "borgbackup.org"]
+
+[[query]]
+id = "map-caddy-vs-nginx"
+text = "caddy vs nginx"
+kind = "compare"
+sites = ["caddyserver.com", "nginx.org"]
+
+[[query]]
+id = "map-podman-vs-docker"
+text = "podman vs docker"
+kind = "compare"
+sites = ["podman.io", "docker.com"]
+
+[[query]]
+id = "map-docusaurus-vs-mkdocs"
+text = "docusaurus vs mkdocs"
+kind = "compare"
+sites = ["docusaurus.io", "mkdocs.org"]
+
+[[query]]
+id = "map-zola-vs-hugo"
+text = "zola vs hugo"
+kind = "compare"
+sites = ["getzola.org", "gohugo.io"]
+
+[[query]]
+id = "map-typst-vs-latex"
+text = "typst vs latex"
+kind = "compare"
+sites = ["typst.app", "latex-project.org"]
+
+[[query]]
+id = "map-julia-vs-r"
+text = "julia vs r"
+kind = "compare"
+sites = ["julialang.org", "r-project.org"]
+
+[[query]]
+id = "map-asciidoctor-vs-pandoc"
+text = "asciidoctor vs pandoc"
+kind = "compare"
+sites = ["asciidoctor.org", "pandoc.org"]
+
+[[query]]
+id = "map-gitea-vs-forgejo"
+text = "gitea vs forgejo"
+kind = "compare"
+sites = ["gitea.com", "forgejo.org"]
+
+[[query]]
+id = "map-firefox-vs-vivaldi"
+text = "firefox vs vivaldi"
+kind = "compare"
+sites = ["mozilla.org", "vivaldi.com"]
+
+[[query]]
+id = "map-sentry-vs-glitchtip"
+text = "sentry vs glitchtip"
+kind = "compare"
+sites = ["sentry.io", "glitchtip.com"]
+
+[[query]]
+id = "map-matomo-vs-plausible"
+text = "matomo vs plausible"
+kind = "compare"
+sites = ["matomo.org", "plausible.io"]
+
+[[query]]
+id = "map-how-do-solar-eclipses-happen"
+text = "how do solar eclipses happen"
+kind = "passage"
+answer = "moon"
+
+[[query]]
+id = "map-why-do-leaves-change-colour-in-autumn"
+text = "why do leaves change colour in autumn"
+kind = "passage"
+answer = "chlorophyll"
+
+[[query]]
+id = "map-what-makes-the-tides-rise-and-fall"
+text = "what makes the tides rise and fall"
+kind = "passage"
+answer = "gravity"
+
+[[query]]
+id = "map-how-do-bees-tell-each-other-where-food-is"
+text = "how do bees tell each other where food is"
+kind = "passage"
+answer = "waggle"
+
+[[query]]
+id = "map-why-does-bread-dough-rise"
+text = "why does bread dough rise"
+kind = "passage"
+answer = "carbon dioxide"
+
+[[query]]
+id = "map-how-does-an-induction-hob-heat-a-pan"
+text = "how does an induction hob heat a pan"
+kind = "passage"
+answer = "magnetic"
+
+[[query]]
+id = "map-why-do-stars-twinkle"
+text = "why do stars twinkle"
+kind = "passage"
+answer = "atmosphere"
+
+[[query]]
+id = "map-what-gives-a-rainbow-its-colours"
+text = "what gives a rainbow its colours"
+kind = "passage"
+answer = "light"
+
+[[query]]
+id = "map-how-do-bats-navigate-in-the-dark"
+text = "how do bats navigate in the dark"
+kind = "passage"
+answer = "echo"
+
+[[query]]
+id = "map-how-does-a-bicycle-freewheel-work"
+text = "how does a bicycle freewheel work"
+kind = "passage"
+answer = "ratchet"
+
+[[query]]
+id = "map-why-does-salt-melt-ice"
+text = "why does salt melt ice"
+kind = "passage"
+answer = "freezing point"
+
+[[query]]
+id = "map-how-does-sourdough-starter-work"
+text = "how does sourdough starter work"
+kind = "passage"
+answer = "yeast"
+
+[[query]]
+id = "map-how-do-camera-apertures-affect-depth-of-field"
+text = "how do camera apertures affect depth of field"
+kind = "passage"
+answer = "aperture"
+
+[[query]]
+id = "map-how-do-polarising-filters-reduce-reflections"
+text = "how do polarising filters reduce reflections"
+kind = "passage"
+answer = "light"
+
+[[query]]
+id = "map-what-makes-an-electric-guitar-pickup-work"
+text = "what makes an electric guitar pickup work"
+kind = "passage"
+answer = "magnet"
+
+[[query]]
+id = "map-why-is-the-sky-blue-at-midday"
+text = "why is the sky blue at midday"
+kind = "passage"
+answer = "scattering"
+
+[[query]]
+id = "map-how-does-a-pressure-cooker-cook-faster"
+text = "how does a pressure cooker cook faster"
+kind = "passage"
+answer = "boiling point"
+
+[[query]]
+id = "map-how-do-trees-move-water-upward"
+text = "how do trees move water upward"
+kind = "passage"
+answer = "xylem"
+
+[[query]]
+id = "map-why-do-cats-have-whiskers"
+text = "why do cats have whiskers"
+kind = "passage"
+answer = "sensory"
+
+[[query]]
+id = "map-how-does-a-seismometer-measure-an-earthquake"
+text = "how does a seismometer measure an earthquake"
+kind = "passage"
+answer = "motion"
+
+[[query]]
+id = "map-how-do-coral-reefs-form"
+text = "how do coral reefs form"
+kind = "passage"
+answer = "polyps"
+
+[[query]]
+id = "map-why-does-popcorn-pop"
+text = "why does popcorn pop"
+kind = "passage"
+answer = "steam"
+
+[[query]]
+id = "map-how-does-a-compost-heap-warm-up"
+text = "how does a compost heap warm up"
+kind = "passage"
+answer = "microorganisms"
+
+[[query]]
+id = "map-how-do-glaciers-carve-valleys"
+text = "how do glaciers carve valleys"
+kind = "passage"
+answer = "erosion"
+
+[[query]]
+id = "map-best-compact-binoculars-for-birdwatching"
+text = "best compact binoculars for birdwatching"
+kind = "list"
+
+[[query]]
+id = "map-waterproof-panniers-for-commuting"
+text = "waterproof panniers for commuting"
+kind = "list"
+
+[[query]]
+id = "map-walking-routes-in-the-lake-district"
+text = "walking routes in the Lake District"
+kind = "list"
+
+[[query]]
+id = "map-kyoto-autumn-foliage-walking-itinerary"
+text = "Kyoto autumn foliage walking itinerary"
+kind = "list"
+
+[[query]]
+id = "map-ceramic-coffee-grinders-under-100-euros"
+text = "ceramic coffee grinders under 100 euros"
+kind = "list"
+
+[[query]]
+id = "map-beginner-hand-tool-woodworking-projects"
+text = "beginner hand tool woodworking projects"
+kind = "list"
+
+[[query]]
+id = "map-roasted-cauliflower-tahini-recipes"
+text = "roasted cauliflower tahini recipes"
+kind = "list"
+
+[[query]]
+id = "map-vegetarian-ramen-broth-recipes"
+text = "vegetarian ramen broth recipes"
+kind = "list"
+
+[[query]]
+id = "map-one-pot-lentil-soups"
+text = "one pot lentil soups"
+kind = "list"
+
+[[query]]
+id = "map-public-domain-botanical-illustrations"
+text = "public domain botanical illustrations"
+kind = "list"
+
+[[query]]
+id = "map-medieval-manuscript-digitisation-projects"
+text = "medieval manuscript digitisation projects"
+kind = "list"
+
+[[query]]
+id = "map-astronomy-events-in-the-southern-hemisphere"
+text = "astronomy events in the southern hemisphere"
+kind = "list"
+
+[[query]]
+id = "map-independent-bookshops-in-edinburgh"
+text = "independent bookshops in Edinburgh"
+kind = "list"
+
+[[query]]
+id = "map-night-trains-from-vienna"
+text = "night trains from Vienna"
+kind = "list"
+
+[[query]]
+id = "map-quiet-mechanical-keyboards-for-shared-offices"
+text = "quiet mechanical keyboards for shared offices"
+kind = "list"
+
+[[query]]
+id = "map-field-recording-microphones-for-birds"
+text = "field recording microphones for birds"
+kind = "list"
+
+[[query]]
+id = "map-watercolour-landscape-tutorials-on-video"
+text = "watercolour landscape tutorials on video"
+kind = "list"
+
+[[query]]
+id = "map-beginner-sourdough-shaping-video"
+text = "beginner sourdough shaping video"
+kind = "list"
+
+[[query]]
+id = "map-urban-sketching-communities"
+text = "urban sketching communities"
+kind = "list"
+
+[[query]]
+id = "map-bikepacking-gear-discussions"
+text = "bikepacking gear discussions"
+kind = "list"
+
+[[query]]
+id = "map-open-source-vector-illustration-apps"
+text = "open source vector illustration apps"
+kind = "list"
+
+[[query]]
+id = "map-accessible-board-games-for-families"
+text = "accessible board games for families"
+kind = "list"
+
+[[query]]
+id = "map-live-jazz-venues-in-warsaw"
+text = "live jazz venues in Warsaw"
+kind = "list"
+
+[[query]]
+id = "map-free-online-music-theory-courses"
+text = "free online music theory courses"
+kind = "list"
+
+[[query]]
+id = "map-time-in-reykjavik"
+text = "time in Reykjavik"
+kind = "instant"
+
+[[query]]
+id = "map-time-in-kathmandu"
+text = "time in Kathmandu"
+kind = "instant"
+
+[[query]]
+id = "map-time-in-adelaide"
+text = "time in Adelaide"
+kind = "instant"
+
+[[query]]
+id = "map-time-in-halifax"
+text = "time in Halifax"
+kind = "instant"
+
+[[query]]
+id = "map-weather-in-valencia"
+text = "weather in Valencia"
+kind = "instant"
+
+[[query]]
+id = "map-weather-in-bergen"
+text = "weather in Bergen"
+kind = "instant"
+
+[[query]]
+id = "map-weather-in-wellington"
+text = "weather in Wellington"
+kind = "instant"
+
+[[query]]
+id = "map-weather-in-marseille"
+text = "weather in Marseille"
+kind = "instant"
+
+[[query]]
+id = "map-75-miles-in-kilometers"
+text = "75 miles in kilometers"
+kind = "instant"
+
+[[query]]
+id = "map-190-centimeters-in-feet"
+text = "190 centimeters in feet"
+kind = "instant"
+
+[[query]]
+id = "map-16-ounces-in-grams"
+text = "16 ounces in grams"
+kind = "instant"
+
+[[query]]
+id = "map-3-gallons-in-liters"
+text = "3 gallons in liters"
+kind = "instant"
+
+[[query]]
+id = "map-180-celsius-to-fahrenheit"
+text = "180 celsius to fahrenheit"
+kind = "instant"
+
+[[query]]
+id = "map-80-fahrenheit-to-celsius"
+text = "80 fahrenheit to celsius"
+kind = "instant"
+
+[[query]]
+id = "map-5-nautical-miles-in-kilometers"
+text = "5 nautical miles in kilometers"
+kind = "instant"
+
+[[query]]
+id = "map-36-inches-in-centimeters"
+text = "36 inches in centimeters"
+kind = "instant"
+
+[[query]]
+id = "map-12-48"
+text = "12 * 48"
+kind = "instant"
+
+[[query]]
+id = "map-144-9"
+text = "144 / 9"
+kind = "instant"
+
+[[query]]
+id = "map-28-74"
+text = "28 + 74"
+kind = "instant"
+
+[[query]]
+id = "map-122-59"
+text = "122 - 59"
+kind = "instant"
+
+[[query]]
+id = "map-translate-thank-you-to-swedish"
+text = "translate thank you to Swedish"
+kind = "instant"
+
+[[query]]
+id = "map-translate-good-morning-to-czech"
+text = "translate good morning to Czech"
+kind = "instant"
+
+[[query]]
+id = "map-define-photosynthesis"
+text = "define photosynthesis"
+kind = "instant"
+
+[[query]]
+id = "map-define-ephemeris"
+text = "define ephemeris"
+kind = "instant"

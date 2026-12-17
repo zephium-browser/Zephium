@@ -6,10 +6,11 @@ license.workspace = true
 publish = false
 
 [features]
-ipc-types = ["dep:specta"]
+legacy-map = ["dep:serde"]
+ipc-types = ["legacy-map", "dep:specta"]
 
 [dependencies]
-serde.workspace = true
+serde = { workspace = true, optional = true }
 specta = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 url.workspace = true

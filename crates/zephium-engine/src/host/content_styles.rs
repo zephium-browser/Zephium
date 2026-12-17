@@ -192,7 +192,7 @@ static DELIVERY_BYTES: AtomicUsize = AtomicUsize::new(0);
 pub(super) fn charge_script(bytes: usize) -> Option<usize> {
     let charge = bytes.checked_mul(3)?;
     DELIVERY_BYTES
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             current
                 .checked_add(charge)
                 .filter(|total| *total <= MAX_DELIVERY_BYTES)

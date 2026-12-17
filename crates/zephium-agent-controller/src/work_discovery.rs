@@ -43,6 +43,16 @@ pub trait AgentWorkLocalActionPolicy: Send {
         None
     }
 
+    /// The observed notice's choices for this task.
+    fn consent_controls(&self, look: &SemanticObservation) -> crate::ConsentControls {
+        crate::ConsentControls {
+            preferred: self
+                .consent_dismissal(look)
+                .map(|id| (crate::ConsentChoice::RefuseByList, id)),
+            ..Default::default()
+        }
+    }
+
     /// A consent banner or page the look may have cut off.
     fn consent_suspected(&self, _: &SemanticObservation) -> bool {
         false
@@ -54,9 +64,8 @@ pub trait AgentWorkLocalActionPolicy: Send {
         None
     }
 
-    /// Rust presses the consent dismissal it chose (true), and the press
-    /// came back (false).
-    fn consent_pressing(&self, _: bool) {}
+    /// Binds the active code-owned press to its target until it settles.
+    fn consent_pressing(&self, _: Option<SemanticReferenceId>) {}
 
     /// A collapsed disclosure in view that may hold a read's values, such as
     /// a product's Specifications, by a closed name list; never a provider's
@@ -77,6 +86,16 @@ pub trait AgentWorkLocalActionPolicy: Send {
     /// A page-state wall the person must pass first, such as a sign-in form.
     fn human_wall(&self, _: &SemanticObservation) -> Option<AgentBrowserHumanReason> {
         None
+    }
+
+    /// Classifies an access wall that should end the read without interaction.
+    fn read_block(&self, _: &SemanticObservation) -> Option<WorkReadFailure> {
+        None
+    }
+
+    /// Whether this task can ask the person to take over an access wall.
+    fn allows_access_handoff(&self) -> bool {
+        true
     }
 
     /// The page shows no sign-in form: signing in is optional on it.
@@ -247,6 +266,13 @@ impl AgentWorkTask for AgentWorkDiscoveryTask {
             .and_then(|policy| policy.consent_dismissal(observation))
     }
 
+    fn consent_controls(&self, look: &SemanticObservation) -> crate::ConsentControls {
+        self.local_actions
+            .as_ref()
+            .map(|p| p.consent_controls(look))
+            .unwrap_or_default()
+    }
+
     fn consent_suspected(&self, observation: &SemanticObservation) -> bool {
         self.local_actions
             .as_ref()
@@ -259,7 +285,7 @@ impl AgentWorkTask for AgentWorkDiscoveryTask {
             .and_then(|policy| policy.overlay_dismissal(observation))
     }
 
-    fn consent_pressing(&self, pressing: bool) {
+    fn consent_pressing(&self, pressing: Option<SemanticReferenceId>) {
         if let Some(policy) = self.local_actions.as_ref() {
             policy.consent_pressing(pressing);
         }
@@ -279,6 +305,18 @@ impl AgentWorkTask for AgentWorkDiscoveryTask {
             .as_ref()
             .and_then(|policy| policy.human_wall(observation))
     }
+    fn read_block(&self, observation: &SemanticObservation) -> Option<WorkReadFailure> {
+        self.local_actions
+            .as_ref()
+            .and_then(|policy| policy.read_block(observation))
+    }
+
+    fn allows_access_handoff(&self) -> bool {
+        self.local_actions
+            .as_ref()
+            .is_none_or(|policy| policy.allows_access_handoff())
+    }
+
     fn sign_in_optional(&self, observation: &SemanticObservation) -> bool {
         self.local_actions
             .as_ref()

@@ -159,7 +159,7 @@ impl ResolverSlots {
 
     fn reserve(self: &Arc<Self>) -> Result<ResolverPermit, std::io::Error> {
         self.used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 (used < self.maximum).then(|| used + 1)
             })
             .map_err(|_| {

@@ -11,8 +11,12 @@ use crate::work_runtime::{WorkAttemptProbe, WorkCancelCause};
 
 /// How long a question or a proposed change waits for the person before the
 /// run stops on it; the next request answers it.
-pub(crate) const WAIT_PATIENCE: Duration = Duration::from_secs(30 * 60);
+pub(crate) const WAIT_PATIENCE: Duration = zephium_core::work::runtime::WORK_HUMAN_WAIT;
 const MAX_UNREADABLE_POLLS: u8 = 12;
+pub(super) const MAX_TURNS: u8 = 16;
+/// Model calls the run's parts share; the lead's turns are its own.
+pub(super) const HELPER_CALLS: u8 = 24;
+use crate::work_agent::PageBudget;
 pub(crate) const MAX_SOURCES: usize = 160;
 /// The address question's option words; the frame sends them back as given.
 const ADDRESS_OPEN: &str = "Open";
@@ -63,6 +67,7 @@ struct State {
     /// Sites the person named in the request or while it ran, and sites they
     /// let the run open addresses on.
     trusted_sites: Vec<String>,
+    private_query_input: bool,
     /// The person's own words: the request and what they added while it ran.
     said: String,
     /// What the person asked the run to create or change in their own
@@ -77,6 +82,9 @@ struct State {
     stopped: Option<WorkCancelCause>,
     unreadable: u8,
     /// Page reads this run asked for, and those that read their page.
+    skipped_pages: Vec<String>,
+    model_calls: u8,
+    helper_calls: u8,
     pages_tried: u16,
     pages_read: u16,
     /// Read batches in flight, by the order they began.
@@ -85,6 +93,9 @@ struct State {
 }
 
 pub(crate) struct LeadRun {
+    task: Mutex<super::task::Task>,
+    pub page_budget: crate::work_agent::PageBudget,
+    pub computer: bool,
     pub records: Mutex<super::records::Records>,
     pub blocks: super::blocks::BlockScope,
     /// One native choose-folder handoff per run; siblings share its outcome.
@@ -92,6 +103,7 @@ pub(crate) struct LeadRun {
     pub probe: WorkAttemptProbe,
     pub handle: crate::Handle,
     pub profile: ProfileId,
+    pub site_continuation: Option<crate::work_sites::SiteContinuation>,
     pub grant: WorkAgentGrantV1,
     /// Folders this run may read, the request's own first; a folder the
     /// person allows mid-run joins them.
@@ -142,6 +154,7 @@ impl Drop for Waiting<'_> {
 impl LeadRun {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
+        objective: &str,
         probe: WorkAttemptProbe,
         handle: crate::Handle,
         profile: ProfileId,
@@ -152,12 +165,20 @@ impl LeadRun {
         diagnostic: Option<fn(super::WorkLeadDiagnostic)>,
     ) -> Self {
         Self {
+            task: Mutex::new(super::task::Task::new(
+                objective,
+                limits,
+                grant.skill.as_deref() == Some("compare-and-choose"),
+            )),
+            page_budget: PageBudget::new(PageBudget::MAX_PAGES),
+            computer: true,
             records: Mutex::new(super::records::Records::default()),
             blocks: super::blocks::BlockScope::default(),
             folder_picker: tokio::sync::Mutex::new(None),
             probe,
             handle,
             profile,
+            site_continuation: None,
             grant,
             folders: Mutex::new({
                 let mut folders = Folders {
@@ -178,6 +199,7 @@ impl LeadRun {
                 allowed: Vec::new(),
                 private: false,
                 trusted_sites: Vec::new(),
+                private_query_input: false,
                 said: String::new(),
                 asked_saves: None,
                 entries: Vec::new(),
@@ -185,6 +207,9 @@ impl LeadRun {
                 waiting_since: None,
                 stopped: None,
                 unreadable: 0,
+                skipped_pages: Vec::new(),
+                model_calls: 0,
+                helper_calls: 0,
                 pages_tried: 0,
                 pages_read: 0,
                 reads_next: 0,
@@ -257,6 +282,12 @@ impl LeadRun {
             .find(|(known, _)| known == site)
             .map(|(_, answer)| *answer)
     }
+    pub(super) fn task(&self) -> MutexGuard<'_, super::task::Task> {
+        self.task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state
             .lock()
@@ -288,6 +319,58 @@ impl LeadRun {
         if let Some(diagnostic) = self.diagnostic {
             diagnostic(event);
         }
+    }
+
+    pub(super) fn take_model_call(&self, lead: bool) -> bool {
+        let mut state = self.state();
+        let (calls, limit) = if lead {
+            (&mut state.model_calls, MAX_TURNS)
+        } else {
+            (&mut state.helper_calls, HELPER_CALLS)
+        };
+        if *calls >= limit {
+            return false;
+        }
+        *calls += 1;
+        true
+    }
+
+    /// Model calls a part may still take before the parts' shared cap.
+    pub(super) fn helper_calls_left(&self) -> u8 {
+        HELPER_CALLS.saturating_sub(self.state().helper_calls)
+    }
+
+    /// Turns the lead still has before its closing ones: a part started
+    /// later than this could not be read and used.
+    pub(super) fn lead_turns_left(&self) -> u8 {
+        (MAX_TURNS - 2).saturating_sub(self.state().model_calls)
+    }
+
+    pub(super) fn calls_exhausted(&self) -> bool {
+        self.state().model_calls >= MAX_TURNS
+    }
+
+    pub(super) fn final_turns(&self) -> bool {
+        self.state().model_calls >= MAX_TURNS - 2
+    }
+
+    pub(super) fn skip_page(&self, url: &str) {
+        let mut state = self.state();
+        if state.skipped_pages.len() < PageBudget::MAX_PAGES
+            && !state.skipped_pages.iter().any(|p| p == url)
+        {
+            state.skipped_pages.push(url.to_owned());
+        }
+    }
+    pub(super) fn skip_admission(&self, url: &str) -> bool {
+        crate::work_agent::walls::address_reason(url)
+            == Some(zephium_agentic::WorkReadFailure::Challenge)
+            || self.state().skipped_pages.iter().any(|p| p == url)
+    }
+
+    pub(super) fn skipped(&self, url: &str) -> bool {
+        crate::work_agent::walls::address(url)
+            || self.state().skipped_pages.iter().any(|p| p == url)
     }
 
     pub(crate) fn next_turn(&self) -> u8 {
@@ -419,9 +502,12 @@ impl LeadRun {
     }
     pub(crate) async fn begin(
         &self,
-        step: WorkStepFact,
+        mut step: WorkStepFact,
         artifacts: Vec<WorkArtifactV1>,
     ) -> Result<WorkStepId, WorkError> {
+        if let Some(purpose) = self.task().step_purpose(&step.kind) {
+            step.local.get_or_insert_with(Default::default).purpose = Some(purpose);
+        }
         let id = step.id;
         self.probe
             .commit_step(WorkRuntimeUpdate::BeginStep {
@@ -483,6 +569,9 @@ impl LeadRun {
             .map(|_| ())
     }
     pub(crate) async fn input(&self, input: WorkInputFactV1) {
+        if input.kind != WorkInputKindV1::Skill {
+            self.state().private_query_input = true;
+        }
         if reads_private(input.kind) {
             self.mark_private();
         }
@@ -531,6 +620,38 @@ impl LeadRun {
         part: Option<WorkPartId>,
         local: Option<WorkLocalStepV1>,
     ) -> Result<Option<String>, WorkError> {
+        self.wait_for_answer(purpose, prompt, options, part, local, false)
+            .await
+    }
+    /// The lead's own question: nobody answering in time lets the run go
+    /// on deciding for itself instead of stopping it.
+    pub(crate) async fn question(
+        &self,
+        prompt: String,
+        options: Vec<String>,
+    ) -> Result<Option<String>, WorkError> {
+        self.wait_for_answer(
+            WorkAskPurposeV1::Question,
+            prompt,
+            options,
+            None,
+            None,
+            true,
+        )
+        .await
+    }
+    pub(super) fn has_sources(&self) -> bool {
+        !self.state().sources.is_empty()
+    }
+    async fn wait_for_answer(
+        &self,
+        purpose: WorkAskPurposeV1,
+        prompt: String,
+        options: Vec<String>,
+        part: Option<WorkPartId>,
+        local: Option<WorkLocalStepV1>,
+        go_on: bool,
+    ) -> Result<Option<String>, WorkError> {
         self.activity(WorkActivityV1::WaitingForHuman);
         let mut step = self.step(
             WorkStepKindV1::Ask {
@@ -555,6 +676,10 @@ impl LeadRun {
                 .iter()
                 .find(|s| s.id == id)
                 .ok_or(WorkError::NotFound)?;
+            if asked.ask_declined() {
+                drop(waiting);
+                return Ok(None);
+            }
             if asked.status == WorkStepStatus::Succeeded {
                 drop(waiting);
                 return Ok(match &asked.kind {
@@ -563,15 +688,15 @@ impl LeadRun {
                 });
             }
             let expired = since.elapsed() >= WAIT_PATIENCE;
-            if expired {
+            if expired && !go_on {
                 self.suspend().await;
             }
             if expired || self.cancelled().await {
                 drop(waiting);
-                let note = if expired {
-                    "Waiting for your answer"
-                } else {
-                    self.stop_note()
+                let note = match (expired, go_on) {
+                    (true, true) => "Decided without an answer",
+                    (true, false) => "Waiting for your answer",
+                    _ => self.stop_note(),
                 };
                 self.settle(id, WorkStepStatus::Cancelled, None, Some(note.into()), None)
                     .await?;
@@ -717,11 +842,41 @@ impl LeadRun {
             .collect()
     }
 
+    pub(super) fn cited_source_count<'a>(
+        &self,
+        links: impl Iterator<Item = &'a WorkEvidenceLink>,
+    ) -> usize {
+        let state = self.state();
+        let mut pages = std::collections::BTreeSet::new();
+        let mut other = std::collections::BTreeSet::new();
+        for link in links {
+            match state
+                .sources
+                .iter()
+                .find(|s| s.link == *link)
+                .and_then(|s| s.url.as_deref())
+            {
+                Some(url) => {
+                    pages.insert(url);
+                }
+                None => {
+                    other.insert((link.extraction_id, link.source_id));
+                }
+            }
+        }
+        pages.len() + other.len()
+    }
     pub(crate) fn source(&self, key: &str) -> Option<LeadSource> {
-        self.state()
+        let state = self.state();
+        state
             .sources
             .iter()
-            .find(|s| s.key == key.trim())
+            .find(|source| {
+                source.key == key.trim()
+                    && !source.url.as_ref().is_some_and(|url| {
+                        state.skipped_pages.contains(url) || crate::work_agent::walls::address(url)
+                    })
+            })
             .cloned()
     }
     /// A registered source whose page has this URL, for `web_fetch`.
@@ -849,6 +1004,10 @@ impl LeadRun {
     pub(crate) fn no_page_read(&self) -> bool {
         let state = self.state();
         state.pages_tried > 0 && state.pages_read == 0
+    }
+    pub(crate) fn permits_public_query(&self, query: &str) -> bool {
+        let private = self.is_private() || self.state().private_query_input || self.grant.private;
+        crate::work_agent::public_query_allowed(query, &self.said(), private)
     }
     pub(crate) fn is_private(&self) -> bool {
         let private = self.state().private;

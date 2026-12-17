@@ -189,14 +189,14 @@ fn history_search_returns_titles_and_addresses_only() {
         .unwrap()
         .execute_batch(&format!(
             "INSERT INTO history(url, title, visited_at) VALUES
-             ('https://www.google.com/travel/flights?q=WAW-SFO', 'Flights from Warsaw to San Francisco', {now}),
+             ('https://www.google.com/travel/flights?q=DUB-BOS', 'Flights from Dublin to Boston', {now}),
              ('https://news.ycombinator.com/', 'Hacker News', {now})"
         ))
         .unwrap();
     let WorkPersonalReply::History(hits) = call(
         &mut hub,
         WorkPersonalRequest::SearchHistory {
-            query: "flights warsaw".into(),
+            query: "flights dublin".into(),
             limit: 5,
         },
     )
@@ -204,7 +204,7 @@ fn history_search_returns_titles_and_addresses_only() {
         panic!()
     };
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].title, "Flights from Warsaw to San Francisco");
+    assert_eq!(hits[0].title, "Flights from Dublin to Boston");
 }
 
 #[test]

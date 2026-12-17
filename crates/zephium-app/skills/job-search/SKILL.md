@@ -6,7 +6,7 @@ tools: [ask, start_part, web_search, create, finish]
 # Job search
 
 ## First
-- Know the role, level, place or remote, and anything that rules a job out. Ask only what is missing, in one ask with options.
+- Know the role, level, place or remote, and anything that rules a job out. Ask only what is missing, in one ask before any part, with two to four short options (the app adds "Decide for me").
 
 ## Parts
 - **Boards** — browser part on the board or career pages that fit (the company's own careers page, its Ashby, Greenhouse or Lever board, LinkedIn Jobs when the person is signed in): records for title, company, location, salary when shown, url.

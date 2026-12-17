@@ -197,7 +197,115 @@ enum LookupFailureAction {
     Fail,
 }
 
+pub const RULE_HELPER: &str = "--compile-rule-list";
+static USE_HELPER: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// Opt in only in executables that dispatch RULE_HELPER before starting the UI.
+pub fn use_rule_helper() {
+    let _ = USE_HELPER.set(());
+}
+
+fn run_helper(cache: &Path, text: &str) -> bool {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Ok(mut child) = Command::new(exe)
+        .arg(RULE_HELPER)
+        .env("ZEPHIUM_RULE_CACHE", cache)
+        .stdin(Stdio::piped())
+        .spawn()
+    else {
+        return false;
+    };
+    let sent = child
+        .stdin
+        .take()
+        .is_some_and(|mut pipe| pipe.write_all(text.as_bytes()).is_ok());
+    child.wait().is_ok_and(|s| s.success()) && sent
+}
+
+/// The child derives the identifier from the bytes, never from an argument.
+pub fn compile_piped_rules() -> bool {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    use zephium_core::blocker::{MAX_DECLARATIVE_RULE_BYTES, WEBKIT_ARTIFACT_FORMAT_VERSION};
+    let Some(cache) = std::env::var_os("ZEPHIUM_RULE_CACHE") else {
+        return false;
+    };
+    // The parent has already created and restricted this store.
+    let cache = Path::new(&cache);
+    if !cache.ends_with("web-content/content-rules")
+        || cache.canonicalize().as_deref().ok() != Some(cache)
+        || !cache.is_dir()
+    {
+        return false;
+    }
+    let mut text = String::new();
+    if std::io::stdin()
+        .take(MAX_DECLARATIVE_RULE_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .is_err()
+        || text.is_empty()
+        || text.len() > MAX_DECLARATIVE_RULE_BYTES
+    {
+        return false;
+    }
+    let digest = Sha256::new()
+        .chain_update(b"zephium-webkit-content-rules")
+        .chain_update(WEBKIT_ARTIFACT_FORMAT_VERSION.to_be_bytes())
+        .chain_update(text.as_bytes())
+        .finalize();
+    prepare(cache, Arc::new(Arc::<str>::from(text)), digest.into())
+}
+
+pub fn prepare_rule_list(root: &Path, rules: &zephium_core::blocker::ContentRules) -> bool {
+    use zephium_core::blocker::ContentRulesPayload;
+    let ContentRulesPayload::Declarative {
+        encoded,
+        artifact_digest,
+        ..
+    } = rules.payload()
+    else {
+        return false;
+    };
+    let Ok(root) = crate::erasure::canonical_owned_root(root) else {
+        return false;
+    };
+    let Ok(cache) = crate::erasure::canonical_owned_root(&root.join("content-rules")) else {
+        return false;
+    };
+    prepare(&cache, encoded.clone(), *artifact_digest.as_bytes())
+}
+
+fn prepare(
+    cache: &Path,
+    encoded: Arc<dyn zephium_core::blocker::DeclarativeRuleText>,
+    digest: [u8; 32],
+) -> bool {
+    use objc2_foundation::{NSDate, NSRunLoop};
+    if MainThreadMarker::new().is_none() || USE_HELPER.get().is_some() {
+        return false;
+    }
+    let result = Rc::new(Cell::new(None));
+    let out = result.clone();
+    let _pending = compile(cache, encoded, digest, move |policy| {
+        out.set(Some(policy.is_ok()))
+    });
+    let started = std::time::Instant::now();
+    while result.get().is_none() && started.elapsed() < std::time::Duration::from_secs(50) {
+        objc2::rc::autoreleasepool(|_| {
+            NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.01))
+        });
+    }
+    result.get() == Some(true)
+}
+
 struct CompilationContext<F> {
+    helper_cache: Option<std::path::PathBuf>,
     store: Cell<Option<Retained<WKContentRuleListStore>>>,
     identifier: Arc<str>,
     native_identifier: Cell<Option<Retained<NSString>>>,
@@ -472,6 +580,7 @@ pub(crate) fn compile(
     };
     let identifier: Arc<str> = rule_identifier(artifact_digest).into();
     let context = Rc::new(CompilationContext {
+        helper_cache: USE_HELPER.get().map(|_| cache.into()),
         store: Cell::new(Some(store)),
         native_identifier: Cell::new(Some(NSString::from_str(&identifier))),
         identifier,
@@ -481,13 +590,19 @@ pub(crate) fn compile(
         cancelled,
         done: Cell::new(Some(done)),
     });
-    let Some(store) = clone_cell_value(&context.store) else {
-        context.finish(Err(ContentRuleApplyFailure::NativeCompilation));
-        return cancellation;
-    };
-    let Some(native_identifier) = clone_cell_value(&context.native_identifier) else {
-        context.finish(Err(ContentRuleApplyFailure::NativeCompilation));
-        return cancellation;
+    lookup_list(context);
+    cancellation
+}
+
+fn lookup_list<F>(context: Rc<CompilationContext<F>>)
+where
+    F: FnOnce(Result<NativeContentPolicy, ContentRuleApplyFailure>) + 'static,
+{
+    let (Some(store), Some(native_identifier)) = (
+        clone_cell_value(&context.store),
+        clone_cell_value(&context.native_identifier),
+    ) else {
+        return context.finish(Err(ContentRuleApplyFailure::NativeCompilation));
     };
     let context_for_lookup = context.clone();
     let lookup = RcBlock::new(
@@ -508,7 +623,6 @@ pub(crate) fn compile(
             Some(&lookup),
         );
     }
-    cancellation
 }
 
 fn handle_lookup_result<F>(
@@ -538,6 +652,11 @@ fn handle_lookup_result<F>(
         return;
     }
 
+    // A successful child must leave a readable, matching list. Never retry
+    // compilation in this process, even on a second miss.
+    if context.helper_cache.is_some() && clone_cell_value(&context.encoded).is_none() {
+        return context.finish(Err(ContentRuleApplyFailure::NativeCompilation));
+    }
     match classify_lookup_failure(error) {
         LookupFailureAction::CompileAfterMiss => {
             if transition_phase(
@@ -635,11 +754,44 @@ where
     };
     // A cached artifact reads, re-checks and validates tens of megabytes
     // before it can be compiled; none of that may hold the main thread.
+    let cache = context.helper_cache.clone();
     let resume = MainThreadBound::new(context, mtm);
     DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(
         DispatchQoS::UserInitiated,
     ))
     .exec_async(move || {
+        if let Some(cache) = cache {
+            let result = encoded
+                .load()
+                .ok_or(ContentRuleApplyFailure::InvalidArtifact)
+                .and_then(|text| {
+                    run_helper(&cache, &text)
+                        .then_some(())
+                        .ok_or(ContentRuleApplyFailure::NativeCompilation)
+                });
+            drop(encoded);
+            DispatchQueue::main().exec_async(move || {
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return;
+                };
+                let context = resume.into_inner(mtm);
+                match result {
+                    Ok(())
+                        if !context.cancelled.get()
+                            && transition_phase(
+                                &context.phase,
+                                CompilationPhase::Compiling,
+                                CompilationPhase::LookingUp,
+                            ) =>
+                    {
+                        lookup_list(context)
+                    }
+                    Ok(()) => context.finish(Err(ContentRuleApplyFailure::NativeCompilation)),
+                    Err(e) => context.finish(Err(e)),
+                }
+            });
+            return;
+        }
         let text = encoded
             .load()
             .map(|text| ImmutableText(NSString::from_str(&text)));
@@ -1019,8 +1171,8 @@ mod tests {
         );
         assert_eq!(
             compiler.matches(".cancelled.get()").count(),
-            4,
-            "timeout must stop lookup, stale-removal, text loading and compilation callbacks"
+            5,
+            "timeout must stop lookup, stale-removal, helper completion, text loading and compilation callbacks"
         );
         let finish = production
             .find("fn finish(&self, result:")

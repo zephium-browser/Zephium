@@ -13,6 +13,50 @@
     deny(clippy::panic, clippy::unreachable, clippy::unwrap_used)
 )]
 
+/// How the controller chose an observed consent control.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ConsentChoice {
+    /// An exact refusal label.
+    RefuseByList,
+    /// A refusal or necessary-only word form.
+    RefuseByStem,
+    /// A scoped model selection admitted by the task.
+    RefuseByModel,
+    /// Open privacy settings.
+    Settings,
+    /// Close an informational notice.
+    Acknowledge,
+}
+
+/// Controls belonging to the observed consent notice.
+#[derive(Default)]
+pub struct ConsentControls {
+    /// Preferred deterministic action, with refusal ordered before alternatives.
+    pub preferred: Option<(ConsentChoice, zephium_agentic::SemanticReferenceId)>,
+    /// Safe acknowledgement after the settings screen has already been opened.
+    pub acknowledge: Option<zephium_agentic::SemanticReferenceId>,
+    /// Public buttons offered for interpretation.
+    pub buttons: Vec<zephium_agentic::SemanticReferenceId>,
+    /// Subset eligible for a model-selected refusal.
+    pub eligible: Vec<zephium_agentic::SemanticReferenceId>,
+}
+
+impl ConsentControls {
+    /// Applies the native veto before considering settings or acknowledgement.
+    pub fn select(
+        &self,
+        pick: Option<zephium_agentic::SemanticReferenceId>,
+    ) -> Option<(ConsentChoice, zephium_agentic::SemanticReferenceId)> {
+        self.preferred
+            .filter(|(how, _)| *how <= ConsentChoice::RefuseByStem)
+            .or_else(|| {
+                pick.filter(|id| self.eligible.contains(id))
+                    .map(|id| (ConsentChoice::RefuseByModel, id))
+            })
+            .or(self.preferred)
+    }
+}
+
 /// Where the last contract refusal was raised: a source location, never
 /// page or model content, so a failed page task can name its cause.
 static CONTRACT_SITE: std::sync::Mutex<&'static str> = std::sync::Mutex::new("");
@@ -28,19 +72,23 @@ pub fn mark_contract_site(site: &'static str) {
 }
 
 /// `AgentWorkFailure::Contract`, remembering where it was raised.
+#[cfg(feature = "provider-transport")]
 macro_rules! contract {
     () => {{
         $crate::mark_contract_site(concat!(file!(), ":", line!()));
         $crate::AgentWorkFailure::Contract
     }};
 }
+#[cfg(feature = "provider-transport")]
 pub(crate) use contract;
+#[cfg(feature = "provider-transport")]
 macro_rules! continuation {
     () => {{
         $crate::mark_contract_site(concat!(file!(), ":", line!()));
         $crate::AgentBrowserProviderError::Continuation
     }};
 }
+#[cfg(feature = "provider-transport")]
 pub(crate) use continuation;
 
 #[cfg(all(feature = "probe-harness", not(debug_assertions)))]
@@ -51,6 +99,11 @@ mod terra;
 
 #[cfg(feature = "provider-transport")]
 mod action;
+
+#[cfg(feature = "provider-transport")]
+mod scoped_action;
+#[cfg(feature = "provider-transport")]
+pub use scoped_action::ScopedBrowserAction;
 
 #[cfg(feature = "provider-transport")]
 mod work_reinspection;

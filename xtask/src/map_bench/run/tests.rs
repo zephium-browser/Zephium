@@ -27,7 +27,7 @@ fn query(id: &str, fields: &str) -> CorpusQuery {
 fn place(id: &str) -> CorpusQuery {
     query(
         id,
-        "kind='place'\nsite='example.com'\nwant=['example.com/docs']\nslice='founder'",
+        "kind='place'\nsite='example.com'\nwant=['example.com/docs']\nslice='sample'",
     )
 }
 
@@ -638,7 +638,7 @@ fn report_matches_golden_and_hides_private_inputs() {
 | instant | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
 | place | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
 | Slice (unsliced) | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
-| Slice founder | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| Slice sample | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
 
 | Metric | Samples | p50 | p90 | Max |
 | --- | ---: | ---: | ---: | ---: |

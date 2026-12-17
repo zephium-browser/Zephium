@@ -281,6 +281,7 @@ impl Hub {
                         title: title.unwrap_or_default(),
                         zoom,
                         last_active_ms: None,
+                        desk: None,
                     },
                     _ => {
                         return Err(invalid_data("compatibility item has an invalid kind"));

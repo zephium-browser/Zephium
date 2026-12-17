@@ -1028,6 +1028,7 @@
 
   function recipe(encoded) {
     if (typeof encoded !== "string") return "E";
+    if (encoded.startsWith("Q1:workflow:")) return workflowRecipe(parse(encoded.slice(12)));
     if (encoded === "Q1:touched") return wasTouched();
     if (encoded === "Q1:selection") return selection();
     if (encoded === "Q1:outline") return outline();

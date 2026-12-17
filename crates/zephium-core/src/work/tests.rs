@@ -902,6 +902,8 @@ fn agent_executions_commit_steps_incrementally_and_finish_explicitly() {
         4,
         2,
         WorkStepKindV1::Finish {
+            budget_ended: false,
+            answered: false,
             followups: vec![],
             title: None,
         },
@@ -911,6 +913,18 @@ fn agent_executions_commit_steps_incrementally_and_finish_explicitly() {
     fact.attempts[0].usage = Some(usage);
     fact.status = WorkExecutionStatus::NeedsReview;
     fact.validate(&plan, revision).unwrap();
+    let mut legacy = serde_json::to_value(&fact).unwrap();
+    let finish = legacy["steps"].as_array_mut().unwrap().last_mut().unwrap();
+    assert!(finish["kind"].get("answered").is_none());
+    let restored: WorkExecutionFact = serde_json::from_value(legacy).unwrap();
+    restored.validate(&plan, revision).unwrap();
+    assert!(restored.needs_review());
+    let mut no_reply = fact.clone();
+    if let WorkStepKindV1::Finish { answered, .. } = &mut no_reply.steps.last_mut().unwrap().kind {
+        *answered = true;
+    }
+    no_reply.status = WorkExecutionStatus::Completed;
+    assert!(no_reply.validate(&plan, revision).is_err());
     // Finishing the answer must not make later cancellation or failed
     // settlement impossible; the published artifacts remain available.
     for (attempt_status, execution_status) in [
@@ -1380,6 +1394,8 @@ fn person_steps_settle_at_once_and_followups_ride_only_on_finish() {
     let finish = |followups: Vec<&str>| {
         step(
             WorkStepKindV1::Finish {
+                budget_ended: false,
+                answered: false,
                 followups: followups.into_iter().map(String::from).collect(),
                 title: None,
             },
@@ -2290,6 +2306,7 @@ fn stored_origin_grants_still_load_and_session_pages_carry_their_badge() {
             Box::new(WorkPageAccountV1 {
                 host: host.into(),
                 badge: true,
+                task_only: false,
             })
         }),
     };

@@ -6,9 +6,12 @@ use super::*;
 pub enum AgentProviderNavigationRefusalReason {
     /// The target is not a public link in the current observation.
     Unobserved,
-    /// The target is outside the task's scope: another site, or an in-page
-    /// address only the page's own controls reach.
+    /// The destination falls outside the admitted site, scheme or port.
     OutsideScope,
+    /// A same-site in-page fragment.
+    Fragment,
+    /// Same-site URL rejected by the document or path policy.
+    AddressPolicy,
     /// The target is the document already open.
     AlreadyHere,
     /// The target was opened as often as the scope allows.
@@ -104,7 +107,13 @@ impl AgentProviderNavigationRefusal {
             ),
             AgentProviderNavigationRefusalReason::OutsideScope => (
                 "navigation_outside_task",
-                "No navigation occurred. That address is outside what this page task may open: another site, or an in-page address (with #) that only the page's own controls reach. Use the page's own controls instead (its links, tabs, sidebar or search box), or work on the current document. All original budgets remain in force.",
+                "No navigation occurred. The destination is outside the permitted site, scheme or port. Do not retry it. Use the page's own controls instead (its links, tabs, sidebar or search box), or work on the current document. All original budgets remain in force.",
+            ),
+            AgentProviderNavigationRefusalReason::Fragment => (
+                "in_page_fragment", "This is an in-page fragment. No navigation occurred. Use the visible control or read its section on the current page. Do not retry the address.",
+            ),
+            AgentProviderNavigationRefusalReason::AddressPolicy => (
+                "address_policy", "The public document policy rejected this address or path before dispatch. Do not retry or rewrite it. Extract from this page or choose an admitted observed link.",
             ),
             AgentProviderNavigationRefusalReason::AlreadyHere => (
                 "already_on_document",

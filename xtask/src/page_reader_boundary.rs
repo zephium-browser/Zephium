@@ -22,7 +22,10 @@ const PERSON: &str = "crates/zephium-agentic/src/semantic_person.rs";
 const EFFECT: &str = "crates/zephium-agentic/src/agent_policy/effect.rs";
 /// The only places a person-directed step may be prepared.
 const PERSON_USERS: [&str; 1] = ["crates/zephium-engine/src/page_reader.rs"];
-const SHIPPING_MANIFESTS: [&str; 2] = ["desktop/Cargo.toml", "crates/zephium-app/Cargo.toml"];
+const SHIPPING_MANIFESTS: [&str; 2] = [
+    "crates/zephium-host/Cargo.toml",
+    "crates/zephium-app/Cargo.toml",
+];
 const MAX_BOOTSTRAP_BYTES: usize = 1_024;
 
 const NATIVE_HEADER: [&str; 4] = [
@@ -547,7 +550,7 @@ fn check_person_seam(person: &str, effect: &str, repository: &Path) -> Result<()
     {
         return Err("person-directed authority drifted".to_owned());
     }
-    for root in ["crates", "desktop/src"] {
+    for root in ["crates"] {
         for path in sources(&repository.join(root))? {
             let text = std::fs::read_to_string(&path)
                 .map_err(|error| format!("cannot read {}: {error}", path.display()))?;

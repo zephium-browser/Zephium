@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+zephium-agents = { workspace = true, features = ["ipc-types"] }
 zephium-core = { workspace = true, features = ["ipc-types"] }
 serde.workspace = true
 specta.workspace = true

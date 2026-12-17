@@ -11,6 +11,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fmt, sync::Arc};
 use zephium_core::ids::ProfileId;
 
+pub(crate) const MAX_ARCHIVED_SOURCES: usize = 128;
+pub(crate) const MAX_ARCHIVED_SOURCE_BYTES: usize = 32 * 1024;
+
 /// Small result bodies remain transactional; large artifacts need a blob vault.
 pub const MAX_AGENT_WORK_ARTIFACT_BYTES: usize = 256 * 1024;
 /// Explicit storage pressure never silently evicts results or recovery facts.
@@ -612,7 +615,7 @@ impl ArchivedDocument {
             || self.observation == 0
             || self.generation == 0
             || self.fields.len() > MAX_SEMANTIC_EXTRACTION_FIELDS
-            || self.sources.len() > 128
+            || self.sources.len() > MAX_ARCHIVED_SOURCES
             || self.sources.windows(2).any(|pair| pair[0].id >= pair[1].id)
         {
             return Err(invalid);
@@ -729,7 +732,7 @@ impl ArchivedDocument {
                 _ => return Err(invalid),
             }
         }
-        if source_bytes > 32 * 1024 {
+        if source_bytes > MAX_ARCHIVED_SOURCE_BYTES {
             return Err(AgentWorkJournalError::Capacity);
         }
         let (mut text_bytes, mut edges, mut values) = (0, 0, 0);

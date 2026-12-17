@@ -809,6 +809,9 @@ impl SemanticActionQualificationError {
                 crate::SemanticActionBindingError::BudgetExhausted => "binding_budget_exhausted",
                 crate::SemanticActionBindingError::DispatchRejected => "binding_dispatch_rejected",
                 crate::SemanticActionBindingError::Unverified => "binding_unverified",
+                crate::SemanticActionBindingError::FillValueMismatch => {
+                    "binding_fill_value_mismatch"
+                }
                 crate::SemanticActionBindingError::TargetCovered => "binding_target_covered",
                 crate::SemanticActionBindingError::OutcomeUnknown => "binding_outcome_unknown",
                 crate::SemanticActionBindingError::WrongRecipient => "binding_wrong_recipient",

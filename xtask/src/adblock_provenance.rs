@@ -842,7 +842,7 @@ fn validate_zephium_feature_manifests(repository: &Path, root: &toml::Table) -> 
     validate_blocker_fuzz_manifest(repository)?;
 
     let desktop = parse_table(
-        &read_text(&repository.join("desktop/Cargo.toml"))?,
+        &read_text(&repository.join("crates/zephium-host/Cargo.toml"))?,
         "desktop Cargo.toml",
     )?;
     for kind in ["dependencies", "build-dependencies", "dev-dependencies"] {
@@ -874,11 +874,8 @@ fn validate_zephium_feature_manifests(repository: &Path, root: &toml::Table) -> 
     require_bool(service, "workspace", true)?;
     require_string_array(service, "features", &["official-https"])?;
     let targets = require_table(&desktop, "target")?;
-    let reviewed_targets = BTreeSet::from([
-        "cfg(target_os = \"windows\")",
-        "cfg(all(unix, not(target_os = \"macos\")))",
-        "cfg(target_os = \"macos\")",
-    ]);
+    let reviewed_targets =
+        BTreeSet::from(["cfg(target_os = \"windows\")", "cfg(target_os = \"macos\")"]);
     for (target, target_table) in targets {
         let target_table = target_table
             .as_table()
@@ -911,10 +908,6 @@ fn validate_zephium_feature_manifests(repository: &Path, root: &toml::Table) -> 
         (
             "cfg(target_os = \"windows\")",
             ["runtime", "runtime-exact"].as_slice(),
-        ),
-        (
-            "cfg(all(unix, not(target_os = \"macos\")))",
-            ["webkit"].as_slice(),
         ),
         // The runtime matcher judges each page and frame against the badware
         // list before it loads; WebKit applies the network rules.
@@ -1163,7 +1156,7 @@ fn validate_update_transport_manifest(repository: &Path) -> Result<(), String> {
         &["default-features", "features", "version"],
         "zephium-update-transport futures-util dependency",
     )?;
-    require_string(futures, "version", "=0.3.32")?;
+    require_string(futures, "version", "=0.3.34")?;
     require_bool(futures, "default-features", false)?;
     require_string_array(futures, "features", &["std"])?;
     let reqwest = require_dependency_table(dependencies, "reqwest")?;
@@ -2073,7 +2066,7 @@ fn verify_lock_alignment(repository: &Path) -> Result<(), String> {
 }
 
 fn verify_desktop_feature_graphs(repository: &Path) -> Result<(), String> {
-    const TARGETS: [(&str, &[&str], &[&str]); 4] = [
+    const TARGETS: [(&str, &[&str], &[&str]); 3] = [
         (
             "x86_64-pc-windows-msvc",
             &["runtime", "runtime-exact"],
@@ -2112,19 +2105,6 @@ fn verify_desktop_feature_graphs(repository: &Path) -> Result<(), String> {
                 "selectors",
             ],
         ),
-        (
-            "x86_64-unknown-linux-gnu",
-            &["webkit"],
-            &[
-                "content-blocking",
-                "addr",
-                "css-validation",
-                "cssparser",
-                "embedded-domain-resolver",
-                "full-regex-handling",
-                "selectors",
-            ],
-        ),
     ];
 
     for (target, blocker_features, adblock_features) in TARGETS {
@@ -2133,7 +2113,7 @@ fn verify_desktop_feature_graphs(repository: &Path) -> Result<(), String> {
             &[
                 "tree",
                 "-p",
-                "zephium-desktop",
+                "zephium-host",
                 "--locked",
                 "--offline",
                 "--target",
@@ -2820,7 +2800,7 @@ mod tests {
     #[test]
     fn feature_tree_normalizes_colored_duplicate_feature_rows() {
         let tree = parse_feature_tree(
-            "0zephium-desktop v0.1.0 (/workspace/desktop)|\n\
+            "0zephium-host v0.1.0 (/workspace/crates/zephium-host)|\n\
              1zephium-blocker v0.1.0 (/workspace/crates/zephium-blocker)|runtime\n\
              2zephium-blocker v0.1.0 (/workspace/crates/zephium-blocker)|runtime \x1b[33m\x1b[2m(*)\x1b[39m\x1b[22m\n",
         )

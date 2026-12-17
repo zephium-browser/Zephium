@@ -1176,6 +1176,11 @@ fn handed_back(
                 _ => SemanticActionBindingError::DispatchRejected,
             })
         }
+        SemanticActionFailure::FillValueMismatch => Some(if commits(effect) {
+            SemanticActionBindingError::OutcomeUnknown
+        } else {
+            SemanticActionBindingError::FillValueMismatch
+        }),
         SemanticActionFailure::NeedsHuman if rewritten => {
             Some(SemanticActionBindingError::Unverified)
         }
@@ -1256,6 +1261,14 @@ mod owned_failure_tests {
         use SemanticActionFailure as Failure;
         let send = SemanticEffectClass::Communication;
         let draft = SemanticEffectClass::LocalWrite;
+        assert_eq!(
+            handed_back(draft, Failure::FillValueMismatch, false, false),
+            Some(Reason::FillValueMismatch)
+        );
+        assert_eq!(
+            handed_back(send, Failure::FillValueMismatch, false, true),
+            Some(Reason::OutcomeUnknown)
+        );
         // A control replaced or covered right after the look: nothing ran.
         assert_eq!(
             handed_back(send, Failure::TargetChanged, false, true),

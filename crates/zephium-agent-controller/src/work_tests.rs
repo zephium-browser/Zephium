@@ -227,6 +227,32 @@ fn deferred_audit_recovery_consumes_only_original_inflight_terminal_once() {
 }
 
 #[test]
+fn first_person_check_ends_a_page_without_a_model_or_action() {
+    let _guard = lock(&SERIAL);
+    let (controller, handle) = AgentWorkController::try_new(
+        input(),
+        AgentProviderTransportConfig::STANDARD,
+        AgentProviderCredential::try_new(AgentProviderKind::OpenAiResponses, "fixture-key".into())
+            .unwrap(),
+        Arc::new(Audit(Fault::None)),
+        Box::new(Task),
+    )
+    .unwrap();
+    let (outcome, shutdown, calls, events) = drive(controller, handle, Fault::PersonWall);
+    assert!(
+        matches!(outcome,AgentWorkOutcome::ClosedUnsuccessfully(ref failure)
+        if failure.failure() == AgentWorkFailure::ReadBlocked(WorkReadFailure::Challenge)),
+        "{outcome:?}"
+    );
+    assert!(matches!(shutdown, AgentBrowserShutdownOutcome::Clean(_)));
+    assert_eq!(calls.iter().filter(|&&c| c == 3).count(), 1);
+    assert!(!events.iter().any(|event| matches!(
+        event.kind(),
+        AgentWorkEventKind::ActionActive | AgentWorkEventKind::ModelActive
+    )));
+}
+
+#[test]
 fn main_document_keeps_unadmitted_frames_explicit_without_child_native_calls() {
     struct MainTask;
     impl AgentWorkTask for MainTask {
@@ -874,6 +900,14 @@ enum Fault {
     #[cfg(feature = "probe-harness")]
     Listing,
     #[cfg(feature = "probe-harness")]
+    ConsentPage(bool),
+    #[cfg(feature = "probe-harness")]
+    ConsentFares {
+        priced: bool,
+    },
+    #[cfg(feature = "probe-harness")]
+    ConsentSettings,
+    #[cfg(feature = "probe-harness")]
     DecisionClick(bool),
     #[cfg(feature = "probe-harness")]
     DecisionRefresh,
@@ -892,6 +926,7 @@ enum Fault {
     SkeletonHydration,
     SkeletonPersistent,
     EmbeddedFrame,
+    PersonWall,
     ConstructDispatch,
     ConstructCallback,
     NavigateDispatch,
@@ -1105,7 +1140,11 @@ impl AgentBrowserPort for Port {
         #[cfg(feature = "probe-harness")]
         let third_call_generation = matches!(
             self.fault,
-            Fault::CompoundFields(_) | Fault::DecisionRefresh
+            Fault::CompoundFields(_)
+                | Fault::DecisionRefresh
+                | Fault::ConsentPage(_)
+                | Fault::ConsentFares { .. }
+                | Fault::ConsentSettings
         );
         assert_eq!(
             correlation.snapshot_generation().get(),
@@ -1131,7 +1170,43 @@ impl AgentBrowserPort for Port {
             wire
         };
         #[cfg(feature = "probe-harness")]
-        let wire = if self.fault == Fault::Listing {
+        let consent_label = {
+            let calls = lock(&self.calls);
+            match self.fault {
+                Fault::ConsentSettings => match calls.iter().filter(|&&c| c == 7).count() {
+                    0 => Some("Settings"),
+                    1 => Some("Reject all"),
+                    _ => None,
+                },
+                Fault::ConsentPage(_) | Fault::ConsentFares { .. }
+                    if self.fault == Fault::ConsentPage(false)
+                        || calls.iter().rposition(|&c| c == 7).is_none_or(|press| {
+                            calls[press + 1..].iter().filter(|&&c| c == 3).count() <= 2
+                        }) =>
+                {
+                    Some("Reject all")
+                }
+                _ => None,
+            }
+        };
+        #[cfg(feature = "probe-harness")]
+        let wire = if let Some(label) = consent_label {
+            serde_json::json!({"v":1,"i":correlation.invocation().get(),"g":correlation.snapshot_generation().get(),"c":"complete","n":[
+                {"k":1,"r":"document","fc":true},
+                {"k":2,"p":0,"r":"heading","l":1,"n":"Consent required","fc":true},
+                {"k":3,"p":0,"r":"button","n":label,"ak":2,"ff":6,"o":1,"fc":true,"b":{"x":4,"y":4,"w":100,"h":24}},
+                {"k":4,"p":0,"r":"button","n":"Accept all","ak":2,"ff":6,"o":1,"fc":true,"b":{"x":110,"y":4,"w":100,"h":24}}
+            ]}).to_string()
+        } else if let Fault::ConsentFares { priced } = self.fault {
+            listing_tests::fare_wire(
+                priced,
+                correlation.invocation().get(),
+                correlation.snapshot_generation().get(),
+            )
+        } else if matches!(
+            self.fault,
+            Fault::Listing | Fault::ConsentPage(true) | Fault::ConsentSettings
+        ) {
             listing_tests::wire(
                 correlation.invocation().get(),
                 correlation.snapshot_generation().get(),
@@ -1157,6 +1232,18 @@ impl AgentBrowserPort for Port {
                 "]}",
                 ",{\"k\":9,\"p\":0,\"r\":\"paragraph\",\"t\":\"Public detail before edit\"}]}",
             )
+        } else {
+            wire
+        };
+        let wire = if self.fault == Fault::PersonWall {
+            let mut wall: serde_json::Value = serde_json::from_str(&wire).unwrap();
+            let nodes = wall["n"].as_array_mut().unwrap();
+            nodes[1] =
+                serde_json::json!({"k":2,"p":0,"r":"heading","l":1,"n":"Verify you are human"});
+            nodes.extend(
+                (3..=97).map(|k| serde_json::json!({"k":k,"p":0,"r":"paragraph","t":"Waiting"})),
+            );
+            wall.to_string()
         } else {
             wire
         };
@@ -1429,12 +1516,16 @@ impl AgentBrowserPort for Port {
                 completion(request.fail(SemanticActionNativeFailure::TargetChanged, now));
                 return ContextDispatch::Scheduled;
             }
-            Fault::DecisionTargetChanged | Fault::ConsentReload => {
+            Fault::DecisionTargetChanged | Fault::ConsentReload | Fault::ConsentPage(false) => {
                 let now = request.requested_at();
                 completion(request.fail(SemanticActionNativeFailure::TargetChanged, now));
                 return ContextDispatch::Scheduled;
             }
-            Fault::DecisionClick(_) | Fault::Listing => {
+            Fault::DecisionClick(_)
+            | Fault::Listing
+            | Fault::ConsentPage(true)
+            | Fault::ConsentFares { .. }
+            | Fault::ConsentSettings => {
                 let now = request.requested_at();
                 let geometry = request.expected_geometry();
                 completion(request.complete(
@@ -1609,7 +1700,14 @@ fn drive_with_schedule(
     *lock(&port.control) = Some(runtime.clone());
     assert!(lock(&port.calls).is_empty());
     runtime.start_run().expect("run");
-    let wait_deadline = Instant::now() + Duration::from_secs(12);
+    let fixture_timeout = Duration::from_secs(12);
+    #[cfg(feature = "probe-harness")]
+    let fixture_timeout = if fault == Fault::ConsentPage(false) {
+        fixture_timeout + super::consent::CONSENT_RETURN_LIMIT
+    } else {
+        fixture_timeout
+    };
+    let wait_deadline = Instant::now() + fixture_timeout;
     let mut events = Vec::new();
     #[cfg(feature = "probe-harness")]
     let drain_live = drain_live
@@ -3211,6 +3309,7 @@ fn provider_fixture_with_discovery_account(
             Box::new(listing_tests::ListingTask(
                 extraction,
                 extraction_fault == ExtractionFault::ListingDenied,
+                false,
             )) as Box<dyn AgentWorkTask>
         } else {
             Box::new(
@@ -4493,16 +4592,28 @@ fn original_anonymous_read_requires_explicit_intent_and_original_account_scope_n
     ] {
         let mut original = input();
         original.context.storage = storage;
-        let mut original = original.with_work_website_data();
+        let mut original = original.with_isolated_website_data();
         original.mark_original_anonymous_read();
         assert!(original
             .retained_resource_spec()
             .unwrap()
             .anonymous_read_authority
             .is_some());
-        // An original anonymous task may use Work-memory cookies; this result
-        // proves neither cookie absence nor signed-out screenshot permission.
+        assert!(!original.retained_resource_spec().unwrap().work_website_data);
     }
+}
+
+#[test]
+fn remembered_work_data_is_separate_and_cannot_mint_anonymous_read_proof() {
+    assert!(input().with_work_website_data().is_err());
+    let mut regular = input();
+    regular.context.storage = ContextProfileStorageClass::Durable;
+    regular.context.document_policy = WorkBrowserDocumentPolicy::SiteSession;
+    let mut regular = regular.with_work_website_data().unwrap();
+    regular.mark_original_anonymous_read();
+    let spec = regular.retained_resource_spec().unwrap();
+    assert!(spec.work_website_data && spec.isolated_public);
+    assert!(spec.anonymous_read_authority.is_none());
 }
 
 #[cfg(feature = "probe-harness")]

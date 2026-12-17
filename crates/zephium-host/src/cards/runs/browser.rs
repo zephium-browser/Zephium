@@ -1,0 +1,647 @@
+use super::*;
+use page_reader::{PageActFailure, PageReadout, PageRole};
+use w::{Action, Job, ReadMode, Reading};
+use zephium_core::{
+    resources::ResourceContent,
+    work::context::{truncate, MAX_CONTEXT_ITEM_BYTES},
+};
+use zephium_ipc::page_assist::WorkConfirmCategoryV1 as Category;
+use zephium_work_composition::page_assist::{
+    core::actions::Verb,
+    port::{StepEffect, StepRequest},
+    steps,
+};
+
+pub(super) struct Offer {
+    key: Key,
+    card: CardId,
+    changed: p::Revision,
+    page: Page,
+    url: String,
+    token: ResourceId,
+    step: StepRequest,
+    effect: Effect,
+    preview: String,
+    issued: Instant,
+}
+
+fn safe(text: &str) -> bool {
+    !text.trim().is_empty()
+        && !text.contains('\0')
+        && !zephium_agentic::contains_recognized_secret(text)
+}
+fn reading(text: String) -> Result<Reading> {
+    if !safe(&text) {
+        return Err(Error::Invalid);
+    }
+    Ok(Reading {
+        detail: None,
+        text: truncate(&text, MAX_CONTEXT_ITEM_BYTES).0,
+        actions: vec![],
+    })
+}
+
+fn plan(page: Page, step: &StepRequest) -> Result<(steps::PlannedStep, Effect)> {
+    let read = page_reader::planned_read(page.item, step.read)
+        .filter(|r| r.epoch() == page.epoch)
+        .ok_or(Error::Stale)?;
+    let target = match step.target {
+        Some(id) => Some(read.reference(id).ok_or(Error::Invalid)?),
+        None => None,
+    };
+    let plan =
+        steps::plan(read.observation(), read.frame(), target, step).map_err(|_| Error::Invalid)?;
+    // A site can attach arbitrary effects even to a navigation-looking control.
+    let effect = match plan.resolved.effect {
+        StepEffect::Read if step.verb == Verb::Scroll => Effect::Local,
+        StepEffect::Commit(Category::Communication) => Effect::Send,
+        StepEffect::Commit(Category::Destructive) => Effect::Delete,
+        StepEffect::Commit(Category::Purchase) => Effect::Pay,
+        _ => Effect::Irreversible,
+    };
+    Ok((plan, effect))
+}
+impl Host {
+    async fn card(&self, key: Key, card: CardId, changed: p::Revision) -> Result<p::Card> {
+        self.runs.check(key)?;
+        let View::Card(Some(item)) = self
+            .runs
+            .product
+            .read(key.scope(), Query::Card(card))
+            .await?
+        else {
+            return Err(Error::Missing);
+        };
+        if item.changed != changed {
+            return Err(Error::Stale);
+        }
+        Ok(item)
+    }
+    async fn untouched(&self, page: Page) -> bool {
+        let (send, recv) = oneshot::channel();
+        self.runs
+            .engine
+            .page_input(page.item, page.epoch, move |input| {
+                let _ = send.send(input);
+            });
+        matches!(
+            tokio::time::timeout(Duration::from_secs(3), recv).await,
+            Ok(Ok(Some(false)))
+        )
+    }
+}
+impl Runs {
+    async fn observe(&self, page: Page) -> Result<PageReadout> {
+        let (send, recv) = oneshot::channel();
+        self.engine.page_read(page.item, page.epoch, move |r| {
+            let _ = send.send(r);
+        });
+        let read = tokio::time::timeout(Duration::from_secs(8), recv)
+            .await
+            .map_err(|_| Error::Unavailable)?
+            .map_err(|_| Error::Unavailable)?
+            .map_err(|_| Error::Unavailable)?;
+        if read.epoch != page.epoch {
+            return Err(Error::Stale);
+        }
+        Ok(read)
+    }
+}
+impl Host {
+    async fn page(&self, key: Key, mode: ReadMode, s: Selection, url: String) -> Result<Reading> {
+        let url = page_url(&url);
+        let visible = &self.runs.visible;
+        let current = || visible.page(key.scope(), s.card, s.changed);
+        let started = Instant::now();
+        let page = loop {
+            self.runs.check(key)?;
+            if self
+                .selected
+                .get(&s.card)
+                .is_some_and(|p| Some(*p) != current())
+            {
+                return Err(Error::Stale);
+            }
+            if let Some(page) = current() {
+                if mode == ReadMode::Public && !page.anonymous {
+                    return Err(Error::Invalid);
+                }
+                if page_reader::readable(page.item)
+                    && page_reader::matches_document(page.item, page.epoch, &url)
+                {
+                    break page;
+                }
+            }
+            if started.elapsed() > Duration::from_secs(25) {
+                return Err(Error::Unavailable);
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        };
+        let valid = || {
+            current() == Some(page) && page_reader::matches_document(page.item, page.epoch, &url)
+        };
+        if let Some(quote) = s.quote {
+            let (send, recv) = oneshot::channel();
+            self.runs
+                .engine
+                .page_selection(page.item, page.epoch, move |text| {
+                    let _ = send.send(text);
+                });
+            if recv.await.ok().flatten().as_ref() != Some(&quote) || !valid() {
+                return Err(Error::Invalid);
+            }
+            return reading(quote);
+        }
+        let armed = self.untouched(page).await;
+        let read = self.runs.observe(page).await?;
+        if !valid() {
+            return Err(Error::Stale);
+        }
+        let mut text = String::new();
+        let mut offers = vec![];
+        let mut actions = vec![];
+        let origin = url::Url::parse(&url)
+            .map_err(|_| Error::Invalid)?
+            .origin()
+            .ascii_serialization();
+        let mut offer = |verb, target| {
+            if !armed || offers.len() >= 16 {
+                return;
+            }
+            let step = StepRequest {
+                verb,
+                target,
+                read: read.read,
+                direction: None,
+                value: None,
+            };
+            let Ok((plan, effect)) = plan(page, &step) else {
+                return;
+            };
+            let preview = plan.resolved.label;
+            if !safe(&preview) || preview.len() > 512 {
+                return;
+            }
+            let token = ResourceId::generate();
+            actions.push(Action {
+                target: origin.clone(),
+                token,
+                effect,
+                preview: preview.clone(),
+            });
+            offers.push(Offer {
+                key,
+                card: s.card,
+                changed: s.changed,
+                page,
+                url: url.clone(),
+                token,
+                step,
+                effect,
+                preview,
+                issued: Instant::now(),
+            });
+        };
+        for passage in read.passages {
+            if matches!(passage.role, PageRole::Field(_)) || !safe(&passage.text) {
+                continue;
+            }
+            if text.len() + passage.text.len() + 1 > MAX_CONTEXT_ITEM_BYTES {
+                break;
+            }
+            if !text.is_empty() {
+                text.push('\n')
+            }
+            text.push_str(&passage.text);
+            let verb = match passage.role {
+                PageRole::Button => Verb::Click,
+                PageRole::Link { same_site: true }
+                    if passage
+                        .href
+                        .as_deref()
+                        .is_some_and(page_reader::public_target) =>
+                {
+                    Verb::Open
+                }
+                PageRole::Checkbox { checked: true } => Verb::Uncheck,
+                PageRole::Checkbox { checked: false } => Verb::Check,
+                _ => continue,
+            };
+            offer(verb, Some(passage.id));
+        }
+        offer(Verb::Scroll, None);
+        let mut result = reading(text)?;
+        result.actions = actions;
+        *self.offers.lock().map_err(|_| Error::Unavailable)? = offers;
+        Ok(result)
+    }
+    async fn use_action(
+        &self,
+        key: Key,
+        card: CardId,
+        changed: p::Revision,
+        action: Action,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<String> {
+        let o = consume(&self.offers, key, card, changed, &action)?;
+        self.card(key, card, changed).await?;
+        let page = o.page;
+        let (plan, effect) = plan(page, &o.step)?;
+        if effect != o.effect || plan.resolved.label != o.preview {
+            return Err(Error::Invalid);
+        }
+        let visible = self.runs.visible.clone();
+        let read = page_reader::planned_read(page.item, o.step.read).ok_or(Error::Stale)?;
+        let valid = move || {
+            !*cancel.borrow()
+                && cancel.has_changed().is_ok()
+                && o.issued.elapsed() < Duration::from_secs(120)
+                && visible.page(key.scope(), card, changed) == Some(page)
+                && page_reader::matches_document(page.item, page.epoch, &o.url)
+        };
+        if !valid() || !self.untouched(page).await || !valid() || !read.guard_action(valid) {
+            return Err(Error::Stale);
+        }
+        let (send, recv) = oneshot::channel();
+        self.runs.engine.page_act(
+            page.item,
+            page.epoch,
+            o.step.read,
+            plan.proposal,
+            move |r| {
+                let _ = send.send(r);
+            },
+        );
+        match tokio::time::timeout(Duration::from_secs(12), recv).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(PageActFailure::Refused | PageActFailure::Unsuitable))) => {
+                return Err(Error::Invalid)
+            }
+            _ => return Err(Error::Unknown),
+        }
+        // A click receipt cannot prove a payment, deletion or communication.
+        if matches!(
+            effect,
+            Effect::Pay | Effect::Send | Effect::Publish | Effect::Delete
+        ) {
+            return Err(Error::Unknown);
+        }
+        if o.step.verb != Verb::Scroll {
+            let after = self.runs.observe(page).await.map_err(|_| Error::Unknown)?;
+            let fresh = page_reader::planned_read(page.item, after.read).ok_or(Error::Unknown)?;
+            if !changed_after(&read, &fresh, &o.step) {
+                return Err(Error::Unknown);
+            }
+        }
+        Ok(o.preview)
+    }
+    async fn workflow(
+        &self,
+        key: Key,
+        workflow: p::Workflow,
+        mut cancel: watch::Receiver<bool>,
+    ) -> Result<String> {
+        self.runs.check(key)?;
+        if *cancel.borrow() {
+            return Err(Error::Invalid);
+        }
+        let runner = workflows::Workflows::new(
+            self.runs.partition,
+            self.runs.product.clone(),
+            self.runs.jobs.clone(),
+            self.runs.engine.clone(),
+            key.scope(),
+            None,
+        )
+        .map_err(|_| Error::Invalid)?;
+        let mut job = runner.run_reviewed(workflow).map_err(|_| Error::Invalid)?;
+        let mut stopping = false;
+        loop {
+            let progress = tokio::select! {
+                biased;
+                _=cancel.changed(),if !stopping=>{job.stop();stopping=true;continue}
+                event=job.events.recv()=>event.ok_or(Error::Unknown)?
+            };
+            let result = match &progress {
+                workflows::Progress::Finished(o) => Some(Ok(board(&o.board))),
+                workflows::Progress::Stopped(_) | workflows::Progress::Failed { .. } => {
+                    Some(Err(Error::Unknown))
+                }
+                _ => None,
+            };
+            if self.events.try_send(Update::Workflow(progress)).is_err() {
+                job.stop();
+                stopping = true
+            }
+            if let Some(result) = result {
+                return result;
+            }
+        }
+    }
+}
+
+fn board(b: &p::ResultBoard) -> String {
+    let mut text = b.summary.clone();
+    for piece in b.pieces.iter().filter(|p| !p.stale && safe(&p.value)) {
+        if text.len() + piece.value.len() + 1 > MAX_CONTEXT_ITEM_BYTES {
+            break;
+        }
+        text.push('\n');
+        text.push_str(&piece.value)
+    }
+    text
+}
+
+impl w::Host for Host {
+    async fn read(&self, key: Key, mode: ReadMode, s: Selection) -> Result<Reading> {
+        self.offers.lock().map_err(|_| Error::Unavailable)?.clear();
+        let item = self.card(key, s.card, s.changed).await?;
+        let get = |q| self.runs.product.read(key.scope(), q);
+        match item.kind {
+            p::CardKind::Page(page) => {
+                let View::Page { url, .. } = get(Query::Page(page)).await? else {
+                    return Err(Error::Missing);
+                };
+                self.page(key, mode, s, url).await
+            }
+            p::CardKind::Search(id) => {
+                let View::Search { query, results } = get(Query::Search(id)).await? else {
+                    return Err(Error::Missing);
+                };
+                let subject = match results {
+                    Some(body) => zephium_search::Subject::restore(&query, &body)
+                        .map_err(|_| Error::Invalid)?,
+                    None if mode == ReadMode::Public => {
+                        let subject = self
+                            .runs
+                            .search
+                            .results(
+                                zephium_search::Request::new(
+                                    query,
+                                    zephium_search::Mode::Everything,
+                                ),
+                                |_| {},
+                            )
+                            .await
+                            .map_err(|_| Error::Unavailable)?;
+                        self.runs.check(key)?;
+                        let archive = subject.archive(s.card).map_err(|_| Error::Invalid)?;
+                        self.runs
+                            .product
+                            .submit(key.scope(), s.changed, archive)
+                            .await?;
+                        subject
+                    }
+                    _ => return Err(Error::Missing),
+                };
+                let mut text = String::new();
+                for hit in subject.hits() {
+                    let i = &hit.first.item;
+                    if !safe(&i.title) || !page_reader::public_target(i.url.as_str()) {
+                        continue;
+                    }
+                    let line = format!("{} {}\n", i.title, i.url);
+                    if text.len() + line.len() > MAX_CONTEXT_ITEM_BYTES {
+                        break;
+                    }
+                    text.push_str(&line);
+                }
+                reading(text)
+            }
+            p::CardKind::Note(id) if mode == ReadMode::Workspace => {
+                let View::Resource(r) = get(Query::Resource(id)).await? else {
+                    return Err(Error::Missing);
+                };
+                let ResourceContent::Note { document } = r.draft.content else {
+                    return Err(Error::Invalid);
+                };
+                reading(document.plain_text())
+            }
+            p::CardKind::WorkflowBoard(id) if mode == ReadMode::Workspace => {
+                let View::Workflow(d) = get(Query::Workflow(id)).await? else {
+                    return Err(Error::Missing);
+                };
+                reading(board(&d.last_good.ok_or(Error::Missing)?))
+            }
+            p::CardKind::Piece(id) if mode == ReadMode::Workspace => {
+                let View::Piece(piece) = get(Query::Piece(id)).await? else {
+                    return Err(Error::Missing);
+                };
+                if piece.stale {
+                    return Err(Error::Stale);
+                }
+                reading(piece.value)
+            }
+            _ => Err(Error::Invalid),
+        }
+    }
+    async fn perform(&self, key: Key, job: Job, cancel: watch::Receiver<bool>) -> Result<String> {
+        match job {
+            Job::Use {
+                card,
+                changed,
+                action,
+            } => self.use_action(key, card, changed, action, cancel).await,
+            Job::Workflow(workflow) => self.workflow(key, workflow, cancel).await,
+        }
+    }
+}
+
+fn changed_after(
+    before: &page_reader::PageRead,
+    after: &page_reader::PageRead,
+    step: &StepRequest,
+) -> bool {
+    let (Some(a), Some(b)) = (
+        before.observation().frames().first(),
+        after.observation().frames().first(),
+    ) else {
+        return false;
+    };
+    if a.frame() != b.frame() {
+        return false;
+    }
+    if matches!(step.verb, Verb::Check | Verb::Uncheck) {
+        let Some(reference) = step.target.and_then(|id| before.reference(id)) else {
+            return false;
+        };
+        let Ok(old) = before.observation().resolve_node(reference, before.frame()) else {
+            return false;
+        };
+        let mut matched = b
+            .nodes()
+            .iter()
+            .filter(|n| n.role() == old.role() && n.name() == old.name() && n.text() == old.text());
+        let Some(new) = matched.next() else {
+            return false;
+        };
+        return matched.next().is_none()
+            && new
+                .states()
+                .contains(zephium_agentic::SemanticState::Checked)
+                == (step.verb == Verb::Check);
+    }
+    a.nodes().len() != b.nodes().len()
+        || a.nodes().iter().zip(b.nodes()).any(|(x, y)| {
+            x.role() != y.role()
+                || x.text() != y.text()
+                || x.name() != y.name()
+                || x.states() != y.states()
+        })
+}
+
+fn consume(
+    issued: &Mutex<Vec<Offer>>,
+    key: Key,
+    card: CardId,
+    changed: p::Revision,
+    action: &Action,
+) -> Result<Offer> {
+    let offers = std::mem::take(&mut *issued.lock().map_err(|_| Error::Invalid)?);
+    offers
+        .into_iter()
+        .find(|o| {
+            o.token == action.token
+                && o.key == key
+                && o.card == card
+                && o.changed == changed
+                && o.effect == action.effect
+                && o.preview == action.preview
+                && url::Url::parse(&o.url)
+                    .is_ok_and(|url| url.origin().ascii_serialization() == action.target)
+        })
+        .ok_or(Error::Invalid)
+}
+
+pub(crate) struct Reader(pub Box<dyn Fn() -> Option<Runs> + Send + Sync>);
+
+#[async_trait::async_trait]
+impl p::connected::CardReader for Reader {
+    async fn read(
+        &self,
+        scope: Scope,
+        card: CardId,
+        changed: p::Revision,
+    ) -> std::result::Result<String, p::Error> {
+        use p::Error::{Conflict, Invalid, Missing, Unavailable};
+        let runs = (self.0)().filter(|r| r.scope == scope).ok_or(Missing)?;
+        runs.current().map_err(|_| Conflict)?;
+        let View::Card(Some(item)) = runs.product.read(scope, Query::Card(card)).await? else {
+            return Err(Missing);
+        };
+        if item.changed != changed {
+            return Err(Conflict);
+        }
+        let mut text = String::new();
+        let mut append = |line: &str| {
+            if safe(line)
+                && !line.contains("://")
+                && text.len() + line.len() < MAX_CONTEXT_ITEM_BYTES
+            {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(line);
+            }
+        };
+        match item.kind {
+            p::CardKind::Page(id) => {
+                let View::Page { url, .. } = runs.product.read(scope, Query::Page(id)).await?
+                else {
+                    return Err(Missing);
+                };
+                let url = page_url(&url);
+                let current = || runs.visible.page(scope, card, changed);
+                let page = current().ok_or(Conflict)?;
+                let valid = || {
+                    current() == Some(page)
+                        && page_reader::readable(page.item)
+                        && page_reader::matches_document(page.item, page.epoch, &url)
+                };
+                if !valid() {
+                    return Err(Conflict);
+                }
+                let read = runs.observe(page).await.map_err(|_| Unavailable)?;
+                if !valid() {
+                    return Err(Conflict);
+                }
+                for passage in read.passages {
+                    if !matches!(passage.role, PageRole::Field(_)) {
+                        append(&passage.text);
+                    }
+                }
+            }
+            p::CardKind::Answer(_) => {
+                let doc = runs.document(card).await.map_err(|_| Unavailable)?;
+                for block in doc.answer.blocks() {
+                    if let Part::Text { text, .. } = &block.part {
+                        append(text);
+                    }
+                }
+            }
+            _ => return Err(Invalid),
+        }
+        runs.current().map_err(|_| Conflict)?;
+        if !safe(&text) {
+            return Err(Invalid);
+        }
+        Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn an_offer_cannot_be_downgraded_or_replayed() {
+        let key = Key {
+            profile: 1.into(),
+            space: 2.into(),
+            workspace: 3.into(),
+            run: 4.into(),
+        };
+        let card = CardId::generate();
+        let mut action = Action {
+            target: "https://example.org".into(),
+            token: ResourceId::generate(),
+            effect: Effect::Send,
+            preview: "Send".into(),
+        };
+        let make = || {
+            Mutex::new(vec![Offer {
+                key,
+                card,
+                changed: 5,
+                page: Page {
+                    item: ItemId::generate(),
+                    epoch: 2,
+                    serial: 3,
+                    anonymous: false,
+                },
+                url: "https://example.org/".into(),
+                token: action.token,
+                step: StepRequest {
+                    verb: Verb::Click,
+                    target: Some(1),
+                    read: 1,
+                    direction: None,
+                    value: None,
+                },
+                effect: Effect::Send,
+                preview: action.preview.clone(),
+                issued: Instant::now(),
+            }])
+        };
+        action.target = "https://elsewhere.test".into();
+        assert!(consume(&make(), key, card, 5, &action).is_err());
+        action.target = "https://example.org".into();
+        let issued = make();
+        assert!(consume(&issued, key, card, 5, &action).is_ok());
+        assert!(consume(&issued, key, card, 5, &action).is_err());
+        let next = make();
+        action.effect = Effect::Local;
+        assert!(consume(&next, key, card, 5, &action).is_err());
+        action.effect = Effect::Send;
+        assert!(consume(&next, key, card, 5, &action).is_err());
+    }
+}

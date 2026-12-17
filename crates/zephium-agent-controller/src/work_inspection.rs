@@ -92,6 +92,27 @@ impl AgentWorkController {
             };
             Self::capture_once(state, worker, browser, request, frame.frame().clone()).await?
         };
+        let current = if state.record_wait.expected && checkpoint.expansion().is_none() {
+            Box::pin(Self::wait_for_records(state, worker, browser, current)).await?
+        } else {
+            current
+        };
+        let current = if state.task.read_block(&current).is_some() {
+            Box::pin(Self::clear_consent(state, worker, browser, current)).await?
+        } else {
+            current
+        };
+        let current = if checkpoint.expansion().is_none()
+            && current.request().context() == previous.request().context()
+            && state.record_schema()
+        {
+            Box::pin(Self::initial_checkpoint_look(
+                state, worker, browser, current,
+            ))
+            .await?
+        } else {
+            current
+        };
         Self::capture_app_view(state, &current);
         state.native.check_control(worker, browser)?;
         state.check_task_contract()?;
@@ -118,6 +139,17 @@ impl AgentWorkController {
             .permits_tool(AgentBrowserToolKind::Act)
             .then(|| state.action_authority(&current))
             .transpose()?;
+        if current.request().context() != previous.request().context() {
+            let turn = Self::resume_consent_document(
+                state,
+                worker,
+                browser,
+                &current,
+                action_authority.as_ref(),
+            )
+            .await?;
+            return Ok((current, captured_at, progress, Some(turn)));
+        }
         let session = state.session.as_mut().ok_or_else(|| crate::contract!())?;
         let next = Self::provider(
             &mut state.native,

@@ -3,6 +3,44 @@ use zephium_core::work::collection::{WorkBrowseCollection, WorkBrowseExtraction,
 
 const IMPLICIT_IMAGE_FIELD: &str = "image";
 
+#[derive(Debug)]
+pub(super) struct ConversionFailure {
+    error: WorkError,
+    stage: &'static str,
+    field: String,
+}
+
+impl ConversionFailure {
+    pub(super) fn new(error: WorkError, stage: &'static str, field: &'static str) -> Self {
+        Self {
+            error,
+            stage,
+            field: field.into(),
+        }
+    }
+
+    pub(super) fn validate(data: &WorkArtifactDataV1, evidence_len: usize) -> Result<(), Self> {
+        data.validate(evidence_len)
+            .map_err(|error| ConversionFailure {
+                error,
+                stage: "validate",
+                field: format!(
+                    "{:?}",
+                    data.fault(evidence_len)
+                        .unwrap_or(WorkArtifactField::Content)
+                ),
+            })
+    }
+
+    pub(super) fn trace(self) -> WorkError {
+        zephium_app::work_trace::record(format_args!(
+            "work: phase=page event=artifact_conversion_refused error={:?} stage={} field={}; content=redacted",
+            self.error, self.stage, self.field
+        ));
+        self.error
+    }
+}
+
 /// Host-selected record shape; contains no site code or new browser authority.
 #[derive(Clone)]
 pub struct WorkBrowseCollectionSchema {
@@ -12,6 +50,8 @@ pub struct WorkBrowseCollectionSchema {
     subject_url_field: Option<String>,
     subject_image_fields: Vec<String>,
     implicit_image: bool,
+    booking: bool,
+    pub(super) audit: SemanticRowAudit,
 }
 
 impl TryFrom<&WorkBrowseCollection> for WorkBrowseCollectionSchema {
@@ -96,6 +136,148 @@ impl TryFrom<&WorkBrowseCollection> for WorkBrowseCollectionSchema {
 }
 
 impl WorkBrowseCollectionSchema {
+    pub(super) fn for_read(url: &str, request: &WorkBrowseCollection) -> Result<Self, WorkError> {
+        let mut schema = Self::try_from(request)?;
+        let Ok(target) = ContextNavigationTarget::parse(url) else {
+            return Ok(schema);
+        };
+        let url = target.as_url();
+        let host = url.domain().unwrap_or_default();
+        schema.booking = (host == "booking.com" || host.ends_with(".booking.com"))
+            && (url.path() == "/"
+                || url.path().starts_with("/searchresults")
+                || url.path().starts_with("/hotel/"));
+        let flights = (host == "google.com" || host.ends_with(".google.com"))
+            && (url.path() == "/travel/flights" || url.path().starts_with("/travel/flights/"));
+        if schema.booking || flights || host == "airbnb.com" || host.ends_with(".airbnb.com") {
+            schema.fields = schema
+                .fields
+                .into_iter()
+                .map(SemanticExtractionFieldSchema::with_optional_card_detail)
+                .collect();
+        }
+        let display_price = if schema
+            .fields
+            .iter()
+            .any(|f| f.name() == "price" && f.kind() != SemanticExtractionValueKind::Text)
+        {
+            "displayed_price"
+        } else {
+            "price"
+        };
+        if schema.booking && !url.path().starts_with("/hotel/") {
+            for field in &mut schema.fields[1..] {
+                if field.name() != display_price {
+                    *field = field.clone().optional();
+                }
+            }
+        }
+        let hotel_fields = [
+            display_price,
+            "currency",
+            "price_basis",
+            "guest_rating",
+            "property_type",
+            "area",
+            "nightly_rate",
+            "members_only",
+            "before_discount",
+        ];
+        if schema.booking {
+            for field in &mut schema.fields {
+                if field.name() == "rating" && field.kind() == SemanticExtractionValueKind::Text {
+                    *field = SemanticExtractionFieldSchema::try_text(
+                        "rating".into(),
+                        field.required(),
+                        1024,
+                    )
+                    .map_err(|_| WorkError::Invalid)?;
+                }
+            }
+        }
+        let product_price = (host == "amazon.com" || host.ends_with(".amazon.com"))
+            && schema.fields.iter().any(|f| {
+                ["price", "cost", "amount"]
+                    .iter()
+                    .any(|word| f.name().split('_').any(|part| part == *word))
+            });
+        let extra: &[&str] = if schema.booking {
+            &hotel_fields
+        } else if flights {
+            &["legs"]
+        } else if product_price {
+            &["availability", "offer_basis", display_price]
+        } else {
+            &[]
+        };
+        for &name in extra {
+            if let Some(field) = schema.fields.iter_mut().find(|f| f.name() == name) {
+                if matches!(
+                    name,
+                    "price_basis"
+                        | "nightly_rate"
+                        | "guest_rating"
+                        | "members_only"
+                        | "before_discount"
+                        | "legs"
+                        | "currency"
+                ) && field.kind() == SemanticExtractionValueKind::Text
+                {
+                    *field = SemanticExtractionFieldSchema::try_text(
+                        name.into(),
+                        field.required(),
+                        1024,
+                    )
+                    .map_err(|_| WorkError::Invalid)?;
+                }
+                continue;
+            }
+            let visible = schema.fields.iter().filter(|f| schema.visible(f)).count();
+            if visible > MAX_ARTIFACT_CRITERIA
+                || (schema.fields.len() + 1) * schema.max_items > MAX_SEMANTIC_EXTRACTION_VALUES
+            {
+                continue;
+            }
+            schema.fields.push(
+                SemanticExtractionFieldSchema::try_text(name.into(), false, 1024)
+                    .map_err(|_| WorkError::Invalid)?,
+            );
+        }
+        if product_price {
+            for field in &mut schema.fields {
+                if field.name() == "availability"
+                    && field.kind() == SemanticExtractionValueKind::Text
+                {
+                    *field = field
+                        .clone()
+                        .optional()
+                        .with_verbatim_text()
+                        .map_err(|_| WorkError::Invalid)?;
+                } else if schema.max_items == 1
+                    && [
+                        "price",
+                        "displayed_price",
+                        "current_price",
+                        "cost",
+                        "amount",
+                    ]
+                    .contains(&field.name())
+                {
+                    *field = field.clone().optional();
+                }
+            }
+        }
+        if schema.booking || flights {
+            schema.fields[1..].sort_by_key(|field| {
+                extra
+                    .iter()
+                    .position(|name| *name == field.name())
+                    .unwrap_or(extra.len())
+            });
+        }
+        Ok(schema)
+    }
+
     /// The first field names each subject; remaining scalar fields become columns.
     pub fn try_new(
         title: String,
@@ -126,6 +308,8 @@ impl WorkBrowseCollectionSchema {
             subject_url_field: None,
             subject_image_fields: vec![],
             implicit_image: false,
+            booking: false,
+            audit: Default::default(),
         };
         schema.extraction_field()?;
         Ok(schema)
@@ -188,6 +372,7 @@ impl WorkBrowseCollectionSchema {
             self.fields.clone(),
             self.max_items,
         )
+        .map(|field| field.with_row_audit(self.audit.clone()))
         .map_err(|_| WorkError::Invalid)
     }
 
@@ -227,6 +412,19 @@ impl WorkBrowseCollectionSchema {
                     .map_err(|_| WorkError::Invalid)?;
             }
             objective.push('\n');
+        }
+        if self
+            .fields
+            .iter()
+            .any(|field| field.name() == "offer_basis")
+        {
+            objective.push_str("On a product detail page inspect the current offer, starting price and other seller offers for this exact product. Cite the applicable amount and its offer basis. If no price is shown, copy its stated delivery or availability reason verbatim. Once the requested facts and offer or reason are visible, extract immediately. Exclude accessories, recommendations, monthly installments and crossed-out prices.\n");
+        }
+        if self.booking {
+            objective.push_str("Read every priced property in page order up to the collection limit, including sponsored properties. The lead applies the requested budget and chooses the shortlist. Use the unconditional stay price and cite its basis and night count. Keep earlier and members-only amounts in their named fields.\n");
+        }
+        if self.fields.iter().any(|f| f.name() == "legs") {
+            objective.push_str("Read the schedules shown in this list. Leave unshown return times unknown and finish from the list.\n");
         }
         Ok(())
     }
@@ -269,18 +467,41 @@ impl WorkBrowseCollectionSchema {
         archive: &AgentWorkArchivedExtraction,
         media: Option<&[zephium_core::work::media::WorkRecordMediaRefV1]>,
         public_fallback: &[u16],
-    ) -> Result<WorkArtifactDraft, WorkError> {
-        if archive.descriptor().profile() != profile
-            || archive.fields().len() != 1
-            || archive.fields()[0].name() != "output_0"
-        {
-            return Err(WorkError::Invalid);
+    ) -> Result<WorkArtifactDraft, ConversionFailure> {
+        if archive.descriptor().profile() != profile {
+            return Err(ConversionFailure::new(
+                WorkError::Invalid,
+                "archive",
+                "profile",
+            ));
         }
-        let ArchivedValue::Rows { items } = archive.fields()[0].value() else {
-            return Err(WorkError::Invalid);
+        let [output_field] = archive.fields() else {
+            return Err(ConversionFailure::new(
+                WorkError::Invalid,
+                "archive",
+                "outputs",
+            ));
+        };
+        if output_field.name() != "output_0" {
+            return Err(ConversionFailure::new(
+                WorkError::Invalid,
+                "archive",
+                "output_slot",
+            ));
+        }
+        let ArchivedValue::Rows { items } = output_field.value() else {
+            return Err(ConversionFailure::new(
+                WorkError::Invalid,
+                "archive",
+                "row_type",
+            ));
         };
         if items.is_empty() {
-            return Err(WorkError::Unavailable);
+            return Err(ConversionFailure::new(
+                WorkError::Unavailable,
+                "archive",
+                "rows",
+            ));
         }
         // A page that showed more than was asked for keeps the first rows.
         let items = &items[..items.len().min(self.max_items)];
@@ -292,7 +513,7 @@ impl WorkBrowseCollectionSchema {
             evidence: Vec::new(),
         };
         let data = self.comparison_media(items, &mut cite, media, public_fallback)?;
-        data.validate(cite.evidence.len())?;
+        ConversionFailure::validate(&data, cite.evidence.len())?;
         Ok(WorkArtifactDraft {
             output: output.to_owned(),
             title: self.title.clone(),
@@ -308,6 +529,7 @@ impl WorkBrowseCollectionSchema {
         cite: &mut impl FnMut(&[u16]) -> Result<Vec<u16>, WorkError>,
     ) -> Result<WorkArtifactDataV1, WorkError> {
         self.comparison_media(items, &mut |sources: &[u16]| cite(sources), None, &[])
+            .map_err(|failure| failure.error)
     }
     fn comparison_media(
         &self,
@@ -315,7 +537,8 @@ impl WorkBrowseCollectionSchema {
         cite: &mut impl Cite,
         media: Option<&[zephium_core::work::media::WorkRecordMediaRefV1]>,
         public_fallback: &[u16],
-    ) -> Result<WorkArtifactDataV1, WorkError> {
+    ) -> Result<WorkArtifactDataV1, ConversionFailure> {
+        let mut admitted = Vec::new();
         let mut subjects = Vec::new();
         let mut cells = Vec::new();
         let mut seen_rows = std::collections::BTreeSet::new();
@@ -323,29 +546,35 @@ impl WorkBrowseCollectionSchema {
         for (record, row) in items.iter().enumerate() {
             // A display name is not an identity (stays and product variants
             // often share one). Only the exact values and their citations dedup.
-            let identity = serde_json::to_vec(row).map_err(|_| WorkError::Invalid)?;
+            let identity = serde_json::to_vec(row)
+                .map_err(|_| ConversionFailure::new(WorkError::Invalid, "row", "identity"))?;
             if !seen_rows.insert(identity) {
+                self.audit.dropped(SemanticRowDrop::DuplicateRow);
                 continue;
             }
             // One row that breaks its shape or overflows the evidence leaves
             // only itself out; the rows read before it still stand.
             let mark = cite.mark();
-            match self.record(record, row, cite, media, public_fallback) {
+            match self.record(record, row, cite, media, public_fallback, &|_| false) {
                 Ok((subject, row_cells)) => {
+                    admitted.push((record, row));
                     subjects.push(subject);
                     cells.push(row_cells);
                 }
                 Err(error) => {
                     cite.rollback(mark);
+                    self.audit.dropped(match error.stage {
+                        "cite" => SemanticRowDrop::Citation,
+                        _ if error.field == "name" => SemanticRowDrop::InvalidName,
+                        _ => SemanticRowDrop::InvalidCell,
+                    });
                     refused.get_or_insert(error);
-                    if error == WorkError::Capacity {
-                        break;
-                    }
                 }
             }
         }
         if subjects.is_empty() {
-            return Err(refused.unwrap_or(WorkError::Unavailable));
+            return Err(refused
+                .unwrap_or_else(|| ConversionFailure::new(WorkError::Unavailable, "row", "rows")));
         }
         let criteria = self
             .fields
@@ -353,7 +582,14 @@ impl WorkBrowseCollectionSchema {
             .skip(1)
             .filter(|field| self.visible(field))
             .map(|field| WorkCriterion {
-                name: field.name().replace('_', " "),
+                name: if self.booking
+                    && field.name() == "price_basis"
+                    && !self.fields.iter().any(|f| f.name() == "stay_basis")
+                {
+                    "stay basis".into()
+                } else {
+                    field.name().replace('_', " ")
+                },
                 kind: if field.kind() == SemanticExtractionValueKind::Boolean {
                     WorkCriterionKind::Presence
                 } else {
@@ -376,12 +612,80 @@ impl WorkBrowseCollectionSchema {
                 "Some requested values were not observed; unknown cells remain empty.".into(),
             );
         }
-        Ok(WorkArtifactDataV1::ComparisonMatrix {
+        let mut matrix = WorkArtifactDataV1::ComparisonMatrix {
             subjects,
             criteria,
             cells,
             notes,
-        })
+        };
+        for (index, (record, row)) in admitted.into_iter().enumerate() {
+            let mut extras: Vec<_> = row
+                .iter()
+                .filter(|cell| self.is_addition(cell.name()))
+                .map(ArchivedField::name)
+                .collect();
+            if self.booking && self.is_addition("price_basis") && !extras.contains(&"price_basis") {
+                extras.push("price_basis");
+            }
+            if extras.is_empty() {
+                continue;
+            }
+            let mut try_fields = |allowed: &[&str]| {
+                let mark = cite.mark();
+                let result = self.record(record, row, cite, media, public_fallback, &|name| {
+                    allowed.contains(&name)
+                });
+                if let Ok((subject, values)) = result {
+                    let WorkArtifactDataV1::ComparisonMatrix {
+                        subjects, cells, ..
+                    } = &mut matrix
+                    else {
+                        unreachable!()
+                    };
+                    let prior = (
+                        std::mem::replace(&mut subjects[index], subject),
+                        std::mem::replace(&mut cells[index], values),
+                    );
+                    if matrix.validate(MAX_ARTIFACT_EVIDENCE).is_ok() {
+                        return true;
+                    }
+                    let WorkArtifactDataV1::ComparisonMatrix {
+                        subjects, cells, ..
+                    } = &mut matrix
+                    else {
+                        unreachable!()
+                    };
+                    (subjects[index], cells[index]) = prior;
+                }
+                cite.rollback(mark);
+                false
+            };
+            if !try_fields(&extras) {
+                let mut kept = Vec::new();
+                for name in extras {
+                    kept.push(name);
+                    if !try_fields(&kept) {
+                        kept.pop();
+                    }
+                }
+            }
+        }
+        if let WorkArtifactDataV1::ComparisonMatrix { cells, notes, .. } = &mut matrix {
+            if !cells
+                .iter()
+                .flatten()
+                .any(|cell| matches!(cell.value, WorkCellValue::Unknown))
+            {
+                notes.truncate(1);
+            }
+        }
+        Ok(matrix)
+    }
+
+    fn is_addition(&self, name: &str) -> bool {
+        self.fields
+            .iter()
+            .any(|field| field.name() == name && field.is_row_addition())
     }
 
     fn record(
@@ -391,30 +695,34 @@ impl WorkBrowseCollectionSchema {
         cite: &mut impl Cite,
         media: Option<&[zephium_core::work::media::WorkRecordMediaRefV1]>,
         public_fallback: &[u16],
-    ) -> Result<(WorkSubject, Vec<WorkCell>), WorkError> {
+        include: &impl Fn(&str) -> bool,
+    ) -> Result<(WorkSubject, Vec<WorkCell>), ConversionFailure> {
         let withheld = media.is_some() && !public_fallback.contains(&(record as u16));
         if row
             .iter()
             .any(|cell| !self.fields.iter().any(|field| field.name() == cell.name()))
         {
-            return Err(WorkError::Invalid);
+            return Err(ConversionFailure::new(WorkError::Invalid, "row", "columns"));
         }
-        let first = row.first().ok_or(WorkError::Invalid)?;
+        let first = row
+            .first()
+            .ok_or(ConversionFailure::new(WorkError::Invalid, "row", "name"))?;
         if first.name() != self.fields[0].name() {
-            return Err(WorkError::Invalid);
+            return Err(ConversionFailure::new(WorkError::Invalid, "row", "name"));
         }
         let ArchivedValue::Text {
             value: name,
             sources,
         } = first.value()
         else {
-            return Err(WorkError::Invalid);
+            return Err(ConversionFailure::new(WorkError::Invalid, "row", "name"));
         };
         // A result the page labels only by its position (Kayak's "Result
         // item 2") is named by its own first text; a sort tab is no record.
         let (name, sources) = if placeholder(name) {
             row.iter()
                 .skip(1)
+                .filter(|cell| !self.is_addition(cell.name()))
                 .find_map(|cell| match cell.value() {
                     ArchivedValue::Text { value, sources }
                         if !interface_label(value) && value.chars().any(char::is_alphabetic) =>
@@ -423,15 +731,25 @@ impl WorkBrowseCollectionSchema {
                     }
                     _ => None,
                 })
-                .ok_or(WorkError::Invalid)?
+                .ok_or(ConversionFailure::new(WorkError::Invalid, "row", "name"))?
         } else if interface_label(name) {
-            return Err(WorkError::Invalid);
+            return Err(ConversionFailure::new(WorkError::Invalid, "row", "name"));
         } else {
             (name, sources)
         };
-        let name_evidence = cite.cite(sources)?;
+        let name = if self.booking {
+            booking_property_name(name)
+        } else {
+            name
+        };
+        if name.len() > 256 || name.trim().is_empty() {
+            return Err(ConversionFailure::new(WorkError::Invalid, "row", "name"));
+        }
+        let name_evidence = cite
+            .cite(sources)
+            .map_err(|error| ConversionFailure::new(error, "cite", "name"))?;
         let mut subject = WorkSubject {
-            name: name.clone(),
+            name: name.to_owned(),
             descriptor: None,
             homepage: None,
             record_media: media
@@ -446,35 +764,37 @@ impl WorkBrowseCollectionSchema {
         };
         let mut row_cells = Vec::new();
         // Include identity evidence in each cell: it binds the value to its subject.
-        for field in self.fields.iter().skip(1) {
+        for (column, field) in self.fields.iter().enumerate().skip(1) {
+            let value = row
+                .iter()
+                .find(|cell| cell.name() == field.name())
+                .filter(|_| !self.is_addition(field.name()) || include(field.name()))
+                .map(ArchivedField::value);
+            let failure = |error, stage| ConversionFailure {
+                error,
+                stage,
+                field: match field.name() {
+                    known @ ("price" | "displayed_price" | "price_basis" | "area" | "legs"
+                    | "photo" | "image" | "guest_rating" | "rating" | "property_type"
+                    | "kind" | "listing_url") => known.to_owned(),
+                    _ => format!("column_{column}"),
+                },
+            };
             if !self.visible(field) {
-                match row
-                    .iter()
-                    .find(|cell| cell.name() == field.name())
-                    .map(ArchivedField::value)
-                {
-                    Some(ArchivedValue::ImageUrl { value, .. }) => {
-                        let public = !withheld
-                            && zephium_core::work::media::is_public_image_candidate(value);
-                        if public {
-                            subject.image_candidates.push(value.clone());
-                        }
+                if let Some(ArchivedValue::ImageUrl { value, .. }) = value {
+                    if !withheld && zephium_core::work::media::is_public_image_candidate(value) {
+                        subject.image_candidates.push(value.clone());
                     }
-                    None => {}
-                    Some(_) => return Err(WorkError::Invalid),
                 }
                 continue;
             }
             let mut cell_evidence = name_evidence.clone();
-            let value = match row
-                .iter()
-                .find(|cell| cell.name() == field.name())
-                .map(ArchivedField::value)
-            {
+            let value = match value {
                 Some(ArchivedValue::Text { value, sources })
                     if field.kind() == SemanticExtractionValueKind::Text =>
                 {
-                    cell_evidence.extend(cite.cite(sources)?);
+                    cell_evidence
+                        .extend(cite.cite(sources).map_err(|error| failure(error, "cite"))?);
                     WorkCellValue::Text {
                         text: value.clone(),
                     }
@@ -482,7 +802,8 @@ impl WorkBrowseCollectionSchema {
                 Some(ArchivedValue::Url { value, sources })
                     if field.kind() == SemanticExtractionValueKind::Url =>
                 {
-                    cell_evidence.extend(cite.cite(sources)?);
+                    cell_evidence
+                        .extend(cite.cite(sources).map_err(|error| failure(error, "cite"))?);
                     if self.subject_url_field.as_deref() == Some(field.name()) {
                         subject.homepage = Some(value.clone());
                     }
@@ -493,7 +814,8 @@ impl WorkBrowseCollectionSchema {
                 Some(ArchivedValue::ImageUrl { value, sources })
                     if field.kind() == SemanticExtractionValueKind::ImageUrl =>
                 {
-                    cell_evidence.extend(cite.cite(sources)?);
+                    cell_evidence
+                        .extend(cite.cite(sources).map_err(|error| failure(error, "cite"))?);
                     if !withheld
                         && zephium_core::work::media::is_public_image_candidate(value)
                         && self
@@ -519,7 +841,8 @@ impl WorkBrowseCollectionSchema {
                         .currencies()
                         .is_some_and(|currencies| currencies.contains(currency)) =>
                 {
-                    cell_evidence.extend(cite.cite(sources)?);
+                    cell_evidence
+                        .extend(cite.cite(sources).map_err(|error| failure(error, "cite"))?);
                     WorkCellValue::Money {
                         amount: amount.clone(),
                         currency: currency.clone(),
@@ -529,19 +852,21 @@ impl WorkBrowseCollectionSchema {
                 Some(ArchivedValue::Boolean { value, sources })
                     if field.kind() == SemanticExtractionValueKind::Boolean =>
                 {
-                    cell_evidence.extend(cite.cite(sources)?);
+                    cell_evidence
+                        .extend(cite.cite(sources).map_err(|error| failure(error, "cite"))?);
                     WorkCellValue::Presence { present: *value }
                 }
                 Some(ArchivedValue::Unsigned { value, sources })
                     if field.kind() == SemanticExtractionValueKind::Unsigned =>
                 {
-                    cell_evidence.extend(cite.cite(sources)?);
+                    cell_evidence
+                        .extend(cite.cite(sources).map_err(|error| failure(error, "cite"))?);
                     WorkCellValue::Text {
                         text: value.to_string(),
                     }
                 }
                 None if !field.required() => WorkCellValue::Unknown,
-                _ => return Err(WorkError::Invalid),
+                _ => return Err(failure(WorkError::Invalid, "cell")),
             };
             cell_evidence.sort_unstable();
             cell_evidence.dedup();
@@ -551,6 +876,49 @@ impl WorkBrowseCollectionSchema {
                 note: None,
                 general_knowledge: false,
             });
+        }
+        if self.booking {
+            let columns: Vec<_> = self
+                .fields
+                .iter()
+                .skip(1)
+                .filter(|f| self.visible(f))
+                .collect();
+            let index = |name| columns.iter().position(|f| f.name() == name);
+            if let Some(i) = index("property_type") {
+                if let WorkCellValue::Text { text } = &row_cells[i].value {
+                    if text.len() <= 256 {
+                        subject.descriptor = Some(text.clone());
+                    }
+                }
+            }
+            if include("price_basis") {
+                if let Some(cell) = index("price_basis").and_then(|i| row_cells.get_mut(i)) {
+                    if matches!(cell.value, WorkCellValue::Unknown) {
+                        cell.value = WorkCellValue::Text {
+                            text: "unknown".into(),
+                        };
+                    }
+                }
+            }
+            if let Some(cell) = index("displayed_price")
+                .or_else(|| index("price"))
+                .and_then(|i| row_cells.get_mut(i))
+            {
+                if let WorkCellValue::Text { text } = &mut cell.value {
+                    if let Some(amount) = zephium_agentic::single_currency_amount(text) {
+                        *text = if let Some(digits) = amount.strip_prefix(['€', '£', '$']) {
+                            format!(
+                                "{}{}",
+                                &amount[..amount.len() - digits.len()],
+                                digits.trim_start()
+                            )
+                        } else {
+                            amount.to_owned()
+                        };
+                    }
+                }
+            }
         }
         Ok((subject, row_cells))
     }
@@ -674,6 +1042,219 @@ impl Cite for Citer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn booking_comparison_keeps_basis_and_card_identity_with_the_displayed_price() {
+        let request: WorkBrowseCollection = serde_json::from_value(serde_json::json!({
+            "title":"Lisbon stays", "max_items":3, "columns":[{"name":"listing_url","required":false,"value":{"kind":"url"}}]
+        })).unwrap();
+        let schema = WorkBrowseCollectionSchema::for_read(
+            "https://www.booking.com/searchresults.html",
+            &request,
+        )
+        .unwrap();
+        let text = |name, value, source: u16| serde_json::json!({"name":name,"value":{"kind":"text","value":value,"sources":[source]}});
+        let rows: Vec<Vec<ArchivedField>> = serde_json::from_value(serde_json::json!([
+            [text("name","Hostel Crespo Opens in new window",1),text("price","€ 129 Includes taxes and fees",2),text("price_basis","total for 3 nights, taxes and fees included",3),text("guest_rating","8.7/10 (1234)",4),text("property_type","Hostel",5),text("area","Baixa",6),
+             {"name":"image","value":{"kind":"image_url","value":"https://images.example.com/crespo.jpg","sources":[7]}}],
+            [text("name","Suite",8),text("price","€ 162",9),text("price_basis","per night",10)],
+            [text("name","Rooms",11),text("price","€ 225",12)]
+        ])).unwrap();
+        let data = schema
+            .comparison(&rows, &mut |ids| Ok(ids.iter().map(|id| id - 1).collect()))
+            .unwrap();
+        data.validate(12).unwrap();
+        let WorkArtifactDataV1::ComparisonMatrix {
+            subjects,
+            cells,
+            criteria,
+            ..
+        } = data
+        else {
+            panic!()
+        };
+        let value = |row: usize, name: &str| {
+            &cells[row][criteria.iter().position(|c| c.name == name).unwrap()].value
+        };
+        let shown = |text: &str| WorkCellValue::Text {
+            text: text.to_owned(),
+        };
+        assert_eq!(subjects[0].name, "Hostel Crespo");
+        assert_eq!(subjects[0].descriptor.as_deref(), Some("Hostel"));
+        assert_eq!(
+            subjects[0].image_candidates,
+            ["https://images.example.com/crespo.jpg"]
+        );
+        assert_eq!(
+            booking_property_name("Hostel Crespo, Property"),
+            "Hostel Crespo"
+        );
+        assert_eq!(
+            booking_property_name("Suites (opens in a new tab)"),
+            "Suites"
+        );
+        assert_eq!(booking_property_name("Rooms (Lisbon)"), "Rooms (Lisbon)");
+        assert!(value(0, "price") == &shown("€129"));
+        assert!(value(0, "stay basis") == &shown("total for 3 nights, taxes and fees included"));
+        assert!(value(1, "stay basis") == &shown("per night"));
+        assert!(value(1, "price") == &shown("€162"));
+        assert!(value(2, "price") == &shown("€225"));
+        assert!(value(2, "stay basis") == &shown("unknown"));
+        assert!(value(0, "guest rating") == &shown("8.7/10 (1234)"));
+        assert!(value(0, "area") == &shown("Baixa"));
+        let flights =
+            WorkBrowseCollectionSchema::for_read("https://www.google.com/travel/flights", &request)
+                .unwrap();
+        assert_eq!(flights.fields[1].name(), "legs");
+        let generic = WorkBrowseCollectionSchema::for_read(
+            "https://www.booking.com.example.org/searchresults",
+            &request,
+        )
+        .unwrap();
+        assert!(!generic
+            .fields
+            .iter()
+            .any(|field| field.name() == "price_basis"));
+    }
+
+    #[test]
+    fn travel_additions_that_fail_conversion_leave_every_base_row_and_other_facts() {
+        let request = serde_json::from_value(serde_json::json!({
+            "title":"Stays","max_items":3,"columns":[
+                {"name":"price","required":true,"value":{"kind":"text"}},
+                {"name":"photo","required":true,"value":{"kind":"image_url"}},
+                {"name":"guest_rating","required":true,"value":{"kind":"text"}}
+            ]
+        }))
+        .unwrap();
+        let schema =
+            WorkBrowseCollectionSchema::for_read("https://booking.com/searchresults", &request)
+                .unwrap();
+        assert!(schema
+            .fields
+            .iter()
+            .filter(|field| matches!(field.name(), "photo" | "guest_rating"))
+            .all(|field| !field.required()));
+        let rows: Vec<Vec<ArchivedField>> =
+            serde_json::from_value(serde_json::json!((0..3).map(|i| serde_json::json!([
+            {"name":"name","value":{"kind":"text","value":format!("Hotel {i}"),"sources":[1+i]}},
+            {"name":"price","value":{"kind":"text","value":"€100","sources":[4+i]}},
+            {"name":"photo","value":{"kind":"text","value":"not an image","sources":[8]}},
+            {"name":"guest_rating","value":{"kind":"text","value":"9/10","sources":[9]}},
+            {"name":"area","value":{"kind":"text","value":"Baixa","sources":[10]}}
+        ])).collect::<Vec<_>>()))
+            .unwrap();
+        let matrix = schema
+            .comparison(&rows, &mut |ids| {
+                if ids.contains(&9) {
+                    return Err(WorkError::Capacity);
+                }
+                Ok(ids.iter().map(|id| id - 1).collect())
+            })
+            .unwrap();
+        matrix.validate(10).unwrap();
+        let WorkArtifactDataV1::ComparisonMatrix {
+            subjects,
+            criteria,
+            cells,
+            ..
+        } = matrix
+        else {
+            panic!()
+        };
+        assert_eq!(subjects.len(), 3);
+        for row in &cells {
+            let at = |name| criteria.iter().position(|c| c.name == name).unwrap();
+            assert!(
+                matches!(&row[at("price")].value, WorkCellValue::Text{text} if text.starts_with("€100"))
+            );
+            assert!(matches!(&row[at("area")].value, WorkCellValue::Text{text} if text == "Baixa"));
+            assert!(matches!(row[at("photo")].value, WorkCellValue::Unknown));
+            assert!(matches!(
+                row[at("guest rating")].value,
+                WorkCellValue::Unknown
+            ));
+        }
+    }
+
+    #[test]
+    fn invalid_stay_destinations_leave_three_priced_subjects_with_only_one_open_link() {
+        let request = serde_json::from_value(serde_json::json!({
+            "title":"Stays","max_items":3,"columns":[
+                {"name":"listing_url","required":true,"value":{"kind":"url"}},
+                {"name":"price","required":true,"value":{"kind":"text"}}
+            ]
+        }))
+        .unwrap();
+        let schema =
+            WorkBrowseCollectionSchema::for_read("https://www.airbnb.com/s/Lisbon/homes", &request)
+                .unwrap();
+        let good = "https://www.airbnb.com/rooms/1583837?search_mode=regular_search";
+        let rows: Vec<Vec<ArchivedField>> = serde_json::from_value(serde_json::json!([
+            good,
+            "http://example.test/flat",
+            "javascript:void(0)"
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, link)| serde_json::json!([
+            {"name":"name","value":{"kind":"text","value":format!("Flat {i}"),"sources":[1]}},
+            {"name":"listing_url","value":{"kind":"url","value":link,"sources":[2]}},
+            {"name":"price","value":{"kind":"text","value":"€100","sources":[3]}}
+        ]))
+        .collect::<Vec<_>>()))
+        .unwrap();
+        let matrix = schema
+            .comparison(&rows, &mut |ids| Ok(ids.iter().map(|id| id - 1).collect()))
+            .unwrap();
+        matrix.validate(3).unwrap();
+        let WorkArtifactDataV1::ComparisonMatrix {
+            subjects, cells, ..
+        } = matrix
+        else {
+            panic!()
+        };
+        assert_eq!(subjects.len(), 3);
+        assert_eq!(subjects[0].homepage.as_deref(), Some(good));
+        assert!(subjects[1..].iter().all(|s| s.homepage.is_none()));
+        assert!(cells
+            .iter()
+            .all(|r| matches!(&r[1].value, WorkCellValue::Text{text} if text == "€100")));
+    }
+
+    #[test]
+    fn missing_requested_legs_still_publishes_seven_fares() {
+        let request = serde_json::from_value(serde_json::json!({
+            "title":"Flights","max_items":7,"columns":[
+                {"name":"price","required":true,"value":{"kind":"text"}},
+                {"name":"legs","required":true,"value":{"kind":"text"}}
+            ]
+        }))
+        .unwrap();
+        let schema =
+            WorkBrowseCollectionSchema::for_read("https://www.google.com/travel/flights", &request)
+                .unwrap();
+        let rows: Vec<Vec<ArchivedField>> =
+            serde_json::from_value(serde_json::json!((0..7).map(|i| serde_json::json!([
+            {"name":"name","value":{"kind":"text","value":format!("Flight {i}"),"sources":[1+i]}},
+            {"name":"price","value":{"kind":"text","value":format!("€{}",100+i),"sources":[8+i]}}
+        ])).collect::<Vec<_>>()))
+            .unwrap();
+        let matrix = schema
+            .comparison(&rows, &mut |ids| Ok(ids.iter().map(|id| id - 1).collect()))
+            .unwrap();
+        matrix.validate(14).unwrap();
+        let WorkArtifactDataV1::ComparisonMatrix {
+            subjects, cells, ..
+        } = matrix
+        else {
+            panic!()
+        };
+        assert_eq!(subjects.len(), 7);
+        assert!(cells
+            .iter()
+            .all(|row| matches!(row[0].value, WorkCellValue::Unknown)));
+    }
+
     #[test]
     fn work_collection_compiles_into_the_checked_native_record_shape() {
         let request: WorkBrowseCollection = serde_json::from_value(serde_json::json!({

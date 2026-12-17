@@ -1,0 +1,547 @@
+use super::*;
+use zephium_core::{
+    resources::{ResourceContent, ResourceDraft, WorkObjectV1},
+    work::{
+        artifact::{public_host, WorkArtifactDataV1},
+        runtime::{path_class, WorkPathClass},
+        search::validate_public_search_query,
+    },
+};
+
+impl<H: Host + Checkpoints> Run<H> {
+    pub(super) async fn read(&mut self, s: Selection) -> Result<()> {
+        let key = self.key();
+        let item = card(&self.product, key.scope(), s.card).await?;
+        require(self.state.admits(s.card) && item.changed == s.changed)?;
+        if let Some(selected) = self
+            .state
+            .request
+            .selected
+            .iter()
+            .find(|x| x.card == s.card)
+        {
+            require(selected.quote == s.quote && selected.changed == s.changed)?;
+        }
+        let mode = if self
+            .state
+            .record
+            .iter()
+            .any(|a| matches!(a, Activity::Opened(id) | Activity::Search(id) if *id == s.card))
+        {
+            ReadMode::Public
+        } else {
+            ReadMode::Workspace
+        };
+        let result = tokio::select! {
+            biased;
+            cmd=self.recv.recv()=>return self.command(cmd.ok_or(Error::Stale)?).await,
+            read=tokio::time::timeout(Duration::from_secs(60),self.host.read(key,mode,s.clone()))=>read.map_err(|_|Error::Unavailable)?,
+        };
+        self.state.queue.remove(0);
+        let reading = match result {
+            Err(Error::Missing | Error::Invalid | Error::Unavailable) => {
+                self.log(Activity::Refused);
+                return Ok(());
+            }
+            other => other?,
+        };
+        if let Some(quote) = s.quote {
+            require(quote == reading.text && reading.actions.is_empty())?;
+        }
+        let page = if let CardKind::Page(id) = item.kind {
+            let View::Page { url, title, .. } =
+                self.product.read(key.scope(), Query::Page(id)).await?
+            else {
+                return Err(Error::Missing);
+            };
+            let tab = WorkContextTabV1::from_page(&title, &url).ok_or(Error::Invalid)?;
+            require(
+                safe(&tab.title, MAX_CONTEXT_TAB_TITLE_BYTES)
+                    && safe(&tab.path, MAX_CONTEXT_TAB_PATH_BYTES),
+            )?;
+            Some((tab.url(), tab.title))
+        } else {
+            None
+        };
+        require(card(&self.product, key.scope(), s.card).await?.changed == s.changed)?;
+        require(
+            reading.actions.len() <= 16
+                && (reading.actions.is_empty() || page.is_some())
+                && reading.actions.iter().all(|a| safe(&a.preview, 512)),
+        )?;
+        let detail = reading
+            .detail
+            .filter(|d| page.is_some() && d.valid(&self.state.request.words));
+        let source = self.evidence(item, reading.text, page, detail)?;
+        self.actions = reading
+            .actions
+            .into_iter()
+            .map(|action| Offer { source, action })
+            .collect();
+        Ok(())
+    }
+
+    fn evidence(
+        &mut self,
+        item: Card,
+        text: String,
+        page: Option<(String, String)>,
+        detail: Option<Detail>,
+    ) -> Result<Citation> {
+        require(safe(&text, MAX_CONTEXT_ITEM_BYTES))?;
+        let bytes = self
+            .state
+            .sources
+            .iter()
+            .map(|s| s.text.len())
+            .sum::<usize>();
+        let selected = |id| self.state.request.selected.iter().any(|s| s.card == id);
+        let selected_bytes = self
+            .state
+            .sources
+            .iter()
+            .filter(|s| selected(s.card))
+            .map(|s| s.text.len())
+            .sum::<usize>();
+        if self.state.sources.len() >= 32
+            || bytes + text.len() > 96 * 1024
+            || (selected(item.id) && selected_bytes + text.len() > MAX_CONTEXT_TOTAL_BYTES)
+        {
+            return Err(Error::Capacity);
+        }
+        let source = self.state.sources.len() as Citation + 1;
+        self.state.sources.push(Source {
+            card: item.id,
+            changed: item.changed,
+            kind: item.kind,
+            detail,
+            text,
+            page,
+            extraction: WorkArtifactId::generate(),
+        });
+        self.log(Activity::Read(item.id, source));
+        Ok(source)
+    }
+
+    pub(super) async fn command(&mut self, command: Command) -> Result<()> {
+        match command {
+            Command::Pause => {
+                self.pending = None;
+                self.actions.clear();
+                self.status(TaskState::Waiting).await?;
+                self.log(Activity::Paused);
+            }
+            Command::Stop => {
+                self.pending = None;
+                self.actions.clear();
+                self.status(TaskState::Cancelled).await?;
+                self.log(Activity::Stopped);
+            }
+            Command::Correct(words) => {
+                if self.state.corrections.len() >= 16 {
+                    return Err(Error::Capacity);
+                }
+                self.pending = None;
+                self.actions.clear();
+                let selected = &self.state.request.selected;
+                self.state
+                    .queue
+                    .retain(|q| selected.iter().any(|s| s.card == q.card));
+                self.state.corrections.push(words);
+                if self.state.status != TaskState::Running {
+                    self.status(TaskState::Running).await?;
+                }
+                self.log(Activity::Corrected);
+            }
+            Command::Decide(id, allow) => {
+                if self
+                    .pending
+                    .as_ref()
+                    .is_none_or(|(current, _)| *current != id)
+                {
+                    self.log(Activity::Refused);
+                    return Ok(());
+                }
+                let (_, offer) = self.pending.take().ok_or(Error::Stale)?;
+                self.status(TaskState::Running).await?;
+                if allow {
+                    self.log(Activity::Approved);
+                    self.use_action(offer).await?;
+                } else {
+                    self.log(Activity::Declined);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn use_action(&mut self, offer: Offer) -> Result<()> {
+        let source = self.source(offer.source)?;
+        let item = card(&self.product, self.key().scope(), source.card).await?;
+        if item.kind != source.kind || item.changed != source.changed {
+            return Err(Error::Stale);
+        }
+        let effect = offer.action.effect;
+        let job = Job::Use {
+            card: item.id,
+            changed: item.changed,
+            action: offer.action,
+        };
+        if self.perform(job).await?.is_some() {
+            self.log(Activity::Used(item.id, effect));
+        }
+        Ok(())
+    }
+
+    async fn perform(&mut self, job: Job) -> Result<Option<String>> {
+        let View::Task(task) = self
+            .product
+            .read(self.key().scope(), Query::Task(self.key().run))
+            .await?
+        else {
+            return Err(Error::Missing);
+        };
+        require(
+            task.run
+                && task.context.workspace == Some(self.key().workspace)
+                && task.context.owner == Owner::Agent
+                && task.state == TaskState::Running,
+        )?;
+        self.state.dispatching = true;
+        self.actions.clear();
+        self.save().await?;
+        let (cancel, rx) = watch::channel(false);
+        let key = self.key();
+        let result = {
+            let work = self.host.perform(key, job, rx);
+            tokio::pin!(work);
+            tokio::select! {
+                biased;
+                cmd=self.recv.recv()=>{
+                    cancel.send_replace(true);
+                    let status=tokio::time::timeout(Duration::from_secs(15),work).await.unwrap_or(Err(Error::Unknown));
+                    (status,cmd)
+                }
+                status=&mut work=>(status,None),
+                _=tokio::time::sleep(Duration::from_secs(u64::from(LIMITS.timeout_seconds)))=>{
+                    cancel.send_replace(true);
+                    (tokio::time::timeout(Duration::from_secs(15),work).await.unwrap_or(Err(Error::Unknown)),None)
+                }
+            }
+        };
+        let value = match result.0 {
+            Ok(text) => Some(text),
+            Err(Error::Invalid | Error::Stale | Error::Missing) => {
+                self.log(Activity::Refused);
+                None
+            }
+            Err(_) => {
+                self.log(Activity::Uncertain);
+                self.status(TaskState::NeedsYou).await?;
+                self.save().await?;
+                return Err(Error::Unknown);
+            }
+        };
+        self.state.dispatching = false;
+        if let Some(cmd) = result.1 {
+            match cmd {
+                Command::Pause => {
+                    self.pending = None;
+                    self.actions.clear();
+                    self.status(TaskState::Waiting).await?;
+                    self.log(Activity::Paused);
+                }
+                Command::Stop => {
+                    self.status(TaskState::Cancelled).await?;
+                    self.log(Activity::Stopped);
+                }
+                Command::Correct(words) => {
+                    if self.state.corrections.len() >= 16 {
+                        return Err(Error::Capacity);
+                    }
+                    self.state.corrections.push(words);
+                    self.log(Activity::Corrected);
+                }
+                Command::Decide(..) => self.log(Activity::Refused),
+            }
+        }
+        Ok(value)
+    }
+
+    pub(super) async fn execute(&mut self, tool: Tool) -> Result<()> {
+        let key = self.key();
+        match tool {
+            Tool::WebFetch { url, parent } => {
+                require(
+                    safe(&url, 4096)
+                        && valid_url(&url)
+                        && parent.is_none_or(|c| self.state.admits(c)),
+                )?;
+                let target = zephium_agentic::ContextNavigationTarget::parse(&url)
+                    .map_err(|_| Error::Invalid)?;
+                require(
+                    zephium_agentic::WorkBrowserDocumentPolicy::PublicQueryFinalization
+                        .admits_request(&target),
+                )?;
+                let parsed = target.as_url();
+                let host = parsed.host_str().ok_or(Error::Invalid)?;
+                require(
+                    parsed.scheme() == "https"
+                        && public_host(host)
+                        && parsed.port().is_none()
+                        && parsed.username().is_empty()
+                        && parsed.password().is_none()
+                        && parsed.fragment().is_none()
+                        && path_class(&url) != WorkPathClass::Action,
+                )?;
+                let directed = self.state.words().split_whitespace().any(|w| w == url);
+                let found = self
+                    .state
+                    .sources
+                    .iter()
+                    .find(|s| {
+                        matches!(s.kind, CardKind::Search(_))
+                            && self.state.record.contains(&Activity::Search(s.card))
+                            && s.text.split_whitespace().any(|w| w == url)
+                    })
+                    .map(|s| s.card);
+                require(
+                    directed || found.is_some() || (!self.private() && parsed.query().is_none()),
+                )?;
+                let item = self
+                    .open(
+                        Open::Page {
+                            title: host.to_owned(),
+                            url,
+                        },
+                        parent.or(found),
+                    )
+                    .await?;
+                self.log(Activity::Opened(item.id));
+                self.queue(item);
+            }
+            Tool::WebSearch { query } => {
+                require(
+                    validate_public_search_query(&query).is_ok()
+                        && crate::work_agent::public_query_allowed(
+                            &query,
+                            &self.state.words(),
+                            self.private(),
+                        ),
+                )?;
+                let item = self.open(Open::Search(query), None).await?;
+                self.log(Activity::Search(item.id));
+                self.queue(item);
+            }
+            Tool::Read { card: id } => {
+                require(self.state.admits(id))?;
+                let item = card(&self.product, key.scope(), id).await?;
+                if let Some(selected) = self.state.request.selected.iter().find(|s| s.card == id) {
+                    require(selected.quote.is_none() && selected.changed == item.changed)?;
+                }
+                self.queue(item);
+            }
+            Tool::Arrange { card: id, bounds } => {
+                require(self.state.admits(id) && bounds.valid())?;
+                let item = card(&self.product, key.scope(), id).await?;
+                require(item.placed_by == PlacedBy::System)?;
+                self.submit(Intent::Place {
+                    card: id,
+                    bounds,
+                    by: PlacedBy::System,
+                })
+                .await?;
+                self.log(Activity::Arranged(id));
+            }
+            Tool::Note { text, source } => {
+                require(safe(&text, 8192))?;
+                let from = self.state.source(source)?.card;
+                let op = self
+                    .product
+                    .edit(
+                        key.scope(),
+                        self.state.revision,
+                        CanvasEdit::Note { note: None, text },
+                    )
+                    .await?;
+                self.state.revision = op.revision;
+                let item = self.new_card(&op).await?;
+                self.submit(Intent::Connect {
+                    from,
+                    to: item.id,
+                    connected: true,
+                })
+                .await?;
+                self.log(Activity::Note(item.id));
+            }
+            Tool::Workflow { id } => {
+                require(self.state.request.workflows.contains(&id))?;
+                let View::Workflow(detail) =
+                    self.product.read(key.scope(), Query::Workflow(id)).await?
+                else {
+                    return Err(Error::Missing);
+                };
+                let title = detail.workflow.name.clone();
+                if let Some(text) = self.perform(Job::Workflow(detail.workflow)).await? {
+                    self.log(Activity::Workflow(id));
+                    self.save().await?;
+                    if self.state.status.closed() || !safe(&text, MAX_CONTEXT_ITEM_BYTES) {
+                        return Ok(());
+                    }
+                    let item = self
+                        .open(
+                            Open::Reference {
+                                kind: CardKind::WorkflowBoard(id),
+                                title,
+                            },
+                            None,
+                        )
+                        .await?;
+                    self.evidence(item, text, None, None)?;
+                }
+            }
+            Tool::Use { source, index } => {
+                require(self.actions.get(index).is_some_and(|a| a.source == source))?;
+                let offer = self.actions.remove(index);
+                self.actions.clear();
+                if offer.action.effect == Effect::Local {
+                    self.use_action(offer).await?;
+                } else {
+                    let id = ResourceId::generate();
+                    let card = self.state.source(source)?.card;
+                    let effect = offer.action.effect;
+                    let preview = offer.action.preview.clone();
+                    let target = offer.action.target.clone();
+                    self.status(TaskState::NeedsYou).await?;
+                    self.pending = Some((id, offer));
+                    self.events.push(Event::Permission(Permission {
+                        id,
+                        card,
+                        effect,
+                        target,
+                        preview,
+                    }));
+                    self.log(Activity::Asked(card, effect));
+                }
+            }
+            Tool::Learned { what, source } => {
+                self.state.source(source)?;
+                require(safe(&what, 512) && self.state.learned.len() < 16)?;
+                let learned = Learned {
+                    by: key,
+                    what,
+                    from: source,
+                    applies: AppliesTo::Workspace(key.workspace),
+                };
+                let cited = self.state.source(source)?;
+                self.product
+                    .propose(
+                        key.scope(),
+                        Proposal::Learn(Learning {
+                            text: learned.what.clone(),
+                            source: format!("{}@{} (run {})", cited.card, cited.changed, key.run),
+                            by: Owner::Agent,
+                            applies: learned.applies,
+                            links: vec![],
+                        }),
+                    )
+                    .await?;
+                self.state.learned.push(learned.clone());
+                self.events.push(Event::Learned(learned));
+                self.log(Activity::Learned(source));
+            }
+            Tool::Publish { block } => self.publish(block).await?,
+            Tool::Finish {} => {
+                require(
+                    self.answer()
+                        .blocks()
+                        .iter()
+                        .any(|b| !matches!(b.part, Part::Control { .. }))
+                        || self.state.record.iter().any(|a| {
+                            matches!(
+                                a,
+                                Activity::Used(..)
+                                    | Activity::Note(_)
+                                    | Activity::Workflow(_)
+                                    | Activity::Arranged(_)
+                            )
+                        }),
+                )?;
+                self.status(TaskState::Done).await?;
+                self.log(Activity::Finished);
+            }
+        }
+        Ok(())
+    }
+
+    fn private(&self) -> bool {
+        self.state.request.workspace
+            || !self.state.request.selected.is_empty()
+            || !self.state.request.workflows.is_empty()
+    }
+
+    fn queue(&mut self, item: Card) {
+        self.state.queue.push(Selection {
+            card: item.id,
+            changed: item.changed,
+            quote: None,
+        });
+    }
+
+    pub(super) async fn publish(&mut self, block: Block) -> Result<()> {
+        let mut answer = self.answer().clone();
+        answer.put(block.clone())?;
+        let mut values = answer.render(&self.state.sources, &self.state.request.words)?;
+        if self.state.card.is_none() {
+            let title = truncate(&self.state.request.words, 160).0;
+            let draft = ResourceDraft {
+                title: title.clone(),
+                pinned: false,
+                related: vec![],
+                content: ResourceContent::Object {
+                    object: WorkObjectV1 {
+                        version: 1,
+                        provenance: None,
+                        evidence: vec![],
+                        data: WorkArtifactDataV1::Document {
+                            paragraphs: vec![title.clone()],
+                            formatted: None,
+                        },
+                    },
+                },
+            };
+            // The product resource gives the card its stable identity. The
+            // revisioned document is resolved through RunService::document.
+            let op = self.submit(Intent::CreateObject(Box::new(draft))).await?;
+            let resource = op
+                .changes
+                .iter()
+                .find_map(|c| match c {
+                    Change::Resource(id) => Some(*id),
+                    _ => None,
+                })
+                .ok_or(Error::Unavailable)?;
+            let item = self
+                .open(
+                    Open::Reference {
+                        title,
+                        kind: CardKind::Answer(resource),
+                    },
+                    None,
+                )
+                .await?;
+            self.state.card = Some((item.id, resource));
+            self.log(Activity::Answer(item.id));
+        }
+        let before = self.outputs()?;
+        self.state.answer = answer;
+        for b in self.state.answer.blocks() {
+            let output = values.remove(&b.id).ok_or(Error::Invalid)?;
+            if b.id == block.id || before.get(&b.id) != Some(&output) {
+                self.events.push(Event::Part(b.clone(), output));
+            }
+        }
+        self.log(Activity::Part(block.id));
+        Ok(())
+    }
+}

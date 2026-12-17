@@ -107,6 +107,21 @@ fn restored_navigation_can_present(
 }
 
 impl EngineHost {
+    pub(crate) fn install_restore_cover(
+        &mut self,
+        id: ItemId,
+        token: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+        cover: Option<zephium_core::ports::engine::TabRestoreCover>,
+    ) {
+        if let Some(view) = self
+            .views
+            .get_mut(&id)
+            .filter(|v| v.event_permit.matches_token(token) && !v.presentable)
+        {
+            view.restore_cover = view.navigation.current().zip(cover);
+        }
+    }
+
     /// Re-arm the native presentation gate for one exact identity-bearing
     /// main-frame commit. Provisional loads leave the prior document visible;
     /// this transition runs only at commit, before the new document is allowed
@@ -524,6 +539,11 @@ impl EngineHost {
         // URL/chrome authority is already established. Cover only the first
         // native frame of a newly committed document; the page can render
         // normally underneath, without a load-finished or screenshot gate.
+        let restore = self.views.get_mut(&id).and_then(|v| {
+            let (initial, cover) = v.restore_cover.take()?;
+            (initial == epoch && v.navigation.matches_committed_snapshot(epoch, &cover.url))
+                .then_some(cover)
+        });
         #[cfg(target_os = "macos")]
         let snapshot = self
             .views
@@ -545,6 +565,7 @@ impl EngineHost {
                     &view.view,
                     self.stages.values().cloned(),
                     snapshot,
+                    restore.as_ref(),
                 )
             });
         #[cfg(target_os = "windows")]
@@ -557,6 +578,7 @@ impl EngineHost {
                     id,
                     &view.view,
                     self.stages.values().cloned(),
+                    restore.as_ref(),
                 )
             });
         if !self.navigation_is_attributed(id, source_permit, source_navigation, epoch) {
@@ -894,6 +916,61 @@ impl EngineHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_paint_waits_without_polling_and_releases_after_a_visible_frame() {
+        let output = std::process::Command::new("node")
+            .arg("-e")
+            .arg(
+                r#"
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const tick = () => new Promise(resolve => setImmediate(resolve));
+async function check(signal) {
+  let notify, disconnected = false, done = false;
+  const frames = [], window = new EventTarget();
+  const result = vm.runInNewContext(process.argv[1], {
+    document: {readyState: signal === 'complete' ? 'complete' : 'loading'},
+    window, performance: {getEntriesByType: () => signal === 'buffered' ? [{}] : []},
+    requestAnimationFrame: cb => frames.push(cb),
+    PerformanceObserver: class {
+      static supportedEntryTypes = ['paint'];
+      constructor(listener) { notify = listener; }
+      observe(options) { assert.equal(options.type, 'paint'); }
+      disconnect() { disconnected = true; }
+    }
+  }).then(value => { done = value; });
+  await tick();
+  if (signal === 'paint' || signal === 'load') {
+    assert.equal(frames.length, 0);
+    notify({getEntriesByType: () => []});
+    assert.equal(frames.length, 0);
+    if (signal === 'paint') notify({getEntriesByType: () => [{}]});
+    else window.dispatchEvent(new Event('load'));
+    assert.ok(disconnected);
+  }
+  await tick();
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.equal(done, false);
+  frames.shift()();
+  await result;
+  assert.equal(done, true);
+}
+Promise.all(['paint', 'load', 'buffered', 'complete'].map(check)).catch(error => {
+  console.error(error); process.exitCode = 1;
+});
+"#,
+            )
+            .arg(include_str!("../platform/restore_paint.js"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     #[test]
     fn native_navigation_observations_are_bounded_deduplicated_and_filtered() {

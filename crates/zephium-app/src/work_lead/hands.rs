@@ -42,6 +42,7 @@ pub(crate) struct SharedBrowser<B> {
     searches: tokio::sync::Semaphore,
     sites: Mutex<Vec<(String, std::sync::Arc<tokio::sync::Semaphore>)>>,
     entries: EntryDesk,
+    reads: Mutex<std::collections::BTreeMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 }
 impl<B> SharedBrowser<B> {
     pub(crate) fn new(browser: B) -> Self {
@@ -51,8 +52,46 @@ impl<B> SharedBrowser<B> {
             searches: tokio::sync::Semaphore::new(LIVE_SEARCHES),
             sites: Mutex::new(Vec::new()),
             entries: EntryDesk::default(),
+            reads: Mutex::default(),
         }
     }
+    // Overlapping batches take page locks in URL order, then look up the durable result.
+    // The map holds no page content and removes idle locks before every lookup.
+    async fn lock_reads(&self, requests: &[Request]) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+        let urls: BTreeSet<_> = requests
+            .iter()
+            .filter_map(|request| match &request.kind {
+                WorkStepKindV1::Read {
+                    url, goal: None, ..
+                } => Some(url),
+                _ => None,
+            })
+            .collect();
+        let locks: Vec<_> = {
+            let mut reads = self
+                .reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            reads.retain(|_, lock| lock.strong_count() > 0);
+            urls.into_iter()
+                .map(|url| {
+                    let weak = reads.entry(url.clone()).or_default();
+                    if let Some(lock) = weak.upgrade() {
+                        return lock;
+                    }
+                    let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+                    *weak = std::sync::Arc::downgrade(&lock);
+                    lock
+                })
+                .collect()
+        };
+        let mut guards = Vec::with_capacity(locks.len());
+        for lock in locks {
+            guards.push(lock.lock_owned().await);
+        }
+        guards
+    }
+
     fn site_lane(&self, site: &str) -> std::sync::Arc<tokio::sync::Semaphore> {
         let mut sites = self
             .sites
@@ -242,6 +281,7 @@ impl EntryDesk {
 /// One request the model made, as the step it becomes.
 #[derive(Clone)]
 pub(crate) struct Request {
+    pub purpose: Option<zephium_core::work::comparison::WorkReadPurposeV1>,
     pub call: String,
     pub kind: WorkStepKindV1,
     /// A page task about the person's own account on its site.
@@ -282,12 +322,16 @@ where
             run.profile,
             run.probe.clone(),
             run.grant.clone(),
+            run.page_budget.clone(),
             limits,
             attempt.node().outputs[0].name.clone(),
             objective,
             part,
         )
         .await;
+        if let Some(grant) = &run.site_continuation {
+            driver.set_site_continuation(grant.clone());
+        }
         if let Ok(projection) = run.probe.runtime_projection().await {
             if projection.executions.iter().any(|execution| {
                 execution
@@ -333,15 +377,14 @@ where
         requests: Vec<Request>,
     ) -> Result<Vec<(String, String, bool)>, WorkAttemptStatus> {
         let _reading = self.run.begin_reads();
+        let _pages = self.browser.lock_reads(&requests).await;
         let projection = self
             .run
             .probe
             .runtime_projection()
             .await
             .map_err(|_| WorkAttemptStatus::Failed)?;
-        let mut private = crate::work_agent::projection_private_artifact_texts(&projection);
         let block_texts = self.run.blocks.private_texts();
-        private.extend(block_texts.iter().cloned());
         if projection.executions.iter().any(|execution| {
             execution
                 .steps
@@ -358,37 +401,111 @@ where
         if crate::work_agent::has_private_blocks(&projection) {
             self.run.mark_private();
         }
-        let mut refused = Vec::new();
-        let mut admitted = Vec::with_capacity(requests.len());
-        for request in requests {
+        if !block_texts.is_empty() {
+            self.run.mark_private();
+        }
+        let mut results = Vec::new();
+        let mut admitted: Vec<Request> = Vec::with_capacity(requests.len());
+        let mut duplicates = Vec::new();
+        for mut request in requests {
+            request.kind = crate::work_agent::listing_schema(request.kind);
             if matches!(&request.kind, WorkStepKindV1::Search { query } | WorkStepKindV1::Discover { query, .. }
-                if crate::work_agent::query_discloses(query, &private))
+                if !self.run.permits_public_query(query))
             {
-                refused.push((
+                results.push((
                     request.call,
-                    "A search would repeat private page content and was not sent.".into(),
+                    "Use a search phrase from the person's request. Private context cannot supply a public query.".into(),
                     true,
                 ));
                 continue;
             }
             if let WorkStepKindV1::Read { url, .. } = &request.kind {
+                if matches!(request.kind, WorkStepKindV1::Read { goal: None, .. }) {
+                    if self.run.skip_admission(url) {
+                        results.push((
+                            request.call,
+                            crate::work_agent::walls::SKIPPED.into(),
+                            true,
+                        ));
+                        continue;
+                    }
+                    if let Some(prior) = admitted.iter().find(|prior| prior.kind == request.kind) {
+                        duplicates.push((request.call, prior.call.clone()));
+                        continue;
+                    }
+                    if let Some((execution, step)) = projection
+                        .executions
+                        .iter()
+                        .filter(|e| e.id == self.run.probe.execution())
+                        .find_map(|e| {
+                            e.steps
+                                .iter()
+                                .find(|step| {
+                                    step.kind == request.kind
+                                        && step.status == WorkStepStatus::Succeeded
+                                        && !step.artifacts.is_empty()
+                                        && !crate::work_agent::private_page_step(step)
+                                })
+                                .map(|step| (e, step))
+                        })
+                    {
+                        let driver = self.driver.lock().await;
+                        let (digest, _) = self.digest(execution, step, &[], &driver);
+                        results.push((
+                            request.call,
+                            format!("This page was already read.\n{digest}"),
+                            false,
+                        ));
+                        continue;
+                    }
+                }
                 if self.run.browser_down() {
-                    refused.push((
+                    results.push((
                         request.call,
                         format!("Failed: {NOT_READY}; pages cannot open in this request now"),
                         true,
                     ));
                     continue;
                 }
+            }
+            if matches!(
+                request.kind,
+                WorkStepKindV1::Read { .. }
+                    | WorkStepKindV1::Discover { .. }
+                    | WorkStepKindV1::Search { .. }
+            ) {
+                let native_shortlist = self
+                    .run
+                    .records
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .has_shortlist();
+                match self.run.task().admit(
+                    request.purpose.as_ref(),
+                    &request.kind,
+                    native_shortlist,
+                ) {
+                    Ok(purpose) => request.purpose = Some(purpose),
+                    Err(fault) => {
+                        results.push((request.call, fault, true));
+                        continue;
+                    }
+                }
+            }
+            if let WorkStepKindV1::Read { url, .. } = &request.kind {
                 if let Err(why) = self.run.admit_address(url, self.part).await {
-                    refused.push((request.call, why, true));
+                    results.push((request.call, why, true));
                     continue;
                 }
             }
             admitted.push(request);
         }
-        let mut results = self.run_admitted(admitted).await?;
-        results.extend(refused);
+        results.extend(self.run_admitted(admitted).await?);
+        for (call, original) in duplicates {
+            if let Some((_, content, error)) = results.iter().find(|(id, ..)| id == &original) {
+                results.push((call, content.clone(), *error));
+            }
+        }
         Ok(results)
     }
 
@@ -465,7 +582,29 @@ where
                     && !driver.works_as_person(site)
             })
             .collect();
-        let mut gate = |probe: WorkAttemptProbe, request: WorkAgentBrowseRequest| {
+        let admission_deadline = {
+            let task = self.run.task();
+            let deadline = self.run.probe.deadline();
+            if task.comparison {
+                task.deadline.min(deadline)
+            } else {
+                deadline
+            }
+        };
+        driver.admission_deadline(admission_deadline);
+        let currency = requested_currency(&self.run.task().asked);
+        let mut row_audits = std::collections::BTreeMap::new();
+        let mut gate = |mut probe: WorkAttemptProbe, mut request: WorkAgentBrowseRequest| {
+            if let (Some(currency), WorkStepKindV1::Read { goal: Some(_), .. }) =
+                (currency, &request.step)
+            {
+                request
+                    .objective
+                    .insert_str(0, &format!("The person requested prices in {currency}. If displayed prices differ, use the site's labelled currency button or select when it is a local draft change. Choose {currency} and read the updated prices. Otherwise keep each displayed amount and its observed currency. Never convert prices or invent a currency parameter.\n"));
+            }
+            if let Some(port) = &request.confirm {
+                row_audits.insert(request.id, port.row_audit());
+            }
             let lane = match &request.step {
                 WorkStepKindV1::Read {
                     url, goal: Some(_), ..
@@ -487,10 +626,20 @@ where
                 }
                 _ => None,
             };
+            let purpose = request.redirected_from.as_deref().and_then(|origin| {
+                requests.iter().find_map(|r| match &r.kind {
+                    WorkStepKindV1::Read { url, .. } if url == origin => r.purpose.clone(),
+                    _ => None,
+                })
+            });
             let browser = &self.browser;
             let (run, part) = (self.run, self.part);
             async move {
                 if let Some((url, kind)) = followed {
+                    let admitted = run.task().admit(purpose.as_ref(), &kind, false);
+                    if let Err(why) = admitted {
+                        return Ok(not_opened(why));
+                    }
                     run.allow_url(&url);
                     let admitted = match super::parts::redirected_read(&kind, &url, run) {
                         Ok(_) => run.admit_address(&url, part).await,
@@ -500,10 +649,38 @@ where
                         return Ok(not_opened(why));
                     }
                 }
+                let deadline = admission_deadline.into();
                 let _site = match &lane {
-                    Some((lane, permits)) => lane.acquire_many(*permits).await.ok(),
+                    Some((lane, permits)) => Some(
+                        tokio::time::timeout_at(deadline, lane.acquire_many(*permits))
+                            .await
+                            .map_err(|_| WorkError::Capacity)?
+                            .map_err(|_| WorkError::Shutdown)?,
+                    ),
                     None => None,
                 };
+                let _page = tokio::time::timeout_at(deadline, browser.pages.acquire())
+                    .await
+                    .map_err(|_| WorkError::Capacity)?
+                    .map_err(|_| WorkError::Shutdown)?;
+                if std::time::Instant::now() >= admission_deadline {
+                    return Err(WorkError::Capacity);
+                }
+                let public_page = (request.session == crate::work_sites::SiteSession::Private)
+                    .then(crate::work_agent::walls::PublicPageDeadline::default);
+                if let Some(page) = &public_page {
+                    let read_only =
+                        !matches!(request.step, WorkStepKindV1::Read { goal: Some(_), .. });
+                    probe.limit_public_page(page.clone(), read_only);
+                    if let Some(port) = &request.confirm {
+                        port.limit_public_page(page.clone());
+                    }
+                }
+                let budget = run.task().reserve_page();
+                request.research_budget = budget;
+                let read_deadline = budget
+                    .filter(|_| matches!(request.step, WorkStepKindV1::Read { goal: None, .. }))
+                    .map(|b| b.deadline);
                 let future = {
                     let mut browser = browser
                         .browser
@@ -511,12 +688,34 @@ where
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     (browser)(probe, request)
                 };
-                let _page = browser.pages.acquire().await.ok();
-                future.await
+                let outcome = if let Some(deadline) = read_deadline {
+                    tokio::time::timeout_at(deadline.into(), future)
+                        .await
+                        .map_err(|_| WorkError::Capacity)
+                        .and_then(|r| r)
+                } else {
+                    future.await
+                };
+                if let Some(budget) = budget {
+                    let observed = outcome
+                        .as_ref()
+                        .ok()
+                        .and_then(|r| r.measurements)
+                        .map(|m| m.native_actions);
+                    run.task().settle_page(budget, observed);
+                }
+                outcome
             }
         };
+        driver.purposes(
+            requests
+                .iter()
+                .filter_map(|r| Some((r.kind.clone(), r.purpose.clone()?)))
+                .collect(),
+        );
         let kinds: Vec<WorkStepKindV1> = requests.iter().map(|r| r.kind.clone()).collect();
         let search = SearchLane {
+            deadline: admission_deadline,
             inner: self.search,
             permits: &self.browser.searches,
         };
@@ -585,6 +784,17 @@ where
                     .collect()
             })
             .unwrap_or_default();
+        if let Some(execution) = &execution {
+            for step in &new {
+                if let WorkStepKindV1::Read { goal, .. } = &step.kind {
+                    let report = row_audits
+                        .get(&step.id)
+                        .map(|audit| audit.report())
+                        .unwrap_or_default();
+                    trace_page_result(execution, step, goal.is_some(), report);
+                }
+            }
+        }
         if new.iter().any(|step| {
             matches!(step.kind, WorkStepKindV1::Read { .. })
                 && step.status != WorkStepStatus::Succeeded
@@ -651,7 +861,39 @@ where
                             )
                         })
                         .collect::<Vec<_>>();
-                    self.digest(execution, step, &asked, &driver)
+                    if step.note.as_deref() == Some(crate::work_agent::walls::SKIPPED) {
+                        if let WorkStepKindV1::Read { url, .. } = &request.kind {
+                            self.run.skip_page(url);
+                        }
+                        if let WorkStepKindV1::Read { url, .. } = &step.kind {
+                            self.run.skip_page(url);
+                        }
+                    }
+                    let result = self.digest(execution, step, &asked, &driver);
+                    if request.purpose.is_some() {
+                        let site = match &step.kind {
+                            WorkStepKindV1::Read { url, .. } => crate::work_sites::site_of(url),
+                            _ => None,
+                        };
+                        let links = step
+                            .artifacts
+                            .iter()
+                            .filter_map(|id| execution.artifacts.iter().find(|a| a.id == *id))
+                            .flat_map(|a| a.evidence.iter().cloned());
+                        let discoveries = execution
+                            .provider_evidence
+                            .iter()
+                            .filter(|record| Some(record.id) == step.evidence)
+                            .flat_map(|record| &record.evidence.citations)
+                            .map(|hit| hit.url.as_str());
+                        self.run.task().settled(
+                            site,
+                            step.measurements.and_then(|m| m.outcome),
+                            links,
+                            discoveries,
+                        );
+                    }
+                    result
                 }
                 _ => (
                     notices
@@ -727,9 +969,13 @@ where
     ) -> Option<WorkAttemptStatus> {
         let mut hosts: Vec<(String, String)> = Vec::new();
         let mut public: Vec<String> = Vec::new();
+        let mut account_reads = Vec::new();
+        let said = self.run.said();
         for request in requests {
             if let WorkStepKindV1::Read {
-                url, goal: Some(_), ..
+                url,
+                goal: Some(goal),
+                ..
             } = &request.kind
             {
                 let (Some(site), Some(host)) = (
@@ -743,18 +989,19 @@ where
                 // or their own day, inbox or tasks): a store they shop in is
                 // read as anyone sees it, never asked about, even when it
                 // holds their cookies.
-                let mine = request.mine
-                    && (self.run.trusts(&site)
-                        || self.run.asked_to_save(&site)
-                        || super::skills::about_own_apps(&self.run.said())
-                        || super::route::site(site.split('.').next().unwrap_or_default())
-                            .is_some());
-                if !(mine || self.personal || crate::work_sites::personal_page(url)) {
+                let account = crate::work_sites::account_request(&said, &site, url);
+                if !(account
+                    && (request.mine
+                        || self.personal
+                        || crate::work_sites::account_goal(goal)
+                        || crate::work_sites::personal_page(url)))
+                {
                     if !public.contains(&site) {
                         public.push(site);
                     }
                     continue;
                 }
+                account_reads.push(request.kind.clone());
                 if !hosts.iter().any(|(known, _)| *known == site) {
                     hosts.push((site, host));
                 }
@@ -762,7 +1009,7 @@ where
         }
         public.retain(|site| !hosts.iter().any(|(known, _)| known == site));
         let personal: Vec<String> = hosts.iter().map(|(site, _)| site.clone()).collect();
-        driver.scope_sites(&public, &personal);
+        driver.scope_sites(&public, &personal, account_reads);
         if hosts.is_empty() {
             return None;
         }
@@ -851,6 +1098,21 @@ where
         }
         for held in asked {
             match &held.kind {
+                WorkStepKindV1::Confirm { confirm }
+                    if confirm.page == Some(step.id)
+                        && confirm.decision == Some(WorkConfirmDecisionV1::Declined) =>
+                {
+                    let line = format!(
+                        "I needed to {} on {}. You declined.",
+                        confirm.action,
+                        crate::work_sites::site_name(&confirm.site)
+                    );
+                    if !out.contains(&line) {
+                        out.push_str(&line);
+                        out.push('\n');
+                    }
+                }
+                WorkStepKindV1::Confirm { confirm } if confirm.page != Some(step.id) => {}
                 WorkStepKindV1::Confirm { confirm } => out.push_str(&format!(
                     "Held for the person on {}: {} — {}\n",
                     confirm.site,
@@ -881,16 +1143,31 @@ where
                         out.push_str(&self.results(record));
                         return (out, failed);
                     }
-                    let answer: String = record
+                    let wall = |url: &str, title: &str| {
+                        self.run.skipped(url) || crate::work_agent::walls::heading(title)
+                    };
+                    if record
                         .evidence
-                        .answer
-                        .chars()
-                        .take(SEARCH_ANSWER_CHARS)
-                        .collect();
-                    out.push_str(answer.trim());
+                        .citations
+                        .iter()
+                        .any(|c| wall(&c.url, &c.title))
+                    {
+                        out.push_str("A search source was blocked. Read an accessible result for its findings.");
+                    } else {
+                        let answer: String = record
+                            .evidence
+                            .answer
+                            .chars()
+                            .take(SEARCH_ANSWER_CHARS)
+                            .collect();
+                        out.push_str(answer.trim());
+                    }
                     out.push_str("\nSources:\n");
                     let mut seen = BTreeSet::new();
                     for (index, citation) in record.evidence.citations.iter().enumerate() {
+                        if wall(&citation.url, &citation.title) {
+                            continue;
+                        }
                         if seen.len() >= SEARCH_SOURCES || !seen.insert(citation.url.clone()) {
                             continue;
                         }
@@ -911,39 +1188,8 @@ where
                 }
             }
             WorkStepKindV1::Read {
-                url,
-                goal,
-                collection,
-                ..
+                url, collection, ..
             } => {
-                let measured = step.measurements.as_ref();
-                let records: usize = step
-                    .artifacts
-                    .iter()
-                    .filter_map(|id| {
-                        execution
-                            .artifacts
-                            .iter()
-                            .find(|artifact| artifact.id == *id)
-                    })
-                    .map(|artifact| match &artifact.data {
-                        WorkArtifactDataV1::ComparisonMatrix { subjects, .. } => subjects.len(),
-                        _ => 0,
-                    })
-                    .sum();
-                crate::work_trace::record(format_args!(
-                    "work: phase=page site={} task={} status={:?} wall_ms={} calls={} actions={} tokens={} records={} artifacts={} outcome={:?}",
-                    crate::work_sites::site_of(url).unwrap_or_default(),
-                    goal.is_some(),
-                    step.status,
-                    measured.map_or(0, |m| m.wall_millis),
-                    measured.map_or(0, |m| m.planner_calls),
-                    measured.map_or(0, |m| m.native_actions),
-                    measured.map_or(0, |m| m.model_tokens),
-                    records,
-                    step.artifacts.len(),
-                    measured.and_then(|m| m.outcome),
-                ));
                 let title = step
                     .local
                     .as_ref()
@@ -1044,6 +1290,9 @@ where
             .enumerate()
             .take(SEARCH_SOURCES)
         {
+            if self.run.skipped(&result.url) || crate::work_agent::walls::heading(&result.title) {
+                continue;
+            }
             let key = self.run.cite(
                 WorkEvidenceLink {
                     extraction_id: record.id,
@@ -1126,21 +1375,28 @@ where
                     .map(move |(page, image)| (page, image, key.clone()))
             })
             .collect();
-        let subject = |subject: &WorkSubject| {
+        let subject_name = |subject: &WorkSubject| {
             let mut line = subject.name.clone();
             if let Some(descriptor) = &subject.descriptor {
                 line.push_str(&format!(" — {descriptor}"));
             }
+            line
+        };
+        let subject_links = |subject: &WorkSubject| {
+            let mut line = String::new();
             if let Some(homepage) = &subject.homepage {
                 self.run.allow_url(homepage);
                 line.push_str(&format!(" · url {homepage}"));
+                if let Some(host) = crate::work_sites::site_of(homepage) {
+                    line.push_str(&format!(" · site {host}"));
+                }
             }
             for image in &subject.image_candidates {
                 self.run.allow_url(image);
                 line.push_str(&format!(" · photo {image}"));
             }
             if subject.image_candidates.is_empty() {
-                let page = subject.homepage.as_deref().and_then(url_path);
+                let page = subject.homepage.as_deref().and_then(product_url);
                 if let Some((_, image, key)) =
                     facts.iter().find(|(path, ..)| Some(path) == page.as_ref())
                 {
@@ -1165,7 +1421,7 @@ where
                         .get(index)
                         .map(String::as_str)
                         .unwrap_or("unregistered");
-                    let mut line = format!("- record {key}: {}", subject(row));
+                    let mut line = format!("- record {key}: {}", subject_name(row));
                     for (criterion, cell) in criteria.iter().zip(item) {
                         let value = match &cell.value {
                             WorkCellValue::Text { text } => text.clone(),
@@ -1187,6 +1443,7 @@ where
                             &cite(&cell.evidence),
                         );
                     }
+                    line.push_str(&subject_links(row));
                     out.push_str(&line);
                     out.push('\n');
                 }
@@ -1196,7 +1453,11 @@ where
             }
             WorkArtifactDataV1::Findings { subjects, items } => {
                 for item in subjects.iter().take(RECORD_LINES) {
-                    out.push_str(&format!("- {}\n", subject(item)));
+                    out.push_str(&format!(
+                        "- {}{}\n",
+                        subject_name(item),
+                        subject_links(item)
+                    ));
                 }
                 for finding in items.iter().take(RECORD_LINES) {
                     let mut line = format!("• {}", finding.claim);
@@ -1244,8 +1505,57 @@ fn append_record_cell(
 
 /// The run's search provider behind its shared search permits.
 struct SearchLane<'a> {
+    deadline: std::time::Instant,
     inner: &'a dyn WorkPublicSearchProvider,
     permits: &'a tokio::sync::Semaphore,
+}
+impl SearchLane<'_> {
+    async fn permit(
+        &self,
+        deadline: std::time::Instant,
+    ) -> Result<tokio::sync::SemaphorePermit<'_>, WorkPublicSearchError> {
+        use WorkPublicSearchError::NotDispatched;
+        let deadline = self.deadline.min(deadline);
+        crate::work_search::search_waiting(true);
+        let permit = tokio::time::timeout_at(deadline.into(), self.permits.acquire())
+            .await
+            .map_err(|_| NotDispatched(WorkError::Capacity))?
+            .map_err(|_| NotDispatched(WorkError::Shutdown))?;
+        if std::time::Instant::now() >= deadline {
+            return Err(NotDispatched(WorkError::Capacity));
+        }
+        crate::work_search::search_waiting(false);
+        Ok(permit)
+    }
+    async fn send<'a>(
+        &'a self,
+        scope: &WorkPublicSearchScope,
+        context: &[zephium_core::work::context::WorkContextBody],
+        limits: WorkExecutionLimits,
+        mut dispatch: impl FnMut() -> WorkPublicSearchFuture<'a>,
+    ) -> Result<WorkPublicSearchResult, WorkPublicSearchError> {
+        use WorkPublicSearchError::NotDispatched;
+        let mut delay = std::time::Duration::from_millis(25);
+        loop {
+            let permit = self.permit(self.deadline).await?;
+            let result = dispatch().await;
+            drop(permit);
+            if !matches!(result, Err(NotDispatched(WorkError::Capacity)))
+                || self
+                    .inner
+                    .minimum_reservation(scope, context)
+                    .is_some_and(|minimum| !minimum.within(limits))
+            {
+                return result;
+            }
+            if std::time::Instant::now() + delay >= self.deadline {
+                return result;
+            }
+            crate::work_search::search_waiting(true);
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(std::time::Duration::from_millis(400));
+        }
+    }
 }
 impl WorkPublicSearchProvider for SearchLane<'_> {
     fn grant(&self) -> Option<(zephium_core::work::search::WorkSearchProvider, String)> {
@@ -1264,8 +1574,10 @@ impl WorkPublicSearchProvider for SearchLane<'_> {
         limits: WorkExecutionLimits,
     ) -> WorkPublicSearchFuture<'a> {
         Box::pin(async move {
-            let _permit = self.permits.acquire().await;
-            self.inner.search_page(scope, page, limits).await
+            self.send(scope, &[], limits, || {
+                self.inner.search_page(scope, page.clone(), limits)
+            })
+            .await
         })
     }
 
@@ -1278,7 +1590,7 @@ impl WorkPublicSearchProvider for SearchLane<'_> {
         deadline: std::time::Instant,
     ) -> WorkPublicSearchReuseFuture<'a> {
         Box::pin(async move {
-            let _permit = self.permits.acquire().await;
+            let _permit = self.permit(deadline).await?;
             self.inner
                 .reuse(scope, earlier, evidence, limits, deadline)
                 .await
@@ -1292,7 +1604,7 @@ impl WorkPublicSearchProvider for SearchLane<'_> {
         deadline: std::time::Instant,
     ) -> WorkPublicSearchReuseFuture<'a> {
         Box::pin(async move {
-            let _permit = self.permits.acquire().await;
+            let _permit = self.permit(deadline).await?;
             self.inner.enough(scope, found, limits, deadline).await
         })
     }
@@ -1311,7 +1623,7 @@ impl WorkPublicSearchProvider for SearchLane<'_> {
         deadline: std::time::Instant,
     ) -> WorkPublicSearchRankingFuture<'a> {
         Box::pin(async move {
-            let _permit = self.permits.acquire().await;
+            let _permit = self.permit(deadline).await?;
             self.inner.rerank(scope, evidence, limits, deadline).await
         })
     }
@@ -1322,17 +1634,51 @@ impl WorkPublicSearchProvider for SearchLane<'_> {
         limits: WorkExecutionLimits,
     ) -> WorkPublicSearchFuture<'a> {
         Box::pin(async move {
-            let _permit = self.permits.acquire().await;
-            self.inner.search(scope, context, limits).await
+            self.send(scope, context, limits, || {
+                self.inner.search(scope, context, limits)
+            })
+            .await
         })
     }
 }
 
-fn url_path(url: &str) -> Option<String> {
-    url::Url::parse(url)
-        .ok()
-        .map(|url| url.path().trim_end_matches('/').to_ascii_lowercase())
-        .filter(|path| !path.is_empty())
+fn requested_currency(request: &str) -> Option<&'static str> {
+    let mut currency = None;
+    for word in request.split(|c: char| !c.is_alphabetic() && c != '€' && c != '£') {
+        let code = match word.to_ascii_lowercase().as_str() {
+            "eur" | "euro" | "euros" | "€" => "EUR",
+            "pln" | "zł" | "złoty" | "zloty" => "PLN",
+            "gbp" | "sterling" | "£" => "GBP",
+            "usd" => "USD",
+            "cad" => "CAD",
+            "aud" => "AUD",
+            "jpy" | "yen" => "JPY",
+            "inr" | "rupee" | "rupees" => "INR",
+            "cny" | "yuan" | "renminbi" => "CNY",
+            "brl" => "BRL",
+            "nzd" => "NZD",
+            "mxn" => "MXN",
+            "hkd" => "HKD",
+            "sgd" => "SGD",
+            "chf" => "CHF",
+            "czk" => "CZK",
+            "sek" => "SEK",
+            "nok" => "NOK",
+            "dkk" => "DKK",
+            _ => continue,
+        };
+        if currency.is_some_and(|prior| prior != code) {
+            return None;
+        }
+        currency = Some(code);
+    }
+    currency
+}
+
+fn product_url(address: &str) -> Option<String> {
+    let mut url = url::Url::parse(address).ok()?;
+    url.set_fragment(None);
+    Some(url.to_string())
 }
 
 /// Each item's page and picture in a page's structured-data facts
@@ -1351,7 +1697,7 @@ fn facts_pictures(text: &str) -> Vec<(String, String)> {
                     .map(|(_, v)| v.trim())
                     .filter(|v| v.starts_with("https://"))
             };
-            Some((url_path(find("url")?)?, find("image")?.to_owned()))
+            Some((product_url(find("url")?)?, find("image")?.to_owned()))
         })
         .collect()
 }
@@ -1361,6 +1707,56 @@ fn host(url: &str) -> String {
         .ok()
         .and_then(|u| u.host_str().map(str::to_owned))
         .unwrap_or_else(|| "the page".into())
+}
+
+fn trace_page_result(
+    execution: &WorkExecutionFact,
+    step: &WorkStepFact,
+    task: bool,
+    report: zephium_agentic::SemanticRowReport,
+) {
+    let measured = step.measurements.as_ref();
+    let records: usize = step
+        .artifacts
+        .iter()
+        .filter_map(|id| {
+            execution
+                .artifacts
+                .iter()
+                .find(|artifact| artifact.id == *id)
+        })
+        .map(|artifact| match &artifact.data {
+            WorkArtifactDataV1::ComparisonMatrix { subjects, .. } => subjects.len(),
+            _ => 0,
+        })
+        .sum();
+    let dropped: usize = report.drops.values().sum();
+    let candidates = report.candidates.max(records + dropped);
+    for (drop, count) in report.drops {
+        let (stage, reason) = drop.labels();
+        for _ in 0..count {
+            crate::work_trace::record(format_args!(
+                "work: phase=page event=row_dropped stage={stage} reason={reason}"
+            ));
+        }
+    }
+    for _ in records + dropped..candidates {
+        crate::work_trace::record(format_args!(
+            "work: phase=page event=row_dropped stage=settlement reason=no_record"
+        ));
+    }
+    crate::work_trace::record(format_args!(
+        "work: phase=page task={task} status={:?} wall_ms={} calls={} actions={} tokens={} records={records} candidates={candidates} admitted={records} snapshot_roots={} read_roots={} proposed={} artifacts={} outcome={:?} step={}",
+        step.status,
+        measured.map_or(0, |m| m.wall_millis),
+        measured.map_or(0, |m| m.planner_calls),
+        measured.map_or(0, |m| m.native_actions),
+        measured.map_or(0, |m| m.model_tokens),
+        report.snapshot_roots, report.read_roots, report.proposed,
+        step.artifacts.len(),
+        measured.and_then(|m| m.outcome),
+        step.id,
+    ));
 }
 
 /// The step the driver made for a request: same query, url or path. A page
@@ -1676,7 +2072,7 @@ mod tests {
         assert_eq!(
             facts_pictures(facts),
             [(
-                "/en-us/product/london-21034".to_owned(),
+                "https://www.lego.com/en-us/product/london-21034".to_owned(),
                 "https://www.lego.com/cdn/a/21034.jpg?width=800".to_owned()
             )]
         );
@@ -1743,10 +2139,90 @@ mod tests {
     }
 
     #[test]
+    fn named_currency_is_carried_without_guessing_ambiguous_prices() {
+        assert_eq!(requested_currency("Under 150 euro a night"), Some("EUR"));
+        assert_eq!(requested_currency("Under 150€"), Some("EUR"));
+        assert_eq!(requested_currency("150 dollars"), None);
+        assert_eq!(requested_currency("compare GBP and EUR"), None);
+    }
+
+    #[tokio::test]
+    async fn three_parts_share_two_slots_and_retry_only_unsent_searches() {
+        struct BusyOnce(AtomicUsize);
+        impl WorkPublicSearchProvider for BusyOnce {
+            fn search<'a>(
+                &'a self,
+                _: &'a WorkPublicSearchScope,
+                _: &'a [zephium_core::work::context::WorkContextBody],
+                _: WorkExecutionLimits,
+            ) -> WorkPublicSearchFuture<'a> {
+                Box::pin(async move {
+                    tokio::task::yield_now().await;
+                    let first = self.0.fetch_add(1, Ordering::SeqCst) == 0;
+                    Err(if first {
+                        WorkPublicSearchError::NotDispatched(WorkError::Capacity)
+                    } else {
+                        WorkPublicSearchError::Rejected(WorkUsage::default())
+                    })
+                })
+            }
+        }
+        let provider = BusyOnce(AtomicUsize::new(0));
+        let permits = tokio::sync::Semaphore::new(2);
+        let lane = SearchLane {
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(2),
+            inner: &provider,
+            permits: &permits,
+        };
+        let scope = WorkPublicSearchScope {
+            provider: WorkSearchProvider::OpenAi,
+            model: PUBLIC_SEARCH_MODEL.into(),
+            query: "public query".into(),
+        };
+        let limits = WorkExecutionLimits {
+            model_tokens: 1,
+            cost_micro_usd: 1,
+            operations: 1,
+            timeout_seconds: 1,
+            max_workers: 1,
+        };
+        let (a, b, c) = tokio::join!(
+            lane.search(&scope, &[], limits),
+            lane.search(&scope, &[], limits),
+            lane.search(&scope, &[], limits)
+        );
+        assert!([a, b, c]
+            .into_iter()
+            .all(|result| matches!(result, Err(WorkPublicSearchError::Rejected(_)))));
+        assert_eq!(provider.0.load(Ordering::SeqCst), 4);
+        let _busy = permits.acquire_many(2).await.unwrap();
+        let queued =
+            crate::work_search::until_search_stops(lane.search(&scope, &[], limits), async {
+                tokio::task::yield_now().await;
+                WorkError::Capacity
+            })
+            .await;
+        assert!(matches!(
+            queued,
+            Err(WorkPublicSearchError::NotDispatched(WorkError::Capacity))
+        ));
+        let expiring = SearchLane {
+            deadline: std::time::Instant::now() + std::time::Duration::from_millis(10),
+            ..lane
+        };
+        assert!(matches!(
+            expiring.search(&scope, &[], limits).await,
+            Err(WorkPublicSearchError::NotDispatched(WorkError::Capacity))
+        ));
+        assert_eq!(provider.0.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
     fn a_runs_searches_wait_for_a_provider_slot_instead_of_crowding_it() {
         let provider = Counting::default();
         let permits = tokio::sync::Semaphore::new(LIVE_SEARCHES);
         let lane = SearchLane {
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(2),
             inner: &provider,
             permits: &permits,
         };

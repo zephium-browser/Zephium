@@ -659,15 +659,15 @@ mod tests {
         rows.iter().map(Row::text).collect()
     }
 
-    /// A real app view the QA build captured, names and words replaced.
-    fn captured(fixture: &str) -> SemanticObservation {
+    /// Load a semantic snapshot with synthetic account data.
+    fn fixture_observation(fixture: &str) -> SemanticObservation {
         let record: Value = serde_json::from_str(fixture).unwrap();
         observation_of(record["url"].as_str().unwrap(), &record["snapshot"])
     }
 
     #[test]
-    fn a_real_slack_channel_reads_its_messages_under_its_welcome_card() {
-        let look = captured(include_str!("fixtures/slack-channel.json"));
+    fn a_slack_channel_reads_its_messages_under_its_welcome_card() {
+        let look = fixture_observation(include_str!("fixtures/slack-channel.json"));
         let rows = rows(&look, Some(DailyApp::Slack));
         let read = texts(&rows);
         assert_eq!(read.len(), 3, "{read:?}");
@@ -711,8 +711,8 @@ mod tests {
     }
 
     #[test]
-    fn a_real_empty_slack_activity_is_all_caught_up_only_when_it_is_the_last_view() {
-        let look = captured(include_str!("fixtures/slack-activity.json"));
+    fn an_empty_slack_activity_is_all_caught_up_only_when_it_is_the_last_view() {
+        let look = fixture_observation(include_str!("fixtures/slack-activity.json"));
         assert!(rows(&look, Some(DailyApp::Slack)).is_empty());
         let empty = empty_view(&look).expect("the empty state");
         assert!(
@@ -722,18 +722,18 @@ mod tests {
         );
         assert_eq!(read(&look, false), None);
         assert_eq!(read(&look, true), Some(1));
-        let channel = captured(include_str!("fixtures/slack-channel.json"));
+        let channel = fixture_observation(include_str!("fixtures/slack-channel.json"));
         assert_eq!(read(&channel, false), Some(3));
     }
 
     #[test]
-    fn a_real_linear_home_opens_its_inbox_and_my_issues_from_the_sidebar() {
-        let look = captured(include_str!("fixtures/linear-home.json"));
+    fn a_linear_home_opens_its_inbox_and_my_issues_from_the_sidebar() {
+        let look = fixture_observation(include_str!("fixtures/linear-home.json"));
         assert!(rows(&look, Some(DailyApp::Linear)).is_empty());
         for view in [AppView::LinearInbox, AppView::LinearMyIssues] {
             assert!(app_view_control(&look, view).is_some(), "{view:?}");
         }
-        let booting = captured(include_str!("fixtures/linear-loading.json"));
+        let booting = fixture_observation(include_str!("fixtures/linear-loading.json"));
         assert_eq!(app_view_control(&booting, AppView::LinearInbox), None);
     }
 

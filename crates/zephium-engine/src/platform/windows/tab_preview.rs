@@ -7,6 +7,75 @@ use wry::WebViewExtWindows;
 
 type Completion = Box<dyn FnOnce(Option<Vec<u8>>) + Send>;
 
+pub(crate) fn capture_background(view: &wry::WebView, scroll_y: i32, done: Completion) {
+    use base64::Engine;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller3;
+    use windows_core::{Interface, HSTRING};
+    let controller = view.controller();
+    let mut dpi = 1.0;
+    let mut zoom = 1.0;
+    let scale = controller
+        .cast::<ICoreWebView2Controller3>()
+        .ok()
+        .and_then(|v| {
+            unsafe {
+                v.RasterizationScale(&mut dpi).ok()?;
+                controller.ZoomFactor(&mut zoom).ok()?;
+            }
+            let scale = 0.5 / (dpi * zoom);
+            (scale.is_finite() && scale > 0.0).then_some(scale)
+        });
+    let Some(scale) = scale else {
+        done(None);
+        return;
+    };
+    let pending = Rc::new(RefCell::new(Some(done)));
+    let callback = pending.clone();
+    let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+        move |status, response| {
+            if let Some(done) = callback.borrow_mut().take() {
+                let frame = status.ok().and_then(|_| {
+                    if response.len() > 112 * 1024 {
+                        return None;
+                    }
+                    let frame: serde_json::Value = serde_json::from_str(&response).ok()?;
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(frame.get("data")?.as_str()?)
+                        .ok()?;
+                    if bytes.len() > 80 * 1024 {
+                        return None;
+                    }
+                    let reader = image::ImageReader::with_format(
+                        std::io::Cursor::new(&bytes),
+                        image::ImageFormat::Jpeg,
+                    );
+                    let (w, h) = reader.into_dimensions().ok()?;
+                    ((1..=480).contains(&w) && (1..=480).contains(&h)).then_some(bytes)
+                });
+                done(frame);
+            }
+            Ok(())
+        },
+    ));
+    // Capture a compositor clip without showing the background controller.
+    let params = serde_json::json!({"format":"jpeg","quality":65,"fromSurface":true,
+        "captureBeyondViewport":true,"clip":{"x":0,"y":scroll_y,"width":960,"height":640,"scale":scale}})
+    .to_string();
+    if unsafe {
+        view.webview().CallDevToolsProtocolMethod(
+            &HSTRING::from("Page.captureScreenshot"),
+            &HSTRING::from(params.as_str()),
+            &handler,
+        )
+    }
+    .is_err()
+    {
+        if let Some(done) = pending.borrow_mut().take() {
+            done(None);
+        }
+    }
+}
+
 pub(crate) fn capture(view: &wry::WebView, done: Completion) {
     let mut bounds = windows::Win32::Foundation::RECT::default();
     let valid = unsafe { view.controller().Bounds(&mut bounds) }.is_ok();
@@ -57,7 +126,7 @@ pub(crate) fn capture(view: &wry::WebView, done: Completion) {
                     .ok();
                 }
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    preview_image::thumbnail(bytes, (width, height))
+                    preview_image::thumbnail(bytes)
                 }))
                 .ok()
                 .flatten();
@@ -92,5 +161,51 @@ pub(crate) fn capture(view: &wry::WebView, done: Completion) {
         if let Some((done, _, _)) = pending.borrow_mut().take() {
             done(None);
         }
+    }
+}
+
+pub(crate) fn capture_piece(view: &wry::WebView, clip: crate::workflow::Clip, done: Completion) {
+    use base64::Engine;
+    use windows_core::HSTRING;
+    let params=serde_json::json!({"format":"png","fromSurface":true,"captureBeyondViewport":true,
+        "clip":{"x":clip.x+clip.scroll_x,"y":clip.y+clip.scroll_y,"width":clip.width,"height":clip.height,"scale":1}}).to_string();
+    let pending = Rc::new(RefCell::new(Some(done)));
+    let callback = pending.clone();
+    let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+        move |status, response| {
+            if let Some(done) = callback.borrow_mut().take() {
+                if status.is_err() || response.len() > 12 * 1024 * 1024 {
+                    done(None);
+                } else {
+                    let _ = std::thread::Builder::new()
+                        .name("workflow-png".into())
+                        .spawn(move || {
+                            let bytes = serde_json::from_str::<serde_json::Value>(&response)
+                                .ok()
+                                .and_then(|v| {
+                                    base64::engine::general_purpose::STANDARD
+                                        .decode(v.get("data")?.as_str()?)
+                                        .ok()
+                                })
+                                .filter(|b| b.len() <= 8 * 1024 * 1024);
+                            done(bytes);
+                        });
+                }
+            }
+            Ok(())
+        },
+    ));
+    // SAFETY: WebView2 owns the STA callback. The method is fixed and its clip validated.
+    if unsafe {
+        view.webview().CallDevToolsProtocolMethod(
+            &HSTRING::from("Page.captureScreenshot"),
+            &HSTRING::from(params.as_str()),
+            &handler,
+        )
+    }
+    .is_err()
+        && let Some(done) = pending.borrow_mut().take()
+    {
+        done(None);
     }
 }

@@ -82,6 +82,17 @@ pub struct WorkCommandOutputV1 {
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct WorkLocalStepV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub research: Option<super::comparison::WorkResearchTaskV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<super::comparison::WorkReadPurposeV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<super::comparison::WorkComparisonV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<super::comparison::WorkContinuationV1>,
+    /// Identifies the verbatim findings captured by the public reader for this step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_source: Option<WorkArtifactId>,
     /// Observed public title for a read step's URL, retained after settlement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_title: Option<String>,
@@ -93,12 +104,65 @@ pub struct WorkLocalStepV1 {
     pub proposal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_path: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview_incomplete: bool,
     /// A folder question's known starting path; absent for a choose-any-folder picker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
 }
 impl WorkLocalStepV1 {
     pub fn validate(&self, kind: &WorkStepKindV1) -> Result<(), WorkError> {
+        if self
+            .research
+            .as_ref()
+            .is_some_and(|r| !r.valid() || !matches!(kind, WorkStepKindV1::Turn))
+        {
+            return Err(WorkError::Invalid);
+        }
+        if self.purpose.as_ref().is_some_and(|p| {
+            !p.valid()
+                || !matches!(
+                    kind,
+                    WorkStepKindV1::Read { .. }
+                        | WorkStepKindV1::Search { .. }
+                        | WorkStepKindV1::Discover { .. }
+                        | WorkStepKindV1::Turn
+                        | WorkStepKindV1::Publish
+                        | WorkStepKindV1::Finish { .. }
+                )
+        }) || self.continuation.as_ref().is_some_and(|c| {
+            !c.valid()
+                || !matches!(
+                    kind,
+                    WorkStepKindV1::Finish {
+                        answered: false,
+                        ..
+                    }
+                )
+        }) {
+            return Err(WorkError::Invalid);
+        }
+        if let Some(comparison) = &self.comparison {
+            if !matches!(kind, WorkStepKindV1::Publish) {
+                return Err(WorkError::Invalid);
+            }
+            comparison.validate()?;
+        }
+        if self.public_source.is_some()
+            && (self.page_title.is_none()
+                || !matches!(
+                    kind,
+                    WorkStepKindV1::Read {
+                        goal: None,
+                        collection: None,
+                        ..
+                    }
+                ))
+        {
+            return Err(WorkError::Invalid);
+        }
         if let Some(title) = &self.page_title {
             if !matches!(kind, WorkStepKindV1::Read { .. }) {
                 return Err(WorkError::Invalid);
@@ -136,6 +200,18 @@ impl WorkLocalStepV1 {
         }
         if let Some(digest) = &self.before_digest {
             validate_digest(digest)?;
+        }
+        if let Some(path) = &self.approval_path {
+            if !matches!(
+                kind,
+                WorkStepKindV1::WriteFile { .. } | WorkStepKindV1::EditFile { .. }
+            ) {
+                return Err(WorkError::Invalid);
+            }
+            validate_file_path(path)?;
+        }
+        if self.preview_incomplete && !matches!(kind, WorkStepKindV1::Confirm { .. }) {
+            return Err(WorkError::Invalid);
         }
         let folder_ask = matches!(
             kind,

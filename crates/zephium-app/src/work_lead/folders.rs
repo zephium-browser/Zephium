@@ -165,12 +165,13 @@ fn allowed_answer(step: &WorkStepFact) -> Option<String> {
     let WorkStepKindV1::Ask {
         purpose: Some(WorkAskPurposeV1::Folder),
         answer: Some(answer),
+        options,
         ..
     } = &step.kind
     else {
         return None;
     };
-    if answer == ALLOW {
+    if answer == ALLOW && options.first().is_some_and(|option| option == ALLOW) {
         chosen_root(step.local.as_ref()?.folder.as_deref()?)
     } else {
         chosen_root(answer)
@@ -378,15 +379,8 @@ pub(crate) async fn request(run: &LeadRun, named: &str, why: &str) -> (String, b
             false,
         ),
         Ok(Some(answer)) => {
-            let chosen = if answer == ALLOW || answer == CHOOSE {
-                folder
-            } else {
-                answer
-            };
-            let (grant, _) = crate::work_files::WorkFileGrant::admit(std::slice::from_ref(&chosen));
-            match grant.roots().first() {
+            match chosen_root(&answer) {
                 Some(root) => {
-                    let root = root.to_string_lossy().into_owned();
                     run.grant_folder(&root);
                     (
                         format!("The person chose {root}: this run can read it now and propose files in it; start the computer part that needs it"),
@@ -394,7 +388,7 @@ pub(crate) async fn request(run: &LeadRun, named: &str, why: &str) -> (String, b
                     )
                 }
                 None => (
-                    format!("{chosen} is outside the folders Zephium may use: say so in one sentence"),
+                    "The picker did not return an allowed folder: say so in one sentence".into(),
                     true,
                 ),
             }
@@ -545,13 +539,13 @@ mod tests {
 
     #[test]
     fn paths_in_a_request_are_found_once_without_their_punctuation() {
-        let home = Path::new("/Users/ana");
+        let home = Path::new("/Users/sample");
         assert_eq!(
             paths_in(
-                "Check, what I have here in this project:\n/Users/ana/Dev/Lunios. And ~/Dev/Lunios/ too, `/Users/ana/Dev/Lunios`",
+                "Check, what I have here in this project:\n/Users/sample/Dev/PebbleNotes. And ~/Dev/PebbleNotes/ too, `/Users/sample/Dev/PebbleNotes`",
                 Some(home)
             ),
-            vec![PathBuf::from("/Users/ana/Dev/Lunios")]
+            vec![PathBuf::from("/Users/sample/Dev/PebbleNotes")]
         );
         assert!(paths_in("30/40 of 1/2 and /help, https://a.com/b/c", Some(home)).is_empty());
         assert_eq!(
@@ -562,7 +556,7 @@ mod tests {
 
     #[test]
     fn windows_drive_paths_are_recognized_without_a_home_variable() {
-        for path in [r"C:\Users\ana\Documents", "D:/Projects/Zephium"] {
+        for path in [r"C:\Users\sample\Documents", "D:/Projects/Zephium"] {
             assert_eq!(
                 paths_in(&format!("Read `{path}` please."), None),
                 [PathBuf::from(path)]
@@ -580,7 +574,7 @@ mod tests {
     #[test]
     fn a_file_is_asked_for_by_its_project() {
         let base = std::env::temp_dir().join(format!("zephium-folders-{}", std::process::id()));
-        let project = base.join("Lunios");
+        let project = base.join("PebbleNotes");
         std::fs::create_dir_all(project.join("src/routes")).unwrap();
         std::fs::write(project.join("package.json"), "{}").unwrap();
         std::fs::write(project.join("src/routes/page.svelte"), "").unwrap();
@@ -590,7 +584,7 @@ mod tests {
         );
         assert_eq!(folder_for(&project, &base), Some(project.clone()));
         assert_eq!(folder_for(&project.join("missing"), &base), None);
-        assert_eq!(name(&project.to_string_lossy()), "Lunios");
+        assert_eq!(name(&project.to_string_lossy()), "PebbleNotes");
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -604,12 +598,12 @@ mod tests {
         );
         assert_eq!(resolve("documents", &home), Some(home.join("Documents")));
         assert_eq!(
-            resolve("~/Dev/Lunios/", &home),
-            Some(home.join("Dev/Lunios"))
+            resolve("~/Dev/PebbleNotes/", &home),
+            Some(home.join("Dev/PebbleNotes"))
         );
         assert_eq!(
-            resolve("/Users/ana/Notes", &home),
-            Some(PathBuf::from("/Users/ana/Notes"))
+            resolve("/Users/sample/Notes", &home),
+            Some(PathBuf::from("/Users/sample/Notes"))
         );
         assert_eq!(resolve("Pictures", &home), Some(home.join("Pictures")));
         assert_eq!(resolve("a/b", &home), None);
@@ -618,12 +612,12 @@ mod tests {
 
     #[test]
     fn a_folder_from_an_earlier_request_is_available_not_current() {
-        let at = |name: &str| format!("/Users/ana/Dev/{name}");
-        let canvas = vec![at("Lunios"), at("New")];
-        let granted = vec![at("Lunios"), at("Removed")];
+        let at = |name: &str| format!("/Users/sample/Dev/{name}");
+        let canvas = vec![at("PebbleNotes"), at("New")];
+        let granted = vec![at("PebbleNotes"), at("Removed")];
         let allowed = vec![at("Asked")];
         let (current, available) = scope(&canvas, &granted, &allowed);
         assert_eq!(current, vec![at("New")]);
-        assert_eq!(available, vec![at("Lunios"), at("Asked")]);
+        assert_eq!(available, vec![at("PebbleNotes"), at("Asked")]);
     }
 }

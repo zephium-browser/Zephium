@@ -122,7 +122,7 @@ impl EngineHost {
             return;
         }
         if IN_FLIGHT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < 2).then_some(n + 1)
             })
             .is_err()

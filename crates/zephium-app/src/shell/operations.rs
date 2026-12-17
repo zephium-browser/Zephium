@@ -2,6 +2,19 @@
 
 use super::*;
 
+use zephium_core::work::WorkEnvironmentId;
+
+const SET_TAB_DESK: &str = "tab.desk=";
+
+impl Command {
+    pub fn set_tab_desk(tab: ItemId, desk: Option<WorkEnvironmentId>) -> Self {
+        Self::Run(format!(
+            "{SET_TAB_DESK}{tab}/{}",
+            desk.map(|id| id.to_string()).unwrap_or_default()
+        ))
+    }
+}
+
 impl Shell {
     pub(super) fn handle_operation(&mut self, command: Command) -> OperationDisposition {
         match command {
@@ -11,10 +24,15 @@ impl Shell {
             Command::SetTabMuted { id, muted } => self.operation_set_tab_muted(id, muted),
             Command::MediaPlayer { id, action } => self.operation_media_player(id, action),
             Command::ShowBrowserPage(page) => self.operation_show_browser_page(page),
-            Command::WorkPaneShow { target, rect } => self.operation_work_pane_show(target, rect),
-            Command::WorkPaneHide => self.operation_work_pane_hide(),
+            Command::WorkPaneShow { desk, target, rect } => {
+                self.operation_work_pane_show(desk, target, rect)
+            }
+            Command::WorkPaneHide { generation } => {
+                self.operation_work_pane_hide_generation(generation)
+            }
             Command::Open => self.operation_open(),
             Command::Activate(id) => self.operation_activate(id),
+            Command::ActivateVisible(id) => self.operation_activate_visible(id),
             Command::Close(id) => self.operation_close(id),
             Command::SetTabEssential {
                 id,
@@ -23,7 +41,6 @@ impl Shell {
             } => self.operation_set_tab_essential(id, essential, before),
             Command::KeepSite(id) => self.operation_keep_site(&id),
             Command::ReleaseSite(id) => self.operation_release_site(&id),
-            Command::RenameFocusedProfile(name) => self.operation_rename_focused_profile(&name),
             Command::CreateProfile {
                 name,
                 avatar,
@@ -67,6 +84,7 @@ impl Shell {
             Command::DropTab { id, x, y } => self.operation_drop_tab(id, x, y),
             Command::DividerRelease { x, y } => self.operation_divider_release(x.zip(y)),
             Command::Run(id) => self.operation_run_command(&id),
+            Command::Home(command) if command.is_intent() => self.home_intent(*command),
             Command::RunSearchAction {
                 context,
                 action,
@@ -160,6 +178,7 @@ impl Shell {
         if !self.items.move_tab_to_root(id, placement, before) {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
         }
+        self.home_tab_moved(id);
         mutation_result(self.commit(Vec::new()))
     }
 
@@ -231,15 +250,19 @@ impl Shell {
     /// Closes the space's open tabs other than `id`, or only those after it.
     /// Kept and pinned tabs stay, as they do when a day's tabs are cleared.
     fn operation_close_around(&mut self, id: ItemId, below: bool) -> OperationDisposition {
-        let Some((space, active)) = self
-            .windows
-            .focused()
-            .map(|window| (window.space, window.active))
-        else {
+        let Some(window) = self.windows.focused() else {
             return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
         };
-        let today = self.today_tabs(space);
-        let closing: Vec<ItemId> = if below {
+        let visible = self.visible_tab_order(window);
+        if !visible.contains(&id) {
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        }
+        let active = window.active;
+        let today: Vec<_> = visible
+            .into_iter()
+            .filter(|tab| self.is_today_root(*tab))
+            .collect();
+        let mut closing: Vec<ItemId> = if below {
             let Some(at) = today.iter().position(|tab| *tab == id) else {
                 return operation_result(OperationOutcome::NoOp, OperationReason::InvalidScope);
             };
@@ -247,6 +270,7 @@ impl Shell {
         } else {
             today.into_iter().filter(|tab| *tab != id).collect()
         };
+        closing.retain(|tab| !self.home_stays(*tab));
         if closing.is_empty() {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         }
@@ -336,13 +360,17 @@ impl Shell {
         if self.windows.focused().is_none() {
             return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
         }
-        let Some((_id, effects)) = self.open_new_tab_with_id() else {
+        let Some((id, effects)) = self.open_new_tab_with_id() else {
             return operation_result(
                 OperationOutcome::Rejected,
                 OperationReason::ItemLimitReached,
             );
         };
-        mutation_result(self.commit(effects))
+        let native = self.commit(effects);
+        if !native.rejected && self.is_home_tab(id) {
+            (self.emit)(Projection::UiCommand("desk.focus-field".into()));
+        }
+        mutation_result(native)
     }
 
     /// Opens an address in the focused window without naming a tab, which the
@@ -360,11 +388,7 @@ impl Shell {
         else {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
         };
-        // Work hands an address back to Browse rather than opening it behind itself.
-        if (self.active_browser_page() == Some(crate::BrowserPage::Work)
-            || (new_tab && self.active_browser_page().is_some()))
-            && !self.browser_return_ready
-        {
+        if new_tab && self.active_browser_page().is_some() && !self.browser_return_ready {
             self.browser_after_return = Some(Box::new(Command::OpenUrl { input, new_tab }));
             return self.operation_show_browser_page(None);
         }
@@ -387,7 +411,7 @@ impl Shell {
     ) -> OperationDisposition {
         if self.tab_preferences.switch_to_open {
             if let Some(open) = self.open_tab_for(&input) {
-                return self.operation_activate(open);
+                return self.operation_activate_visible(open);
             }
         }
         let Some((id, mut effects)) = self.open_tab_at(position) else {
@@ -410,11 +434,7 @@ impl Shell {
         &mut self,
         request: Option<zephium_core::ports::engine::FindRequest>,
     ) {
-        let page = if self.active_browser_page().is_some() {
-            self.work_pane_tab()
-        } else {
-            self.windows.focused().and_then(|window| window.active)
-        };
+        let page = self.foreground_tab();
         if let Some(previous) = self
             .find_target
             .filter(|previous| Some(*previous) != page || request.is_none())
@@ -557,11 +577,20 @@ impl Shell {
                 OperationReason::ItemLimitReached,
             );
         }
+        self.desk_track_new_tab(id);
         let effects = self.items.navigate(id, &input);
         mutation_result(self.commit(effects))
     }
 
     pub(super) fn operation_activate(&mut self, id: ItemId) -> OperationDisposition {
+        self.activate_tab(id, Command::Activate(id))
+    }
+
+    pub(super) fn operation_activate_visible(&mut self, id: ItemId) -> OperationDisposition {
+        self.activate_tab(id, Command::ActivateVisible(id))
+    }
+
+    fn activate_tab(&mut self, id: ItemId, after_return: Command) -> OperationDisposition {
         if !self.item_in_focused_scope(id) {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
         }
@@ -581,7 +610,7 @@ impl Shell {
                 !matches!(tab.content, zephium_core::item::TabContent::BrowserOwned(_))
             })
         {
-            self.browser_after_return = Some(Box::new(Command::Activate(id)));
+            self.browser_after_return = Some(Box::new(after_return));
             return self.operation_show_browser_page(None);
         }
         if self.items.tab(id).is_some_and(|tab| {
@@ -597,6 +626,12 @@ impl Shell {
         if active == Some(id) && has_view && !discard_closing {
             self.touch(id);
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(previous) = active.filter(|previous| *previous != id) {
+            let window = self.windows.focused().expect("item is in focused scope").id;
+            self.queue_departing_tab_preview(window, previous);
+            self.capture_tab_preview();
         }
         let effects = self.focus_tab(id);
         let native = self.commit(effects);
@@ -614,7 +649,7 @@ impl Shell {
         if !self.item_in_focused_scope(id) {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
         }
-        if self.is_lone_new_tab(id) {
+        if self.is_lone_new_tab(id) || self.home_stays(id) {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         }
         if !self.browser_return_ready
@@ -685,6 +720,7 @@ impl Shell {
         else {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
         };
+        self.desk_track_home_navigation(id);
         if let Some(context) = self
             .search
             .context
@@ -773,7 +809,13 @@ impl Shell {
         } else {
             tab.can_go_back
         };
-        if !available || !tab.has_view() {
+        let has_view = tab.has_view();
+        if !forward && !available {
+            if let Some(returned) = self.back_to_desk_at_history_start(id) {
+                return returned;
+            }
+        }
+        if !available || !has_view {
             return operation_result(OperationOutcome::NoOp, OperationReason::HistoryUnavailable);
         }
         if self.recreate_after_inflight_discard(id) {
@@ -950,6 +992,9 @@ impl Shell {
                 OperationReason::StoreAdmissionRejected,
             );
         }
+        if matches!(key.as_str(), "ai.enabled" | "tasks.enabled") {
+            crate::system::coordinator::wake();
+        }
         if key == "search.shortcuts" {
             self.search.shortcuts =
                 zephium_core::search::ShortcutRegistry::from_setting(&value).unwrap_or_default();
@@ -967,7 +1012,17 @@ impl Shell {
         if key == "search.history" {
             self.search.include_history = value == "true";
         }
+        let home_was_on = self.home_on();
         self.tab_preferences.apply(&key, &value);
+        if key == "home.mode" || key == "tabs.new-page" {
+            if home_was_on != self.home_on() {
+                self.desk_home_mode_changed();
+            } else {
+                self.desk_prepare_home();
+            }
+            self.home_keep_one_per_space();
+            self.project_items();
+        }
         if self.proxy.apply(&key, &value) {
             let server = self.proxy.server();
             let enabled = server.is_some();
@@ -1027,20 +1082,17 @@ impl Shell {
     }
 
     pub(super) fn operation_run_command(&mut self, id: &str) -> OperationDisposition {
-        // A shortcut means the page in front. Work's pane tab inside Work; a
-        // window page such as Settings or History stands over the active tab,
-        // so it has no tab to act on; otherwise the active tab, including a
-        // browser-owned one like Extensions.
+        // A window page covers its tab. A desk preview receives page shortcuts.
         let window_page = self.windows.focused().and_then(|window| {
             self.browser_page
                 .filter(|(owner, _)| *owner == window.id)
                 .map(|(_, page)| page)
         });
-        let in_work = window_page == Some(crate::BrowserPage::Work);
-        let active = match window_page {
-            Some(crate::BrowserPage::Work) => self.work_pane_tab(),
-            Some(_) => None,
-            None => self.windows.focused().and_then(|window| window.active),
+        let pane = self.work_pane_tab();
+        let active = if window_page.is_some() {
+            None
+        } else {
+            pane.or_else(|| self.windows.focused()?.active)
         };
         match id {
             "tab.new" => self.operation_open(),
@@ -1058,17 +1110,34 @@ impl Shell {
             "window.togglePrivate" => self.operation_toggle_private(),
             "window.showRegular" => self.operation_show_regular(),
             "window.showPrivate" => self.operation_show_private(),
-            "tab.close" if in_work => self.operation_work_pane_hide(),
+            "tab.close" if pane.is_some() => self.operation_work_pane_hide(),
             "tab.close" if window_page.is_some() => self.operation_show_browser_page(None),
             "tab.close" => active.map_or_else(
                 || operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow),
                 |id| self.operation_close(id),
             ),
             "work.pane.close" => self.operation_work_pane_hide(),
-            "work.pane.openInBrowse" => active.filter(|_| in_work).map_or_else(
+            "work.pane.openInBrowse" => pane.map_or_else(
                 || operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged),
-                |id| self.operation_activate(id),
+                |id| self.operation_work_pane_open_tab(id),
             ),
+            id if id.starts_with(SET_TAB_DESK) => {
+                // Tabs belong to the browser: a desk never takes or lets go of one.
+                let valid = id[SET_TAB_DESK.len()..]
+                    .split_once('/')
+                    .is_some_and(|(tab, desk)| {
+                        ItemId::parse(tab).is_some()
+                            && (desk.is_empty() || WorkEnvironmentId::parse(desk).is_some())
+                    });
+                operation_result(
+                    OperationOutcome::Rejected,
+                    if valid {
+                        OperationReason::InvalidScope
+                    } else {
+                        OperationReason::InvalidInput
+                    },
+                )
+            }
             "tab.reopen" => self.operation_reopen_closed_tab(None),
             _ if id.starts_with("tab.reopen=") => {
                 match zephium_core::ids::ClosedSessionId::parse(&id["tab.reopen=".len()..]) {
@@ -1080,8 +1149,21 @@ impl Shell {
             }
             "tab.recent.next" => self.operation_recent_tab(false),
             "tab.recent.previous" => self.operation_recent_tab(true),
-            "tab.next" | "tab.below" => self.operation_cycle_tab(1),
-            "tab.previous" | "tab.above" => self.operation_cycle_tab(-1),
+            "tab.next" | "tab.below" => self.operation_cycle_tab(false),
+            "tab.previous" | "tab.above" => self.operation_cycle_tab(true),
+            // On the desk, Back and Forward step between its moments.
+            "nav.back" | "nav.forward" if active.is_some_and(|id| self.is_home_tab(id)) => {
+                (self.emit)(Projection::UiCommand(
+                    if id == "nav.back" {
+                        "desk.previousMoment"
+                    } else {
+                        "desk.nextMoment"
+                    }
+                    .into(),
+                ));
+                operation_result(OperationOutcome::Applied, OperationReason::MutationApplied)
+            }
+            "desk.returnToMoment" => self.operation_return_to_moment(),
             "nav.back" => active.map_or_else(
                 || operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow),
                 |id| self.operation_history(id, false),
@@ -1154,6 +1236,10 @@ impl Shell {
                     mutation_result(native)
                 },
             ),
+            "page.spread" => active.map_or_else(
+                || operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow),
+                |id| self.home_spread(id),
+            ),
             "page.viewSource" => self.operation_view_source(),
             "page.save" => self.operation_save_page(),
             "page.autofillPassword" => self.operation_autofill_password(),
@@ -1201,22 +1287,26 @@ impl Shell {
         }
     }
 
-    fn operation_cycle_tab(&mut self, step: isize) -> OperationDisposition {
+    fn operation_cycle_tab(&mut self, reverse: bool) -> OperationDisposition {
         let Some(win) = self.windows.focused() else {
             return operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow);
         };
-        let Some(active) = win.active else {
-            return operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow);
+        let tabs = self.visible_tab_order(win);
+        let position = tabs.iter().position(|id| Some(*id) == win.active);
+        let target = if reverse {
+            position
+                .and_then(|at| at.checked_sub(1))
+                .and_then(|at| tabs.get(at))
+                .or_else(|| tabs.last())
+        } else {
+            position
+                .and_then(|at| tabs.get(at + 1))
+                .or_else(|| tabs.first())
         };
-        let tabs = self.keyboard_tabs(win.space);
-        let Some(position) = tabs.iter().position(|id| *id == active) else {
-            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
-        };
-        if tabs.len() < 2 {
-            return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+        match target {
+            Some(id) if win.active != Some(*id) => self.operation_activate_visible(*id),
+            _ => operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged),
         }
-        let next = (position as isize + step).rem_euclid(tabs.len() as isize) as usize;
-        self.operation_activate(tabs[next])
     }
 
     /// Selects by sidebar position, counting from one. `None` is the last tab,
@@ -1225,13 +1315,20 @@ impl Shell {
         let Some(win) = self.windows.focused() else {
             return operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow);
         };
-        let tabs = self.keyboard_tabs(win.space);
+        let tabs = self.visible_tab_order(win);
+        let kept = self.items.roots(Placement::Favorites { space: win.space });
+        let mut numbered = kept
+            .iter()
+            .filter(|id| tabs.contains(id))
+            .chain(tabs.iter().filter(|id| !kept.contains(id)));
         let target = match position {
-            Some(position) => position.checked_sub(1).and_then(|index| tabs.get(index)),
-            None => tabs.last(),
+            Some(position) => position
+                .checked_sub(1)
+                .and_then(|index| numbered.nth(index)),
+            None => numbered.rfind(|id| !self.is_home_tab(**id)),
         };
         match target {
-            Some(id) if win.active != Some(*id) => self.operation_activate(*id),
+            Some(id) if win.active != Some(*id) => self.operation_activate_visible(*id),
             _ => operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged),
         }
     }

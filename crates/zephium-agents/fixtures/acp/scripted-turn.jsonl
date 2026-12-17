@@ -1,0 +1,8 @@
+{"read":{"/method":"initialize"},"reply":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}},"promptCapabilities":{}}}}
+{"read":{"/method":"session/new"},"reply":{"sessionId":"native"}}
+{"read":{"/method":"session/prompt"},"without_arg":"fixture prompt","env_check":true}
+{"emit":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}}}}
+{"emit":{"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"native","toolCall":{"toolCallId":"cmd","title":"Fixture"},"options":[{"optionId":"allow-97","name":"Allow","kind":"allow_once"}]},"id":"req"}}
+{"read":{"/id":"req","/result/outcome/optionId":"allow-97"}}
+{"emit":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native","update":{"sessionUpdate":"usage_update","used":3,"size":100}}}}
+{"emit":{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}}

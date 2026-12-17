@@ -228,7 +228,7 @@ impl NamespaceLease {
 
     pub(crate) fn pin_path(&self) -> Result<PathPinGuard<'_>, PrivateFsError> {
         self.path_pins
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pins| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |pins| {
                 pins.checked_add(1)
             })
             .map_err(|_| PrivateFsError::InUse)?;

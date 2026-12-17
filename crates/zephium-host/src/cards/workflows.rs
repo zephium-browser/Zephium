@@ -1,0 +1,478 @@
+//! Window authority is resolved before any work leaves the foreground thread.
+use std::sync::{Arc, Mutex};
+use tokio::{
+    sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore},
+    task::JoinHandle,
+};
+use zephium_app::product::{
+    ProductService, Query, ResourceId, Scope, Step, TaskState, View, Workflow, WorkflowDetail,
+};
+use zephium_core::ids::ItemId;
+use zephium_core::ports::engine::Partition;
+use zephium_engine::WebviewEngine;
+pub use zephium_workflows::{
+    Approval, Clock, Decision, Error, Follow, Outcome, Pause, PickChange, Picker, Preview, Reason,
+    Value,
+};
+use zephium_workflows::{Browser, Draft, Recording, Runner};
+
+type Result<T> = std::result::Result<T, Error>;
+
+pub enum Progress {
+    Step {
+        run: ResourceId,
+        index: usize,
+        step: Step,
+    },
+    Waiting(Pause),
+    Finished(Outcome),
+    Stopped(Outcome),
+    Failed {
+        why: Error,
+        outcome: Option<Outcome>,
+    },
+}
+
+pub struct Run {
+    cancel: watch::Sender<bool>,
+    pub events: mpsc::Receiver<Progress>,
+}
+impl Run {
+    pub fn cancellation(&self) -> watch::Sender<bool> {
+        self.cancel.clone()
+    }
+    pub fn stop(&self) {
+        self.cancel.send_replace(true);
+    }
+}
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.stop()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Jobs {
+    tasks: Mutex<Vec<JoinHandle<()>>>,
+    pub(super) stopping: watch::Sender<bool>,
+}
+impl Jobs {
+    pub(super) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) -> Result<()> {
+        let mut jobs = self.tasks.try_lock().map_err(|_| Error::Unavailable)?;
+        if *self.stopping.borrow() {
+            return Err(Error::Unavailable);
+        }
+        jobs.retain(|t| !t.is_finished());
+        if jobs.len() >= 8 {
+            return Err(Error::Capacity);
+        }
+        jobs.push(tokio::spawn(task));
+        Ok(())
+    }
+    pub(super) async fn shutdown(&self) -> bool {
+        self.stopping.send_replace(true);
+        let Ok(tasks) = self.tasks.lock().map(|mut v| std::mem::take(&mut *v)) else {
+            return false;
+        };
+        let mut clean = true;
+        for task in tasks {
+            clean &= task.await.is_ok();
+        }
+        clean
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct OpenPage {
+    pub source: zephium_app::product::CardId,
+    pub item: ItemId,
+    pub visible: watch::Receiver<bool>,
+    pub picker: Arc<Semaphore>,
+}
+
+#[derive(Clone)]
+pub struct Workflows {
+    scope: Scope,
+    store: ProductService,
+    browser: Browser,
+    page: Option<OpenPage>,
+    jobs: Arc<Jobs>,
+}
+
+impl Workflows {
+    pub(super) fn new(
+        partition: Partition,
+        store: ProductService,
+        jobs: Arc<Jobs>,
+        engine: Arc<WebviewEngine>,
+        scope: Scope,
+        page: Option<OpenPage>,
+    ) -> Result<Self> {
+        if scope.profile != partition.profile() || scope.workspace.is_none() {
+            return Err(Error::InvalidScope);
+        }
+        Ok(Self {
+            scope,
+            store,
+            browser: Browser::new(engine, partition)?,
+            page,
+            jobs,
+        })
+    }
+    pub async fn list(&self) -> Result<Vec<Workflow>> {
+        match self.store.read(self.scope, Query::Workflows).await? {
+            View::Workflows(v) => Ok(v),
+            _ => Err(Error::Unavailable),
+        }
+    }
+    pub async fn detail(&self, id: ResourceId) -> Result<WorkflowDetail> {
+        match self.store.read(self.scope, Query::Workflow(id)).await? {
+            View::Workflow(v) => Ok(v),
+            _ => Err(Error::WorkflowNotFound),
+        }
+    }
+    pub fn allow_step(&self, workflow: &Workflow, index: usize) -> Result<Approval> {
+        Approval::exact(self.scope, workflow, index)
+    }
+
+    fn acquire(&self) -> Result<(ItemId, watch::Receiver<bool>, OwnedSemaphorePermit)> {
+        let page = self.page.as_ref().ok_or(Error::InvalidScope)?;
+        if !matches!(page.visible.has_changed(), Ok(false)) || !*page.visible.borrow() {
+            return Err(Error::InvalidScope);
+        }
+        let lease = page
+            .picker
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Conflict)?;
+        Ok((page.item, page.visible.clone(), lease))
+    }
+
+    /// The caller can start interacting as soon as this resolves.
+    pub async fn record(&self) -> Result<Recorder> {
+        let (item, mut visible, lease) = self.acquire()?;
+        let mut recording = Recording::new(
+            self.browser.clone(),
+            "Recording".into(),
+            "/recording".into(),
+        );
+        let (tx, mut rx) = mpsc::channel(1);
+        let (updates, steps) = watch::channel(Vec::new());
+        let (started, ready) = oneshot::channel();
+        let (finish, done) = oneshot::channel();
+        let mut shutdown = self.jobs.stopping.subscribe();
+        self.jobs.spawn(async move {
+            let session = async {
+                recording.choose(item).await?;
+                let mut paused=false;
+                started.send(()).map_err(|_| Error::Unavailable)?;
+                loop {
+                    let text=recording.sentences();
+                    updates.send_if_modified(|old|if *old==text{false}else{*old=text;true});
+                    tokio::select! {
+                        biased;
+                        msg = rx.recv() => match msg {
+                            None => return Err(Reason::Cancelled.into()),
+                            Some(Command::Stop) => {
+                                if !paused {recording.choose(item).await?;}
+                                return recording.finish().await;
+                            }
+                            Some(Command::Pause(value,reply))=>{
+                                if paused!=value {
+                                    if value {recording.pause(item).await?;}else{recording.choose(item).await?;}
+                                    paused=value;
+                                }
+                                let _=reply.send(());
+                            }
+                            Some(Command::Review(name,picker,mut reply))=>{
+                                if paused{let _=reply.send(Err(Error::InvalidScope));continue}
+                                recording.choose(item).await?;
+                                tokio::select! {
+                                    _=reply.closed()=>{},
+                                    result=recording.pick_review(item,name,picker)=>{let _=reply.send(result);}
+                                }
+                            }
+                            Some(Command::Pick(name, mut reply)) => {
+                                if paused{let _=reply.send(Err(Error::InvalidScope));continue}
+                                recording.choose(item).await?;
+                                tokio::select! {
+                                    _ = reply.closed() => {},
+                                    result = recording.pick(item,name) => { let _ = reply.send(result); }
+                                }
+                            }
+                        },
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(200)), if !paused => {
+                            match recording.choose(item).await {
+                                Ok(()) | Err(Error::Step { why: Reason::DocumentUnavailable, .. }
+                                    | Error::Refused(Reason::DocumentChanged | Reason::DocumentUnavailable)) => {},
+                                Err(e) => return Err(e)
+                            }
+                        }
+                    }
+                }
+            };
+            let result = tokio::select! {
+                biased;
+                _=shutdown.changed()=>Err(Reason::Cancelled.into()),
+                _=visible.changed()=>Err(Reason::DocumentChanged.into()),
+                r=session=>r,
+            };
+            drop(lease);
+            let _ = finish.send(result);
+        })?;
+        if ready.await.is_err() {
+            return Err(done
+                .await
+                .ok()
+                .and_then(Result::err)
+                .unwrap_or(Error::Unavailable));
+        }
+        Ok(Recorder {
+            steps,
+            owner: self.clone(),
+            tx,
+            done,
+        })
+    }
+
+    pub async fn pick_review(
+        &self,
+        name: String,
+        picker: Picker,
+        again: Option<(Workflow, ResourceId)>,
+    ) -> Result<Recorded> {
+        let (item, mut visible, _lease) = self.acquire()?;
+        let mut shutdown = self.jobs.stopping.subscribe();
+        let grab = tokio::select! {
+            biased;
+            _=shutdown.wait_for(|b|*b)=>return Err(Reason::Cancelled.into()),
+            _=visible.changed()=>return Err(Reason::DocumentChanged.into()),
+            result=async{let d=self.browser.chosen(item).await?;self.browser.pick_review(&d,picker).await}=>result?,
+        };
+        let draft = match again {
+            None => {
+                let mut draft = Draft::empty(self.scope.profile);
+                draft.collect(name, grab)?;
+                draft
+            }
+            Some((workflow, id)) => {
+                if self.detail(workflow.id).await?.workflow != workflow {
+                    return Err(Error::Conflict);
+                }
+                let mut draft = Draft::edit(self.scope.profile, workflow);
+                draft.repoint(id, grab)?;
+                draft
+            }
+        };
+        Ok(Recorded {
+            owner: self.clone(),
+            draft,
+        })
+    }
+    /// A standalone pick is a one-read workflow, with no recorded interactions.
+    pub async fn pick(&self, name: String) -> Result<Recorded> {
+        let (item, mut visible, _lease) = self.acquire()?;
+        let mut shutdown = self.jobs.stopping.subscribe();
+        let grab = tokio::select! {
+            biased;
+            _=shutdown.wait_for(|b|*b)=>return Err(Reason::Cancelled.into()),
+            _=visible.changed()=>return Err(Reason::DocumentChanged.into()),
+            result=async {let d=self.browser.chosen(item).await?; self.browser.pick(&d).await}=>result?,
+        };
+        let mut draft = Draft::empty(self.scope.profile);
+        draft.collect(name, grab)?;
+        Ok(Recorded {
+            owner: self.clone(),
+            draft,
+        })
+    }
+    pub fn run(&self, id: ResourceId, allowed: Vec<Approval>) -> Result<Run> {
+        self.start(id, None, allowed, None)
+    }
+    pub fn refresh(&self, id: ResourceId, piece: ResourceId) -> Result<Run> {
+        self.start(id, Some(piece), vec![], None)
+    }
+    pub fn run_reviewed(&self, workflow: Workflow) -> Result<Run> {
+        self.start(workflow.id, None, vec![], Some(workflow))
+    }
+    fn start(
+        &self,
+        id: ResourceId,
+        piece: Option<ResourceId>,
+        allowed: Vec<Approval>,
+        expected: Option<Workflow>,
+    ) -> Result<Run> {
+        if allowed.len() > 128 {
+            return Err(Error::Capacity);
+        }
+        // At most one step and one pause per step, plus the terminal event.
+        let (tx, events) = mpsc::channel(257);
+        let (pauses, mut waiting) = mpsc::channel(1);
+        let (cancel, stop) = watch::channel(false);
+        let report = tx.clone();
+        let runner = Runner::new(self.scope, self.store.clone(), self.browser.clone(), pauses)?
+            .on_step(move |run, index, step| {
+                let _ = report.try_send(Progress::Step {
+                    run,
+                    index,
+                    step: step.clone(),
+                });
+            });
+        let mut shutdown = self.jobs.stopping.subscribe();
+        let halt = cancel.clone();
+        self.jobs.spawn(async move {
+            let job = async {
+                match piece {
+                    Some(p) => runner.refresh(id, p, stop).await,
+                    None => {
+                        runner
+                            .run_checked(id, expected.as_ref(), &allowed, stop)
+                            .await
+                    }
+                }
+            };
+            tokio::pin!(job);
+            let result = loop {
+                tokio::select! {
+                    biased;
+                    _=shutdown.changed()=>{halt.send_replace(true);break job.await},
+                    result=&mut job=>break result,
+                    Some(pause)=waiting.recv()=>{let _=tx.try_send(Progress::Waiting(pause));}
+                }
+            };
+            let event = match result {
+                Err(why) => Progress::Failed { why, outcome: None },
+                Ok(outcome) if !outcome.failures.is_empty() => Progress::Failed {
+                    why: outcome.failures[0],
+                    outcome: Some(outcome),
+                },
+                Ok(outcome)
+                    if outcome.state == TaskState::Done
+                        || piece.is_some_and(|p| !outcome.repoint.contains(&p)) =>
+                {
+                    Progress::Finished(outcome)
+                }
+                Ok(outcome) => Progress::Stopped(outcome),
+            };
+            let _ = tx.try_send(event);
+        })?;
+        Ok(Run { cancel, events })
+    }
+}
+enum Command {
+    Pause(bool, oneshot::Sender<()>),
+    Review(String, Picker, oneshot::Sender<Result<ResourceId>>),
+    Pick(String, oneshot::Sender<Result<ResourceId>>),
+    Stop,
+}
+pub struct Recorder {
+    pub steps: watch::Receiver<Vec<String>>,
+    owner: Workflows,
+    tx: mpsc::Sender<Command>,
+    done: oneshot::Receiver<Result<Draft>>,
+}
+impl Recorder {
+    pub async fn pause(&self, value: bool) -> Result<()> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Pause(value, tx))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        rx.await.map_err(|_| Error::Unavailable)
+    }
+    pub async fn pick_review(&self, name: String, picker: Picker) -> Result<ResourceId> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Review(name, picker, tx))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        rx.await.map_err(|_| Error::Unavailable)?
+    }
+    pub async fn pick(&mut self, name: String) -> Result<ResourceId> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Pick(name, tx))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        rx.await.map_err(|_| Error::Unavailable)?
+    }
+    pub async fn stop(self) -> Result<Recorded> {
+        let _ = self.tx.send(Command::Stop).await;
+        Ok(Recorded {
+            owner: self.owner,
+            draft: self.done.await.map_err(|_| Error::Unavailable)??,
+        })
+    }
+}
+#[derive(Clone)]
+pub struct Recorded {
+    owner: Workflows,
+    draft: Draft,
+}
+pub type ReviewEdit = (usize, String, Option<bool>);
+impl Recorded {
+    pub fn sentences(&self) -> Vec<String> {
+        self.draft.sentences()
+    }
+    pub fn review(
+        &mut self,
+        edits: Vec<ReviewEdit>,
+        schedule: Option<zephium_app::product::Schedule>,
+    ) -> Result<()> {
+        let labels = self.sentences();
+        let mut order: Vec<_> = (0..labels.len()).collect();
+        let mut count = 0;
+        for (to, (id, text, collect)) in edits
+            .into_iter()
+            .filter(|(_, _, keep)| *keep != Some(false))
+            .enumerate()
+        {
+            count += 1;
+            let from = order
+                .iter()
+                .position(|v| *v == id)
+                .filter(|i| *i >= to)
+                .ok_or(Error::InvalidWorkflow)?;
+            if collect.is_some() != matches!(self.workflow().steps[from], Step::Read(_)) {
+                return Err(Error::InvalidWorkflow);
+            }
+            self.draft.reorder(from, to)?;
+            let index = order.remove(from);
+            order.insert(to, index);
+            if labels[id] != text {
+                self.draft.rename(to, text)?
+            }
+        }
+        for i in (count..order.len()).rev() {
+            self.draft.remove(i)?;
+        }
+        self.draft.schedule(schedule);
+        Ok(())
+    }
+    pub fn workflow(&self) -> &Workflow {
+        self.draft.workflow()
+    }
+    pub async fn save(
+        mut self,
+        name: String,
+        command: String,
+    ) -> Result<(ResourceId, Option<Outcome>)> {
+        self.draft.name(name, command)?;
+        let id = self.draft.workflow().id;
+        let w = self.owner;
+        let mut runner = Runner::new(w.scope, w.store.clone(), w.browser, mpsc::channel(1).0)?;
+        if let Some(page) = w.page {
+            runner = runner.from_card(page.source);
+        }
+        let (tx, rx) = oneshot::channel();
+        w.jobs.spawn(async move {
+            let result = async {
+                let base = w.store.snapshot(w.scope).await?.revision;
+                runner.save(base, self.draft).await
+            }
+            .await;
+            let _ = tx.send(result);
+        })?;
+        Ok((id, rx.await.map_err(|_| Error::Unavailable)??))
+    }
+}

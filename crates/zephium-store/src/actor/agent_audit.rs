@@ -34,7 +34,7 @@ impl AgentAuditDeliveryPermit {
             .get_or_init(|| Arc::new(AtomicUsize::new(0)))
             .clone();
         admission
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
                 pending
                     .checked_add(1)
                     .filter(|next| *next <= MAX_PENDING_AGENT_AUDIT_DELIVERIES)
@@ -48,7 +48,7 @@ impl Drop for AgentAuditDeliveryPermit {
     fn drop(&mut self) {
         if self
             .admission
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
                 pending.checked_sub(1)
             })
             .is_err()

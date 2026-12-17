@@ -11,6 +11,7 @@ impl SearchDecisionRanking {
         transport: &AgentProviderTransport,
         credential: &AgentProviderCredential,
         input: &WorkAgentTurnDisclosure,
+        boundary: &crate::PageDataBoundary,
         limits: WorkExecutionLimits,
         deadline: Instant,
     ) -> Result<(Option<u16>, WorkUsage), WorkPublicSearchError> {
@@ -26,6 +27,11 @@ impl SearchDecisionRanking {
         if already_assigned(&request, &context.artifacts) {
             return Ok((None, WorkUsage::default()));
         }
+        let mut state = request.state().clone();
+        state["links"] = boundary.evidence(state["links"].to_string()).into();
+        let Ok(request) = DecisionRequest::try_new(state, request.questions().clone()) else {
+            return Ok((None, WorkUsage::default()));
+        };
         let (mut answers, usage) = tokio::time::timeout_at(
             deadline.into(),
             self.resolve(

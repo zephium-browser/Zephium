@@ -21,7 +21,7 @@ impl WorkPermit {
     fn acquire(slot: &OnceLock<Arc<AtomicUsize>>) -> Result<Self, Error> {
         let counter = slot.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
         counter
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
                 pending
                     .checked_add(1)
                     .filter(|value| *value <= MAX_PENDING_WORK_WRITES)
@@ -35,7 +35,7 @@ impl Drop for WorkPermit {
     fn drop(&mut self) {
         if self
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
                 pending.checked_sub(1)
             })
             .is_err()

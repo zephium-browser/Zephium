@@ -670,7 +670,7 @@ pub fn compute_semantic_diff(
     if previous.request().context() != current.request().context() {
         return SemanticDiffOutcome::FreshSnapshot(SemanticFreshSnapshotReason::ContextChanged);
     }
-    if previous.request().id() == current.request().id() {
+    if current.references_reset || previous.request().id() == current.request().id() {
         return SemanticDiffOutcome::FreshSnapshot(SemanticFreshSnapshotReason::IdentityAmbiguous);
     }
     if !scopes_match(previous.request().scope(), current.request().scope()) {
@@ -2092,6 +2092,124 @@ mod tests {
             )),
             SemanticFreshSnapshotReason::DiffLimit
         );
+
+        let mut current = current;
+        current.retain_reference_ids(&previous);
+        let ids: Vec<_> = current.frames()[0]
+            .nodes()
+            .iter()
+            .map(|n| n.reference().get())
+            .collect();
+        assert_eq!(ids, [1, 4, 2, 3]);
+        let SemanticDiffOutcome::Diff(stable) = compute_semantic_diff(
+            &previous,
+            &acknowledgement,
+            &current,
+            SemanticDiffBudget::try_new(1).unwrap(),
+        ) else {
+            panic!("expected a one-record delta");
+        };
+        let delta = crate::encode_semantic_diff(
+            &stable,
+            crate::SemanticModelEncodingBudget::ACTION_DIFF_PROVIDER_EXACT_CONSERVATIVE,
+        )
+        .unwrap();
+        let full = crate::encode_semantic_observation(
+            &current,
+            crate::SemanticModelEncodingBudget::INITIAL_EXACT,
+        )
+        .unwrap();
+        let frame = current.frames()[0].frame();
+        assert_eq!(
+            current
+                .resolve_node(SemanticReferenceId::new(2).unwrap(), frame)
+                .unwrap()
+                .name()
+                .unwrap()
+                .as_str(),
+            "First"
+        );
+        let mut removed = observation(
+            context,
+            92,
+            902,
+            93,
+            "complete",
+            json!([
+                {"k": 1, "r": "document"},
+                {"k": 3, "p": 0, "r": "button", "n": "Renamed", "o": 1}
+            ]),
+        );
+        removed.retain_reference_ids(&current);
+        assert!(removed
+            .resolve_node(SemanticReferenceId::new(2).unwrap(), frame)
+            .is_err());
+        assert_eq!(
+            removed
+                .resolve_node(SemanticReferenceId::new(3).unwrap(), frame)
+                .unwrap()
+                .name()
+                .unwrap()
+                .as_str(),
+            "Renamed"
+        );
+        let mut added = observation(
+            context,
+            93,
+            903,
+            94,
+            "complete",
+            json!([
+                {"k": 1, "r": "document"},
+                {"k": 5, "p": 0, "r": "button", "n": "New", "o": 1}
+            ]),
+        );
+        added.retain_reference_ids(&removed);
+        assert_eq!(added.frames()[0].nodes()[1].reference().get(), 5);
+        assert!(delta.stats().bytes() < full.stats().bytes());
+        assert!(stable.reference_rebases().is_empty());
+        assert_eq!(stable.entries().len(), 1);
+        assert_eq!(stable.entries()[0].kind(), SemanticDiffEntryKind::Added);
+    }
+
+    #[test]
+    fn exhausting_stable_reference_ids_requires_a_full_snapshot() {
+        let context = context(9);
+        let capture = |generation: u64| {
+            observation(
+                context,
+                generation,
+                generation,
+                generation,
+                "complete",
+                json!([
+                    {"k": 1, "r": "document"},
+                    {"k": generation + 1, "p": 0, "r": "button", "n": "Replaced", "o": 1}
+                ]),
+            )
+        };
+        let mut previous = capture(1);
+        for generation in 2..=crate::MAX_SEMANTIC_NODES as u64 {
+            let mut current = capture(generation);
+            current.retain_reference_ids(&previous);
+            if generation == crate::MAX_SEMANTIC_NODES as u64 {
+                assert_eq!(
+                    expect_fresh(compute_semantic_diff(
+                        &previous,
+                        &acknowledge(&previous),
+                        &current,
+                        SemanticDiffBudget::ACTION
+                    )),
+                    SemanticFreshSnapshotReason::IdentityAmbiguous
+                );
+            } else {
+                assert_eq!(
+                    current.frames()[0].nodes()[1].reference().get(),
+                    generation as u16 + 1
+                );
+            }
+            previous = current;
+        }
     }
 
     #[test]

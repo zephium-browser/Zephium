@@ -47,6 +47,7 @@ impl Consequence {
 /// What one proposed step would do, read from the page, never from the model.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SiteEffect {
+    Unknown,
     Read,
     Draft,
     Commit(Consequence),
@@ -682,6 +683,24 @@ fn key_changes_value(key: Option<SemanticPressKey>, node: &SemanticNode) -> bool
     }
 }
 
+pub(super) fn consequential_consent_control(
+    node: &SemanticNode,
+    snapshot: &SemanticSnapshot,
+) -> bool {
+    let label = words(&label(node));
+    // These consent verbs also name an invitation's accept/reject actions.
+    // Still check the rest of the label and the surrounding action.
+    let other = label
+        .split_whitespace()
+        .filter(|w| !matches!(*w, "accept" | "reject" | "decline"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    commit_words(&other).is_some()
+        || names_any(&other, &["invitation", "appointment", "request to join"])
+        || pays(node, snapshot)
+        || dialog_commits(node, snapshot).is_some()
+}
+
 /// Reads what a step would do from the observed target and its surroundings.
 pub(crate) fn classify(
     kind: SemanticActionKind,
@@ -730,9 +749,9 @@ pub(crate) fn classify(
                 } else {
                     SiteEffect::Commit(Consequence::Save)
                 }
+            } else if text.trim().is_empty() {
+                SiteEffect::Unknown
             } else {
-                // A label or absent submit semantics cannot establish that
-                // a page handler has only local effects.
                 SiteEffect::Commit(Consequence::Save)
             }
         }
@@ -939,6 +958,24 @@ pub(crate) fn reading_wall(observation: &SemanticObservation) -> Option<AgentBro
     } else {
         secret_entry(observation)
     }
+}
+
+pub(crate) fn read_block(observation: &SemanticObservation) -> Option<WorkReadFailure> {
+    if let Some(reason) = observation
+        .frames()
+        .first()
+        .and_then(|frame| zephium_agentic::wall_address_reason(frame.frame().origin().as_url()))
+    {
+        return Some(reason);
+    }
+    zephium_agentic::document_wall_heading(observation)
+        .map(|h| h.reason())
+        .filter(|reason| {
+            matches!(
+                reason,
+                WorkReadFailure::Consent | WorkReadFailure::RateLimited | WorkReadFailure::Denied
+            )
+        })
 }
 
 /// Titles a challenge widget's own frame carries. The frame is never read;
@@ -1515,6 +1552,7 @@ pub(crate) enum Receipt {
 
 #[derive(Default)]
 struct GateState {
+    public_research: bool,
     site: String,
     allow_edits: bool,
     /// Typing on this site waits for the person; see `Consequence::Type`.
@@ -1528,7 +1566,7 @@ struct GateState {
     dispatched: Option<Consequence>,
     receipt: Option<Receipt>,
     verified_approval: bool,
-    declined: Vec<[u8; 32]>,
+    approval_stop: Option<String>,
     /// Approved steps that never ran because the page changed under them, by
     /// step and preview: the same step proposed again runs without a new card.
     unspent: Vec<([u8; 32], [u8; 32])>,
@@ -1559,6 +1597,7 @@ struct GateState {
     entry: EntryCheck,
     /// Rust pressed a cookie banner's refusal on this page.
     consent_pressed: bool,
+    consent_target: Option<SemanticReferenceId>,
     /// The person loaded this site in a tab while the page waited on their
     /// sign-in: the task starts over on a fresh page.
     signed_in_elsewhere: bool,
@@ -1701,8 +1740,10 @@ impl SiteGate {
             ),
         })
     }
-    pub(crate) fn consent_pressing(&self, pressing: bool) {
-        self.state().consent_pressed |= pressing;
+    pub(crate) fn consent_pressing(&self, target: Option<SemanticReferenceId>) {
+        let mut state = self.state();
+        state.consent_pressed |= target.is_some();
+        state.consent_target = target;
     }
     pub(crate) fn site(&self) -> String {
         self.state().site.clone()
@@ -1713,6 +1754,11 @@ impl SiteGate {
     pub(crate) fn signed_in_elsewhere(&self) -> bool {
         self.state().signed_in_elsewhere
     }
+    pub(crate) fn public_research(self, public: bool) -> Self {
+        self.state().public_research = public;
+        self
+    }
+
     pub(crate) fn pressed_consent(&self) -> bool {
         self.state().consent_pressed
     }
@@ -1759,9 +1805,31 @@ impl SiteGate {
     pub(crate) fn decline(&self) -> Option<Preview> {
         let mut state = self.state();
         let pending = state.pending.take()?;
-        state.declined.push(pending.fingerprint.structure);
+        state.approval_stop = Some(format!(
+            "I needed to {} on {}. You declined.",
+            pending.preview.action,
+            zephium_app::work_sites::site_name(&state.site)
+        ));
         state.receipt = Some(Receipt::Declined);
         Some(pending.preview)
+    }
+    pub(crate) fn stop_after_decline(&self, note: String) {
+        let mut state = self.state();
+        state.pending = None;
+        state.approval_stop = Some(note);
+    }
+    pub(crate) fn stop_before_ask(&self, ending: &str) {
+        let mut state = self.state();
+        if let Some(pending) = state.pending.take() {
+            state.approval_stop = Some(format!(
+                "I needed to {} on {}. {ending}",
+                pending.preview.action,
+                zephium_app::work_sites::site_name(&state.site)
+            ));
+        }
+    }
+    pub(crate) fn approval_stop(&self) -> Option<String> {
+        self.state().approval_stop.clone()
     }
     /// Takes how the last approved step ended, once known.
     pub(crate) fn take_receipt(&self) -> Option<Receipt> {
@@ -1871,7 +1939,7 @@ impl SiteGate {
     /// Held back with the question unanswered, or with no one to ask.
     pub(crate) fn held_back(&self) -> bool {
         let state = self.state();
-        state.pending.is_some() || (state.held && !state.asked)
+        state.approval_stop.is_some() || state.pending.is_some() || (state.held && !state.asked)
     }
 }
 
@@ -2054,6 +2122,13 @@ impl AgentWorkLocalActionPolicy for SiteWorkPolicy {
         super::consent::dismissal(observation)
     }
 
+    fn consent_controls(
+        &self,
+        look: &SemanticObservation,
+    ) -> zephium_agent_controller::ConsentControls {
+        super::consent::controls(look)
+    }
+
     fn consent_suspected(&self, observation: &SemanticObservation) -> bool {
         super::consent::suspected(observation)
     }
@@ -2062,7 +2137,7 @@ impl AgentWorkLocalActionPolicy for SiteWorkPolicy {
         super::overlay::dismissal(observation)
     }
 
-    fn consent_pressing(&self, pressing: bool) {
+    fn consent_pressing(&self, pressing: Option<SemanticReferenceId>) {
         self.gate.consent_pressing(pressing);
     }
 
@@ -2096,6 +2171,14 @@ impl AgentWorkLocalActionPolicy for SiteWorkPolicy {
 
     fn patient_checks(&self) -> bool {
         true
+    }
+
+    fn allows_access_handoff(&self) -> bool {
+        !self.gate.state().public_research
+    }
+
+    fn read_block(&self, observation: &SemanticObservation) -> Option<WorkReadFailure> {
+        read_block(observation)
     }
 
     fn human_wall(&self, observation: &SemanticObservation) -> Option<AgentBrowserHumanReason> {
@@ -2191,6 +2274,9 @@ impl AgentWorkLocalActionPolicy for SiteWorkPolicy {
         let node = action
             .target_node(snapshot)
             .ok_or(AgentWorkFailure::Contract)?;
+        if self.gate.state().approval_stop.is_some() {
+            return Err(AgentWorkFailure::ActionDenied);
+        }
         self.gate.state().in_flight = None;
         if credential(node)
             && matches!(
@@ -2202,15 +2288,28 @@ impl AgentWorkLocalActionPolicy for SiteWorkPolicy {
         }
         let declared = action.effect();
         // A banner choice is a read: refused optional cookies, a notice
-        // closed or its settings opened. Accepting is refused while the same
-        // banner offers a refusal.
+        // closed or its settings opened. Optional consent is never granted.
         if action.kind() == SemanticActionKind::Click
             || (action.kind() == SemanticActionKind::Press
                 && key_activates(action.bound_action().press_key(), node))
         {
+            let owned = self.gate.state().consent_target == Some(node.reference())
+                && action.kind() == SemanticActionKind::Click;
+            if owned
+                && declared == SemanticEffectClass::Read
+                && super::consent::controls(observation)
+                    .eligible
+                    .contains(&node.reference())
+            {
+                return Ok(AgentEffectAssessment::new(
+                    action,
+                    action.frame().origin().clone(),
+                    declared,
+                ));
+            }
             if let Some(choice) = super::consent::banner_choice(node, snapshot) {
                 if choice == super::consent::Choice::Accept
-                    && super::consent::offers_refusal(node, snapshot)
+                    || (!owned && self.gate.pressed_consent())
                 {
                     return Err(AgentWorkFailure::ActionDenied);
                 }
@@ -2237,6 +2336,9 @@ impl AgentWorkLocalActionPolicy for SiteWorkPolicy {
             node,
             snapshot,
         );
+        if observed == SiteEffect::Unknown {
+            return Err(AgentWorkFailure::ActionDenied);
+        }
         if action.kind() == SemanticActionKind::Fill {
             let mut state = self.gate.state();
             if let Some(text) = action.fill_text() {
@@ -2531,9 +2633,6 @@ impl AgentWorkLocalActionPolicy for SiteWorkPolicy {
             state.status_before = status_lines(observation);
             return accept_approved(current_binding);
         }
-        if state.declined.contains(&fingerprint.structure) {
-            return Err(AgentWorkFailure::ActionDenied);
-        }
         state.held = true;
         if self.asks {
             state.pending = Some(Pending {
@@ -2692,6 +2791,48 @@ mod tests {
     }
 
     #[test]
+    fn unnamed_controls_require_an_observed_effect_for_click_and_keyboard() {
+        let unknown = page(vec![
+            json!({"k":1,"r":"document","o":16}),
+            json!({"k":2,"p":0,"r":"button","o":9,"ak":1,"fc":true,
+                "b":{"x":1,"y":1,"w":100,"h":30}}),
+        ]);
+        let disclosure = page(vec![
+            json!({"k":1,"r":"document","o":16}),
+            json!({"k":2,"p":0,"r":"button","o":9,"ak":6,"fc":true,"b":{"x":1,"y":1,"w":100,"h":30}}),
+        ]);
+        assert_eq!(
+            effect(&disclosure, 2, SemanticActionKind::Click),
+            SiteEffect::Read
+        );
+        for (kind, key) in [
+            (SemanticActionKind::Click, None),
+            (SemanticActionKind::Press, Some(SemanticPressKey::Enter)),
+            (SemanticActionKind::Press, Some(SemanticPressKey::Space)),
+        ] {
+            assert_eq!(effect_key(&unknown, 2, kind, key), SiteEffect::Unknown);
+        }
+        let gate = Arc::new(SiteGate::new("example.com".into(), false, false));
+        let policy = SiteWorkPolicy {
+            gate: gate.clone(),
+            asks: true,
+        };
+        assert_eq!(
+            policy
+                .assess(&click(&unknown, 2, SemanticEffectClass::Read), &unknown)
+                .err(),
+            Some(AgentWorkFailure::ActionDenied)
+        );
+        assert!(gate.pending().is_none());
+        assert!(policy
+            .assess(
+                &click(&unknown, 2, SemanticEffectClass::ExternalWrite),
+                &unknown
+            )
+            .is_err());
+    }
+
+    #[test]
     fn research_readers_raise_visible_sign_in_and_check_walls_before_extraction() {
         let sign_in = page(vec![
             json!({"k":1,"r":"document","o":16}),
@@ -2708,9 +2849,17 @@ mod tests {
                 None,
             )),
         };
-        for (look, reason) in [
-            (sign_in, AgentBrowserHumanReason::SignIn),
-            (check, AgentBrowserHumanReason::HumanChallenge),
+        for (look, reason, wall) in [
+            (
+                sign_in,
+                AgentBrowserHumanReason::SignIn,
+                zephium_core::work::search::WorkSearchWall::Blocked(WorkReadFailure::LoginRequired),
+            ),
+            (
+                check,
+                AgentBrowserHumanReason::HumanChallenge,
+                zephium_core::work::search::WorkSearchWall::Challenge,
+            ),
         ] {
             assert_eq!(
                 super::super::read_interactions::ReadingInteractionPolicy.human_wall(&look),
@@ -2720,7 +2869,12 @@ mod tests {
                 super::super::read_interactions::SessionReadingPolicy.human_wall(&look),
                 Some(reason)
             );
-            assert_eq!(results.human_wall(&look), Some(reason));
+            // A results page reports its wall as a typed read outcome, never a handoff.
+            assert_eq!(results.human_wall(&look), None);
+            assert_eq!(
+                super::super::results_page::ResultsReader::wall(&look),
+                Some(wall)
+            );
         }
     }
 
@@ -3483,8 +3637,8 @@ mod tests {
             Err(AgentWorkFailure::ActionDenied)
         ));
         assert!(
-            gate.pending().is_some(),
-            "an unnamed control keeps the card"
+            gate.pending().is_none(),
+            "an unknown effect cannot offer an exact approval"
         );
         gate.decline();
         let send = click(&look, 5, SemanticEffectClass::LocalWrite);
@@ -3690,6 +3844,39 @@ mod tests {
             Err(AgentWorkFailure::ActionDenied)
         ));
         assert!(gate.pending().is_none());
+    }
+
+    #[test]
+    fn declining_a_suggestion_ends_the_task_before_an_equivalent_action() {
+        let page = page(vec![
+            json!({"k":1,"r":"document","o":16}),
+            json!({"k":2,"p":0,"r":"searchbox","n":"Search","o":10,"b":{"x":1,"y":1,"w":120,"h":24}}),
+            json!({"k":3,"p":0,"r":"button","n":"kindle paperwhite","o":1,"ak":1,"b":{"x":1,"y":30,"w":120,"h":24}}),
+            json!({"k":4,"p":0,"r":"button","n":"kindle paperwhite 16 GB","o":1,"ak":1,"b":{"x":1,"y":60,"w":120,"h":24}}),
+        ]);
+        let policy = SiteWorkPolicy {
+            gate: Arc::new(SiteGate::new("amazon.com".into(), false, false)),
+            asks: true,
+        };
+        let first = click(&page, 3, SemanticEffectClass::Read);
+        assert!(policy.assess(&first, &page).is_err());
+        policy.gate.decline().unwrap();
+        assert_eq!(
+            policy.gate.approval_stop().as_deref(),
+            Some("I needed to press kindle paperwhite on Amazon. You declined.")
+        );
+        assert!(policy.gate.held_back());
+        for next in [
+            first,
+            click(&page, 4, SemanticEffectClass::Read),
+            keyboard_audit_action(&page, SemanticPressKey::Enter, SemanticEffectClass::Read),
+        ] {
+            assert_eq!(
+                policy.assess(&next, &page).err(),
+                Some(AgentWorkFailure::ActionDenied)
+            );
+            assert!(policy.gate.pending().is_none());
+        }
     }
 
     #[test]
@@ -3899,9 +4086,9 @@ mod tests {
             json!({"k":1,"r":"document","o":16,"fc":true}),
             json!({"k":2,"p":0,"r":"group","fc":true}),
             json!({"k":3,"p":1,"r":"paragraph","t":"We use cookies to personalise content.","fc":true}),
-            json!({"k":4,"p":1,"r":"button","n":"Reject All","o":1,"ak":1,"fc":true,
+            json!({"k":4,"p":1,"r":"button","n":"Reject All","o":1,"ak":2,"ff":6,"fc":true,
                 "b":{"x":1,"y":1,"w":100,"h":30}}),
-            json!({"k":5,"p":1,"r":"button","n":"Accept All","o":1,"ak":1,"fc":true,
+            json!({"k":5,"p":1,"r":"button","n":"Accept All","o":1,"ak":2,"ff":6,"fc":true,
                 "b":{"x":120,"y":1,"w":100,"h":30}}),
         ]);
         assert_eq!(
@@ -3933,6 +4120,31 @@ mod tests {
             policy.consent_dismissal(&banner),
             Some(banner.frames()[0].nodes()[3].reference())
         );
+    }
+
+    #[test]
+    fn a_model_refusal_is_a_read_only_for_the_owned_click() {
+        let look = page(vec![
+            json!({"k":1,"r":"document","fc":true}),
+            json!({"k":2,"p":0,"r":"heading","l":1,"n":"Consent required","fc":true}),
+            json!({"k":3,"p":0,"r":"dialog","n":"Cookies","fc":true}),
+            json!({"k":4,"p":2,"r":"button","n":"Nein danke","o":1,"ak":1,"fc":true,"b":{"x":4,"y":12,"w":100,"h":30}}),
+            json!({"k":5,"p":2,"r":"button","n":"Zaakceptuj wszystko","o":1,"ak":1,"fc":true,"b":{"x":120,"y":12,"w":100,"h":30}}),
+        ]);
+        let policy = SiteWorkPolicy {
+            gate: Arc::new(SiteGate::default()),
+            asks: true,
+        };
+        let refusal = click(&look, 4, SemanticEffectClass::Read);
+        let acceptance = click(&look, 5, SemanticEffectClass::Read);
+        assert!(policy.assess(&refusal, &look).is_err());
+        policy.consent_pressing(Some(refusal.target_reference()));
+        assert!(policy.assess(&refusal, &look).is_ok());
+        assert!(policy.assess(&acceptance, &look).is_err());
+        policy.consent_pressing(Some(acceptance.target_reference()));
+        assert!(policy.assess(&acceptance, &look).is_err());
+        policy.consent_pressing(None);
+        assert!(policy.assess(&refusal, &look).is_err());
     }
 
     #[test]
@@ -4392,6 +4604,30 @@ mod tests {
                 .is_ok(),
             "caret/navigation key is not consent activation"
         );
+    }
+
+    #[test]
+    fn accept_only_consent_is_denied_for_click_and_keyboard() {
+        let look = page(vec![
+            json!({"k":1,"r":"document","o":16,"fc":true}),
+            json!({"k":2,"p":0,"r":"button","n":"Accept all","o":9,"fc":true,"ak":1,"b":{"x":1,"y":1,"w":200,"h":30}}),
+            json!({"k":3,"p":0,"r":"heading","n":"Consent required","l":1,"fc":true}),
+        ]);
+        let policy = SiteWorkPolicy {
+            gate: Arc::new(SiteGate::default()),
+            asks: true,
+        };
+        assert_eq!(policy.read_block(&look), Some(WorkReadFailure::Consent));
+        assert_eq!(policy.consent_dismissal(&look), None);
+        for action in [
+            click(&look, 2, SemanticEffectClass::Read),
+            keyboard_audit_action(&look, SemanticPressKey::Enter, SemanticEffectClass::Read),
+        ] {
+            assert!(matches!(
+                policy.assess(&action, &look),
+                Err(AgentWorkFailure::ActionDenied)
+            ));
+        }
     }
 
     #[test]

@@ -43,7 +43,7 @@ impl TrustedWorkRequest {
             anonymous_session: None,
             redirect: None,
             work: None,
-            input,
+            input: input.with_account_storage(),
             config,
             access: access.into(),
             task,
@@ -137,6 +137,8 @@ pub struct NativeWorkComposition {
     /// Public record pictures are refused until the composition root sets it.
     #[cfg(feature = "durable-runtime")]
     pub(crate) public_routes: std::sync::OnceLock<zephium_agentic::public_asset::RouteSource>,
+    #[cfg(feature = "durable-runtime")]
+    pub(crate) public_reader: std::sync::OnceLock<zephium_public_fetch::PublicReader>,
     engine: Arc<WebviewEngine>,
     store: Arc<SqliteStore>,
     native: Arc<Mutex<NativeLifetimeOwner>>,
@@ -207,6 +209,48 @@ impl NativeWorkComposition {
         };
         Ok(shell.attach_retained_work(prepared))
     }
+    /// One look-only page in the run's anonymous session, seated in the
+    /// run's page group: read once so its frame is painted, then returned.
+    /// No actor, model, provider or credential is prepared.
+    #[cfg(feature = "durable-runtime")]
+    pub(crate) fn prepare_look(
+        &self,
+        profile: zephium_app::AgentWorkProfileBinding,
+        session: zephium_agentic::WorkBrowserSession,
+        work: zephium_agentic::WorkId,
+        target: zephium_agentic::ContextNavigationTarget,
+        page: zephium_app::RetainedPageAdmission,
+        deadline: std::time::Instant,
+    ) -> Result<zephium_app::PreparedRetainedWork, AgentWorkFailure> {
+        use zephium_agentic::{ContextId, ContextIdentity, ContextKind, ContextRunId};
+        let (_, expires_at) = crate::native_work_clock::authority_window(deadline)
+            .map_err(|_| AgentWorkFailure::Deadline)?;
+        let spec = zephium_agent_controller::AgentWorkRetainedResourceSpec {
+            identity: ContextIdentity::new(
+                ContextId::generate(),
+                ContextRunId::generate(),
+                profile.profile(),
+                ContextKind::Owned,
+            ),
+            storage: profile.storage_class(),
+            isolated_public: true,
+            work_website_data: false,
+            anonymous_read_authority: None,
+            target,
+            document_policy: zephium_agentic::WorkBrowserDocumentPolicy::PublicQueryFinalization,
+            clock: Arc::new(crate::native_work_clock::NativeWorkClock),
+            deadline,
+            expires_at,
+        };
+        let ports = zephium_app::RetainedWorkPorts::new(
+            self.engine.clone(),
+            self.store.clone(),
+            self.store.clone(),
+            self.native_factory_for_group(Some(page.native_group())),
+        );
+        zephium_app::PreparedRetainedWork::try_new_look(spec, work, session, profile, ports)?
+            .with_page_admission(page)
+    }
     /// Uses the same owners passed to the normal application shell.
     pub fn new(engine: Arc<WebviewEngine>, store: Arc<SqliteStore>) -> Self {
         Self {
@@ -217,7 +261,15 @@ impl NativeWorkComposition {
             human_pages: crate::human::HumanPages::default(),
             #[cfg(feature = "durable-runtime")]
             public_routes: std::sync::OnceLock::new(),
+            #[cfg(feature = "durable-runtime")]
+            public_reader: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The same bounded reader the desktop uses for the map.
+    #[cfg(feature = "durable-runtime")]
+    pub fn set_public_reader(&self, reader: zephium_public_fetch::PublicReader) {
+        let _ = self.public_reader.set(reader);
     }
 
     /// The route anonymous public fetches take; the first one set is kept.
@@ -290,7 +342,9 @@ impl NativeWorkComposition {
 
     // Both product lifetimes share the original one-shot factory acquisition;
     // neither composition can reopen a port or fork native lifetime ownership.
-    fn native_factory(&self) -> zephium_app::RetainedWorkNativeFactory {
+    /// Reserve a bounded native lifetime through the same owner used by the
+    /// built-in agent. Its caller must drain the lifetime before releasing it.
+    pub fn native_factory(&self) -> zephium_app::RetainedWorkNativeFactory {
         self.native_factory_for_group(None)
     }
 

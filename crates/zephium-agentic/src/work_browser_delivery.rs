@@ -214,7 +214,7 @@ impl Drop for WorkBrowserLeaseDeliveryTicket {
             .binding
             .0
             .state
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 (state != CONSUMED && state != ABANDONED).then_some(ABANDONED)
             });
     }

@@ -16,7 +16,7 @@ impl Slots {
     }
     pub fn reserve(self: &Arc<Self>) -> Result<Permit, ()> {
         self.used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 if used < self.maximum {
                     used.checked_add(1)
                 } else {

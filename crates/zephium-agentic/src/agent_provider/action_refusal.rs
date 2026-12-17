@@ -397,6 +397,7 @@ impl AgentProviderActionRefusal {
             _ if self.stuck => "repeated_proposal: nothing executed. You proposed exactly this refused action several times in a row; it will not run on this page. This is a fresh look at the page: choose a different control or tool (fill a text field and then click a suggestion or a search button, press Enter in a field, navigate to the site's search results address, or extract what your looks already show).",
             SemanticActionBindingError::TargetCovered => "target_covered: nothing executed; another element (a cookie or consent banner, a dialog, a popover or a sticky header) lay over the target where it would be clicked. This is a fresh look at the page. The control still takes a key: press it with Enter (act press, key enter, on its ref in this look), which reaches it without the pointer. Or close what covers it with its own close, dismiss or reject control. A dialog whose own controls are refused does not block the rest of the page: leave it and use the page's search box, its links, or the site's search results address.",
             SemanticActionBindingError::DispatchRejected => "target_changed: nothing executed; the page changed before the action ran. This is a fresh look at the page: act on these refs; if a dialog opened, work within it first.",
+            SemanticActionBindingError::FillValueMismatch => "fill_value_mismatch: the field retained a different value after typing. Inspect the new observation before continuing.",
             SemanticActionBindingError::Unverified
                 if self.context.is_some_and(|context| {
                     matches!(
@@ -508,6 +509,7 @@ impl AgentProviderActionRefusal {
                 "target_changed",
                 "Nothing executed. The page changed between the observation and the action, so the target no longer matched. Request a fresh observation with snapshot(initial), then act on the current refs; if a dialog just opened, work within it first. Do not repeat the rejected proposal against the old observation.",
             ),
+            SemanticActionBindingError::FillValueMismatch => ("fill_value_mismatch", "The field retained a different value after typing. Read its current state before continuing."),
             SemanticActionBindingError::Unverified => (
                 "outcome_not_observed",
                 "The action ran, but its declared outcome was not seen afterwards: the control may have left the page (a dismissed notice, a menu item that closed its menu) or the page did not change as declared. The observation you hold is stale. Request snapshot(initial) to see the page as it is now and continue from what it shows; do not repeat this action unchanged.",
@@ -526,7 +528,10 @@ impl AgentProviderActionRefusal {
             ),
             _ => return Err(AgentProviderContinuationError::ToolKind),
         };
-        let executed = self.error == SemanticActionBindingError::Unverified;
+        let executed = matches!(
+            self.error,
+            SemanticActionBindingError::Unverified | SemanticActionBindingError::FillValueMismatch
+        );
         // The one confusion planners repeat: a text field with suggestions
         // (a place or search combobox) is typed into, not chosen from.
         let hint = match (self.error, self.context) {

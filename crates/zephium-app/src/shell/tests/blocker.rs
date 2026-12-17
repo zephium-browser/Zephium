@@ -358,10 +358,12 @@ fn controlled_shell() -> (
         profile: None,
         spaces: Vec::new(),
         active_space_id: None,
+        selected_desk_id: None,
         nodes: Vec::new(),
         tabs: Vec::new(),
         active: None,
         split_group: None,
+        home: false,
     }));
     let sink = screen.clone();
     let mut shell = Shell::new_with_blocker(

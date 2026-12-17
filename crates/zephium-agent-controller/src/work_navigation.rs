@@ -6,12 +6,27 @@ use super::*;
 /// a same-site load the page started after an admitted action.
 pub(super) enum NavigationStart {
     Model(Box<AgentBrowserProviderTurn>),
+    ConsentReturn(ContextNavigationTarget),
     Follow(Box<(AgentProviderContinuation, ContextNavigationTarget)>),
 }
 
 pub(super) struct NavigationTerminal {
     receipt: AgentNavigationReceipt,
     journal_failure: Option<AgentWorkFailure>,
+}
+
+fn site_refusal(
+    scope: &AgentNavigationDiscovery,
+    target: &ContextNavigationTarget,
+) -> AgentProviderNavigationRefusalReason {
+    use AgentProviderNavigationRefusalReason as Reason;
+    if !scope.document_policy().contains(scope.departure(), target) {
+        Reason::OutsideScope
+    } else if target.as_url().fragment().is_some() {
+        Reason::Fragment
+    } else {
+        Reason::AddressPolicy
+    }
 }
 
 impl AgentWorkController {
@@ -43,16 +58,11 @@ impl AgentWorkController {
     ) -> Option<AgentProviderNavigationRefusalReason> {
         use AgentProviderNavigationRefusalReason as Reason;
         let scope = state.navigation_discovery.as_ref()?;
-        if !scope.admits(target) {
-            return scope.is_site_session().then_some(Reason::OutsideScope);
-        }
-        // An in-page anchor ("Skip to content") or any address the session's
-        // own document policy would refuse at dispatch is refused here, where
-        // the model can choose again, instead of ending the page natively.
-        if scope.is_site_session()
-            && !zephium_agentic::WorkBrowserDocumentPolicy::SiteSession.admits_request(target)
+        if !scope.admits(target)
+            || (scope.is_site_session()
+                && !WorkBrowserDocumentPolicy::SiteSession.admits_request(target))
         {
-            return Some(Reason::OutsideScope);
+            return scope.is_site_session().then(|| site_refusal(scope, target));
         }
         let observed = observation
             .frames()
@@ -181,9 +191,10 @@ impl AgentWorkController {
         AgentWorkFailure,
     > {
         state.check_task_contract()?;
-        let (turn, follow) = match start {
-            NavigationStart::Model(turn) => (Some(*turn), None),
-            NavigationStart::Follow(follow) => (None, Some(*follow)),
+        let (turn, follow, consent_return) = match start {
+            NavigationStart::Model(turn) => (Some(*turn), None, None),
+            NavigationStart::Follow(follow) => (None, Some(*follow), None),
+            NavigationStart::ConsentReturn(target) => (None, None, Some(target)),
         };
         // A model's load that fails goes back to the page it left.
         let departed = turn
@@ -220,7 +231,10 @@ impl AgentWorkController {
         }
         let proposed_target = if is_back {
             None
-        } else if let Some((_, target)) = &follow {
+        } else if let Some(target) = consent_return
+            .as_ref()
+            .or_else(|| follow.as_ref().map(|(_, target)| target))
+        {
             if !discovery.is_some_and(|scope| scope.is_site_session() && scope.admits(target)) {
                 return Err(crate::contract!());
             }
@@ -243,6 +257,7 @@ impl AgentWorkController {
         };
         if !is_back
             && follow.is_none()
+            && consent_return.is_none()
             && !matches!(
                 (turn.as_ref().map(|turn| turn.turn.proposal()), proposed_target.as_ref()),
                 (Some(AgentBrowserToolProposal::Navigate(proposed)), Some(target)) if proposed == target
@@ -285,7 +300,7 @@ impl AgentWorkController {
                 .is_some_and(|target| discovery.is_some_and(|scope| scope.departure() == target)),
         );
         state.refresh_account(worker, browser)?;
-        if follow.is_none() {
+        if follow.is_none() && consent_return.is_none() {
             state
                 .journal_mut()?
                 .emit(AgentWorkEventKind::ToolProposed(kind))?;
@@ -314,19 +329,32 @@ impl AgentWorkController {
             None
         };
         let session = state.session.as_mut().ok_or_else(|| crate::contract!())?;
-        let (continuation, following) = match (turn, follow) {
-            (Some(turn), None) => (turn.into_tool_turn().into_parts().1, false),
-            (None, Some((continuation, _))) => (continuation, true),
-            _ => return Err(crate::contract!()),
+        let following = follow.is_some() || consent_return.is_some();
+        let continuation = turn
+            .map(|turn| turn.into_tool_turn().into_parts().1)
+            .or_else(|| follow.map(|(continuation, _)| continuation));
+        let owned;
+        let baseline = if let Some(c) = &continuation {
+            c.baseline()
+        } else {
+            owned = SemanticObservationAcknowledgement::exact_scope(observation)
+                .ok_or_else(|| crate::contract!())?;
+            session
+                .policy
+                .admit_owned_observation(observation, session.account)
+                .map_err(|e| {
+                    AgentWorkFailure::Browser(AgentBrowserProviderError::RequestPolicy(e))
+                })?;
+            &owned
         };
-        if state.navigation_discovery.is_some() {
+        if state.navigation_discovery.is_some() && consent_return.is_none() {
             let schema = state
                 .extraction_schema
                 .as_ref()
                 .ok_or_else(|| crate::contract!())?;
             let read = read_semantic_observation_for_schema(
                 observation,
-                SemanticReadAuthority::Acknowledged(continuation.baseline()),
+                SemanticReadAuthority::Acknowledged(baseline),
                 captured_at,
                 SemanticReadSensitivityLimit::PublicOnly,
                 schema.extraction_read_budget(),
@@ -335,7 +363,7 @@ impl AgentWorkController {
             .map_err(|error| AgentWorkFailure::Browser(AgentBrowserProviderError::Read(error)))?;
             state
                 .retained_read_evidence
-                .retain(&read, continuation.baseline())
+                .retain(&read, baseline)
                 .map_err(|error| {
                     AgentWorkFailure::Browser(AgentBrowserProviderError::Read(error))
                 })?;
@@ -351,20 +379,20 @@ impl AgentWorkController {
             session.policy.authorize_history_back(
                 authorization,
                 observation,
-                continuation.baseline(),
+                baseline,
             )
         } else if following {
             session.policy.authorize_follow(
                 authorization,
                 observation,
-                continuation.baseline(),
+                baseline,
                 proposed_target.as_ref().ok_or_else(|| crate::contract!())?,
             )
         } else {
             session.policy.authorize_navigation(
                 authorization,
                 observation,
-                continuation.baseline(),
+                baseline,
                 proposed_target.as_ref().ok_or_else(|| crate::contract!())?,
             )
         }
@@ -377,14 +405,18 @@ impl AgentWorkController {
             AgentWorkFailure::Browser(AgentBrowserProviderError::Navigation(error))
         })?;
         let target = permit.target().clone();
-        let checkpoint = if is_back {
-            continuation.retire_for_history_back(observation, &target, &session.config)
-        } else if following {
-            continuation.retire_for_follow(observation, &target, &session.config)
-        } else {
-            continuation.retire_for_navigation(observation, &target, &session.config)
-        }
-        .map_err(|_| AgentWorkFailure::Browser(crate::continuation!()));
+        let checkpoint = continuation
+            .map(|continuation| {
+                if is_back {
+                    continuation.retire_for_history_back(observation, &target, &session.config)
+                } else if following {
+                    continuation.retire_for_follow(observation, &target, &session.config)
+                } else {
+                    continuation.retire_for_navigation(observation, &target, &session.config)
+                }
+            })
+            .transpose()
+            .map_err(|_| AgentWorkFailure::Browser(crate::continuation!()));
         let checkpoint = match checkpoint {
             Ok(checkpoint) => checkpoint,
             Err(failure) => {
@@ -588,9 +620,7 @@ impl AgentWorkController {
             }
             _ => state.setbacks.progressed(),
         }
-        let fresh = Self::fit_model_observation(
-            Box::pin(Self::observe_after_navigation(state, worker, browser)).await?,
-        )?;
+        let fresh = Box::pin(Self::observe_after_navigation(state, worker, browser)).await?;
         let now = state
             .session
             .as_mut()
@@ -605,6 +635,25 @@ impl AgentWorkController {
             .ok_or_else(|| crate::contract!())?
             .accept_arrival(receipt, account?)
             .map_err(AgentWorkFailure::Browser)?;
+        let Some(checkpoint) = checkpoint else {
+            let navigation_available = !state.navigation_complete();
+            let session = state.session.as_mut().ok_or_else(|| crate::contract!())?;
+            if !session.initial_provider_started {
+                session.arrived = None;
+            }
+            session.config = session
+                .config
+                .clone()
+                .with_navigation_available(navigation_available)
+                .with_history_back_available(state.history_back);
+            state.expect_records();
+            let fresh = if state.record_schema() {
+                fresh
+            } else {
+                Self::fit_model_observation(fresh)?
+            };
+            return Ok((fresh, captured_at, progress, None));
+        };
         // A move can land on a sign-in, code or bot-check page: the person
         // gets it before any model call is spent on a page it cannot pass.
         let (fresh, held) = if state.human_request
@@ -614,20 +663,26 @@ impl AgentWorkController {
         } else {
             (fresh, false)
         };
-        // An offer the site laid over the page it moved to (a location or
-        // newsletter popover) is closed as on the first page.
-        let fresh = match (held, state.task.overlay_dismissal(&fresh)) {
-            (false, Some(target))
-                if state.actions_before_extraction
-                    && state
-                        .navigation_discovery
-                        .as_ref()
-                        .is_some_and(AgentNavigationDiscovery::is_site_session) =>
-            {
-                Box::pin(Self::close_overlay(state, worker, browser, fresh, target)).await?
-            }
-            _ => fresh,
+        let fresh = if held {
+            fresh
+        } else {
+            state.expect_records();
+            let fresh = Box::pin(Self::clear_offers(state, worker, browser, fresh)).await?;
+            Box::pin(Self::wait_for_records(state, worker, browser, fresh)).await?
         };
+        let held = held || (state.human_request && Self::raise_human_wall(state, &fresh)?);
+        let fresh = if !held && state.task.read_block(&fresh).is_some() {
+            Box::pin(Self::clear_consent(state, worker, browser, fresh)).await?
+        } else {
+            fresh
+        };
+        let fresh =
+            if !held && fresh.request().context() == operation.context() && state.record_schema() {
+                Box::pin(Self::initial_checkpoint_look(state, worker, browser, fresh)).await?
+            } else {
+                fresh
+            };
+        let fresh = Self::fit_model_observation(fresh)?;
         let captured_at = SemanticCaptureInstant::from_millis(
             state
                 .journal_mut()?
@@ -649,6 +704,17 @@ impl AgentWorkController {
             .permits_tool(AgentBrowserToolKind::Act)
             .then(|| state.action_authority(&fresh))
             .transpose()?;
+        if fresh.request().context() != operation.context() {
+            let turn = Self::resume_consent_document(
+                state,
+                worker,
+                browser,
+                &fresh,
+                action_authority.as_ref(),
+            )
+            .await?;
+            return Ok((fresh, captured_at, progress, Some(turn)));
+        }
         let now = state
             .session
             .as_mut()
@@ -705,6 +771,9 @@ impl AgentWorkController {
     ) -> Result<SemanticObservation, AgentWorkFailure> {
         const DELAYS_MS: [u64; 6] = [250, 500, 1000, 1500, 2000, 2000];
         let mut observation = Self::observe(state, worker, browser).await?;
+        if state.record_schema() {
+            return Ok(observation);
+        }
         let started = Instant::now();
         // A site page that has rendered next to nothing yet (an app booting,
         // results still on their way) is waited out like a first page.
@@ -864,16 +933,9 @@ impl AgentBrowserSession {
                 action_authority,
             )
             .map_err(|_| crate::continuation!())?;
-        self.history_depth = match receipt.kind() {
-            AgentNavigationKind::Load => self
-                .history_depth
-                .checked_add(1)
-                .ok_or_else(|| crate::continuation!())?,
-            AgentNavigationKind::HistoryBack => self
-                .history_depth
-                .checked_sub(1)
-                .ok_or_else(|| crate::continuation!())?,
-        };
+        if !arrived {
+            self.advance_history(receipt)?;
+        }
         self.config = self
             .config
             .clone()
@@ -917,6 +979,23 @@ impl AgentBrowserSession {
             .await
     }
 
+    fn advance_history(
+        &mut self,
+        receipt: AgentNavigationReceipt,
+    ) -> Result<(), AgentBrowserProviderError> {
+        self.history_depth = match receipt.kind() {
+            AgentNavigationKind::Load => self
+                .history_depth
+                .checked_add(1)
+                .ok_or_else(|| crate::continuation!())?,
+            AgentNavigationKind::HistoryBack => self
+                .history_depth
+                .checked_sub(1)
+                .ok_or_else(|| crate::continuation!())?,
+        };
+        Ok(())
+    }
+
     fn validate_arrival(
         &mut self,
         receipt: AgentNavigationReceipt,
@@ -943,6 +1022,7 @@ impl AgentBrowserSession {
     ) -> Result<(), AgentBrowserProviderError> {
         self.check_live()?;
         self.validate_arrival(receipt, account)?;
+        self.advance_history(receipt)?;
         self.account_attestations.push(account.attestation());
         self.account = account;
         self.arrived = Some(receipt.operation());
@@ -978,5 +1058,34 @@ impl WorkJournal {
             )
             .map_err(|_| AgentWorkFailure::Accounting)?;
         self.record()
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+    #[test]
+    fn rejected_site_proposals_distinguish_fragments_from_scope_and_address_policy() {
+        let start =
+            ContextNavigationTarget::parse("https://www.google.com/travel/flights").unwrap();
+        let scope = AgentNavigationDiscovery::try_new_site_session(start, 4).unwrap();
+        for (url, why) in [
+            (
+                "https://www.google.com/travel/flights#results",
+                AgentProviderNavigationRefusalReason::Fragment,
+            ),
+            (
+                "https://www.example.org/",
+                AgentProviderNavigationRefusalReason::OutsideScope,
+            ),
+            (
+                "https://www.google.com/a%2Fb",
+                AgentProviderNavigationRefusalReason::AddressPolicy,
+            ),
+        ] {
+            let target = ContextNavigationTarget::parse(url).unwrap();
+            assert!(!scope.admits(&target));
+            assert_eq!(site_refusal(&scope, &target), why);
+        }
     }
 }

@@ -57,6 +57,7 @@ impl Shell {
         let mut active_space = None;
         let mut splits = None;
         let mut session_absent = false;
+        let mut loaded_complete = None;
         let mut blocker_configs = None;
         let mut load = self.store.load_session();
         if let SessionLoad::RecoveryRequired { reason } = &load {
@@ -80,8 +81,14 @@ impl Shell {
         match load {
             SessionLoad::Loaded {
                 state,
+                restore,
                 blocker_configs: loaded_blocker_configs,
             } => {
+                if !self.session_set_aside
+                    && restore == zephium_core::ports::store::SessionRestore::Complete
+                {
+                    loaded_complete = Some(state.clone());
+                }
                 let restored = session::restore(state);
                 self.recently_closed = restored.recently_closed;
                 self.profiles = restored.profiles;
@@ -274,6 +281,11 @@ impl Shell {
         if let Some(win) = self.windows.get_mut(window) {
             win.metrics = self.pending_metrics;
         }
+        self.desk_bootstrap();
+        let restored = self
+            .windows
+            .get(window)
+            .and_then(|window| self.restored_tab(window, active_item));
         // A new tab or startup list leaves restored tabs in place. A link
         // that launched the browser is its own new tab, and a stand-in left
         // in front can already serve as the new tab.
@@ -319,12 +331,7 @@ impl Shell {
                 win.splits = Some(tree);
             }
         }
-        let restored = if start_fresh {
-            None
-        } else {
-            active_item.or_else(|| self.today_tabs(space).first().copied())
-        };
-        match restored {
+        match restored.filter(|_| !start_fresh) {
             Some(item) => fx.extend(self.focus_tab(item)),
             None => {
                 let opened = if !pages && self.pending_external.is_empty() {
@@ -334,9 +341,7 @@ impl Shell {
                 };
                 if let Some((_, effects)) = opened {
                     fx.extend(effects);
-                } else if let Some(item) =
-                    active_item.or_else(|| self.today_tabs(space).first().copied())
-                {
+                } else if let Some(item) = restored {
                     fx.extend(self.focus_tab(item));
                 }
             }
@@ -348,6 +353,7 @@ impl Shell {
         self.hydrate_favicon_cache(profile, space);
         self.apply(fx);
         let _ = self.relayout();
+        self.home_keep_one_per_space();
         self.project_items();
         self.project_browser_page();
         self.bootstrapped = true;
@@ -359,8 +365,10 @@ impl Shell {
         if pages {
             self.open_startup_pages();
         }
-        self.archive_idle_tabs();
-        if !retired_settings.is_empty() {
+        self.archive_idle_tabs(false);
+        let equal = loaded_complete.as_ref() == Some(&self.session_snapshot());
+        self.desk_startup_erasure(equal);
+        if !session_absent && !equal {
             self.schedule_persist();
         }
         #[cfg(debug_assertions)]
@@ -373,6 +381,26 @@ impl Shell {
             // management and other profile-scoped actors must never observe a
             // chrome-visible profile that exists only in volatile Shell state.
             self.persist();
+        }
+        self.desk_prepare_home();
+        for profile in self.profiles.iter().filter(|p| {
+            p.kind != ProfileKind::Incognito && !self.profile_deletion_quarantines(p.id)
+        }) {
+            let areas = self.spaces.of(profile.id);
+            if !areas.is_empty() {
+                self.store.system_call(
+                    profile.id,
+                    zephium_core::ports::store::SystemStoreCall::Adopt {
+                        first: areas[0],
+                        areas,
+                    },
+                    Box::new(|reply| {
+                        if !matches!(reply, zephium_core::ports::store::SystemStoreReply::Applied) {
+                            crate::diagnostic!("system: area adoption unavailable");
+                        }
+                    }),
+                );
+            }
         }
     }
 
@@ -405,12 +433,17 @@ impl Shell {
             }
             return None;
         }
+        // The first area is called what its profile is, never a generic name.
+        let name = self
+            .profiles
+            .get(profile)
+            .map_or_else(|| "Personal".to_owned(), |profile| profile.name.clone());
         for _ in 0..8 {
             let id = SpaceId::generate();
             if self.spaces.insert(Space {
                 id,
                 profile,
-                name: "Space".into(),
+                name: name.clone(),
                 look: Default::default(),
             }) {
                 return Some(id);

@@ -1,0 +1,920 @@
+use super::*;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use url::Url;
+use zephium_core::{
+    certificates,
+    geometry::Rect,
+    http_auth::{HttpAuthPrompt, HttpCredentials},
+    icon,
+    ids::ItemId,
+    navigation,
+    permissions::*,
+};
+pub use zephium_engine::panels::{Dialog, Panel};
+use zephium_engine::panels::{PanelRequest, Reply};
+use zephium_public_fetch::{Expect, PublicReader, ReadRequest, RouteSource};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Ticket(u64);
+
+#[derive(Clone)]
+pub enum Question {
+    Panel(Panel),
+    Permission(PagePermissionRequest),
+    SignIn(HttpAuthPrompt),
+    Certificate {
+        url: Url,
+        problem: certificates::CertificateProblem,
+        can_continue: bool,
+    },
+    Download(DownloadPermissionPrompt),
+    Unresponsive,
+}
+
+pub enum Answer {
+    Deny,
+    AllowOnce,
+    SignIn(HttpCredentials),
+    Text(String),
+    EndProcess,
+}
+
+#[derive(Clone)]
+pub struct Prompt {
+    pub card: u64,
+    pub ticket: Ticket,
+    pub question: Question,
+}
+
+struct Resident {
+    anonymous: bool,
+    item: ItemId,
+    visible: bool,
+    picker: Arc<tokio::sync::Semaphore>,
+    visibility: tokio::sync::watch::Sender<bool>,
+    audible: bool,
+    capturing: bool,
+    document: Option<NavigationPresentationId>,
+    acknowledged: bool,
+    url: String,
+    probe: Option<DiscardProbeId>,
+    panel: Option<PanelRequest>,
+    prompt: Option<(Ticket, Instant, Question)>,
+}
+
+pub struct CardPages {
+    engine: Arc<WebviewEngine>,
+    partition: Partition,
+    public: Partition,
+    visible: runs::Visible,
+    public_applied: Option<ContentPolicyGeneration>,
+    jobs: Arc<workflows::Jobs>,
+    product: ProductService,
+    permissions: Arc<PagePermissionCatalog>,
+    extensions: Arc<webext::WebExtensions>,
+    store: Arc<SqliteStore>,
+    pub(super) ready: Arc<AtomicBool>,
+    live: HashMap<u64, Resident>,
+    discarded: HashMap<u64, ItemId>,
+    serial: u64,
+    active: bool,
+    applied: Option<ContentPolicyGeneration>,
+    pub icons: Icons,
+    panels: async_channel::Receiver<PanelRequest>,
+}
+
+impl Prompt {
+    pub fn needs_input(&self) -> bool {
+        matches!(
+            self.question,
+            Question::SignIn(_)
+                | Question::Panel(Panel::Dialog {
+                    kind: Dialog::Prompt(_),
+                    ..
+                })
+        )
+    }
+}
+
+impl CardPages {
+    pub(super) fn new(
+        engine: Arc<WebviewEngine>,
+        profile: &Profile,
+        panels: async_channel::Receiver<PanelRequest>,
+        public: Partition,
+        visible: runs::Visible,
+    ) -> Self {
+        let routes = RouteSource::new(&tokio::runtime::Handle::current());
+        routes.set_app_proxy(None);
+        let icons = Icons {
+            store: profile.store.clone(),
+            profile: profile.id(),
+            reader: PublicReader::new(Default::default(), routes.clone()),
+            routes,
+        };
+        Self {
+            engine,
+            partition: profile.partition,
+            public,
+            visible,
+            public_applied: None,
+            jobs: profile.jobs.clone(),
+            product: profile.product(),
+            permissions: profile.permissions.clone(),
+            extensions: Arc::new(webext::WebExtensions::new(&profile.dir.path)),
+            store: profile.store.clone(),
+            ready: Default::default(),
+            live: HashMap::new(),
+            discarded: HashMap::new(),
+            serial: 0,
+            panels,
+            active: false,
+            applied: None,
+            icons,
+        }
+    }
+    pub fn workflows(
+        &self,
+        scope: zephium_core::product::Scope,
+        card: Option<u64>,
+    ) -> Option<workflows::Workflows> {
+        if !self.active || !self.ready() {
+            return None;
+        }
+        let page = match card {
+            Some(card) => {
+                let p = self.live.get(&card)?;
+                if !p.visible || p.document.is_none() {
+                    return None;
+                }
+                if self.anonymous(card) {
+                    return None;
+                }
+                Some(workflows::OpenPage {
+                    source: self.visible.source(scope, card)?,
+                    item: p.item,
+                    visible: p.visibility.subscribe(),
+                    picker: p.picker.clone(),
+                })
+            }
+            None => None,
+        };
+        workflows::Workflows::new(
+            self.partition,
+            self.product.clone(),
+            self.jobs.clone(),
+            self.engine.clone(),
+            scope,
+            page,
+        )
+        .ok()
+    }
+    pub fn bind_cards(&self, window: runs::Window) {
+        self.visible.bind(window)
+    }
+    pub fn runs(&self, search: Search) -> Option<runs::Runs> {
+        if !self.active || !self.ready() {
+            return None;
+        }
+        runs::Runs::new(
+            self.visible.clone(),
+            self.product.clone(),
+            self.engine.clone(),
+            self.jobs.clone(),
+            self.partition,
+            search.anonymous(self.public),
+            self.store.clone(),
+        )
+    }
+    pub fn anonymous(&self, card: u64) -> bool {
+        self.visible.anonymous(card)
+    }
+    pub fn engine(&self) -> Arc<WebviewEngine> {
+        self.engine.clone()
+    }
+    pub fn stop(&mut self) {
+        self.visible.close();
+        self.panels.close();
+        while self.panels.try_recv().is_ok() {}
+        self.active = false;
+        self.ready.store(false, Ordering::Release);
+    }
+    pub fn ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+    pub fn policy(
+        &mut self,
+        profile: ProfileId,
+        requested: ContentPolicyGeneration,
+        settlement: ContentRuleSettlement,
+    ) -> bool {
+        let applied = if profile == self.partition.profile() {
+            &mut self.applied
+        } else if profile == self.public.profile() {
+            &mut self.public_applied
+        } else {
+            return false;
+        };
+        if applied.is_some_and(|generation| generation.get() >= requested.get()) {
+            return true;
+        }
+        let ok = match settlement {
+            ContentRuleSettlement::Applied { generation } if generation == requested => {
+                *applied = Some(generation);
+                true
+            }
+            ContentRuleSettlement::Retained { generation, .. } => *applied == Some(generation),
+            _ => false,
+        };
+        self.ready.store(
+            ok && self.applied.is_some() && self.public_applied.is_some(),
+            Ordering::Release,
+        );
+        ok
+    }
+    pub fn open(&mut self, card: u64, url: &str) -> Option<ItemId> {
+        if !self.ready()
+            || !navigation::is_allowed_str(url)
+            || self.live.contains_key(&card)
+            || self.live.len() >= 32
+        {
+            return None;
+        }
+        let item = self
+            .discarded
+            .get(&card)
+            .copied()
+            .unwrap_or_else(ItemId::generate);
+        let partition = if self.visible.anonymous(card) {
+            self.public
+        } else {
+            self.partition
+        };
+        if !self.engine.create_view(
+            item,
+            partition,
+            &runs::page_url(url),
+            Rect::new(0., 0., 1200., 800.),
+        ) {
+            return None;
+        }
+        self.discarded.remove(&card);
+        self.attach(card, item, partition == self.public);
+        Some(item)
+    }
+    fn attach(&mut self, card: u64, item: ItemId, anonymous: bool) {
+        self.live.insert(
+            card,
+            Resident {
+                item,
+                anonymous,
+                visible: false,
+                picker: Arc::new(tokio::sync::Semaphore::new(1)),
+                visibility: tokio::sync::watch::channel(false).0,
+                audible: false,
+                capturing: false,
+                document: None,
+                acknowledged: false,
+                url: String::new(),
+                probe: None,
+                panel: None,
+                prompt: None,
+            },
+        );
+    }
+    pub fn adopt(
+        &mut self,
+        card: u64,
+        opener: ItemId,
+        item: ItemId,
+        lease: NativeTabAdoption,
+    ) -> bool {
+        let ok = self.ready()
+            && !self.anonymous(card)
+            && self.live.values().any(|r| r.item == opener && !r.anonymous)
+            && !self.live.contains_key(&card)
+            && self.live.len() < 32;
+        if ok {
+            self.attach(card, item, false)
+        }
+        lease.finish(ok);
+        ok
+    }
+    pub fn present(&mut self, card: u64, navigation: NavigationPresentationId) -> bool {
+        let Some(p) = self.live.get_mut(&card) else {
+            return false;
+        };
+        if !p.visible
+            || p.document != Some(navigation)
+            || self.engine.present_navigation(p.item, navigation) != NativeDispatch::Scheduled
+        {
+            return false;
+        }
+        p.acknowledged = true;
+        self.visible
+            .present(card, p.item, navigation.into_raw(), p.anonymous);
+        true
+    }
+    pub fn active(&mut self, active: bool) {
+        self.visible.active(active);
+        self.active = active;
+    }
+    pub fn show(&mut self, card: u64, visible: bool) {
+        if let Some(p) = self.live.get_mut(&card)
+            && p.visible != visible
+        {
+            p.visible = visible;
+            if !visible {
+                self.visible.revoke(p.item)
+            } else if p.acknowledged
+                && let Some(nav) = p.document
+            {
+                self.visible
+                    .present(card, p.item, nav.into_raw(), p.anonymous)
+            }
+            p.visibility.send_replace(visible);
+
+            if visible && let Some(probe) = p.probe.take() {
+                self.engine.cancel_discard(p.item, probe)
+            }
+            if !visible {
+                self.withdraw(card);
+            }
+            self.sleep_hidden();
+        }
+    }
+    fn sleep_hidden(&mut self) {
+        self.serial += 1;
+        self.engine.set_dormant(
+            self.live
+                .values()
+                .filter(|p| !p.visible && !p.audible && !p.capturing && p.prompt.is_none())
+                .map(|p| p.item)
+                .collect(),
+            self.serial,
+        );
+    }
+    pub fn pressure(&mut self, level: MemoryPressure) {
+        self.engine.set_memory_pressure(level);
+        if level != MemoryPressure::Normal {
+            self.sleep_hidden();
+            for card in self.live.keys().copied().collect::<Vec<_>>() {
+                self.discard(card)
+            }
+        }
+    }
+    pub fn discard(&mut self, card: u64) {
+        if let Some(p) = self.live.get_mut(&card)
+            && !p.visible
+            && !p.audible
+            && !p.capturing
+            && p.prompt.is_none()
+            && p.probe.is_none()
+        {
+            self.serial += 1;
+            let probe = DiscardProbeId(self.serial);
+            if self.engine.probe_discard_safety(p.item, probe) {
+                p.probe = Some(probe)
+            }
+        }
+    }
+    pub fn withdraw(&mut self, card: u64) {
+        if let Some(p) = self.live.get_mut(&card) {
+            p.panel.take();
+            if let Some((_, _, question)) = p.prompt.take() {
+                let item = p.item;
+                self.deny(item, &question);
+            }
+        }
+    }
+    pub fn forget(&mut self, card: u64) {
+        if let Some(p) = self.live.get(&card) {
+            self.visible.revoke(p.item)
+        }
+        if let Some(p) = self.live.remove(&card)
+            && let Some((_, _, question)) = p.prompt
+        {
+            self.deny(p.item, &question);
+        }
+    }
+    pub fn close(&mut self, card: u64) {
+        if let Some(p) = self.live.get(&card) {
+            let item = p.item;
+            self.forget(card);
+            let _ = self.engine.close(item);
+        }
+        if let Some(item) = self.discarded.remove(&card) {
+            self.engine
+                .forget_discarded_state(self.partition.profile(), Some(item))
+        }
+    }
+    pub fn panel(&mut self) {
+        let Ok(request) = self.panels.try_recv() else {
+            return;
+        };
+        if !self.active || !request.current() || self.live.values().any(|r| r.panel.is_some()) {
+            return;
+        }
+        let Some(p) = self
+            .live
+            .values_mut()
+            .find(|r| r.item == request.item && r.visible && r.prompt.is_none())
+        else {
+            return;
+        };
+        self.serial += 1;
+        p.prompt = Some((
+            Ticket(self.serial),
+            Instant::now(),
+            Question::Panel(request.panel.clone()),
+        ));
+        p.panel = Some(request);
+    }
+    pub fn expire(&mut self) -> bool {
+        let expired = self
+            .live
+            .values()
+            .filter_map(|p| {
+                let (ticket, time, _) = p.prompt.as_ref()?;
+                (time.elapsed() >= Duration::from_secs(120)
+                    || p.panel.as_ref().is_some_and(|r| !r.current()))
+                .then_some(*ticket)
+            })
+            .collect::<Vec<_>>();
+        let changed = !expired.is_empty();
+        for ticket in expired {
+            self.answer(ticket, Answer::Deny);
+        }
+        changed
+    }
+    pub fn questions(&self) -> Vec<Prompt> {
+        self.live
+            .iter()
+            .filter_map(|(&card, p)| {
+                let (ticket, issued, question) = p.prompt.as_ref()?;
+                (p.visible
+                    && issued.elapsed() < Duration::from_secs(120)
+                    && p.panel.as_ref().is_none_or(PanelRequest::current))
+                .then(|| Prompt {
+                    card,
+                    ticket: *ticket,
+                    question: question.clone(),
+                })
+            })
+            .collect()
+    }
+    fn deny(&self, item: ItemId, q: &Question) -> bool {
+        let status = match q {
+            Question::Permission(r) => self.engine.settle_page_permission_request(
+                self.partition.profile(),
+                item,
+                r.id,
+                PagePermissionRequestSettlement::Deny,
+            ),
+            Question::SignIn(r) => self.engine.answer_http_auth(item, r.request, None),
+            Question::Download(r) => self
+                .engine
+                .answer_download_permission(item, r.request, false),
+            _ => return true,
+        };
+        status == NativeDispatch::Scheduled
+    }
+    pub fn answer(&mut self, ticket: Ticket, answer: Answer) -> bool {
+        let Some(p) = self
+            .live
+            .values_mut()
+            .find(|p| p.prompt.as_ref().is_some_and(|v| v.0 == ticket))
+        else {
+            return false;
+        };
+        let Some((_, issued, q)) = p.prompt.take() else {
+            return false;
+        };
+        let item = p.item;
+        let panel = p.panel.take();
+        if !self.active
+            || !p.visible
+            || issued.elapsed() >= Duration::from_secs(120)
+            || matches!(answer, Answer::Deny)
+        {
+            return self.deny(item, &q) && matches!(answer, Answer::Deny);
+        }
+        if let (Question::Panel(kind), Some(request)) = (&q, panel) {
+            let response = match (kind, answer) {
+                (
+                    Panel::Dialog {
+                        kind: Dialog::Prompt(_),
+                        ..
+                    },
+                    Answer::Text(text),
+                ) => Reply::Text(text),
+                (
+                    Panel::Dialog {
+                        kind: Dialog::Prompt(_),
+                        ..
+                    },
+                    _,
+                ) => return false,
+                (_, Answer::AllowOnce) => Reply::Accept,
+                _ => return false,
+            };
+            return request.finish(response);
+        }
+        let status = match (&q, answer) {
+            (Question::Permission(r), Answer::AllowOnce) if !r.blocked_by_system => {
+                self.engine.settle_page_permission_request(
+                    self.partition.profile(),
+                    item,
+                    r.id,
+                    PagePermissionRequestSettlement::Allow,
+                )
+            }
+            (Question::SignIn(r), Answer::SignIn(credentials)) => {
+                self.engine
+                    .answer_http_auth(item, r.request, Some(credentials))
+            }
+            (Question::Download(r), Answer::AllowOnce) => self
+                .engine
+                .answer_download_permission(item, r.request, true),
+            (
+                Question::Certificate {
+                    url,
+                    can_continue: true,
+                    ..
+                },
+                Answer::AllowOnce,
+            ) => {
+                self.serial += 1;
+                return certificates::may_continue(url)
+                    && self
+                        .engine
+                        .allow_certificate_exception(item, url.to_string())
+                        == NativeDispatch::Scheduled
+                    && self
+                        .engine
+                        .navigate(item, url.as_str(), NavigationRequestId(self.serial));
+            }
+            (Question::Unresponsive, Answer::EndProcess) => self.engine.end_unresponsive_page(item),
+            _ => {
+                self.deny(item, &q);
+                return false;
+            }
+        };
+        status == NativeDispatch::Scheduled
+    }
+
+    pub fn search_pictures(&self) -> Option<zephium_search::Pictures> {
+        (self.ready() && !matches!(self.partition, Partition::Ephemeral(_)))
+            .then(|| zephium_search::Pictures::new(&self.icons.reader))
+    }
+
+    pub fn downloads(
+        &self,
+        call: zephium_core::downloads::DownloadCall,
+        done: zephium_core::downloads::DownloadCompletion,
+    ) -> bool {
+        self.engine.download_call(self.partition, call, done)
+    }
+
+    /// Retire the exact discarded view without sending a second close.
+    pub fn observe(&mut self, event: &EngineEvent) -> Option<u64> {
+        use EngineEvent::*;
+        let id = match event {
+            // Card views have no extension tab surface. Never infer authority
+            // to mutate the workspace or disclose history from a native ID.
+            ExtensionBrowserRequested { request } => {
+                use zephium_core::extensions::{
+                    ExtensionBrowserRequestRejection, ExtensionBrowserRequestSettlement,
+                };
+                let _ = self.engine.settle_extension_browser_request(
+                    request.profile(),
+                    request.id(),
+                    ExtensionBrowserRequestSettlement::Rejected(
+                        ExtensionBrowserRequestRejection::Unsupported,
+                    ),
+                    None,
+                );
+                return None;
+            }
+            WebExtensionDataRequested(request) => {
+                let _ = self.engine.answer_web_extension_data(
+                    request.profile,
+                    request.request,
+                    zephium_core::extension_data::ExtensionDataReply::Unavailable,
+                );
+                return None;
+            }
+            WebExtensionAccessRequested(request) => {
+                let _ = self.engine.answer_web_extension_access(
+                    request.profile,
+                    request.request,
+                    false,
+                );
+                return None;
+            }
+            WebExtensionAccessRemoved(removal) if removal.profile == self.partition.profile() => {
+                webext::access_removed(
+                    &self.extensions,
+                    zephium_ipc::WebExtensionAccessRemovalView {
+                        profile_id: removal.profile.to_string(),
+                        extension_id: removal.extension_id.clone(),
+                        permissions: removal.permissions.clone(),
+                        patterns: removal.patterns.clone(),
+                    },
+                );
+                return None;
+            }
+            UrlChanged { id, .. }
+            | PresentationPending { id, .. }
+            | PresentationReady { id, .. }
+            | LoadingChanged { id, .. }
+            | TitleChanged { id, .. }
+            | MediaCaptureChanged { id, .. }
+            | AudioChanged { id, .. }
+            | DiscardSafety { id, .. }
+            | ViewDiscarded { id, .. }
+            | ViewDiscardRefused { id, .. }
+            | PermissionRequested { id, .. }
+            | HttpAuthRequested { id, .. }
+            | HttpAuthEnded { id, .. }
+            | DownloadPermissionRequested { id, .. }
+            | DownloadPermissionEnded { id, .. }
+            | NavigationFailureReported { id, .. }
+            | PageResponsiveness { id, .. } => *id,
+            _ => return None,
+        };
+        let Some((&card, p)) = self.live.iter_mut().find(|(_, p)| p.item == id) else {
+            match event {
+                PermissionRequested {
+                    profile, request, ..
+                } => {
+                    let _ = self.engine.settle_page_permission_request(
+                        *profile,
+                        id,
+                        request.id,
+                        PagePermissionRequestSettlement::Deny,
+                    );
+                }
+                HttpAuthRequested { prompt, .. } => {
+                    self.deny(id, &Question::SignIn(prompt.clone()));
+                }
+                DownloadPermissionRequested { prompt, .. } => {
+                    self.deny(id, &Question::Download(prompt.clone()));
+                }
+                _ => {}
+            }
+            return None;
+        };
+        let anonymous = p.anonymous;
+        let profile = self.partition.profile();
+        if matches!(event,UrlChanged{url,..} if url!=&p.url)
+            || matches!(event,PresentationPending{navigation,..}|PresentationReady{navigation,..} if Some(*navigation)!=p.document)
+        {
+            p.acknowledged = false;
+            self.visible.revoke(id)
+        }
+        if anonymous {
+            match event {
+                HttpAuthRequested { prompt, .. } => {
+                    self.deny(id, &Question::SignIn(prompt.clone()));
+                    return None;
+                }
+                DownloadPermissionRequested { prompt, .. } => {
+                    self.deny(id, &Question::Download(prompt.clone()));
+                    return None;
+                }
+                NavigationFailureReported { .. } => return None,
+                _ => {}
+            }
+        }
+        let q = match event {
+            LoadingChanged { loading: true, .. } if p.panel.is_some() => None,
+            UrlChanged { url, .. } => {
+                if p.url == *url {
+                    return None;
+                }
+                p.url = url.clone();
+                p.document = None;
+                if !anonymous && navigation::is_allowed_str(url) && url != "about:blank" {
+                    self.store.record_visit(profile, url.clone(), String::new())
+                }
+                None
+            }
+            TitleChanged { title, .. } => {
+                if !anonymous && !p.url.is_empty() && title.len() <= 4096 {
+                    let _ = self
+                        .store
+                        .amend_visit_title(profile, p.url.clone(), title.clone());
+                }
+                return None;
+            }
+            PresentationPending {
+                navigation, url, ..
+            }
+            | PresentationReady {
+                navigation, url, ..
+            } => {
+                if &p.url != url || p.document == Some(*navigation) {
+                    return None;
+                }
+                p.capturing = false;
+                p.document = Some(*navigation);
+                None
+            }
+            MediaCaptureChanged {
+                navigation, state, ..
+            } if p.document == Some(*navigation) => {
+                p.capturing = state.is_capturing();
+                self.sleep_hidden();
+                return None;
+            }
+            AudioChanged { audible, .. } => {
+                p.audible = *audible;
+                self.sleep_hidden();
+                return None;
+            }
+            DiscardSafety {
+                probe, can_discard, ..
+            } => {
+                if p.probe == Some(*probe)
+                    && (!can_discard
+                        || p.visible
+                        || p.audible
+                        || p.capturing
+                        || p.prompt.is_some()
+                        || !self.engine.discard_view(id, *probe))
+                {
+                    p.probe = None
+                }
+                return None;
+            }
+            ViewDiscardRefused { probe, .. } => {
+                if p.probe == Some(*probe) {
+                    p.probe = None
+                }
+                return None;
+            }
+            ViewDiscarded { profile: owner, .. }
+                if *owner
+                    == if anonymous {
+                        self.public.profile()
+                    } else {
+                        profile
+                    } =>
+            {
+                self.discarded.insert(card, id);
+                self.forget(card);
+                return Some(card);
+            }
+            PermissionRequested {
+                profile: owner,
+                navigation,
+                request,
+                ..
+            } => {
+                let origin = Url::parse(&p.url)
+                    .ok()
+                    .and_then(|u| PageOrigin::from_url(&u).ok());
+                let valid = *owner == profile
+                    && self.active
+                    && p.visible
+                    && Some(*navigation) == p.document
+                    && origin.as_ref() == Some(&request.origin)
+                    && !request.blocked_by_system;
+                let mut granted = 0;
+                let mut denied = !valid;
+                for grant in self
+                    .permissions
+                    .grants()
+                    .iter()
+                    .filter(|g| g.origin == request.origin && request.kind.contains(g.kind))
+                {
+                    if grant.decision == RememberedPagePermission::Deny {
+                        denied = true
+                    } else {
+                        granted += 1
+                    }
+                }
+                if denied || granted == request.kind.len() {
+                    let answer = if denied {
+                        PagePermissionRequestSettlement::Deny
+                    } else {
+                        PagePermissionRequestSettlement::Allow
+                    };
+                    let _ = self
+                        .engine
+                        .settle_page_permission_request(*owner, id, request.id, answer);
+                    return None;
+                }
+                Some(Question::Permission(request.clone()))
+            }
+            HttpAuthRequested { prompt, .. } => Some(Question::SignIn(prompt.clone())),
+            DownloadPermissionRequested { prompt, .. } => Some(Question::Download(prompt.clone())),
+            HttpAuthEnded { request, .. } if matches!(&p.prompt,Some((_,_,Question::SignIn(q))) if q.request==*request) =>
+            {
+                p.prompt = None;
+                return None;
+            }
+            DownloadPermissionEnded { request, .. } if matches!(&p.prompt,Some((_,_,Question::Download(q))) if q.request==*request) =>
+            {
+                p.prompt = None;
+                return None;
+            }
+            NavigationFailureReported {
+                reason: NavigationFailureReason::Certificate(problem),
+                url: Some(url),
+                ..
+            } => {
+                let url = Url::parse(url).ok().filter(navigation::is_allowed)?;
+                Some(Question::Certificate {
+                    can_continue: certificates::may_continue(&url),
+                    url,
+                    problem: *problem,
+                })
+            }
+            PageResponsiveness {
+                responding: false, ..
+            } if p.visible && p.prompt.is_none() => Some(Question::Unresponsive),
+            PageResponsiveness {
+                responding: true, ..
+            } if matches!(p.prompt, Some((_, _, Question::Unresponsive))) => None,
+            _ => return None,
+        };
+        p.panel.take();
+        let old = p.prompt.take();
+        if let Some(q) = q {
+            self.serial += 1;
+            p.prompt = Some((Ticket(self.serial), Instant::now(), q));
+        }
+        if let Some((_, _, old)) = old {
+            self.deny(id, &old);
+        }
+        None
+    }
+}
+
+#[derive(Clone)]
+pub struct Icons {
+    store: Arc<SqliteStore>,
+    profile: ProfileId,
+    reader: PublicReader,
+    routes: RouteSource,
+}
+
+impl Icons {
+    pub fn save(&self, url: &str, rgba: &[u8]) {
+        if icon::validated_rgba32(rgba).is_some()
+            && let Some(origin) = Url::parse(url)
+                .ok()
+                .and_then(|u| PageOrigin::from_url(&u).ok())
+        {
+            self.store.save_favicon(
+                self.profile,
+                origin.as_str().into(),
+                Some(icon::RGBA32_MIME.into()),
+                rgba.to_vec(),
+            );
+        }
+    }
+    pub async fn decode(&self, url: &str, png: Vec<u8>) -> Option<Vec<u8>> {
+        let rgba = tokio::task::spawn_blocking(move || crate::raster::icon(&png))
+            .await
+            .ok()??;
+        self.save(url, &rgba);
+        Some(rgba)
+    }
+    pub async fn load(&self, url: &str) -> Option<Vec<u8>> {
+        let url = Url::parse(url).ok()?;
+        let key = PageOrigin::from_url(&url).ok()?.as_str().to_string();
+        let store = self.store.clone();
+        let profile = self.profile;
+        if let Some((rgba, _)) =
+            tokio::task::spawn_blocking(move || store.favicon_raster_with_age(profile, &key))
+                .await
+                .ok()?
+        {
+            icon::validated_rgba32(&rgba)?;
+            return Some(rgba);
+        }
+        self.routes.settled().await;
+        let body = self
+            .reader
+            .read(ReadRequest {
+                url: url.join("/favicon.ico").ok()?,
+                expect: Expect::Raster,
+                max_bytes: 256 * 1024,
+                deadline: Instant::now() + Duration::from_secs(5),
+            })
+            .await
+            .ok()?;
+        if body.truncated {
+            return None;
+        }
+        let rgba = tokio::task::spawn_blocking(move || crate::raster::icon(&body.bytes))
+            .await
+            .ok()??;
+        self.save(url.as_str(), &rgba);
+        Some(rgba)
+    }
+}

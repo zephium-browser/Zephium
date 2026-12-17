@@ -23,6 +23,7 @@ fn doc(url: &str, markup: &str) -> Doc {
 fn cfg() -> Config {
     Config {
         session_id: 42,
+        destinations: false,
         now: 100,
         concurrent: 1,
         host_concurrent: 1,
@@ -64,6 +65,9 @@ fn name(e: &Effect) -> String {
             )
         ),
         Effect::Emit { event, .. } => match event {
+            MapEvent::Destinations { .. } => "destinations",
+            MapEvent::Glance { .. } => "glance",
+            MapEvent::GlanceFailed { .. } => "glance_failed",
             MapEvent::Kind { kind: _, .. } => "kind",
             MapEvent::FirstLayer { layer: _, .. } => "layer",
             MapEvent::Place { complete: true, .. } => "complete",
@@ -1139,6 +1143,7 @@ fn memo_replay_stale_and_invalid_versions() {
         vec![b' '; MAX_MEMO_BYTES + 1],
         br#"{"version":0}"#.to_vec(),
         br#"{"version":2}"#.to_vec(),
+        br#"{"version":7}"#.to_vec(),
         b"null".to_vec(),
     ] {
         assert_eq!(answer(cfg(), &invalid).trace, base.trace);
@@ -2190,6 +2195,10 @@ fn total_bytes_stops_new_reads_at_the_boundary_and_preserves_focus_order() {
         |_| None,
     );
     assert_eq!(above.stats.phases[&Phase::Section].started, 2);
+    assert_eq!(
+        above.stats.phases.values().map(|p| p.bytes).sum::<u64>(),
+        boundary + 1
+    );
     let zero = run(
         Config {
             total_bytes: 0,
@@ -2199,15 +2208,15 @@ fn total_bytes_stops_new_reads_at_the_boundary_and_preserves_focus_order() {
         RESULT,
         |_| None,
     );
-    assert_eq!(zero.stats.phases[&Phase::Entry].completed, 1);
-    assert_eq!(zero.stats.phases[&Phase::Robots].completed, 1);
-    for phase in [Phase::Section, Phase::Llms, Phase::Sitemap] {
-        assert_eq!(zero.stats.phases[&phase].started, 0);
-    }
+    assert!(zero
+        .stats
+        .phases
+        .iter()
+        .all(|(phase, counts)| *phase == Phase::Results || counts.started == 0));
 }
 
 #[test]
-fn reads_already_in_flight_finish_after_the_total_byte_limit() {
+fn in_flight_reads_reserve_the_remaining_byte_budget() {
     let result = run(
         Config {
             total_bytes: NAV.len() as u64 + 1,
@@ -2219,7 +2228,7 @@ fn reads_already_in_flight_finish_after_the_total_byte_limit() {
         RESULT,
         |_| None,
     );
-    assert_eq!(result.stats.phases[&Phase::Section].completed, 2);
+    assert_eq!(result.stats.phases[&Phase::Section].completed, 1);
     assert_eq!(result.stats.phases[&Phase::Llms].started, 0);
     assert!(result.stats.budgets.contains(&Budget::TotalBytes));
 }
@@ -2269,10 +2278,13 @@ fn a_passage_read_observes_the_decoded_size_of_robots() {
 }
 
 #[test]
-fn unusable_bodies_still_spend_the_default_six_mib() {
-    assert_eq!(cfg().total_bytes, MAX_TOTAL_BYTES);
-    let mut remaining = MAX_TOTAL_BYTES as usize - NAV.len();
-    let result = run(cfg(), "acme news", RESULT, |effect| {
+fn unusable_bodies_still_spend_the_byte_budget() {
+    let config = Config {
+        total_bytes: 6 * 1024 * 1024,
+        ..cfg()
+    };
+    let mut remaining = config.total_bytes as usize - NAV.len();
+    let result = run(config, "acme news", RESULT, |effect| {
         if let Effect::Fetch { id, url, .. } = effect {
             if matches!(url.path(), "/news" | "/pricing") {
                 let bytes = remaining.min(MAX_HTML_BYTES);
@@ -2417,4 +2429,509 @@ fn asked_probes_one_affine_section_and_focuses_only_observed_content() {
             assert_eq!(p.focus.as_ref(), Some(&found.id));
         }
     }
+}
+
+#[test]
+fn sparse_maps_keep_the_first_results_for_every_engine() {
+    use zephium_core::search::SearchEngine::*;
+    for engine in [Google, Bing, Brave, DuckDuckGo, Custom] {
+        let cfg = Config {
+            engine,
+            custom_template: "https://search.example.org/?q={searchTerms}".into(),
+            ..Default::default()
+        };
+        let (mut session, start) = Session::start(cfg, "best walking routes").unwrap();
+        let Effect::LoadResults { id, url } = &start[1] else {
+            panic!()
+        };
+        assert_ne!(url.host_str(), Some("html.duckduckgo.com"));
+        let html = format!("{RESULT}<form><input type='hidden' name='s' value='30'></form>");
+        let effects = session.handle(Input::Results {
+            id: *id,
+            result: Ok(doc(url.as_str(), &html)),
+        });
+        assert!(effects.iter().any(|effect| matches!(effect, Effect::Emit {
+            event: MapEvent::Destinations { list, more: false }, ..
+        } if !list.is_empty())));
+        assert!(!effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::LoadResults { .. })));
+    }
+}
+
+#[test]
+fn backoff_stops_dispatch_to_that_host_and_a_truncated_glance_still_settles() {
+    let html="<main><article><h2><a href='https://one.net/a'>First</a></h2></article><article><h2><a href='https://one.net/b'>Second</a></h2></article><article><h2><a href='https://two.org/c'>Third</a></h2></article></main>";
+    let cfg = Config {
+        destinations: true,
+        ..cfg()
+    };
+    let (mut s, begin) = Session::start(cfg, "best walking routes").unwrap();
+    let mut queue: VecDeque<_> = begin.into();
+    let mut calls = Vec::new();
+    let mut failed = Vec::new();
+    let mut success = 0;
+    while let Some(e) = queue.pop_front() {
+        let id = e.id();
+        let input = match e {
+            Effect::LoadResults { url, .. } => Input::Results {
+                id,
+                result: Ok(doc(url.as_str(), html)),
+            },
+            Effect::Fetch { url, max_bytes, .. } => {
+                calls.push((url.host_str().unwrap().to_owned(), url.path().to_owned()));
+                if url.path() == "/robots.txt" {
+                    Input::Fetch {
+                        id,
+                        result: Err(Failure::Missing),
+                    }
+                } else if url.host_str() == Some("one.net") {
+                    Input::Fetch {
+                        id,
+                        result: Err(Failure::Backoff),
+                    }
+                } else {
+                    assert_eq!(max_bytes, MAX_GLANCE_BYTES as u32);
+                    Input::Fetch{id,result:Ok(FetchResult{final_url:url,content_type:"text/html".into(),charset:None,
+                        bytes:b"<title>Walks</title><meta name='description' content='A quiet path by the river'>".to_vec(),truncated:true})}
+                }
+            }
+            Effect::Emit {
+                event: MapEvent::GlanceFailed { id, failure },
+                ..
+            } => {
+                assert_eq!(failure, Failure::Backoff);
+                failed.push(id);
+                continue;
+            }
+            Effect::Emit {
+                event: MapEvent::Glance { .. },
+                ..
+            } => {
+                success += 1;
+                continue;
+            }
+            Effect::Emit {
+                event: MapEvent::End { stats, .. },
+                ..
+            } => {
+                assert_eq!(
+                    (
+                        stats.destination.destinations,
+                        stats.destination.glance_success,
+                        stats.destination.declared_pictures
+                    ),
+                    (2, 1, 0)
+                );
+                continue;
+            }
+            Effect::Emit { .. } => continue,
+            _ => panic!("unexpected destination work"),
+        };
+        queue.extend(s.handle(input));
+    }
+    assert_eq!(success, 1);
+    assert_eq!(failed.len(), 1);
+    assert_eq!(
+        calls.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(),
+        ["/robots.txt", "/robots.txt", "/a", "/c"]
+    );
+}
+
+#[test]
+fn cached_glances_are_fresh_for_a_day_and_refreshed_for_a_week() {
+    use std::sync::Arc;
+    use zephium_map::{
+        destinations::DestinationId,
+        glance::{glance_at, Date, DateFact, Fact, Glance},
+        robots::Robots,
+    };
+    struct Cache(u64, bool);
+    impl DestinationCache for Cache {
+        fn robots(&self, _: &str) -> Option<(u64, Robots)> {
+            Some((self.0, Robots::unavailable(true)))
+        }
+        fn glance(&self, _: &DestinationId) -> Option<(u64, Glance)> {
+            let mut glance = glance_at(
+                &doc(
+                    "https://one.net",
+                    "<title>Cached</title><meta name=description content='Local text'>",
+                ),
+                self.0,
+            );
+            if self.1 {
+                glance.text = Some("Our site is reader-supported.".into());
+            }
+            let date = Date::parse("2024-02-01", DateFact::Updated, self.0).unwrap();
+            glance.facts.push(Fact::Date {
+                which: DateFact::Updated,
+                date,
+            });
+            Some((self.0, glance))
+        }
+        fn remember_robots(&self, _: &str, _: u64, _: &Robots) {}
+        fn remember_glance(&self, _: &DestinationId, _: u64, _: &Glance) {}
+    }
+    let at = 1_735_689_600;
+    for (age, disclosure) in [
+        (0, false),
+        (0, true),
+        (MEMO_TTL - 1, false),
+        (MEMO_TTL, false),
+        (7 * MEMO_TTL - 1, false),
+        (7 * MEMO_TTL, false),
+    ] {
+        let cfg = Config {
+            destinations: true,
+            now: at + age,
+            ..cfg()
+        };
+        let (mut session, start) = Session::start(cfg, "best walking routes").unwrap();
+        session.set_destination_cache(Some(Arc::new(Cache(at, disclosure))));
+        let effects = session.handle(Input::Results {
+            id: start[1].id(),
+            result: Ok(doc(ENGINE, RESULT)),
+        });
+        assert_eq!(
+            effects.iter().any(|e| matches!(
+                e,
+                Effect::Emit {
+                    event: MapEvent::Glance { .. },
+                    ..
+                }
+            )),
+            !disclosure && age < 7 * MEMO_TTL
+        );
+        assert_eq!(
+            effects.iter().any(|e| matches!(e, Effect::Fetch { .. })),
+            disclosure || age >= MEMO_TTL
+        );
+        for effect in &effects {
+            if let Effect::Emit {
+                event: MapEvent::Glance { glance, .. },
+                ..
+            } = effect
+            {
+                assert_eq!(glance.published.as_ref().unwrap().as_str(), "2024-02-01");
+                assert!(glance.facts.is_empty());
+            }
+        }
+        if !disclosure && age < MEMO_TTL {
+            assert!(
+                matches!(effects.last(),Some(Effect::Emit{event:MapEvent::End{stats,..},..}) if stats.destination.glance_success==1)
+            );
+        }
+    }
+}
+
+#[test]
+fn every_destination_receives_its_robots_and_glance_read() {
+    let mut html = String::from(
+        "<main><article><h2><a href='https://acme.com/'>Acme workshop</a></h2></article>",
+    );
+    for i in 1..12 {
+        html.push_str(&format!(
+            "<article><h2><a href='https://journal{i}.net/story'>Source {i}</a></h2></article>"
+        ));
+    }
+    html.push_str("</main>");
+    let mut phases = Vec::new();
+    let result = run(
+        Config {
+            destinations: true,
+            ..Config::default()
+        },
+        "acme news",
+        &html,
+        |effect| {
+            let Effect::Fetch { url, max_bytes, .. } = effect else {
+                return None;
+            };
+            if matches!(
+                url.path(),
+                "/llms.txt" | "/sitemap.xml" | "/sitemap_index.xml"
+            ) {
+                return None;
+            }
+            let phase = if url.path() == "/robots.txt" {
+                0
+            } else if *max_bytes as usize == MAX_GLANCE_BYTES {
+                1
+            } else {
+                2
+            };
+            phases.push(phase);
+            None
+        },
+    );
+    assert_eq!(result.stats.destination.destinations, 12);
+    assert_eq!(phases.iter().filter(|&&p| p == 0).count(), 12);
+    assert_eq!(phases.iter().filter(|&&p| p == 1).count(), 12);
+    assert!(phases.is_sorted(), "{phases:?}");
+}
+
+#[test]
+fn a_video_shows_its_still_without_a_read() {
+    let html = "<main>\
+        <article><h2><a href='https://acme.com/'>Acme workshop</a></h2></article>\
+        <article><h2><a href='https://www.youtube.com/watch?v=dQw4w9WgXcQ'>Workshop tour</a></h2></article>\
+        <article><h2><a href='https://www.youtube.com/watch?v=bad'>Broken address</a></h2></article>\
+        </main>";
+    let mut fetched = Vec::new();
+    let mut stills = Vec::new();
+    run(
+        Config {
+            destinations: true,
+            ..Config::default()
+        },
+        "acme workshop",
+        html,
+        |effect| {
+            match effect {
+                Effect::Fetch { url, .. } => fetched.push(url.clone()),
+                Effect::Emit {
+                    event: MapEvent::Glance { glance, .. },
+                    ..
+                } => stills.extend(glance.picture.clone()),
+                _ => {}
+            }
+            None
+        },
+    );
+    assert_eq!(
+        stills.iter().map(|url| url.as_str()).collect::<Vec<_>>(),
+        ["https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"]
+    );
+    assert!(fetched
+        .iter()
+        .all(|url| !url.as_str().contains("dQw4w9WgXcQ")));
+}
+
+const SPREAD_PAGE: &str = "<html><head><title>Garden journal</title></head><body>\
+    <header><nav><a href='/'>Home</a><a href='/archive'>The whole archive of the journal</a></nav></header>\
+    <main>\
+      <article><h2><a href='/2026/roses'>Pruning old roses in winter</a></h2><p>Cut back to an outward bud and the plant opens into a cup that lets the air through.</p></article>\
+      <article><h2><a href='https://shop.example.net/seeds'>Heirloom tomato seeds</a></h2></article>\
+      <article><h2><a href='/2026/roses#comments'>12 comments</a></h2></article>\
+      <article><h2><a href='https://mail.example.com/inbox/42'>Your saved replies</a></h2></article>\
+      <article><h2><a href='https://example.org/reset?token=abc'>A link with a key in it</a></h2></article>\
+      <article><h2><a href='/journal'>Read more</a></h2></article>\
+      <article><h2><a href='/journal?sort=new'>The journal itself, newest first</a></h2></article>\
+      <article><h2><a href='https://www.youtube.com/watch?v=dQw4w9WgXcQ'>A walk through the beds</a></h2></article>\
+      <article><h2><a href='/2026/roses'>Pruning old roses (again)</a></h2></article>\
+      <article><h2><a href='/2026/compost'>Composting in a small yard</a></h2></article>\
+      <form role='search'><a href='/search/help'>How searching the journal works</a></form>\
+    </main>\
+    <footer><a href='/privacy'>Privacy</a></footer>\
+    </body></html>";
+
+/// A spread run to its end: the person's page from their screen, `stranger`
+/// as the cookieless reader gets that page (landing at `lands`), every other read missing.
+fn spread_run(page: &Url, stranger: Option<(&Url, &'static str)>) -> (Vec<String>, Vec<Url>, bool) {
+    let (titles, fetched, ended, _) = spread_run_reading(page, stranger, &|_| None);
+    (titles, fetched, ended)
+}
+
+/// As [`spread_run`], with `link` answering a link read as `(landed at, body)`;
+/// also returns the ids of destinations that gained a glance.
+fn spread_run_reading(
+    page: &Url,
+    stranger: Option<(&Url, &'static str)>,
+    link: &dyn Fn(&Url) -> Option<(Url, &'static str)>,
+) -> (
+    Vec<String>,
+    Vec<Url>,
+    bool,
+    Vec<destinations::DestinationId>,
+) {
+    let (mut session, effects) = Session::spread(
+        Config {
+            session_id: 7,
+            ..Config::default()
+        },
+        page.clone(),
+    )
+    .unwrap();
+    let mut queue: VecDeque<_> = effects.into();
+    let mut titles = Vec::new();
+    let mut fetched = Vec::new();
+    let mut glanced = Vec::new();
+    let mut ended = false;
+    while let Some(effect) = queue.pop_front() {
+        let id = effect.id();
+        let input = match &effect {
+            Effect::LoadResults { url, .. } => {
+                assert_eq!(
+                    url, page,
+                    "the spread reads the person's page, never an engine"
+                );
+                Some(Input::Results {
+                    id,
+                    result: Ok(doc(page.as_str(), SPREAD_PAGE)),
+                })
+            }
+            Effect::Fetch { url, .. } => {
+                fetched.push(url.clone());
+                let answer = match stranger {
+                    Some((lands, body)) if url == page => Some((lands.clone(), body)),
+                    _ => link(url),
+                };
+                Some(match answer {
+                    Some((lands, body)) => response(id, &lands, "text/html", body),
+                    None => Input::Fetch {
+                        id,
+                        result: Err(Failure::Missing),
+                    },
+                })
+            }
+            Effect::Emit {
+                event: MapEvent::Destinations { list, .. },
+                ..
+            } => {
+                titles = list.iter().map(|d| d.title.clone()).collect();
+                None
+            }
+            Effect::Emit {
+                event: MapEvent::Glance { id, .. },
+                ..
+            } => {
+                glanced.push(id.clone());
+                None
+            }
+            Effect::Emit {
+                event: MapEvent::End { .. },
+                ..
+            } => {
+                ended = true;
+                None
+            }
+            _ => None,
+        };
+        if let Some(input) = input {
+            queue.extend(session.handle(input));
+        }
+    }
+    (titles, fetched, ended, glanced)
+}
+
+/// The journal as a stranger gets it: no saved replies, no compost post.
+const STRANGER_PAGE: &str = "<html><head><title>Garden journal</title></head><body><main>\
+      <article><h2><a href='/2026/roses'>Pruning old roses in winter</a></h2></article>\
+      <article><h2><a href='https://shop.example.net/seeds'>Heirloom tomato seeds</a></h2></article>\
+      <article><h2><a href='https://example.org/reset?token=abc'>A link with a key in it</a></h2></article>\
+    </main></body></html>";
+
+#[test]
+fn a_spread_page_maps_its_own_links_and_reads_only_public_ones_a_stranger_sees() {
+    let page = Url::parse("https://garden.example.com/journal").unwrap();
+    let (titles, fetched, ended) = spread_run(&page, Some((&page, STRANGER_PAGE)));
+    assert!(ended);
+    assert_eq!(
+        titles,
+        [
+            "Pruning old roses in winter",
+            "Heirloom tomato seeds",
+            "Your saved replies",
+            "A link with a key in it",
+            "A walk through the beds",
+            "Composting in a small yard",
+        ]
+    );
+    // The page itself is read once more, cookieless, as a stranger would get it.
+    assert_eq!(fetched.iter().filter(|url| *url == &page).count(), 1);
+    let read = |path: &str| fetched.iter().any(|url| url.as_str() == path);
+    assert!(read("https://garden.example.com/2026/roses"));
+    assert!(read("https://shop.example.net/seeds"));
+    // Shown only to the person, or carrying a key: never read.
+    assert!(!read("https://garden.example.com/2026/compost"));
+    assert!(fetched
+        .iter()
+        .all(|url| url.host_str() != Some("mail.example.com")));
+    assert!(fetched
+        .iter()
+        .all(|url| url.query().is_none_or(|q| !q.contains("token"))));
+    assert!(fetched.iter().all(|url| !url.as_str().contains("youtube")));
+}
+
+#[test]
+fn a_spread_reads_no_link_when_a_stranger_cannot_get_the_page() {
+    let page = Url::parse("https://garden.example.com/journal").unwrap();
+    // Missing for a stranger: only the page and its robots are asked for.
+    let (titles, fetched, ended) = spread_run(&page, None);
+    assert!(ended);
+    assert_eq!(titles.len(), 6);
+    assert!(fetched
+        .iter()
+        .all(|url| url.host_str() == page.host_str()
+            && (url == &page || url.path() == "/robots.txt")));
+    // Sent to a sign-in page instead: still nothing of the person's links is read.
+    let login = Url::parse("https://garden.example.com/signin?next=journal").unwrap();
+    let (_, fetched, ended) = spread_run(&page, Some((&login, STRANGER_PAGE)));
+    assert!(ended);
+    assert!(fetched
+        .iter()
+        .all(|url| url == &page || url.path() == "/robots.txt"));
+}
+
+#[test]
+fn a_spread_link_that_lands_somewhere_private_gains_nothing() {
+    const ROSES: &str = "<html><head><title>Pruning old roses</title>\
+        <meta name='description' content='Cut back to an outward bud in late winter.'></head>\
+        <body><main><p>Cut back to an outward bud in late winter.</p></main></body></html>";
+    let page = Url::parse("https://garden.example.com/journal").unwrap();
+    let roses = |landed: &'static str| {
+        move |url: &Url| (url.path() == "/2026/roses").then(|| (Url::parse(landed).unwrap(), ROSES))
+    };
+    let (_, _, _, screen) = spread_run_reading(&page, Some((&page, STRANGER_PAGE)), &|_| None);
+    let (_, _, ended, glanced) = spread_run_reading(
+        &page,
+        Some((&page, STRANGER_PAGE)),
+        &roses("https://garden.example.com/2026/roses"),
+    );
+    assert!(ended);
+    assert_eq!(glanced.len(), screen.len() + 1, "a public landing is read");
+    for landed in [
+        "https://garden.example.com/account/roses",
+        "https://garden.example.com/2026/roses?token=abc",
+        "http://garden.example.com/2026/roses",
+    ] {
+        let (_, _, ended, glanced) =
+            spread_run_reading(&page, Some((&page, STRANGER_PAGE)), &roses(landed));
+        assert!(ended, "{landed}");
+        assert_eq!(glanced, screen, "{landed}");
+    }
+}
+
+#[test]
+fn a_spread_of_a_private_looking_page_stays_local_cards_and_fetches_nothing() {
+    for address in [
+        "https://garden.example.com/account/journal",
+        "https://garden.example.com/journal?session=abc",
+        "https://accounts.example.com/journal",
+    ] {
+        let page = Url::parse(address).unwrap();
+        let (titles, fetched, ended) = spread_run(&page, Some((&page, STRANGER_PAGE)));
+        assert!(ended, "{address}");
+        assert!(!titles.is_empty(), "{address}");
+        assert!(fetched.is_empty(), "{address}: {fetched:?}");
+    }
+}
+
+#[test]
+fn a_spread_refuses_a_page_that_is_not_public_https() {
+    for page in ["http://garden.example.com/", "file:///etc/hosts"] {
+        assert!(Session::spread(Config::default(), Url::parse(page).unwrap()).is_err());
+    }
+}
+
+#[test]
+fn a_spread_page_with_little_in_its_body_reads_its_menus_too() {
+    let page = Url::parse("https://garden.example.com/").unwrap();
+    let doc = doc(
+        page.as_str(),
+        "<header><nav><a href='/roses'>Roses through the year</a><a href='/tools'>Tools we use</a></nav></header><main><a href='/about-the-garden'>About the garden and its keepers</a></main>",
+    );
+    let layer = zephium_map::spread::links(&doc, &page);
+    assert_eq!(layer.organic.len(), 3);
+    assert_eq!(layer.organic[0].title, "Roses through the year");
 }

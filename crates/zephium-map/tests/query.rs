@@ -494,3 +494,20 @@ fn freshness_removes_qualifiers_without_removing_new_from_names() {
         QueryKind::Place { entity, fresh: true, .. } if entity == &["openai", "model"]
     ));
 }
+
+#[test]
+fn map_intent_keeps_the_place_and_compare_leads() {
+    use MapIntent::*;
+    for (query, expected) in [
+        ("https://example.com/private", None),
+        ("example.com", None),
+        ("2 + 2", None),
+        ("stripe pricing", Some(Place)),
+        ("stripe vs paypal", Some(Compare)),
+        ("how does git work", Some(Destinations)),
+        ("cheap shoes near me", Some(Destinations)),
+    ] {
+        assert_eq!(map_intent(query).unwrap(), expected, "{query}");
+    }
+    assert!(map_intent(" ").is_err());
+}

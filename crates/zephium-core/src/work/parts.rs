@@ -51,6 +51,8 @@ pub enum WorkPartReasonV1 {
     SiteError,
     /// The site or service did not answer in time.
     NoAnswer,
+    /// The site's cookie page stayed over what it shows.
+    Consent,
 }
 
 /// What a part that could not do its job needs from the person, with the

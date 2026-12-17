@@ -396,11 +396,10 @@ impl Downloads {
         }
         // WebKit's word that nobody clicked. A new tab a click opened counts
         // as that click; one an allowed site opened by itself does not.
-        // Before macOS 15.2 WebKit cannot say, and the save sheet below still
-        // asks about every such download.
+        // Missing gesture evidence requires a question.
         let clicked = (initial_open && ask.as_ref().is_some_and(|ask| ask.opened_by_click))
             || unsafe {
-                !native.respondsToSelector(objc2::sel!(isUserInitiated)) || native.isUserInitiated()
+                native.respondsToSelector(objc2::sel!(isUserInitiated)) && native.isUserInitiated()
             };
         let subframe = unsafe {
             native.respondsToSelector(objc2::sel!(originatingFrame))
@@ -514,7 +513,7 @@ impl Downloads {
                 resume: None,
                 resuming: false,
                 site,
-                confirmed: false,
+                confirmed: clicked,
                 deadline: DecisionDeadline::new(DecisionPhase::Admission, Instant::now()),
             },
         );
@@ -1179,7 +1178,7 @@ define_class!(
             let trust = challenge
                 .protectionSpace()
                 .authenticationMethod()
-                .isEqualToString(NSURLAuthenticationMethodServerTrust);
+                .isEqualToString(unsafe { NSURLAuthenticationMethodServerTrust });
             completion.call((
                 if trust {
                     NSURLSessionAuthChallengeDisposition::PerformDefaultHandling

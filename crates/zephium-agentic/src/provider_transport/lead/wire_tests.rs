@@ -113,7 +113,7 @@ fn anthropic_turn() -> String {
         ),
         (
             "content_block_delta",
-            json!({"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "{\"query\": \"SFO BART"}}),
+            json!({"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "{\"query\": \"BOS transit"}}),
         ),
         (
             "content_block_delta",
@@ -126,7 +126,7 @@ fn anthropic_turn() -> String {
         (
             "content_block_start",
             json!({"type": "content_block_start", "index": 2, "content_block": {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": [
-            {"type": "web_search_result", "url": "https://www.bart.gov/tickets", "title": "Fares | BART", "encrypted_content": "Eu8B", "page_age": null}]}}),
+            {"type": "web_search_result", "url": "https://transit.example.com/fares", "title": "Fares | BART", "encrypted_content": "Eu8B", "page_age": null}]}}),
         ),
         (
             "content_block_stop",
@@ -143,7 +143,7 @@ fn anthropic_turn() -> String {
         (
             "content_block_delta",
             json!({"type": "content_block_delta", "index": 3, "delta": {"type": "citations_delta", "citation": {
-            "type": "web_search_result_location", "url": "https://www.bart.gov/tickets", "title": "Fares | BART", "cited_text": "SFO to downtown: $10.20", "encrypted_index": "Eo8"}}}),
+            "type": "web_search_result_location", "url": "https://transit.example.com/fares", "title": "Fares | BART", "cited_text": "BOS to downtown: $10.20", "encrypted_index": "Eo8"}}}),
         ),
         (
             "content_block_stop",
@@ -205,9 +205,9 @@ fn anthropic_streams_thinking_search_and_parallel_tool_use() {
     assert_eq!(
         search_events(&events),
         vec![(
-            "SFO BART fare".into(),
-            vec!["https://www.bart.gov/tickets".into()],
-            vec!["SFO to downtown: $10.20".into()]
+            "BOS transit fare".into(),
+            vec!["https://transit.example.com/fares".into()],
+            vec!["BOS to downtown: $10.20".into()]
         )]
     );
     assert_eq!(decoded.stop, DecodedStop::End(WorkModelStop::ToolUse));
@@ -253,7 +253,7 @@ fn anthropic_streams_thinking_search_and_parallel_tool_use() {
         ]
     );
     assert_eq!(assistant[0]["signature"], "EqQBsig");
-    assert_eq!(assistant[1]["input"], json!({"query": "SFO BART fare"}));
+    assert_eq!(assistant[1]["input"], json!({"query": "BOS transit fare"}));
     assert_eq!(assistant[2]["content"][0]["encrypted_content"], "Eu8B");
     let results = body["messages"][2]["content"].as_array().unwrap();
     assert_eq!(results.len(), 2);
@@ -348,20 +348,20 @@ fn anthropic_pauses_refusals_and_errors_close() {
 #[test]
 fn gemini_streams_signed_calls_grounding_and_usage() {
     let fixture = data(&[
-        json!({"candidates": [{"content": {"role": "model", "parts": [{"text": "Flights from WAW ", "thoughtSignature": "sig-text"}]}}]}),
+        json!({"candidates": [{"content": {"role": "model", "parts": [{"text": "Flights from DUB ", "thoughtSignature": "sig-text"}]}}]}),
         json!({"candidates": [{"content": {"role": "model", "parts": [{"text": "start at $610."}]}}]}),
         json!({"candidates": [{"content": {"role": "model", "parts": [
             {"functionCall": {"name": "web_fetch", "args": {"url": "https://a.example"}}, "thoughtSignature": "sig-call"},
             {"functionCall": {"name": "web_fetch", "args": {"url": "https://b.example"}}}
         ]}, "finishReason": "STOP", "groundingMetadata": {
-            "webSearchQueries": ["WAW SFO flights January"],
+            "webSearchQueries": ["DUB BOS flights April"],
             "groundingChunks": [{"web": {"uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc", "title": "google.com"}}],
             "groundingSupports": [{"segment": {"text": "start at $610."}, "groundingChunkIndices": [0]}]}}],
          "usageMetadata": {"promptTokenCount": 3000, "cachedContentTokenCount": 2048, "candidatesTokenCount": 80, "thoughtsTokenCount": 120, "toolUsePromptTokenCount": 400}}),
     ]);
     let (events, decoded) = decode(WorkModelWire::Gemini, &fixture);
     let decoded = decoded.unwrap();
-    assert_eq!(text_of(&events), "Flights from WAW start at $610.");
+    assert_eq!(text_of(&events), "Flights from DUB start at $610.");
     let calls = call_events(&events);
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].0, "gemini_call_0");
@@ -369,7 +369,7 @@ fn gemini_streams_signed_calls_grounding_and_usage() {
     assert_eq!(
         search_events(&events),
         vec![(
-            "WAW SFO flights January".into(),
+            "DUB BOS flights April".into(),
             vec!["https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc".into()],
             vec!["start at $610.".into()]
         )]
@@ -398,7 +398,7 @@ fn gemini_streams_signed_calls_grounding_and_usage() {
     let body = gemini::body(&next, &google()).unwrap();
     let model = body["contents"][1]["parts"].as_array().unwrap();
     assert_eq!(model.len(), 3);
-    assert_eq!(model[0]["text"], "Flights from WAW start at $610.");
+    assert_eq!(model[0]["text"], "Flights from DUB start at $610.");
     assert_eq!(model[0]["thoughtSignature"], "sig-text");
     assert_eq!(model[1]["thoughtSignature"], "sig-call");
     let responses = body["contents"][2]["parts"].as_array().unwrap();

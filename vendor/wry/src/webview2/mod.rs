@@ -553,6 +553,7 @@ impl ParentSubclassRegistration {
 }
 
 struct NativeCleanupDebt {
+  detach_visual: Option<Box<dyn FnOnce()>>,
   plan: CleanupPlan,
   controller: Option<ICoreWebView2Controller>,
   container_window: Option<ContainerWindowRegistration>,
@@ -575,6 +576,7 @@ pub fn fail_next_webview2_controller_close_for_qualification(controller: &ICoreW
 impl NativeCleanupDebt {
   fn new(hwnd: HWND) -> windows::core::Result<Self> {
     Ok(Self {
+      detach_visual: None,
       plan: CleanupPlan::new(false, true),
       controller: None,
       container_window: Some(ContainerWindowRegistration::install(hwnd)?),
@@ -633,6 +635,9 @@ impl NativeCleanupDebt {
         all_detached
       }
       CleanupStep::Controller => {
+        if let Some(detach) = self.detach_visual.take() {
+          detach();
+        }
         let result = self
           .controller
           .as_ref()
@@ -721,6 +726,7 @@ pub(crate) struct InnerWebView {
   parent: RefCell<HWND>,
   hwnd: HWND,
   is_child: bool,
+  pub(crate) composition_host: Option<std::rc::Weak<dyn crate::WebView2CompositionHost>>,
   pub controller: ICoreWebView2Controller,
   pub webview: ICoreWebView2,
   pub env: ICoreWebView2Environment,
@@ -1305,7 +1311,38 @@ impl InnerWebView {
 
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
 
-    let hwnd = Self::create_container_hwnd(parent, &attributes, is_child)?;
+    let composition_host = pl_attrs.composition_host.as_ref().map(Rc::downgrade);
+    let composed = composition_host.is_some();
+    let hwnd = if composed {
+      if !is_child
+        || attributes.visible
+        || attributes.focused
+        || attributes.ipc_handler.is_some()
+        || attributes.drag_drop_handler.is_some()
+      {
+        return Err(windows::core::Error::from_hresult(E_INVALIDARG).into());
+      }
+      // Per-page timer, protocol and dispatch identity. Only this endpoint
+      // enters cleanup debt. The controller borrows the GPUI window directly.
+      unsafe {
+        CreateWindowExW(
+          WINDOW_EX_STYLE::default(),
+          w!("STATIC"),
+          PCWSTR::null(),
+          WINDOW_STYLE::default(),
+          0,
+          0,
+          0,
+          0,
+          Some(HWND_MESSAGE),
+          None,
+          None,
+          None,
+        )?
+      }
+    } else {
+      Self::create_container_hwnd(parent, &attributes, is_child)?
+    };
     let mut construction = ControllerConstructionGuard::new(hwnd)?;
 
     let drop_handler = attributes.drag_drop_handler.take();
@@ -1334,7 +1371,8 @@ impl InnerWebView {
       handler(&env);
     }
     let controller = match Self::create_controller(
-      hwnd,
+      if composed { parent } else { hwnd },
+      composed,
       &env,
       attributes.incognito,
       background_color,
@@ -1391,7 +1429,9 @@ impl InnerWebView {
       }
     };
 
-    let initial_bounds = if is_child {
+    let initial_bounds = if composed {
+      Ok(())
+    } else if is_child {
       let bounds = bounds.unwrap_or_default();
       let dpi = unsafe { util::hwnd_dpi(hwnd) };
       let scale_factor = util::dpi_to_scale_factor(dpi);
@@ -1432,6 +1472,7 @@ impl InnerWebView {
       parent: RefCell::new(parent),
       hwnd,
       controller,
+      composition_host,
       is_child,
       webview,
       env,
@@ -1638,6 +1679,7 @@ impl InnerWebView {
   #[inline]
   fn create_controller(
     hwnd: HWND,
+    composed: bool,
     env: &ICoreWebView2Environment,
     incognito: bool,
     background_color: Option<(u8, u8, u8, u8)>,
@@ -1645,6 +1687,7 @@ impl InnerWebView {
   ) -> Result<ICoreWebView2Controller> {
     let (tx, rx) = mpsc::channel();
 
+    let visual_tx = tx.clone();
     // we don't use CreateCoreWebView2ControllerCompletedHandler::wait_for_async
     // as it uses an mspc::channel under the hood, so we can avoid using two channels
     // by manually creating the callback handler and use webview2_com::with_with_bump
@@ -1683,7 +1726,34 @@ impl InnerWebView {
           controller_opts.SetProfileName(&HSTRING::from(name))?;
         }
 
-        env10.CreateCoreWebView2ControllerWithOptions(hwnd, &controller_opts, &handler)?;
+        if composed {
+          let complete = CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(
+            move |status, visual| {
+              let result: Result<ICoreWebView2Controller> = (|| {
+                status?;
+                Ok(
+                  visual
+                    .ok_or_else(|| windows::core::Error::from_hresult(E_POINTER))?
+                    .cast()?,
+                )
+              })();
+              if let Err(mpsc::SendError(Ok(controller))) = visual_tx.send(result) {
+                controller.Close()?;
+              }
+              Ok(())
+            },
+          ));
+          env10.CreateCoreWebView2CompositionControllerWithOptions(
+            hwnd,
+            &controller_opts,
+            &complete,
+          )?;
+        } else {
+          env10.CreateCoreWebView2ControllerWithOptions(hwnd, &controller_opts, &handler)?;
+        }
+      } else if composed {
+        // Never discard profile options by falling back to an older interface.
+        return Err(windows::core::Error::from_hresult(E_NOINTERFACE).into());
       } else {
         env.CreateCoreWebView2Controller(hwnd, &handler)?
       }
@@ -1925,6 +1995,15 @@ impl InnerWebView {
       )?;
     }
 
+    if let Some(host) = pl_attrs.composition_host {
+      let cleanup = construction
+        .cleanup
+        .as_mut()
+        .ok_or_else(|| windows::core::Error::from_hresult(E_UNEXPECTED))?;
+      unsafe { controller.SetIsVisible(false)? };
+      cleanup.detach_visual = Some(host.attach(env, controller)?);
+    }
+
     // Navigation
     if let Some(mut url) = attributes.url {
       if let Some((protocol, _)) = url.split_once("://") {
@@ -1970,6 +2049,14 @@ impl InnerWebView {
     pl_attrs: &super::PlatformSpecificWebViewAttributes,
   ) -> Result<()> {
     let settings = webview.Settings()?;
+    if attributes.ipc_handler.is_none() {
+      settings.SetIsWebMessageEnabled(false)?;
+      let mut enabled = BOOL::default();
+      settings.IsWebMessageEnabled(&mut enabled)?;
+      if enabled.as_bool() {
+        return Err(windows::core::Error::from_hresult(E_ACCESSDENIED).into());
+      }
+    }
     settings.SetIsStatusBarEnabled(false)?;
     settings.SetAreDefaultContextMenusEnabled(pl_attrs.default_context_menus)?;
     // JavaScript alert/confirm/prompt must be brokered by the browser chrome;
@@ -2088,6 +2175,27 @@ impl InnerWebView {
       let committed_urls = in_flight_navigation_urls.clone();
       let committed_handler = handler.clone();
       let committed_controller = controller.clone();
+      let host = pl_attrs.composition_host.as_ref().map(Rc::downgrade);
+      let conceal = move || {
+        if let Some(guard) = navigation_presentation_guard.as_ref() {
+          // Revoke the exact permit before either native hide can re-enter the stage.
+          guard();
+          if let Some(host) = &host {
+            if !host
+              .upgrade()
+              .is_some_and(|host| host.set_presented(false).is_ok())
+            {
+              if let Ok(visual) = committed_controller.cast::<ICoreWebView2CompositionController>()
+              {
+                let _ = visual.SetRootVisualTarget(None);
+              }
+            }
+          } else {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+          }
+          let _ = committed_controller.SetIsVisible(false);
+        }
+      };
       webview.add_ContentLoading(
         &ContentLoadingEventHandler::create(Box::new(move |_, args| {
           let Some(args) = args else {
@@ -2106,11 +2214,7 @@ impl InnerWebView {
               .unwrap_or_else(|poisoned| poisoned.into_inner())
               .error_document(navigation_id);
             if tracked {
-              if let Some(guard) = navigation_presentation_guard.as_ref() {
-                guard();
-                let _ = ShowWindow(hwnd, SW_HIDE);
-                let _ = committed_controller.SetIsVisible(false);
-              }
+              conceal();
             }
             return Ok(());
           }
@@ -2119,15 +2223,7 @@ impl InnerWebView {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .commit(navigation_id);
           if let Some(url) = url {
-            if let Some(guard) = navigation_presentation_guard.as_ref() {
-              // ContentLoading precedes document script/content presentation.
-              // Revoke the embedder's exact reveal permit before any native
-              // hide call can pump re-entrant stage work, then hide the child
-              // HWND and controller once per navigation identity.
-              guard();
-              let _ = ShowWindow(hwnd, SW_HIDE);
-              let _ = committed_controller.SetIsVisible(false);
-            }
+            conceal();
             committed_handler(NavigationEvent {
               id: NavigationId::from_raw(navigation_id),
               phase: NavigationEventPhase::Committed,
@@ -3362,7 +3458,7 @@ impl InnerWebView {
   pub fn bounds(&self) -> Result<Rect> {
     let mut bounds = Rect::default();
     let mut rect = RECT::default();
-    if self.is_child {
+    if self.is_child && self.composition_host.is_none() {
       unsafe { GetClientRect(self.hwnd, &mut rect)? };
 
       let position_point = &mut [POINT {
@@ -3377,6 +3473,7 @@ impl InnerWebView {
       bounds.position = PhysicalPosition::new(position_point[0].x, position_point[0].y).into();
     } else {
       unsafe { self.controller.Bounds(&mut rect) }?;
+      bounds.position = PhysicalPosition::new(rect.left, rect.top).into();
     }
 
     bounds.size = PhysicalSize::new(rect.right - rect.left, rect.bottom - rect.top).into();
@@ -3389,6 +3486,17 @@ impl InnerWebView {
     size: PhysicalSize<i32>,
     position: PhysicalPosition<i32>,
   ) -> Result<()> {
+    if self.composition_host.is_some() {
+      unsafe {
+        self.controller.SetBounds(RECT {
+          left: position.x,
+          top: position.y,
+          right: position.x.saturating_add(size.width),
+          bottom: position.y.saturating_add(size.height),
+        })?
+      };
+      return Ok(());
+    }
     Self::set_bounds_native(self.hwnd, &self.controller, size, position)
   }
 
@@ -3434,7 +3542,13 @@ impl InnerWebView {
   }
 
   pub fn set_bounds(&self, bounds: Rect) -> Result<()> {
-    let dpi = unsafe { util::hwnd_dpi(self.hwnd) };
+    let dpi = unsafe {
+      util::hwnd_dpi(if self.composition_host.is_some() {
+        *self.parent.borrow()
+      } else {
+        self.hwnd
+      })
+    };
     let scale_factor = util::dpi_to_scale_factor(dpi);
     let size = bounds.size.to_physical::<i32>(scale_factor);
     let position = bounds.position.to_physical(scale_factor);
@@ -3444,6 +3558,9 @@ impl InnerWebView {
 
   pub fn set_visible(&self, visible: bool) -> Result<()> {
     unsafe {
+      if self.composition_host.is_some() {
+        return self.controller.SetIsVisible(visible).map_err(Into::into);
+      }
       let _ = ShowWindow(
         self.hwnd,
         match visible {
@@ -3716,6 +3833,9 @@ impl InnerWebView {
   }
 
   pub fn reparent(&self, parent: isize) -> Result<()> {
+    if self.composition_host.is_some() {
+      return Err(windows::core::Error::from_hresult(E_INVALIDARG).into());
+    }
     let parent = HWND(parent as _);
 
     unsafe {

@@ -65,6 +65,30 @@ impl AgentWorkController {
                 break;
             }
             let actions_only = session.actions_only_decisions();
+            if !actions_only
+                && state
+                    .extraction_schema
+                    .as_ref()
+                    .is_some_and(SemanticExtractionSchema::is_row_collection)
+            {
+                let prior = observation.request().id();
+                observation = Box::pin(Self::refresh_projected_listing(
+                    state,
+                    worker,
+                    browser,
+                    observation,
+                ))
+                .await?;
+                if observation.request().id() != prior {
+                    captured_at =
+                        SemanticCaptureInstant::from_millis(Self::look_begins(state)?.millis());
+                    progress = state.task_progress(&observation)?;
+                    if progress == AgentWorkTaskProgress::Complete {
+                        break;
+                    }
+                }
+            }
+            let session = state.session.as_ref().ok_or_else(|| crate::contract!())?;
             if state
                 .decision_answers
                 .as_ref()
@@ -317,7 +341,7 @@ impl AgentWorkController {
             // preferred. Otherwise one cheap typed re-observation runs before
             // any generated value: Rust scrolls an already offered region and
             // asks the recommended backend again over value heads only.
-            let consent = if actionable && !consent_dismissed {
+            let consent = if actionable && !consent_dismissed && !state.tried_banner {
                 answers
                     .take_consent_dismissal(&observation, session.account, || {
                         state.task.consent_dismissal(&observation)
@@ -786,6 +810,7 @@ impl AgentWorkController {
     > {
         state.refresh_account(worker, browser)?;
         let rewritable = state.task.rewritable_field(proposal.action(), baseline);
+        let scroll = proposal.action().kind() == SemanticActionKind::Scroll;
         let discard_listing_view = state
             .extraction_schema
             .as_ref()
@@ -800,6 +825,18 @@ impl AgentWorkController {
                 }),
                 baseline,
             );
+        let submitting = baseline
+            .frames()
+            .iter()
+            .find_map(|frame| proposal.action().target_node(frame))
+            .is_some_and(|node| {
+                let action = proposal.action();
+                (action.kind() == SemanticActionKind::Click
+                    && node.activation() == Some(SemanticActivation::Submit))
+                    || (action.bound_action().press_key() == Some(SemanticPressKey::Enter)
+                        && (node.form().is_some()
+                            || matches!(node.role(), SemanticRole::Searchbox)))
+            });
         let predecessor = proposal.baseline().clone();
         let session = state.session.as_mut().ok_or_else(|| crate::contract!())?;
         session.rewritable_fill = rewritable;
@@ -822,6 +859,12 @@ impl AgentWorkController {
                     AgentWorkFailure::Browser(AgentBrowserProviderError::Read(error))
                 })?;
         }
+        let refusal = proposal.action().kind() == SemanticActionKind::Click
+            && state.consent_refusal.take()
+                == Some((
+                    baseline.request().id(),
+                    proposal.action().target_reference(),
+                ));
         let request = session
             .authorize_action(
                 proposal,
@@ -831,16 +874,14 @@ impl AgentWorkController {
             )
             .map_err(AgentWorkFailure::Browser)?;
         let action_deadline = request.deadline();
-        let _ = state.follow.take();
+        state.follow = SemanticActionFollow::default();
         let request = if state
             .navigation_discovery
             .as_ref()
             .is_some_and(AgentNavigationDiscovery::is_site_session)
         {
-            let request = request
-                .with_follow(state.follow.clone())
-                .with_settle_quiet();
-            if state.consent_press {
+            let request = request.with_follow(state.follow.clone());
+            if refusal {
                 request.with_consent()
             } else {
                 request
@@ -1005,6 +1046,7 @@ impl AgentWorkController {
         // The model is shown the page an action opened up (a filter panel, a
         // long results list) by its leading part, as a first look is, and the
         // action is verified on that same look.
+        current.retain_reference_ids(baseline);
         let current = Self::fit_model_observation(current)?;
         let session = state.session.as_mut().ok_or_else(|| crate::contract!())?;
         let (_, transition) = session
@@ -1014,6 +1056,16 @@ impl AgentWorkController {
                 SemanticSettleInstant::from_millis(looked.millis()),
             )
             .map_err(AgentWorkFailure::Browser)?;
+        if scroll && !replaced_document(baseline, &current) {
+            if let Some((_, _, next_action)) = &mut state.polled_rows {
+                if next_action.checked_add(1) == Some(session.next_action) {
+                    *next_action = session.next_action;
+                }
+            }
+        }
+        if submitting || replaced_document(baseline, &current) {
+            state.expect_records();
+        }
         Ok((
             current,
             SemanticCaptureInstant::from_millis(looked.millis()),
@@ -1042,7 +1094,9 @@ impl AgentWorkController {
         }
     }
 
-    fn look_begins(state: &mut WorkState) -> Result<AgentPolicyInstant, AgentWorkFailure> {
+    pub(super) fn look_begins(
+        state: &mut WorkState,
+    ) -> Result<AgentPolicyInstant, AgentWorkFailure> {
         state
             .session
             .as_mut()
@@ -1054,7 +1108,7 @@ impl AgentWorkController {
 
 /// What a look shows, by role, name, text and value: two equal digests are
 /// the same page drawn twice.
-fn look_digest(observation: &SemanticObservation) -> u64 {
+pub(super) fn look_digest(observation: &SemanticObservation) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for node in observation.frames().iter().flat_map(|frame| frame.nodes()) {

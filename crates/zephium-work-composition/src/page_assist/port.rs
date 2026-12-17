@@ -181,6 +181,8 @@ pub struct ResolvedStep {
 /// Why a step did not run or did not take.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StepFailure {
+    /// The field retained a different value.
+    FillValueMismatch,
     /// The tab navigated or closed.
     PageChanged,
     /// The passage is not a control this verb can use.

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Harbor Ferry Timetable</title>
+<style>
+  body { color: #172a3a; background: #f7fafb; font: 16px system-ui; margin: 3rem auto; max-width: 720px; padding: 0 1rem; }
+  table { width: 100%; text-align: start; border-collapse: collapse; }
+  td, th { border-bottom: 1px solid #c5d0d5; padding: .6rem; }
+  section { position: relative; margin-block: 1.5rem; }
+  #cover { position: absolute; inset: 0; background: transparent; }
+  footer { margin-block-start: 60vh; }
+</style>
+<main>
+  <h1>Harbor Ferry Timetable</h1>
+  <p>Weekday departures from Harbor Terminal.</p>
+  <p id="account" hidden>Fixture account itinerary</p>
+  <table>
+    <caption>Morning services</caption>
+    <thead><tr><th>Departure</th><th>Destination</th></tr></thead>
+    <tbody><tr><td>07:40</td><td>North Quay</td></tr><tr><td>08:10</td><td>Market Pier</td></tr></tbody>
+  </table>
+  <section>
+    <label for="filter">Filter departures</label>
+    <input id="filter" type="search">
+    <button id="options" type="button" aria-expanded="false">Departure options</button>
+    <button type="button" aria-expanded="false" disabled>Winter timetable</button>
+  </section>
+  <section>
+    <button id="blocked" type="button" aria-expanded="false">Group fares</button>
+    <div id="cover" aria-hidden="true"></div>
+  </section>
+  <form id="request">
+    <button type="submit">Request a reservation</button>
+  </form>
+  <p role="status" id="status">Checking departures</p>
+  <footer><a href="#filter">Return to filter</a></footer>
+</main>
+<script>
+  if (location.search === "?fixture_session=1") {
+    document.cookie = "ferry_fixture_account=1; Path=/; SameSite=Lax; Secure";
+  }
+  document.querySelector("#account").hidden = !document.cookie.includes("ferry_fixture_account=1");
+  const options = document.querySelector("#options");
+  options.addEventListener("click", () => {
+    options.setAttribute("aria-expanded", options.getAttribute("aria-expanded") === "false");
+  });
+  document.querySelector("#request").addEventListener("submit", (event) => event.preventDefault());
+  setTimeout(() => { document.querySelector("#status").textContent = "Timetable ready"; }, 350);
+</script>
+</html>

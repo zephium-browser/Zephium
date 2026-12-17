@@ -48,7 +48,7 @@ pub(super) fn run(site: &std::ffi::OsStr) -> Result<(), ProbeFailure> {
             DecisionObservationSite::Yc => "Read the duration of the YC program and explain how office hours with YC partners work.",
             DecisionObservationSite::Airbnb
             | DecisionObservationSite::AirbnbStays
-            | DecisionObservationSite::AirbnbMonthly => "Find three places to stay in San Francisco for a solo founder during a YC batch.",
+            | DecisionObservationSite::AirbnbMonthly => "Find three places to stay in the displayed city for one conference attendee.",
             DecisionObservationSite::Government => "Read the official travel guidance available on this government page.",
             DecisionObservationSite::DemoStore
             | DecisionObservationSite::BookStore

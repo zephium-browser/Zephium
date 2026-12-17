@@ -58,6 +58,21 @@ impl WorkPublicSearchProvider for Native {
 /// A shared fallback, so a test can count what the backend asked of it.
 struct Shared(std::sync::Arc<Native>);
 impl WorkPublicSearchProvider for Shared {
+    fn minimum_reservation(
+        &self,
+        scope: &WorkPublicSearchScope,
+        _: &[WorkContextBody],
+    ) -> Option<WorkUsage> {
+        assert_eq!(
+            (scope.provider, scope.model.as_str()),
+            (WorkSearchProvider::Native, NATIVE)
+        );
+        Some(WorkUsage {
+            model_tokens: 140_000,
+            cost_micro_usd: 100_000,
+            ..BROWSER_SEARCH_USAGE
+        })
+    }
     fn search<'a>(
         &'a self,
         scope: &'a WorkPublicSearchScope,
@@ -126,7 +141,10 @@ async fn a_results_page_is_the_search_at_no_cost() {
         Some(NATIVE.to_owned())
     );
     let reserved = search.minimum_reservation(&scope, &[]).unwrap();
-    assert_eq!((reserved.model_tokens, reserved.cost_micro_usd), (0, 0));
+    assert_eq!(
+        (reserved.model_tokens, reserved.cost_micro_usd),
+        (140_000, 100_000)
+    );
     let page = search.results_page(&scope).unwrap();
     assert_eq!(page.engine, SearchEngine::DuckDuckGo);
     assert_eq!(

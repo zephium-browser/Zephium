@@ -58,6 +58,16 @@ impl SemanticMediaEvidence {
     pub const fn loaded(&self) -> bool {
         self.loaded
     }
+    pub(crate) fn remap(
+        &mut self,
+        map: &std::collections::BTreeMap<SemanticReferenceId, SemanticReferenceId>,
+    ) {
+        self.reference = map[&self.reference];
+        for related in &mut self.related {
+            *related = map[related];
+        }
+    }
+
     pub(crate) fn retain_references(&mut self, refs: &[SemanticReferenceId]) {
         self.related.retain(|reference| refs.contains(reference));
     }
@@ -268,7 +278,7 @@ impl SemanticRecordMediaPlan {
     }
     /// Privacy refusal is sticky even if a later optional retrieval completes.
     pub fn record_native_outcome(&self, outcome: SemanticRecordMediaOutcome) {
-        let _ = self.outcome.fetch_update(
+        let _ = self.outcome.try_update(
             std::sync::atomic::Ordering::AcqRel,
             std::sync::atomic::Ordering::Acquire,
             |old| {
@@ -384,7 +394,7 @@ impl SemanticRecordMediaPlan {
         }
         if permit
             .remaining
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
                 left.checked_sub(1)
             })
             .is_err()

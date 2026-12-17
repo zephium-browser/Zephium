@@ -204,8 +204,21 @@ pub async fn fetch_public_record_image(
     routes: &RouteSource,
     raw: &str,
 ) -> Result<Vec<u8>, PublicAssetError> {
+    fetch_public_record_image_observed(routes, raw, |_| {}).await
+}
+
+/// Observes the exact request target only after URL and direct-route admission.
+pub async fn fetch_public_record_image_observed(
+    routes: &RouteSource,
+    raw: &str,
+    contacted: impl FnOnce(&crate::ContextNavigationTarget),
+) -> Result<Vec<u8>, PublicAssetError> {
     let target = record_target(raw)?;
-    with_direct_route(routes, fetch_record_image(public_resolver(), target)).await
+    with_direct_route(
+        routes,
+        fetch_record_image(public_resolver(), target, contacted),
+    )
+    .await
 }
 
 fn record_target(raw: &str) -> Result<crate::ContextNavigationTarget, PublicAssetError> {
@@ -220,11 +233,13 @@ fn record_target(raw: &str) -> Result<crate::ContextNavigationTarget, PublicAsse
 async fn fetch_record_image(
     resolver: Arc<dyn Resolve>,
     target: crate::ContextNavigationTarget,
+    contacted: impl FnOnce(&crate::ContextNavigationTarget),
 ) -> Result<Vec<u8>, PublicAssetError> {
     let client = public_client_builder(resolver)
         .redirect(Policy::none())
         .build()
         .map_err(|_| PublicAssetError::Unavailable)?;
+    contacted(&target);
     fetch_bounded(
         &client,
         target.as_url().clone(),
@@ -350,7 +365,7 @@ mod tests {
     ) -> Result<Vec<u8>, PublicAssetError> {
         let target = record_target(raw)?;
         direct(route.await)?;
-        fetch_record_image(resolver, target).await
+        fetch_record_image(resolver, target, |_| {}).await
     }
 
     #[tokio::test]

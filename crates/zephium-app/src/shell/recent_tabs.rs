@@ -16,6 +16,7 @@ struct Session {
     space: SpaceId,
     tabs: Vec<ItemId>,
     selected: usize,
+    columns: Option<usize>,
     keyboard: bool,
     visible: bool,
 }
@@ -32,6 +33,21 @@ impl Session {
         if choices > 0 {
             self.selected = (self.selected + if reverse { choices - 1 } else { 1 }) % choices;
         }
+    }
+    fn move_selection(&mut self, dx: i8, dy: i8) {
+        let Some(columns) = self.columns else { return };
+        let Some(last) = self.choices().checked_sub(1) else {
+            return;
+        };
+        let row = self.selected / columns;
+        let col = self.selected % columns;
+        self.selected = match (dx, dy) {
+            (-1, 0) if col > 0 => self.selected - 1,
+            (1, 0) if col + 1 < columns && self.selected < last => self.selected + 1,
+            (0, -1) if row > 0 => self.selected - columns,
+            (0, 1) if row < last / columns => (self.selected + columns).min(last),
+            _ => self.selected,
+        };
     }
     fn retain(&mut self, mut keep: impl FnMut(ItemId) -> bool) {
         let new_tab = self.new_tab_selected();
@@ -67,12 +83,11 @@ impl Shell {
         if window.active != Some(previous) {
             let (id, active) = (window.id, window.active);
             if tab_previews::CAPTURES_ONLY_ON_SCREEN {
-                // The tab left is hidden by now; the one switched to is not.
                 if let Some(active) = active {
-                    self.queue_tab_preview(id, active, true);
+                    self.capture_loaded_tab_preview(active);
                 }
             } else {
-                self.queue_tab_preview(id, previous, false);
+                self.queue_departing_tab_preview(id, previous);
             }
             self.capture_tab_preview();
         }
@@ -126,7 +141,7 @@ impl Shell {
         }
     }
 
-    /// Every page of the focused space can be switched to: one asleep wakes
+    /// Every visible page can be switched to: one asleep wakes
     /// as it is chosen, as it would from the sidebar, and a browser or
     /// extension page goes in without a preview. A blank web tab has no page
     /// to go back to.
@@ -159,6 +174,8 @@ impl Shell {
         let Some(window) = self.windows.focused() else {
             return Vec::new();
         };
+        let tabs = self.visible_tab_order(window);
+        let visible: std::collections::HashSet<_> = tabs.iter().copied().collect();
         let mut order: Vec<_> = self
             .recent_tabs
             .windows
@@ -166,9 +183,9 @@ impl Shell {
             .into_iter()
             .flatten()
             .copied()
-            .filter(|id| self.switchable_tab(*id))
+            .filter(|id| visible.contains(id) && self.switchable_tab(*id))
             .collect();
-        for id in self.keyboard_tabs(window.space) {
+        for id in tabs {
             if self.switchable_tab(id) && !order.contains(&id) {
                 order.push(id);
             }
@@ -181,7 +198,7 @@ impl Shell {
         let Some(index) = self.first_step(&tabs, reverse) else {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         };
-        self.operation_activate(tabs[index])
+        self.operation_activate_visible(tabs[index])
     }
 
     pub(super) fn begin_tab_switcher(&mut self, id: u64, reverse: bool, keyboard: bool) {
@@ -195,6 +212,7 @@ impl Shell {
         let tabs = self.recent_tab_order();
         let first = self.first_step(&tabs, reverse);
         let mut session = Session {
+            columns: None,
             id,
             window: window.id,
             profile: window.profile,
@@ -270,7 +288,7 @@ impl Shell {
                     _ => None,
                 };
                 if let Some(tab) = target {
-                    let _ = self.operation_activate(tab);
+                    let _ = self.operation_activate_visible(tab);
                 }
                 (self.emit)(Projection::TabSwitcher {
                     session: id,
@@ -287,6 +305,12 @@ impl Shell {
                 }
                 session.retain(|tab| self.switchable_tab(tab));
             }
+            TabSwitcherAction::GridColumns { columns } => {
+                session.columns = (columns > 0).then_some(usize::from(columns));
+                self.recent_tabs.session = Some(session);
+                return;
+            }
+            TabSwitcherAction::Move { dx, dy } => session.move_selection(dx, dy),
             TabSwitcherAction::Step { reverse } => session.step(reverse),
             TabSwitcherAction::Select { index } => {
                 if (index as usize) < session.choices() {
@@ -323,6 +347,7 @@ impl Shell {
             .filter_map(|id| {
                 let tab = self.items.tab(*id)?;
                 Some(TabSwitcherEntry {
+                    desk_name: self.switcher_desk_name(*id),
                     tab_id: id.to_string(),
                     title: tab.title.clone(),
                     url_host: tab
@@ -340,6 +365,7 @@ impl Shell {
                         session.window,
                         *id,
                         tab.url.as_ref().map(|url| url.as_str()),
+                        self.tab_preview_navigation(*id),
                     ),
                     active: active == Some(*id),
                 })

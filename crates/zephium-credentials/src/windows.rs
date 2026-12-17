@@ -1,26 +1,19 @@
 use crate::{
-    windows_target::{TargetNamespace, MAX_TARGET_UNITS},
+    name::MAX_TARGET_UNITS, native_name, running_identity, CredentialIdentity, LogicalName,
     VaultError,
 };
 use std::ptr;
-use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
 use windows_sys::Win32::Security::Credentials::*;
 use zeroize::{Zeroize, Zeroizing};
 
 const _: () = assert!(MAX_TARGET_UNITS == CRED_MAX_GENERIC_TARGET_NAME_LENGTH as usize);
-static NAMESPACE: OnceLock<TargetNamespace> = OnceLock::new();
-
-/// Sets the vault namespace from the app's build identifier, once at startup.
-/// Vault operations fail until a valid identity is set.
-pub fn set_windows_identity(identifier: &str) -> Result<(), VaultError> {
-    NAMESPACE
-        .set(TargetNamespace::new(identifier)?)
-        .map_err(|_| VaultError::Inaccessible)
-}
-
-fn namespace() -> Result<&'static TargetNamespace, VaultError> {
-    NAMESPACE.get().ok_or(VaultError::Inaccessible)
+fn wide(target: &str, inventory: bool) -> Vec<u16> {
+    target
+        .encode_utf16()
+        .chain(inventory.then_some(u16::from(b'*')))
+        .chain([0])
+        .collect()
 }
 
 fn error() -> VaultError {
@@ -77,8 +70,15 @@ impl Drop for Records {
     }
 }
 
-fn record(target: &str) -> Result<Records, VaultError> {
-    let name = namespace()?.wide(target, false)?;
+fn record(identity: Option<&CredentialIdentity>, target: &str) -> Result<Records, VaultError> {
+    let name = native_name(
+        identity,
+        LogicalName::CredentialManager {
+            target,
+            inventory: false,
+        },
+    )?;
+    let name = wide(&name.name, false);
     let mut credential = ptr::null_mut();
     // SAFETY: name is a live terminated UTF-16 target; output points to live storage.
     if unsafe { CredReadW(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) } == 0 {
@@ -97,7 +97,14 @@ fn record(target: &str) -> Result<Records, VaultError> {
 
 /// Copies one bounded generic secret into zeroizing storage, then erases the OS buffer.
 pub fn read(target: &str) -> Result<Zeroizing<Vec<u8>>, VaultError> {
-    let records = record(target)?;
+    read_for(running_identity(), target)
+}
+
+pub(crate) fn read_for(
+    identity: Option<&CredentialIdentity>,
+    target: &str,
+) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    let records = record(identity, target)?;
     // SAFETY: record() returns a nonnull live CredRead allocation guarded by Records.
     let credential = unsafe { &*records.get(0) };
     let size = credential.CredentialBlobSize as usize;
@@ -121,7 +128,14 @@ pub fn read(target: &str) -> Result<Zeroizing<Vec<u8>>, VaultError> {
 
 /// Tests exact presence without copying or inspecting any secret bytes.
 pub fn present(target: &str) -> Result<bool, VaultError> {
-    match record(target) {
+    present_for(running_identity(), target)
+}
+
+pub(crate) fn present_for(
+    identity: Option<&CredentialIdentity>,
+    target: &str,
+) -> Result<bool, VaultError> {
+    match record(identity, target) {
         Ok(_) => Ok(true),
         Err(VaultError::Missing) => Ok(false),
         Err(e) => Err(e),
@@ -130,7 +144,14 @@ pub fn present(target: &str) -> Result<bool, VaultError> {
 
 /// Atomically replaces one generic credential, persisting for this Windows user.
 pub fn write(target: &str, bytes: &[u8]) -> Result<(), VaultError> {
-    let mut name = namespace()?.wide(target, false)?;
+    let name = native_name(
+        running_identity(),
+        LogicalName::CredentialManager {
+            target,
+            inventory: false,
+        },
+    )?;
+    let mut name = wide(&name.name, false);
     if bytes.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
         return Err(VaultError::Invalid);
     }
@@ -153,7 +174,14 @@ pub fn write(target: &str, bytes: &[u8]) -> Result<(), VaultError> {
 
 /// Deletes the exact generic item; deleting a missing item succeeds.
 pub fn delete(target: &str) -> Result<(), VaultError> {
-    let name = namespace()?.wide(target, false)?;
+    let name = native_name(
+        running_identity(),
+        LogicalName::CredentialManager {
+            target,
+            inventory: false,
+        },
+    )?;
+    let name = wide(&name.name, false);
     // SAFETY: name is a live terminated UTF-16 target; flags and type are fixed.
     if unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0 {
         return Ok(());
@@ -166,8 +194,14 @@ pub fn delete(target: &str) -> Result<(), VaultError> {
 
 /// Enumerates this build's namespace, returning logical target names.
 pub fn list(prefix: &str) -> Result<Vec<String>, VaultError> {
-    let namespace = namespace()?;
-    let filter = namespace.wide(prefix, true)?;
+    let name = native_name(
+        running_identity(),
+        LogicalName::CredentialManager {
+            target: prefix,
+            inventory: true,
+        },
+    )?;
+    let filter = wide(&name.name, true);
     let mut count = 0;
     let mut allocation = ptr::null_mut();
     // SAFETY: filter is terminated UTF-16; output pointers are live local storage.
@@ -216,8 +250,8 @@ pub fn list(prefix: &str) -> Result<Vec<String>, VaultError> {
         let target =
             String::from_utf16(unsafe { std::slice::from_raw_parts(record.TargetName, len) })
                 .map_err(|_| VaultError::Invalid)?;
-        if let Some(target) = namespace.listed_target(prefix, &target) {
-            targets.push(target.to_owned());
+        if let Some(suffix) = target.strip_prefix(&name.name) {
+            targets.push(format!("{prefix}{suffix}"));
         }
     }
     Ok(targets)
@@ -228,44 +262,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_generic_credential_roundtrip_uses_only_unique_nonsecret_fixture() {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::time::{SystemTime, UNIX_EPOCH};
-        static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(1);
-        let generated_id = format!(
-            "{:x}.{:x}.{:x}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("fixture clock")
-                .as_nanos(),
-            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
-        );
-        let target = format!("app.zephium.test.{generated_id}");
-        set_windows_identity(&target).expect("isolated fixture identity");
-        let _turn = crate::turn();
-        assert!(
-            !present(&target).expect("exact fixture absence"),
-            "never overwrite an existing item"
-        );
-        struct FixtureCleanup(String);
-        impl Drop for FixtureCleanup {
-            fn drop(&mut self) {
-                let _ = delete(&self.0);
-            }
-        }
-        // Arm cleanup only after proving that this generated exact target was absent.
-        let cleanup = FixtureCleanup(target);
-        let fixture = b"nonsecret Windows generic credential fixture";
-        write(&cleanup.0, fixture).expect("native fixture write");
-        assert!(present(&cleanup.0).expect("native fixture presence"));
+    fn filters_append_only_one_wildcard_before_the_terminator() {
         assert_eq!(
-            read(&cleanup.0).expect("native fixture read").as_slice(),
-            fixture
+            wide("qa", true),
+            [u16::from(b'q'), u16::from(b'a'), u16::from(b'*'), 0]
         );
-        delete(&cleanup.0).expect("native fixture deletion");
-        assert!(!present(&cleanup.0).expect("native fixture absence after deletion"));
-        assert!(matches!(read(&cleanup.0), Err(VaultError::Missing)));
-        // This test never enumerates or modifies any pre-existing target.
+        assert_eq!(wide("qa", false), [u16::from(b'q'), u16::from(b'a'), 0]);
     }
 }

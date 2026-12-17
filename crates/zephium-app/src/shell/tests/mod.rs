@@ -371,6 +371,8 @@ pub(crate) struct FakeEngine {
     layout_regions: Mutex<Vec<Option<Rect>>>,
     layout_actives: Mutex<Vec<Option<ItemId>>>,
     tab_preview_completions: Mutex<Vec<HeldTabPreview>>,
+    /// Pages read as covered by a consent banner or dialog when a frame is taken.
+    pub(crate) veiled_pages: std::sync::atomic::AtomicBool,
     site_permission_reply: Mutex<Option<Option<Vec<zephium_core::permissions::SitePermission>>>>,
     data_calls: Mutex<Vec<(Partition, zephium_core::browsing_data::EngineDataCall)>>,
     data_reply: Mutex<Option<zephium_core::browsing_data::EngineDataReply>>,
@@ -397,7 +399,7 @@ struct ChromeRaise {
 }
 
 impl FakeEngine {
-    fn calls(&self) -> Vec<String> {
+    pub(super) fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
     fn proxies(&self) -> Vec<Option<String>> {
@@ -540,7 +542,35 @@ impl Engine for FakeEngine {
     ) {
         self.site_permissions(profile, done);
     }
-    fn capture_tab_preview(&self, id: ItemId, _url: String, done: HeldTabPreview) {
+    fn restore_map_scroll(
+        &self,
+        id: ItemId,
+        _url: String,
+        navigation: NavigationPresentationId,
+        scroll: i32,
+    ) {
+        self.log(format!(
+            "restore-scroll {id} {} {scroll}",
+            navigation.into_raw()
+        ));
+    }
+    fn read_page_frame(
+        &self,
+        target: zephium_core::ports::engine::TabPreviewTarget,
+        done: Box<dyn FnOnce(zephium_core::ports::engine::PageFrameRead) + Send>,
+    ) {
+        self.log(format!("read-frame {}", target.id));
+        done(zephium_core::ports::engine::PageFrameRead {
+            scroll: None,
+            veiled: self.veiled_pages.load(std::sync::atomic::Ordering::Relaxed),
+        });
+    }
+    fn capture_tab_preview(
+        &self,
+        target: zephium_core::ports::engine::TabPreviewTarget,
+        done: HeldTabPreview,
+    ) {
+        let id = target.id;
         self.log(format!("capture-preview {id}"));
         self.tab_preview_completions.lock().unwrap().push(done);
     }
@@ -1004,6 +1034,14 @@ impl Engine for FakeEngine {
         self.log(format!("extract {id}"));
         self.native_admission()
     }
+    fn read_document(
+        &self,
+        id: ItemId,
+        read: zephium_core::ports::engine::DocumentReadId,
+    ) -> NativeDispatch {
+        self.log(format!("read {id} {}", read.0));
+        self.native_admission()
+    }
     fn save_page(&self, id: ItemId) -> NativeDispatch {
         self.log(format!("save {id}"));
         self.native_admission()
@@ -1206,6 +1244,7 @@ pub(crate) struct FakeStore {
     reject_backup_clears: std::sync::atomic::AtomicBool,
     reject_time_clears: std::sync::atomic::AtomicBool,
     reject_focus_records: std::sync::atomic::AtomicBool,
+    reject_area_disposal: std::sync::atomic::AtomicBool,
     recorded_focus: Mutex<Vec<zephium_core::time::FocusRecord>>,
     pub(crate) statistics:
         Mutex<std::collections::HashMap<ProfileId, zephium_core::blocker::BlockerStatistics>>,
@@ -1219,14 +1258,20 @@ pub(crate) struct FakeStore {
     barrier_order: Mutex<Option<Arc<Mutex<Vec<&'static str>>>>>,
     panic_on_save: std::sync::atomic::AtomicBool,
     panic_on_flush: std::sync::atomic::AtomicBool,
-    setting_reads: std::sync::atomic::AtomicUsize,
-    panic_on_setting_read: std::sync::atomic::AtomicBool,
     panic_on_shutdown: std::sync::atomic::AtomicBool,
     load_failed: Mutex<bool>,
     recovery_reason: Mutex<Option<String>>,
     /// What `set_aside_session` restarts with; `None` cannot set aside.
     pub(crate) set_aside: Mutex<Option<SessionState>>,
     degraded_profiles: Mutex<Vec<ProfileId>>,
+    desk_startup_erasure: Mutex<Vec<ProfileId>>,
+    desk_selection_absent: bool,
+    desk_startup_claims_available: bool,
+    desk_delegate_session: bool,
+    desk_delegate: Option<crate::SharedStore>,
+    desk_delegate_profiles: Mutex<Vec<ProfileId>>,
+    desk_store_without_live_tab: Option<(crate::SharedStore, ItemId)>,
+    desk_delete_refusal: Mutex<Option<zephium_core::work::WorkError>>,
     site_preferences: Mutex<Arc<zephium_core::blocker::BlockerSitePreferences>>,
     site_store_calls: std::sync::atomic::AtomicUsize,
     site_updates_held: std::sync::atomic::AtomicBool,
@@ -1299,12 +1344,7 @@ pub(crate) struct FakeStore {
     zoom_save_fails: std::sync::atomic::AtomicBool,
     zoom_save_fail_site: Mutex<Option<String>>,
     /// Tasks `resource_call` lists, and the searches it was asked for.
-    pub(super) task_rows: Mutex<
-        Vec<(
-            zephium_core::resources::ResourceSummary,
-            zephium_core::resources::TaskMetadata,
-        )>,
-    >,
+    pub(super) task_rows: Mutex<Vec<zephium_core::tasks::TaskRow>>,
     pub(super) task_searches: Mutex<Vec<String>>,
 }
 
@@ -1345,6 +1385,105 @@ impl FakeStore {
 }
 
 impl Store for FakeStore {
+    fn work_document(
+        &self,
+        profile: ProfileId,
+        request: zephium_core::work::port::WorkRequest,
+        completion: zephium_core::work::port::WorkCompletion,
+    ) -> Result<(), zephium_core::work::WorkError> {
+        use zephium_core::work::{desk::DeskCall, port::WorkRequest, WorkError};
+        if let Some(store) = &self.desk_delegate {
+            self.desk_delegate_profiles.lock().unwrap().push(profile);
+            return store.work_document(profile, request, completion);
+        }
+        if let Some((store, hidden)) = &self.desk_store_without_live_tab {
+            if matches!(
+                &request,
+                WorkRequest::Desk {
+                    call: DeskCall::TabPages { .. } | DeskCall::ReconcileTabClaims { .. },
+                    ..
+                }
+            ) {
+                let hidden = *hidden;
+                return store.work_document(
+                    profile,
+                    request,
+                    Box::new(move |mut reply| {
+                        use zephium_core::work::{desk::DeskReply, port::WorkReply};
+                        if let Ok(WorkReply::Desk(DeskReply::TabPages(roster))) = &mut reply {
+                            roster
+                                .pages
+                                .retain(|record| record.page.tab != Some(hidden));
+                        }
+                        if let Ok(WorkReply::Desk(DeskReply::TabClaims(roster))) = &mut reply {
+                            roster.agreements.retain(|(tab, _)| *tab != hidden);
+                        }
+                        completion(reply);
+                    }),
+                );
+            }
+            return store.work_document(profile, request, completion);
+        }
+        if self.desk_startup_claims_available {
+            use zephium_core::work::{desk::DeskReply, port::WorkReply};
+            let reply = match &request {
+                WorkRequest::Desk {
+                    call: DeskCall::TabPages { .. },
+                    ..
+                } => Some(DeskReply::TabPages(Default::default())),
+                WorkRequest::Desk {
+                    call: DeskCall::ReconcileTabClaims { .. },
+                    ..
+                } => Some(DeskReply::TabClaims(Default::default())),
+                _ => None,
+            };
+            if let Some(reply) = reply {
+                completion(Ok(WorkReply::Desk(reply)));
+                return Ok(());
+            }
+        }
+        if self.desk_selection_absent
+            && matches!(
+                &request,
+                WorkRequest::Environment {
+                    call: zephium_core::work::environment::WorkEnvironmentCall::List { .. },
+                    ..
+                }
+            )
+        {
+            use zephium_core::work::{environment::WorkEnvironmentReply, port::WorkReply};
+            completion(Ok(WorkReply::Environment(WorkEnvironmentReply::Page {
+                works: Vec::new(),
+                next: None,
+                selected: None,
+                held: 0,
+            })));
+            return Ok(());
+        }
+        if matches!(
+            request,
+            WorkRequest::Desk {
+                call: DeskCall::ForgetMissingSpaces | DeskCall::RemoveUntouched { .. },
+                ..
+            }
+        ) {
+            self.desk_startup_erasure.lock().unwrap().push(profile);
+        }
+        if matches!(
+            request,
+            WorkRequest::Desk {
+                call: DeskCall::Delete { .. } | DeskCall::HeldDelete { .. },
+                ..
+            }
+        ) {
+            if let Some(error) = self.desk_delete_refusal.lock().unwrap().take() {
+                completion(Err(error));
+                return Ok(());
+            }
+        }
+        Err(WorkError::Unavailable)
+    }
+
     fn popup_sites(
         &self,
         profile: ProfileId,
@@ -1445,6 +1584,26 @@ impl Store for FakeStore {
         }
         true
     }
+    fn system_call(
+        &self,
+        _profile: ProfileId,
+        call: zephium_core::ports::store::SystemStoreCall,
+        done: zephium_core::ports::store::SystemStoreDone,
+    ) {
+        use zephium_core::ports::store::{SystemStoreCall as C, SystemStoreReply as R};
+        done(match call {
+            C::DisposeArea { .. }
+                if self
+                    .reject_area_disposal
+                    .load(std::sync::atomic::Ordering::Relaxed) =>
+            {
+                R::Error(zephium_core::resources::ResourceError::Unavailable)
+            }
+            C::DisposeArea { .. } | C::Adopt { .. } => R::Applied,
+            _ => R::Error(zephium_core::resources::ResourceError::Unavailable),
+        })
+    }
+
     fn resource_call(
         &self,
         _profile: ProfileId,
@@ -1461,22 +1620,25 @@ impl Store for FakeStore {
             .lock()
             .unwrap()
             .push(query.search.clone());
-        let (items, metadata) = self
+        use zephium_core::tasks::{SectionKey, TaskPage, TaskSection};
+        let rows: Vec<_> = self
             .task_rows
             .lock()
             .unwrap()
             .iter()
-            .filter(|(task, _)| task.title.to_lowercase().contains(&query.search))
+            .filter(|t| t.title.to_lowercase().contains(&query.search))
             .take(usize::from(query.limit))
             .cloned()
-            .unzip();
-        done(ResourceResponse::TaskPage {
-            lists: Vec::new(),
-            metadata,
-            items,
+            .collect();
+        done(ResourceResponse::TaskPage(TaskPage {
+            sections: vec![TaskSection {
+                key: SectionKey::Loose,
+                total: rows.len() as u32,
+                rows,
+            }],
             next: None,
             counts: Default::default(),
-        });
+        }));
     }
 
     fn save_profile_avatar(
@@ -1556,6 +1718,11 @@ impl Store for FakeStore {
                 .load(std::sync::atomic::Ordering::Acquire),
             "injected store save panic"
         );
+        if self.desk_delegate_session {
+            if let Some(store) = &self.desk_delegate {
+                store.save_session(session.clone());
+            }
+        }
         *self.saved.lock().unwrap() = Some(session);
         self.events.lock().unwrap().push("save");
     }
@@ -1571,6 +1738,11 @@ impl Store for FakeStore {
         );
         self.events.lock().unwrap().push("flush");
         self.flush_result.lock().unwrap().unwrap_or(true)
+            && (!self.desk_delegate_session
+                || self
+                    .desk_delegate
+                    .as_ref()
+                    .is_none_or(|store| store.flush()))
     }
     fn shutdown_until(&self, deadline: std::time::Instant) -> StoreShutdownOutcome {
         self.shutdown_entered
@@ -1644,8 +1816,15 @@ impl Store for FakeStore {
                     .collect()
             });
         if profiles.is_empty() {
+            use zephium_core::ports::store::SessionRestore;
+            let restore = if session::canonicalize(state.clone()) == state {
+                SessionRestore::Complete
+            } else {
+                SessionRestore::Repaired
+            };
             SessionLoad::Loaded {
                 state,
+                restore,
                 blocker_configs,
             }
         } else {
@@ -1812,14 +1991,6 @@ impl Store for FakeStore {
         self.visits.lock().unwrap().push(url);
     }
     fn app_setting(&self, key: &str) -> Option<String> {
-        self.setting_reads
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        assert!(
-            !self
-                .panic_on_setting_read
-                .load(std::sync::atomic::Ordering::Acquire),
-            "injected settings read panic"
-        );
         if key == "work.enabled"
             && self
                 .work_disabled
@@ -2137,7 +2308,7 @@ impl Store for FakeStore {
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         if self
             .pending_load_failures
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
                 |remaining| remaining.checked_sub(1),
@@ -2337,7 +2508,10 @@ type Screen = Arc<Mutex<ItemsState>>;
 
 fn apply_projection(view: &mut ItemsState, p: Projection) {
     match p {
-        Projection::WorkChanged(_) | Projection::WorkEnvironmentChanged(_) => {}
+        Projection::WorkChanged(_)
+        | Projection::WorkEnvironmentChanged(_)
+        | Projection::DeskAgentsChanged(_)
+        | Projection::WorkWaiting { .. } => {}
         Projection::Items(s) => *view = s,
         Projection::Tab(t) => {
             if let Some(slot) = view.tabs.iter_mut().find(|x| x.id == t.id) {
@@ -2357,20 +2531,24 @@ fn apply_projection(view: &mut ItemsState, p: Projection) {
         Projection::FindResult(_) => {}
         Projection::Search(_) => {}
         Projection::Layout(_) => {}
+        Projection::MapPage(_) => {}
         Projection::HostFullscreen(_) => {}
         Projection::RaiseWindow => {}
         Projection::RuntimeStatus(_) => {}
         Projection::BlockerStatus(_) => {}
         Projection::Focus(_) => {}
         Projection::OperationProcessed(_) => {}
-        Projection::Profiles(_) => {}
+        Projection::Profiles(..) => {}
         Projection::RecentlyClosed(_) => {}
         Projection::MediaPlayer(_) => {}
-        Projection::OpenNote { .. } => {}
+        Projection::ReminderActivated(_) | Projection::OpenNote { .. } => {}
         Projection::MiniOpened(_)
         | Projection::Mini(_)
         | Projection::MiniClosed(_)
         | Projection::ExternalTabsOpened => {}
+        Projection::HomeChanged { .. }
+        | Projection::HomeShow { .. }
+        | Projection::DeskErased { .. } => {}
     }
 }
 
@@ -2392,10 +2570,12 @@ fn setup_with(store: Arc<FakeStore>) -> (Shell, Arc<FakeEngine>, Screen) {
         profile: None,
         spaces: Vec::new(),
         active_space_id: None,
+        selected_desk_id: None,
         nodes: Vec::new(),
         tabs: Vec::new(),
         active: None,
         split_group: None,
+        home: false,
     }));
     let sink = screen.clone();
     let mut shell = Shell::new_with_failure(
@@ -2458,10 +2638,12 @@ fn setup_with_icon_log(store: Arc<FakeStore>) -> (Shell, Arc<FakeEngine>, Screen
         profile: None,
         spaces: Vec::new(),
         active_space_id: None,
+        selected_desk_id: None,
         nodes: Vec::new(),
         tabs: Vec::new(),
         active: None,
         split_group: None,
+        home: false,
     }));
     let icons: IconLog = Arc::new(Mutex::new(Vec::new()));
     let sink = screen.clone();
@@ -2494,10 +2676,12 @@ fn setup_with_async_chrome() -> (Shell, Arc<FakeEngine>, Arc<AsyncChrome>, Scree
         profile: None,
         spaces: Vec::new(),
         active_space_id: None,
+        selected_desk_id: None,
         nodes: Vec::new(),
         tabs: Vec::new(),
         active: None,
         split_group: None,
+        home: false,
     }));
     let sink = screen.clone();
     let mut shell = Shell::new(
@@ -2531,10 +2715,12 @@ pub(super) fn setup_with_operation_log_and_failure(
         profile: None,
         spaces: Vec::new(),
         active_space_id: None,
+        selected_desk_id: None,
         nodes: Vec::new(),
         tabs: Vec::new(),
         active: None,
         split_group: None,
+        home: false,
     }));
     let operations: OperationLog = Arc::new(Mutex::new(Vec::new()));
     let sink = screen.clone();
@@ -2703,6 +2889,7 @@ mod favicons;
 mod fullscreen;
 mod history;
 mod history_list;
+pub(super) mod home;
 mod lookup;
 mod media;
 mod mini;
@@ -2739,3 +2926,24 @@ mod webext;
 mod recent_tabs;
 #[cfg(target_os = "windows")]
 mod webext_windows;
+
+pub(super) fn deferred_control_shell() -> (Shell, ItemId, Arc<FakeEngine>) {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let tab = active_id(&screen);
+    navigate_and_commit(&mut shell, tab, "example.com");
+    shell.handle(Command::ShowBrowserPage(Some(crate::BrowserPage::Settings)));
+    shell.chrome = Arc::new(AsyncChrome::default());
+    (shell, tab, engine)
+}
+
+pub(super) fn control_shell() -> Shell {
+    let (mut shell, _, _) = setup();
+    shell.store = Arc::new(zephium_store::SqliteStore::in_memory().unwrap());
+    shell.handle(Command::Bootstrap);
+    shell.publish_current_session();
+    assert!(shell
+        .store
+        .flush_until(std::time::Instant::now() + std::time::Duration::from_secs(2)));
+    shell
+}

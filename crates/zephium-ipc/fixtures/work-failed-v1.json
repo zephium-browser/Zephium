@@ -5,8 +5,8 @@
       "artifacts": [],
       "attempts": [
         {
-          "id": "01M290CVKMAMZG1JSFM7HSVQA7",
-          "node": "01M290CVKFCEYMF6134G6KZFE0",
+          "id": "01J00000000000000000000007",
+          "node": "01J00000000000000000000005",
           "status": "failed",
           "usage": {
             "accounting": "exact",
@@ -16,8 +16,8 @@
           }
         },
         {
-          "id": "01M290CVKTH7GQZA6XW73ABJFW",
-          "node": "01M290CVKF4M0XS8A9P5GQ9MJQ",
+          "id": "01J00000000000000000000008",
+          "node": "01J00000000000000000000004",
           "status": "failed",
           "usage": {
             "accounting": "conservative_reservation",
@@ -27,7 +27,7 @@
           }
         }
       ],
-      "id": "01M290CVKJ0J211MERBJR23VSZ",
+      "id": "01J00000000000000000000006",
       "spec": {
         "limits": {
           "cost_micro_usd": 1000000,
@@ -62,8 +62,8 @@
               "operations": 48,
               "timeout_seconds": 180
             },
-            "node": "01M290CVKF4M0XS8A9P5GQ9MJQ",
-            "parent": "01M290CVKFCEYMF6134G6KZFE0"
+            "node": "01J00000000000000000000004",
+            "parent": "01J00000000000000000000005"
           },
           {
             "capability": {
@@ -90,7 +90,7 @@
               "operations": 48,
               "timeout_seconds": 180
             },
-            "node": "01M290CVKFCEYMF6134G6KZFE0",
+            "node": "01J00000000000000000000005",
             "parent": null
           }
         ],
@@ -103,7 +103,7 @@
   "version": 1,
   "work": {
     "context_revision": "1",
-    "id": "01M290CQ85MD9RVCXCBK0289BB",
+    "id": "01J00000000000000000000002",
     "lifecycle": "active",
     "objective": "Explain SQLite's official reason that WAL mode does not work when clients on different machines share a database over a network filesystem. Use exactly two plan responsibilities: a delegated public-documentation research worker with one source-backed findings output, then a primary agent that depends on those findings and produces one concise source-backed explanation. Both outputs require source_mapped_needs_review. Use only sqlite.org or www.sqlite.org. No accounts, writes, installations or external communication are needed.",
     "objective_author": "user",
@@ -112,11 +112,11 @@
       "author": "primary_agent",
       "basis_revision": "1",
       "draft": {
-        "id": "01M290CVKF002EN0M5YEMPN6AK",
+        "id": "01J00000000000000000000003",
         "nodes": [
           {
             "dependencies": [],
-            "id": "01M290CVKF4M0XS8A9P5GQ9MJQ",
+            "id": "01J00000000000000000000004",
             "objective": "Delegate research in SQLite's public documentation, restricted to sqlite.org or www.sqlite.org, to identify the official reason WAL mode does not work when clients on different machines share a database over a network filesystem. Record the relevant wording and source location without using accounts, writing data, installing software, or contacting anyone.",
             "outputs": [
               {
@@ -128,9 +128,9 @@
           },
           {
             "dependencies": [
-              "01M290CVKF4M0XS8A9P5GQ9MJQ"
+              "01J00000000000000000000004"
             ],
-            "id": "01M290CVKFCEYMF6134G6KZFE0",
+            "id": "01J00000000000000000000005",
             "objective": "Use the delegated findings to prepare the requested concise explanation, restricted to sqlite.org or www.sqlite.org sources, and clearly distinguish SQLite's official documented reason from any additional interpretation.",
             "outputs": [
               {
@@ -144,7 +144,7 @@
       },
       "revision": "2"
     },
-    "profile": "01M290CH3GYPRZ9J2P90RV2EEY",
+    "profile": "01J00000000000000000000001",
     "questions": [],
     "revision": "7",
     "schema_version": 2,

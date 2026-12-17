@@ -131,6 +131,12 @@ pub enum ProfileDeletionFinalizeOutcome {
 /// opens again once that version is back, so it is never set aside.
 pub const NEWER_SESSION_REASON: &str = "authoritative session is newer than supported";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionRestore {
+    Complete,
+    Repaired,
+}
+
 /// Result of reading the authoritative browser session.
 ///
 /// `Failed` is deliberately distinct from `Absent`: callers may initialize a
@@ -141,6 +147,7 @@ pub enum SessionLoad {
     Absent,
     Loaded {
         state: SessionState,
+        restore: SessionRestore,
         /// Exact blocker configuration cohort for every profile registered in
         /// `state`. Missing or extra rows are storage corruption, never an
         /// invitation for the application to invent a default.
@@ -312,6 +319,310 @@ pub enum AppSettingReadback {
     Unavailable,
 }
 
+pub struct TaskWrite {
+    pub expected: Option<String>,
+    pub outcome: crate::tasks::reducer::Outcome,
+    pub reminder: Option<i64>,
+    pub finished_turn: Option<[u8; 32]>,
+}
+
+impl TaskWrite {
+    fn valid(&self) -> bool {
+        self.expected
+            .as_deref()
+            .is_none_or(|r| crate::resources::revision(r).is_some())
+            && self.outcome.next.draft.kind() == crate::resources::ResourceKind::Task
+            && self.outcome.next.draft.validate()
+            && self.outcome.effects.len() <= 64
+            && self.outcome.activity.len() <= 64
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct TaskAnswer {
+    pub item: crate::ids::ResourceId,
+    pub generation: u64,
+    pub option: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_task: Option<crate::ids::ResourceId>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PendingTaskStop {
+    pub command: crate::resources::ResourceCommand,
+    pub answer: Option<TaskAnswer>,
+}
+
+pub struct TaskCommit {
+    pub command: Option<crate::resources::ResourceCommand>,
+    pub writes: Vec<TaskWrite>,
+    pub claim: Option<crate::ids::ResourceId>,
+    pub answer: Option<TaskAnswer>,
+}
+
+#[derive(Clone, Copy)]
+pub enum TaskClock {
+    Pickup,
+    Reminder,
+}
+
+pub struct DueTask {
+    pub task: crate::ids::ResourceId,
+    pub area: Option<crate::ids::SpaceId>,
+    pub revision: String,
+    pub at: i64,
+    pub retries: u8,
+    pub resume: Option<String>,
+}
+
+pub struct GithubSnapshot {
+    pub node: Option<String>,
+    pub title: String,
+    pub state: crate::github::GithubState,
+    pub state_reason: Option<String>,
+    pub draft: bool,
+    pub author: Option<String>,
+    pub remote_updated: String,
+    pub last_comment: Option<String>,
+    pub synced_ms: i64,
+}
+
+pub struct IncomingGithubChange {
+    pub task: crate::ids::ResourceId,
+    pub link: crate::ids::ResourceId,
+    pub expected_updated: Option<String>,
+    pub expected_comment: Option<String>,
+    pub expected_synced: Option<i64>,
+    pub snapshot: GithubSnapshot,
+    pub write: Option<TaskWrite>,
+    pub comments: Vec<(String, crate::tasks::ActivityEntry)>,
+}
+
+impl IncomingGithubChange {
+    fn valid(&self) -> bool {
+        use crate::tasks::{reducer::TaskEffect, ActivityActor, ActivityKind};
+        let valid_write = self.write.as_ref().is_none_or(|w| {
+            w.valid()
+                && w.expected.is_some()
+                && w.outcome.next.id == self.task
+                && w.finished_turn.is_none()
+                && !w.outcome.deferred()
+                && w.outcome
+                    .activity
+                    .iter()
+                    .all(|entry| matches!(entry.actor, ActivityActor::GitHub { .. }))
+                && w.outcome.effects.iter().all(|effect| {
+                    matches!(
+                        effect,
+                        TaskEffect::Event(_)
+                            | TaskEffect::ArmPickup { .. }
+                            | TaskEffect::ReschedulePickup { .. }
+                            | TaskEffect::Disarm
+                            | TaskEffect::ResolveInbox { .. }
+                            | TaskEffect::ScheduleReminders
+                            | TaskEffect::CreateInbox(_)
+                    )
+                })
+        });
+        (1..=128).contains(&self.snapshot.remote_updated.len())
+            && valid_write
+            && self.comments.len() <= 20
+            && (self.write.is_some() || self.comments.is_empty())
+            && self.comments.iter().all(|(id, entry)| {
+                (1..=64).contains(&id.len())
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'='))
+                    && matches!((&entry.actor, &entry.kind),
+                        (ActivityActor::GitHub { login }, ActivityKind::GithubComment { author, body, .. })
+                        if login == author && body.len() <= 4096)
+            })
+    }
+}
+
+pub enum TaskStoreCall {
+    CommitGithub(Box<IncomingGithubChange>),
+    TakeSettlements,
+    Receipt(Box<crate::resources::ResourceCommand>),
+    Links(crate::ids::ResourceId),
+    Commit(Box<TaskCommit>),
+    Earliest(TaskClock),
+    ClaimPickup {
+        now: i64,
+        claim: crate::ids::ResourceId,
+    },
+    RetryPickup {
+        task: crate::ids::ResourceId,
+        claim: crate::ids::ResourceId,
+        at: i64,
+    },
+    DisarmPickups,
+    DueReminder {
+        now: i64,
+    },
+    SettleReminder {
+        task: crate::ids::ResourceId,
+        revision: String,
+        at: i64,
+        next: Option<i64>,
+    },
+    PendingStop,
+    Recover {
+        after: String,
+    },
+}
+
+pub enum SystemStoreCall {
+    Automation(Box<crate::automations::port::Operation>),
+    Tasks(TaskStoreCall),
+    ListAreas,
+    DeskCount {
+        space: crate::ids::SpaceId,
+    },
+    AreaProjects {
+        space: crate::ids::SpaceId,
+        after: Option<crate::ids::ResourceId>,
+        limit: u16,
+    },
+    GetArea {
+        space: crate::ids::SpaceId,
+    },
+    UpdateArea {
+        space: crate::ids::SpaceId,
+        expected_revision: u64,
+        set: Vec<crate::areas::AreaField>,
+    },
+    DisposeArea {
+        area: crate::ids::SpaceId,
+        disposal: crate::areas::AreaDisposal,
+    },
+    Adopt {
+        first: crate::ids::SpaceId,
+        areas: Vec<crate::ids::SpaceId>,
+    },
+    InboxPage {
+        section: Option<crate::inbox::InboxKind>,
+        after: Option<String>,
+        limit: u16,
+    },
+    InboxCounts,
+    GetInbox {
+        id: crate::ids::ResourceId,
+    },
+    CreateInbox {
+        draft: Box<crate::inbox::InboxDraft>,
+        dedupe: Option<String>,
+    },
+    CloseInbox {
+        id: crate::ids::ResourceId,
+        expected_revision: u64,
+        state: InboxClose,
+    },
+}
+impl SystemStoreCall {
+    pub fn validate(&self) -> bool {
+        match self {
+            Self::Automation(op) => match op.as_ref() {
+                crate::automations::port::Operation::User { call, .. } => call.valid(),
+                crate::automations::port::Operation::Finish { outcome, .. } => outcome.valid(),
+                _ => true,
+            },
+            Self::Tasks(call) => match call {
+                TaskStoreCall::CommitGithub(c) => c.valid(),
+                TaskStoreCall::Receipt(cmd) => cmd.validate(),
+                TaskStoreCall::Commit(c) => {
+                    (1..=20).contains(&c.writes.len())
+                        && c.command.as_ref().is_none_or(|cmd| cmd.validate())
+                        && c.writes.iter().all(|w| {
+                            w.valid()
+                                && (w.finished_turn.is_none()
+                                    || (c.writes.len() == 1
+                                        && c.command.is_none()
+                                        && c.claim.is_none()
+                                        && c.answer.is_none()))
+                        })
+                        && c.answer.as_ref().is_none_or(|a| {
+                            a.generation > 0
+                                && !a.option.is_empty()
+                                && a.option.len() <= 128
+                                && c.writes.len() == 1
+                        })
+                }
+                TaskStoreCall::SettleReminder {
+                    revision, at, next, ..
+                } => crate::resources::revision(revision).is_some() && next.is_none_or(|n| n > *at),
+                TaskStoreCall::Recover { after } => {
+                    after.is_empty() || crate::ids::ResourceId::parse(after).is_some()
+                }
+                _ => true,
+            },
+            Self::AreaProjects { limit, .. } => (1..=100).contains(limit),
+            Self::UpdateArea { set, .. } => crate::areas::AreaField::valid_set(set),
+            Self::DisposeArea {
+                area,
+                disposal: crate::areas::AreaDisposal::MoveTo(target),
+            } => area != target,
+            Self::Adopt { first, areas } => {
+                areas.len() <= crate::spaces::MAX_PROFILE_SPACES
+                    && areas.first() == Some(first)
+                    && areas
+                        .iter()
+                        .enumerate()
+                        .all(|(i, a)| !areas[..i].contains(a))
+            }
+            Self::InboxPage { after, limit, .. } => {
+                (1..=100).contains(limit)
+                    && after
+                        .as_deref()
+                        .is_none_or(|v| !v.is_empty() && v.len() <= 2048 && !v.contains('\0'))
+            }
+            Self::CreateInbox { draft, dedupe } => {
+                draft.durable()
+                    && dedupe
+                        .as_deref()
+                        .is_none_or(|v| !v.is_empty() && v.len() <= 256 && !v.contains('\0'))
+            }
+            Self::CloseInbox {
+                expected_revision, ..
+            } => *expected_revision > 0,
+            _ => true,
+        }
+    }
+}
+pub enum InboxClose {
+    Answered,
+    Dismissed,
+    Expired,
+}
+pub enum SystemStoreReply {
+    Automation(Box<crate::automations::port::Response>),
+    AreaSessions(Vec<(crate::ids::SpaceId, String)>),
+    Settlements(Vec<(String, bool)>),
+    Resource(Box<crate::resources::ResourceResponse>),
+    Committed(
+        Box<crate::resources::ResourceResponse>,
+        Vec<crate::tasks::SystemEvent>,
+    ),
+    Earliest(Option<i64>),
+    Due(Option<DueTask>),
+    Stop(Option<Box<PendingTaskStop>>),
+    Recover(Vec<crate::ids::ResourceId>),
+    Links(Vec<crate::github::GithubItem>),
+    Applied,
+    Areas(Vec<crate::areas::AreaSettings>),
+    DeskCount(u32),
+    AreaProjects {
+        items: Vec<crate::tasks::ProjectRef>,
+        next: Option<crate::ids::ResourceId>,
+    },
+    Area(crate::areas::AreaSettings),
+    InboxItem(Box<crate::inbox::InboxItem>),
+    InboxPage {
+        items: Vec<crate::inbox::InboxItem>,
+        next: Option<String>,
+    },
+    InboxCounts(crate::inbox::InboxCounts),
+    Error(crate::resources::ResourceError),
+}
+pub type SystemStoreDone = Box<dyn FnOnce(SystemStoreReply) + Send>;
+
 pub trait Store {
     /// Dormant product Work authoring lane. The application selects the profile;
     /// Store independently rejects unregistered/private/deleting profiles.
@@ -347,6 +658,11 @@ pub trait Store {
         done(crate::resources::ResourceResponse::Error {
             error: crate::resources::ResourceError::Unavailable,
         });
+    }
+    fn system_call(&self, _profile: ProfileId, _call: SystemStoreCall, done: SystemStoreDone) {
+        done(SystemStoreReply::Error(
+            crate::resources::ResourceError::Unavailable,
+        ));
     }
     /// Every saved profile avatar, read once at startup. Profiles without a
     /// row are drawn with [`crate::profiles::ProfileAvatar::initial`].

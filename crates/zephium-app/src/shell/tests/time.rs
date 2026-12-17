@@ -53,19 +53,21 @@ fn time_counts_while_zephium_is_in_front_and_reaches_the_store_on_the_tick() {
 
 #[test]
 fn sleep_stops_the_clock_and_work_counts_apart_from_sites() {
-    let store = Arc::new(FakeStore::default());
+    let store = Arc::new(super::work_pane::desk_store());
     let (mut shell, _engine, screen) = setup_with(store.clone());
     shell.handle(Command::Bootstrap);
     let id = active_id(&screen);
     navigate_and_commit(&mut shell, id, "https://github.com/");
+    super::work_pane::enter_desk(&mut shell);
+    shell.handle(Command::Activate(id));
     shell.handle(Command::SetAppActive(true));
 
     shell.handle(Command::SetSystemAwake(false));
     pause();
     shell.handle(Command::SetSystemAwake(true));
-    shell.handle(Command::ShowBrowserPage(Some(crate::BrowserPage::Work)));
+    shell.handle(Command::Open);
     pause();
-    shell.handle(Command::ShowBrowserPage(None));
+    shell.handle(Command::Activate(id));
     shell.handle(Command::Tick);
 
     let totals = spent(&store);

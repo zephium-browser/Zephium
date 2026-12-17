@@ -1,0 +1,627 @@
+use super::*;
+use runs::{Activity, Event, Update};
+use zephium_app::work_lead::workspace as core;
+
+#[derive(Default)]
+pub(in crate::shell) struct Agent {
+    pub(in crate::shell) key: Option<runs::Key>,
+    pub(in crate::shell) answer: Option<p::CardId>,
+    pub(in crate::shell) document: Option<runs::Document>,
+    pub(super) driver: Option<Task<()>>,
+    pub(in crate::shell) control: Option<runs::Control>,
+    adjustments: Option<runs::Adjustments>,
+    pub(in crate::shell) permission: Option<p::ResourceId>,
+    pub(in crate::shell) load: Option<Task<()>>,
+    pub(in crate::shell) edit: Option<Task<()>>,
+    queue: Vec<AnswerIntent>,
+    marks: HashMap<p::CardId, (RunState, SharedString)>,
+    words: String,
+    serial: u64,
+    pause_on_start: bool,
+    pub(in crate::shell) done: bool,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) script: Option<runs::replay::Scripted>,
+}
+
+fn project(block: &runs::Block, output: &runs::Output) -> Option<answer::Block> {
+    use answer::{InputKind, Op, Part};
+    use core::{Input, Output as O, Part as P};
+    let part = match (&block.part, output) {
+        (P::Text { text, sources }, _) => Part::Text {
+            text: text.clone().into(),
+            sources: sources.clone(),
+        },
+        (P::Excerpt { quote }, _) => Part::Excerpt {
+            source: quote.source,
+            quote: quote.text.clone().into(),
+        },
+        (P::Image { source, alt }, _) => Part::Image {
+            source: *source,
+            alt: alt.clone().into(),
+            picture: None,
+        },
+        (P::Plan { days, items }, _) => Part::Plan {
+            days: *days,
+            items: items
+                .iter()
+                .map(|f| (f.text.clone().into(), f.source))
+                .collect(),
+        },
+        (P::Control { label, input, .. }, O::Control(value)) => Part::Control {
+            label: label.clone().into(),
+            value: *value,
+            input: match input {
+                Input::Choice(v) => InputKind::Choice(v.iter().cloned().map(Into::into).collect()),
+                Input::Number { min, max } => InputKind::Number {
+                    min: *min,
+                    max: *max,
+                },
+                Input::Range { min, max, step } => InputKind::Range {
+                    min: *min,
+                    max: *max,
+                    step: *step,
+                },
+            },
+        },
+        (P::Table { columns, rows }, O::Table(values)) => {
+            let mut sources = Vec::new();
+            for cell in rows.iter().flatten() {
+                match cell {
+                    core::Cell::Observed(f) => sources.push(f.source),
+                    core::Cell::Calculated(ops) => sources.extend(ops.iter().filter_map(|op| {
+                        if let core::Op::Value { source, .. } = op {
+                            Some(*source)
+                        } else {
+                            None
+                        }
+                    })),
+                }
+            }
+            sources.sort_unstable();
+            sources.dedup();
+            Part::Table {
+                columns: columns.iter().cloned().map(Into::into).collect(),
+                rows: values
+                    .iter()
+                    .map(|row| {
+                        row.iter()
+                            .map(|s| answer::Cell::Text(s.clone().into()))
+                            .collect()
+                    })
+                    .collect(),
+                sources,
+            }
+        }
+        (P::Chart { points, unit }, O::Chart(values)) => Part::Chart {
+            unit: unit.clone().into(),
+            points: points
+                .iter()
+                .zip(values)
+                .map(|(p, v)| {
+                    (
+                        p.label.text.clone().into(),
+                        p.label.source,
+                        vec![Op::Num(*v)],
+                    )
+                })
+                .collect(),
+        },
+        (P::Comparison { fields, options }, O::Comparison { rows, .. }) => Part::Comparison {
+            fields: fields.iter().cloned().map(Into::into).collect(),
+            options: options
+                .iter()
+                .filter_map(|o| {
+                    let r = rows.iter().find(|r| r.name.source == o.name.source)?;
+                    Some(answer::Candidate {
+                        name: r.name.text.clone().into(),
+                        source: r.name.source,
+                        values: r.values.iter().map(|v| v.text.clone().into()).collect(),
+                        numbers: vec![],
+                        eligible: vec![Op::Num(i64::from(r.eligible))],
+                        score: vec![Op::Num(r.score)],
+                    })
+                })
+                .collect(),
+        },
+        _ => return None,
+    };
+    Some(answer::Block { id: block.id, part })
+}
+
+impl Shell {
+    pub(in crate::shell) fn start_agent(
+        &mut self,
+        words: String,
+        resume: Option<runs::Key>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connected.agent.driver.is_some() || self.connected.workflow.busy() {
+            return self.notice("Finish the current run first", cx);
+        }
+        let Some(runs) = self.runs() else {
+            return self.notice("Wait for the workspace to be ready", cx);
+        };
+        if self.place != Place::Canvas {
+            self.go_back(window, cx)
+        }
+        self.focus_canvas(window, cx);
+        self.question_serial += 1;
+        let serial = self.question_serial;
+        let agent = &mut self.connected.agent;
+        agent.words = words.clone();
+        agent.key = resume;
+        agent.serial = serial;
+        agent.pause_on_start = false;
+        agent.done = false;
+        agent.marks.clear();
+        agent.answer = None;
+        agent.document = None;
+        agent.load = None;
+        agent.edit = None;
+        agent.queue.clear();
+        self.board.borrow_mut().runs.clear();
+        self.show_answer(None, cx);
+        self.set_run(
+            Some(RunView {
+                id: serial,
+                asked: words.clone().into(),
+                now: Now::Working("Starting".into()),
+            }),
+            window,
+            cx,
+        );
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let script = self.connected.agent.script.clone();
+        self.connected.agent.driver = Some(cx.spawn_in(window, async move |this, cx| {
+            let start = async {
+                #[cfg(all(debug_assertions, feature = "check-app"))]
+                if let Some(script) = script {
+                    return script.start(runs, words, resume).await;
+                }
+                match resume {
+                    Some(key) => runs.continue_run(key).await,
+                    None => runs.start(words, &[]).await,
+                }
+            }
+            .await;
+            let mut session = match start {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = this.update_in(cx, |s, w, cx| {
+                        s.connected.agent.driver = None;
+                        s.agent_now(
+                            if e == runs::StartError::NotSetUp {
+                                Now::NotSetUp
+                            } else {
+                                failure()
+                            },
+                            w,
+                            cx,
+                        );
+                    });
+                    return;
+                }
+            };
+            if this
+                .update_in(cx, |s, w, cx| {
+                    let a = &mut s.connected.agent;
+                    a.key = Some(session.key);
+                    a.control = Some(session.control.clone());
+                    a.adjustments = Some(session.adjustments());
+                    if a.pause_on_start && session.control.pause().is_err() {
+                        s.notice("The run could not be paused", cx);
+                    }
+                    s.restore_agent(w, cx)
+                })
+                .is_err()
+            {
+                return;
+            }
+            loop {
+                let update = session
+                    .events
+                    .recv()
+                    .await
+                    .unwrap_or(Update::End(Err(runs::Error::Unavailable)));
+                let end = matches!(update, Update::End(_));
+                if this
+                    .update_in(cx, |s, w, cx| s.agent_update(update, w, cx))
+                    .is_err()
+                    || end
+                {
+                    break;
+                }
+            }
+        }));
+    }
+    fn agent_now(&mut self, now: Now, w: &mut Window, cx: &mut Context<Self>) {
+        let agent = &self.connected.agent;
+        self.set_run(
+            Some(RunView {
+                id: agent.serial,
+                asked: agent.words.clone().into(),
+                now,
+            }),
+            w,
+            cx,
+        );
+    }
+    fn agent_update(&mut self, u: Update, w: &mut Window, cx: &mut Context<Self>) {
+        use Activity::*;
+        match u {
+            Update::Agent(Event::Permission(q)) => {
+                use flow::Consequence as C;
+                use runs::Effect as E;
+                let kind = match q.effect {
+                    E::Send => C::Send,
+                    E::Pay => C::Pay,
+                    E::Publish => C::Publish,
+                    E::Delete => C::Delete,
+                    E::Irreversible => C::Irreversible,
+                    E::Local => return,
+                };
+                self.connected.agent.permission = Some(q.id);
+                self.stop_before(
+                    Some(flow::StopView {
+                        command: "Zephium".into(),
+                        site: q.target.clone().into(),
+                        target: Some(q.target.into()),
+                        kind,
+                        step: q.preview.into(),
+                    }),
+                    cx,
+                );
+            }
+            Update::Agent(Event::Step(step)) => {
+                let words: SharedString = step.words().into();
+                let mark = match step {
+                    Opened(c) | Search(c) => Some((c, RunState::Working)),
+                    Read(c, _) | Used(c, _) => Some((c, RunState::Done)),
+                    Asked(c, _) => Some((c, RunState::NeedsYou)),
+                    _ => None,
+                };
+                if let Some((id, status)) = mark {
+                    self.connected
+                        .agent
+                        .marks
+                        .insert(id, (status, words.clone()));
+                    if let Some(local) = self.local(id) {
+                        self.mark_run(local, Some((status, words.clone())), cx)
+                    }
+                }
+                if matches!(step, Approved | Declined | Corrected | Paused | Stopped) {
+                    self.connected.agent.permission = None;
+                    self.connected.workflow.waiting = false;
+                    self.stop_before(None, cx);
+                    if let Some(a) = &mut self.running {
+                        a.said = None
+                    }
+                    if matches!(step, Declined | Corrected) {
+                        self.clear_waiting(cx)
+                    }
+                }
+                if !matches!(step, Model(_)) {
+                    self.agent_now(Now::Working(words), w, cx)
+                }
+            }
+            Update::Agent(Event::Card(id, p::CardKind::Answer(_))) => {
+                self.connected.agent.answer = Some(id);
+            }
+            Update::Agent(Event::Part(..)) => self.read_answer(false, cx),
+            Update::Agent(Event::Learned(_)) => {
+                self.notice("A suggestion is waiting for review", cx)
+            }
+            Update::Agent(_) => {}
+            Update::Workflow(event) => self.workflow_progress(event, w, cx),
+            Update::End(result) => {
+                let agent = &mut self.connected.agent;
+                agent.driver = None;
+                agent.control = None;
+                agent.adjustments = None;
+                agent.permission = None;
+                self.connected.workflow.waiting = false;
+                agent.done = result == Ok(p::TaskState::Done);
+                self.stop_before(None, cx);
+                self.clear_waiting(cx);
+                match result {
+                    Ok(p::TaskState::Done) => {
+                        self.set_run(None, w, cx);
+                        self.read_answer(true, cx)
+                    }
+                    Ok(p::TaskState::Waiting) => {
+                        self.agent_now(Now::Stopped("Paused".into()), w, cx)
+                    }
+                    Err(runs::Error::Unknown) => self.agent_now(
+                        Now::Failed {
+                            what: "The last action could not be confirmed. Check the page.".into(),
+                            remedies: vec![],
+                        },
+                        w,
+                        cx,
+                    ),
+                    _ => self.agent_now(failure(), w, cx),
+                }
+            }
+        }
+    }
+    fn clear_waiting(&mut self, cx: &mut Context<Self>) {
+        self.connected
+            .agent
+            .marks
+            .retain(|_, (st, _)| *st == RunState::Done);
+        self.board
+            .borrow_mut()
+            .runs
+            .retain(|_, (st, _)| *st == RunState::Done);
+        self.canvas.update(cx, |_, cx| cx.notify());
+    }
+    pub(super) fn view_agent(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        if self.connected.agent.driver.is_some() {
+            return;
+        }
+        let Some((task, _)) = self.store.product().and_then(|p| p.state.tasks.get(&id)) else {
+            return;
+        };
+        let Some(key) = self.runs().and_then(|r| r.key(task.id).ok()) else {
+            return;
+        };
+        let state = task.state;
+        let a = &mut self.connected.agent;
+        self.question_serial += 1;
+        a.serial = self.question_serial;
+        a.edit = None;
+        a.queue.clear();
+        a.marks.clear();
+        self.board.borrow_mut().runs.clear();
+        a.words = task.title.clone();
+        a.done = state == p::TaskState::Done;
+        a.key = Some(key);
+        a.answer = None;
+        a.load = None;
+        a.document = None;
+        self.show_answer(None, cx);
+        if !state.closed() {
+            self.agent_now(Now::Stopped("Continue this run".into()), w, cx)
+        } else {
+            self.set_run(None, w, cx)
+        }
+        self.restore_agent(w, cx)
+    }
+    pub(super) fn restore_agent(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(cards) = self.run_cards() else {
+            return;
+        };
+        let Some(key) = self.connected.agent.key else {
+            if self.connected.agent.driver.is_none()
+                && self.running.is_none()
+                && let Some((&id, _)) = self.store.product().and_then(|p| {
+                    p.state.tasks.iter().rev().find(|(_, (t, _))| {
+                        t.context.owner == p::Owner::Agent
+                            && t.context.workspace == p.state.native.workspace
+                            && cards
+                                .values()
+                                .any(|c| c.kind == p::CardKind::AgentSession(t.id))
+                    })
+                })
+            {
+                self.view_agent(id, w, cx)
+            }
+            return;
+        };
+        let Some(parent) = cards
+            .values()
+            .find(|c| c.kind == p::CardKind::AgentSession(key.run))
+            .map(|c| c.id)
+        else {
+            return;
+        };
+        let answer = cards
+            .values()
+            .find(|c| {
+                c.origin == p::Origin::Agent(parent) && matches!(c.kind, p::CardKind::Answer(_))
+            })
+            .map(|c| c.id);
+        for (id, m) in &self.connected.agent.marks {
+            if let Some(local) = self.local(*id) {
+                self.board.borrow_mut().runs.insert(local, m.clone());
+            }
+        }
+        if let Some(id) = answer {
+            self.connected.agent.answer = Some(id);
+            if self.connected.agent.document.is_none() && self.connected.agent.load.is_none() {
+                self.read_answer(self.connected.agent.done, cx)
+            } else {
+                self.draw_answer(cx)
+            }
+        } else if self.connected.agent.document.is_some() {
+            self.connected.agent.document = None;
+            self.show_answer(None, cx)
+        }
+    }
+    fn read_answer(&mut self, frame: bool, cx: &mut Context<Self>) {
+        let (Some(runs), Some(id)) = (self.runs(), self.connected.agent.answer) else {
+            return;
+        };
+        self.connected.agent.load = Some(cx.spawn(async move |this, cx| {
+            let response = runs.document(id).await;
+            let _ = this.update(cx, |s, cx| {
+                s.connected.agent.load = None;
+                if s.connected.agent.answer != Some(id) || s.connected.agent.edit.is_some() {
+                    return;
+                }
+                if let Ok(doc) = response {
+                    s.connected.agent.document = Some(doc);
+                    s.draw_answer(cx);
+                    if frame && let Some(mut rect) = s.answer_bounds(cx) {
+                        rect.size.y = rect
+                            .size
+                            .y
+                            .min((s.area().free.size.y / 0.8 - 80.).max(200.));
+                        s.look_near(rect, 0.8, cx)
+                    }
+                    s.project_pieces(cx)
+                } else {
+                    s.connected.agent.document = None;
+                    s.show_answer(None, cx);
+                    s.notice("Could not read the answer", cx)
+                }
+            });
+        }));
+    }
+    fn draw_answer(&mut self, cx: &mut Context<Self>) {
+        let agent = &self.connected.agent;
+        let Some(card) = agent.answer.and_then(|id| self.local(id)) else {
+            return;
+        };
+        let Some(doc) = agent.document.as_ref() else {
+            return;
+        };
+        let sources: Vec<_> = doc
+            .sources
+            .iter()
+            .map(|s| {
+                let card = self.local(s.card);
+                let site = s
+                    .page
+                    .as_ref()
+                    .and_then(|(url, _)| media::site(url))
+                    .unwrap_or_else(|| s.summary());
+                let icon = card.and_then(|id| self.board.borrow().icon(id, Some(&site)));
+                answer::Source {
+                    card,
+                    site: site.into(),
+                    icon,
+                }
+            })
+            .collect();
+        let blocks = doc
+            .answer
+            .blocks()
+            .iter()
+            .filter_map(|b| {
+                let mut block = project(b, doc.outputs.get(&b.id)?)?;
+                if let answer::Part::Image {
+                    picture, source, ..
+                } = &mut block.part
+                {
+                    *picture = sources
+                        .get(usize::from(*source).checked_sub(1)?)
+                        .and_then(|s| self.board.borrow().media.picture(s.card?));
+                }
+                Some(block)
+            })
+            .collect();
+        let view = answer::AnswerView {
+            card,
+            asked: doc.request().to_owned().into(),
+            blocks,
+            sources,
+            next: agent.control.as_ref().map(|_| "Working".into()),
+        };
+        let written = doc
+            .answer
+            .written_for()
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .collect();
+        self.answer_layer.update(cx, |l, _| l.written = written);
+        self.show_answer(Some(view), cx)
+    }
+    pub(super) fn handle_run(&mut self, i: &RunIntent, w: &mut Window, cx: &mut Context<Self>) {
+        use RunIntent::*;
+        let a = &self.connected.agent;
+        let result = match i {
+            Stop(0) => return self.stop_workflow(),
+            Say { run, text } if *run == a.serial => {
+                a.control.as_ref().map(|c| c.correct(text.clone()))
+            }
+            Stop(id) if *id == a.serial && a.control.is_none() && a.driver.is_some() => {
+                self.connected.agent.pause_on_start = true;
+                return self.agent_now(Now::Working("Pausing".into()), w, cx);
+            }
+            Stop(id) if *id == a.serial => a.control.as_ref().map(|c| c.pause()),
+            Continue(id) | TryAgain(id) if *id == a.serial => {
+                return self.start_agent(a.words.clone(), a.key, w, cx)
+            }
+            SetUp => return self.start_agent(a.words.clone(), a.key, w, cx),
+            Open(id) => return self.open_card(*id, w, cx),
+            _ => return,
+        };
+        if !matches!(result, Some(Ok(()))) {
+            self.notice("The run could not accept that change", cx)
+        }
+    }
+    pub(super) fn handle_answer(
+        &mut self,
+        i: &AnswerIntent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let card = match i {
+            AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),
+            AnswerIntent::Set { card, .. } | AnswerIntent::Rewrite(card) => *card,
+        };
+        if self.connected.agent.answer.and_then(|id| self.local(id)) != Some(card) {
+            return;
+        }
+        if self.runs().is_none() {
+            self.draw_answer(cx);
+            return self.notice("This workspace is no longer active", cx);
+        }
+        let a = &mut self.connected.agent;
+        if let AnswerIntent::Set { block, value, .. } = i {
+            if a.document
+                .as_mut()
+                .is_none_or(|doc| doc.recalculate(*block, *value).is_err())
+            {
+                return self.draw_answer(cx);
+            }
+            a.queue
+                .retain(|q| !matches!(q,AnswerIntent::Set{block:b,..} if b==block));
+        }
+        if a.queue.len() < 64 {
+            a.queue.push(i.clone())
+        }
+        self.draw_answer(cx);
+        self.send_adjustment(cx)
+    }
+    fn send_adjustment(&mut self, cx: &mut Context<Self>) {
+        let Some(runs) = self.runs() else { return };
+        let a = &mut self.connected.agent;
+        let Some(key) = a.key else { return };
+        if a.edit.is_some() || a.queue.is_empty() {
+            return;
+        }
+        let intent = a.queue.remove(0);
+        let live = a.adjustments.clone();
+        a.edit = Some(cx.spawn(async move |this, cx| {
+            let result = match intent {
+                AnswerIntent::Set { block, value, .. } => match live {
+                    Some(handle) => handle.adjust(block, value).await,
+                    None => runs.adjust(key, block, value).await.map(|_| ()),
+                },
+                AnswerIntent::Rewrite(_) => runs.rewrite(key).await,
+                _ => return,
+            };
+            let _ = this.update(cx, |s, cx| {
+                s.connected.agent.edit = None;
+                if result.is_err() {
+                    s.notice("The answer could not be changed", cx)
+                }
+                if s.connected.agent.queue.is_empty() {
+                    s.read_answer(false, cx)
+                } else {
+                    s.send_adjustment(cx)
+                }
+            });
+        }));
+    }
+}
+
+fn failure() -> Now {
+    Now::Failed {
+        what: "The run could not continue.".into(),
+        remedies: vec![answer::Remedy::TryAgain],
+    }
+}

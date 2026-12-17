@@ -10,7 +10,7 @@ tough = ["dep:async-trait", "dep:tough"]
 
 [dependencies]
 async-trait = { version = "=0.1.89", optional = true }
-futures-util = { version = "=0.3.32", default-features = false, features = ["std"] }
+futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "stream", "system-proxy"] }
 thiserror.workspace = true
 time = { version = "=0.3.49", default-features = false, features = ["parsing"] }

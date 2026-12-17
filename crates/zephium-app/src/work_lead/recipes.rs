@@ -50,9 +50,6 @@ struct Recipe {
     /// Stays at least this long use this recipe; shorter ones the next.
     min_nights: u16,
     max_nights: u16,
-    /// A site that answers a fresh browser with a consent page it cannot
-    /// leave (Google) never leads, even when the part names it.
-    leads: bool,
     template: &'static str,
 }
 
@@ -63,7 +60,6 @@ const RECIPES: &[Recipe] = &[
         kind: Kind::Stays,
         min_nights: 28,
         max_nights: u16::MAX,
-        leads: true,
         template: "https://www.airbnb.com/s/{place:slug}/homes?date_picker_type=monthly_stay&monthly_start_date={checkin}&monthly_length={months}&monthly_end_date={checkout}&adults={adults}[&currency={currency}]",
     },
     Recipe {
@@ -72,7 +68,6 @@ const RECIPES: &[Recipe] = &[
         kind: Kind::Stays,
         min_nights: 1,
         max_nights: 27,
-        leads: true,
         template: "https://www.airbnb.com/s/{place:slug}/homes?checkin={checkin}&checkout={checkout}&adults={adults}[&currency={currency}]",
     },
     Recipe {
@@ -81,17 +76,7 @@ const RECIPES: &[Recipe] = &[
         kind: Kind::Stays,
         min_nights: 1,
         max_nights: u16::MAX,
-        leads: true,
         template: "https://www.booking.com/searchresults.html?ss={place:q}&checkin={checkin}&checkout={checkout}&group_adults={adults}&no_rooms=1&lang=en-us[&selected_currency={currency}]",
-    },
-    Recipe {
-        site: "kayak.com",
-        name: "Kayak",
-        kind: Kind::Flights,
-        min_nights: 0,
-        max_nights: u16::MAX,
-        leads: true,
-        template: "https://www.kayak.com/flights/{from}-{to}/{depart}[/{back}]{cabin_path}{party_path}?sort=bestflight_a",
     },
     Recipe {
         site: "google.com",
@@ -99,8 +84,15 @@ const RECIPES: &[Recipe] = &[
         kind: Kind::Flights,
         min_nights: 0,
         max_nights: u16::MAX,
-        leads: false,
         template: "https://www.google.com/travel/flights?q=Flights%20from%20{from:q}%20to%20{to:q}%20on%20{depart}{trip:q}{party:q}{cabin_class:q}&hl=en[&curr={currency}]",
+    },
+    Recipe {
+        site: "kayak.com",
+        name: "Kayak",
+        kind: Kind::Flights,
+        min_nights: 0,
+        max_nights: u16::MAX,
+        template: "https://www.kayak.com/flights/{from}-{to}/{depart}[/{back}]{cabin_path}{party_path}?sort=bestflight_a",
     },
     store("amazon", "Amazon", "https://www.{site}/s?k={query:q}"),
     store("lego.com", "LEGO", "https://www.lego.com/en-us/search?q={query:q}"),
@@ -139,7 +131,6 @@ const fn store(site: &'static str, name: &'static str, template: &'static str) -
         kind: Kind::Products,
         min_nights: 0,
         max_nights: u16::MAX,
-        leads: true,
         template,
     }
 }
@@ -191,7 +182,7 @@ fn airport(args: &Value, key: &str) -> Result<Option<String>, String> {
         Ok(Some(code))
     } else {
         Err(format!(
-            "search.{key} is a three-letter IATA airport code such as WAW"
+            "search.{key} is a three-letter IATA airport code such as DUB"
         ))
     }
 }
@@ -304,7 +295,7 @@ fn query(value: &str) -> String {
     out
 }
 
-/// Airbnb's place path: "San Francisco, CA" becomes "San-Francisco--CA".
+/// Airbnb's place path: "Boston, MA" becomes "Boston--MA".
 fn slug(value: &str) -> String {
     let path = value
         .split(',')
@@ -408,8 +399,41 @@ fn fill(template: &str, search: &SiteSearch, site: Option<&str>) -> Option<Strin
     Some(out)
 }
 
+/// What a search finds and the kind of site it finds it on, in the
+/// person's words: ("fares", "flight").
+pub(crate) fn goods(search: &SiteSearch) -> Option<(&'static str, &'static str)> {
+    Some(match search.kind()? {
+        Kind::Flights => ("fares", "flight"),
+        Kind::Stays => ("places to stay", "stay"),
+        Kind::Products => ("prices", "store"),
+    })
+}
+
+/// The other known results sites for this stay or flight search, best first: where a part goes when `site` gave nothing. Stores have
+/// none; a store is never another store.
+pub(crate) fn other_sites(search: &SiteSearch, site: &str) -> Vec<&'static str> {
+    let kind = search.kind();
+    if !matches!(kind, Some(Kind::Stays | Kind::Flights)) {
+        return Vec::new();
+    }
+    let site = site.trim_start_matches("www.").to_ascii_lowercase();
+    let mut sites: Vec<&'static str> = Vec::new();
+    for (name, _) in pages(search, None) {
+        let Some(recipe) = RECIPES
+            .iter()
+            .find(|r| r.name == name && Some(r.kind) == kind)
+        else {
+            continue;
+        };
+        if !serves(recipe, &site) && !sites.contains(&recipe.site) {
+            sites.push(recipe.site);
+        }
+    }
+    sites
+}
+
 /// The results pages this search opens: the part's own site first when the
-/// table knows it and it can lead, then, for stays and flights, the same
+/// table knows it, then, for stays and flights, the same
 /// search on the other known sites of its kind, for when that site will not
 /// load. A store is never another store: a part on a store the table does
 /// not know gets no results page and searches the store itself.
@@ -432,7 +456,7 @@ pub(crate) fn pages(search: &SiteSearch, site: Option<&str>) -> Vec<(&'static st
                 })
     };
     let mut recipes: Vec<&Recipe> = RECIPES.iter().filter(fits).collect();
-    recipes.sort_by_key(|recipe| (!recipe.leads, !own(recipe)));
+    recipes.sort_by_key(|recipe| !own(recipe));
     recipes
         .into_iter()
         .filter_map(|recipe| {
@@ -458,24 +482,24 @@ mod tests {
     #[test]
     fn stays_open_on_each_sites_own_results_for_the_dates() {
         let week = search(
-            json!({"place": "San Francisco, CA", "checkin": "2027-01-05",
-            "checkout": "2027-01-12", "adults": 1}),
+            json!({"place": "Boston, MA", "checkin": "2030-04-09",
+            "checkout": "2030-04-16", "adults": 1}),
         );
         assert_eq!(
             pages(&week, Some("booking.com"))[1],
             (
                 "Airbnb",
-                "https://www.airbnb.com/s/San-Francisco--CA/homes?checkin=2027-01-05&checkout=2027-01-12&adults=1".to_owned()
+                "https://www.airbnb.com/s/Boston--MA/homes?checkin=2030-04-09&checkout=2030-04-16&adults=1".to_owned()
             )
         );
         assert_eq!(pages(&week, Some("booking.com"))[0].0, "Booking.com");
         let month = search(
-            json!({"place": "San Francisco, CA", "checkin": "2027-01-01",
-            "checkout": "2027-02-01", "adults": 1, "currency": "usd"}),
+            json!({"place": "Boston, MA", "checkin": "2030-04-01",
+            "checkout": "2030-05-01", "adults": 1, "currency": "usd"}),
         );
         assert_eq!(
             pages(&month, Some("www.airbnb.com"))[0].1,
-            "https://www.airbnb.com/s/San-Francisco--CA/homes?date_picker_type=monthly_stay&monthly_start_date=2027-01-01&monthly_length=1&monthly_end_date=2027-02-01&adults=1&currency=USD"
+            "https://www.airbnb.com/s/Boston--MA/homes?date_picker_type=monthly_stay&monthly_start_date=2030-04-01&monthly_length=1&monthly_end_date=2030-05-01&adults=1&currency=USD"
         );
         // No site named: every known stays site.
         let all = pages(&week, None);
@@ -485,24 +509,24 @@ mod tests {
         );
         assert_eq!(
             all[1].1,
-            "https://www.booking.com/searchresults.html?ss=San%20Francisco%2C%20CA&checkin=2027-01-05&checkout=2027-01-12&group_adults=1&no_rooms=1&lang=en-us"
+            "https://www.booking.com/searchresults.html?ss=Boston%2C%20MA&checkin=2030-04-09&checkout=2030-04-16&group_adults=1&no_rooms=1&lang=en-us"
         );
     }
 
     #[test]
     fn flights_carry_the_trip_party_and_cabin_in_the_address() {
-        let round = search(json!({"from": "waw", "to": "SFO", "depart": "2027-01-05",
-            "return": "2027-03-20", "currency": "USD"}));
+        let round = search(json!({"from": "dub", "to": "BOS", "depart": "2030-04-09",
+            "return": "2030-05-04", "currency": "USD"}));
         let pages = pages(&round, None);
         assert_eq!(
-            pages[1].1,
-            "https://www.google.com/travel/flights?q=Flights%20from%20WAW%20to%20SFO%20on%202027-01-05%20through%202027-03-20&hl=en&curr=USD"
+            pages[0].1,
+            "https://www.google.com/travel/flights?q=Flights%20from%20DUB%20to%20BOS%20on%202030-04-09%20through%202030-05-04&hl=en&curr=USD"
         );
         assert_eq!(
-            pages[0].1,
-            "https://www.kayak.com/flights/WAW-SFO/2027-01-05/2027-03-20?sort=bestflight_a"
+            pages[1].1,
+            "https://www.kayak.com/flights/DUB-BOS/2030-04-09/2030-05-04?sort=bestflight_a"
         );
-        let business = search(json!({"from": "WAW", "to": "SFO", "depart": "2027-01-05",
+        let business = search(json!({"from": "DUB", "to": "BOS", "depart": "2030-04-09",
             "adults": 2, "cabin": "business"}));
         let urls: Vec<String> = super::pages(&business, None)
             .into_iter()
@@ -511,12 +535,16 @@ mod tests {
         assert_eq!(
             urls,
             [
-                "https://www.kayak.com/flights/WAW-SFO/2027-01-05/business/2adults?sort=bestflight_a",
-                "https://www.google.com/travel/flights?q=Flights%20from%20WAW%20to%20SFO%20on%202027-01-05%20oneway%20for%202%20adults%20business%20class&hl=en",
+                "https://www.google.com/travel/flights?q=Flights%20from%20DUB%20to%20BOS%20on%202030-04-09%20oneway%20for%202%20adults%20business%20class&hl=en",
+                "https://www.kayak.com/flights/DUB-BOS/2030-04-09/business/2adults?sort=bestflight_a",
             ]
         );
+        assert_eq!(other_sites(&business, "google.com"), ["kayak.com"]);
         assert_eq!(super::pages(&business, Some("kayak.com"))[0].0, "Kayak");
-        assert_eq!(super::pages(&business, Some("google.com"))[0].0, "Kayak");
+        assert_eq!(
+            super::pages(&business, Some("google.com"))[0].0,
+            "Google Flights"
+        );
     }
 
     #[test]
@@ -560,14 +588,14 @@ mod tests {
         );
         for (bad, rule) in [
             (json!({"checkin": "2027-02-30"}), "search.checkin"),
-            (json!({"from": "Warsaw"}), "search.from"),
+            (json!({"from": "Dublin"}), "search.from"),
             (json!({"adults": 0}), "search.adults"),
             (
-                json!({"checkin": "2027-01-05", "checkout": "2027-01-05"}),
+                json!({"checkin": "2030-04-09", "checkout": "2030-04-09"}),
                 "search.checkout",
             ),
             (json!({"cabin": "sleeper"}), "search.cabin"),
-            (json!("WAW"), "search is"),
+            (json!("DUB"), "search is"),
         ] {
             assert!(parse(Some(&bad)).unwrap_err().starts_with(rule), "{bad}");
         }

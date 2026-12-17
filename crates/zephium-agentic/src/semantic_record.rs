@@ -93,15 +93,42 @@ pub(crate) fn roots(snapshot: &SemanticSnapshot) -> Vec<Option<SemanticNodeKey>>
             cards.extend(candidates.iter().map(|(index, _)| *index));
         }
     }
-    let mut roots = vec![None; nodes.len()];
+    let flights = nodes.iter().any(|node| {
+        node.role() == SemanticRole::Heading
+            && [node.name(), node.text()]
+                .into_iter()
+                .flatten()
+                .any(|text| {
+                    let text = text.as_str().to_ascii_lowercase();
+                    text.contains("departing flights") || text.contains("outbound flights")
+                })
+    });
     for (index, node) in nodes.iter().enumerate() {
-        roots[index] = if cards.contains(&index) {
+        if !outside[index] && node.role() == SemanticRole::ListItem && flights {
+            cards.insert(index);
+        }
+    }
+    let mut roots = vec![None; nodes.len()];
+    let mut property_roots = vec![None; nodes.len()];
+    for (index, node) in nodes.iter().enumerate() {
+        let parent = node.parent().map(usize::from);
+        let property = !outside[index]
+            && node.role() == SemanticRole::ListItem
+            && node
+                .name()
+                .is_some_and(|name| name.as_str() == "Property card");
+        property_roots[index] = if property {
             Some(node.key())
         } else {
-            node.parent()
-                .and_then(|parent| roots.get(usize::from(parent)).copied())
-                .flatten()
+            parent.and_then(|p| property_roots[p])
         };
+        roots[index] = property_roots[index].or_else(|| {
+            if cards.contains(&index) {
+                Some(node.key())
+            } else {
+                parent.and_then(|p| roots[p])
+            }
+        });
     }
     roots
 }

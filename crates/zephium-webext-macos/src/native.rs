@@ -502,12 +502,12 @@ impl PhysicalPermit {
             count
         });
         PHYSICAL_HOSTS
-            .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |count| {
                 (count < MAX_PHYSICAL_HOSTS).then_some(count + 1)
             })
             .map_err(|_| io::Error::other("too many physical native hosts"))?;
         if count
-            .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |count| {
                 (count < MAX_HOSTS_PER_EXTENSION).then_some(count + 1)
             })
             .is_err()
@@ -568,7 +568,7 @@ impl Outbound {
         let length = body.len();
         if self
             .bytes
-            .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |bytes| {
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |bytes| {
                 bytes
                     .checked_add(length)
                     .filter(|bytes| *bytes <= MAX_TO_HOST)
@@ -579,7 +579,7 @@ impl Outbound {
             return Err(());
         }
         if QUEUED_BYTES
-            .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |bytes| {
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |bytes| {
                 bytes
                     .checked_add(length)
                     .filter(|bytes| *bytes <= MAX_QUEUED_BYTES)

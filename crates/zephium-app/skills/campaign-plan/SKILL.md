@@ -6,7 +6,7 @@ tools: [ask, start_part, web_search, create, finish]
 # Campaign plan
 
 ## First
-- Know what is launched, for whom, the launch date and the budget. Ask only what is missing, in one ask with options (for a budget: "No paid ads", "Under $2,000", "$2,000–10,000").
+- Know what is launched, for whom, the launch date and the budget. Ask only what is missing, in one ask before any part, with two to four short options (the app adds "Decide for me") (for a budget: "No paid ads", "Under $2,000", "$2,000–10,000").
 
 ## Gather
 - One research part, **Channels**, when the audience or the market is not obvious: where this audience gathers (communities, newsletters, subreddits, podcasts, launch sites), with each place's size or reach and its rules for self-promotion, from sources. Skip it when the person named the channels.

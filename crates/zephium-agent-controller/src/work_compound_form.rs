@@ -328,7 +328,10 @@ impl AgentWorkController {
                     ))
                     .await?
                     {
-                        Ok(_) => submitted = true,
+                        Ok(_) => {
+                            submitted = true;
+                            state.expect_records();
+                        }
                         Err(fault) => failure = Some(AgentBrowserFormError { field: None, fault }),
                     }
                     if let Some(target) = state

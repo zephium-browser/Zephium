@@ -571,6 +571,7 @@ impl Shell {
                 // URL was never changed optimistically, so a stale native
                 // rejection cannot roll chrome or persistence forward or back.
                 if self.items.navigation_failed(id, request) {
+                    self.home_results_failed(id);
                     self.project_tab(id);
                 }
             }
@@ -580,6 +581,7 @@ impl Shell {
                 url,
                 replaced_page,
             } => {
+                self.home_results_failed(id);
                 // A certificate refusal names its own address, which is where
                 // the way past it, if any, leads; so does a failure whose
                 // error document replaced the page.
@@ -662,6 +664,9 @@ impl Shell {
                 html,
                 truncated,
             } => self.on_html_extracted(id, html, truncated),
+            EngineEvent::DocumentRead { id, read, result } => {
+                self.on_document_read(id, read, result)
+            }
             EngineEvent::HistoryEntries {
                 id,
                 request,
@@ -686,7 +691,8 @@ impl Shell {
                     }));
                 }
             }
-            EngineEvent::ShortcutPressed { .. }
+            EngineEvent::CaptureSelection { .. }
+            | EngineEvent::ShortcutPressed { .. }
             | EngineEvent::ExtensionActionMenuSelected { .. } => {}
             EngineEvent::TitleChanged { id, title } => {
                 self.crash.presentations.remove(&id);
@@ -696,6 +702,7 @@ impl Shell {
                 if !self.items.set_title(id, title.clone()) {
                     return;
                 }
+                self.desk_titled(id);
                 if self.last_visits.get(&id).is_some_and(|(_, recorded)| {
                     recorded.elapsed() < std::time::Duration::from_secs(60)
                 }) {
@@ -728,9 +735,11 @@ impl Shell {
                     // The first URL observation may precede the renderer's
                     // asynchronous image decode. Poll immediately at load
                     // completion as well as through the bounded timer.
+                    self.desk_restore_scroll(id);
                     self.favicon_load_completed(id);
                     self.warm_spare_after_load(id);
                     self.capture_loaded_tab_preview(id);
+                    self.home_results_loaded(id);
                 }
                 self.sync_extension_browser_surface_metadata(id);
             }
@@ -799,6 +808,7 @@ impl Shell {
                     self.store.record_visit(profile, url.clone(), title);
                     self.extension_visit_recorded(profile, &url);
                 }
+                self.desk_navigated(id, &committed_url);
                 self.schedule_url_checkpoint(id);
                 if first_committed_url {
                     // Keep the real privileged New Tab projection and native
@@ -904,6 +914,7 @@ impl Shell {
             | EngineEvent::Crashed { id }
             | EngineEvent::Captured { id, .. }
             | EngineEvent::HtmlExtracted { id, .. }
+            | EngineEvent::DocumentRead { id, .. }
             | EngineEvent::HistoryEntries { id, .. }
             | EngineEvent::FindResult { id, .. }
             | EngineEvent::StoreButtonClicked { id, .. } => self.profile_of_item(*id),
@@ -914,7 +925,8 @@ impl Shell {
             | EngineEvent::FullscreenChanged { id, .. } => self.profile_of_item(*id),
             EngineEvent::PermissionRequested { profile, .. }
             | EngineEvent::WorkPageFavicon { profile, .. } => Some(*profile),
-            EngineEvent::ShortcutPressed { item, .. } => self.profile_of_item(*item),
+            EngineEvent::CaptureSelection { id: item, .. }
+            | EngineEvent::ShortcutPressed { item, .. } => self.profile_of_item(*item),
         };
         profile.is_some_and(|profile| self.profile_deletion_quarantines(profile))
     }

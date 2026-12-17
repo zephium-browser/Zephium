@@ -1,0 +1,3281 @@
+//! A search drawn on the canvas. In Everything it is a map: the subject at
+//! the centre, what was found gathered around it by what it means to the
+//! subject, with relations drawn. Other modes have their own shapes. Every
+//! result has a place decided by its kind and by what came before it, never
+//! by what comes after, so results arrive one by one and nothing moves.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Instant;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::StyledImage as _;
+use gpui::{
+    canvas, div, point, px, AnyElement, Context, Entity, EventEmitter, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderImage, SharedString,
+    StatefulInteractiveElement as _, Styled, Window,
+};
+use zephium_canvas::model::{Camera, Point, Rect};
+use zephium_canvas::Canvas;
+use zephium_ui::look::{Elevation, Look};
+
+/// How the results are chosen and drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Mode {
+    #[default]
+    Everything,
+    Shopping,
+    Companies,
+    People,
+    Finance,
+    Research,
+    Pictures,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 7] = [
+        Mode::Everything,
+        Mode::Shopping,
+        Mode::Companies,
+        Mode::People,
+        Mode::Finance,
+        Mode::Research,
+        Mode::Pictures,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Everything => "Everything",
+            Mode::Shopping => "Shopping",
+            Mode::Companies => "Companies",
+            Mode::People => "People",
+            Mode::Finance => "Finance",
+            Mode::Research => "Research",
+            Mode::Pictures => "Pictures",
+        }
+    }
+
+    /// The mode the words lean toward, when they clearly lean.
+    pub fn guess(words: &str) -> Option<Mode> {
+        let w = words.to_lowercase();
+        let has = |list: &[&str]| list.iter().any(|k| w.split_whitespace().any(|t| t == *k));
+        if has(&["buy", "price", "cheap", "deal", "deals", "under", "best"]) {
+            Some(Mode::Shopping)
+        } else if has(&["stock", "shares", "ticker", "earnings", "nasdaq", "nyse"]) {
+            Some(Mode::Finance)
+        } else if has(&["paper", "papers", "study", "studies", "survey", "arxiv"]) {
+            Some(Mode::Research)
+        } else if has(&["photos", "pictures", "images", "wallpaper", "inspiration"]) {
+            Some(Mode::Pictures)
+        } else if has(&["ceo", "founder", "who"]) {
+            Some(Mode::People)
+        } else {
+            None
+        }
+    }
+}
+
+/// A picture with its own proportions.
+#[derive(Clone)]
+pub struct Picture {
+    pub image: Option<Arc<RenderImage>>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Picture {
+    pub(super) fn aspect(&self) -> f32 {
+        if self.height == 0 {
+            1.
+        } else {
+            (self.width as f32 / self.height as f32).clamp(0.4, 3.)
+        }
+    }
+}
+
+/// One named figure: "Revenue" and "$391 B".
+pub type Figure = (SharedString, SharedString);
+
+/// What a result is, and so how it looks.
+#[derive(Clone)]
+pub enum Face {
+    Web {
+        title: SharedString,
+        text: SharedString,
+    },
+    Product {
+        title: SharedString,
+        price: SharedString,
+        was: Option<SharedString>,
+        rating: Option<(f32, u32)>,
+        picture: Picture,
+        offers: Vec<Figure>,
+    },
+    Person {
+        name: SharedString,
+        role: SharedString,
+        place: SharedString,
+        picture: Option<Picture>,
+    },
+    Company {
+        name: SharedString,
+        line: SharedString,
+        ticker: Option<SharedString>,
+        figures: Vec<Figure>,
+        series: Vec<f32>,
+    },
+    Quote {
+        name: SharedString,
+        ticker: SharedString,
+        price: SharedString,
+        change: f32,
+        series: Vec<f32>,
+        figures: Vec<Figure>,
+    },
+    Paper {
+        title: SharedString,
+        authors: SharedString,
+        venue: SharedString,
+        cited: u32,
+        text: SharedString,
+    },
+    Video {
+        title: SharedString,
+        channel: SharedString,
+        length: SharedString,
+        picture: Picture,
+    },
+    Discussion {
+        title: SharedString,
+        replies: u32,
+        quote: SharedString,
+    },
+    News {
+        title: SharedString,
+        age: SharedString,
+        picture: Option<Picture>,
+    },
+    Image {
+        title: SharedString,
+        picture: Picture,
+    },
+}
+
+/// What a result is to the subject, in Everything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Topic {
+    Sources,
+    People,
+    Watch,
+    Discussions,
+    Disagree,
+    Pictures,
+}
+
+impl Topic {
+    pub fn name(self) -> &'static str {
+        match self {
+            Topic::Sources => "What it is",
+            Topic::People => "People",
+            Topic::Watch => "To watch",
+            Topic::Discussions => "Discussed",
+            Topic::Disagree => "Where sources disagree",
+            Topic::Pictures => "Pictures",
+        }
+    }
+
+    fn of(face: &Face) -> Topic {
+        match face {
+            Face::Person { .. } => Topic::People,
+            Face::Video { .. } => Topic::Watch,
+            Face::Discussion { .. } => Topic::Discussions,
+            Face::Image { .. } => Topic::Pictures,
+            _ => Topic::Sources,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Found {
+    pub id: u64,
+    pub url: String,
+    pub site: SharedString,
+    pub icon: Option<Arc<RenderImage>>,
+    pub face: Face,
+    /// From 0 to 1: how much this result matters. It decides its size.
+    pub weight: f32,
+    /// What it is to the subject; by default it follows the face.
+    pub topic: Option<Topic>,
+    /// A picture of the page, for results that carry weight.
+    pub picture: Option<Picture>,
+    /// Other results this one is about, drawn as relations.
+    pub related: Vec<u64>,
+    /// For results that take a side: the side, in a few words.
+    pub stance: Option<SharedString>,
+    /// Why it does not meet a limit stated in the question. Set by the layer.
+    breaks: Option<SharedString>,
+    /// The question's price limit, so shops over it read as secondary.
+    cap: Option<f64>,
+}
+
+impl Found {
+    pub fn new(
+        id: u64,
+        url: impl Into<String>,
+        site: impl Into<SharedString>,
+        icon: Option<Arc<RenderImage>>,
+        face: Face,
+    ) -> Self {
+        Self {
+            id,
+            url: url.into(),
+            site: site.into(),
+            icon,
+            face,
+            weight: 0.5,
+            topic: None,
+            picture: None,
+            related: Vec::new(),
+            stance: None,
+            breaks: None,
+            cap: None,
+        }
+    }
+
+    pub fn weight(mut self, weight: f32) -> Self {
+        self.weight = weight.clamp(0., 1.);
+        self
+    }
+
+    pub fn topic(mut self, topic: Topic) -> Self {
+        self.topic = Some(topic);
+        self
+    }
+
+    pub fn picture(mut self, picture: Picture) -> Self {
+        self.picture = Some(picture);
+        self
+    }
+
+    pub fn related(mut self, ids: impl IntoIterator<Item = u64>) -> Self {
+        self.related = ids.into_iter().collect();
+        self
+    }
+
+    pub fn stance(mut self, stance: impl Into<SharedString>) -> Self {
+        self.stance = Some(stance.into());
+        self
+    }
+
+    fn topic_or_face(&self) -> Topic {
+        self.topic.unwrap_or_else(|| Topic::of(&self.face))
+    }
+}
+
+/// The highest price the words allow: "under 300", "below $1,200", "max 80".
+pub fn limit(words: &str) -> Option<f64> {
+    let lower = words.to_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    tokens.windows(2).find_map(|w| {
+        let cue = matches!(w[0], "under" | "below" | "max" | "<" | "cheaper" | "within");
+        cue.then(|| amount(w[1])).flatten()
+    })
+}
+
+fn amount(text: &str) -> Option<f64> {
+    let digits: String = text
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let v: f64 = digits.parse().ok()?;
+    let k = text.trim_end().ends_with('k');
+    Some(if k { v * 1000. } else { v })
+}
+
+/// What the search is about, when it is about one thing.
+#[derive(Clone)]
+pub struct About {
+    pub name: SharedString,
+    pub kind: SharedString,
+    pub text: SharedString,
+    pub picture: Option<Picture>,
+    pub figures: Vec<Figure>,
+}
+
+#[derive(Clone)]
+pub struct Search {
+    pub query: SharedString,
+    pub mode: Mode,
+    pub about: Option<About>,
+}
+
+/// A result was chosen: to open it, or to keep it on the canvas.
+pub struct Chosen {
+    pub id: u64,
+    pub url: String,
+    pub title: String,
+    pub keep: bool,
+}
+
+impl SearchLayer {
+    /// Opens a result, or keeps it on the canvas without opening it.
+    pub fn choose(&mut self, id: u64, keep: bool, cx: &mut Context<Self>) {
+        if let Some((f, _)) = self.found.iter().find(|(f, _)| f.id == id) {
+            let chosen = Chosen {
+                id,
+                url: f.url.clone(),
+                title: title_of(&f.face).to_string(),
+                keep,
+            };
+            cx.emit(chosen);
+        }
+    }
+}
+
+pub struct SearchLayer {
+    canvas: Entity<Canvas>,
+    look: Look,
+    search: Option<Search>,
+    /// Where the search's head sits on the canvas.
+    origin: Point,
+    found: Vec<(Found, Instant)>,
+    about_at: Option<Instant>,
+    looking: bool,
+    hovered: Option<u64>,
+    icons: super::icons::Icons,
+    /// Results pulled out as cards, and where those cards are now.
+    pulled: HashMap<u64, Rect>,
+    /// The map's first view, fixed when the search starts.
+    frame: Frame,
+}
+
+/// The person asked to see the results past the map's first view.
+pub struct Reveal(pub Rect);
+impl EventEmitter<Reveal> for SearchLayer {}
+
+impl EventEmitter<Chosen> for SearchLayer {}
+
+const FADE: f32 = 0.24;
+const HEAD: f32 = 112.;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Lead,
+    Main,
+    Side,
+    Strip,
+    Grid,
+    Pile,
+    Apart,
+}
+
+/// Where results that break the question's limit start, in Shopping.
+const APART_TOP: f32 = 372.;
+const APART_X: f32 = 676.;
+/// Over-limit rows shown; the rest are counted, so they never reach the field.
+const APART_ROWS: usize = 3;
+
+impl SearchLayer {
+    pub fn new(canvas: Entity<Canvas>, look: Look, cx: &mut Context<Self>) -> Self {
+        cx.observe(&canvas, |_, _, cx| cx.notify()).detach();
+        Self {
+            canvas,
+            look,
+            search: None,
+            origin: Point::new(0., 0.),
+            found: Vec::new(),
+            about_at: None,
+            looking: false,
+            hovered: None,
+            icons: Default::default(),
+            pulled: HashMap::new(),
+            frame: Frame::default(),
+        }
+    }
+
+    pub fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
+        self.look = look;
+        cx.notify();
+    }
+
+    /// Starts a search with its head at `origin` on the canvas. `frame` is
+    /// the first view's size in canvas units; the map is composed for it.
+    pub fn begin(&mut self, search: Search, origin: Point, frame: Frame, cx: &mut Context<Self>) {
+        self.frame = Frame {
+            w: frame.w.clamp(760., 1400.),
+            h: frame.h.clamp(560., 1000.),
+        };
+        self.about_at = search.about.as_ref().map(|_| Instant::now());
+        self.search = Some(search);
+        self.origin = origin;
+        self.found.clear();
+        self.looking = true;
+        cx.notify();
+    }
+
+    pub fn about(&mut self, about: About, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.search {
+            s.about = Some(about);
+            self.about_at = Some(Instant::now());
+            cx.notify();
+        }
+    }
+
+    /// Adds results as they come. One already shown keeps its place.
+    pub fn add(&mut self, found: impl IntoIterator<Item = Found>, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let cap = self.search.as_ref().and_then(|s| limit(&s.query));
+        let mut found: Vec<Found> = found.into_iter().collect();
+        // On the map, what comes together is laid out gathering by gathering,
+        // so the first view reads in the same order each time.
+        if self
+            .search
+            .as_ref()
+            .is_some_and(|s| s.mode == Mode::Everything)
+        {
+            found.sort_by_key(|f| match f.topic_or_face() {
+                Topic::People => 0,
+                Topic::Sources => 1,
+                Topic::Pictures => 2,
+                Topic::Disagree => 3,
+                Topic::Watch => 4,
+                Topic::Discussions => 5,
+            });
+        }
+        for mut f in found {
+            f.cap = cap;
+            if let (Some(cap), Face::Product { price, .. }) = (cap, &f.face)
+                && let Some(v) = amount(price)
+                && v > cap
+            {
+                f.breaks = Some(format!("{} over the limit", money(v - cap)).into());
+            }
+            if self.found.len() >= 120 || self.found.iter().any(|(g, _)| g.id == f.id) {
+                continue;
+            }
+            self.found.push((f, now));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_picture(&mut self, id: u64, image: Arc<RenderImage>, cx: &mut Context<Self>) {
+        let Some((f, _)) = self.found.iter_mut().find(|(f, _)| f.id == id) else {
+            return;
+        };
+        let size = image.size(0);
+        let pic = Picture {
+            image: Some(image),
+            width: size.width.0 as u32,
+            height: size.height.0 as u32,
+        };
+        match &mut f.face {
+            Face::Product { picture, .. }
+            | Face::Video { picture, .. }
+            | Face::Image { picture, .. } => *picture = pic,
+            Face::Person { picture, .. } | Face::News { picture, .. } => *picture = Some(pic),
+            _ => f.picture = Some(pic),
+        }
+        cx.notify();
+    }
+
+    pub fn done(&mut self, cx: &mut Context<Self>) {
+        self.looking = false;
+        cx.notify();
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.search = None;
+        self.found.clear();
+        cx.notify();
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.search.is_some()
+    }
+
+    /// What was asked, and how many results there are, for the sidebar.
+    pub fn summary(&self) -> Option<(SharedString, Mode, usize)> {
+        let s = self.search.as_ref()?;
+        Some((s.query.clone(), s.mode, self.found.len()))
+    }
+
+    /// The cards pulled out of this search, and where they are now.
+    pub fn set_pulled(&mut self, pulled: HashMap<u64, Rect>, cx: &mut Context<Self>) {
+        if pulled != self.pulled {
+            self.pulled = pulled;
+            cx.notify();
+        }
+    }
+
+    /// The part of the canvas the search covers now.
+    pub fn bounds(&self) -> Option<Rect> {
+        let search = self.search.as_ref()?;
+        if search.mode == Mode::Everything {
+            return Some(Rect::new(
+                self.origin.x,
+                self.origin.y,
+                self.frame.w,
+                self.frame.h,
+            ));
+        }
+        let width = Self::reach(search.mode).0;
+        let mut r = Rect::new(self.origin.x, self.origin.y, width, HEAD);
+        if let Some(a) = self.about_slot(search) {
+            r = join(r, a);
+        }
+        for (_, slot) in self.slots(search) {
+            r = join(r, slot);
+        }
+        Some(r)
+    }
+
+    /// The whole search's reach once full, for framing it as it starts.
+    pub fn reach(mode: Mode) -> (f32, f32) {
+        match mode {
+            Mode::Everything => (Frame::default().w, Frame::default().h),
+            Mode::Shopping => (1044., 1080.),
+            Mode::Companies => (1044., 760.),
+            Mode::People => (1044., 860.),
+            Mode::Finance => (1088., 700.),
+            Mode::Research => (1088., 1180.),
+            Mode::Pictures => (1104., 1000.),
+        }
+    }
+
+    /// Where the result `id` sits on the canvas now.
+    pub fn slot_of(&self, id: u64) -> Option<Rect> {
+        let search = self.search.as_ref()?;
+        let i = self.found.iter().position(|(f, _)| f.id == id)?;
+        self.slots(search)
+            .into_iter()
+            .find_map(|(j, r)| (j == i).then_some(r))
+    }
+
+    fn slots(&self, search: &Search) -> Vec<(usize, Rect)> {
+        if search.mode == Mode::Everything {
+            return map_places(self.origin, self.frame, self.found.iter().map(|(f, _)| f))
+                .into_iter()
+                .map(|s| (s.i, s.rect))
+                .collect();
+        }
+        places(
+            search.mode,
+            self.about_slot(search).map_or(0., |r| r.size.y + 24.),
+            self.origin,
+            self.found.iter().map(|(f, _)| f),
+        )
+    }
+
+    fn about_slot(&self, search: &Search) -> Option<Rect> {
+        let about = search.about.as_ref()?;
+        let o = self.origin;
+        let top = o.y + HEAD;
+        let lines = (about.text.len() as f32 / 46.).ceil().min(3.);
+        let h =
+            18. + 46. + 8. + lines * 19. + if about.figures.is_empty() { 0. } else { 52. } + 18.;
+        let h = h + if about.picture.is_some() { 120. } else { 0. };
+        match search.mode {
+            Mode::Everything => None,
+            Mode::Research => Some(Rect::new(o.x + 768., top, 320., h + 20.)),
+            _ => None,
+        }
+    }
+}
+
+/// Each result's place, in arrival order. A place depends only on what came
+/// before it, so earlier places never change.
+fn places<'a>(
+    mode: Mode,
+    side: f32,
+    o: Point,
+    found: impl Iterator<Item = &'a Found>,
+) -> Vec<(usize, Rect)> {
+    let top = o.y + HEAD;
+    let mut counts: HashMap<u8, usize> = HashMap::new();
+    let mut piles = [0f32; 5];
+    let mut out = Vec::new();
+    for (i, f) in found.enumerate() {
+        let face = &f.face;
+        let mut role = role(mode, face);
+        // What breaks a limit in the question sits apart, never mixed in.
+        if f.breaks.is_some() {
+            role = Role::Apart;
+        }
+        // The first company found leads; the rest sit under it.
+        if mode == Mode::Companies
+            && role == Role::Grid
+            && !counts.contains_key(&(Role::Lead as u8))
+        {
+            role = Role::Lead;
+        }
+        let k = *counts.entry(role as u8).or_default();
+        let at = |x: f32, y: f32, w: f32, h: f32| Rect::new(o.x + x, top + y, w, h);
+        let slot = match (mode, role) {
+            (Mode::Everything, Role::Main) if k < 8 => Some(at(0., k as f32 * 132., 640., 116.)),
+            (Mode::Everything, Role::Strip) if k < 4 => Some(at(
+                688. + (k % 2) as f32 * 208.,
+                side + (k / 2) as f32 * 196.,
+                192.,
+                180.,
+            )),
+            (Mode::Everything, Role::Side) if k < 3 => {
+                Some(at(688., side + 404. + k as f32 * 112., 400., 100.))
+            }
+            (Mode::Shopping, Role::Lead) if k == 0 => Some(at(0., 0., 1044., 312.)),
+            (Mode::Shopping, Role::Lead) if k < 10 => {
+                let n = k - 1;
+                Some(at(
+                    (n % 3) as f32 * 212.,
+                    336. + (n / 3) as f32 * 292.,
+                    196.,
+                    276.,
+                ))
+            }
+            (Mode::Shopping, Role::Apart) if k < APART_ROWS => Some(at(
+                APART_X,
+                APART_TOP + k as f32 * 92.,
+                1044. - APART_X,
+                84.,
+            )),
+            (Mode::Companies, Role::Lead) if k == 0 => Some(at(0., 0., 1044., 232.)),
+            (Mode::Companies, Role::Grid) if k < 6 => Some(at(
+                (k % 3) as f32 * 354.,
+                256. + (k / 3) as f32 * 200.,
+                336.,
+                184.,
+            )),
+            (Mode::People, Role::Grid) if k < 12 => {
+                Some(at((k % 4) as f32 * 266., (k / 4) as f32 * 292., 250., 276.))
+            }
+            (Mode::Finance, Role::Lead) if k == 0 => Some(at(0., 0., 688., 372.)),
+            (Mode::Finance, Role::Side) if k < 3 => Some(at(720., k as f32 * 128., 368., 116.)),
+            (Mode::Finance, Role::Lead) if (1..7).contains(&k) => {
+                Some(at((k - 1) as f32 * 184., 396., 168., 132.))
+            }
+            (Mode::Research, Role::Main) if k < 6 => Some(at(0., k as f32 * 176., 720., 160.)),
+            (Mode::Research, Role::Side) if k < 3 => {
+                Some(at(768., side + k as f32 * 112., 320., 100.))
+            }
+            (Mode::Pictures, Role::Pile) => {
+                let (c, h0) = piles
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .fold(
+                        (0, f32::MAX),
+                        |a, (c, h)| if h < a.1 - 0.5 { (c, h) } else { a },
+                    );
+                let aspect = match face {
+                    Face::Image { picture, .. } => picture.aspect(),
+                    _ => 1.,
+                };
+                let h = 208. / aspect + 26.;
+                piles[c] = h0 + h + 16.;
+                Some(at(c as f32 * 224., h0, 208., h))
+            }
+            _ => None,
+        };
+        *counts.entry(role as u8).or_default() += 1;
+        if let Some(slot) = slot {
+            out.push((i, slot));
+        }
+    }
+    out
+}
+
+fn money(v: f64) -> String {
+    let whole = v.round() as i64;
+    let digits = whole.abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    format!("${out}")
+}
+
+// The map ------------------------------------------------------------------------------
+
+/// The map's first view in canvas units: what shows at full size above the
+/// field when the search starts. Fixed for the search's life, so nothing that
+/// arrived ever moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Frame { w: 1144., h: 780. }
+    }
+}
+
+/// A gathering's name, above its first result.
+const LABEL: f32 = 30.;
+const GAP: f32 = 40.;
+const SUBJECT_H: f32 = 340.;
+/// Where what does not fit the first view continues, right of it.
+const MORE_W: f32 = 340.;
+
+/// Left, middle and right columns as (x, width). A narrow view has no left.
+fn columns(fr: Frame) -> [(f32, f32); 3] {
+    if fr.w >= 1080. {
+        let m = (fr.w * 0.38).clamp(440., 520.);
+        let l = ((fr.w - m - 2. * GAP) * 0.47).clamp(280., 380.);
+        let r = fr.w - m - l - 2. * GAP;
+        [(0., l), (l + GAP, m), (l + m + 2. * GAP, r)]
+    } else {
+        let m = (fr.w * 0.56).clamp(400., 460.);
+        [(0., 0.), (0., m), (m + GAP, (fr.w - m - GAP).max(280.))]
+    }
+}
+
+fn column_of(fr: Frame, t: Topic) -> usize {
+    match t {
+        Topic::Pictures | Topic::Watch => 1,
+        Topic::People | Topic::Disagree if fr.w >= 1080. => 0,
+        _ => 2,
+    }
+}
+
+/// The subject's place: the top of the middle column.
+fn subject_rect(fr: Frame) -> Rect {
+    let (x, w) = columns(fr)[1];
+    Rect::new(x, LABEL, w, SUBJECT_H)
+}
+
+/// One result's place on the map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Spot {
+    pub i: usize,
+    pub rect: Rect,
+    pub topic: Topic,
+    /// Past the first view, in the column to its right.
+    pub more: bool,
+}
+
+/// Each result's place. A gathering starts under the last one in its column
+/// and grows until another starts below it or the field's edge is reached;
+/// what does not fit continues right of the view, in arrival order. A place
+/// depends only on what came before it.
+fn map_places<'a>(o: Point, fr: Frame, found: impl Iterator<Item = &'a Found>) -> Vec<Spot> {
+    let cols = columns(fr);
+    // Next free y in each column, and which gathering may still grow there.
+    let mut cursor = [0., LABEL + SUBJECT_H, 0.];
+    let mut open: [Option<Topic>; 3] = [None; 3];
+    let mut next: HashMap<Topic, f32> = HashMap::new();
+    // How far down a gathering may still grow once another starts below it.
+    let mut until: HashMap<Topic, f32> = HashMap::new();
+    let mut shown: HashMap<Topic, usize> = HashMap::new();
+    let mut piles = [0f32; 3];
+    let mut row = (0f32, 0usize);
+    let mut more_y = LABEL;
+    let mut out = Vec::new();
+    for (i, f) in found.enumerate() {
+        let topic = f.topic_or_face();
+        let k = column_of(fr, topic);
+        let (x, w) = cols[k];
+        let started = next.contains_key(&topic);
+        let fresh = !started;
+        // A gathering starting below another leaves it room for the few
+        // results it usually has, so the one above is not cut at one.
+        let room = match open[k].filter(|_| fresh) {
+            Some(prev) => {
+                let (want, each): (usize, f32) = match prev {
+                    Topic::People => (4, 64.),
+                    Topic::Sources => (4, 94.),
+                    Topic::Disagree | Topic::Discussions => (2, 134.),
+                    Topic::Pictures => (3, w / 3.),
+                    Topic::Watch => (2, 0.),
+                };
+                let have = shown.get(&prev).copied().unwrap_or(0);
+                each * want.saturating_sub(have).min(2) as f32
+            }
+            None => 0.,
+        };
+        let top = if fresh {
+            let gap = if cursor[k] > 0. { 36. } else { 0. };
+            cursor[k] + room + gap + LABEL
+        } else {
+            next[&topic]
+        };
+        let end = until.get(&topic).copied().unwrap_or(fr.h);
+        let heavy = f.weight >= 0.7;
+        let rect =
+            if started && open[k] != Some(topic) && !until.contains_key(&topic) {
+                None
+            } else {
+                match topic {
+                    Topic::Pictures => {
+                        let pw = (w - 16.) / 3.;
+                        if fresh {
+                            piles = [top; 3];
+                        }
+                        let aspect = match &f.face {
+                            Face::Image { picture, .. } => picture.aspect(),
+                            _ => f.picture.as_ref().map_or(1., Picture::aspect),
+                        };
+                        if fresh {
+                            // The first picture leads, two columns wide.
+                            let pw2 = pw * 2. + 8.;
+                            let h = (pw2 / aspect).clamp(pw2 * 0.5, pw2 * 0.8);
+                            let r = Rect::new(x, top, pw2, h);
+                            (r.end().y <= end).then(|| {
+                                piles[0] = top + h + 8.;
+                                piles[1] = top + h + 8.;
+                                r
+                            })
+                        } else {
+                            let (c, y) = piles.iter().copied().enumerate().fold(
+                                (0, f32::MAX),
+                                |a, (c, h)| if h < a.1 - 0.5 { (c, h) } else { a },
+                            );
+                            let h = (pw / aspect).clamp(pw * 0.6, pw * 1.5);
+                            let r = Rect::new(x + c as f32 * (pw + 8.), y, pw, h);
+                            (r.end().y <= end).then(|| {
+                                piles[c] = y + h + 8.;
+                                r
+                            })
+                        }
+                    }
+                    Topic::Watch => {
+                        let tw = (w - 16.) / 2.;
+                        let th = tw * 9. / 16. + 52.;
+                        if fresh {
+                            row = (top, 0);
+                        }
+                        let (y, n) = if row.1 == 2 {
+                            (row.0 + th + 16., 0)
+                        } else {
+                            row
+                        };
+                        let r = Rect::new(x + n as f32 * (tw + 16.), y, tw, th);
+                        (r.end().y <= end).then(|| {
+                            row = (y, n + 1);
+                            r
+                        })
+                    }
+                    _ => {
+                        let h = match topic {
+                            Topic::Sources if heavy && f.picture.is_some() => 286.,
+                            Topic::Sources if heavy => 150.,
+                            Topic::Sources => 100.,
+                            Topic::People if heavy => 88.,
+                            Topic::People => 58.,
+                            Topic::Discussions => 118.,
+                            Topic::Disagree => 124.,
+                            _ => 0.,
+                        };
+                        let gap = match topic {
+                            Topic::Sources | Topic::People if !heavy => 6.,
+                            _ => 16.,
+                        };
+                        let r = Rect::new(x, top, w, h);
+                        (r.end().y <= end).then(|| {
+                            next.insert(topic, top + h + gap);
+                            r
+                        })
+                    }
+                }
+            };
+        let spot = match rect {
+            Some(r) => {
+                if fresh {
+                    if let Some(prev) = open[k] {
+                        until.insert(prev, top - LABEL - 36.);
+                    }
+                    open[k] = Some(topic);
+                    next.entry(topic).or_insert(top);
+                    cursor[k] = top - LABEL;
+                }
+                *shown.entry(topic).or_default() += 1;
+                cursor[k] = cursor[k].max(r.end().y);
+                Spot {
+                    i,
+                    rect: r,
+                    topic,
+                    more: false,
+                }
+            }
+            None => {
+                let r = Rect::new(fr.w + 72., more_y, MORE_W, 84.);
+                more_y += 92.;
+                Spot {
+                    i,
+                    rect: r,
+                    topic,
+                    more: true,
+                }
+            }
+        };
+        out.push(Spot {
+            rect: spot.rect.translated(o),
+            ..spot
+        });
+    }
+    out
+}
+
+/// The point on `r`'s edge facing `toward`.
+fn edge(r: Rect, toward: Point) -> Point {
+    let c = r.center();
+    let d = toward - c;
+    let (hw, hh) = (r.size.x / 2., r.size.y / 2.);
+    let t = if d.x.abs() * hh > d.y.abs() * hw {
+        hw / d.x.abs().max(1e-3)
+    } else {
+        hh / d.y.abs().max(1e-3)
+    };
+    c + d.scaled(t.min(1.))
+}
+
+fn join(a: Rect, b: Rect) -> Rect {
+    let o = Point::new(a.origin.x.min(b.origin.x), a.origin.y.min(b.origin.y));
+    let e = Point::new(a.end().x.max(b.end().x), a.end().y.max(b.end().y));
+    Rect::new(o.x, o.y, e.x - o.x, e.y - o.y)
+}
+
+fn role(mode: Mode, face: &Face) -> Role {
+    match (mode, face) {
+        (Mode::Pictures, _) => Role::Pile,
+        (Mode::Everything, Face::Video { .. } | Face::Image { .. }) => Role::Strip,
+        (Mode::Everything, Face::Discussion { .. } | Face::News { .. }) => Role::Side,
+        (Mode::Everything, _) => Role::Main,
+        (Mode::Shopping, _) => Role::Lead,
+        (Mode::Companies, Face::Company { .. }) => Role::Grid,
+        (Mode::Companies, _) => Role::Lead,
+        (Mode::People, _) => Role::Grid,
+        (Mode::Finance, Face::Quote { .. }) => Role::Lead,
+        (Mode::Finance, Face::News { .. }) => Role::Side,
+        (Mode::Finance, _) => Role::Grid,
+        (Mode::Research, Face::Paper { .. }) => Role::Main,
+        (Mode::Research, _) => Role::Side,
+    }
+}
+
+/// Lengths in canvas units, drawn at the camera's zoom.
+#[derive(Clone, Copy)]
+pub(super) struct Z(pub f32);
+
+impl Z {
+    pub(super) fn u(self, v: f32) -> Pixels {
+        px(v * self.0)
+    }
+    /// Text is drawn while it can be read; below that it becomes a bar.
+    pub(super) fn reads(self, size: f32) -> bool {
+        size * self.0 >= 6.5
+    }
+}
+
+pub(super) struct Ink {
+    pub look: Look,
+    pub z: Z,
+}
+
+impl Ink {
+    pub(super) fn text(
+        &self,
+        s: impl Into<SharedString>,
+        size: f32,
+        line: f32,
+        lines: usize,
+        color: Hsla,
+        weight: FontWeight,
+    ) -> AnyElement {
+        let z = self.z;
+        let s = s.into();
+        if !z.reads(size) {
+            let p = self.look.palette;
+            let w = (s.len() as f32 * size * 0.5).min(600.);
+            return div()
+                .h(z.u(line * lines.min(2) as f32))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(z.u(line - size * 0.7))
+                .children((0..lines.min(2)).map(|i| {
+                    div()
+                        .h(z.u(size * 0.62))
+                        .w(z.u(if i == 0 { w } else { w * 0.6 }))
+                        .max_w_full()
+                        .rounded(z.u(size * 0.3))
+                        .bg(p
+                            .ink_faint
+                            .opacity(if weight.0 >= 600. { 0.55 } else { 0.32 }))
+                }))
+                .into_any_element();
+        }
+        div()
+            .text_size(z.u(size))
+            .line_height(z.u(line))
+            .font_weight(weight)
+            .text_color(color)
+            .when(lines == 1, |el| el.truncate())
+            .when(lines > 1, |el| el.line_clamp(lines).text_ellipsis())
+            .child(s)
+            .into_any_element()
+    }
+}
+
+pub(super) fn picture(
+    pic: &Picture,
+    w: Pixels,
+    h: Pixels,
+    round: Pixels,
+    look: &Look,
+) -> AnyElement {
+    let p = look.palette;
+    match &pic.image {
+        Some(img) => gpui::img(img.clone())
+            .w(w)
+            .h(h)
+            .rounded(round)
+            .object_fit(gpui::ObjectFit::Cover)
+            .into_any_element(),
+        None => div()
+            .w(w)
+            .h(h)
+            .rounded(round)
+            .bg(p.sunken)
+            .into_any_element(),
+    }
+}
+
+pub(super) fn spark(series: Vec<f32>, color: Hsla, fill: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |b, _, window, _| {
+            if series.len() < 2 {
+                return;
+            }
+            let (lo, hi) = series
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+            let span = (hi - lo).max(1e-3);
+            let w = f32::from(b.size.width);
+            let h = f32::from(b.size.height);
+            let at = |i: usize, v: f32| {
+                point(
+                    b.origin.x + px(w * i as f32 / (series.len() - 1) as f32),
+                    b.origin.y + px(2. + (h - 4.) * (1. - (v - lo) / span)),
+                )
+            };
+            if fill {
+                let mut area = gpui::PathBuilder::fill();
+                area.move_to(point(b.origin.x, b.origin.y + b.size.height));
+                for (i, v) in series.iter().enumerate() {
+                    area.line_to(at(i, *v));
+                }
+                area.line_to(point(b.origin.x + b.size.width, b.origin.y + b.size.height));
+                area.close();
+                if let Ok(path) = area.build() {
+                    window.paint_path(path, color.opacity(0.10));
+                }
+            }
+            let mut line = gpui::PathBuilder::stroke(px((w / 180.).clamp(1., 2.)));
+            line.move_to(at(0, series[0]));
+            for (i, v) in series.iter().enumerate().skip(1) {
+                line.line_to(at(i, *v));
+            }
+            if let Ok(path) = line.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .size_full()
+}
+
+impl Render for SearchLayer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = div().absolute().top_0().left_0().size_full();
+        let Some(search) = self.search.clone() else {
+            return root;
+        };
+        let (camera, view): (Camera, Rect) = {
+            let c = self.canvas.read(cx);
+            (c.camera(), c.viewport())
+        };
+        if view.size.x < 1. {
+            return root;
+        }
+        let z = Z(camera.zoom());
+        let look = self.look;
+        let p = look.palette;
+        let ink = Ink { look, z };
+        let place = |r: Rect| {
+            let s = camera.project(r, view);
+            (
+                px(s.origin.x - view.origin.x),
+                px(s.origin.y - view.origin.y),
+                px(s.size.x),
+                px(s.size.y),
+            )
+        };
+        let visible = camera.visible(view);
+        let mut fading = false;
+        let mut kids: Vec<AnyElement> = Vec::new();
+        let at = |r: Rect| {
+            let s = camera.project(r, view);
+            Rect::new(
+                s.origin.x - view.origin.x,
+                s.origin.y - view.origin.y,
+                s.size.x,
+                s.size.y,
+            )
+        };
+
+        if search.mode == Mode::Everything {
+            fading |= self.map(&search, &ink, &at, visible, &mut kids, cx);
+            if fading {
+                window.request_animation_frame();
+            }
+            return root.children(kids);
+        }
+
+        // Lines from results to the cards pulled out of them.
+        let slots = self.slots(&search);
+        let lines: Vec<Line> = slots
+            .iter()
+            .filter_map(|(i, slot)| {
+                let card = self.pulled.get(&self.found[*i].0.id)?;
+                Some(link(at(*slot), at(*card), p.accent.opacity(0.55), true))
+            })
+            .collect();
+        // The head: what was asked, how, and whether more is coming.
+        {
+            let (x, y, w, _) = place(Rect::new(self.origin.x, self.origin.y, 1000., HEAD));
+            let count = self.found.len();
+            let status: SharedString = if self.looking {
+                if count == 0 {
+                    "Looking".into()
+                } else {
+                    format!("{count} so far").into()
+                }
+            } else {
+                format!("{count} results").into()
+            };
+            let breath = (self.started_ms() as f32 / 900.).sin() * 0.5 + 0.5;
+            if self.looking {
+                fading = true;
+            }
+            kids.push(
+                div()
+                    .absolute()
+                    .left(x)
+                    .top(y)
+                    .w(w)
+                    .flex()
+                    .flex_col()
+                    .gap(z.u(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(z.u(8.))
+                            .child(ink.text(
+                                search.mode.name().to_uppercase(),
+                                11.,
+                                14.,
+                                1,
+                                p.accent_ink,
+                                FontWeight::SEMIBOLD,
+                            ))
+                            .child(div().size(z.u(4.)).rounded_full().bg(if self.looking {
+                                p.accent.opacity(0.35 + 0.65 * breath)
+                            } else {
+                                p.ink_faint.opacity(0.5)
+                            }))
+                            .child(ink.text(status, 11., 14., 1, p.ink_faint, FontWeight::MEDIUM)),
+                    )
+                    .child(ink.text(
+                        search.query.clone(),
+                        34.,
+                        40.,
+                        1,
+                        p.ink,
+                        FontWeight::SEMIBOLD,
+                    ))
+                    .into_any_element(),
+            );
+        }
+
+        if search.mode == Mode::Shopping
+            && let Some(cap) = limit(&search.query)
+            && self.found.iter().any(|(f, _)| f.breaks.is_some())
+        {
+            let (x, y, w, _) = place(Rect::new(
+                self.origin.x + APART_X,
+                self.origin.y + HEAD + APART_TOP - 36.,
+                1044. - APART_X,
+                30.,
+            ));
+            kids.push(
+                div()
+                    .absolute()
+                    .left(x)
+                    .top(y)
+                    .w(w)
+                    .flex()
+                    .flex_col()
+                    .gap(z.u(2.))
+                    .child(ink.text(
+                        format!("Over {}", money(cap)),
+                        12.,
+                        16.,
+                        1,
+                        p.ink_soft,
+                        FontWeight::SEMIBOLD,
+                    ))
+                    .child(ink.text(
+                        "Kept apart from your limit",
+                        11.,
+                        14.,
+                        1,
+                        p.ink_faint,
+                        FontWeight::NORMAL,
+                    ))
+                    .into_any_element(),
+            );
+            let over = self
+                .found
+                .iter()
+                .filter(|(f, _)| f.breaks.is_some())
+                .count();
+            if over > APART_ROWS {
+                let (x, y, w, _) = place(Rect::new(
+                    self.origin.x + APART_X,
+                    self.origin.y + HEAD + APART_TOP + APART_ROWS as f32 * 92. + 4.,
+                    1044. - APART_X,
+                    20.,
+                ));
+                kids.push(
+                    div()
+                        .absolute()
+                        .left(x)
+                        .top(y)
+                        .w(w)
+                        .pl(z.u(12.))
+                        .child(ink.text(
+                            format!("{} more over the limit", over - APART_ROWS),
+                            12.,
+                            16.,
+                            1,
+                            p.ink_faint,
+                            FontWeight::NORMAL,
+                        ))
+                        .into_any_element(),
+                );
+            }
+        }
+
+        if let (Some(about), Some(slot)) = (&search.about, self.about_slot(&search)) {
+            let t = self
+                .about_at
+                .map_or(1., |a| (a.elapsed().as_secs_f32() / FADE).min(1.));
+            fading |= t < 1.;
+            let (x, y, w, h) = place(slot);
+            kids.push(
+                div()
+                    .absolute()
+                    .left(x)
+                    .top(y + z.u(8. * (1. - t)))
+                    .w(w)
+                    .h(h)
+                    .opacity(t)
+                    .child(about_face(about, &ink))
+                    .into_any_element(),
+            );
+        }
+
+        kids.push(lines_element(lines));
+        for (i, slot) in slots {
+            if !visible.overlaps(slot) {
+                continue;
+            }
+            let (f, at) = &self.found[i];
+            let mut f = f.clone();
+            f.icon = f.icon.map(|icon| self.icons.tune(icon, look.is_dark()));
+            let f = &f;
+            let t = (at.elapsed().as_secs_f32() / FADE).min(1.);
+            let t = 1. - (1. - t).powi(3);
+            fading |= t < 1.;
+            let (x, y, w, h) = place(slot);
+            let id = f.id;
+            let url = f.url.clone();
+            let title = title_of(&f.face).to_string();
+            let lit = self.hovered == Some(id);
+            let plain = matches!(f.face, Face::Image { .. });
+            let apart = f.breaks.is_some();
+            kids.push(
+                div()
+                    .id(("found", id))
+                    .role(gpui::Role::Link)
+                    .aria_label(SharedString::from(title_of(&f.face).to_string()))
+                    .absolute()
+                    .left(x)
+                    .top(y + z.u(10. * (1. - t)))
+                    .w(w)
+                    .h(h)
+                    .opacity(t)
+                    .cursor_pointer()
+                    .when(apart, |el| {
+                        el.rounded(z.u(12.))
+                            .bg(if lit { p.hover } else { p.ground })
+                            .border_1()
+                            .border_color(p.line)
+                    })
+                    .when(!plain && !apart, |el| {
+                        el.rounded(z.u(14.))
+                            .bg(p.surface)
+                            .border_1()
+                            .border_color(if lit { p.line_strong } else { p.line })
+                            .shadow(look.depth(if lit {
+                                Elevation::Lifted
+                            } else {
+                                Elevation::Rest
+                            }))
+                    })
+                    .overflow_hidden()
+                    .on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                        let next = on.then_some(id);
+                        if this.hovered != next && (*on || this.hovered == Some(id)) {
+                            this.hovered = next;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(Chosen {
+                            id,
+                            url: url.clone(),
+                            title: title.clone(),
+                            keep: false,
+                        });
+                    }))
+                    .when(f.breaks.is_some(), |el| el.opacity(t * 0.9))
+                    .child(if f.breaks.is_some() {
+                        apart_face(f, &ink)
+                    } else {
+                        face(f, &ink, lit, slot.size.x > 600.)
+                    })
+                    .into_any_element(),
+            );
+        }
+        if fading {
+            window.request_animation_frame();
+        }
+        root.children(kids)
+    }
+}
+
+/// A drawn relation, in the layer's own pixels.
+pub(super) struct Line {
+    from: Point,
+    to: Point,
+    color: Hsla,
+    dashed: bool,
+    /// Runs along this x (a gap between columns) instead of across words.
+    via: Option<f32>,
+    bends: Option<[Point; 2]>,
+}
+
+/// Use an empty channel between the cards or around their outside edges.
+/// If a card is boxed in, leave just the highlight.
+pub(super) fn source_line(
+    a: Rect,
+    b: Rect,
+    others: impl Iterator<Item = Rect>,
+    color: Hsla,
+) -> Option<Line> {
+    let mut blocked: Vec<_> = others.map(|r| r.expand(Point::new(4., 4.))).collect();
+    blocked.extend([a, b]);
+    let all = blocked.iter().copied().fold(a, super::join);
+    let mut best = None;
+    let mut length = f32::INFINITY;
+    for vertical in [true, false] {
+        let axis = |p: Point| if vertical { p.x } else { p.y };
+        let cross = |p: Point| if vertical { p.y } else { p.x };
+        let point = |u, v| {
+            if vertical {
+                Point::new(u, v)
+            } else {
+                Point::new(v, u)
+            }
+        };
+        let mid = (axis(a.center()) + axis(b.center())) * 0.5;
+        let edge = |r: Rect, u: f32| {
+            if u < axis(r.center()) {
+                axis(r.origin)
+            } else {
+                axis(r.end())
+            }
+        };
+        let channels = [
+            (edge(a, mid) + edge(b, mid)) * 0.5,
+            axis(all.origin) - 12.,
+            axis(all.end()) + 12.,
+            axis(a.origin).min(axis(b.origin)) - 12.,
+            axis(a.end()).max(axis(b.end())) + 12.,
+        ];
+        for u in channels {
+            let v = cross(a.center());
+            let w = cross(b.center());
+            let from = point(edge(a, u), v);
+            let to = point(edge(b, u), w);
+            let bends = [point(u, v), point(u, w)];
+            let distance = (axis(from) - u).abs() + (v - w).abs() + (u - axis(to)).abs();
+            if distance >= length
+                || [from, bends[0], bends[1], to]
+                    .windows(2)
+                    .any(|s| blocked.iter().any(|r| segment_hits(s[0], s[1], *r)))
+            {
+                continue;
+            }
+            best = Some(Line {
+                from,
+                to,
+                bends: Some(bends),
+                via: None,
+                dashed: false,
+                color,
+            });
+            length = distance;
+        }
+    }
+    best
+}
+
+fn segment_hits(a: Point, b: Point, r: Rect) -> bool {
+    a.x.max(b.x) > r.origin.x
+        && a.x.min(b.x) < r.end().x
+        && a.y.max(b.y) > r.origin.y
+        && a.y.min(b.y) < r.end().y
+}
+
+#[test]
+fn a_citation_goes_around_the_middle_card() {
+    let a = Rect::new(0., 0., 100., 100.);
+    let b = Rect::new(400., 0., 100., 100.);
+    let card = Rect::new(200., -50., 100., 200.);
+    let l = source_line(a, b, [card].into_iter(), gpui::black()).unwrap();
+    let [x, y] = l.bends.unwrap();
+    assert!(x.y == y.y && (x.y < -50. || x.y > 150.));
+    assert!(source_line(a, b, [a].into_iter(), gpui::black()).is_none());
+}
+
+/// A relation from one box to another, leaving and arriving at their edges.
+pub(super) fn link(a: Rect, b: Rect, color: Hsla, dashed: bool) -> Line {
+    Line {
+        from: edge(a, b.center()),
+        to: edge(b, a.center()),
+        color,
+        dashed,
+        via: None,
+        bends: None,
+    }
+}
+
+/// From the side of `a` out to the gap at `gutter`, then straight along it
+/// to the bottom edge of `card` above. Screen units.
+pub(super) fn route(a: Rect, card: Rect, gutter: f32, color: Hsla) -> Line {
+    Line {
+        from: Point::new(a.end().x, a.center().y),
+        to: Point::new(gutter, card.end().y),
+        color,
+        dashed: true,
+        via: Some(gutter),
+        bends: None,
+    }
+}
+
+pub(super) fn lines_element(lines: Vec<Line>) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |b, _, window, _| {
+            for l in &lines {
+                let o = b.origin;
+                let a = point(o.x + px(l.from.x), o.y + px(l.from.y));
+                let e = point(o.x + px(l.to.x), o.y + px(l.to.y));
+                let dx = (l.to.x - l.from.x) * 0.5;
+                let dy = (l.to.y - l.from.y) * 0.5;
+                // Leave along the longer direction, so lines read as calm arcs.
+                let (c1, c2) = if dx.abs() >= dy.abs() {
+                    (point(a.x + px(dx), a.y), point(e.x - px(dx), e.y))
+                } else {
+                    (point(a.x, a.y + px(dy)), point(e.x, e.y - px(dy)))
+                };
+                let mut path = gpui::PathBuilder::stroke(px(1.25));
+                if l.dashed {
+                    path = path.dash_array(&[px(4.), px(4.)]);
+                }
+                path.move_to(a);
+                match l.via {
+                    Some(g) => {
+                        let g = o.x + px(g);
+                        let r = px(10.).min((a.y - e.y).abs() / 2.);
+                        let up = if e.y < a.y { -r } else { r };
+                        path.line_to(point(g - r, a.y));
+                        path.curve_to(point(g, a.y + up), point(g, a.y));
+                        path.line_to(e);
+                    }
+                    None if l.bends.is_some() => {
+                        for v in l.bends.iter().flatten() {
+                            path.line_to(point(o.x + px(v.x), o.y + px(v.y)));
+                        }
+                        path.line_to(e);
+                    }
+                    None => path.cubic_bezier_to(e, c1, c2),
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, l.color);
+                }
+                let r = px(2.5);
+                let mut dot = gpui::PathBuilder::fill();
+                dot.move_to(point(e.x + r, e.y));
+                dot.arc_to(point(r, r), px(0.), false, true, point(e.x - r, e.y));
+                dot.arc_to(point(r, r), px(0.), false, true, point(e.x + r, e.y));
+                if let Ok(path) = dot.build() {
+                    window.paint_path(path, l.color);
+                }
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+/// A product that breaks the question's limit: small, quiet, with the reason.
+fn apart_face(f: &Found, ink: &Ink) -> AnyElement {
+    let p = ink.look.palette;
+    let z = ink.z;
+    let (title, price, pic) = match &f.face {
+        Face::Product {
+            title,
+            price,
+            picture,
+            ..
+        } => (title.clone(), price.clone(), Some(picture)),
+        other => (
+            title_of(other).to_string().into(),
+            SharedString::default(),
+            None,
+        ),
+    };
+    div()
+        .size_full()
+        .px(z.u(12.))
+        .flex()
+        .items_center()
+        .gap(z.u(12.))
+        .children(pic.map(|pic| {
+            div()
+                .flex_none()
+                .size(z.u(60.))
+                .rounded(z.u(10.))
+                .bg(gpui::white())
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(0.85)
+                .child(contain(pic, 60., 60., 0.82, z, &ink.look))
+        }))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(z.u(3.))
+                .child(ink.text(title, 13., 17., 1, p.ink_soft, FontWeight::MEDIUM))
+                .children(
+                    f.breaks
+                        .clone()
+                        .map(|b| ink.text(b, 12., 16., 1, p.ink_faint, FontWeight::NORMAL)),
+                ),
+        )
+        .child(ink.text(price, 15., 20., 1, p.ink_soft, FontWeight::SEMIBOLD))
+        .into_any_element()
+}
+
+impl SearchLayer {
+    /// The Everything map: the subject at the centre, what was found around
+    /// it by meaning, relations drawn. Returns whether anything still moves.
+    fn map(
+        &self,
+        search: &Search,
+        ink: &Ink,
+        at: &dyn Fn(Rect) -> Rect,
+        visible: Rect,
+        kids: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let look = ink.look;
+        let p = look.palette;
+        let z = ink.z;
+        let o = self.origin;
+        let mut fading = self.looking;
+        let fr = self.frame;
+        let placed = map_places(o, fr, self.found.iter().map(|(f, _)| f));
+        let subject = subject_rect(fr).translated(o);
+        let px_rect = |r: Rect| {
+            let s = at(r);
+            (px(s.origin.x), px(s.origin.y), px(s.size.x), px(s.size.y))
+        };
+
+        // Each gathering's name sits above its first result, with how many
+        // were found and how many continue past the view.
+        let mut groups: Vec<(Topic, Rect, usize, usize)> = Vec::new();
+        for s in &placed {
+            match groups.iter_mut().find(|g| g.0 == s.topic) {
+                Some(g) => {
+                    g.2 += 1;
+                    if s.more {
+                        g.3 += 1;
+                    } else if g.1.size.x == 0. {
+                        g.1 = s.rect;
+                    }
+                }
+                None => groups.push((
+                    s.topic,
+                    if s.more {
+                        Rect::new(0., 0., 0., 0.)
+                    } else {
+                        s.rect
+                    },
+                    1,
+                    usize::from(s.more),
+                )),
+            }
+        }
+        let column = |t: Topic| {
+            let (x, w) = columns(fr)[column_of(fr, t)];
+            (o.x + x, w)
+        };
+
+        // Relations: sides of an argument, and results to the cards pulled
+        // out of them. Each line joins two edges, or is not drawn.
+        let mut lines = Vec::new();
+        let rect_of: HashMap<u64, Rect> = placed
+            .iter()
+            .filter(|s| !s.more)
+            .map(|s| (self.found[s.i].0.id, s.rect))
+            .collect();
+        let mut versus = Vec::new();
+        for s in &placed {
+            let f = &self.found[s.i].0;
+            if s.topic == Topic::Disagree && !s.more {
+                for other in &f.related {
+                    // Two sides stacked one under the other meet in the gap.
+                    if let Some(b) = rect_of.get(other)
+                        && *other > f.id
+                        && (b.origin.y - s.rect.end().y).abs() < 30.
+                    {
+                        let mid = (s.rect.end().y + b.origin.y) / 2.;
+                        versus.push(Rect::new(s.rect.center().x - 34., mid - 11., 68., 22.));
+                    }
+                }
+            }
+            if let Some(card) = self.pulled.get(&f.id) {
+                let color = p.accent.opacity(0.6);
+                if card.end().y < s.rect.origin.y && !s.more {
+                    // Out to the gap beside the column, then up, so the line
+                    // never runs over another result.
+                    let (x, w) = columns(fr)[column_of(fr, s.topic)];
+                    let gutter = at(Rect::new(o.x + x + w + GAP / 2., 0., 0., 0.)).origin.x;
+                    lines.push(route(at(s.rect), at(*card), gutter, color));
+                } else {
+                    lines.push(link(at(s.rect), at(*card), color, true));
+                }
+            }
+        }
+        kids.push(lines_element(lines));
+        let versus_kids: Vec<AnyElement> = versus
+            .into_iter()
+            .map(|r| {
+                let (x, y, w, h) = px_rect(r);
+                div()
+                    .absolute()
+                    .left(x)
+                    .top(y)
+                    .w(w)
+                    .h(h)
+                    .rounded_full()
+                    .bg(if look.is_dark() { p.raised } else { p.surface })
+                    .border_1()
+                    .border_color(p.line)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(ink.text("versus", 11., 14., 1, p.ink_faint, FontWeight::MEDIUM))
+                    .into_any_element()
+            })
+            .collect();
+
+        let mut more_total = 0;
+        for (t, first, n, more) in &groups {
+            more_total += more;
+            if first.size.x == 0. {
+                continue;
+            }
+            let (x0, w0) = column(*t);
+            let (x, y, w, _) = px_rect(Rect::new(x0, first.origin.y - LABEL, w0, 24.));
+            let reveal = Rect::new(o.x + fr.w + 40., o.y, MORE_W + 64., fr.h);
+            kids.push(
+                div()
+                    .absolute()
+                    .left(x)
+                    .top(y)
+                    .w(w)
+                    .flex()
+                    .items_center()
+                    .gap(z.u(8.))
+                    .child(ink.text(t.name(), 14., 20., 1, p.ink, FontWeight::SEMIBOLD))
+                    .child(ink.text(n.to_string(), 13., 20., 1, p.ink_faint, FontWeight::MEDIUM))
+                    .child(div().flex_1())
+                    .when(*more > 0, |el| {
+                        el.child(
+                            div()
+                                .id(("more", *t as u8 as u64))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Reveal(reveal))))
+                                .child(ink.text(
+                                    format!("{more} more →"),
+                                    12.5,
+                                    20.,
+                                    1,
+                                    p.accent_ink,
+                                    FontWeight::MEDIUM,
+                                )),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        if more_total > 0 {
+            let (x, y, w, _) = px_rect(Rect::new(
+                o.x + fr.w + 72.,
+                o.y + LABEL - LABEL,
+                MORE_W,
+                24.,
+            ));
+            kids.push(
+                div()
+                    .absolute()
+                    .left(x)
+                    .top(y)
+                    .w(w)
+                    .flex()
+                    .items_center()
+                    .gap(z.u(8.))
+                    .child(ink.text("More", 14., 20., 1, p.ink, FontWeight::SEMIBOLD))
+                    .child(ink.text(
+                        more_total.to_string(),
+                        13.,
+                        20.,
+                        1,
+                        p.ink_faint,
+                        FontWeight::MEDIUM,
+                    ))
+                    .into_any_element(),
+            );
+        }
+
+        // The subject itself.
+        {
+            let t = self
+                .about_at
+                .map_or(1., |a| (a.elapsed().as_secs_f32() / FADE).min(1.));
+            fading |= t < 1.;
+            let (x, y, w, h) = px_rect(subject);
+            let count = self.found.len();
+            let status: SharedString = if self.looking {
+                if count == 0 {
+                    "Looking".into()
+                } else {
+                    format!("{count} found so far").into()
+                }
+            } else {
+                format!("{count} found").into()
+            };
+            let breath = (self.started_ms() as f32 / 900.).sin() * 0.5 + 0.5;
+            let eyebrow = div()
+                .flex()
+                .items_center()
+                .gap(z.u(8.))
+                .child(ink.text(
+                    "EVERYTHING",
+                    11.,
+                    14.,
+                    1,
+                    p.accent_ink,
+                    FontWeight::SEMIBOLD,
+                ))
+                .child(div().size(z.u(4.)).rounded_full().bg(if self.looking {
+                    p.accent.opacity(0.35 + 0.65 * breath)
+                } else {
+                    p.ink_faint.opacity(0.5)
+                }))
+                .child(ink.text(status, 11., 14., 1, p.ink_faint, FontWeight::MEDIUM));
+            let body =
+                match &search.about {
+                    Some(a) => div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .children(a.picture.as_ref().map(|pic| {
+                            picture(pic, z.u(subject.size.x), z.u(150.), z.u(0.), &look)
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .p(z.u(22.))
+                                .flex()
+                                .flex_col()
+                                .gap(z.u(8.))
+                                .child(eyebrow)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .child(ink.text(
+                                            a.name.clone(),
+                                            26.,
+                                            32.,
+                                            1,
+                                            p.ink,
+                                            FontWeight::SEMIBOLD,
+                                        ))
+                                        .child(ink.text(
+                                            format!("{} · you searched “{}”", a.kind, search.query),
+                                            12.,
+                                            16.,
+                                            1,
+                                            p.ink_faint,
+                                            FontWeight::NORMAL,
+                                        )),
+                                )
+                                .child(ink.text(
+                                    a.text.clone(),
+                                    13.5,
+                                    20.,
+                                    3,
+                                    p.ink_soft,
+                                    FontWeight::NORMAL,
+                                ))
+                                .child(div().flex_1())
+                                .when(!a.figures.is_empty(), |el| {
+                                    el.child(figures(&a.figures, ink, 15.))
+                                }),
+                        )
+                        .into_any_element(),
+                    None => div()
+                        .size_full()
+                        .p(z.u(24.))
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .gap(z.u(10.))
+                        .child(eyebrow)
+                        .child(ink.text(
+                            search.query.clone(),
+                            30.,
+                            36.,
+                            2,
+                            p.ink,
+                            FontWeight::SEMIBOLD,
+                        ))
+                        .child(ink.text(
+                            "No single subject. What was found is arranged around the question.",
+                            14.,
+                            20.,
+                            2,
+                            p.ink_soft,
+                            FontWeight::NORMAL,
+                        ))
+                        .child(div().flex_1())
+                        .child(ink.text(
+                            gatherings(&groups),
+                            12.5,
+                            18.,
+                            2,
+                            p.ink_faint,
+                            FontWeight::NORMAL,
+                        ))
+                        .into_any_element(),
+                };
+            kids.push(
+                div()
+                    .absolute()
+                    .left(x)
+                    .top(y)
+                    .w(w)
+                    .h(h)
+                    .opacity(t)
+                    .rounded(z.u(22.))
+                    .bg(if look.is_dark() { p.raised } else { p.surface })
+                    .border_1()
+                    .border_color(p.line)
+                    .shadow(look.depth(Elevation::Lifted))
+                    .overflow_hidden()
+                    .child(body)
+                    .into_any_element(),
+            );
+        }
+
+        let mut disagree = 0usize;
+        for Spot {
+            i,
+            rect: slot,
+            topic,
+            more,
+        } in placed
+        {
+            if topic == Topic::Disagree {
+                disagree += 1;
+            }
+            if !visible.overlaps(slot) {
+                continue;
+            }
+            let (f, arrived) = &self.found[i];
+            let mut f = f.clone();
+            f.icon = f.icon.map(|icon| self.icons.tune(icon, look.is_dark()));
+            let t = (arrived.elapsed().as_secs_f32() / FADE).min(1.);
+            let t = 1. - (1. - t).powi(3);
+            fading |= t < 1.;
+            let (x, y, w, h) = px_rect(slot);
+            let id = f.id;
+            let url = f.url.clone();
+            let title = title_of(&f.face).to_string();
+            let lit = self.hovered == Some(id);
+            let kept = self.pulled.contains_key(&id);
+            let boxed = !more
+                && (matches!(topic, Topic::Disagree)
+                    || (topic == Topic::Sources && f.weight >= 0.7));
+            let (url2, title2) = (url.clone(), title.clone());
+            let keep = (lit && !kept).then(|| {
+                div()
+                    .id(("keep", id))
+                    .role(gpui::Role::Button)
+                    .aria_label("Keep on the canvas")
+                    .absolute()
+                    .top(z.u(8.))
+                    .right(z.u(8.))
+                    .h(px(24.))
+                    .px(px(9.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(12.))
+                    .bg(p.solid)
+                    .text_color(p.on_solid)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .shadow(look.depth(Elevation::Lifted))
+                    .child("Keep")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(Chosen {
+                            id,
+                            url: url2.clone(),
+                            title: title2.clone(),
+                            keep: true,
+                        });
+                    }))
+            });
+            kids.push(
+                div()
+                    .id(("found", id))
+                    .role(gpui::Role::Link)
+                    .aria_label(SharedString::from(title.clone()))
+                    .absolute()
+                    .left(x)
+                    .top(y + z.u(10. * (1. - t)))
+                    .w(w)
+                    .h(h)
+                    .opacity(t)
+                    .cursor_pointer()
+                    .rounded(z.u(if topic == Topic::Pictures { 10. } else { 14. }))
+                    .when(boxed, |el| {
+                        el.bg(p.surface)
+                            .border_1()
+                            .border_color(if lit { p.line_strong } else { p.line })
+                            .shadow(look.depth(if lit {
+                                Elevation::Lifted
+                            } else {
+                                Elevation::Rest
+                            }))
+                    })
+                    .when(!boxed && topic != Topic::Pictures, |el| {
+                        el.bg(if lit { p.hover } else { p.ground })
+                    })
+                    .when(kept, |el| el.border_1().border_color(p.accent.opacity(0.6)))
+                    .on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                        let next = on.then_some(id);
+                        if this.hovered != next && (*on || this.hovered == Some(id)) {
+                            this.hovered = next;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(Chosen {
+                            id,
+                            url: url.clone(),
+                            title: title.clone(),
+                            keep: false,
+                        });
+                    }))
+                    .child(if more {
+                        row_face(&f, ink, lit)
+                    } else {
+                        map_face(&f, ink, lit, topic, disagree, (slot.size.x, slot.size.y))
+                    })
+                    .children(keep)
+                    .into_any_element(),
+            );
+        }
+        kids.extend(versus_kids);
+        fading
+    }
+}
+
+/// "People 5 · Pictures 7 · …", for the question when there is no subject.
+fn gatherings(groups: &[(Topic, Rect, usize, usize)]) -> String {
+    groups
+        .iter()
+        .map(|(t, _, n, _)| format!("{} {n}", t.name()))
+        .collect::<Vec<_>>()
+        .join("  ·  ")
+}
+
+/// A result past the first view: one quiet row, picture first if it has one.
+fn row_face(f: &Found, ink: &Ink, lit: bool) -> AnyElement {
+    let look = ink.look;
+    let p = look.palette;
+    let z = ink.z;
+    let pic = match &f.face {
+        Face::Image { picture, .. } | Face::Video { picture, .. } => Some(picture.clone()),
+        Face::Person {
+            picture: Some(pic), ..
+        } => Some(pic.clone()),
+        _ => f.picture.clone(),
+    };
+    let round = matches!(f.face, Face::Person { .. });
+    div()
+        .size_full()
+        .p(z.u(8.))
+        .flex()
+        .items_center()
+        .gap(z.u(12.))
+        .children(pic.map(|pic| {
+            picture(
+                &pic,
+                z.u(68.),
+                z.u(68.),
+                z.u(if round { 34. } else { 8. }),
+                &look,
+            )
+        }))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(z.u(3.))
+                .child(source(f, ink, None))
+                .child(ink.text(
+                    title_of(&f.face).to_string(),
+                    13.5,
+                    18.,
+                    2,
+                    if lit { p.accent_ink } else { p.ink },
+                    FontWeight::SEMIBOLD,
+                )),
+        )
+        .into_any_element()
+}
+
+/// How a result looks on the map: only what carries weight gets a surface.
+fn map_face(
+    f: &Found,
+    ink: &Ink,
+    lit: bool,
+    topic: Topic,
+    nth: usize,
+    (w, h): (f32, f32),
+) -> AnyElement {
+    let look = ink.look;
+    let p = look.palette;
+    let z = ink.z;
+    let title_color = if lit { p.accent_ink } else { p.ink };
+    let heavy = f.weight >= 0.7;
+    let text_of = |face: &Face| -> SharedString {
+        match face {
+            Face::Web { text, .. } | Face::Paper { text, .. } => text.clone(),
+            Face::Discussion { quote, .. } => quote.clone(),
+            Face::Person { role, .. } => role.clone(),
+            Face::Company { line, .. } => line.clone(),
+            _ => SharedString::default(),
+        }
+    };
+    match (topic, &f.face) {
+        (Topic::Pictures, face) => {
+            let pic = match face {
+                Face::Image { picture, .. } => Some(picture.clone()),
+                _ => f.picture.clone(),
+            };
+            div()
+                .size_full()
+                .rounded(z.u(10.))
+                .overflow_hidden()
+                .children(pic.map(|pic| picture(&pic, z.u(w), z.u(h), z.u(10.), &look)))
+                .into_any_element()
+        }
+        (
+            Topic::People,
+            Face::Person {
+                name,
+                role,
+                place,
+                picture: pic,
+            },
+        ) => {
+            let s = if heavy { 64. } else { 40. };
+            div()
+                .size_full()
+                .px(z.u(10.))
+                .flex()
+                .items_center()
+                .gap(z.u(12.))
+                .child(match pic {
+                    Some(pic) => picture(pic, z.u(s), z.u(s), z.u(s / 2.), &look),
+                    None => div()
+                        .size(z.u(s))
+                        .rounded_full()
+                        .bg(p.accent_soft)
+                        .into_any_element(),
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(z.u(1.))
+                        .child(ink.text(
+                            name.clone(),
+                            if heavy { 16. } else { 14. },
+                            20.,
+                            1,
+                            title_color,
+                            FontWeight::SEMIBOLD,
+                        ))
+                        .child(ink.text(
+                            role.clone(),
+                            12.,
+                            16.,
+                            if heavy { 2 } else { 1 },
+                            p.ink_soft,
+                            FontWeight::NORMAL,
+                        ))
+                        .when(heavy, |el| {
+                            el.child(ink.text(
+                                place.clone(),
+                                11.,
+                                14.,
+                                1,
+                                p.ink_faint,
+                                FontWeight::NORMAL,
+                            ))
+                        }),
+                )
+                .into_any_element()
+        }
+        (
+            Topic::Watch,
+            Face::Video {
+                title,
+                channel,
+                length,
+                picture: pic,
+            },
+        ) => div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(z.u(8.))
+            .child(
+                div()
+                    .relative()
+                    .rounded(z.u(10.))
+                    .overflow_hidden()
+                    .child(picture(pic, z.u(w), z.u(w * 9. / 16.), z.u(10.), &look))
+                    .child(
+                        div()
+                            .absolute()
+                            .right(z.u(6.))
+                            .bottom(z.u(6.))
+                            .px(z.u(5.))
+                            .rounded(z.u(4.))
+                            .bg(gpui::black().opacity(0.72))
+                            .child(ink.text(
+                                length.clone(),
+                                10.,
+                                14.,
+                                1,
+                                gpui::white(),
+                                FontWeight::SEMIBOLD,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .px(z.u(2.))
+                    .flex()
+                    .flex_col()
+                    .gap(z.u(2.))
+                    .child(ink.text(title.clone(), 13., 17., 2, title_color, FontWeight::MEDIUM))
+                    .child(ink.text(
+                        channel.clone(),
+                        11.,
+                        14.,
+                        1,
+                        p.ink_faint,
+                        FontWeight::NORMAL,
+                    )),
+            )
+            .into_any_element(),
+        (Topic::Disagree, face) => {
+            let tone = if nth % 2 == 1 { p.accent } else { p.warning };
+            div()
+                .size_full()
+                .p(z.u(14.))
+                .flex()
+                .flex_col()
+                .gap(z.u(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(z.u(6.))
+                        .child(div().size(z.u(7.)).rounded_full().bg(tone))
+                        .child(
+                            ink.text(
+                                f.stance
+                                    .clone()
+                                    .unwrap_or_else(|| title_of(face).to_string().into()),
+                                13.,
+                                17.,
+                                1,
+                                p.ink,
+                                FontWeight::SEMIBOLD,
+                            ),
+                        ),
+                )
+                .child(ink.text(text_of(face), 12.5, 18., 2, p.ink_soft, FontWeight::NORMAL))
+                .child(div().flex_1())
+                .child(source(f, ink, None))
+                .into_any_element()
+        }
+        (Topic::Discussions, face) => {
+            let replies = match face {
+                Face::Discussion { replies, .. } => Some(format!("{replies} replies").into()),
+                _ => None,
+            };
+            div()
+                .size_full()
+                .py(z.u(6.))
+                .pl(z.u(14.))
+                .pr(z.u(8.))
+                .border_l_2()
+                .border_color(p.line_strong)
+                .flex()
+                .flex_col()
+                .gap(z.u(5.))
+                .child(source(f, ink, replies))
+                .child(ink.text(
+                    title_of(face).to_string(),
+                    13.,
+                    17.,
+                    1,
+                    title_color,
+                    FontWeight::SEMIBOLD,
+                ))
+                .child(ink.text(
+                    format!("“{}”", text_of(face)),
+                    12.5,
+                    18.,
+                    3,
+                    p.ink_soft,
+                    FontWeight::NORMAL,
+                ))
+                .into_any_element()
+        }
+        (_, face) => {
+            if heavy {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .children(
+                        f.picture
+                            .as_ref()
+                            .map(|pic| picture(pic, z.u(w), z.u(140.), z.u(0.), &look)),
+                    )
+                    .child(
+                        div()
+                            .p(z.u(16.))
+                            .flex()
+                            .flex_col()
+                            .gap(z.u(6.))
+                            .child(source(f, ink, None))
+                            .child(ink.text(
+                                title_of(face).to_string(),
+                                18.,
+                                24.,
+                                2,
+                                title_color,
+                                FontWeight::SEMIBOLD,
+                            ))
+                            .child(ink.text(
+                                text_of(face),
+                                13.,
+                                19.,
+                                3,
+                                p.ink_soft,
+                                FontWeight::NORMAL,
+                            )),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .size_full()
+                    .p(z.u(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(z.u(4.))
+                    .child(source(f, ink, None))
+                    .child(ink.text(
+                        title_of(face).to_string(),
+                        14.5,
+                        19.,
+                        2,
+                        title_color,
+                        FontWeight::SEMIBOLD,
+                    ))
+                    .child(ink.text(text_of(face), 12., 17., 1, p.ink_faint, FontWeight::NORMAL))
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+impl SearchLayer {
+    fn started_ms(&self) -> u128 {
+        self.found
+            .first()
+            .map(|(_, a)| a.elapsed().as_millis())
+            .or_else(|| self.about_at.map(|a| a.elapsed().as_millis()))
+            .unwrap_or(0)
+    }
+}
+
+fn title_of(face: &Face) -> &str {
+    match face {
+        Face::Web { title, .. }
+        | Face::Product { title, .. }
+        | Face::Paper { title, .. }
+        | Face::Video { title, .. }
+        | Face::Discussion { title, .. }
+        | Face::News { title, .. }
+        | Face::Image { title, .. } => title,
+        Face::Person { name, .. } | Face::Company { name, .. } | Face::Quote { name, .. } => name,
+    }
+}
+
+/// The site a result comes from: its icon and name.
+fn source(f: &Found, ink: &Ink, extra: Option<SharedString>) -> AnyElement {
+    let z = ink.z;
+    let p = ink.look.palette;
+    div()
+        .flex()
+        .items_center()
+        .gap(z.u(6.))
+        .min_w_0()
+        .child(match &f.icon {
+            Some(icon) => gpui::img(icon.clone())
+                .size(z.u(14.))
+                .rounded(z.u(3.))
+                .into_any_element(),
+            None => div()
+                .size(z.u(14.))
+                .rounded(z.u(4.))
+                .bg(p.sunken)
+                .into_any_element(),
+        })
+        .child(ink.text(f.site.clone(), 12., 16., 1, p.ink_soft, FontWeight::MEDIUM))
+        .children(extra.map(|e| {
+            ink.text(
+                format!("· {e}"),
+                12.,
+                16.,
+                1,
+                p.ink_faint,
+                FontWeight::NORMAL,
+            )
+        }))
+        .into_any_element()
+}
+
+fn stars(rating: f32, count: u32, ink: &Ink) -> AnyElement {
+    let p = ink.look.palette;
+    let z = ink.z;
+    let full = rating.round().clamp(0., 5.) as usize;
+    div()
+        .flex()
+        .items_center()
+        .gap(z.u(5.))
+        .child(ink.text(
+            format!("{}{}", "★".repeat(full), "☆".repeat(5 - full)),
+            11.,
+            14.,
+            1,
+            p.warning,
+            FontWeight::NORMAL,
+        ))
+        .child(ink.text(
+            format!("{rating:.1} · {count}"),
+            11.,
+            14.,
+            1,
+            p.ink_faint,
+            FontWeight::NORMAL,
+        ))
+        .into_any_element()
+}
+
+fn figures(list: &[Figure], ink: &Ink, size: f32) -> AnyElement {
+    let p = ink.look.palette;
+    let z = ink.z;
+    div()
+        .flex()
+        .gap(z.u(size * 1.6))
+        .children(list.iter().map(|(name, value)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(z.u(2.))
+                .min_w_0()
+                .child(ink.text(name.clone(), 11., 14., 1, p.ink_faint, FontWeight::MEDIUM))
+                .child(ink.text(
+                    value.clone(),
+                    size,
+                    size * 1.25,
+                    1,
+                    p.ink,
+                    FontWeight::SEMIBOLD,
+                ))
+        }))
+        .into_any_element()
+}
+
+fn change(c: f32, ink: &Ink, size: f32) -> AnyElement {
+    let p = ink.look.palette;
+    let color = if c >= 0. { p.positive } else { p.danger };
+    ink.text(
+        format!("{}{:.2}%", if c >= 0. { "▲ " } else { "▼ " }, c.abs()),
+        size,
+        size * 1.3,
+        1,
+        color,
+        FontWeight::SEMIBOLD,
+    )
+}
+
+fn about_face(a: &About, ink: &Ink) -> AnyElement {
+    let p = ink.look.palette;
+    let z = ink.z;
+    div()
+        .size_full()
+        .rounded(z.u(16.))
+        .bg(p.surface)
+        .border_1()
+        .border_color(p.line)
+        .shadow(ink.look.depth(Elevation::Rest))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .children(
+            a.picture
+                .as_ref()
+                .map(|pic| picture(pic, z.u(400.), z.u(120.), z.u(0.), &ink.look)),
+        )
+        .child(
+            div()
+                .p(z.u(18.))
+                .flex()
+                .flex_col()
+                .gap(z.u(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(z.u(2.))
+                        .child(ink.text(a.name.clone(), 20., 25., 1, p.ink, FontWeight::SEMIBOLD))
+                        .child(ink.text(
+                            a.kind.clone(),
+                            12.,
+                            16.,
+                            1,
+                            p.ink_faint,
+                            FontWeight::MEDIUM,
+                        )),
+                )
+                .child(ink.text(a.text.clone(), 13., 19., 3, p.ink_soft, FontWeight::NORMAL))
+                .when(!a.figures.is_empty(), |el| {
+                    el.child(div().pt(z.u(4.)).child(figures(&a.figures, ink, 14.)))
+                }),
+        )
+        .into_any_element()
+}
+
+fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
+    let look = ink.look;
+    let p = look.palette;
+    let z = ink.z;
+    let title_color = if lit { p.accent_ink } else { p.ink };
+    match &f.face {
+        Face::Web { title, text } => div()
+            .size_full()
+            .p(z.u(16.))
+            .flex()
+            .flex_col()
+            .gap(z.u(6.))
+            .child(source(f, ink, None))
+            .child(ink.text(
+                title.clone(),
+                16.,
+                21.,
+                1,
+                title_color,
+                FontWeight::SEMIBOLD,
+            ))
+            .child(ink.text(text.clone(), 13., 19., 2, p.ink_soft, FontWeight::NORMAL))
+            .into_any_element(),
+        Face::Product {
+            title,
+            price,
+            was,
+            rating,
+            picture: pic,
+            offers,
+        } => {
+            // Product photos come on white; in dark they keep a pale plate.
+            let (well, well_pad, well_round) = if look.is_dark() {
+                (gpui::white(), 8., 10.)
+            } else {
+                (gpui::white(), 0., 0.)
+            };
+            let well: Hsla = well;
+            if lead {
+                div()
+                    .size_full()
+                    .flex()
+                    .child(
+                        div().w(z.u(420.)).h_full().p(z.u(well_pad)).child(
+                            div()
+                                .size_full()
+                                .rounded(z.u(well_round))
+                                .bg(well)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(contain(pic, 420., 312., 0.8, z, &look)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .p(z.u(28.))
+                            .flex()
+                            .flex_col()
+                            .gap(z.u(10.))
+                            .child(ink.text(
+                                "BEST MATCH",
+                                11.,
+                                14.,
+                                1,
+                                p.accent_ink,
+                                FontWeight::SEMIBOLD,
+                            ))
+                            .child(ink.text(
+                                title.clone(),
+                                22.,
+                                28.,
+                                2,
+                                title_color,
+                                FontWeight::SEMIBOLD,
+                            ))
+                            .children(rating.map(|(r, n)| stars(r, n, ink)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap(z.u(10.))
+                                    .child(ink.text(
+                                        price.clone(),
+                                        30.,
+                                        36.,
+                                        1,
+                                        p.ink,
+                                        FontWeight::BOLD,
+                                    ))
+                                    .children(was.clone().map(|w| {
+                                        ink.text(w, 15., 20., 1, p.ink_faint, FontWeight::NORMAL)
+                                    })),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .border_t_1()
+                                    .border_color(p.line)
+                                    .children({
+                                        // Shops within the limit first; the
+                                        // rest stay, quietly, with why.
+                                        let over = |price: &SharedString| {
+                                            f.cap.zip(amount(price)).is_some_and(|(c, v)| v > c)
+                                        };
+                                        let mut list: Vec<_> = offers.iter().take(3).collect();
+                                        list.sort_by_key(|(_, price)| over(price));
+                                        list.into_iter().map(move |(store, price)| {
+                                            let out = over(price);
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(z.u(8.))
+                                                .py(z.u(7.))
+                                                .border_b_1()
+                                                .border_color(p.line)
+                                                .child(div().flex_1().child(ink.text(
+                                                    store.clone(),
+                                                    13.,
+                                                    17.,
+                                                    1,
+                                                    if out { p.ink_faint } else { p.ink_soft },
+                                                    FontWeight::NORMAL,
+                                                )))
+                                                .when(out, |el| {
+                                                    el.child(ink.text(
+                                                        "over your limit",
+                                                        11.5,
+                                                        17.,
+                                                        1,
+                                                        p.ink_faint,
+                                                        FontWeight::NORMAL,
+                                                    ))
+                                                })
+                                                .child(ink.text(
+                                                    price.clone(),
+                                                    13.,
+                                                    17.,
+                                                    1,
+                                                    if out { p.ink_faint } else { p.ink },
+                                                    if out {
+                                                        FontWeight::NORMAL
+                                                    } else {
+                                                        FontWeight::SEMIBOLD
+                                                    },
+                                                ))
+                                        })
+                                    }),
+                            ),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div().h(z.u(176.)).p(z.u(well_pad)).child(
+                            div()
+                                .size_full()
+                                .rounded(z.u(well_round))
+                                .bg(well)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(contain(pic, 196., 176., 0.78, z, &look)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .p(z.u(12.))
+                            .flex()
+                            .flex_col()
+                            .gap(z.u(4.))
+                            .child(ink.text(
+                                title.clone(),
+                                13.,
+                                17.,
+                                2,
+                                title_color,
+                                FontWeight::MEDIUM,
+                            ))
+                            .children(rating.map(|(r, n)| stars(r, n, ink)))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_baseline()
+                                            .gap(z.u(6.))
+                                            .child(ink.text(
+                                                price.clone(),
+                                                17.,
+                                                21.,
+                                                1,
+                                                p.ink,
+                                                FontWeight::BOLD,
+                                            ))
+                                            .children(was.clone().map(|w| {
+                                                ink.text(
+                                                    w,
+                                                    11.,
+                                                    14.,
+                                                    1,
+                                                    p.ink_faint,
+                                                    FontWeight::NORMAL,
+                                                )
+                                            })),
+                                    )
+                                    .child(ink.text(
+                                        f.site.clone(),
+                                        11.,
+                                        14.,
+                                        1,
+                                        p.ink_faint,
+                                        FontWeight::NORMAL,
+                                    )),
+                            ),
+                    )
+                    .into_any_element()
+            }
+        }
+        Face::Person {
+            name,
+            role,
+            place,
+            picture: pic,
+        } => div()
+            .size_full()
+            .p(z.u(18.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(z.u(10.))
+            .child(match pic {
+                Some(pic) => picture(pic, z.u(104.), z.u(104.), z.u(52.), &look),
+                None => initials(name, z, &look),
+            })
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(z.u(3.))
+                    .child(ink.text(name.clone(), 16., 21., 1, title_color, FontWeight::SEMIBOLD))
+                    .child(ink.text(role.clone(), 12., 16., 2, p.ink_soft, FontWeight::NORMAL))
+                    .child(ink.text(place.clone(), 11., 14., 1, p.ink_faint, FontWeight::NORMAL)),
+            )
+            .child(div().flex_1())
+            .child(source(f, ink, None))
+            .into_any_element(),
+        Face::Company {
+            name,
+            line,
+            ticker,
+            figures: list,
+            series,
+        } => div()
+            .size_full()
+            .p(z.u(if lead { 26. } else { 16. }))
+            .flex()
+            .gap(z.u(24.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(z.u(if lead { 10. } else { 6. }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(z.u(10.))
+                            .child(logo(f, name, z.u(if lead { 40. } else { 28. }), &look))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(ink.text(
+                                        name.clone(),
+                                        if lead { 24. } else { 15. },
+                                        if lead { 30. } else { 20. },
+                                        1,
+                                        title_color,
+                                        FontWeight::SEMIBOLD,
+                                    ))
+                                    .children(ticker.clone().map(|t| {
+                                        ink.text(t, 11., 14., 1, p.ink_faint, FontWeight::MEDIUM)
+                                    })),
+                            ),
+                    )
+                    .child(ink.text(line.clone(), 13., 18., 2, p.ink_soft, FontWeight::NORMAL))
+                    .child(div().flex_1())
+                    .child(figures(
+                        &list[..list.len().min(if lead { 4 } else { 2 })],
+                        ink,
+                        if lead { 18. } else { 14. },
+                    )),
+            )
+            .when(lead && !series.is_empty(), |el| {
+                el.child(
+                    div()
+                        .w(z.u(360.))
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .gap(z.u(6.))
+                        .child(ink.text("One year", 11., 14., 1, p.ink_faint, FontWeight::MEDIUM))
+                        .child(div().flex_1().child(spark(series.clone(), p.accent, true))),
+                )
+            })
+            .into_any_element(),
+        Face::Quote {
+            name,
+            ticker,
+            price,
+            change: c,
+            series,
+            figures: list,
+        } => {
+            let color = if *c >= 0. { p.positive } else { p.danger };
+            div()
+                .size_full()
+                .p(z.u(if lead { 26. } else { 14. }))
+                .flex()
+                .flex_col()
+                .gap(z.u(if lead { 8. } else { 4. }))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(z.u(8.))
+                        .child(ink.text(
+                            ticker.clone(),
+                            if lead { 13. } else { 12. },
+                            16.,
+                            1,
+                            p.ink,
+                            FontWeight::BOLD,
+                        ))
+                        .child(ink.text(
+                            name.clone(),
+                            12.,
+                            16.,
+                            1,
+                            p.ink_faint,
+                            FontWeight::NORMAL,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(z.u(10.))
+                        .child(ink.text(
+                            price.clone(),
+                            if lead { 40. } else { 18. },
+                            if lead { 46. } else { 22. },
+                            1,
+                            p.ink,
+                            FontWeight::SEMIBOLD,
+                        ))
+                        .child(change(*c, ink, if lead { 15. } else { 11. })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(z.u(20.))
+                        .child(spark(series.clone(), color, lead)),
+                )
+                .when(lead, |el| {
+                    el.child(
+                        div()
+                            .pt(z.u(12.))
+                            .border_t_1()
+                            .border_color(p.line)
+                            .child(figures(list, ink, 14.)),
+                    )
+                })
+                .into_any_element()
+        }
+        Face::Paper {
+            title,
+            authors,
+            venue,
+            cited,
+            text,
+        } => div()
+            .size_full()
+            .p(z.u(18.))
+            .flex()
+            .gap(z.u(16.))
+            .child(
+                div()
+                    .w(z.u(3.))
+                    .h_full()
+                    .rounded(z.u(2.))
+                    .bg(p.accent.opacity(0.5)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(z.u(5.))
+                    .child(ink.text(
+                        venue.clone(),
+                        11.,
+                        14.,
+                        1,
+                        p.accent_ink,
+                        FontWeight::SEMIBOLD,
+                    ))
+                    .child(ink.text(
+                        title.clone(),
+                        17.,
+                        22.,
+                        2,
+                        title_color,
+                        FontWeight::SEMIBOLD,
+                    ))
+                    .child(ink.text(authors.clone(), 12., 16., 1, p.ink_soft, FontWeight::NORMAL))
+                    .child(ink.text(text.clone(), 12., 17., 2, p.ink_faint, FontWeight::NORMAL)),
+            )
+            .child(
+                div()
+                    .w(z.u(64.))
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .child(ink.text(cited.to_string(), 18., 22., 1, p.ink, FontWeight::SEMIBOLD))
+                    .child(ink.text("cited", 11., 14., 1, p.ink_faint, FontWeight::NORMAL)),
+            )
+            .into_any_element(),
+        Face::Video {
+            title,
+            channel,
+            length,
+            picture: pic,
+        } => div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .relative()
+                    .child(picture(pic, z.u(192.), z.u(108.), z.u(0.), &look))
+                    .child(
+                        div()
+                            .absolute()
+                            .right(z.u(6.))
+                            .bottom(z.u(6.))
+                            .px(z.u(5.))
+                            .rounded(z.u(4.))
+                            .bg(gpui::black().opacity(0.72))
+                            .child(ink.text(
+                                length.clone(),
+                                10.,
+                                14.,
+                                1,
+                                gpui::white(),
+                                FontWeight::SEMIBOLD,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .p(z.u(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(z.u(3.))
+                    .child(ink.text(title.clone(), 12., 16., 2, title_color, FontWeight::MEDIUM))
+                    .child(ink.text(
+                        channel.clone(),
+                        11.,
+                        14.,
+                        1,
+                        p.ink_faint,
+                        FontWeight::NORMAL,
+                    )),
+            )
+            .into_any_element(),
+        Face::Discussion {
+            title,
+            replies,
+            quote,
+        } => div()
+            .size_full()
+            .p(z.u(14.))
+            .flex()
+            .flex_col()
+            .gap(z.u(5.))
+            .child(source(f, ink, Some(format!("{replies} replies").into())))
+            .child(ink.text(
+                title.clone(),
+                13.,
+                18.,
+                1,
+                title_color,
+                FontWeight::SEMIBOLD,
+            ))
+            .child(ink.text(
+                format!("“{quote}”"),
+                12.,
+                17.,
+                1,
+                p.ink_soft,
+                FontWeight::NORMAL,
+            ))
+            .into_any_element(),
+        Face::News {
+            title,
+            age,
+            picture: pic,
+        } => div()
+            .size_full()
+            .p(z.u(14.))
+            .flex()
+            .gap(z.u(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(z.u(6.))
+                    .child(source(f, ink, Some(age.clone())))
+                    .child(ink.text(
+                        title.clone(),
+                        14.,
+                        19.,
+                        3,
+                        title_color,
+                        FontWeight::SEMIBOLD,
+                    )),
+            )
+            .children(
+                pic.as_ref()
+                    .map(|pic| picture(pic, z.u(84.), z.u(84.), z.u(8.), &look)),
+            )
+            .into_any_element(),
+        Face::Image {
+            title,
+            picture: pic,
+        } => {
+            let h = 208. / pic.aspect();
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(z.u(6.))
+                .child(
+                    div()
+                        .rounded(z.u(12.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(if lit {
+                            p.line_strong
+                        } else {
+                            p.line.opacity(0.6)
+                        })
+                        .shadow(look.depth(if lit {
+                            Elevation::Lifted
+                        } else {
+                            Elevation::Flat
+                        }))
+                        .child(picture(pic, z.u(208.), z.u(h), z.u(12.), &look)),
+                )
+                .child(div().px(z.u(2.)).child(ink.text(
+                    if lit { title.clone() } else { f.site.clone() },
+                    11.,
+                    14.,
+                    1,
+                    if lit { p.ink } else { p.ink_faint },
+                    FontWeight::MEDIUM,
+                )))
+                .into_any_element()
+        }
+    }
+}
+
+/// A product picture shown whole, with breathing room, on its well.
+fn contain(pic: &Picture, w: f32, h: f32, fill: f32, z: Z, look: &Look) -> AnyElement {
+    let (bw, bh) = (w * fill, h * fill);
+    let a = pic.aspect();
+    let (iw, ih) = if bw / bh > a {
+        (bh * a, bh)
+    } else {
+        (bw, bw / a)
+    };
+    picture(pic, z.u(iw), z.u(ih), z.u(6.), look)
+}
+
+fn initials(name: &str, z: Z, look: &Look) -> AnyElement {
+    let p = look.palette;
+    let letters: String = name
+        .split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .collect();
+    div()
+        .size(z.u(104.))
+        .rounded_full()
+        .bg(p.accent_soft)
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(z.reads(30.), |el| {
+            el.text_size(z.u(34.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.accent_ink)
+                .child(letters)
+        })
+        .into_any_element()
+}
+
+fn logo(f: &Found, name: &str, size: Pixels, look: &Look) -> AnyElement {
+    let p = look.palette;
+    match &f.icon {
+        Some(icon) => div()
+            .size(size)
+            .rounded(size * 0.24)
+            .bg(p.sunken)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(gpui::img(icon.clone()).size(size * 0.62))
+            .into_any_element(),
+        None => div()
+            .size(size)
+            .rounded(size * 0.24)
+            .bg(p.sunken)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(size * 0.45)
+            .font_weight(FontWeight::BOLD)
+            .text_color(p.ink_soft)
+            .child(name.chars().next().map(String::from).unwrap_or_default())
+            .into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes_follow_the_words() {
+        assert_eq!(
+            Mode::guess("best espresso machine under 500"),
+            Some(Mode::Shopping)
+        );
+        assert_eq!(Mode::guess("aapl stock"), Some(Mode::Finance));
+        assert_eq!(Mode::guess("rust async runtimes"), None);
+    }
+
+    #[test]
+    fn a_result_keeps_its_place_as_others_arrive() {
+        let pic = |w, h| Face::Image {
+            title: "x".into(),
+            picture: Picture {
+                image: None,
+                width: w,
+                height: h,
+            },
+        };
+        let web = Face::Web {
+            title: "a".into(),
+            text: "b".into(),
+        };
+        let person = Face::Person {
+            name: "n".into(),
+            role: "r".into(),
+            place: "p".into(),
+            picture: None,
+        };
+        let found: Vec<Found> = (0..40u32)
+            .map(|i| {
+                let face = match i % 4 {
+                    0 => pic(3 + i, 2),
+                    1 => person.clone(),
+                    _ => web.clone(),
+                };
+                Found::new(i as u64, "", "", None, face).weight(if i % 5 == 0 { 0.9 } else { 0.4 })
+            })
+            .collect();
+        let o = Point::new(0., 0.);
+        for mode in Mode::ALL {
+            let all = if mode == Mode::Everything {
+                map_places(o, Frame::default(), found.iter())
+                    .into_iter()
+                    .map(|s| (s.i, s.rect))
+                    .collect()
+            } else {
+                places(mode, 324., o, found.iter())
+            };
+            for n in 1..found.len() {
+                let early: Vec<(usize, Rect)> = if mode == Mode::Everything {
+                    map_places(o, Frame::default(), found[..n].iter())
+                        .into_iter()
+                        .map(|s| (s.i, s.rect))
+                        .collect()
+                } else {
+                    places(mode, 324., o, found[..n].iter())
+                };
+                assert_eq!(early[..], all[..early.len()], "{mode:?} moved after {n}");
+            }
+            for (i, (_, a)) in all.iter().enumerate() {
+                if mode == Mode::Everything {
+                    assert!(
+                        !a.overlaps(subject_rect(Frame::default())),
+                        "{mode:?} covers the subject"
+                    );
+                }
+                for (_, b) in &all[i + 1..] {
+                    assert!(!a.overlaps(*b), "{mode:?} overlaps");
+                }
+            }
+        }
+        assert_eq!(limit("espresso machine under 300"), Some(300.));
+        assert_eq!(limit("rust async runtimes"), None);
+    }
+}

@@ -576,5 +576,22 @@ function ariaRecordProof(records, nameRecord, charge, cache) {
     }
     finally {clearTimeout(timer);pending=null;}
   }
-  Object.defineProperty(globalThis,NAME,{value:Object.freeze({evidence,invoke}),writable:false,configurable:false});
+  const performanceEntries = Performance.prototype.getEntriesByType;
+  const statusGetter = Object.getOwnPropertyDescriptor(
+    globalThis.PerformanceResourceTiming?.prototype ?? {}, "responseStatus"
+  )?.get;
+  const nameGetter = Object.getOwnPropertyDescriptor(PerformanceEntry.prototype, "name")?.get;
+  const documentUrl = Object.getOwnPropertyDescriptor(Document.prototype, "URL")?.get;
+  function navigationStatus() {
+    if (!statusGetter || !nameGetter || !documentUrl) return "";
+    try {
+      const [entry] = performanceEntries.call(performance, "navigation");
+      if (!entry || nameGetter.call(entry) !== documentUrl.call(document)) return "";
+      const status = statusGetter.call(entry);
+      return Number.isInteger(status) && status >= 100 && status <= 599 ? `,"hs":${status}` : "";
+    } catch (_) {
+      return "";
+    }
+  }
+  Object.defineProperty(globalThis,NAME,{value:Object.freeze({evidence,invoke,navigationStatus}),writable:false,configurable:false});
 })();

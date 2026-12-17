@@ -379,3 +379,54 @@ impl EngineHost {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    #[test]
+    fn sign_in_is_single_use_and_dies_with_the_card_or_navigation() {
+        for case in ["answer", "navigate", "close"] {
+            let token = Arc::new(AtomicBool::new(true));
+            let broker = HttpAuthBroker::new(
+                Rc::new(Cell::new(ItemId::generate())),
+                EventPermit::bound(&token),
+                Sink::new(Arc::new(|_| {})),
+            );
+            let origin = AuthOrigin::new("https", "page.example", None).unwrap();
+            let (admission, _) = broker.session.borrow_mut().admit(
+                &AuthChallenge {
+                    origin: origin.clone(),
+                    proxy: false,
+                    insecure: false,
+                    previous_failures: None,
+                },
+                &MainFrame {
+                    committed: Some(origin),
+                    ..Default::default()
+                },
+                PendingNative {
+                    responder: None,
+                    _timeout: None,
+                },
+            );
+            let Admission::Prompt { prompt, .. } = admission else {
+                panic!()
+            };
+            match case {
+                "navigate" => broker.navigation_started("https://page.example/next"),
+                "close" => broker.cancel(),
+                _ => {}
+            }
+            let answer = || {
+                broker.answer(
+                    prompt.request,
+                    HttpCredentials::new("user".into(), "example".into()),
+                )
+            };
+            assert_eq!(answer(), case == "answer");
+            assert!(!answer());
+        }
+    }
+}

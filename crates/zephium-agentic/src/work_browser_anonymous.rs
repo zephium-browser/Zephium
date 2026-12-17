@@ -201,7 +201,7 @@ impl WorkBrowserAnonymousReadAuthority {
         if self
             .0
             .status
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 (current <= 1).then_some(value)
             })
             .is_err()

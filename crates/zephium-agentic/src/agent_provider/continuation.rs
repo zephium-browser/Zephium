@@ -3563,7 +3563,7 @@ mod tests {
             1,
             json!([
                 {"k":1,"r":"document","o":16},
-                {"k":2,"p":0,"r":"textbox","n":"Leaving from","o":11,"b":at,"v":{"k":"text","value":"Warsaw"}},
+                {"k":2,"p":0,"r":"textbox","n":"Leaving from","o":11,"b":at,"v":{"k":"text","value":"Dublin"}},
                 {"k":3,"p":0,"r":"textbox","n":"Going to","o":11,"b":at,"v":{"k":"text","value":""}},
                 {"k":4,"p":0,"r":"button","n":"Search","o":1,"b":at}
             ]),
@@ -3573,7 +3573,7 @@ mod tests {
             controls["fields"],
             json!([
                 {"ref":"@a3","role":"textbox","name":"Going to","empty":true},
-                {"ref":"@a2","role":"textbox","name":"Leaving from","value":"Warsaw"}
+                {"ref":"@a2","role":"textbox","name":"Leaving from","value":"Dublin"}
             ])
         );
         assert_eq!(controls["choices"], json!([]));
@@ -5699,7 +5699,7 @@ mod tests {
                 assert!(!recall.contains("private value"));
                 assert!(!recall.contains(&format!("capture{generation}-")));
                 let body: serde_json::Value =
-                    serde_json::from_str(recall.lines().last().unwrap()).unwrap();
+                    serde_json::from_str(recall.lines().nth_back(1).unwrap()).unwrap();
                 assert!(body["passages"]
                     .as_array()
                     .unwrap()

@@ -34,73 +34,10 @@ fn production(source: &str) -> Result<(), String> {
         "wikipedia",
         "tokio::spawn",
         "thread::spawn",
-        "#[tauri::command]",
     ] {
         if source.contains(token) {
             return Err(format!(
                 "Work composition acquired forbidden authority/content: {token}"
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn preparation_precedes_attachment(source: &str) -> Result<(), String> {
-    let source = compact(source);
-    let prepared = source
-        .find("let(composition,prepared)=prepare_owned(")
-        .ok_or("desktop lost preparation-before-consumption")?;
-    let attached = source
-        .find("composition.attach(&shell.callback_handle())")
-        .ok_or("desktop lost exact attachment")?;
-    if prepared >= attached {
-        return Err("desktop attachment precedes successful preparation".into());
-    }
-    Ok(())
-}
-
-fn ordinary_navigation_observer(source: &str) -> Result<(), String> {
-    require(
-        source,
-        &[
-            "let request = qualifier::load_request(started, profile)?;",
-            "let profile = wait_for_profile(app, control, started, None)?;",
-            "wait_for_profile(app, control, started, Some(profile))?;",
-            "control::profile_wait_failure(started, Instant::now(), control.admission.cancelled())",
-            ".admission.admit(|| {",
-            "#[cfg(not(feature = \"macos-work-retained-product-probe\"))] let admit = super::admit_trusted_work;",
-            "#[cfg(feature = \"macos-work-retained-product-probe\")] let admit = super::admit_retained_trusted_work;",
-            "let view = admit(app, request)",
-            "Some((view.clone(), false))",
-            "let settled = control.admission.settle(result);",
-            "if state.control.admission.cancel() { request_stop(&state.control); api.prevent_exit();",
-            "let accepted = matches!(state.control.admission.terminal(), Some(Ok(report)) if report.accepted);",
-            "worker.join().is_ok()",
-            "let qualified = accepted && joined && normal_shutdown_clean;",
-            "!owner.terminal_failure.load(Ordering::Acquire)",
-            "qualifier::cancel(view)",
-            "let mut observer = ApplicationObserver::default();",
-        ],
-    )?;
-    for forbidden in [
-        "AgentWorkController::",
-        "MacosWorkComposition::",
-        "NativeWorkComposition::",
-        "WebviewEngine::",
-        "SqliteStore::",
-        "spawn_suspended",
-        "prepare_public_qualification",
-        "shutdown_with_deadline",
-        "set_focus(",
-        "activate(",
-        "process::exit(",
-        "#[tauri::command]",
-        "impl AgentBrowserPort",
-        "ready_for_shutdown",
-    ] {
-        if source.contains(forbidden) {
-            return Err(format!(
-                "navigation observer acquired another owner/authority: {forbidden}"
             ));
         }
     }
@@ -130,10 +67,9 @@ fn inspection_composition(retained: &str, discovery: &str, observer: &str) -> Re
     Ok(())
 }
 
-fn commerce_selection(desktop: &str, composition: &str, retained: &str) -> Result<(), String> {
+fn commerce_selection(composition: &str, retained: &str) -> Result<(), String> {
     // Specialization must inherit the exact debug/isolated/retained entry and
     // public-retention gates, not introduce an independent launcher or runtime.
-    require(desktop, &["macos-work-retained-commerce-probe = [\"macos-work-retained-product-probe\", \"zephium-work-composition/retained-commerce-qualification\"]"])?;
     require(
         composition,
         &["retained-commerce-qualification = [\"retained-product-qualification\"]"],
@@ -171,9 +107,7 @@ pub(crate) fn check(root: &Path) -> Result<(), String> {
     require(&read("crates/zephium-app/src/shell/mod.rs")?, &[
         "let profile = self.work_profile_binding(); if let Some(work) = &mut self.work { work.admit(submission, Some(profile)); }",
     ])?;
-    ordinary_navigation_observer(&read("desktop/src/navigation_probe.rs")?)?;
     commerce_selection(
-        &read("desktop/Cargo.toml")?,
         &read("crates/zephium-work-composition/Cargo.toml")?,
         &read("crates/zephium-work-composition/src/retained_product_qualification.rs")?,
     )?;
@@ -182,20 +116,6 @@ pub(crate) fn check(root: &Path) -> Result<(), String> {
         &read("crates/zephium-work-composition/src/discovery_qualification.rs")?,
         &read("crates/zephium-work-composition/src/navigation_qualification_observer.rs")?,
     )?;
-    require(&read("desktop/Cargo.toml")?, &[
-        "macos-work-navigation-probe = [\"macos-work\", \"zephium-work-composition/navigation-qualification\", \"tauri/custom-protocol\"]",
-    ])?;
-    require(
-        &read("desktop/build.rs")?,
-        &[
-            "env::var_os(\"CARGO_FEATURE_MACOS_WORK_NAVIGATION_PROBE\").is_some()",
-            "navigation_probe_config::validate(",
-        ],
-    )?;
-    require(&read("desktop/src/lib.rs")?, &[
-        "#[cfg(all(feature = \"macos-work-navigation-probe\", any(not(debug_assertions), not(target_os = \"macos\"))))] compile_error!",
-        "#[cfg(all(feature = \"macos-work-navigation-probe\", not(feature = \"macos-work-profile-enrollment\"), target_os = \"macos\"))] navigation_probe::install(app)?;",
-    ])?;
     production(&native)?;
     require(
         &native,
@@ -223,27 +143,6 @@ pub(crate) fn check(root: &Path) -> Result<(), String> {
     {
         return Err("native factory must have one exact take site".into());
     }
-    let desktop = read("desktop/src/work.rs")?;
-    production(&desktop)?;
-    require(
-        &desktop,
-        &[
-            "MacosWorkComposition::new(engine, store)",
-            "pub fn admit_trusted_work(",
-            "pub fn admit_successor_trusted_work(",
-            "if predecessor.is_some() != owner.initial_attached",
-            "composition.attach_successor(&shell.callback_handle(), predecessor)",
-            "owner.composition = Some(composition)",
-            "composition.prepare(request)",
-            "view.admit(prepared)",
-            "Mailbox { prepared, handle: view, }",
-            "AttachmentMailbox { prepared: Box::new(prepared), composition, }",
-            "let prepared = prepare(composition).map_err(PreparationFailure::Contract)?; let composition = slot.take()",
-        ],
-    )?;
-    preparation_precedes_attachment(&desktop)?;
-    require(&read("desktop/src/lib.rs")?, &["#[cfg(feature = \"macos-work\")] mod work;", "#[cfg(feature = \"macos-work\")] if !work::install(app, engine.clone(), store.clone())"])?;
-    require(&read("desktop/Cargo.toml")?, &["macos-work = [\"dep:zephium-work-composition\", \"zephium-work-composition/macos-work\"]", "zephium-work-composition = { workspace = true, optional = true }"])?;
     let manifest = read("crates/zephium-work-composition/Cargo.toml")?;
     require(
         &read("crates/zephium-engine/Cargo.toml")?,
@@ -362,23 +261,12 @@ mod tests {
     use super::*;
     #[test]
     fn commerce_selection_cannot_bypass_original_qualification_or_retained_entry() {
-        let desktop = include_str!("../../desktop/Cargo.toml");
         let composition = include_str!("../../crates/zephium-work-composition/Cargo.toml");
         let retained = include_str!(
             "../../crates/zephium-work-composition/src/retained_product_qualification.rs"
         );
-        commerce_selection(desktop, composition, retained).unwrap();
+        commerce_selection(composition, retained).unwrap();
         assert!(commerce_selection(
-            &desktop.replace(
-                "macos-work-retained-commerce-probe = [\"macos-work-retained-product-probe\",",
-                "macos-work-retained-commerce-probe = [\"macos-work-navigation-probe\","
-            ),
-            composition,
-            retained
-        )
-        .is_err());
-        assert!(commerce_selection(
-            desktop,
             &composition.replace(
                 "retained-commerce-qualification = [\"retained-product-qualification\"]",
                 "retained-commerce-qualification = [\"macos-work\"]"
@@ -387,7 +275,6 @@ mod tests {
         )
         .is_err());
         assert!(commerce_selection(
-            desktop,
             composition,
             &retained.replace(
                 "retained_commerce_objective.rs",
@@ -396,7 +283,6 @@ mod tests {
         )
         .is_err());
         assert!(commerce_selection(
-            desktop,
             composition,
             &retained.replace("PATH_PREFIX.into()", "\"/\".into()")
         )
@@ -451,31 +337,6 @@ mod tests {
         .is_err());
     }
     #[test]
-    fn navigation_observer_cannot_bypass_admission_or_ordinary_shutdown() {
-        let source = include_str!("../../desktop/src/navigation_probe.rs");
-        ordinary_navigation_observer(source).unwrap();
-        for boundary in [
-            "let admit = super::admit_trusted_work;",
-            "let admit = super::admit_retained_trusted_work;",
-            "worker.join().is_ok()",
-            "accepted && joined && normal_shutdown_clean",
-            "api.prevent_exit()",
-            ".admit(||",
-            "control.admission.settle(result)",
-            "state.control.admission.cancel()",
-            "state.control.admission.terminal()",
-        ] {
-            assert!(ordinary_navigation_observer(&source.replace(boundary, "removed")).is_err());
-        }
-        for mutation in [
-            "WebviewEngine::new()",
-            "window.set_focus()",
-            "shell.shutdown_with_deadline()",
-        ] {
-            assert!(ordinary_navigation_observer(&format!("{source}\n{mutation}")).is_err());
-        }
-    }
-    #[test]
     fn retained_public_retention_is_excluded_and_shipping_selection_is_stateless() {
         let controller = include_str!("../../crates/zephium-agent-controller/src/work_retained.rs");
         require(
@@ -517,13 +378,11 @@ mod tests {
     }
     #[test]
     fn production_composition_has_no_task_policy_or_probe_authority() {
-        for source in [
-            include_str!("../../crates/zephium-work-composition/src/native.rs"),
-            include_str!("../../desktop/src/work.rs"),
-        ] {
+        for source in [include_str!(
+            "../../crates/zephium-work-composition/src/native.rs"
+        )] {
             production(source).unwrap();
             for mutation in [
-                "#[tauri::command]",
                 "AgentRunPolicy::new()",
                 "SemanticEffectClass::LocalWrite",
                 "println!(secret)",
@@ -536,15 +395,5 @@ mod tests {
     #[test]
     fn actual_composition_identity_feature_and_qualification_gates_are_present() {
         check(&Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap();
-    }
-    #[test]
-    fn attachment_before_validation_is_rejected_by_the_architecture_gate() {
-        let source = include_str!("../../desktop/src/work.rs");
-        preparation_precedes_attachment(source).unwrap();
-        assert!(preparation_precedes_attachment(&format!(
-            "composition.attach(&shell.callback_handle());\n{source}"
-        ))
-        .is_err());
-        assert!(preparation_precedes_attachment("").is_err());
     }
 }

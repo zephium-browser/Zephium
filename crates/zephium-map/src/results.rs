@@ -10,7 +10,7 @@ mod destination;
 mod entity;
 pub(crate) use entity::site_profile;
 
-pub const MAX_RESULTS: usize = 16;
+pub const MAX_RESULTS: usize = 20;
 pub const MAX_SITELINKS: usize = 8;
 pub const MAX_SOCIAL: usize = 10;
 pub const MAX_VIDEO: usize = 8;
@@ -33,7 +33,24 @@ pub struct Image {
     pub source: Url,
     pub destination: Url,
 }
+pub const MAX_RESULT_ICON_CHARS: usize = 16 * 1024;
+
+#[derive(Default, Clone)]
+pub struct ResultBrand {
+    pub site: Option<String>,
+    pub icon: ResultIcon,
+}
+
+#[derive(Default, Debug, PartialEq, Eq, Clone)]
+pub enum ResultIcon {
+    #[default]
+    Missing,
+    Unavailable,
+    Source(std::sync::Arc<Url>),
+}
+
 pub struct Organic {
+    pub brand: ResultBrand,
     pub key: PageKey,
     pub url: Url,
     pub title: String,
@@ -94,6 +111,7 @@ pub struct FirstLayer {
     pub organic: Vec<Organic>,
     pub social: Vec<Profile>,
     pub video: Vec<Link>,
+    pub video_after: Vec<usize>,
     pub images: Vec<Image>,
     pub dropped: DropCounts,
 }
@@ -101,6 +119,8 @@ pub struct FirstLayer {
 pub enum Wall {
     Challenge,
     Consent,
+    LoginRequired,
+    Denied,
     NoResults,
     Unreadable,
 }
@@ -146,7 +166,7 @@ pub(crate) const CHALLENGE: &[&str] = &[
     "press and hold",
 ];
 /// A page that asks for a cookie or privacy choice before any results.
-const CONSENT: &[&str] = &[
+pub(crate) const CONSENT: &[&str] = &[
     "before you continue",
     "accept all",
     "reject all",
@@ -164,6 +184,53 @@ const NO_RESULTS: &[&str] = &[
     "returned no results",
     "not many great matches",
 ];
+
+fn engine_icon(engine: SearchEngine, page: &Url, icon: &Url) -> bool {
+    if matches!(engine, SearchEngine::Google | SearchEngine::Bing) {
+        return icon.scheme() == "data"
+            && icon.fragment().is_none()
+            && icon.query().is_none()
+            && icon.as_str().len() <= MAX_RESULT_ICON_CHARS
+            && [
+                "image/png",
+                "image/jpeg",
+                "image/gif",
+                "image/webp",
+                "image/x-icon",
+                "image/vnd.microsoft.icon",
+            ]
+            .iter()
+            .any(|mime| {
+                icon.path()
+                    .strip_prefix(mime)
+                    .is_some_and(|rest| rest.starts_with(";base64,"))
+            });
+    }
+    if icon.scheme() != "https"
+        || icon.port().is_some()
+        || !icon.username().is_empty()
+        || icon.password().is_some()
+        || icon.fragment().is_some()
+        || icon.as_str().len() > MAX_URL_BYTES
+    {
+        return false;
+    }
+    match (engine, icon.host_str()) {
+        (SearchEngine::Brave, Some("imgs.search.brave.com")) => true,
+        (SearchEngine::DuckDuckGo, Some("icons.duckduckgo.com")) => {
+            icon.query().is_none()
+                && icon
+                    .path()
+                    .strip_prefix("/ip3/")
+                    .and_then(|p| p.strip_suffix(".ico"))
+                    .zip(page.host_str())
+                    .is_some_and(|(icon_host, host)| {
+                        icon_host.trim_start_matches("www.") == host.trim_start_matches("www.")
+                    })
+        }
+        _ => false,
+    }
+}
 
 fn past_site(text: &str, url: &Url) -> Option<String> {
     let host = url.host_str().unwrap_or_default();
@@ -665,11 +732,6 @@ pub fn read_results_with_stats(
             wall: Wall::Unreadable,
         };
     }
-    if doc.body_truncated() {
-        return ResultsRead::Wall {
-            wall: Wall::Unreadable,
-        };
-    }
     let normalized_host = own.trim_end_matches('.').to_ascii_lowercase();
     let rules = Rules {
         engine,
@@ -687,8 +749,12 @@ pub fn read_results_with_stats(
             page.scope(t, previous, next)
         })
         .collect();
+    if let Some(wall) = crate::site::access_wall(doc) {
+        return ResultsRead::Wall { wall };
+    }
     let mut layer = FirstLayer::default();
     let mut first_title = None;
+    let mut positions = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut excluded = vec![false; page.nodes.len()];
     for (pos, title) in titles.iter().enumerate() {
@@ -737,7 +803,17 @@ pub fn read_results_with_stats(
         let sitelinks = page.sitelinks(title, scope, &rules);
         let snippet = page.snippet(title, scope, end).map(|(_, text)| text);
         first_title.get_or_insert(title.at);
+        positions.push(title.at);
+        let mut brand = doc
+            .result_brands
+            .get(&title.at)
+            .cloned()
+            .unwrap_or_default();
+        if matches!(&brand.icon, ResultIcon::Source(icon) if !engine_icon(engine, url, icon)) {
+            brand.icon = ResultIcon::Unavailable;
+        }
         layer.organic.push(Organic {
+            brand,
             key,
             url: url.clone(),
             title: clip(&title.text, TITLE_BYTES),
@@ -749,8 +825,13 @@ pub fn read_results_with_stats(
         });
     }
     page.groups(&mut layer, &rules, first_title.unwrap_or(page.nodes.len()));
-    page.enrich(&mut layer, &rules, query, &excluded);
+    page.enrich(&mut layer, &rules, query, &excluded, &positions);
     if layer.organic.is_empty() {
+        if doc.body_truncated() && layer.images.is_empty() && layer.video.is_empty() {
+            return ResultsRead::Wall {
+                wall: Wall::Unreadable,
+            };
+        }
         for (phrases, wall) in [
             (CHALLENGE, Wall::Challenge),
             (NO_RESULTS, Wall::NoResults),

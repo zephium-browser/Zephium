@@ -4,6 +4,68 @@ use crate::work_runtime::*;
 use std::time::{Duration, Instant};
 use zephium_core::work::{artifact::*, runtime::*, search::*, *};
 
+pub(crate) const SEARCH_CAPACITY: &str =
+    "The search reached its capacity limit before it could be sent";
+
+tokio::task_local! {
+    static WAITING_FOR_SEARCH_SLOT: std::cell::Cell<bool>;
+}
+
+pub(crate) fn search_waiting(waiting: bool) {
+    let _ = WAITING_FOR_SEARCH_SLOT.try_with(|state| state.set(waiting));
+}
+
+pub(crate) async fn until_search_stops<T>(
+    future: impl std::future::Future<Output = Result<T, WorkPublicSearchError>>,
+    stop: impl std::future::Future<Output = WorkError>,
+) -> Result<T, WorkPublicSearchError> {
+    WAITING_FOR_SEARCH_SLOT
+        .scope(std::cell::Cell::new(true), async {
+            tokio::select! {
+                biased;
+                cause = stop => if WAITING_FOR_SEARCH_SLOT.with(std::cell::Cell::get) {
+                    Err(WorkPublicSearchError::NotDispatched(cause))
+                } else {
+                    Err(WorkPublicSearchError::OutcomeUnknown)
+                },
+                result = async { search_waiting(false); future.await } => result,
+            }
+        })
+        .await
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_unsent_searches_refund_at_the_outer_deadline() {
+        for waiting in [false, true] {
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let result = until_search_stops::<()>(
+                async {
+                    search_waiting(waiting);
+                    started.send(()).unwrap();
+                    std::future::pending().await
+                },
+                async {
+                    ready.await.unwrap();
+                    WorkError::Capacity
+                },
+            )
+            .await;
+            assert_eq!(
+                result,
+                Err(if waiting {
+                    WorkPublicSearchError::NotDispatched(WorkError::Capacity)
+                } else {
+                    WorkPublicSearchError::OutcomeUnknown
+                })
+            );
+        }
+    }
+}
+
 /// One provider search outcome before publication. `record` is present only
 /// for a validated, fully attributed success.
 pub(crate) struct WorkSearchOutcome {
@@ -321,7 +383,14 @@ impl WorkAttemptProbe {
                 crate::work_trace::record(format_args!(
                     "work: phase=search refused=not_sent cause={cause:?}"
                 ));
-                failed(WorkUsage::default(), "The search could not be sent")
+                failed(
+                    WorkUsage::default(),
+                    if cause == WorkError::Capacity {
+                        SEARCH_CAPACITY
+                    } else {
+                        "The search could not be sent"
+                    },
+                )
             }
             Err(WorkPublicSearchError::Rejected(usage)) => {
                 failed(usage, "The search gave no usable sources")
@@ -349,12 +418,13 @@ impl WorkAttemptProbe {
                 }
             }
         };
-        tokio::select! {
-            biased;
-            _ = tokio::time::sleep_until(self.deadline().into()) => Err(WorkPublicSearchError::OutcomeUnknown),
-            _ = cancelled => Err(WorkPublicSearchError::OutcomeUnknown),
-            result = future => result,
-        }
+        until_search_stops(future, async {
+            tokio::select! {
+                _ = tokio::time::sleep_until(self.deadline().into()) => WorkError::Capacity,
+                _ = cancelled => WorkError::Shutdown,
+            }
+        })
+        .await
     }
 
     async fn rank_search(

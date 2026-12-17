@@ -472,6 +472,46 @@ fn located_answers(projection: &DecisionObservation) -> Value {
 }
 
 #[test]
+fn consent_emulation_sees_only_offered_names_and_returns_one_bound_reference() {
+    let (_, call, look, _) = admitted_fixture_with_nodes(json!([
+        {"k":1,"r":"document"},
+        {"k":2,"p":0,"r":"paragraph","t":"Private context omitted from this question"},
+        {"k":3,"p":0,"r":"button","n":"Nein danke","o":1,"ak":1,"b":{"x":8,"y":8,"w":90,"h":30}},
+        {"k":4,"p":0,"r":"button","n":"Language","o":1,"ak":1,"b":{"x":98,"y":8,"w":90,"h":30}}
+    ]));
+    let target = look.frames()[0].nodes()[2].reference();
+    let projection =
+        DecisionObservation::try_for_consent(&look, call.account(), &[target]).unwrap();
+    let key = target.model_token().to_string();
+    assert_eq!(
+        projection.request().state(),
+        &json!({"controls":{&key:"Nein danke"}})
+    );
+    assert_eq!(projection.question_count(), 1);
+    let mut body = fixture_answers(projection.request());
+    body["answers"]["refuse_cookies"] = json!({"type":"choice","choice":key,"confidence":1.0,"probabilities":{&key:1.0,"none":0.0}});
+    let response = projection
+        .request()
+        .decode_emulation(
+            &serde_json::to_vec(&body).unwrap(),
+            DecisionUsage::default(),
+        )
+        .unwrap();
+    let mut answers = projection
+        .route(Err(DecisionCallFailure::Unavailable))
+        .unwrap()
+        .finish(Some(response));
+    assert_eq!(
+        answers.take_consent_pick(&look, call.account()).unwrap(),
+        Some(target)
+    );
+    assert_eq!(
+        answers.take_consent_pick(&look, call.account()).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn an_uncertain_read_head_never_reaches_emulation_but_an_unanswered_one_still_does() {
     let (_, _, _, projection) = located_fixture(false);
     let mut output = located_answers(&projection);
@@ -3437,7 +3477,7 @@ fn a_catalog_read_copies_each_found_record_from_inside_it_or_leaves_the_planner(
     nodes.extend(card(
         3,
         "Tower Bridge",
-        "Tower Bridge $349.99 New",
+        "Tower Bridge Earlier price: $399.99 $349.99 New",
         "tower-bridge",
     ));
     nodes.extend(card(9, "Paris", "Paris $79.99", "paris"));

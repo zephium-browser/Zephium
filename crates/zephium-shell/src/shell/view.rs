@@ -1,0 +1,811 @@
+//! Drawing the shell: sidebar, content, top bar, field and switcher.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::StyledImage as _;
+use gpui::{
+    canvas, div, point, px, size, AnyElement, Context, ExternalPaths, FontWeight,
+    InteractiveElement, IntoElement, ModifiersChangedEvent, MouseButton, ParentElement, Render,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea,
+};
+use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
+use zephium_ui::button::{Button, ButtonSize};
+use zephium_ui::look::{radius, space, text, Elevation};
+use zephium_ui::overlay::Tooltip;
+use zephium_ui::style::TextStyled;
+use zephium_ui::{Glyph, IconName};
+
+use super::actions::*;
+use super::board::TOP;
+use super::field::card_icon;
+use super::side::{drag_area, keys};
+use super::{Chrome, Command, Place, Shell, SIDEBAR};
+use crate::model::CardKind;
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut moving = false;
+        for spring in [&mut self.sidebar, &mut self.dock, &mut self.top] {
+            moving |= spring.step();
+        }
+        let working = self.running.as_ref().is_some_and(|r| r.working());
+        if moving || working && !self.look.reduce_motion {
+            window.request_animation_frame();
+        }
+        let look = self.look;
+        let p = look.palette;
+        let viewport = window.viewport_size();
+        let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
+        self.size = (vw, vh);
+        let side_w = SIDEBAR * self.sidebar.value();
+        let (cw, ch) = (vw - side_w, vh);
+        {
+            let mut b = self.board.borrow_mut();
+            b.doc_width = (vw - SIDEBAR * self.sidebar.target()).max(320.);
+            b.center = point(px(side_w + cw / 2.), px(ch / 2.));
+        }
+        let sidebar = self.render_sidebar(window, cx);
+        let mut overlays = Vec::new();
+        let field = self.render_field(cw, ch, window, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        let top = self.render_top(cw, window, cx);
+        let corner = self.render_corner(cx);
+        let caption = (self.chrome == Chrome::Windows).then(|| caption_buttons(window, &look));
+        let switcher = self.render_switcher(cw, ch, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        let question = (self.top.value() > 0.99)
+            .then(|| self.render_question(cw, TOP, cx))
+            .flatten()
+            .map(|(el, b)| {
+                overlays.push(b);
+                el
+            });
+        let grab = self.render_grab(cw, ch, TOP, cx).map(|(el, cuts)| {
+            overlays.extend(cuts);
+            el
+        });
+        let recorder = self
+            .render_recorder(cw, if self.place == Place::Canvas { 0. } else { TOP }, cx)
+            .map(|(el, b)| {
+                overlays.push(b);
+                el
+            });
+        let run = (self.place == Place::Canvas)
+            .then(|| self.render_run(cw, ch, cx))
+            .flatten()
+            .map(|(el, b)| {
+                overlays.push(b);
+                el
+            });
+        let stop = self.render_stop(cw, ch, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        let review = self.render_review(cw, ch, window, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        let panel = self.render_panel(cw, ch, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        let downloads = self.render_downloads(cw, ch, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        let permission = self.render_outside(cw, ch, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        if self.connected.message.is_some() {
+            overlays.push(gpui::Bounds::new(
+                point(px(24.), px(50.)),
+                gpui::size(px(390.), px(38.)),
+            ));
+        }
+        let overlays: Vec<_> = overlays
+            .into_iter()
+            .map(|mut b| {
+                b.origin.x += px(side_w);
+                b
+            })
+            .collect();
+        let pages = self.pages.clone();
+        let frame_end = canvas(
+            move |_, window, cx| {
+                let mut pages = pages.borrow_mut();
+                pages.overlays(&overlays);
+                pages.end_frame(window, cx);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+
+        let shell = cx.entity().downgrade();
+        let content = div()
+            .id("content")
+            .relative()
+            .flex_1()
+            .h_full()
+            .overflow_hidden()
+            .bg(p.ground)
+            .when(side_w > 0.5, |el| el.border_l_1().border_color(p.line))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let at = window.mouse_position();
+                this.drop_files(paths.paths().to_vec(), at, window, cx);
+            }))
+            .child(
+                div()
+                    .id("canvas-layer")
+                    .when(
+                        self.place
+                            .card()
+                            .is_some_and(|id| self.pages.borrow().presented(id)),
+                        |layer| {
+                            layer
+                                .role(gpui::Role::Group)
+                                .a11y_synthetic_children(|tree| {
+                                    tree.parent_node().set_hidden();
+                                })
+                        },
+                    )
+                    .key_context("Canvas")
+                    .size_full()
+                    .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                        if matches!(e.keystroke.key.as_str(), "backspace" | "delete")
+                            && this.place == Place::Canvas
+                        {
+                            this.close_card(window, cx);
+                        }
+                    }))
+                    .child({
+                        // The first card waits until the field has left the middle.
+                        let d = self.dock.value().clamp(0., 1.);
+                        let arriving =
+                            self.place == Place::Canvas && self.dock.target() > 0.5 && d < 1.;
+                        div()
+                            .size_full()
+                            .when(arriving, |el| el.opacity(((d - 0.7) / 0.3).clamp(0., 1.)))
+                            .child(self.canvas.clone())
+                    })
+                    .when(
+                        self.place == Place::Canvas && self.search.read(cx).is_shown(),
+                        |el| el.child(self.search.clone()),
+                    )
+                    .when(
+                        self.place == Place::Canvas && !self.flow_layer.read(cx).is_empty(),
+                        |el| el.child(self.flow_layer.clone()),
+                    )
+                    .when(
+                        self.place == Place::Canvas && !self.answer_layer.read(cx).is_empty(),
+                        |el| el.child(self.answer_layer.clone()),
+                    )
+                    .context_menu(move |menu, _, cx| {
+                        let Some(this) = shell.upgrade() else {
+                            return menu;
+                        };
+                        let (selected, on_canvas) = {
+                            let s = this.read(cx);
+                            let sel = s.canvas.read(cx).selection.ids.clone();
+                            (sel, s.place == Place::Canvas)
+                        };
+                        if !on_canvas {
+                            return menu;
+                        }
+                        let (a, b, c) = (shell.clone(), shell.clone(), shell.clone());
+                        let mut menu = menu.item(PopupMenuItem::new("New note").on_click(
+                            move |_, window, cx| {
+                                let _ = a.update(cx, |this, cx| {
+                                    this.new_note(String::new(), window, cx)
+                                });
+                            },
+                        ));
+                        if selected.len() == 1 {
+                            let id = selected.iter().next().copied().unwrap_or_default();
+                            menu = menu.separator().item(PopupMenuItem::new("Open").on_click(
+                                move |_, window, cx| {
+                                    let _ = b.update(cx, |this, cx| this.open_card(id, window, cx));
+                                },
+                            ));
+                        }
+                        if !selected.is_empty() {
+                            menu = menu.item(PopupMenuItem::new("Remove").on_click(
+                                move |_, window, cx| {
+                                    let _ = c.update(cx, |this, cx| this.close_card(window, cx));
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+            )
+            .children(top)
+            .children(corner)
+            .children(field)
+            .children(caption)
+            .children(switcher)
+            .children(question)
+            .children(grab)
+            .children(recorder)
+            .children(run)
+            .children(stop)
+            .children(review)
+            .children(panel)
+            .children(downloads)
+            .when_some(self.connected.message, |el, message| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(50.))
+                        .left(px(24.))
+                        .bg(p.raised)
+                        .rounded(radius::MD)
+                        .occlude()
+                        .child(Button::new("notice", message).on_click({
+                            let weak = cx.weak_entity();
+                            move |_, cx| {
+                                let _ = weak.update(cx, |s, cx| {
+                                    s.connected.message = None;
+                                    cx.notify()
+                                });
+                            }
+                        })),
+                )
+            })
+            .children(permission)
+            .child(frame_end);
+
+        div()
+            .id("shell")
+            .key_context("Shell")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .bg(p.chrome)
+            .font_family(zephium_ui::look::text::FAMILY)
+            .text_color(p.ink)
+            .on_action(
+                cx.listener(|this, _: &FocusField, w, cx| this.command(Command::Field, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NewPage, w, cx| this.command(Command::New, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &CloseCard, w, cx| this.command(Command::Close, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleSidebar, w, cx| this.command(Command::Sidebar, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NextRecent, w, cx| this.cycle_recent(1, w, cx)))
+            .on_action(cx.listener(|this, _: &PreviousRecent, w, cx| this.cycle_recent(-1, w, cx)))
+            .on_action(cx.listener(|this, _: &Reload, w, cx| this.command(Command::Reload, w, cx)))
+            .on_action(cx.listener(|this, _: &GoBack, w, cx| this.command(Command::Back, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &GoForward, w, cx| this.command(Command::Forward, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Escape, w, cx| this.command(Command::Escape, w, cx)))
+            .on_action(cx.listener(|this, _: &GroupSelected, _, cx| {
+                let selection = &this.canvas.read(cx).selection.ids;
+                if this.place == Place::Canvas && selection.len() > 1 {
+                    this.enqueue(
+                        this.scope,
+                        crate::model::Job::Group(selection.iter().copied().collect()),
+                        crate::model::After::Sync,
+                    );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Undo, w, cx| this.undo(w, cx)))
+            .on_action(cx.listener(|this, _: &Redo, _, _| this.redo()))
+            .on_action(|_: &Minimize, w, _| w.minimize_window())
+            .on_action(|_: &FullScreen, w, _| w.toggle_fullscreen())
+            .on_action(cx.listener(|this, _: &ShowAll, _, cx| this.show_all(cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(1.25, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(0.8, cx)))
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                let key = e.keystroke.key.as_str();
+                if !this.outside.is_empty()
+                    || (!this.field.focused(window, cx)
+                        && (this.flow_key(key, cx) || key == "enter" && this.accept_question(cx)))
+                    || this.type_on_canvas(&e.keystroke, window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, window, cx| {
+                if this.switcher.is_some() && !e.modifiers.control {
+                    this.commit_switcher(window, cx);
+                }
+            }))
+            .child(sidebar)
+            .child(content)
+    }
+}
+
+impl Shell {
+    /// The open card's bar: back to the canvas, history, the address.
+    fn render_top(
+        &mut self,
+        cw: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let t = self.top.value();
+        let id = self.place.card()?;
+        if t <= 0.001 {
+            return None;
+        }
+        let look = self.look;
+        let p = look.palette;
+        let card = self.card(id)?.clone();
+        let page = matches!(card.kind, CardKind::Page(_));
+        let info = self.info.get(&id).cloned().unwrap_or_default();
+        let hidden = self.sidebar.target() < 0.5;
+        let lead = if hidden && self.chrome == Chrome::Mac {
+            78.
+        } else {
+            8.
+        };
+        let tail = if self.chrome == Chrome::Windows {
+            46. * 3.
+        } else {
+            8.
+        };
+        let icon = {
+            let b = self.board.borrow();
+            let site = b.faces.get(&id).and_then(|f| f.site.clone());
+            b.icon(id, site.as_deref())
+                .map(Glyph::Image)
+                .unwrap_or_else(|| card_icon(card.kind).into())
+        };
+        let address: SharedString = if page {
+            pretty_url(&info.url)
+                .unwrap_or_else(|| card.title.clone())
+                .into()
+        } else {
+            card.title.clone().into()
+        };
+
+        let shell = cx.entity().downgrade();
+        let tool = |id: &'static str,
+                    icon: IconName,
+                    name: &'static str,
+                    k: Option<SharedString>,
+                    enabled: bool,
+                    command: Command| {
+            let shell = shell.clone();
+            div()
+                .id(SharedString::from(format!("{id}-tip")))
+                .tooltip(Tooltip::view(name, k))
+                .child(
+                    Button::icon(id, icon, name)
+                        .size(ButtonSize::Small)
+                        .disabled(!enabled)
+                        .on_click(move |window, cx| {
+                            let _ = shell.update(cx, |this, cx| this.command(command, window, cx));
+                        }),
+                )
+        };
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .occlude()
+            .when(hidden, |el| {
+                el.child(tool(
+                    "show-sidebar",
+                    IconName::Sidebar,
+                    "Show sidebar",
+                    Some(keys("\\")),
+                    true,
+                    Command::Sidebar,
+                ))
+            })
+            .child(tool(
+                "to-canvas",
+                IconName::Canvas,
+                "Back to canvas",
+                Some("Esc".into()),
+                true,
+                Command::Escape,
+            ))
+            .when(page, |el| {
+                el.child(div().w(px(6.)))
+                    .child(tool(
+                        "back",
+                        IconName::Back,
+                        "Back",
+                        Some(keys("[")),
+                        info.back,
+                        Command::Back,
+                    ))
+                    .child(tool(
+                        "forward",
+                        IconName::Forward,
+                        "Forward",
+                        Some(keys("]")),
+                        info.forward,
+                        Command::Forward,
+                    ))
+                    .child(tool(
+                        "reload",
+                        IconName::Refresh,
+                        "Reload",
+                        Some(keys("R")),
+                        true,
+                        Command::Reload,
+                    ))
+            });
+        let pill_w = (cw - lead - tail - 260.).clamp(160., 560.);
+        let pill = div()
+            .id("address")
+            .role(gpui::Role::Button)
+            .aria_label(address.clone())
+            .occlude()
+            .w(px(pill_w))
+            .h(px(28.))
+            .px(space::S4)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(space::S3)
+            .rounded(radius::MD)
+            .bg(if look.is_dark() { p.surface } else { p.sunken })
+            .hover(move |s| s.bg(p.hover))
+            .cursor_text()
+            .when(page, |el| {
+                el.on_click(cx.listener(|this, _, window, cx| this.edit_field(window, cx)))
+                    .tooltip(Tooltip::view("Go somewhere else", Some(keys("L"))))
+            })
+            .child(icon.render(px(14.), p.ink_soft))
+            .child(
+                div()
+                    .min_w_0()
+                    .one_line()
+                    .text_step(text::SMALL)
+                    .text_color(p.ink_soft)
+                    .child(address),
+            );
+        let loading = info.loading && page;
+        let mut bar = div()
+            .id("top")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(cw))
+            .h(px(TOP))
+            .opacity(t)
+            .map(|el| drag_area(el, self.chrome))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(lead))
+                    .top_0()
+                    .h(px(TOP))
+                    .flex()
+                    .items_center()
+                    .child(buttons),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px((cw - pill_w) / 2.))
+                    .top(px((TOP - 28.) / 2.))
+                    .child(pill),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .bottom_0()
+                    .w(px(cw))
+                    .h(px(1.))
+                    .bg(p.line),
+            );
+        if page
+            && self.store.product().is_some()
+            && self.flow.grab.is_none()
+            && !self.connected.workflow.pointing
+        {
+            bar = bar.child(
+                div()
+                    .absolute()
+                    .right(px(tail + 4.))
+                    .top(px((TOP - 28.) / 2.))
+                    .flex()
+                    .gap(px(4.))
+                    .occlude()
+                    .when(self.flow.recorder.is_none(), |el| {
+                        el.child(
+                            Button::new("record-page", "Record")
+                                .size(ButtonSize::Small)
+                                .on_click({
+                                    let weak = cx.weak_entity();
+                                    move |_, cx| {
+                                        let _ = weak.update(cx, |s, cx| {
+                                            s.flow_intent(super::flow::FlowIntent::Record, cx)
+                                        });
+                                    }
+                                }),
+                        )
+                    })
+                    .child(
+                        Button::new("grab-page", "Grab")
+                            .size(ButtonSize::Small)
+                            .on_click({
+                                let weak = cx.weak_entity();
+                                move |_, cx| {
+                                    let _ = weak.update(cx, |s, cx| {
+                                        s.flow_intent(super::flow::FlowIntent::Grab, cx)
+                                    });
+                                }
+                            }),
+                    ),
+            );
+        }
+        if loading {
+            let phase = (self.started.elapsed().as_secs_f32() * 0.9).fract();
+            let seg = cw * 0.22;
+            let x = -seg + (cw + seg) * phase;
+            bar = bar.child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .bottom_0()
+                    .w(px(seg))
+                    .h(px(2.))
+                    .rounded(px(1.))
+                    .bg(p.accent),
+            );
+            if !self.reduce() {
+                window.request_animation_frame();
+            }
+        }
+        Some(bar.into_any_element())
+    }
+
+    /// When the sidebar is hidden on the canvas: a way back to it, and where you are.
+    fn render_corner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.sidebar.value() > 0.02 || self.place != Place::Canvas {
+            return None;
+        }
+        let look = self.look;
+        let p = look.palette;
+        let lead = if self.chrome == Chrome::Mac { 80. } else { 10. };
+        let title: SharedString = self
+            .snap
+            .canvas
+            .as_ref()
+            .map(|c| c.workspace.title().to_owned())
+            .unwrap_or_default()
+            .into();
+        Some(
+            div()
+                .absolute()
+                .left(px(lead))
+                .top(px(8.))
+                .h(px(30.))
+                .pl(px(2.))
+                .pr(space::S4)
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .rounded(radius::MD)
+                .bg(if look.is_dark() { p.surface } else { p.raised })
+                .border_1()
+                .border_color(p.line)
+                .shadow(look.depth(Elevation::Rest))
+                .occlude()
+                .child(
+                    div()
+                        .id("show-sidebar-tip")
+                        .tooltip(Tooltip::view("Show sidebar", Some(keys("\\"))))
+                        .child(
+                            Button::icon("show-sidebar", IconName::Sidebar, "Show sidebar")
+                                .size(ButtonSize::Small)
+                                .on_click({
+                                    let shell = cx.entity().downgrade();
+                                    move |_, cx| {
+                                        let _ =
+                                            shell.update(cx, |this, cx| this.toggle_sidebar(cx));
+                                    }
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_step(text::SMALL)
+                        .medium()
+                        .text_color(p.ink)
+                        .child(title),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Ctrl+Tab: recent cards, released to open.
+    fn render_switcher(
+        &mut self,
+        cw: f32,
+        ch: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
+        let at = self.switcher?;
+        let list = self.recent_list();
+        let look = self.look;
+        let p = look.palette;
+        let tile = (148., 112.);
+        let gap = 10.;
+        let n = list
+            .len()
+            .min(((cw - 64.) / (tile.0 + gap)).floor().max(1.) as usize);
+        let w = n as f32 * tile.0 + (n as f32 - 1.) * gap + 24.;
+        let h = tile.1 + 24. + 28.;
+        let x = (cw - w) / 2.;
+        let y = (ch - h) / 2.;
+        let board = self.board.borrow();
+        let tiles = list.iter().take(n).enumerate().map(|(i, id)| {
+            let face = board.faces.get(id);
+            let title = face.map(|f| f.title.clone()).unwrap_or_default();
+            let picture = board.media.picture(*id);
+            let kind = self.card(*id).map(|c| c.kind);
+            let icon = face
+                .and_then(|f| board.icon(*id, f.site.as_deref()))
+                .map(Glyph::Image)
+                .unwrap_or_else(|| kind.map_or(IconName::Globe, card_icon).into());
+            let lit = i == at;
+            let id = *id;
+            div()
+                .id(("switch", id))
+                .w(px(tile.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.switcher = None;
+                        this.open_card(id, window, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .w(px(tile.0))
+                        .h(px(tile.1 - 22.))
+                        .rounded(radius::MD)
+                        .overflow_hidden()
+                        .bg(p.sunken)
+                        .border_1()
+                        .border_color(p.line)
+                        .when(lit, |el| el.shadow(look.focus_ring()))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .map(|el| match picture {
+                            Some(pic) => el.child(
+                                gpui::img(pic)
+                                    .size_full()
+                                    .object_fit(gpui::ObjectFit::Cover),
+                            ),
+                            None => el.child(icon.clone().render(px(24.), p.ink_faint)),
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::S2)
+                        .child(icon.render(px(12.), p.ink_soft))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .one_line()
+                                .text_step(text::SMALL)
+                                .when(lit, |el| el.font_weight(FontWeight::MEDIUM))
+                                .text_color(if lit { p.ink } else { p.ink_soft })
+                                .child(title),
+                        ),
+                )
+        });
+        let el = div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .p(px(12.))
+            .flex()
+            .gap(px(gap))
+            .rounded(radius::LG + px(2.))
+            .bg(p.raised)
+            .border_1()
+            .border_color(if look.is_dark() {
+                p.line_strong
+            } else {
+                p.line
+            })
+            .shadow(look.depth(Elevation::Modal))
+            .occlude()
+            .children(tiles)
+            .into_any_element();
+        Some((
+            el,
+            gpui::Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
+        ))
+    }
+}
+
+fn caption_buttons(window: &Window, look: &zephium_ui::Look) -> AnyElement {
+    let p = look.palette;
+    let maximized = window.is_maximized();
+    let button = |id: &'static str,
+                  icon: IconName,
+                  area: WindowControlArea,
+                  close: bool|
+     -> Stateful<gpui::Div> {
+        let danger = gpui::rgb(0xc42b1c);
+        div()
+            .id(id)
+            .w(px(46.))
+            .h(px(TOP))
+            .flex()
+            .items_center()
+            .justify_center()
+            .window_control_area(area)
+            .group(id)
+            .map(|el| {
+                if close {
+                    el.hover(move |s| s.bg(danger))
+                } else {
+                    el.hover(move |s| s.bg(p.hover))
+                }
+            })
+            .child(
+                gpui::svg()
+                    .path(icon.path())
+                    .size(px(14.))
+                    .text_color(p.ink_soft)
+                    .when(close, |el| {
+                        el.group_hover(id, |s| s.text_color(gpui::white()))
+                    }),
+            )
+    };
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .flex()
+        .occlude()
+        .child(button(
+            "min",
+            IconName::Minus,
+            WindowControlArea::Min,
+            false,
+        ))
+        .child(button(
+            "max",
+            if maximized {
+                IconName::Restore
+            } else {
+                IconName::Square
+            },
+            WindowControlArea::Max,
+            false,
+        ))
+        .child(button(
+            "close",
+            IconName::Cancel,
+            WindowControlArea::Close,
+            true,
+        ))
+        .into_any_element()
+}
+
+fn pretty_url(url: &str) -> Option<String> {
+    let u = url::Url::parse(url).ok()?;
+    let host = u.host_str()?;
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let path = u.path().trim_end_matches('/');
+    Some(format!("{host}{path}"))
+}

@@ -194,6 +194,12 @@ pub struct Place {
     pub focus: Option<EntryId>,
     pub social: Vec<Profile>,
     pub notes: PlaceNotes,
+    /// The icon the page read for the place links; Home's mark, not its map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Box<Url>>,
+    /// The picture that page names for itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Box<Url>>,
 }
 
 #[derive(Default)]
@@ -207,7 +213,7 @@ pub struct SiteInputs<'a> {
 }
 
 pub const MAX_WALL_TEXT_BYTES: usize = 2048;
-pub(crate) fn challenge(doc: &Doc) -> bool {
+pub fn challenge(doc: &Doc) -> bool {
     let hit = |s: &str| {
         let lower = s.to_ascii_lowercase();
         CHALLENGE.iter().any(|p| lower.contains(p))
@@ -250,6 +256,50 @@ pub(crate) fn challenge(doc: &Doc) -> bool {
         challenge |= hit(&n.text);
     }
     challenge
+}
+
+pub fn access_wall(doc: &Doc) -> Option<crate::Wall> {
+    use crate::Wall;
+    if challenge(doc) {
+        return Some(Wall::Challenge);
+    }
+    let title = doc.head().title.trim().to_ascii_lowercase();
+    let nodes = doc.nodes();
+    let mut text_bytes = 0usize;
+    let mut password = false;
+    let mut sign_in = false;
+    let mut consent = false;
+    let mut denial = false;
+    for (_, node) in nodes.iter().enumerate().filter(|(i, _)| visible(nodes, *i)) {
+        text_bytes = text_bytes.saturating_add(node.text.len());
+        if text_bytes > MAX_WALL_TEXT_BYTES {
+            return None;
+        }
+        password |= node.role == Role::Password;
+        if matches!(node.role, Role::Heading { .. }) {
+            let text = node.text.trim().to_ascii_lowercase();
+            sign_in |= matches!(text.as_str(), "sign in" | "log in" | "login");
+            consent |= matches!(text.as_str(), "before you continue" | "consent required");
+            denial |= matches!(
+                text.as_str(),
+                "access denied" | "request blocked" | "forbidden"
+            );
+        }
+    }
+    if denial
+        || matches!(
+            title.as_str(),
+            "access denied" | "403 forbidden" | "request blocked"
+        )
+    {
+        Some(Wall::Denied)
+    } else if consent || matches!(title.as_str(), "before you continue" | "consent required") {
+        Some(Wall::Consent)
+    } else if password && (sign_in || matches!(title.as_str(), "sign in" | "log in" | "login")) {
+        Some(Wall::LoginRequired)
+    } else {
+        None
+    }
 }
 
 fn normal(s: &str) -> String {
@@ -1318,6 +1368,8 @@ pub(crate) fn read_site_for(
             focus: None,
             social: Vec::new(),
             notes: PlaceNotes::default(),
+            icon: doc.head().icon.clone().map(Box::new),
+            picture: doc.head().image.clone().map(Box::new),
         },
     };
     place.notes.wall = challenge(doc);

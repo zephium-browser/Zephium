@@ -1763,7 +1763,7 @@ impl RuntimePolicyCounters {
         // update. Exceptional updates publish after the total update so an
         // acquiring snapshot cannot observe a classified decision without
         // also observing its membership in `total_decisions`.
-        let _ = counter.fetch_update(success, Ordering::Relaxed, |value| value.checked_add(1));
+        let _ = counter.try_update(success, Ordering::Relaxed, |value| value.checked_add(1));
     }
 
     fn record_total(&self) {

@@ -1,0 +1,290 @@
+use crate::{
+    capture::{Kind, Target},
+    *,
+};
+use std::{sync::Arc, time::Duration};
+use tokio::{
+    sync::{oneshot, Semaphore, SemaphorePermit},
+    time::{sleep, timeout},
+};
+use zephium_agentic::{
+    SemanticActionIntent, SemanticActionProposal, SemanticEffectClass, SemanticSettleBudget,
+    SemanticVerification, SemanticWaitCondition,
+};
+use zephium_core::ports::engine::Partition;
+use zephium_engine::{
+    page_reader::{planned_read, PageRole},
+    workflow::{Document, Picture, Progress, Reply, Request, Visit},
+    WebviewEngine,
+};
+
+async fn receive<T>(rx: oneshot::Receiver<T>) -> Result<T, Error> {
+    timeout(Duration::from_secs(20), rx)
+        .await
+        .map_err(|_| Reason::Timeout)?
+        .map_err(|_| Error::Refused(Reason::DocumentUnavailable))
+}
+
+#[derive(Clone)]
+pub struct Browser {
+    pub(crate) engine: Arc<WebviewEngine>,
+    partition: Partition,
+}
+static VISITS: Semaphore = Semaphore::const_new(4);
+pub(crate) struct Page {
+    _visit: Visit,
+    _slot: SemaphorePermit<'static>,
+    pub doc: Document,
+}
+impl Browser {
+    pub fn new(engine: Arc<WebviewEngine>, partition: Partition) -> Result<Self, Error> {
+        if !zephium_engine::workflow::workflow_allowed(partition, None) {
+            return Err(Reason::PrivateWindow.into());
+        }
+        Ok(Self { engine, partition })
+    }
+    pub fn profile(&self) -> ProfileId {
+        self.partition.profile()
+    }
+
+    pub async fn chosen(&self, tab: ItemId) -> Result<Document, Error> {
+        let (tx, rx) = oneshot::channel();
+        self.engine.chosen_document(self.profile(), tab, move |d| {
+            let _ = tx.send(d);
+        });
+        let d = receive(rx).await?.ok_or(Reason::DocumentUnavailable)?;
+        address(&d.url)?;
+        Ok(d)
+    }
+
+    pub(crate) async fn visit(&self, url: &str) -> Result<Page, Error> {
+        let url = address(url)?;
+        let slot = VISITS.acquire().await.map_err(|_| Error::Unavailable)?;
+        let (tx, rx) = oneshot::channel();
+        self.engine
+            .workflow_visit(self.partition, url.clone(), move |v| {
+                let _ = tx.send(v);
+            });
+        let visit = receive(rx).await?.ok_or(Reason::VisitRefused)?;
+        let mut failure = Error::Refused(Reason::DocumentUnavailable);
+        for _ in 0..100 {
+            let (tx, rx) = oneshot::channel();
+            visit.document(move |d| {
+                let _ = tx.send(d);
+            });
+            if let Some(doc) = receive(rx).await?
+                && zephium_engine::page_reader::readable(doc.tab)
+            {
+                match self.request(&doc, Request::Ready).await {
+                    Ok(Reply::Ready) if address(&doc.url)? == url => {
+                        return Ok(Page {
+                            _visit: visit,
+                            _slot: slot,
+                            doc,
+                        })
+                    }
+                    Ok(_) => failure = Reason::DocumentChanged.into(),
+                    Err(
+                        e @ Error::Refused(
+                            Reason::SignIn
+                            | Reason::Challenge
+                            | Reason::HttpError
+                            | Reason::PageError,
+                        ),
+                    ) => {
+                        return Err(e);
+                    }
+                    Err(e) => failure = e,
+                }
+            }
+            sleep(Duration::from_millis(150)).await;
+        }
+        Err(failure)
+    }
+
+    pub(crate) async fn request(&self, d: &Document, request: Request) -> Result<Reply, Error> {
+        if d.profile != self.profile() {
+            return Err(Reason::ProfileMismatch.into());
+        }
+        let (tx, rx) = oneshot::channel();
+        self.engine.workflow_request(d.clone(), request, move |r| {
+            let _ = tx.send(r);
+        });
+        match receive(rx).await? {
+            Some(Reply::Stale { why }) => Err(why.into()),
+            Some(reply) => Ok(reply),
+            None => Err(Reason::DocumentUnavailable.into()),
+        }
+    }
+
+    pub(crate) async fn grab(
+        &self,
+        d: &Document,
+        reply: Reply,
+        expected: Option<&PagePlace>,
+    ) -> Result<Grab, Error> {
+        let Reply::Found { region } = reply else {
+            return Err(Reason::InvalidReply.into());
+        };
+        struct Restore<'a>(&'a Browser, &'a Document, u32);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.engine.workflow_request(
+                    self.1.clone(),
+                    Request::Restore { token: self.2 },
+                    |_| {},
+                );
+            }
+        }
+        let _restore = Restore(self, d, region.token);
+        let mut picture = Picture::default();
+        let mut current = region.clone();
+        let png = loop {
+            let (tx, rx) = oneshot::channel();
+            self.engine
+                .workflow_picture(d.clone(), *current, move |tile| {
+                    let _ = tx.send(tile);
+                });
+            let tile = receive(rx).await??;
+            let first = region.clone();
+            let progress = tokio::task::spawn_blocking(move || picture.append(&first, tile))
+                .await
+                .map_err(|_| Reason::CaptureFailed)??;
+            match progress {
+                Progress::Done(bytes) => break bytes,
+                Progress::More(partial, request) => {
+                    picture = partial;
+                    let Reply::Found { region: next } = self.request(d, request).await? else {
+                        return Err(Reason::InvalidReply.into());
+                    };
+                    current = next;
+                }
+            }
+        };
+        Grab::new(d.profile, &d.url, *region, png, expected)
+    }
+
+    pub(crate) async fn reread(&self, page: &Page, at: &PagePlace) -> Result<Grab, Error> {
+        if at.url != address(&page.doc.url)? || !at.valid() {
+            return Err(Error::Refused(Reason::InvalidTarget));
+        }
+        // Older task watches store an id and a human-readable label.
+        if let Some(id) = at.selector.strip_prefix('#') {
+            if !bounded(id, 120) || !bounded(&at.quote, 120) {
+                return Err(Error::Refused(Reason::InvalidTarget));
+            }
+            let reply = self
+                .request(
+                    &page.doc,
+                    Request::Named {
+                        id: id.into(),
+                        quote: at.quote.clone(),
+                    },
+                )
+                .await?;
+            let mut grab = self.grab(&page.doc, reply, None).await?;
+            let actual = Target::read(&grab.at)?.anchor;
+            if actual.id != id
+                || !actual.frames.is_empty()
+                || (actual.label != at.quote && actual.heading != at.quote)
+            {
+                return Err(Error::Refused(Reason::InvalidTarget));
+            }
+            grab.at = at.clone();
+            return Ok(grab);
+        }
+        let target = Target::read(at)?;
+        if target.kind == Kind::Button {
+            return Err(Error::Refused(Reason::InvalidTarget));
+        }
+        let reply = self
+            .request(
+                &page.doc,
+                Request::Find {
+                    anchor: target.anchor,
+                },
+            )
+            .await?;
+        self.grab(&page.doc, reply, Some(at)).await
+    }
+
+    /// The caller has approved this exact step. Only a unique button in a fresh
+    /// semantic read is actionable. A timeout is terminal, never a retry.
+    pub(crate) async fn press(
+        &self,
+        page: &Page,
+        at: &PagePlace,
+        cancel: &tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(), Error> {
+        let d = &page.doc;
+        let target = Target::read(at)?;
+        if at.url != address(&d.url)? || target.kind != Kind::Button {
+            return Err(Error::Refused(Reason::InvalidTarget));
+        }
+        let (tx, rx) = oneshot::channel();
+        self.engine.page_read(d.tab, d.epoch, move |read| {
+            let _ = tx.send(read);
+        });
+        let read = receive(rx)
+            .await?
+            .map_err(|_| Reason::DocumentUnavailable)?;
+        let plan = planned_read(d.tab, read.read).ok_or(Error::Refused(Reason::ButtonChanged))?;
+        if read.epoch != d.epoch || plan.epoch() != d.epoch {
+            return Err(Error::Refused(Reason::InvalidTarget));
+        }
+        let mut matches = read
+            .passages
+            .iter()
+            .filter(|p| p.role == PageRole::Button && p.text == at.quote)
+            .map(|p| p.verbatim.then(|| plan.reference(p.id)).flatten());
+        let reference = matches
+            .next()
+            .flatten()
+            .ok_or(Error::Refused(Reason::ButtonChanged))?;
+        if matches.any(|other| other != Some(reference)) {
+            return Err(Error::Refused(Reason::InvalidTarget));
+        }
+        let Reply::Found { region } = self
+            .request(
+                d,
+                Request::Button {
+                    anchor: target.anchor.clone(),
+                    label: at.quote.clone(),
+                },
+            )
+            .await?
+        else {
+            return Err(Error::Refused(Reason::ButtonChanged));
+        };
+        self.engine.workflow_request(
+            d.clone(),
+            Request::Restore {
+                token: region.token,
+            },
+            |_| {},
+        );
+        if region.anchor != target.anchor || region.text != at.quote {
+            return Err(Error::Refused(Reason::InvalidTarget));
+        }
+        let proposal = SemanticActionProposal::try_new(
+            SemanticActionIntent::Click { target: reference },
+            SemanticEffectClass::ExternalWrite,
+            SemanticWaitCondition::Immediate,
+            SemanticVerification::PageChanged,
+            SemanticSettleBudget::try_new(3000)
+                .map_err(|_| Error::Refused(Reason::InvalidTarget))?,
+        )
+        .map_err(|_| Error::Refused(Reason::InvalidTarget))?;
+        if *cancel.borrow() || cancel.has_changed().is_err() {
+            return Err(Reason::Cancelled.into());
+        }
+        let (tx, rx) = oneshot::channel();
+        self.engine
+            .page_act(d.tab, d.epoch, read.read, proposal, move |result| {
+                let _ = tx.send(result);
+            });
+        receive(rx)
+            .await?
+            .map_err(|_| Error::Refused(Reason::ActionFailed))
+    }
+}

@@ -1,0 +1,24 @@
+event: start
+data: {"search":"sample","expect":["web","image","video","news","discussion"]}
+
+event: items
+data: {"part":"web","items":[{"id":"web0","kind":"web","title":"Lume web 1","url":"https://lume.example.org/web0","site":{"name":"Lume"},"keep":"always","facts":[]},{"id":"web1","kind":"web","title":"Lume web 2","url":"https://lume.example.org/web1","site":{"name":"Lume"},"keep":"always","facts":[]},{"id":"web2","kind":"web","title":"Lume web 3","url":"https://lume.example.org/web2","site":{"name":"Lume"},"keep":"always","facts":[]}],"more":null}
+
+event: items
+data: {"part":"image","items":[{"id":"image0","kind":"image","title":"Lume image 1","url":"https://lume.example.org/image0","site":{"name":"Lume"},"keep":"always","facts":[],"picture":{"url":"https://lume.example.org/image0.png","width":1280,"height":960}},{"id":"image1","kind":"image","title":"Lume image 2","url":"https://lume.example.org/image1","site":{"name":"Lume"},"keep":"always","facts":[],"picture":{"url":"https://lume.example.org/image1.png","width":1280,"height":960}},{"id":"image2","kind":"image","title":"Lume image 3","url":"https://lume.example.org/image2","site":{"name":"Lume"},"keep":"always","facts":[],"picture":{"url":"https://lume.example.org/image2.png","width":1280,"height":960}},{"id":"image3","kind":"image","title":"Lume image 4","url":"https://lume.example.org/image3","site":{"name":"Lume"},"keep":"always","facts":[],"picture":{"url":"https://lume.example.org/image3.png","width":1280,"height":960}},{"id":"image4","kind":"image","title":"Lume image 5","url":"https://lume.example.org/image4","site":{"name":"Lume"},"keep":"always","facts":[],"picture":{"url":"https://lume.example.org/image4.png","width":1280,"height":960}}],"more":null}
+
+event: items
+data: {"part":"video","items":[{"id":"video0","kind":"video","title":"Lume video 1","url":"https://lume.example.org/video0","site":{"name":"Lume"},"keep":"always","facts":[]}],"more":null}
+
+event: items
+data: {"part":"news","items":[{"id":"news0","kind":"news","title":"Lume news 1","url":"https://lume.example.org/news0","site":{"name":"Lume"},"keep":"always","facts":[]}],"more":null}
+
+event: items
+data: {"part":"discussion","items":[{"id":"discussion0","kind":"discussion","title":"Lume discussion 1","url":"https://lume.example.org/discussion0","site":{"name":"Lume"},"keep":"always","facts":[]},{"id":"discussion1","kind":"discussion","title":"Lume discussion 2","url":"https://lume.example.org/discussion1","site":{"name":"Lume"},"keep":"always","facts":[]}],"more":null}
+
+event: entity
+data: {"id":"lume","kind":"organization","name":"Lume","facts":[],"links":[{"name":"Website","url":"https://lume.example.org/web0"}],"related":[{"id":"linen","kind":"product","name":"Linen","why":"Also made here"}]}
+
+event: done
+data: {"cost":{}}
+

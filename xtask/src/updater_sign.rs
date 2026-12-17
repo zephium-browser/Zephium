@@ -15,7 +15,7 @@ pub(crate) fn check_release_assets(arguments: &[String]) -> Result<(), &'static 
         return Err("usage: cargo xtask check-release-assets <directory> <tag> <owner/repo>");
     };
     let config: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/tauri.conf.json"))
+        &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../packaging/release.json"))
             .map_err(|_| "cannot read the embedded updater public key")?,
     )
     .map_err(|_| "invalid application configuration")?;
@@ -149,7 +149,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), &'static str> {
         return Err("the Windows updater artifact must be an NSIS .exe");
     }
     let config: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/tauri.conf.json"))
+        &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../packaging/release.json"))
             .map_err(|_| "cannot read the embedded updater public key")?,
     )
     .map_err(|_| "invalid application configuration")?;

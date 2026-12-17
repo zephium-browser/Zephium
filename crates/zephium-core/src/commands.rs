@@ -193,6 +193,19 @@ pub const REGISTRY: &[CommandSpec] = &[
         mac_only("CmdOrCtrl+Alt+N"),
         Group::File,
     ),
+    command("desk.new", "New desk", Keys::NONE, Group::File),
+    command(
+        "desk.agent.start",
+        "New Agent Session…",
+        Keys::same("CmdOrCtrl+Shift+A"),
+        Group::File,
+    ),
+    command(
+        "desk.switch",
+        "Desks",
+        split("CmdOrCtrl+Shift+O", "Ctrl+Shift+L"),
+        Group::File,
+    ),
     command("split.choose", "Split View…", Keys::NONE, Group::File),
     command(
         "page.save",
@@ -230,6 +243,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         "Copy Link",
         Keys::same("CmdOrCtrl+Shift+C"),
         Group::Edit,
+    ),
+    command(
+        "page.spread",
+        "Spread This Page",
+        split("CmdOrCtrl+Shift+F", "Ctrl+Shift+U"),
+        Group::View,
     ),
     command(
         "page.autofillPassword",
@@ -327,6 +346,27 @@ pub const REGISTRY: &[CommandSpec] = &[
         "zoom.reset",
         "Actual Size",
         Keys::same("CmdOrCtrl+0"),
+        Group::View,
+    ),
+    command(
+        "desk.fit",
+        "Fit to Content",
+        Keys::same("CmdOrCtrl+Shift+0"),
+        Group::View,
+    ),
+    // On the desk, Back and Forward step between moments; these name the
+    // steps for the menu and the launcher.
+    command(
+        "desk.previousMoment",
+        "Previous Moment",
+        Keys::NONE,
+        Group::View,
+    ),
+    command("desk.nextMoment", "Next Moment", Keys::NONE, Group::View),
+    command(
+        "desk.overview",
+        "Desk Overview",
+        Keys::same("CmdOrCtrl+Up"),
         Group::View,
     ),
     command(
@@ -454,6 +494,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         "tool.tasks",
         "Tasks",
         split("CmdOrCtrl+Shift+K", "Ctrl+Shift+K"),
+        Group::Window,
+    ),
+    command(
+        "tool.inbox",
+        "Inbox",
+        split("CmdOrCtrl+Shift+I", "Ctrl+Shift+X"),
         Group::Window,
     ),
     command(
@@ -597,6 +643,62 @@ pub const REGISTRY: &[CommandSpec] = &[
         split("Ctrl+9", "Ctrl+Shift+9"),
         Group::Keys,
     ),
+    // Windows has no free digit chord beside its tab and area keys; the
+    // person can give these one in Keyboard settings.
+    command(
+        "desk.select.1",
+        "Switch to Desk 1",
+        mac_only("Ctrl+Alt+1"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.2",
+        "Switch to Desk 2",
+        mac_only("Ctrl+Alt+2"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.3",
+        "Switch to Desk 3",
+        mac_only("Ctrl+Alt+3"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.4",
+        "Switch to Desk 4",
+        mac_only("Ctrl+Alt+4"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.5",
+        "Switch to Desk 5",
+        mac_only("Ctrl+Alt+5"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.6",
+        "Switch to Desk 6",
+        mac_only("Ctrl+Alt+6"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.7",
+        "Switch to Desk 7",
+        mac_only("Ctrl+Alt+7"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.8",
+        "Switch to Desk 8",
+        mac_only("Ctrl+Alt+8"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.9",
+        "Switch to Desk 9",
+        mac_only("Ctrl+Alt+9"),
+        Group::Keys,
+    ),
     command(
         "space.next",
         "Next Space",
@@ -630,11 +732,18 @@ pub const REGISTRY: &[CommandSpec] = &[
     ),
     command(
         "work.pane.openInBrowse",
-        "Open Pane in Browse",
+        "Open Pane as Tab",
         Keys::same("CmdOrCtrl+Shift+Return"),
         Group::Work,
     ),
-    // Starts and stops dictation in the Work bar; elsewhere it does nothing.
+    // A page opened from a desk map goes back to its moment.
+    command(
+        "desk.returnToMoment",
+        "Back to Moment",
+        Keys::same("Escape"),
+        Group::Work,
+    ),
+    // Starts and stops dictation in the desk field.
     command(
         "work.dictate",
         "Dictate",
@@ -645,6 +754,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         "launcher.toggle",
         "Toggle Launcher",
         Keys::same("CmdOrCtrl+Shift+Space"),
+        Group::Global,
+    ),
+    command(
+        "capture.task",
+        "Capture a task from anywhere",
+        Keys::NONE,
         Group::Global,
     ),
     command(
@@ -697,12 +812,12 @@ pub fn runs_as(id: &str) -> &str {
 /// Mirrored by `commandOffered` in the frame's preferences domain.
 pub fn feature_of(id: &str) -> Option<&'static str> {
     match id {
-        "work.dictate" | "tool.ai" | "mode.choose" => Some("ai"),
-        "browser.work" | "mode.work" => Some("work"),
+        // Dictation runs on this device and stays free with AI off.
+        "tool.ai" => Some("ai"),
         "tool.notes" | "browser.notes" | "note.new" => Some("notes"),
-        "tool.tasks" | "browser.tasks" => Some("tasks"),
+        "desk.agent.start" => Some("ai"),
+        "tool.tasks" | "browser.tasks" | "tool.inbox" | "capture.task" => Some("tasks"),
         "tool.time" | "browser.time" | "settings.focus" => Some("time"),
-        id if id.starts_with("work.") => Some("work"),
         id if id.starts_with("focus.") => Some("time"),
         _ => None,
     }
@@ -825,7 +940,11 @@ mod tests {
                     );
                 }
                 if let Some(other) = seen.insert(parsed, c.id) {
-                    panic!("{} and {} share {text} on {platform:?}", other, c.id);
+                    // A Work pane and a page opened from a desk map are never
+                    // in front together, so each has Escape to itself.
+                    if [other, c.id] != ["work.pane.close", "desk.returnToMoment"] {
+                        panic!("{} and {} share {text} on {platform:?}", other, c.id);
+                    }
                 }
             }
         }
@@ -1070,6 +1189,27 @@ mod tests {
     }
 
     #[test]
+    fn new_agent_session_has_one_shortcut_on_each_supported_platform() {
+        for platform in [Platform::Mac, Platform::Other] {
+            let entries = resolve_on(&HashMap::new(), platform);
+            let start = entries
+                .iter()
+                .find(|entry| entry.id == "desk.agent.start")
+                .unwrap();
+            assert_eq!(start.title, "New Agent Session…");
+            assert!(start.accelerator.is_some());
+            assert_eq!(
+                entries
+                    .iter()
+                    .filter(|entry| entry.accelerator == start.accelerator)
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(feature_of("desk.agent.start"), Some("ai"));
+    }
+
+    #[test]
     fn the_sidebar_toggle_is_a_registered_view_command() {
         // The id predates hiding the sidebar; shortcuts people saved name it.
         let command = get("sidebar.toggleCompact").expect("sidebar toggle command");
@@ -1087,14 +1227,14 @@ mod tests {
 
     #[test]
     fn every_feature_command_names_its_switch() {
-        assert_eq!(feature_of("work.dictate"), Some("ai"));
+        assert_eq!(feature_of("work.dictate"), None);
         assert_eq!(feature_of("tool.ai"), Some("ai"));
-        assert_eq!(feature_of("work.pane.close"), Some("work"));
-        assert_eq!(feature_of("browser.work"), Some("work"));
+        assert_eq!(feature_of("work.pane.close"), None);
+        assert_eq!(feature_of("browser.work"), None);
         for id in ["tool.notes", "browser.notes", "note.new"] {
             assert_eq!(feature_of(id), Some("notes"));
         }
-        for id in ["tool.tasks", "browser.tasks"] {
+        for id in ["tool.tasks", "browser.tasks", "tool.inbox", "capture.task"] {
             assert_eq!(feature_of(id), Some("tasks"));
         }
         for id in ["tool.time", "browser.time"] {
@@ -1102,5 +1242,15 @@ mod tests {
         }
         assert_eq!(feature_of("tab.new"), None);
         assert_eq!(feature_of("tool.bookmarks"), None);
+    }
+
+    #[test]
+    fn inbox_has_platform_keys_and_global_capture_is_unbound() {
+        let inbox = get("tool.inbox").unwrap();
+        assert_eq!(inbox.keys.on(Platform::Mac), Some("CmdOrCtrl+Shift+I"));
+        assert_eq!(inbox.keys.on(Platform::Other), Some("Ctrl+Shift+X"));
+        let capture = get("capture.task").unwrap();
+        assert_eq!(capture.group, Group::Global);
+        assert_eq!(capture.keys, Keys::NONE);
     }
 }

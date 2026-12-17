@@ -250,7 +250,12 @@ Any change that breaks one of these invariants must fail review and release:
    reported as clean teardown.
 9. Page-derived values remain untrusted and bounded before crossing into application
    state. Titles are stripped of control characters and limited to 512 characters, and
-   HTML extraction has character and serialized-result limits. The Wry adapter accepts
+   HTML extraction has character and serialized-result limits. A Home map's results
+   page is read the same way from a background tab of its own profile, only for the
+   engine address its search names, and only while that document is still committed;
+   the markup goes to the map host and is never logged or sent to the frame. The map
+   reads the sites it lists through the anonymous public reader, which follows the
+   Zephium or system HTTPS proxy and refuses any other. The Wry adapter accepts
    only primitive-string IPC and enforces a shared 64-KiB UTF-16/UTF-8 ceiling before
    constructing a Rust `String`; raw tabs have no IPC handler at all. Privileged local
    protocol requests independently cap method, header count/name/value/aggregate size,
@@ -1164,6 +1169,32 @@ and makes one final discovery pass at the authoritative load-complete edge befor
 caching a negative result. Cross-origin/CDN-declared icons are intentionally unsupported
 until a profile-scoped network broker can preserve the exact proxy, cookie, DNS, and
 shutdown policy; such sites may still show a fallback icon.
+
+**Home icons and pictures.** A Home map's icons and pictures for sites the person did
+not open come through the same anonymous reader as a raster read: an image-only
+`Accept`, a declared PNG, JPEG, GIF, WebP or ICO type confirmed by its leading bytes,
+and at most 2 MiB, where a longer body is refused rather than cut. The map host asks
+only for addresses the reader admits and the site's robots rules allow, re-checking the
+address a redirect lands on. A search reads at most one icon per host for at most 10
+hosts (its two places and eight listed results), two addresses per host (the page's
+declared icon, then `/favicon.ico`), at 256 KiB and 5 seconds each, and one picture per
+place (`og:image`, else `twitter:image`) at 2 MiB and 8 seconds; at most four such reads
+run at once across all maps. A private profile makes none of these reads: its nodes wear
+only icons the window already holds in memory for pages it opened, and its pictures come
+only from its own tab captures. These images are decoded natively in the application
+process on a blocking thread, unlike page favicons. An icon decodes as PNG, ICO, GIF,
+WebP, JPEG or BMP within 1,024 pixels per side and a 16-MiB decoder allocation, and only
+the canonical 32x32 RGBA raster is kept, filed like a page favicon and never persisted
+for a private profile. A picture decodes as PNG, JPEG, WebP or GIF; its header
+dimensions are checked first (at most 8,192 per side and 3,840x2,400 pixels), decoding
+is capped at 48 MiB, and only a re-encoded JPEG of at most 480 pixels per side and
+80 KiB is kept. Pictures, including Home's captures of a search's results and opened
+pages, are held only in application memory, 4 MiB in all, and dropped with their search
+or profile. They are served on `zephium-preview` to the main frame only, for a canonical
+`GET` naming profile, search, node and revision, with `Cache-Control: no-store`,
+`nosniff` and a `sandbox` CSP. As for Work record media, the shell answers only when
+the key's profile is the focused window's profile and its search is that window's;
+any other well-formed key returns nothing.
 
 Future application-owned downloads, including maintained filter lists and signed update
 metadata, are distinct from browsing traffic. They require purpose-built bounded
@@ -2159,6 +2190,10 @@ updates mitigate some of these risks but do not remove them.
       gates; exact advisory exceptions stay justified, reviewed, and tied to removal work.
 - [ ] This document is updated when a guarantee or accepted platform limitation
       changes.
+
+### Person-started desk agent sessions
+
+The main frame admits a session for the active regular profile and Space, a linked task area, and a trusted local folder. The installed provider runs with the operating-system user’s authority, including project hooks. Full access requires explicit confirmation. Each session grant scopes task writes to its linked area. Browser access starts off and the person can revoke it while the session runs. Control requests to start or stop a session and proposed handoffs wait for the person’s decision. Stop, profile deletion and shutdown revoke the session grant.
 
 ### Work Computer capability gate
 

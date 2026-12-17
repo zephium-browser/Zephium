@@ -280,6 +280,7 @@ impl Page<'_> {
         rules: &Rules,
         query: &QueryRead,
         excluded: &[bool],
+        positions: &[usize],
     ) {
         let entity = Entity::new(query);
         let mut panel = Vec::new();
@@ -331,6 +332,9 @@ impl Page<'_> {
                         .find(|hit| crate::key::same_page(&hit.url, &url))
                         .map_or_else(|| clip(words(n), TITLE_BYTES), |hit| hit.title.clone());
                     if !title.is_empty() {
+                        layer
+                            .video_after
+                            .push(positions.partition_point(|&p| p < at));
                         layer.video.push(Link {
                             title,
                             url: url.clone(),

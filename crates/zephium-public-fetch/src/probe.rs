@@ -28,6 +28,9 @@ pub(crate) struct ReadProbe {
     connect_nanos: AtomicU64,
     opened: AtomicU64,
     wire: AtomicU64,
+    pub(crate) body_wire: AtomicU64,
+    pub(crate) decoded: AtomicU64,
+    pub(crate) redirects: AtomicU8,
 }
 
 impl ReadProbe {

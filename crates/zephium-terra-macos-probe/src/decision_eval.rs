@@ -88,8 +88,8 @@ fn run_with(
         "decision_eval phase=keychain backend=jev"
     );
     let started = Instant::now();
-    let jev_key =
-        load_macos_development_typesafe_credential().map_err(|_| ProbeFailure::Keychain)?;
+    let jev_key = load_macos_development_typesafe_credential(crate::PROBE_CREDENTIAL_IDENTITY)
+        .map_err(|_| ProbeFailure::Keychain)?;
     let _ = writeln!(
         std::io::stderr(),
         "decision_eval phase=keychain_complete backend=jev elapsed_ms={}",
@@ -100,8 +100,8 @@ fn run_with(
         "decision_eval phase=keychain backend=emulation"
     );
     let started = Instant::now();
-    let openai_key =
-        load_macos_development_openai_credential().map_err(|_| ProbeFailure::Keychain)?;
+    let openai_key = load_macos_development_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY)
+        .map_err(|_| ProbeFailure::Keychain)?;
     let _ = writeln!(
         std::io::stderr(),
         "decision_eval phase=keychain_complete backend=emulation elapsed_ms={}",
@@ -334,7 +334,8 @@ pub(super) fn search_reuse_replay(paths: &[std::ffi::OsString]) -> Result<(), Pr
         .map_err(|_| ProbeFailure::Authority)?;
     let jev = JevDecisionClient::direct(
         transport.clone(),
-        load_macos_development_typesafe_credential().map_err(|_| ProbeFailure::Keychain)?,
+        load_macos_development_typesafe_credential(crate::PROBE_CREDENTIAL_IDENTITY)
+            .map_err(|_| ProbeFailure::Keychain)?,
     )
     .map_err(|_| ProbeFailure::Authority)?;
     let noul = |response: &mut zephium_decision::DecisionResponse, key: &str| match response

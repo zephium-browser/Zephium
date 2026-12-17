@@ -362,3 +362,20 @@ must be reviewed during upstream rebases.
   metadata-free refusal instead of silently disappearing. WebKit identifies
   child-frame refusals separately; these never manufacture a whole-tab
   navigation failure or a partial URL/native identity.
+
+### Windows composition hosting (2026-12-16)
+
+`WebViewBuilderExtWindows::with_composition_host` in `src/lib.rs` opts a
+hidden, unfocused builder into visual hosting. In `src/webview2/mod.rs` the
+composition path uses the same profile options, construction guard, startup
+checks and navigation handlers as the windowed path. It requires Environment10.
+Visual builders reject IPC handlers. With no handler, Wry disables and verifies
+WebMessage before navigation on both controller paths.
+
+Only the per-view message endpoint belongs to Wry. The controller borrows the
+frame HWND. The host owns input, drops, visual placement and accessibility.
+A guarded commit withdraws visual access before controller concealment.
+Rollback and teardown disconnect the visual before retryable controller close.
+Reparenting a composed view is refused. Recheck two simultaneous views,
+construction rollback, overlapping commits and device recovery on Windows
+when rebasing. Upstream and standalone dependencies are unchanged.

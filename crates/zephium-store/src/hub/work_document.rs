@@ -10,13 +10,14 @@ use zephium_core::{
 const MAX_BODY_BYTES: usize = 131072;
 #[path = "work_authoring_commands.rs"]
 mod authoring_store;
+#[path = "desk.rs"]
+pub(super) mod desk_store;
 #[path = "work_environment.rs"]
-mod environment_store;
+pub(super) mod environment_store;
 #[path = "work_personal.rs"]
 mod personal_store;
 #[path = "work_runtime.rs"]
 pub(super) mod runtime_store;
-const _: [(); 512] = [(); MAX_WORKS_PER_PROFILE];
 const _: [(); 256] = [(); MAX_ACTIVE_WORKS_PER_PROFILE];
 const _: [(); 32] = [(); MAX_WORK_PLAN_REVISIONS];
 const _: [(); 64] = [(); MAX_WORK_NODES];
@@ -133,6 +134,35 @@ impl Hub {
         if self.recovery_required.is_some() {
             return Err(WorkError::Unavailable);
         }
+        if let WorkRequest::Desk {
+            call,
+            space_available,
+        } = request
+        {
+            return self
+                .desk(profile, call, space_available)
+                .map(WorkReply::Desk);
+        }
+        if let WorkRequest::Environment { call, .. } = &request {
+            use environment::{WorkEnvironmentCall, WorkEnvironmentIntent};
+            match call {
+                WorkEnvironmentCall::Command {
+                    intent: WorkEnvironmentIntent::Edit { id, .. },
+                    ..
+                }
+                | WorkEnvironmentCall::Checkpoint { id, .. } => {
+                    self.require_writable_desk(profile, *id)?
+                }
+                _ => {}
+            }
+        }
+        let opening = matches!(
+            &request,
+            WorkRequest::Environment {
+                call: environment::WorkEnvironmentCall::Open { .. },
+                ..
+            }
+        );
         if let WorkRequest::Environment {
             call:
                 call @ (environment::WorkEnvironmentCall::ComposerRead { .. }
@@ -266,12 +296,23 @@ impl Hub {
             &request
         {
             #[cfg(not(feature = "work-execution"))]
-            return Err(WorkError::Unavailable);
+            {
+                let _ = media;
+                return Err(WorkError::Unavailable);
+            }
             #[cfg(feature = "work-execution")]
             {
                 let conn = self
                     .profile_conn(profile)
                     .map_err(|_| WorkError::Unavailable)?;
+                if matches!(request, WorkRequest::ReadRecordMedia { .. })
+                    && super::work_record_media::shown_by_object(conn, media)?
+                {
+                    return self
+                        .record_media(profile, media, None)?
+                        .map(WorkReply::RecordMedia)
+                        .ok_or(WorkError::NotFound);
+                }
                 let projection =
                     runtime_store::projection(conn, profile, media.work, runtime_session)?;
                 let execution = projection
@@ -324,6 +365,57 @@ impl Hub {
                 .any(|candidate| candidate == link)
             {
                 return Err(WorkError::NotFound);
+            }
+            for (run, step) in state
+                .executions
+                .iter()
+                .flat_map(|run| run.steps.iter().map(move |step| (run, step)))
+            {
+                let Some(local) = &step.local else { continue };
+                if local.public_source != Some(link.extraction_id) {
+                    continue;
+                }
+                let runtime::WorkStepKindV1::Read {
+                    url, goal: None, ..
+                } = &step.kind
+                else {
+                    return Err(WorkError::Invalid);
+                };
+                if step.status != runtime::WorkStepStatus::Succeeded || step.account.is_some() {
+                    return Err(WorkError::NotFound);
+                }
+                let index = usize::from(link.source_id.checked_sub(1).ok_or(WorkError::Invalid)?);
+                let text = run
+                    .artifacts
+                    .iter()
+                    .filter(|a| step.artifacts.contains(&a.id))
+                    .find_map(|a| {
+                        let artifact::WorkArtifactDataV1::Findings { items, .. } = &a.data else {
+                            return None;
+                        };
+                        let item = items.get(index)?;
+                        (a.evidence.get(index) == Some(link)
+                            && item.evidence.as_slice() == [index as u16])
+                        .then_some(&item.claim)
+                    })
+                    .ok_or(WorkError::NotFound)?;
+                return Ok(WorkReply::Evidence(artifact::WorkEvidencePreviewV1 {
+                    version: 1,
+                    link: link.clone(),
+                    link_destination: None,
+                    origin: url::Url::parse(url)
+                        .map_err(|_| WorkError::Invalid)?
+                        .origin()
+                        .ascii_serialization(),
+                    role: "paragraph".into(),
+                    truncated: false,
+                    text: text.clone(),
+                    source_bytes: text.len().to_string(),
+                    source: artifact::WorkEvidenceSourceV1::PublicPage {
+                        url: url.clone(),
+                        title: local.page_title.clone().unwrap_or_default(),
+                    },
+                }));
             }
             // Provider attribution is stored in this same Work execution,
             // never reconstructed as a native archive or browser reference.
@@ -436,24 +528,135 @@ impl Hub {
             #[cfg(not(feature = "work-execution"))]
             return Err(WorkError::Unavailable);
         }
-        let conn = self
-            .profile_conn(profile)
-            .map_err(|_| WorkError::Unavailable)?;
-        let tx = conn.transaction().map_err(|_| WorkError::Unavailable)?;
-        let (reply, write) = apply(&tx, profile, runtime_session, request)?;
-        tx.commit().map_err(|_| {
-            if write {
-                WorkError::OutcomeUnknown
-            } else {
-                WorkError::Unavailable
-            }
-        })?;
-        #[cfg(feature = "work-execution")]
-        if let WorkReply::Deleted { id } = &reply {
-            self.remove_record_media(profile, *id);
+        if let WorkRequest::Create { id, .. } = &request {
+            self.fence_reused_work(profile, *id)?;
         }
-        #[cfg(test)]
-        if write && tests::LOSE_COMMIT_ACK.with(|fault| fault.replace(false)) {
+        let creating = matches!(
+            &request,
+            WorkRequest::Environment {
+                call: environment::WorkEnvironmentCall::Command {
+                    intent: environment::WorkEnvironmentIntent::Create { .. },
+                    ..
+                },
+                ..
+            }
+        );
+        if opening {
+            self.desk_opening(profile);
+        }
+        let opening_or_reading_desk = opening
+            || matches!(
+                &request,
+                WorkRequest::Environment {
+                    call: environment::WorkEnvironmentCall::Read { .. }
+                        | environment::WorkEnvironmentCall::FindObjective { .. }
+                        | environment::WorkEnvironmentCall::List { .. },
+                    ..
+                }
+            );
+        let start = match &request {
+            WorkRequest::RuntimeCommand {
+                id,
+                command,
+                intent: runtime::WorkRuntimeIntent::BeginAgent { .. },
+                ..
+            }
+            | WorkRequest::RuntimeCommandDisclosed {
+                id,
+                command,
+                intent: runtime::WorkRuntimeIntent::BeginAgent { .. },
+                ..
+            } => Some((*id, *command)),
+            _ => None,
+        };
+        let scope = start.map(|_| {
+            use zephium_core::ports::store::AppSettingReadback;
+            let settings =
+                ["ai.enabled", "work.enabled"]
+                    .into_iter()
+                    .try_for_each(|key| match self.app_setting_readback(key) {
+                        AppSettingReadback::Missing => Ok(()),
+                        AppSettingReadback::Value(value) if value == "true" => Ok(()),
+                        AppSettingReadback::Value(value) if value == "false" => {
+                            Err(if key == "ai.enabled" {
+                                WorkError::AiOff
+                            } else {
+                                WorkError::Unavailable
+                            })
+                        }
+                        _ => Err(WorkError::Unavailable),
+                    });
+            (self.desk_spaces(profile), settings)
+        });
+        let generation = self.desk_generation;
+        let protected = self.protected_work_media();
+        let applied = (|| {
+            let conn = if opening_or_reading_desk {
+                self.desk_conn(profile)?
+            } else {
+                self.profile_conn(profile)
+                    .map_err(|_| WorkError::Unavailable)?
+            };
+            let tx = conn.transaction().map_err(|_| WorkError::Unavailable)?;
+            let consume = if let Some((key, (spaces, settings))) = start.zip(scope.as_ref()) {
+                desk_store::agents::check_start(
+                    &tx,
+                    profile,
+                    spaces,
+                    *settings,
+                    key,
+                    runtime_session.session,
+                )?
+                .then_some(key)
+            } else {
+                None
+            };
+            let (reply, write) = apply(&tx, profile, runtime_session, request)?;
+            if let Some(key) = consume {
+                let WorkReply::AgentAdmitted {
+                    receipt,
+                    replayed: false,
+                    ..
+                } = &reply
+                else {
+                    return Err(WorkError::OutcomeUnknown);
+                };
+                desk_store::agents::consume_start(&tx, key, receipt)?;
+            }
+            if let WorkReply::Deleted { id } = &reply {
+                desk_store::record_media_cleanup(&tx, *id, protected).map_err(db)?;
+            }
+
+            if creating {
+                if let WorkReply::Environment(environment::WorkEnvironmentReply::Applied {
+                    snapshot,
+                    ..
+                }) = &reply
+                {
+                    desk_store::stamp_created(&tx, snapshot.id, generation)?;
+                }
+            }
+            tx.commit().map_err(|_| {
+                if write {
+                    WorkError::OutcomeUnknown
+                } else {
+                    WorkError::Unavailable
+                }
+            })?;
+            #[cfg(test)]
+            let lost = write && tests::LOSE_COMMIT_ACK.with(|fault| fault.replace(false));
+            #[cfg(not(test))]
+            let lost = false;
+            Ok::<_, WorkError>((reply, lost))
+        })();
+        if opening {
+            self.desk_opened(profile);
+        }
+        let (reply, lost) = applied?;
+        if matches!(reply, WorkReply::Deleted { .. }) {
+            self.resume_desk_works(profile);
+        }
+        if lost {
             return Err(WorkError::OutcomeUnknown);
         }
         Ok(reply)
@@ -486,6 +689,7 @@ fn apply(
             authoring_store::command(tx, profile, runtime_session, command, intent)?
         }
         WorkRequest::ReadEvidence { .. }
+        | WorkRequest::Desk { .. }
         | WorkRequest::PutRecordMedia { .. }
         | WorkRequest::ReadRecordMedia { .. }
         | WorkRequest::ReadMediaContext { .. }
@@ -576,26 +780,7 @@ fn apply(
             objective,
             author,
         } => {
-            let exists: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM works WHERE id = ?1)",
-                    [id.to_string()],
-                    |r| r.get(0),
-                )
-                .map_err(db)?;
-            if exists {
-                return Err(WorkError::Conflict);
-            }
-            let count: usize = tx
-                .query_row("SELECT count(*) FROM works", [], |r| r.get(0))
-                .map_err(db)?;
-            if count >= MAX_WORKS_PER_PROFILE {
-                return Err(WorkError::Capacity);
-            }
-            let mut snapshot = WorkSnapshot::create(id, profile, objective)?;
-            snapshot.objective_author = author;
-            tx.execute("INSERT INTO works(id, schema_version, revision, status, objective, created_unix_ms, updated_unix_ms, lifecycle, objective_revision, context_revision, objective_author) VALUES (?1, 2, 1, 'draft', ?2, ?3, ?3, 'active', 1, 1, ?4)", params![id.to_string(), snapshot.objective, timestamp()?, author_name(author)]).map_err(db)?;
-            append_event(tx, id, snapshot.revision, WorkEventKind::Created, author)?;
+            let snapshot = create_work(tx, profile, id, objective, author)?;
             (WorkReply::Snapshot(Box::new(snapshot)), true)
         }
         WorkRequest::Delete { id, expected } => {
@@ -604,11 +789,7 @@ fn apply(
             if current.revision != expected {
                 return Err(WorkError::Conflict);
             }
-            tx.execute(
-                "DELETE FROM works WHERE id = ?1 AND revision = ?2",
-                params![id.to_string(), expected.get() as i64],
-            )
-            .map_err(db)?;
+            desk_store::retire_work(tx, id, expected)?;
             (WorkReply::Deleted { id }, true)
         }
         WorkRequest::Read { id } => (WorkReply::Snapshot(Box::new(read(tx, profile, id)?)), false),
@@ -707,6 +888,36 @@ fn apply(
     };
     Ok(result)
 }
+fn create_work(
+    tx: &Transaction<'_>,
+    profile: ProfileId,
+    id: WorkId,
+    objective: String,
+    author: WorkAuthor,
+) -> Result<WorkSnapshot, WorkError> {
+    let exists: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM works WHERE id = ?1)",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    if exists {
+        return Err(WorkError::Conflict);
+    }
+    let count: usize = tx
+        .query_row("SELECT count(*) FROM works", [], |r| r.get(0))
+        .map_err(db)?;
+    if count >= MAX_WORKS_PER_PROFILE {
+        return Err(WorkError::Capacity);
+    }
+    let mut snapshot = WorkSnapshot::create(id, profile, objective)?;
+    snapshot.objective_author = author;
+    tx.execute("INSERT INTO works(id, schema_version, revision, status, objective, created_unix_ms, updated_unix_ms, lifecycle, objective_revision, context_revision, objective_author) VALUES (?1, 2, 1, 'draft', ?2, ?3, ?3, 'active', 1, 1, ?4)", params![id.to_string(), snapshot.objective, timestamp()?, author_name(author)]).map_err(db)?;
+    append_event(tx, id, snapshot.revision, WorkEventKind::Created, author)?;
+    Ok(snapshot)
+}
+
 fn timestamp() -> Result<i64, WorkError> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -726,6 +937,14 @@ fn db(error: rusqlite::Error) -> WorkError {
                 | "Work execution capacity exceeded"
                 | "Work command capacity exceeded"
                 | "Work authoring command capacity exceeded"
+                | "Work environment capacity"
+                | "CHECK constraint failed: desk_payload_budget"
+                | "Desk agent capacity"
+                | "Desk command capacity"
+                | "Desk search capacity"
+                | "Desk page capacity"
+                | "Desk erasure capacity"
+                | "Desk confirmation capacity"
         ) {
             return WorkError::Capacity;
         }

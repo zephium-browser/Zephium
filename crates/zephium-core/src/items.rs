@@ -84,6 +84,37 @@ impl Items {
         self.items.get_mut(&id).and_then(Item::tab_mut)
     }
 
+    pub fn set_tab_desk(&mut self, id: ItemId, desk: Option<crate::work::desk::TabDesk>) -> bool {
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
+        if tab.desk.as_deref() == desk.as_ref() {
+            return false;
+        }
+        tab.desk = desk.map(Box::new);
+        true
+    }
+
+    pub fn set_desk_admission(
+        &mut self,
+        id: ItemId,
+        admission: crate::work::desk::DeskPageAdmission,
+    ) {
+        if let Some(tab) = self.tab_mut(id) {
+            tab.desk_admission = Some(Box::new(admission));
+        }
+    }
+
+    pub fn take_desk_admission(
+        &mut self,
+        id: ItemId,
+    ) -> Option<crate::work::desk::DeskPageAdmission> {
+        self.tab_mut(id)?
+            .desk_admission
+            .take()
+            .map(|admission| *admission)
+    }
+
     pub fn set_media_capture(
         &mut self,
         id: ItemId,

@@ -15,6 +15,8 @@ mod browser_windows_qualification;
 mod browsing_data;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod certificates;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod chrome;
 #[cfg(target_os = "macos")]
 mod closing;
 mod construction;
@@ -22,6 +24,14 @@ mod content_rules;
 mod content_styles;
 mod discard;
 mod dispatch;
+pub mod panels;
+#[cfg(all(
+    feature = "agentic-browser",
+    any(target_os = "macos", target_os = "windows")
+))]
+pub mod workflow;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub use dispatch::stage_screen_bounds;
 #[cfg(target_os = "macos")]
 pub(crate) mod download_files;
 #[cfg(target_os = "windows")]
@@ -185,6 +195,8 @@ struct Spare {
 // Keep native observer registrations adjacent to their WebView and drop them
 // first. Platform observers never strongly capture this wrapper or WebView.
 struct ObservedView {
+    #[cfg(target_os = "macos")]
+    _panels: Option<objc2::rc::Retained<panels::Delegate>>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     automatic_pip_sequence: Rc<Cell<u64>>,
     // A tab left while its page was still leaving element fullscreen offers
@@ -207,6 +219,10 @@ struct ObservedView {
     // Which icon watch of this view's document is current; an older watch's
     // reports are ignored.
     favicon_watch: Cell<u64>,
+    restore_cover: Option<(
+        NavigationEpoch,
+        zephium_core::ports::engine::TabRestoreCover,
+    )>,
     // The document an AutoFill warning was shown for; an approval fills only
     // that document.
     #[cfg(target_os = "macos")]
@@ -267,6 +283,8 @@ struct ObservedView {
     // Shared with the Windows zoom listener, which tells a zoom made in the
     // page from one this engine applied by comparing against it.
     applied_zoom: Rc<Cell<f64>>,
+    #[cfg(target_os = "macos")]
+    surface_scale: f64,
     // False until privileged chrome has applied and verified this exact
     // committed main-frame URL/revision and the shell returns the same opaque
     // epoch. It is reset
@@ -315,6 +333,11 @@ struct ObservedView {
         any(target_os = "macos", target_os = "windows")
     ))]
     page_reader: page_reader::ReaderSlot,
+    #[cfg(all(
+        feature = "agentic-browser",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    workflow: bool,
     view: WebView,
     // Keep this after `view`: fields drop in declaration order, so the native
     // WebView wrapper completes its teardown path before capacity can be
@@ -391,6 +414,12 @@ impl Drop for ObservedView {
         // Revoke before native observers and the WebView are dropped. Any
         // callback already queued elsewhere still carries this permit and is
         // rejected even if the shell reuses the same logical ItemId.
+        #[cfg(all(feature = "agentic-browser", target_os = "macos"))]
+        if self.workflow {
+            crate::platform::macos::passive_page::unregister(
+                &crate::platform::imp::native_webview(&self.view),
+            );
+        }
         self.event_permit.revoke();
         self.navigation.revoke();
         #[cfg(target_os = "macos")]
@@ -549,6 +578,8 @@ pub(crate) struct EngineHost {
     content_rule_cache: PathBuf,
     #[cfg(target_os = "windows")]
     private_runtime: zephium_core::webview2::RuntimeGeneration,
+    #[cfg(feature = "agentic-browser")]
+    pub(crate) public_cards: Option<ProfileId>,
     views: HashMap<ItemId, ObservedView>,
     // Run-owned agent pages are intentionally absent from ordinary tab,
     // session, stage, navigation-snapshot, and extension-principal maps. The
@@ -651,6 +682,7 @@ pub(crate) struct EngineHost {
     #[cfg(not(target_os = "windows"))]
     content_rule_cache_gc_removed_in_cycle: bool,
     spare: Option<Spare>,
+    panels: Option<panels::Handler>,
     memory_pressure: zephium_core::ports::engine::MemoryPressure,
     #[cfg(target_os = "macos")]
     discarded_states: HashMap<ItemId, discard::DiscardedState>,
@@ -687,6 +719,8 @@ pub(crate) struct EngineHost {
     // Windows other than the main one, such as a mini window, host their
     // stage in their own native window. A missing entry is the main window;
     // `None` is a window that was released and may not have a stage again.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    chrome: chrome::Composed,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     window_parents: HashMap<WindowId, Option<ParentHandle>>,
     #[cfg(not(target_os = "macos"))]

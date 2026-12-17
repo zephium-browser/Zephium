@@ -320,11 +320,26 @@ impl Shell {
             site_data: cookies,
             cache,
         };
-        let parts = usize::from(!kinds.is_empty())
+        let map_store = self.tab_previews.store.clone();
+        let parts = usize::from(map_store.is_some())
+            + usize::from(!kinds.is_empty())
             + usize::from(downloads)
             + usize::from(history)
             + usize::from(cookies);
         let join = Join::new(parts, done);
+        if let Some(store) = map_store {
+            if let Some(host) = &self.home.maps {
+                host.forget_profile(profile);
+            }
+            self.home.pictures.forget_profile(profile);
+            for window in self.windows.iter().filter(|w| w.profile == profile) {
+                self.tab_previews.clear_window(window.id);
+            }
+            let settled = join.clone();
+            if !store.clear_map_cache_done(profile, move |ok| Join::settle(&settled, ok)) {
+                Join::settle(&join, false);
+            }
+        }
         if cookies {
             self.discard_browsing_backup(profile, &join);
         }

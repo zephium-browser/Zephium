@@ -43,6 +43,14 @@ impl Drop for AudioObserver {
 }
 
 impl AudioObserver {
+    #[cfg(feature = "agentic-browser")]
+    pub(crate) fn mute_background(&self) -> bool {
+        self.set_muted(true);
+        let mut muted = windows_core::BOOL::default();
+        // SAFETY: the observer owns the live controller on its STA.
+        unsafe { self.core.IsMuted(&mut muted) }.is_ok() && muted.as_bool()
+    }
+
     pub fn set_muted(&self, muted: bool) {
         self.intent.person.set(muted);
         apply(&self.core, &self.intent);

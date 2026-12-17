@@ -240,6 +240,7 @@ fn the_projection_bounds_a_hostile_place() {
     let organic = |raw: &str, title: String, discussion: bool, rank: u32| {
         let url = Url::parse(raw).unwrap();
         results::Organic {
+            brand: Default::default(),
             key: PageKey::from_url(&url).unwrap(),
             url,
             title,
@@ -283,6 +284,17 @@ fn the_projection_bounds_a_hostile_place() {
     let places = [(&source.key, source.site.clone())];
     let preview = first_layer(&layer, &places);
     assert_eq!(
+        preview.delivery,
+        ResultDelivery {
+            found: 6,
+            sent: 3,
+            official_site: 1,
+            social: 1,
+            invalid: 1,
+            ..ResultDelivery::default()
+        }
+    );
+    assert_eq!(
         preview
             .also
             .iter()
@@ -298,7 +310,13 @@ fn the_projection_bounds_a_hostile_place() {
             rank as u32,
         ));
     }
+    layer.video.push(results::Link {
+        url: Url::parse("https://forum.example/hidden").unwrap(),
+        title: "Repeated hit".into(),
+    });
     let projected = first_layer(&layer, &places);
+    assert_eq!(projected.delivery.repeat, 1);
+    assert_eq!(projected.delivery.limit, 3);
     assert_eq!(projected.also.len(), MAX_ALSO);
     assert_eq!(projected.also[0].title, "plain.example");
     assert_eq!(projected.also[1].host, "forum.example");
@@ -507,4 +525,67 @@ fn a_menu_only_row_projects_children_without_registering_a_page_target() {
             })
             .is_some());
     }
+}
+
+#[test]
+fn cached_glance_fields_and_facts_are_checked_at_projection() {
+    use zephium_map::glance::{Fact, Glance, TextSource};
+    let projected = MapGlance::from(&Glance {
+        title: Some("See https://example.com/private".into()),
+        site: Some("Journal".into()),
+        text: None,
+        text_source: TextSource::Lead,
+        published: None,
+        author: Some("A".repeat(160)),
+        kind: None,
+        facts: vec![
+            Fact::Rating {
+                tenths: 99,
+                count: None,
+            },
+            Fact::Author("https://example.com/byline".into()),
+            Fact::Duration { seconds: u32::MAX },
+            Fact::InStock(true),
+        ],
+        icon: None,
+        picture: Some(Url::parse("https://user:secret@example.com/photo").unwrap()),
+        readable: true,
+        social: vec![zephium_map::results::Profile {
+            basis: zephium_map::results::ProfileBasis::Navigation,
+            network: zephium_map::results::Network::GitHub,
+            url: Url::parse("https://github.com/nvidia").unwrap(),
+        }],
+    });
+    assert_eq!(projected.social, [MapNetwork::GitHub]);
+    assert!(!serde_json::to_string(&projected)
+        .unwrap()
+        .contains("github.com"));
+    assert_eq!(projected.title, None);
+    assert!(!projected.picture);
+    assert_eq!(projected.author.unwrap().len(), 80);
+    assert_eq!(projected.facts, [MapFact::InStock { value: true }]);
+}
+
+#[test]
+fn cached_glance_replays_metadata_without_restoring_a_network_target() {
+    let doc = Doc::from_html(&Url::parse("https://acme.com/shop").unwrap(),
+        br#"<title>Book</title><meta name="description" content="A field guide"><meta property="og:image" content="/cover.jpg"><script type="application/ld+json">{"@type":"Product","offers":{"price":"12.50","priceCurrency":"USD"}}</script>"#,
+        None, DocLimits::GLANCE).unwrap();
+    let mut wire = MapGlance::from(&zephium_map::glance::glance(&doc));
+    assert!(wire.picture);
+    assert!(matches!(wire.facts.first(), Some(MapFact::Price { .. })));
+    let bytes = serde_json::to_vec(&wire).unwrap();
+    assert!(bytes.len() <= 4096 && !bytes.windows(3).any(|w| w == b"://"));
+    let cached = serde_json::from_slice::<MapGlance>(&bytes)
+        .unwrap()
+        .cached(1_800_000_000)
+        .unwrap();
+    assert!(cached.picture.is_none());
+    wire.picture = false;
+    assert_eq!(MapGlance::from(&cached), wire);
+    wire.facts.push(MapFact::Rating {
+        tenths: 51,
+        count: None,
+    });
+    assert!(wire.cached(1_800_000_000).is_none());
 }

@@ -10,6 +10,7 @@ mod blocker_bench;
 mod blocker_bench_boundary;
 mod blocker_prune;
 mod blocker_seed;
+mod bundle_cli;
 mod foreground_rendering_boundary;
 mod macos_imports;
 mod macos_process_family;
@@ -30,14 +31,7 @@ use std::process::{exit, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const NATIVE_ADAPTERS: [(&str, Option<&str>); 3] = [
-    ("vendor/wry/Cargo.toml", None),
-    (
-        "vendor/tauri-runtime-wry/Cargo.toml",
-        Some("macos-private-api"),
-    ),
-    ("vendor/tauri/Cargo.toml", Some("macos-private-api,specta")),
-];
+const NATIVE_ADAPTERS: [(&str, Option<&str>); 1] = [("vendor/wry/Cargo.toml", None)];
 const ADBLOCK_MANIFEST: &str = "vendor/adblock/Cargo.toml";
 const BLOCKER_FUZZ_MANIFEST: &str = "crates/zephium-blocker/fuzz/Cargo.toml";
 const BLOCKER_FEATURE_SETS: [&str; 5] = [
@@ -56,6 +50,18 @@ fn main() {
             CI_RESOURCE_PROFILE.store(true, Ordering::Release);
             ci();
         }
+        Some("bundle-cli") => {
+            if let Err(error) = bundle_cli::build(&arguments[1..]) {
+                eprintln!("CLI bundle build failed: {error}");
+                exit(1);
+            }
+        }
+        Some("check-cli-bundle") => {
+            if let Err(error) = bundle_cli::check(&arguments[1..]) {
+                eprintln!("CLI bundle check failed: {error}");
+                exit(1);
+            }
+        }
         Some("sign-windows-updater") => {
             if let Err(error) = updater_sign::run(&arguments[1..]) {
                 eprintln!("Windows updater signing failed: {error}");
@@ -68,7 +74,6 @@ fn main() {
                 exit(1);
             }
         }
-        Some("check-frame-styles") => run("node", &["frame/scripts/check-styles.mjs"]),
         Some("check-macos-imports") => {
             if let Err(error) = macos_imports::run(&arguments[1..]) {
                 eprintln!("macOS import check failed: {error}");
@@ -157,7 +162,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci|webext-suite [--only NAME,...] [--soak]|blocker-bench --zephium PATH [--browsers LIST] [--runs N] [--only SITES] [--settle-ms N] [--youtube|--startup N] [--label NAME] [--compare RESULTS]|map-bench <record|replay|report> ...|map <query> --site HOST [--site HOST] [--private]|check-frame-styles|check-macos-imports <binary>|check-engine-floors [--strict]|check-release-engine-security|check-release-assets <directory> <tag> <owner/repo>|check-agentic-probe-boundary|check-advisory-exceptions [--strict]|check-security-fork-locks|check-native-adapter-locks|check-blocker-security-fork|measure-macos-process-family --bundle-id ID --duration-seconds N [--interval-millis N] [--label LABEL]|serve-password-manager-webauthn-qa [--port PORT]|check-blocker-seed|materialize-blocker-seed-webkit --output PATH|{UPDATE_BLOCKER_SEED_USAGE}|blocker-prune <materialize|notify|hosts|build> ...|check-webview2-floor [--strict]>"
+                "usage: cargo xtask <ci|bundle-cli [--target T] [--release]|check-cli-bundle PATH|webext-suite [--only NAME,...] [--soak]|blocker-bench --zephium PATH [--browsers LIST] [--runs N] [--only SITES] [--settle-ms N] [--youtube|--startup N] [--label NAME] [--compare RESULTS]|map-bench <record|replay|report> ...|map <query> --site HOST [--site HOST] [--private]|check-macos-imports <binary>|check-engine-floors [--strict]|check-release-engine-security|check-release-assets <directory> <tag> <owner/repo>|check-agentic-probe-boundary|check-advisory-exceptions [--strict]|check-security-fork-locks|check-native-adapter-locks|check-blocker-security-fork|measure-macos-process-family --bundle-id ID --duration-seconds N [--interval-millis N] [--label LABEL]|serve-password-manager-webauthn-qa [--port PORT]|check-blocker-seed|materialize-blocker-seed-webkit --output PATH|{UPDATE_BLOCKER_SEED_USAGE}|blocker-prune <materialize|notify|hosts|build> ...|check-webview2-floor [--strict]>"
             );
             exit(2);
         }
@@ -277,28 +282,14 @@ fn check_advisory_exceptions(strict: bool) {
 }
 
 fn check_security_fork_locks() {
-    const ROOT_NATIVE_ADAPTERS: &[(&str, &str)] = &[
-        ("tauri", "2.11.3"),
-        ("tauri-runtime-wry", "2.11.3"),
-        ("wry", "0.55.1"),
-    ];
-    const ROOT_FORKS: &[(&str, &str)] = &[
-        ("adblock", "0.13.2"),
-        ("tao", "0.35.3"),
-        ("tauri", "2.11.3"),
-        ("tauri-runtime-wry", "2.11.3"),
-        ("wry", "0.55.1"),
-    ];
+    const ROOT_FORKS: &[(&str, &str)] = &[("adblock", "0.13.2"), ("wry", "0.55.1")];
     const ADBLOCK_FORK: &[(&str, &str)] = &[("adblock", "0.13.2")];
-    const RUNTIME_ADAPTERS: &[(&str, &str)] = &[("tauri-runtime-wry", "2.11.3"), ("wry", "0.55.1")];
     const WRY_ADAPTERS: &[(&str, &str)] = &[("wry", "0.55.1")];
 
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     for (relative, forks) in [
         ("Cargo.lock", ROOT_FORKS),
         ("vendor/adblock/Cargo.lock", ADBLOCK_FORK),
-        ("vendor/tauri/Cargo.lock", ROOT_NATIVE_ADAPTERS),
-        ("vendor/tauri-runtime-wry/Cargo.lock", RUNTIME_ADAPTERS),
         ("vendor/wry/Cargo.lock", WRY_ADAPTERS),
     ] {
         let path = repository.join(relative);
@@ -314,142 +305,6 @@ fn check_security_fork_locks() {
     if let Err(error) = adblock_provenance::check(&repository) {
         eprintln!("adblock fork provenance policy failed: {error}");
         exit(1);
-    }
-    check_tauri_fixture_blobs(&repository);
-}
-
-fn check_tauri_fixture_blobs(repository: &std::path::Path) {
-    const EXPECTED_COMMIT: &str = "6f6ab1207bb3923c2721fbc67d2fdb1c8deb0c7a";
-    const EXPECTED_FILES: [(&str, &str); 5] = [
-        (
-            "test/fixture/src-tauri/tauri.conf.json",
-            "f5b75e3eb0554e617a862d78194c02176c811fcd",
-        ),
-        (
-            "test/fixture/dist/index.html",
-            "698a3577914d350e1ebcd9279fe325563553ba24",
-        ),
-        (
-            "test/fixture/src-tauri/icons/icon.ico",
-            "b3636e4b22ba65db9061cd60a77b02c92022dfd6",
-        ),
-        (
-            "test/fixture/src-tauri/icons/icon.ico~dev",
-            "db7fd98204424b6b9b02fa06ad18f05c089f93b5",
-        ),
-        (
-            "test/fixture/src-tauri/icons/icon.png",
-            "a437dd51741e9e56e14b5d6024493cb2abfd5259",
-        ),
-    ];
-    let fork_root = repository.join("vendor/tauri");
-    let record_path = fork_root.join("TEST_FIXTURE.toml");
-    let source = std::fs::read_to_string(&record_path).unwrap_or_else(|error| {
-        eprintln!("cannot read {}: {error}", record_path.display());
-        exit(1);
-    });
-    let document = source.parse::<toml::Table>().unwrap_or_else(|error| {
-        eprintln!("{} is invalid TOML: {error}", record_path.display());
-        exit(1);
-    });
-    if document
-        .get("upstream_commit")
-        .and_then(toml::Value::as_str)
-        != Some(EXPECTED_COMMIT)
-    {
-        eprintln!("Tauri fixture record does not match the reviewed upstream commit");
-        exit(1);
-    }
-    let files = document
-        .get("files")
-        .and_then(toml::Value::as_array)
-        .filter(|files| files.len() == EXPECTED_FILES.len())
-        .unwrap_or_else(|| {
-            eprintln!(
-                "Tauri fixture record must contain exactly {} files",
-                EXPECTED_FILES.len()
-            );
-            exit(1);
-        });
-    let mut seen = std::collections::HashSet::with_capacity(EXPECTED_FILES.len());
-    for file in files {
-        let file = file.as_table().unwrap_or_else(|| {
-            eprintln!("Tauri fixture record contains a non-table file entry");
-            exit(1);
-        });
-        let relative = file
-            .get("path")
-            .and_then(toml::Value::as_str)
-            .map(std::path::Path::new)
-            .filter(|path| {
-                !path.is_absolute()
-                    && path
-                        .components()
-                        .all(|component| matches!(component, std::path::Component::Normal(_)))
-            })
-            .unwrap_or_else(|| {
-                eprintln!("Tauri fixture record contains an unsafe path");
-                exit(1);
-            });
-        let recorded = file
-            .get("git_blob")
-            .and_then(toml::Value::as_str)
-            .filter(|hash| hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .unwrap_or_else(|| {
-                eprintln!("Tauri fixture record contains an invalid Git blob identity");
-                exit(1);
-            });
-        let relative_text = relative.to_string_lossy();
-        let expected = EXPECTED_FILES
-            .iter()
-            .find_map(|(path, hash)| (*path == relative_text.as_ref()).then_some(*hash))
-            .unwrap_or_else(|| {
-                eprintln!("unexpected Tauri fixture path {relative_text}");
-                exit(1);
-            });
-        if !seen.insert(relative_text.into_owned()) {
-            eprintln!("duplicate Tauri fixture path {}", relative.display());
-            exit(1);
-        }
-        if recorded != expected {
-            eprintln!(
-                "Tauri fixture record assigns {recorded} to {}, expected {expected}",
-                relative.display()
-            );
-            exit(1);
-        }
-        let path = fork_root.join(relative);
-        let metadata = std::fs::symlink_metadata(&path).unwrap_or_else(|error| {
-            eprintln!("cannot inspect {}: {error}", path.display());
-            exit(1);
-        });
-        if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
-            eprintln!("Tauri fixture {} is not a regular file", path.display());
-            exit(1);
-        }
-        let output = Command::new("git")
-            .arg("hash-object")
-            .arg(&path)
-            .output()
-            .unwrap_or_else(|error| {
-                eprintln!("cannot hash {}: {error}", path.display());
-                exit(1);
-            });
-        let actual = std::str::from_utf8(&output.stdout)
-            .ok()
-            .map(str::trim)
-            .filter(|_| output.status.success())
-            .unwrap_or_else(|| {
-                eprintln!("git hash-object failed for {}", path.display());
-                exit(1);
-            });
-        if actual != expected {
-            eprintln!(
-                "Tauri fixture {} has Git blob {actual}, expected {expected}",
-                path.display()
-            );
-            exit(1);
-        }
     }
 }
 
@@ -692,7 +547,6 @@ fn check_release_engine_security() {
 }
 
 fn ci() {
-    share_workspace_target_dir();
     check_agentic_probe_boundary();
     check_agent_model_catalog_boundary();
     check_page_assist_boundary();
@@ -720,8 +574,7 @@ fn ci() {
             "warnings",
         ],
     );
-    // The ordinary desktop graph intentionally excludes Work execution. Test
-    // and lint its enabled production path explicitly; probe-harness here only
+    // Test the production transport directly. The probe harness here only
     // permits deterministic localhost fixtures, never a live provider run.
     for target in ["--all-targets", "--lib"] {
         run(
@@ -763,8 +616,7 @@ fn ci() {
             "provider-transport",
         ],
     );
-    // Work admission and Store fencing are intentionally absent from the
-    // default desktop graph; exercise their real shipping paths explicitly.
+    // Exercise Work admission and Store fencing with explicit feature sets.
     for package in ["zephium-app", "zephium-store"] {
         for target in ["--all-targets", "--lib"] {
             run(
@@ -808,10 +660,7 @@ fn ci() {
         );
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    for (package, features) in [
-        ("zephium-work-composition", "durable-runtime"),
-        ("zephium-desktop", "work-product"),
-    ] {
+    for (package, features) in [("zephium-work-composition", "durable-runtime")] {
         for target in ["--all-targets", "--lib"] {
             run(
                 "cargo",
@@ -870,15 +719,10 @@ fn ci() {
     // behind retries.
     #[cfg(target_os = "macos")]
     run_macos_principal_isolation_probe();
-    // The desktop test suite regenerates frame/src/shared/ipc/bindings.ts, so the
-    // frontend typecheck after it doubles as a Rust/TS drift check.
-    run("cargo", &["test", "--workspace"]);
+    run("cargo", &["test", "--workspace", "--locked"]);
     for (manifest, features) in NATIVE_ADAPTERS {
         run_native_adapter_tests(manifest, features);
     }
-    run("pnpm", &["--dir", "frame", "run", "check"]);
-    run("pnpm", &["--dir", "frame", "run", "build"]);
-    run("pnpm", &["--dir", "frame", "run", "check:styles"]);
 }
 
 fn check_agentic_probe_boundary() {
@@ -996,7 +840,6 @@ fn check_macos_page_permission_probe() {
 }
 
 fn check_blocker_security_fork() {
-    share_workspace_target_dir();
     check_security_fork_locks();
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     if let Err(error) = blocker_seed::check(&repository) {
@@ -1030,7 +873,7 @@ fn check_blocker_security_fork() {
     run_adblock_fork_gates();
 }
 
-fn share_workspace_target_dir() {
+fn share_workspace_target_dir(command: &mut Command) {
     // Excluded fork manifests otherwise create independent multi-gigabyte
     // target trees. Preserve an explicit caller override, but make local gates
     // share Cargo's fingerprinted workspace output. Keep the value lexically
@@ -1043,7 +886,7 @@ fn share_workspace_target_dir() {
             .parent()
             .expect("xtask must remain directly beneath the workspace root");
         let target = workspace.join("target");
-        std::env::set_var("CARGO_TARGET_DIR", target);
+        command.env("CARGO_TARGET_DIR", target);
     }
 }
 
@@ -1188,7 +1031,7 @@ fn run_blocker_product_gates() {
 fn check_blocker_dependency_graphs() {
     let bundled = cargo_tree(&[
         "-p",
-        "zephium-desktop",
+        "zephium-host",
         "--no-default-features",
         "--locked",
         "-e",
@@ -1425,6 +1268,7 @@ fn run(cmd: &str, args: &[&str]) {
     eprintln!("> {cmd} {}", args.join(" "));
     let mut command = Command::new(cmd);
     command.args(args);
+    share_workspace_target_dir(&mut command);
     if cmd == "cargo" && CI_RESOURCE_PROFILE.load(Ordering::Acquire) {
         apply_ci_cargo_resource_profile(&mut command);
     }
@@ -1535,14 +1379,14 @@ ignore = [
 version = 4
 
 [[package]]
-name = "tauri"
-version = "2.11.3"
+name = "adblock"
+version = "0.13.2"
 
 [[package]]
-name = "tauri-runtime-wry"
-version = "2.11.3"
+name = "wry"
+version = "0.55.1"
 "#;
-        let required = &[("tauri", "2.11.3"), ("tauri-runtime-wry", "2.11.3")];
+        let required = &[("adblock", "0.13.2"), ("wry", "0.55.1")];
         assert!(validate_security_fork_lock(local, required).is_ok());
 
         let registry = format!(
@@ -1552,7 +1396,7 @@ version = "2.11.3"
             .unwrap_err()
             .contains("registry/git sourced"));
 
-        let duplicate = format!("{local}\n[[package]]\nname = \"tauri\"\nversion = \"2.11.3\"\n");
+        let duplicate = format!("{local}\n[[package]]\nname = \"adblock\"\nversion = \"0.13.2\"\n");
         assert!(validate_security_fork_lock(&duplicate, required)
             .unwrap_err()
             .contains("exactly one"));

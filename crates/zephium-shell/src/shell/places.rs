@@ -1,0 +1,733 @@
+//! Two places beside the canvas: Tasks, with what runs, waits and is done
+//! (outside agents included), and what Zephium knows, fact by fact.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, px, AnyElement, AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, Styled, Window,
+};
+use gpui_component::input::{Input, InputState};
+use zephium_ui::look::{radius, space, text, Elevation};
+use zephium_ui::style::TextStyled;
+use zephium_ui::{Button, ButtonKind, ButtonSize, Icon, IconName};
+
+use super::Shell;
+use crate::model::WorkspaceId;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Panel {
+    Tasks,
+    Knows,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TaskState {
+    Running,
+    /// Stopped for the person: a step to allow, a sign-in, a choice.
+    Waiting,
+    Failed,
+    Done,
+}
+
+#[derive(Clone)]
+pub struct TaskRow {
+    pub id: u64,
+    pub title: SharedString,
+    pub state: TaskState,
+    /// Where it stands, in words: "Reading 3 pages", "Send the email to Anna?".
+    pub detail: SharedString,
+    pub workspace: Option<(WorkspaceId, SharedString)>,
+    /// An outside agent's own name, when one runs it.
+    pub by: Option<SharedString>,
+}
+
+/// An agent from outside Zephium that works through it.
+#[derive(Clone)]
+pub struct Outside {
+    pub id: u64,
+    /// The name it gives itself.
+    pub name: SharedString,
+    /// What it may touch, each as a short phrase.
+    pub may: Vec<SharedString>,
+    pub seen: SharedString,
+    pub cut: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct TasksView {
+    pub tasks: Vec<TaskRow>,
+    pub outside: Vec<Outside>,
+}
+
+#[derive(Clone)]
+pub struct Fact {
+    pub id: u64,
+    pub text: SharedString,
+    /// Where it came from: "You said it, 4 Dec", "Read on the flights page".
+    pub from: SharedString,
+    pub workspace: Option<WorkspaceId>,
+}
+
+/// What Zephium knows in one space.
+#[derive(Clone)]
+pub struct Known {
+    pub space: SharedString,
+    pub facts: Vec<Fact>,
+}
+
+/// What the person did in these places, for the host.
+#[derive(Clone, Debug)]
+pub enum PlaceIntent {
+    OpenTask(u64),
+    OpenWorkspace(WorkspaceId),
+    CutAccess(u64),
+    Correct { fact: u64, text: String },
+    Forget(u64),
+}
+
+#[derive(Default)]
+pub struct PlacesState {
+    pub(super) open: Option<Panel>,
+    tasks: TasksView,
+    known: Vec<Known>,
+    editing: Option<(u64, Entity<InputState>)>,
+}
+
+impl gpui::EventEmitter<PlaceIntent> for Shell {}
+
+impl Shell {
+    pub fn set_tasks(&mut self, tasks: TasksView, cx: &mut Context<Self>) {
+        self.places.tasks = tasks;
+        cx.notify();
+    }
+
+    pub fn set_known(&mut self, known: Vec<Known>, cx: &mut Context<Self>) {
+        self.places.known = known;
+        cx.notify();
+    }
+
+    /// Opens Tasks or what Zephium knows over the canvas, or closes it.
+    pub fn show_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
+        self.places.open = panel;
+        self.places.editing = None;
+        cx.notify();
+    }
+
+    /// How many things wait for the person, for the sidebar.
+    pub(super) fn waiting(&self) -> usize {
+        self.places
+            .tasks
+            .tasks
+            .iter()
+            .filter(|t| matches!(t.state, TaskState::Waiting | TaskState::Failed))
+            .count()
+    }
+
+    pub(super) fn has_places(&self) -> (bool, bool) {
+        (
+            !self.places.tasks.tasks.is_empty() || !self.places.tasks.outside.is_empty(),
+            !self.places.known.is_empty(),
+        )
+    }
+
+    pub(super) fn place_intent(
+        &mut self,
+        i: PlaceIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &i {
+            PlaceIntent::OpenWorkspace(w) => {
+                self.places.open = None;
+                self.enter_workspace(*w, window, cx);
+            }
+            PlaceIntent::Correct { .. } => self.places.editing = None,
+            PlaceIntent::Forget(_) | PlaceIntent::CutAccess(_) => {}
+            PlaceIntent::OpenTask(_) => self.places.open = None,
+        }
+        cx.emit(i);
+        cx.notify();
+    }
+
+    /// Starts correcting a fact in place.
+    pub fn correct_fact(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self
+            .places
+            .known
+            .iter()
+            .flat_map(|k| &k.facts)
+            .find(|f| f.id == id)
+            .map(|f| f.text.to_string())
+            .unwrap_or_default();
+        let input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(text, window, cx);
+            s.focus(window, cx);
+            s
+        });
+        self.places.editing = Some((id, input));
+        cx.notify();
+    }
+
+    pub(super) fn render_panel(
+        &mut self,
+        cw: f32,
+        ch: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
+        let panel = self.places.open?;
+        let look = self.look;
+        let p = look.palette;
+        let w = (cw - 64.).min(720.);
+        let x = (cw - w) / 2.;
+        let y = 48.;
+        let h = ch - y - 120.;
+        let (title, lead, body) = match panel {
+            Panel::Tasks => (
+                "Tasks",
+                "What runs for you, what waits for you, and what is done.",
+                self.tasks_body(cx),
+            ),
+            Panel::Knows => (
+                "What Zephium knows",
+                "Facts it keeps to answer you, and where each came from. Correct or forget any of them.",
+                self.knows_body(cx),
+            ),
+        };
+        let el = div()
+            .id("panel")
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(22.))
+            .bg(if look.is_dark() { p.raised } else { p.surface })
+            .border_1()
+            .border_color(if look.is_dark() {
+                p.line_strong
+            } else {
+                p.line
+            })
+            .shadow(look.depth(Elevation::Float))
+            .occlude()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .px(space::S8)
+                    .pt(space::S7)
+                    .pb(space::S5)
+                    .flex()
+                    .items_start()
+                    .gap(space::S5)
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(space::S2)
+                            .child(
+                                div()
+                                    .text_step(text::TITLE)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.ink)
+                                    .child(title),
+                            )
+                            .child(div().text_step(text::UI).text_color(p.ink_soft).child(lead)),
+                    )
+                    .child(
+                        Button::icon("panel-close", IconName::Cancel, "Close")
+                            .size(ButtonSize::Small)
+                            .on_click({
+                                let shell = cx.entity().downgrade();
+                                move |_, cx| {
+                                    let _ = shell.update(cx, |this, cx| this.show_panel(None, cx));
+                                }
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("panel-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(space::S8)
+                    .pb(space::S8)
+                    .child(body),
+            )
+            .into_any_element();
+        Some((
+            el,
+            gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h))),
+        ))
+    }
+
+    fn tasks_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let look = self.look;
+        let p = look.palette;
+        let view = self.places.tasks.clone();
+        let group = |state: &[TaskState]| -> Vec<TaskRow> {
+            view.tasks
+                .iter()
+                .filter(|t| state.contains(&t.state))
+                .cloned()
+                .collect()
+        };
+        let sections = [
+            (
+                "Waits for you",
+                group(&[TaskState::Waiting, TaskState::Failed]),
+            ),
+            ("Running", group(&[TaskState::Running])),
+            ("Done", group(&[TaskState::Done])),
+        ];
+        let mut col = div().flex().flex_col().gap(space::S7);
+        if view.tasks.is_empty() {
+            col = col.child(quiet(
+                "Nothing is running. Ask something in the field and it shows here while it works.",
+                p.ink_faint,
+            ));
+        }
+        for (name, rows) in sections {
+            if rows.is_empty() {
+                continue;
+            }
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S2)
+                    .child(heading(name, rows.len(), &look))
+                    .children(rows.into_iter().map(|t| self.task_row(t, cx))),
+            );
+        }
+        if !view.outside.is_empty() {
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S2)
+                    .child(heading("Outside agents", view.outside.len(), &look))
+                    .child(div().pb(space::S2).child(quiet(
+                        "Access granted to programs working through Zephium.",
+                        p.ink_faint,
+                    )))
+                    .children(view.outside.into_iter().map(|o| self.outside_row(o, cx))),
+            );
+        }
+        col.into_any_element()
+    }
+
+    fn task_row(&self, t: TaskRow, cx: &mut Context<Self>) -> AnyElement {
+        let look = self.look;
+        let p = look.palette;
+        let (tone, glyph): (Hsla, Option<IconName>) = match t.state {
+            TaskState::Running => (p.accent, None),
+            TaskState::Waiting => (p.warning, Some(IconName::Alert)),
+            TaskState::Failed => (p.warning, Some(IconName::AlertCircle)),
+            TaskState::Done => (p.positive, Some(IconName::Tick)),
+        };
+        let id = t.id;
+        let shell = cx.entity().downgrade();
+        let target = t.workspace.as_ref().map(|w| w.0);
+        div()
+            .id(("task", id))
+            .role(gpui::Role::Button)
+            .aria_label(t.title.clone())
+            .mx(px(-12.))
+            .px(px(12.))
+            .py(space::S3)
+            .rounded(radius::LG)
+            .flex()
+            .items_center()
+            .gap(space::S5)
+            .cursor_pointer()
+            .hover(move |s| s.bg(p.hover))
+            .on_click(move |_, window, cx| {
+                let i = match target {
+                    Some(w) => PlaceIntent::OpenWorkspace(w),
+                    None => PlaceIntent::OpenTask(id),
+                };
+                let _ = shell.update(cx, |this, cx| this.place_intent(i, window, cx));
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(30.))
+                    .rounded(radius::MD)
+                    .bg(tone.opacity(if look.is_dark() { 0.16 } else { 0.1 }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(match glyph {
+                        Some(g) => Icon::new(g).size(px(15.)).color(tone).into_any_element(),
+                        None => div()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(tone)
+                            .into_any_element(),
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(space::S3)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .one_line()
+                                    .text_step(text::UI)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.ink)
+                                    .child(t.title.clone()),
+                            )
+                            .when_some(t.by.clone(), |el, by| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .text_step(text::MICRO)
+                                        .text_color(p.ink_faint)
+                                        .child(format!("by {by}")),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .one_line()
+                            .text_step(text::SMALL)
+                            .text_color(if t.state == TaskState::Waiting {
+                                p.ink_soft
+                            } else {
+                                p.ink_faint
+                            })
+                            .child(t.detail.clone()),
+                    ),
+            )
+            .when_some(t.workspace.map(|w| w.1), |el, name| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .max_w(px(200.))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_step(text::SMALL)
+                        .text_color(p.ink_faint)
+                        .child(div().one_line().child(name))
+                        .child(
+                            Icon::new(IconName::ArrowRight)
+                                .size(px(12.))
+                                .color(p.ink_faint),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn outside_row(&self, o: Outside, cx: &mut Context<Self>) -> AnyElement {
+        let look = self.look;
+        let p = look.palette;
+        let id = o.id;
+        let shell = cx.entity().downgrade();
+        let initial: String = o.name.chars().take(1).collect();
+        div()
+            .py(space::S3)
+            .flex()
+            .items_start()
+            .gap(space::S5)
+            .opacity(if o.cut { 0.6 } else { 1. })
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(30.))
+                    .rounded(radius::MD)
+                    .bg(p.sunken)
+                    .border_1()
+                    .border_color(p.line)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_step(text::SMALL)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.ink_soft)
+                    .child(initial),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(space::S3)
+                            .child(
+                                div()
+                                    .text_step(text::UI)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.ink)
+                                    .child(o.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_step(text::MICRO)
+                                    .text_color(p.ink_faint)
+                                    .child(o.seen.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .children(o.may.iter().map(|m| {
+                                div()
+                                    .h(px(22.))
+                                    .px(space::S3)
+                                    .rounded(px(6.))
+                                    .bg(p.sunken.opacity(0.8))
+                                    .flex()
+                                    .items_center()
+                                    .text_step(text::MICRO)
+                                    .text_color(p.ink_soft)
+                                    .child(m.clone())
+                            })),
+                    ),
+            )
+            .child(if o.cut {
+                div()
+                    .flex_none()
+                    .pt(px(6.))
+                    .text_step(text::SMALL)
+                    .text_color(p.ink_faint)
+                    .child("Access cut")
+                    .into_any_element()
+            } else {
+                Button::new(("cut", id), "Cut access")
+                    .kind(ButtonKind::Ghost)
+                    .size(ButtonSize::Small)
+                    .on_click(move |window, cx| {
+                        let _ = shell.update(cx, |this, cx| {
+                            this.place_intent(PlaceIntent::CutAccess(id), window, cx)
+                        });
+                    })
+                    .into_any_element()
+            })
+            .into_any_element()
+    }
+
+    fn knows_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let look = self.look;
+        let p = look.palette;
+        let known = self.places.known.clone();
+        let editing = self.places.editing.clone();
+        let mut col = div().flex().flex_col().gap(space::S7);
+        if known.iter().all(|k| k.facts.is_empty()) {
+            col = col.child(quiet(
+                "Nothing yet. What you tell it and what it reads for you will show here, with where it came from.",
+                p.ink_faint,
+            ));
+        }
+        for k in known.into_iter().filter(|k| !k.facts.is_empty()) {
+            let rows = k.facts.into_iter().map(|f| {
+                let id = f.id;
+                let s1 = cx.entity().downgrade();
+                let s2 = cx.entity().downgrade();
+                let s3 = cx.entity().downgrade();
+                let s4 = cx.entity().downgrade();
+                let open = f.workspace;
+                let editing = editing
+                    .as_ref()
+                    .filter(|(e, _)| *e == id)
+                    .map(|e| e.1.clone());
+                let body: AnyElement = match editing {
+                    Some(input) => {
+                        let save = input.clone();
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(space::S3)
+                            .child(
+                                div()
+                                    .h(px(38.))
+                                    .px(space::S4)
+                                    .rounded(radius::MD)
+                                    .border_1()
+                                    .border_color(p.accent)
+                                    .flex()
+                                    .items_center()
+                                    .child(Input::new(&input).appearance(false).text_size(px(14.))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(space::S2)
+                                    .child(
+                                        Button::new(("fact-cancel", id), "Cancel")
+                                            .kind(ButtonKind::Ghost)
+                                            .size(ButtonSize::Small)
+                                            .on_click(move |_, cx| {
+                                                let _ = s1.update(cx, |this, cx| {
+                                                    this.places.editing = None;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new(("fact-save", id), "Save")
+                                            .kind(ButtonKind::Primary)
+                                            .size(ButtonSize::Small)
+                                            .on_click(move |window, cx| {
+                                                let text = save.read(cx).value().trim().to_string();
+                                                if text.is_empty() {
+                                                    return;
+                                                }
+                                                let _ = s2.update(cx, |this, cx| {
+                                                    this.place_intent(
+                                                        PlaceIntent::Correct { fact: id, text },
+                                                        window,
+                                                        cx,
+                                                    )
+                                                });
+                                            }),
+                                    ),
+                            )
+                            .into_any_element()
+                    }
+                    None => div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .text_step(text::UI)
+                                .text_color(p.ink)
+                                .child(f.text.clone()),
+                        )
+                        .child(
+                            div()
+                                .id(("fact-from", id))
+                                .text_step(text::SMALL)
+                                .text_color(p.ink_faint)
+                                .when(open.is_some(), |el| {
+                                    el.cursor_pointer().hover(move |s| s.text_color(p.ink_soft))
+                                })
+                                .on_click(move |_, window, cx| {
+                                    if let Some(w) = open {
+                                        let _ = s3.update(cx, |this, cx| {
+                                            this.place_intent(
+                                                PlaceIntent::OpenWorkspace(w),
+                                                window,
+                                                cx,
+                                            )
+                                        });
+                                    }
+                                })
+                                .child(f.from.clone()),
+                        )
+                        .into_any_element(),
+                };
+                let s5 = s4.clone();
+                div()
+                    .id(("fact", id))
+                    .group("fact")
+                    .py(space::S3)
+                    .border_t_1()
+                    .border_color(p.line)
+                    .flex()
+                    .items_start()
+                    .gap(space::S5)
+                    .child(div().flex_1().min_w_0().child(body))
+                    .when(
+                        self.places.editing.as_ref().is_none_or(|(e, _)| *e != id),
+                        |el| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .gap(px(2.))
+                                    .child(
+                                        Button::new(("fact-correct", id), "Correct")
+                                            .kind(ButtonKind::Ghost)
+                                            .size(ButtonSize::Small)
+                                            .on_click(move |window, cx| {
+                                                let _ = s4.update(cx, |this, cx| {
+                                                    this.correct_fact(id, window, cx)
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new(("fact-forget", id), "Forget")
+                                            .kind(ButtonKind::Ghost)
+                                            .size(ButtonSize::Small)
+                                            .on_click(move |window, cx| {
+                                                let _ = s5.update(cx, |this, cx| {
+                                                    this.place_intent(
+                                                        PlaceIntent::Forget(id),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                });
+                                            }),
+                                    ),
+                            )
+                        },
+                    )
+            });
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(div().pb(space::S3).child(heading(&k.space, 0, &look)))
+                    .children(rows),
+            );
+        }
+        col.into_any_element()
+    }
+}
+
+fn heading(name: &str, count: usize, look: &zephium_ui::look::Look) -> AnyElement {
+    let p = look.palette;
+    div()
+        .flex()
+        .items_baseline()
+        .gap(space::S3)
+        .child(
+            div()
+                .text_step(text::SMALL)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.ink_soft)
+                .child(name.to_string()),
+        )
+        .when(count > 0, |el| {
+            el.child(
+                div()
+                    .text_step(text::SMALL)
+                    .text_color(p.ink_faint)
+                    .child(count.to_string()),
+            )
+        })
+        .into_any_element()
+}
+
+fn quiet(s: &'static str, color: Hsla) -> AnyElement {
+    div()
+        .text_step(text::UI)
+        .text_color(color)
+        .child(s)
+        .into_any_element()
+}

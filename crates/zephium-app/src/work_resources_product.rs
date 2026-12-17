@@ -118,7 +118,8 @@ pub struct PreparedRetainedWork {
     native: RetainedWorkNativeFactory,
     profile: AgentWorkProfileBinding,
     spec: AgentWorkRetainedResourceSpec,
-    actor: ActorRequest,
+    /// None for a look-only page, which runs no actor.
+    actor: Option<ActorRequest>,
 }
 impl PreparedRetainedWork {
     pub fn with_construction_attempt(
@@ -241,8 +242,45 @@ impl PreparedRetainedWork {
             native,
             profile,
             spec,
-            actor,
+            actor: Some(actor),
         })
+    }
+
+    /// A look-only page: built in the run's anonymous session, read once so
+    /// its frame is painted, then returned. No actor, model, provider or
+    /// credential is prepared, and no journal row is claimed.
+    pub fn try_new_look(
+        spec: AgentWorkRetainedResourceSpec,
+        work: WorkId,
+        session: zephium_agentic::WorkBrowserSession,
+        profile: AgentWorkProfileBinding,
+        ports: RetainedWorkPorts,
+    ) -> Result<Self, AgentWorkFailure> {
+        if !spec.isolated_public
+            || spec.work_website_data
+            || spec.anonymous_read_authority.is_some()
+            || !spec.document_policy.is_public()
+            || spec.identity.profile() != profile.profile()
+            || spec.storage != profile.storage_class()
+            || spec.deadline <= Instant::now()
+        {
+            return Err(crate::contract_failure!());
+        }
+        Self {
+            construction_attempt: Default::default(),
+            anonymous_session: None,
+            redirect: None,
+            page: None,
+            work: Some(work),
+            engine: ports.engine,
+            journal: ports.journal,
+            audit: ports.audit,
+            native: ports.native,
+            profile,
+            spec,
+            actor: None,
+        }
+        .with_anonymous_session(session)
     }
 
     #[cfg(all(test, feature = "work-execution-probe"))]
@@ -1028,6 +1066,7 @@ impl ProductWork {
             return;
         };
         let unreachable = zephium_agentic::WorkBrowserUnreachable::default();
+        let run = prepared.spec.identity.owner();
         match owner.construct_isolated(
             WorkBrowserResourceId::generate(),
             prepared.spec.identity.id(),
@@ -1065,7 +1104,12 @@ impl ProductWork {
                         coordinator.set_runtime_group(group);
                     }
                 }
-                self.request = Some(prepared.actor);
+                if prepared.actor.is_none() {
+                    if let Some(coordinator) = self.coordinator.as_mut() {
+                        coordinator.set_look(run, prepared.spec.expires_at);
+                    }
+                }
+                self.request = prepared.actor;
             }
             Err(_) => {
                 self.failed_owner = Some(owner);

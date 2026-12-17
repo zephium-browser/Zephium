@@ -79,7 +79,11 @@ const IDLE: Duration = Duration::from_secs(180);
 
 pub(crate) const BOOTSTRAP: &str = include_str!("../page_reader_bootstrap.js");
 const KIT: &str = include_str!("../../host/picker_kit.js");
-const RECIPES: &str = include_str!("../page_reader_recipes.js");
+const RECIPES: &str = concat!(
+    include_str!("../workflow.js"),
+    "\n",
+    include_str!("../page_reader_recipes.js")
+);
 const SERVE: &str = include_str!("page_reader_serve.js");
 
 /// The fixed program a document receives when the person first asks:
@@ -107,7 +111,7 @@ pub(crate) mod probe {
 
     pub(super) fn take_broken_start() -> bool {
         BROKEN_STARTS
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
                 left.checked_sub(1)
             })
             .is_ok()
@@ -546,7 +550,7 @@ impl ReaderState {
         self.leaving = self.leaving.filter(|drawn| *drawn == epoch);
         self.committed_url = Some(url.to_owned());
         self.back_forward = std::mem::take(&mut self.back_forward_pending);
-        crate::page_reader::publish_commit(self.tab(), epoch);
+        crate::page_reader::publish_commit(self.tab(), epoch, url);
         if self
             .channel
             .as_ref()
@@ -838,7 +842,11 @@ impl ReaderState {
                         &channel,
                         native,
                         Instant::now(),
-                        Some(Box::new(move || still() == Some(epoch))),
+                        Some(Box::new(move || {
+                            still() == Some(epoch)
+                                && crate::page_reader::planned_read(tab, read)
+                                    .is_some_and(|p| p.admitted())
+                        })),
                         move |settlement| {
                             let outcome = match pending.settle(settlement) {
                                 Ok(()) => Ok(()),

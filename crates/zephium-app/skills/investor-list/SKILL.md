@@ -6,7 +6,7 @@ tools: [ask, start_part, create, finish]
 # Investor list
 
 ## First
-- Know the company's space, stage, round size and where it is based. Ask only what is missing, in one ask with options (stage: "Pre-seed", "Seed", "Series A").
+- Know the company's space, stage, round size and where it is based. Ask only what is missing, in one ask before any part, with two to four short options (the app adds "Decide for me") (stage: "Pre-seed", "Seed", "Series A").
 
 ## Parts (in one turn)
 - **Funds** — research part: funds that led or joined rounds at this stage in this space in the last eighteen months (funding news, the funds' own portfolio pages), each with the fund's host, the partner who led the deal, the deal with its date, and the check size when published.

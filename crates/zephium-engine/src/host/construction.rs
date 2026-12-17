@@ -60,6 +60,11 @@ pub(super) enum NativeViewPurpose {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     NativeTab(wry::NewWindowOpener),
     Tab,
+    #[cfg(all(
+        feature = "agentic-browser",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    Workflow,
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     WarmSpare,
 }
@@ -68,6 +73,11 @@ impl NativeViewPurpose {
     const fn resource_class(&self) -> NativeResourceClass {
         match self {
             Self::Tab => NativeResourceClass::Tab,
+            #[cfg(all(
+                feature = "agentic-browser",
+                any(target_os = "macos", target_os = "windows")
+            ))]
+            Self::Workflow => NativeResourceClass::Tab,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::NativeTab(_) => NativeResourceClass::Tab,
             #[cfg(not(all(unix, not(target_os = "macos"))))]
@@ -198,7 +208,16 @@ impl EngineHost {
             first
         };
         #[cfg(any(not(all(unix, not(target_os = "macos"))), test))]
-        if let Some(mut spare) = self.spare.take_if(|s| s.partition == partition) {
+        if let Some(mut spare) = self.spare.take_if(|s| {
+            #[cfg(target_os = "windows")]
+            {
+                use super::chrome::ChromeLayer;
+                if self.chrome.destination(id).is_some() {
+                    return false;
+                }
+            }
+            s.partition == partition
+        }) {
             if let Err(error) = spare
                 .view
                 .native_resource
@@ -637,6 +656,37 @@ impl EngineHost {
         purpose: NativeViewPurpose,
     ) -> Option<ObservedView> {
         let report_failure = purpose.reports_failure();
+        #[cfg(all(
+            feature = "agentic-browser",
+            any(target_os = "macos", target_os = "windows")
+        ))]
+        let workflow = matches!(purpose, NativeViewPurpose::Workflow);
+        #[cfg(not(all(
+            feature = "agentic-browser",
+            any(target_os = "macos", target_os = "windows")
+        )))]
+        let workflow = false;
+        #[cfg(feature = "agentic-browser")]
+        let public_card =
+            matches!(partition,Partition::Ephemeral(id) if self.public_cards==Some(id));
+        #[cfg(not(feature = "agentic-browser"))]
+        let public_card = false;
+        let public_target = move |target: &str| {
+            #[cfg(feature = "agentic-browser")]
+            if public_card {
+                #[cfg(debug_assertions)]
+                if crate::page_reader::CAMERA_REPLAY.get().is_some() {
+                    return crate::page_reader::camera_page(target) || target == "about:blank";
+                }
+                return target == "about:blank" || crate::page_reader::public_target(target);
+            }
+            let _ = target;
+            true
+        };
+        if !public_target(url) {
+            event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+            return None;
+        }
         let popup_opener = match purpose {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             NativeViewPurpose::NativeTab(opener) => Some(opener),
@@ -780,6 +830,13 @@ impl EngineHost {
         #[cfg(target_os = "macos")]
         let load_page_permission_pending = page_permission_pending.clone();
         let presentation_permit = Arc::new(AtomicBool::new(false));
+        let panels = self.panels.clone().map(|handler| super::panels::Panels {
+            item: id.clone(),
+            permit: event_permit.clone(),
+            navigation: navigation.clone(),
+            visible: presentation_permit.clone(),
+            handler,
+        });
         #[cfg(target_os = "macos")]
         let file_uploads = super::file_uploads::FileUploadBroker::new(
             event_permit.clone(),
@@ -1235,6 +1292,11 @@ impl EngineHost {
             // policy. Wry currently ignores this setting on WebKit platforms.
             .with_general_autofill_enabled(false)
             .with_navigation_handler(move |target| {
+                if !public_target(&target)
+                    || (workflow && !zephium_core::navigation::is_allowed_str(&target))
+                {
+                    return false;
+                }
                 // WebKitGTK asks here for every frame, WebView2 only for the
                 // top (its frames count in FrameNavigationStarting); macOS
                 // asks the Apple handler below instead.
@@ -1368,6 +1430,12 @@ impl EngineHost {
             let action_app_link = app_link.clone();
             let action_refused = navigation_refused.clone();
             builder = builder.with_apple_navigation_action_handler(move |target, action| {
+                if action.target_is_main_frame != Some(false)
+                    && (!public_target(&target)
+                        || (workflow && !zephium_core::navigation::is_allowed_str(&target)))
+                {
+                    return false;
+                }
                 // Wry calls only this handler when it is set, for every frame.
                 zephium_core::blocker::PageActivity::shared().note_navigation();
                 // A page's own srcdoc, data: and blob: frames (challenge and
@@ -1480,6 +1548,9 @@ impl EngineHost {
             let popup_app_link = app_link.clone();
             let popup_policy = popup_policy.clone();
             builder = builder.with_new_window_req_handler(move |url, mut features| {
+                if workflow || public_card {
+                    return wry::NewWindowResponse::Deny;
+                }
                 let url = super::popup_sites::new_window_target(url);
                 let clicked = popup_policy.clicked(features.user_initiated);
                 #[cfg(target_os = "windows")]
@@ -1582,6 +1653,15 @@ impl EngineHost {
             builder = builder.with_user_agent(crate::platform::imp::safari_user_agent());
         }
 
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let capture = super::page_open::SelectionMenu::new(
+            partition,
+            id.clone(),
+            self.sink.clone(),
+            event_permit.clone(),
+            navigation.clone(),
+            presentation_permit.clone(),
+        );
         #[cfg(target_os = "windows")]
         {
             use wry::WebViewBuilderExtWindows;
@@ -1625,6 +1705,8 @@ impl EngineHost {
                     }
                     *observed = Some(environment.clone());
                 });
+            let observe_clicks = self.downloads.is_some() && !workflow;
+            let clicks = super::downloads::Click::default();
             let resource_save = Rc::new(super::page_open::ResourceSave::default());
             {
                 let menu_permit = event_permit.clone();
@@ -1639,11 +1721,17 @@ impl EngineHost {
                         controller,
                         args,
                     );
+                    if admitted {
+                        if let Some(capture) = &capture {
+                            let _ = capture.windows_item(controller, args);
+                        }
+                    }
                     menu_save.menu(&menu_navigation, args, admitted);
                     admitted
                 });
             }
-            if let Some(downloads) = &self.downloads {
+            if let Some(downloads) = self.downloads.as_ref().filter(|_| !workflow) {
+                let click = clicks.clone();
                 let save = resource_save.clone();
                 let save_permit = event_permit.clone();
                 let save_navigation = navigation.clone();
@@ -1698,7 +1786,7 @@ impl EngineHost {
                                 download_permit.clone(),
                                 download_intent.clone(),
                                 download_navigation.clone(),
-                                (controller, event, ask),
+                                (controller, event, ask, &click),
                                 started.map(|on_started| super::downloads::InitialDownload {
                                     on_started: Some(on_started),
                                 }),
@@ -1709,8 +1797,13 @@ impl EngineHost {
             if let Some(environment) = cached_environment {
                 builder = builder.with_environment(environment);
             }
-            builder = builder
-                .with_controller_initialization_hook(|_, core| crate::reputation::configure(core));
+            builder = builder.with_controller_initialization_hook(move |_, core| {
+                crate::reputation::configure(core)?;
+                if observe_clicks {
+                    clicks.observe(core)?;
+                }
+                Ok(())
+            });
             if let Some(startup) = extension_startup {
                 builder = builder.with_browser_extension_startup_gate(move |environment, core| {
                     startup.authenticate(environment, core)
@@ -1723,6 +1816,7 @@ impl EngineHost {
             use wry::{WebViewBuilderExtDarwin, WebViewBuilderExtMacos};
             let permit = crash_permit.clone();
             let upload_broker = Rc::downgrade(&file_uploads);
+            let files = panels.clone();
             let auth_broker = Rc::downgrade(&http_auth);
             let refused_watch = Rc::downgrade(&certificates);
             let covers_exceptions = certificate_exceptions.clone();
@@ -1774,7 +1868,15 @@ impl EngineHost {
                     }
                 })
                 .with_file_upload_handler(move |view, request, responder| {
-                    if let Some(broker) = upload_broker.upgrade() {
+                    if let Some(files) = &files {
+                        let broker = upload_broker.clone();
+                        let view: Retained<objc2_web_kit::WKWebView> = view.into();
+                        files.files(request, move |request| {
+                            if let Some(broker) = broker.upgrade() {
+                                broker.present(&view, request, responder)
+                            }
+                        });
+                    } else if let Some(broker) = upload_broker.upgrade() {
                         broker.present(view, request, responder);
                     }
                 })
@@ -1836,7 +1938,7 @@ impl EngineHost {
                         host.on_renderer_process_exit(id, &queued_permit)
                     });
                 });
-            if let Some(downloads) = &self.downloads {
+            if let Some(downloads) = self.downloads.as_ref().filter(|_| !workflow) {
                 let downloads = Rc::downgrade(downloads);
                 let download_permit = event_permit.clone();
                 let download_intent = download_surface_intent.clone();
@@ -2123,6 +2225,21 @@ impl EngineHost {
         });
 
         #[cfg(target_os = "windows")]
+        {
+            use super::chrome::ChromeLayer;
+            use wry::WebViewBuilderExtWindows;
+            if let Some(destination) = self.chrome.destination(id.get()) {
+                let Some(host) = destination.upgrade() else {
+                    if report_failure {
+                        event_permit
+                            .emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+                    }
+                    return None;
+                };
+                builder = builder.with_composition_host(host);
+            }
+        }
+        #[cfg(target_os = "windows")]
         if !self.construction_unproven.insert(partition.profile()) {
             eprintln!("engine: concurrent WebView2 construction debt for one profile");
             return None;
@@ -2226,6 +2343,10 @@ impl EngineHost {
         };
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         popup_policy.bind(&view);
+        #[cfg(target_os = "macos")]
+        if let Some(capture) = capture {
+            crate::platform::imp::install_capture_menu(&view, move || capture.action());
+        }
         // Lets Safari's Web Inspector reach tab pages and the content scripts
         // running in them while diagnosing extensions.
         #[cfg(target_os = "macos")]
@@ -2234,7 +2355,7 @@ impl EngineHost {
         }
         // Private windows never get the Ask panel's reader.
         #[cfg(all(feature = "agentic-browser", target_os = "macos"))]
-        if !matches!(partition, Partition::Ephemeral(_)) {
+        if public_card || !matches!(partition, Partition::Ephemeral(_)) {
             let committed = navigation.clone();
             let settled = navigation.clone();
             *page_reader.borrow_mut() = crate::platform::macos::browse_reader::BrowseReader::new(
@@ -2452,7 +2573,12 @@ impl EngineHost {
             if unsafe { view.webview().Settings() }
                 .and_then(|settings| unsafe {
                     settings.SetAreDefaultContextMenusEnabled(true)?;
-                    settings.SetAreDefaultScriptDialogsEnabled(true)?;
+                    if let Some(panels) = panels {
+                        super::panels::install(&view.webview(), panels)?;
+                        settings.SetAreDefaultScriptDialogsEnabled(false)?;
+                    } else {
+                        settings.SetAreDefaultScriptDialogsEnabled(true)?;
+                    }
                     settings.SetIsBuiltInErrorPageEnabled(false)
                 })
                 .is_err()
@@ -2525,7 +2651,7 @@ impl EngineHost {
         .ok();
         // Private windows never get the Ask panel's reader.
         #[cfg(all(feature = "agentic-browser", target_os = "windows"))]
-        if !matches!(partition, Partition::Ephemeral(_)) {
+        if public_card || !matches!(partition, Partition::Ephemeral(_)) {
             let committed = navigation.clone();
             *page_reader.borrow_mut() = crate::platform::windows::browse_reader::BrowseReader::new(
                 wry::WebViewExtWindows::webview(&view),
@@ -2836,7 +2962,9 @@ impl EngineHost {
         // the only component allowed to restore paint and input. This is also
         // why an unstaged Linux warm spare remains disabled.
         #[cfg(not(all(unix, not(target_os = "macos"))))]
-        let _ = view.set_visible(false);
+        if view.set_visible(false).is_err() && workflow {
+            return None;
+        }
         #[cfg(target_os = "windows")]
         let scriptlet = super::scriptlets::ViewScriptlet::default();
         #[cfg(target_os = "windows")]
@@ -2844,6 +2972,14 @@ impl EngineHost {
         if !event_permit.allows_navigation(url) {
             // WebView construction can pump WebView2 messages. Do not perform
             // the first content load after the outer generation was retired.
+            return None;
+        }
+        #[cfg(all(feature = "agentic-browser", target_os = "macos"))]
+        if workflow && !crate::platform::macos::audio::set_muted(&view, true) {
+            return None;
+        }
+        #[cfg(all(feature = "agentic-browser", target_os = "windows"))]
+        if workflow && !audio_observer.as_ref()?.mute_background() {
             return None;
         }
         let initial = if native_popup {
@@ -2893,12 +3029,17 @@ impl EngineHost {
             // before it can be inserted into the live host maps.
             return None;
         }
+        #[cfg(target_os = "macos")]
+        let delegate = panels.and_then(|panels| super::panels::Delegate::install(&view, panels));
         Some(ObservedView {
+            #[cfg(target_os = "macos")]
+            _panels: delegate,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             automatic_pip_sequence: Rc::new(Cell::new(0)),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             automatic_pip_after_fullscreen: std::cell::RefCell::new(None),
             favicon_watch: Cell::new(0),
+            restore_cover: None,
             #[cfg(target_os = "macos")]
             insecure_autofill: Cell::new(None),
             media_watch: Cell::new((0, false)),
@@ -2948,6 +3089,8 @@ impl EngineHost {
             navigation,
             presentation_permit,
             applied_zoom,
+            #[cfg(target_os = "macos")]
+            surface_scale: 1.,
             presentable: false,
             presentation_announced: None,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -2980,6 +3123,11 @@ impl EngineHost {
                 any(target_os = "macos", target_os = "windows")
             ))]
             page_reader,
+            #[cfg(all(
+                feature = "agentic-browser",
+                any(target_os = "macos", target_os = "windows")
+            ))]
+            workflow,
             view,
             native_resource: None,
         })

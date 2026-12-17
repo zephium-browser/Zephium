@@ -10,6 +10,8 @@ mod bookmarks;
 mod bootstrap;
 mod browsing_data;
 mod certificates;
+pub(crate) mod control_actions;
+mod desk;
 mod effects;
 mod engine_events;
 mod extension_actions;
@@ -22,6 +24,8 @@ mod favicons;
 mod fullscreen;
 mod history;
 mod history_list;
+mod home;
+mod home_pictures;
 mod https_first;
 mod media;
 mod mini;
@@ -166,6 +170,7 @@ fn browsing_activity(cmd: &Command) -> bool {
     match cmd {
         Command::Open
         | Command::Activate(_)
+        | Command::ActivateVisible(_)
         | Command::Close(_)
         | Command::Navigate { .. }
         | Command::Reload(_)
@@ -266,6 +271,7 @@ pub struct Shell {
     extension_data: extension_data::ExtensionDataState,
     history_lists: history_list::HistoryListState,
     sources: page_source::SourceState,
+    home: home::HomeState,
     search: SearchState,
     tab_preferences: tabs::TabPreferences,
     new_tab_destinations: std::collections::HashMap<ItemId, url::Url>,
@@ -498,20 +504,21 @@ impl Shell {
         store_reads: impl Into<Option<StoreReadQueue>>,
         #[cfg(test)] auto_settle_content_rules: bool,
     ) -> Self {
-        let mut shell = Self::new_suspended(
+        let mut shell = Self::with_store_reads_deferred_blocker_catalog(
             ports,
             store_reads,
             #[cfg(test)]
             auto_settle_content_rules,
         );
-        shell.initialize_after_admission();
+        shell.initialize_blocker_catalog();
         shell
     }
 
     /// Builds only actor-owned state and does not enter any external port.
-    /// The actor installs `ShellExitGuard` and waits for desktop admission
-    /// before loading preferences or entering the blocker.
-    pub(super) fn new_suspended(
+    /// The actor installs `ShellExitGuard` before completing catalog admission,
+    /// so a panic cannot strand the Store/native/blocker cleanup graph outside
+    /// an observable terminal path.
+    pub(super) fn with_store_reads_deferred_blocker_catalog(
         ports: ShellPorts,
         store_reads: impl Into<Option<StoreReadQueue>>,
         #[cfg(test)] auto_settle_content_rules: bool,
@@ -542,13 +549,30 @@ impl Shell {
             extension_data: Default::default(),
             history_lists: history_list::HistoryListState::default(),
             sources: page_source::SourceState::default(),
-            time: time::TimeState::default(),
-            search: SearchState::default(),
-            tab_preferences: tabs::TabPreferences::default(),
+            home: home::HomeState::default(),
+            time: time::TimeState::load(&store),
+            search: SearchState {
+                shortcuts: store
+                    .app_setting("search.shortcuts")
+                    .as_deref()
+                    .and_then(zephium_core::search::ShortcutRegistry::from_setting)
+                    .unwrap_or_default(),
+                custom_url: store.app_setting("search.custom-url").unwrap_or_default(),
+                engine: store
+                    .app_setting("search.engine")
+                    .as_deref()
+                    .and_then(zephium_core::search::SearchEngine::from_id)
+                    .unwrap_or_default(),
+                include_history: store
+                    .app_setting("search.history")
+                    .is_none_or(|value| value != "false"),
+                ..SearchState::default()
+            },
+            tab_preferences: tabs::TabPreferences::load(&*store),
             new_tab_destinations: Default::default(),
-            proxy: network::ProxyPreference::default(),
+            proxy: network::ProxyPreference::load(&*store),
             presentation: PresentationState::default(),
-            zoom: ZoomState::default(),
+            zoom: ZoomState::load(&*store),
             audio_quiet: std::collections::HashSet::new(),
             media: zephium_core::media::MediaPlayers::default(),
             divider: None,
@@ -562,7 +586,7 @@ impl Shell {
             download_sites: std::collections::HashMap::new(),
             continued_certificates: std::collections::HashSet::new(),
             https_first: https_first::HttpsFirst::default(),
-            residency: ResidencyState::default(),
+            residency: ResidencyState::load(&*store),
             last_visits: std::collections::HashMap::new(),
             pending_visit_titles: std::collections::HashSet::new(),
             window_visible: true,
@@ -631,13 +655,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn initialize_after_admission(&mut self) {
-        self.time.load(&self.store);
-        self.search = SearchState::load(&*self.store);
-        self.tab_preferences = tabs::TabPreferences::load(&*self.store);
-        self.proxy = network::ProxyPreference::load(&*self.store);
-        self.zoom = ZoomState::load(&*self.store);
-        self.residency = ResidencyState::load(&*self.store);
+    pub(super) fn initialize_blocker_catalog(&mut self) {
         self.blocker.initialize_catalog();
     }
 
@@ -690,21 +708,47 @@ impl Shell {
             Command::CaptureTabPreview => self.capture_tab_preview(),
             Command::TabPreviewReady { request, bytes } => self.tab_preview_ready(request, bytes),
             Command::ReadTabPreview {
+                restoring,
                 window,
                 tab,
                 revision,
                 done,
             } => {
-                let bytes = self.read_tab_preview(window, tab, revision);
+                let allowed = !restoring
+                    || self.presentation.restoring.contains(&tab)
+                        && self
+                            .windows
+                            .focused()
+                            .is_some_and(|w| w.active == Some(tab));
+                let bytes = allowed
+                    .then(|| self.read_tab_preview(window, tab, revision))
+                    .flatten();
                 let _ = done.send(bytes);
             }
             Command::WorkDocument(submission) => self.work_document(submission),
+            Command::DeskStoreSettled(profile) => self.desk_reconcile(profile),
             Command::WorkEnvironmentChanged(change) => {
                 if self.windows.focused().is_some_and(|window| {
                     window.profile.to_string() == change.profile
                         && !self.profile_deletion_quarantines(window.profile)
                 }) {
+                    if let Some(profile) = ProfileId::parse(&change.profile) {
+                        self.desk_refresh_selection(profile);
+                    }
                     (self.emit)(Projection::WorkEnvironmentChanged(change));
+                }
+            }
+            Command::WorkWaiting {
+                profile,
+                work,
+                steps,
+            } => {
+                if !self.profile_deletion_quarantines(profile) {
+                    (self.emit)(Projection::WorkWaiting {
+                        profile,
+                        work,
+                        steps,
+                    });
                 }
             }
             Command::WorkChanged(change) => {
@@ -712,6 +756,7 @@ impl Shell {
                     window.profile.to_string() == change.profile
                         && !self.profile_deletion_quarantines(window.profile)
                 }) {
+                    self.desk_agent_work_changed(change.work);
                     (self.emit)(Projection::WorkChanged(change));
                 }
             }
@@ -799,6 +844,20 @@ impl Shell {
                         (self.emit)(Projection::OperationProcessed(completion));
                     }
                     return;
+                }
+                if let Command::Space(space) = &command {
+                    if let crate::SpaceCommand::Delete {
+                        id,
+                        disposal: zephium_core::areas::AreaDisposal::Trash,
+                    } = space.as_ref()
+                    {
+                        let mut completion = self.trash_area_operation(*id, operation_id.clone());
+                        if completion.reason != OperationReason::StoreWorkPending {
+                            completion.operation_id = operation_id;
+                            (self.emit)(Projection::OperationProcessed(completion));
+                        }
+                        return;
+                    }
                 }
                 if let Command::DeleteProfile(profile) = &command {
                     let profile = *profile;
@@ -909,6 +968,9 @@ impl Shell {
             Command::Activate(id) => {
                 let _ = self.operation_activate(id);
             }
+            Command::ActivateVisible(id) => {
+                let _ = self.operation_activate_visible(id);
+            }
             Command::SetTabEssential {
                 id,
                 essential,
@@ -922,9 +984,6 @@ impl Shell {
             Command::ReleaseSite(id) => {
                 let _ = self.operation_release_site(&id);
             }
-            Command::RenameFocusedProfile(name) => {
-                let _ = self.operation_rename_focused_profile(&name);
-            }
             Command::CreateProfile {
                 name,
                 avatar,
@@ -932,6 +991,54 @@ impl Shell {
                 switch,
             } => {
                 let _ = self.operation_create_profile(&name, avatar, photo, switch);
+            }
+            Command::OpenReminder { profile, task } => {
+                if self.profile_deletion_quarantines(profile)
+                    || self
+                        .profiles
+                        .get(profile)
+                        .is_none_or(|p| p.kind == zephium_core::profiles::ProfileKind::Incognito)
+                    || !(crate::system::ProfileSystem {
+                        store: &self.store,
+                        profile,
+                    })
+                    .tasks_enabled()
+                {
+                    return;
+                }
+                if self.windows.focused().is_none_or(|w| w.profile != profile) {
+                    if self.active_browser_page().is_some() && !self.browser_return_ready {
+                        self.browser_after_return =
+                            Some(Box::new(Command::OpenReminder { profile, task }));
+                        let _ = self.operation_show_browser_page(None);
+                        return;
+                    }
+                    let result = self.operation_switch_profile(profile);
+                    if !matches!(
+                        result.outcome,
+                        zephium_ipc::OperationOutcome::Applied
+                            | zephium_ipc::OperationOutcome::NoOp
+                            | zephium_ipc::OperationOutcome::Deferred
+                    ) {
+                        return;
+                    }
+                }
+                if self.active_browser_page() != Some(crate::BrowserPage::Tasks) {
+                    let result = self.operation_show_browser_page(Some(crate::BrowserPage::Tasks));
+                    if result.outcome != zephium_ipc::OperationOutcome::Deferred {
+                        return;
+                    }
+                }
+                if let Some(owner) = self.windows.focused().filter(|w| w.profile == profile) {
+                    (self.emit)(zephium_ipc::Projection::RaiseWindow);
+                    (self.emit)(zephium_ipc::Projection::ReminderActivated(
+                        zephium_ipc::ReminderTarget {
+                            profile,
+                            task,
+                            window_id: owner.id.to_string(),
+                        },
+                    ));
+                }
             }
             Command::SwitchProfile(profile) => {
                 let _ = self.operation_switch_profile(profile);
@@ -1183,6 +1290,7 @@ impl Shell {
                 call,
                 done,
             } => self.bookmark_call(expected_profile, *call, done),
+            Command::Control(request) => self.control_action(&request),
             Command::ImportDestination { done } => done.finish(self.import_destination()),
             Command::Import {
                 destination,
@@ -1192,6 +1300,7 @@ impl Shell {
             Command::Export { kind, done } => self.export_from_focused(kind, done),
             Command::AttachFaviconProber(attachment) => self.attach_favicon_prober(attachment),
             Command::AttachAppProxy(attachment) => self.proxy.attach(attachment.0),
+            Command::Home(command) => self.home_command(*command),
             Command::ProbeFavicons { profile, origins } => self.probe_favicons(profile, origins),
             Command::FaviconProbed {
                 profile,
@@ -1246,33 +1355,60 @@ impl Shell {
             Command::WorkPaneSetRect { rect, generation } => {
                 self.work_pane_set_rect(rect, generation);
             }
-            Command::WorkPaneShow { target, rect } => {
-                let _ = self.operation_work_pane_show(target, rect);
+            Command::WorkPaneShow { desk, target, rect } => {
+                let _ = self.operation_work_pane_show(desk, target, rect);
             }
-            Command::WorkPaneHide => {
-                let _ = self.operation_work_pane_hide();
+            Command::WorkPaneHide { generation } => {
+                let _ = self.operation_work_pane_hide_generation(generation);
             }
             Command::ResourceCall {
+                panel_capture,
                 expected_profile,
                 call,
                 done,
             } => {
                 use zephium_core::resources::{ResourceError, ResourceReply, ResourceResponse};
-                if let Some(profile) = self
-                    .windows
-                    .focused()
-                    .map(|window| window.profile)
-                    .filter(|profile| *profile == expected_profile)
-                    .filter(|profile| !self.incognito_profile(*profile))
+                let focused = self.windows.focused().map(|w| w.profile);
+                let private_capture = panel_capture
+                    && self
+                        .private
+                        .as_ref()
+                        .and_then(|session| session.regular_scope())
+                        .is_some_and(|(regular, _)| regular == expected_profile)
+                    && matches!(call.as_ref(), zephium_core::resources::ResourceCall::Mutate { command }
+                        if matches!(&command.intent, zephium_core::resources::ResourceIntent::CaptureTask { context, .. } if context.page.is_none() && context.selection.is_none()));
+                if focused == Some(expected_profile) && self.incognito_profile(expected_profile) {
+                    done.finish(ResourceReply {
+                        profile: None,
+                        response: ResourceResponse::Error {
+                            error: ResourceError::Private,
+                        },
+                    });
+                } else if (focused == Some(expected_profile) || private_capture)
+                    && !self.profile_deletion_quarantines(expected_profile)
                 {
-                    self.store.resource_call(
-                        profile,
+                    let names = if matches!(call.as_ref(),zephium_core::resources::ResourceCall::Mutate{command} if matches!(command.intent,zephium_core::resources::ResourceIntent::CaptureTask{..}))
+                    {
+                        self.spaces
+                            .iter()
+                            .filter(|a| a.profile == expected_profile)
+                            .map(|a| (a.id, a.name.clone()))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let sys = crate::system::ProfileSystem {
+                        store: &self.store,
+                        profile: expected_profile,
+                    };
+                    sys.resource_call(
                         Arc::unwrap_or_clone(call),
+                        &names,
                         Box::new(move |response| {
                             done.finish(ResourceReply {
-                                profile: Some(profile.to_string()),
+                                profile: Some(expected_profile.to_string()),
                                 response,
-                            })
+                            });
                         }),
                     );
                 } else {
@@ -1549,6 +1685,7 @@ impl Shell {
                         return;
                     }
                 }
+                self.desk_maintenance();
                 self.maintain_blocker_statistics();
                 self.flush_visit_titles();
                 self.flush_time(None);
@@ -1567,7 +1704,7 @@ impl Shell {
                 if extension_actions.rejected {
                     crate::diagnostic!("extensions: maintenance could not refresh toolbar actions");
                 }
-                self.archive_idle_tabs();
+                self.archive_idle_tabs(true);
                 self.release_idle_spare();
                 if self.maintain_views() {
                     self.project_items();
@@ -2053,6 +2190,7 @@ impl Shell {
         // teardown after terminal ownership transfer has begun.
         let post_store_coordination_clean =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.desk_finish_session();
                 self.discard_blocker_inbox_for_shutdown();
                 self.finish_pending_blocker_operations_for_shutdown();
                 self.fail_pending_history_calls();

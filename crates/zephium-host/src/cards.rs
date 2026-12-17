@@ -1,0 +1,648 @@
+//! One ordinary profile, with card-owned views. No tab actor or account startup.
+pub mod outside;
+mod pages;
+mod pressure;
+pub mod runs;
+mod search;
+pub mod workflows;
+pub use pages::*;
+pub use search::*;
+
+use crate::{blocker_service, startup, webext, ProfileDirectory, ShutdownOutcome};
+use anyhow::{ensure, Context, Result};
+use raw_window_handle::HasWindowHandle;
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock, Weak},
+    time::{Duration, Instant},
+};
+use tokio::sync::oneshot;
+use zephium_app::product::ProductService;
+use zephium_blocker_service::ManagedBlocker;
+use zephium_core::{
+    blocker::{ContentPolicyGeneration, PreparedBlockerSites},
+    ids::ProfileId,
+    permissions::PagePermissionCatalog,
+    ports::{blocker::*, engine::*, store::*},
+    profiles::ProfileKind,
+    runtime_security::RuntimeSecurityAdvisories,
+    session::{PersistedProfile, SessionState},
+};
+use zephium_engine::{InitialUserContent, MainThreadDispatch, WebviewEngine};
+pub use zephium_store::MediaStore;
+use zephium_store::SqliteStore;
+
+pub struct Profile {
+    dir: ProfileDirectory,
+    store: Arc<SqliteStore>,
+    partition: Partition,
+    validator: Arc<OnceLock<Weak<WebviewEngine>>>,
+    blocker: Arc<ManagedBlocker>,
+    sites: Arc<PreparedBlockerSites>,
+    permissions: Arc<PagePermissionCatalog>,
+    product: ProductService,
+    jobs: Arc<workflows::Jobs>,
+}
+
+pub enum Event {
+    Page(EngineEvent),
+    Outside(outside::Permission),
+    Pressure(MemoryPressure),
+    Panel,
+    Expire,
+    Downloads(zephium_core::downloads::DownloadResponse),
+    Failed,
+}
+
+fn emit(tx: &async_channel::Sender<Event>, event: Event) {
+    if tx.try_send(event).is_err() {
+        tx.close();
+    }
+}
+
+impl ProfileDirectory {
+    pub fn throwaway() -> Result<(Self, tempfile::TempDir)> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("zephium-two-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.tempdir()?;
+        Ok((Self::temporary(&dir)?, dir))
+    }
+
+    pub fn development() -> Result<Self> {
+        #[cfg(target_os = "macos")]
+        let base = std::env::home_dir()
+            .context("home")?
+            .join("Library/Application Support");
+        #[cfg(windows)]
+        let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("local data")?);
+        Self::development_in(base)
+    }
+    fn development_in(base: PathBuf) -> Result<Self> {
+        ensure!(base.is_absolute(), "local data");
+        Self::private(base.join("app.zephium.two-dev"))
+    }
+    fn private(path: PathBuf) -> Result<Self> {
+        let builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
+            builder.mode(0o700);
+            builder
+        };
+        if let Err(e) = builder.create(&path)
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
+        }
+        Self::open(path)
+    }
+}
+
+fn registry(store: &SqliteStore) -> Result<PersistedProfile> {
+    let mut load = store.load_session();
+    if matches!(load, SessionLoad::Absent) {
+        store.save_session(SessionState {
+            profiles: vec![PersistedProfile {
+                id: ProfileId::generate(),
+                name: "Personal".into(),
+                kind: ProfileKind::Named,
+            }],
+            ..Default::default()
+        });
+        ensure!(store.flush(), "profile registration");
+        load = store.load_session();
+    }
+    let SessionLoad::Loaded { state, .. } = load else {
+        anyhow::bail!("profile unavailable")
+    };
+    ensure!(
+        state.profiles.len() == 1
+            && state.items.is_empty()
+            && state.profiles[0].kind == ProfileKind::Named,
+        "foreign session"
+    );
+    Ok(state.profiles[0].clone())
+}
+
+pub const PREPARE_BLOCKER: &str = "--prepare-blocker-cache";
+
+/// Early entry point, before platform initialization or opening any database.
+pub fn prepare_blocker_cache() -> Result<()> {
+    let path = std::env::var_os("ZEPHIUM_SEED_ROOT").context("missing blocker destination")?;
+    let dir = ProfileDirectory::open(path.into())?;
+    let worker = blocker_service::start_seed_only(&dir.path)?;
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    let scheduled = worker.compile(
+        ProfileId::generate(),
+        ContentPolicyGeneration::new(1).context("generation")?,
+        zephium_core::blocker::BlockerConfig { enabled: true },
+        Box::new(move |v| {
+            let _ = send.send(v);
+        }),
+    );
+    let ready = scheduled == BlockerDispatch::Scheduled
+        && receive
+            .recv_timeout(Duration::from_secs(60))
+            .is_ok_and(|outcome| {
+                let BlockerCompileOutcome::Compiled(rules) = outcome else {
+                    return false;
+                };
+                let ready = rules.enabled() && rules.coverage().has_blocking_entries();
+                #[cfg(all(target_os = "macos", not(test)))]
+                let ready = ready
+                    && zephium_engine::prepare_rule_list(&dir.path.join("web-content"), &rules);
+                ready
+            });
+    ensure!(
+        worker.shutdown_until(Instant::now() + Duration::from_secs(8))
+            == BlockerShutdownOutcome::Clean
+            && ready,
+        "blocker preparation failed"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "entry point for the windowless cold-start measurement"]
+fn seed_helper() {
+    if std::env::var_os("ZEPHIUM_SEED_ROOT").is_some() {
+        prepare_blocker_cache().unwrap();
+    }
+}
+
+impl Profile {
+    /// Only call from a binary that dispatches PREPARE_BLOCKER before startup.
+    pub async fn prepare_for_shell(dir: ProfileDirectory) -> Result<Self> {
+        let dir = tokio::task::spawn_blocking(move || -> Result<_> {
+            // Cache presence is a hint only. The normal worker still validates
+            // the entire record and falls back to authenticated sources.
+            if !dir
+                .path
+                .join(blocker_service::COMPILED_CACHE_DIRECTORY)
+                .join("current.bin")
+                .is_file()
+            {
+                let mut cmd = std::process::Command::new(std::env::current_exe()?);
+                #[cfg(not(test))]
+                cmd.arg(PREPARE_BLOCKER);
+                #[cfg(test)]
+                cmd.args(["--ignored", "--exact", "cards::seed_helper"]);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+                }
+                ensure!(
+                    cmd.env("ZEPHIUM_SEED_ROOT", &dir.path).status()?.success(),
+                    "blocker preparation failed"
+                );
+            }
+            Ok(dir)
+        })
+        .await??;
+        Self::prepare(dir).await
+    }
+
+    pub async fn prepare(dir: ProfileDirectory) -> Result<Self> {
+        let (store, profile, permissions, sites) = tokio::task::spawn_blocking({
+            let root = dir.path.clone();
+            move || -> Result<_> {
+                // Each store reconciles its own media tree against its own records.
+                ProfileDirectory::private(root.join("product"))?;
+                let store = Arc::new(SqliteStore::open(&root)?);
+                let profile = registry(&store)?;
+                let (send, recv) = std::sync::mpsc::channel();
+                ensure!(store.load_page_permission_catalog(
+                    profile.id,
+                    Box::new(move |v| {
+                        let _ = send.send(v);
+                    })
+                ));
+                let PagePermissionCatalogLoadOutcome::Loaded(permissions) =
+                    recv.recv_timeout(Duration::from_secs(8))?
+                else {
+                    anyhow::bail!("permission catalog")
+                };
+                let (send, recv) = std::sync::mpsc::channel();
+                ensure!(store.load_profile_blocker_sites(
+                    profile.id,
+                    Box::new(move |v| {
+                        let _ = send.send(v);
+                    })
+                ));
+                let BlockerSiteLoadOutcome::Loaded(sites) =
+                    recv.recv_timeout(Duration::from_secs(8))?
+                else {
+                    anyhow::bail!("blocker sites")
+                };
+                Ok((store, profile, Arc::new(permissions), sites))
+            }
+        })
+        .await??;
+        let partition = if dir.temporary {
+            Partition::Ephemeral(profile.id)
+        } else {
+            Partition::Persistent(profile.id)
+        };
+        let product = ProductService::open(dir.path.join("product"), profile, None)
+            .await
+            .map_err(|_| anyhow::anyhow!("product database"))?;
+        let root = dir.path.clone();
+        let validator = Arc::new(OnceLock::<Weak<WebviewEngine>>::new());
+        let target = validator.clone();
+        let (blocker, sites) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let blocker = blocker_service::start_with_updates(
+                &root,
+                Arc::new(move |rules, done| {
+                    if let Some(engine) = target.get().and_then(Weak::upgrade) {
+                        engine.validate_content_rules(rules, done)
+                    }
+                }),
+            )?;
+            let sites = blocker
+                .prepare_site_preferences(&sites)
+                .context("site policy")?;
+            Ok((blocker, sites))
+        })
+        .await??;
+        Ok(Self {
+            dir,
+            store,
+            partition,
+            product,
+            jobs: Default::default(),
+            validator,
+            blocker,
+            permissions,
+            sites,
+        })
+    }
+    pub async fn close(self) -> bool {
+        let product = self.product.close().await.is_ok();
+        let stopped = tokio::task::spawn_blocking(move || {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let blocker = self.blocker.shutdown_until(deadline);
+            let store = self.store.shutdown_until(deadline);
+            blocker == BlockerShutdownOutcome::Clean && store == StoreShutdownOutcome::Clean
+        })
+        .await
+        .unwrap_or(false);
+        product && stopped
+    }
+    pub fn id(&self) -> ProfileId {
+        self.partition.profile()
+    }
+    pub fn product(&self) -> ProductService {
+        self.product.clone()
+    }
+    pub fn media(&self) -> MediaStore {
+        MediaStore::new(self.dir.path.join("product").join("media"))
+    }
+}
+
+pub struct CardHost {
+    profile: Profile,
+    engine: Arc<WebviewEngine>,
+    outside: Option<outside::Owner>,
+    pressure: tokio::task::JoinHandle<()>,
+    startup: tokio::task::JoinHandle<()>,
+    stop: oneshot::Sender<()>,
+    search: Search,
+}
+
+impl CardHost {
+    pub fn start(
+        profile: Profile,
+        window: &dyn HasWindowHandle,
+        dispatch: MainThreadDispatch,
+        advisories: RuntimeSecurityAdvisories,
+    ) -> Result<(Self, CardPages, async_channel::Receiver<Event>)> {
+        let (tx, rx) = async_channel::bounded(1024);
+        let sink = tx.clone();
+        let hidden = HiddenReads::default();
+        let reads = hidden.clone();
+        let engine = Arc::new(
+            zephium_engine::install(
+                window.window_handle()?.as_raw(),
+                dispatch,
+                profile.dir.path.join("web-content"),
+                advisories,
+                InitialUserContent::new(
+                    UserContentGeneration::new(1).context("generation")?,
+                    UserContent {
+                        scripts: vec![],
+                        styles: startup::initial_styles(),
+                    },
+                ),
+                move |event| {
+                    if !reads.route(&event) {
+                        emit(&sink, Event::Page(event))
+                    }
+                },
+                |_| {
+                    eprintln!("Native page security boundary failed");
+                    std::process::abort()
+                },
+            )
+            .map_err(anyhow::Error::msg)?,
+        );
+        ensure!(profile.validator.set(Arc::downgrade(&engine)).is_ok());
+        let id = profile.id();
+        let downloads = tx.clone();
+        let source = Arc::downgrade(&engine);
+        let partition = profile.partition;
+        ensure!(
+            engine.initialize_downloads(profile.store.clone(), move |p| {
+                use zephium_core::downloads::{DownloadCall, DownloadCompletion};
+                if p == id
+                    && let Some(engine) = source.upgrade()
+                {
+                    let sink = downloads.clone();
+                    engine.download_call(
+                        partition,
+                        DownloadCall::Updates,
+                        DownloadCompletion::new(move |update| {
+                            emit(&sink, Event::Downloads(update))
+                        }),
+                    );
+                }
+            })
+        );
+        let public = engine
+            .public_card_partition()
+            .context("anonymous card storage")?;
+        let visible = runs::Visible::default();
+        let touched = visible.clone();
+        // Install before the first navigation. Open documents cannot be
+        // retrofitted with the isolated reader.
+        engine.set_page_reader(Some({
+            zephium_engine::page_reader::PageReaderPolicy {
+                sensitive: Arc::new(|url| {
+                    #[cfg(debug_assertions)]
+                    if zephium_engine::page_reader::camera_page(url) {
+                        return false;
+                    }
+                    zephium_app::work_sites::site_of(url)
+                        .is_none_or(|site| zephium_app::work_sites::is_sensitive(&site))
+                }),
+                human_input: Arc::new(move |item| touched.touched(item)),
+            }
+        }));
+        engine.prepare_profile(profile.partition);
+        let (send, panels) = async_channel::bounded(1);
+        let notify = tx.clone();
+        ensure!(zephium_engine::panels::on_panel(move |request| {
+            if send.try_send(request).is_ok() {
+                emit(&notify, Event::Panel)
+            }
+        }));
+        let pages = CardPages::new(engine.clone(), &profile, panels, public, visible.clone());
+        let search = Search::new(&profile, hidden, engine.clone(), pages.ready.clone());
+        let outside = (!profile.dir.temporary).then(|| {
+            outside::Owner::start(
+                &profile,
+                engine.clone(),
+                visible,
+                search.clone(),
+                public,
+                tx.clone(),
+            )
+        });
+        let pressure = tokio::spawn(pressure::monitor(tx.clone()));
+        let (stop, shutdown) = oneshot::channel();
+        let startup = tokio::spawn({
+            let store = profile.store.clone();
+            let sites = profile.sites.clone();
+            let dir = profile.dir.path.clone();
+            let engine = engine.clone();
+            let blocker = profile.blocker.clone();
+            async move {
+                if protect(
+                    [id, public.profile()],
+                    store,
+                    dir,
+                    engine,
+                    blocker,
+                    sites,
+                    shutdown,
+                )
+                .await
+                .is_err()
+                {
+                    emit(&tx, Event::Failed)
+                }
+            }
+        });
+        Ok((
+            Self {
+                profile,
+                engine,
+                startup,
+                stop,
+                pressure,
+                outside,
+                search,
+            },
+            pages,
+            rx,
+        ))
+    }
+    pub fn outside(&self) -> Option<outside::Outside> {
+        self.outside.as_ref().map(|owner| owner.outside.clone())
+    }
+    pub fn search(&self) -> Search {
+        self.search.clone()
+    }
+
+    pub async fn shutdown(self) -> ShutdownOutcome {
+        self.pressure.abort();
+        let _ = self.stop.send(());
+        self.search.stop();
+        let jobs = self.profile.jobs.shutdown().await;
+        let outside = match self.outside {
+            Some(owner) => owner.join().await,
+            None => true,
+        };
+        self.engine.set_page_reader(None);
+        let started = self.startup.await.is_ok();
+
+        let (send, recv) = oneshot::channel();
+        self.engine.shutdown(Box::new(move |ok| {
+            let _ = send.send(ok);
+        }));
+        let engine = matches!(
+            tokio::time::timeout(Duration::from_secs(8), recv).await,
+            Ok(Ok(true))
+        );
+        let stopped = self.profile.close().await;
+        if jobs && outside && started && engine && stopped {
+            ShutdownOutcome::Clean
+        } else {
+            ShutdownOutcome::Unclean
+        }
+    }
+}
+
+async fn protect(
+    profiles: [ProfileId; 2],
+    store: Arc<SqliteStore>,
+    dir: PathBuf,
+    engine: Arc<WebviewEngine>,
+    blocker: Arc<ManagedBlocker>,
+    sites: Arc<PreparedBlockerSites>,
+    mut shutdown: oneshot::Receiver<()>,
+) -> Result<()> {
+    let id = profiles[0];
+    tokio::task::spawn_blocking({
+        let engine = engine.clone();
+        move || {
+            engine.retain_content_rule_cache_digests(blocker_service::cached_webkit_digests(&dir));
+            engine.set_popup_sites(id, store.popup_sites(id).unwrap_or_default());
+            engine.set_download_sites(id, store.download_sites(id).unwrap_or_default());
+            webext::WebExtensions::new(&dir).restore_cards(id, &engine);
+        }
+    })
+    .await?;
+    let (send, recv) = oneshot::channel();
+    engine.set_blocker_site_preferences(
+        id,
+        sites,
+        BlockerSiteCompletion::new(move |ok| {
+            let _ = send.send(ok);
+        }),
+    );
+    ensure!(tokio::time::timeout(Duration::from_secs(8), recv).await??);
+    let mut revision = 0;
+    let mut installed = None;
+    loop {
+        let catalog = blocker.maintain();
+        ensure!(!catalog.enabled_policy_terminal, "policy unavailable");
+        if revision == 0 || installed != catalog.installed_manifest_sha256 {
+            revision += 1;
+            let generation = ContentPolicyGeneration::new(revision).context("generation")?;
+            tokio::select! {
+                _ = &mut shutdown => return Ok(()),
+                result = compile(profiles, generation, &engine, &blocker) => result?,
+            }
+            installed = catalog.installed_manifest_sha256;
+        }
+        tokio::select! {
+            _ = &mut shutdown => return Ok(()),
+            _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+        }
+    }
+}
+
+async fn compile(
+    profiles: [ProfileId; 2],
+    generation: ContentPolicyGeneration,
+    engine: &WebviewEngine,
+    blocker: &ManagedBlocker,
+) -> Result<()> {
+    let (send, recv) = oneshot::channel();
+    ensure!(
+        blocker.compile(
+            profiles[0],
+            generation,
+            zephium_core::blocker::BlockerConfig { enabled: true },
+            Box::new(move |v| {
+                let _ = send.send(v);
+            })
+        ) == BlockerDispatch::Scheduled
+    );
+    let BlockerCompileOutcome::Compiled(rules) =
+        tokio::time::timeout(Duration::from_secs(60), recv).await??
+    else {
+        anyhow::bail!("policy failed")
+    };
+    ensure!(rules.enabled() && rules.coverage().has_blocking_entries());
+    for id in profiles {
+        ensure!(
+            engine.install_content_rules(id, generation, rules.clone())
+                == NativeDispatch::Scheduled
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn development_registry_survives_reopen_and_never_uses_an_installed_identity() {
+        let base = tempfile::tempdir().unwrap();
+        let open = || ProfileDirectory::development_in(base.path().into()).unwrap();
+        assert_eq!(open().path.file_name().unwrap(), "app.zephium.two-dev");
+        let mut identity = None;
+        for _ in 0..2 {
+            let profile = Profile::prepare(open()).await.unwrap();
+            assert!(matches!(profile.partition, Partition::Persistent(_)));
+            assert_eq!(*identity.get_or_insert(profile.id()), profile.id());
+            assert!(profile.close().await);
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[tokio::test]
+#[ignore = "run alone to measure process memory"]
+async fn cold_profile_measurement() {
+    let (dir, _tmp) = ProfileDirectory::throwaway().unwrap();
+    let profile = if std::env::var_os("ZEPHIUM_MEASURE_IN_PROCESS").is_some() {
+        Profile::prepare(dir).await
+    } else {
+        Profile::prepare_for_shell(dir).await
+    }
+    .unwrap();
+    let (tx, rx) = oneshot::channel();
+    assert_eq!(
+        profile.blocker.compile(
+            profile.id(),
+            ContentPolicyGeneration::new(1).unwrap(),
+            zephium_core::blocker::BlockerConfig { enabled: true },
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            })
+        ),
+        BlockerDispatch::Scheduled
+    );
+    let BlockerCompileOutcome::Compiled(rules) = tokio::time::timeout(Duration::from_secs(90), rx)
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(rules.enabled() && rules.coverage().has_blocking_entries());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::uninit();
+    // SAFETY: the OS writes the matching v4 layout on success.
+    unsafe {
+        if libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V4,
+            info.as_mut_ptr().cast(),
+        ) == 0
+        {
+            let info = info.assume_init();
+            eprintln!(
+                "rss {} footprint {} peak footprint {}",
+                info.ri_resident_size, info.ri_phys_footprint, info.ri_lifetime_max_phys_footprint
+            );
+        }
+    }
+    let mut usage = std::mem::MaybeUninit::uninit();
+    // SAFETY: read the output only after getrusage succeeds.
+    unsafe {
+        assert_eq!(libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()), 0);
+        eprintln!("peak bytes {}", usage.assume_init().ru_maxrss);
+    }
+    assert!(profile.close().await);
+}

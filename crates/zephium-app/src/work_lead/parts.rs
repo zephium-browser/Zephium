@@ -30,6 +30,8 @@ const PART_MAX: WorkExecutionLimits = WorkExecutionLimits {
     max_workers: 3,
 };
 const PART_TURNS: u8 = 10;
+/// A part's fewest useful model calls: search, read, report.
+const PART_MIN_CALLS: u8 = 3;
 /// The least a part starts with when the run has it: one search's
 /// reservation and one page task's cost.
 const PART_MIN_TOKENS: u32 = zephium_core::work::search::PUBLIC_SEARCH_TOKEN_RESERVATION + 16_384;
@@ -46,6 +48,7 @@ const PART_FREE_SEARCHES: usize = 2;
 const FOUND_CHARS: usize = 6_000;
 
 pub(crate) struct PartSpec {
+    pub purpose: Option<zephium_core::work::comparison::WorkReadPurposeV1>,
     pub title: String,
     pub helper: WorkHelperV1,
     pub goal: String,
@@ -155,6 +158,7 @@ pub(crate) fn spec(args: &Value) -> Result<PartSpec, String> {
         .unwrap_or_default();
     let search = super::recipes::parse(args.get("search"))?;
     Ok(PartSpec {
+        purpose: super::task::intent(args),
         title,
         helper,
         goal,
@@ -232,6 +236,7 @@ fn with_committed(mut digest: String, committed: &[String]) -> String {
 
 /// A browser part this run started on a site, and how it ended.
 pub(crate) struct SitePart {
+    pub purpose: String,
     pub site: String,
     pub title: String,
     pub ended: Option<SiteEnd>,
@@ -254,14 +259,17 @@ pub(crate) enum SiteTurn {
 }
 
 /// What the parts that already ran on `site` in this request allow: a site
-/// is read once per request; one that failed for a reason another way in
+/// can serve distinct purposes; a purpose that failed for a reason another way in
 /// can fix is tried once more, differently; one that needs the person, or
 /// failed twice, is not tried again.
-pub(crate) fn site_turn(sites: &[SitePart], site: &str) -> SiteTurn {
+pub(crate) fn site_turn(sites: &[SitePart], site: &str, purpose: &str) -> SiteTurn {
     let mine: Vec<&SitePart> = sites.iter().filter(|p| p.site == site).collect();
-    if let Some(running) = mine.iter().find(|p| p.ended.is_none()) {
+    if let Some(running) = mine
+        .iter()
+        .find(|p| p.purpose == purpose && p.ended.is_none())
+    {
         return SiteTurn::Refuse(format!(
-            "Part {} is already working on {site}; its report comes back when it ends. Never start a second part on the same site.",
+            "Part {} is already working on {site}; its report comes back when it ends. Reuse its findings for this purpose.",
             running.title
         ));
     }
@@ -270,19 +278,6 @@ pub(crate) fn site_turn(sites: &[SitePart], site: &str) -> SiteTurn {
         .filter_map(|p| p.ended.as_ref().map(|end| (*p, end)))
         .filter(|(_, end)| end.state != WorkPartStateV1::Stopped)
         .collect();
-    if let Some((part, end)) = ended
-        .iter()
-        .find(|(_, end)| end.state == WorkPartStateV1::Done)
-    {
-        return SiteTurn::Refuse(format!(
-            "Part {} already read {site} in this request{}: build the result from its digest and the objects on its row. A request reads a site once.",
-            part.title,
-            end.summary
-                .as_deref()
-                .map(|s| format!(" ({s})"))
-                .unwrap_or_default()
-        ));
-    }
     if let Some((part, need)) = ended.iter().find_map(|(part, end)| {
         end.need
             .as_ref()
@@ -293,6 +288,23 @@ pub(crate) fn site_turn(sites: &[SitePart], site: &str) -> SiteTurn {
             "{site} needs {}; part {}'s row shows the fix. Don't start another part there: build the result from what the other parts found, and say in the reply what {site} needs.",
             need_words(need),
             part.title
+        ));
+    }
+    let ended: Vec<_> = ended
+        .into_iter()
+        .filter(|(part, _)| part.purpose == purpose)
+        .collect();
+    if let Some((part, end)) = ended
+        .iter()
+        .find(|(_, end)| end.state == WorkPartStateV1::Done)
+    {
+        return SiteTurn::Refuse(format!(
+            "Part {} already read {site} in this request{}: build the result from its digest and the objects on its row. Use another part only for a different gap.",
+            part.title,
+            end.summary
+                .as_deref()
+                .map(|s| format!(" ({s})"))
+                .unwrap_or_default()
         ));
     }
     let pages: usize = ended.iter().map(|(_, end)| end.pages).sum();
@@ -446,6 +458,105 @@ fn account_read_route(spec: &PartSpec, kind: WorkStepKindV1) -> Result<WorkStepK
 }
 
 /// The site a browser part works on, by its registrable domain.
+/// Other ways a blocked or empty browser part is sent before the lead
+/// hears it failed.
+const ALTERNATES: usize = 2;
+
+enum Route {
+    Site(&'static str),
+    Search,
+}
+
+/// The next ways for a browser part that gave nothing on `site`: the other
+/// known results sites of its kind, then one public search.
+fn alternate_routes(spec: &PartSpec, site: Option<&str>) -> Vec<Route> {
+    let Some(site) = site else {
+        return Vec::new();
+    };
+    if spec.helper != WorkHelperV1::Browser || spec.draft.is_some() {
+        return Vec::new();
+    }
+    let mut routes: Vec<Route> = spec
+        .search
+        .as_ref()
+        .map(|search| super::recipes::other_sites(search, site))
+        .unwrap_or_default()
+        .into_iter()
+        .map(Route::Site)
+        .collect();
+    if public_source_retry(spec) {
+        routes.push(Route::Search);
+    }
+    routes
+}
+
+/// The one line a reply gives a part every way of which failed, naming the
+/// kind of site: "Couldn't get fares from the two flight sites I tried".
+fn gone_line(title: &str, goods: Option<(&str, &str)>, tried: &[String], searched: bool) -> String {
+    let count = match tried.len() {
+        0 | 1 => None,
+        2 => Some("two"),
+        3 => Some("three"),
+        _ => Some("several"),
+    };
+    let search = if searched { " or a web search" } else { "" };
+    match goods {
+        Some((what, kind)) => match count {
+            Some(count) => {
+                format!("Couldn't get {what} from the {count} {kind} sites I tried{search}")
+            }
+            None => format!("Couldn't get {what} from the {kind} site I tried{search}"),
+        },
+        None => format!(
+            "{title} couldn't get what it needed from {}{search}",
+            tried.join(" or ")
+        ),
+    }
+}
+
+/// A part that ended with nothing and nothing the person must do first:
+/// another way in may still work.
+fn blank(report: &PartReport) -> bool {
+    report.state == WorkPartStateV1::Failed
+        && report.objects.is_empty()
+        && report.need.as_ref().is_none_or(|need| {
+            matches!(
+                need,
+                WorkPartNeedV1::Retry { .. } | WorkPartNeedV1::Check { .. }
+            )
+        })
+}
+
+/// What a site a part tried did, said of the site: "Kayak asked for a human
+/// check". None for a part that ended some other way, or was on no site.
+fn site_line(site: Option<&str>, report: &PartReport) -> Option<String> {
+    use WorkPartReasonV1 as R;
+    let reason = match &report.need {
+        Some(WorkPartNeedV1::Retry { reason, .. }) => *reason,
+        Some(WorkPartNeedV1::Check { .. }) => Some(R::BlockedByCheck),
+        None => None,
+        Some(_) => return None,
+    };
+    let mut name = crate::work_sites::service_name(site?);
+    // A site with no known name is named as people say it: "kayak.com" is Kayak.
+    if name.contains('.') {
+        let label = name.split('.').next().unwrap_or_default();
+        let mut chars = label.chars();
+        if let Some(first) = chars.next() {
+            name = first.to_uppercase().chain(chars).collect();
+        }
+    }
+    Some(match reason {
+        Some(R::BlockedByCheck) => format!("{name} asked for a human check"),
+        Some(R::Consent) => format!("{name}'s cookie page stayed"),
+        Some(R::SignedOut) => format!("{name} showed its signed-out view"),
+        Some(R::NotFound) => format!("nothing matched on {name}"),
+        Some(R::SiteError) => format!("{name} had an error"),
+        Some(R::NoAnswer) => format!("{name} didn't answer"),
+        Some(R::CouldntRead) | None => format!("{name} couldn't be read"),
+    })
+}
+
 fn part_site(spec: &PartSpec) -> Option<String> {
     if spec.helper != WorkHelperV1::Browser {
         return None;
@@ -509,8 +620,32 @@ where
 
     /// Runs one part to its end and returns what the lead reads.
     pub(crate) async fn part(&self, mut spec: PartSpec) -> (String, bool) {
+        if spec.helper == WorkHelperV1::Computer && !self.run.computer {
+            return ("Computer parts are unavailable on this desk.".into(), true);
+        }
         if spec.helper == WorkHelperV1::Browser && self.run.browser_down() {
             return (BROWSER_DOWN.into(), true);
+        }
+        if spec.search.as_ref().is_some_and(|search| {
+            [
+                &search.query,
+                &search.place,
+                &search.from,
+                &search.to,
+                &search.checkin,
+                &search.checkout,
+                &search.depart,
+                &search.back,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|term| !self.run.permits_public_query(term))
+        }) {
+            return (
+                "Use the person's requested search terms and dates for a public site search."
+                    .into(),
+                true,
+            );
         }
         if let Some(service) = spec.service.as_mut() {
             if let Some(app) = service.host.as_deref().and_then(super::route::app_host) {
@@ -518,8 +653,26 @@ where
             }
         }
         let site = part_site(&spec);
+        let mut fields: Vec<_> = spec
+            .records
+            .iter()
+            .map(|field| field.trim().to_lowercase())
+            .collect();
+        fields.sort();
+        fields.dedup();
+        let purpose = if let Some(intent) = &spec.purpose {
+            intent.field.clone()
+        } else if fields.is_empty() {
+            spec.goal
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        } else {
+            format!("{}: {}", spec.goal.trim().to_lowercase(), fields.join(", "))
+        };
         if let Some(site) = &site {
-            match self.claim_site(site, &spec.title) {
+            match self.claim_site(site, &spec.title, &purpose) {
                 SiteTurn::Refuse(why) => return (why, true),
                 SiteTurn::Retry(note) => {
                     spec.brief = format!("{}\n{note}", spec.brief).trim().to_owned();
@@ -529,12 +682,12 @@ where
                 SiteTurn::Go => {}
             }
         }
-        let title = spec.title.clone();
-        let release_site = |state: WorkPartStateV1, need, summary, pages| {
-            if let Some(site) = &site {
+        let mut site = site;
+        let release_at = |site: &Option<String>, state: WorkPartStateV1, need, summary, pages| {
+            if let Some(site) = site {
                 self.end_site(
                     site,
-                    &title,
+                    &purpose,
                     SiteEnd {
                         state,
                         need,
@@ -544,8 +697,18 @@ where
                 );
             }
         };
+        // Parts share the run's model calls: one that could not search, read
+        // and report would end as a failure within a second.
+        let needed = (self.parts_running() as u8 + 1).saturating_mul(PART_MIN_CALLS);
+        if self.run.helper_calls_left() < needed || self.run.lead_turns_left() < PART_MIN_CALLS {
+            release_at(&site, WorkPartStateV1::Stopped, None, None, 0);
+            return (
+                format!("Part {} did not start: this run has too few model turns left for a part to search, read and report, so start no other part and finish with what the pages you read show.", spec.title),
+                true,
+            );
+        }
         if !self.claim_part() {
-            release_site(WorkPartStateV1::Stopped, None, None, 0);
+            release_at(&site, WorkPartStateV1::Stopped, None, None, 0);
             return (
                 format!("A run holds at most {MAX_WORK_PARTS} parts; finish the work with the parts you have"),
                 true,
@@ -565,7 +728,7 @@ where
             need: None,
         };
         if self.run.part(fact.clone()).await.is_err() {
-            release_site(WorkPartStateV1::Stopped, None, None, 0);
+            release_at(&site, WorkPartStateV1::Stopped, None, None, 0);
             return ("The part could not be recorded".into(), true);
         }
         if let Some(need) = spec.halt.clone() {
@@ -574,7 +737,7 @@ where
             fact.need = Some(need.clone());
             fact.ended_ms = Some(now_ms());
             let _ = self.run.part(fact.clone()).await;
-            release_site(WorkPartStateV1::Failed, Some(need.clone()), None, 0);
+            release_at(&site, WorkPartStateV1::Failed, Some(need.clone()), None, 0);
             return (
                 format!(
                     "Part {} ({}) did not run\nIt needs {}; its row shows the fix. Make no object, figure, pick or task for it, and say in the reply in one sentence what the person does next.\n",
@@ -590,23 +753,7 @@ where
         fact.started_ms = Some(now_ms());
         let _ = self.run.part(fact.clone()).await;
         self.run.activity(WorkActivityV1::Delegating);
-        let mut report = self.helper(fact.id, &spec).await;
-        // Records stand for the part unless its helper read them and found
-        // nothing in them that answers the goal.
-        if report.objects.is_empty()
-            && report.state != WorkPartStateV1::Stopped
-            && !report.judged_empty
-            && matches!(self.kit(spec.helper), Kit::Browser | Kit::Research)
-        {
-            if let Some((id, count)) = self.place_found(fact.id, &spec).await {
-                report.objects.push(id);
-                if report.state == WorkPartStateV1::Failed && report.need.is_none() {
-                    report.state = WorkPartStateV1::Done;
-                    report.summary = Some(format!("{count} found"));
-                }
-            }
-        }
-        self.settle_need(fact.id, &spec, &mut report).await;
+        let mut report = Box::pin(self.attempt(fact.id, &spec)).await;
         // A page that still found the person signed out, though their profile
         // now holds a session there, met the sign-in they just made before it
         // settled: it reads again once, as their own "Try again" would.
@@ -618,9 +765,87 @@ where
                 .flatten()
                 == Some(true);
             if signed_in && report.state != WorkPartStateV1::Stopped {
-                report = self.helper(fact.id, &spec).await;
+                report = Box::pin(self.helper(fact.id, &spec)).await;
                 self.settle_need(fact.id, &spec, &mut report).await;
             }
+        }
+        // A part that came back blocked or empty goes the next way for the
+        // same goal before the lead hears it failed: another known results
+        // site of its kind, then one search and its best pages.
+        let mut tried: Vec<String> = site.iter().cloned().collect();
+        let mut searched = false;
+        let goods = spec.search.as_ref().and_then(super::recipes::goods);
+        // A page the person gave is what they asked to be read: the part is
+        // not sent elsewhere in its place.
+        let mut routes = if given_pages(&self.objective, &spec).is_empty() {
+            alternate_routes(&spec, site.as_deref())
+        } else {
+            Vec::new()
+        };
+        let mut alternates = 0;
+        // What each site tried did, in order, for the row's one line.
+        let mut said: Vec<String> = Vec::new();
+        while blank(&report) && alternates < ALTERNATES && !routes.is_empty() {
+            let route = routes.remove(0);
+            let needed = (self.parts_running() as u8)
+                .max(1)
+                .saturating_mul(PART_MIN_CALLS);
+            if self.run.helper_calls_left() < needed
+                || self.run.lead_turns_left() < PART_MIN_CALLS
+                || self.run.browser_down()
+                || self.run.cancelled().await
+            {
+                break;
+            }
+            let line = site_line(site.as_deref(), &report);
+            let failed = site.take();
+            match route {
+                Route::Site(next) => {
+                    if matches!(
+                        self.claim_site(next, &spec.title, &purpose),
+                        SiteTurn::Refuse(_)
+                    ) {
+                        site = failed;
+                        continue;
+                    }
+                    release_at(&failed, report.state, report.need.clone(), None, 0);
+                    spec.service = Some(WorkPartServiceV1 {
+                        host: Some(next.to_owned()),
+                        connection: None,
+                    });
+                    site = Some(next.to_owned());
+                }
+                Route::Search => {
+                    release_at(&failed, report.state, report.need.clone(), None, 0);
+                    spec.brief = format!(
+                        "{}\n{} gave nothing for this. Search the web once for what the goal needs and read the one to three best pages the search lists; never use {} again.",
+                        spec.brief,
+                        tried.join(" and "),
+                        if tried.len() > 1 { "those sites" } else { "that site" }
+                    )
+                    .trim()
+                    .to_owned();
+                    spec.search = None;
+                    spec.service = None;
+                    searched = true;
+                }
+            }
+            alternates += 1;
+            said.extend(line);
+            tried.extend(site.iter().cloned());
+            fact.service = spec.service.clone();
+            fact.state = WorkPartStateV1::Running;
+            fact.need = None;
+            fact.summary = None;
+            let _ = self.run.part(fact.clone()).await;
+            self.run.report(super::WorkLeadDiagnostic::PartRerouted {
+                search: searched && site.is_none(),
+            });
+            report = Box::pin(self.attempt(fact.id, &spec)).await;
+        }
+        let rerouted = tried.len() > 1 || searched;
+        if blank(&report) {
+            said.extend(site_line(site.as_deref(), &report));
         }
         if let Kit::Registered(helper) = self.kit(spec.helper) {
             let context = LeadToolContext {
@@ -646,6 +871,13 @@ where
             .as_deref()
             .map(|s| clip(s.lines().next().unwrap_or(""), 78))
             .filter(|s| !s.trim().is_empty());
+        // A failed part's row says what happened: one site in the frame's words from its
+        // need, several in one line naming each.
+        if fact.state == WorkPartStateV1::Failed
+            && matches!(fact.need, Some(WorkPartNeedV1::Retry { .. }))
+        {
+            fact.summary = (said.len() > 1).then(|| clip(&said.join(", "), 78));
+        }
         let _ = self.run.part(fact.clone()).await;
         let pages = match &site {
             Some(site) => self
@@ -668,7 +900,13 @@ where
                 .unwrap_or(0),
             None => 0,
         };
-        release_site(report.state, fact.need.clone(), fact.summary.clone(), pages);
+        release_at(
+            &site,
+            report.state,
+            fact.need.clone(),
+            fact.summary.clone(),
+            pages,
+        );
         self.run.report(super::WorkLeadDiagnostic::PartEnded {
             helper: spec.helper,
             state: report.state,
@@ -688,7 +926,15 @@ where
             out.push_str(&format!(": {summary}"));
         }
         out.push('\n');
-        if let Some(need) = &fact.need {
+        if rerouted && report.state != WorkPartStateV1::Done {
+            let line = gone_line(&spec.title, goods, &tried, searched);
+            out.push_str(&format!(
+                "The app already tried {}{} for it and got nothing. Say so in one line of the reply: \"{line}.\" Keep every other object, and write no summary of page excerpts in its place.\n",
+                tried.join(", "),
+                if searched { ", then a web search" } else { "" }
+            ));
+            self.gone(fact.id, line);
+        } else if let Some(need) = &fact.need {
             out.push_str(&format!(
                 "It needs {}; its row shows the fix. Build the result only from what was found, make no object, figure, pick or task for what it could not do, and when nothing was found say so in the reply in one sentence: that the site could not be read, never that nothing there matches.\n",
                 need_words(need)
@@ -710,11 +956,15 @@ where
                 ..
             })
         );
-        if let (Some(site), true, true, true) = (
+        if let (Some(site), false, true, true, true) = (
             &site,
+            rerouted,
             report.objects.is_empty(),
             report.state == WorkPartStateV1::Failed,
-            public_retry && public_source_retry(&spec) && !self.run.browser_down(),
+            public_retry
+                && report.digest != crate::work_agent::walls::SKIPPED
+                && public_source_retry(&spec)
+                && !self.run.browser_down(),
         ) {
             out.push_str(&format!(
                 "Before you settle for nothing from {site}: search the web once for what the part looked for there, and read the one to three best {site} pages the search lists; a product or listing page often reads where the site's search did not.\n"
@@ -726,7 +976,7 @@ where
                 .as_ref()
                 .map(|p| objects::canvas(p, self.run.probe.execution()))
                 .unwrap_or_default();
-            out.push_str("Objects it placed, which stand in the result as they are (never place another object of the same things; to line up offers of the same thing from several sites, create one new picks with them side by side and leave this one as it is):\n");
+            out.push_str("Objects it placed, which stand in the result (never place another object of the same things; to line up offers of the same thing from several sites, create one new picks with them side by side and leave this one as it is). Picks of native records are the rows as the site listed them: to recommend one, revise the picks with data.records holding the same r keys, the chosen one as {source, recommended: true, annotation: one sentence why}; to swap a row, put another r key in its place:\n");
             out.push_str(&objects::view(
                 &canvas
                     .into_iter()
@@ -758,51 +1008,77 @@ where
         spec: &PartSpec,
     ) -> Option<(WorkArtifactId, usize)> {
         use super::found;
-        if !self
-            .run
-            .records
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .catalog(part)
-            .is_empty()
         {
-            return None;
+            let mut task = self.run.task();
+            if task.comparison && !task.yield_to_records() {
+                return None;
+            }
         }
         let execution = self.run.execution().await.ok()?;
         let rows = found::rows(&execution, part);
-        if rows.is_empty() {
-            return None;
-        }
         let facet = found::facet(
             spec.search.as_ref(),
             &format!("{} {} {}", spec.title, spec.goal, spec.brief),
             &rows,
         );
-        let query = spec.search.as_ref().and_then(|s| s.query.as_deref());
-        let cheapest = found::wants_cheapest(&format!("{} {}", spec.goal, self.objective));
-        let (data, sources) = found::picks(&rows, facet, query, cheapest, |link, page| {
-            self.run.cite(link.clone(), "", Some(page))
-        })?;
-        let count = data["items"].as_array().map_or(0, Vec::len);
-        let site = spec
-            .service
-            .as_ref()
-            .and_then(|s| s.host.as_deref())
+        // The site is where the rows were read; the part's service only when they do not agree.
+        let read = found::read_host(&rows);
+        let site = read
+            .as_deref()
+            .or(spec.service.as_ref().and_then(|s| s.host.as_deref()))
             .map(|host| {
                 let label = host
                     .trim_start_matches("www.")
                     .split('.')
                     .next()
                     .unwrap_or(host);
-                if spec.title.to_lowercase().contains(&label.to_lowercase()) {
-                    spec.title.clone()
-                } else {
-                    crate::work_sites::service_name(host)
-                }
+                site_as_written(&spec.title, label)
+                    .unwrap_or_else(|| crate::work_sites::service_name(host))
             });
         let title = found::title(facet, site.as_deref(), &spec.title);
-        let mut proposed =
-            objects::propose(self.run, &[], "picks", &title, data, &sources, &[], true).ok()?;
+        let listing = super::records::Listing {
+            part,
+            facet,
+            ends: spec
+                .search
+                .as_ref()
+                .and_then(|s| Some((s.from.clone()?, s.to.clone()?))),
+            nights: spec
+                .search
+                .as_ref()
+                .and_then(|s| found::nights(s.checkin.as_deref()?, s.checkout.as_deref()?)),
+        };
+        let listed = {
+            let mut records = self.run.records.lock().unwrap_or_else(|e| e.into_inner());
+            records
+                .list_part(listing, &title)
+                .map(|request| records.present(&request))
+        };
+        let (mut proposed, count) = match listed {
+            Some(proposed) => {
+                let proposed = proposed.ok()?;
+                let count = match &proposed.data {
+                    artifact::WorkArtifactDataV1::Picks { items, .. } => items.len(),
+                    _ => 0,
+                };
+                (proposed, count)
+            }
+            None => {
+                if rows.is_empty() {
+                    return None;
+                }
+                let query = spec.search.as_ref().and_then(|s| s.query.as_deref());
+                let cheapest = found::wants_cheapest(&format!("{} {}", spec.goal, self.objective));
+                let (data, sources) = found::picks(&rows, facet, query, cheapest, |link, page| {
+                    self.run.cite(link.clone(), "", Some(page))
+                })?;
+                let count = data["items"].as_array().map_or(0, Vec::len);
+                let proposed =
+                    objects::propose(self.run, &[], "picks", &title, data, &sources, &[], true)
+                        .ok()?;
+                (proposed, count)
+            }
+        };
         objects::hydrate_record_media(
             &mut proposed,
             std::slice::from_ref(&execution),
@@ -817,7 +1093,18 @@ where
         if objects::honest(&proposed.data, &honesty).is_err() {
             proposed.data = objects::mend(&proposed.data, &honesty)?.0;
         }
-        let id = objects::publish(self.run, proposed, Some(part), None)
+        // One picks object per part: what its helper already placed for these rows is revised.
+        let placed = execution
+            .artifacts
+            .iter()
+            .filter(|a| {
+                a.part == Some(part)
+                    && matches!(a.data, artifact::WorkArtifactDataV1::Picks { .. })
+                    && !execution.artifacts.iter().any(|b| b.revises == Some(a.id))
+            })
+            .map(|a| a.id)
+            .next_back();
+        let id = objects::publish(self.run, proposed, Some(part), placed)
             .await
             .ok()?;
         self.run.activity(WorkActivityV1::ProducingArtifact);
@@ -834,6 +1121,29 @@ where
             // Without an installed route, a connection works through its site.
             WorkHelperV1::Browser | WorkHelperV1::Connection => Kit::Browser,
         }
+    }
+
+    /// One run of the part's helper, with the records it read placed and
+    /// what it needs settled.
+    async fn attempt(&self, part: WorkPartId, spec: &PartSpec) -> PartReport {
+        let mut report = self.helper(part, spec).await;
+        // Records stand for the part unless its helper read them and found
+        // nothing in them that answers the goal.
+        if report.objects.is_empty()
+            && report.state != WorkPartStateV1::Stopped
+            && !report.judged_empty
+            && matches!(self.kit(spec.helper), Kit::Browser | Kit::Research)
+        {
+            if let Some((id, count)) = self.place_found(part, spec).await {
+                report.objects.push(id);
+                if report.state == WorkPartStateV1::Failed && report.need.is_none() {
+                    report.state = WorkPartStateV1::Done;
+                    report.summary = Some(format!("{count} found"));
+                }
+            }
+        }
+        self.settle_need(part, spec, &mut report).await;
+        report
     }
 
     async fn helper(&self, part: WorkPartId, spec: &PartSpec) -> PartReport {
@@ -1023,6 +1333,7 @@ where
                 .enumerate()
                 .map(|(index, url)| Request {
                     call: format!("given-{index}"),
+                    purpose: spec.purpose.clone(),
                     kind: WorkStepKindV1::Read {
                         verbatim: None,
                         url: url.clone(),
@@ -1037,9 +1348,12 @@ where
                 Ok(done) => {
                     for ((_, content, error), url) in done.into_iter().zip(&given) {
                         brief.push_str(&format!(
-                            "The page the person gave, already read as given ({url}){}:\n{}\n",
+                            "The page the person gave, already read as given{}:\n{}\n",
                             if error { ", which failed" } else { "" },
-                            clip(&content, 6_000)
+                            zephium_agentic::PageDataBoundary::for_run(
+                                self.run.probe.execution().bytes()
+                            )
+                            .evidence(format!("{url}\n{}", clip(&content, 6_000)))
                         ));
                     }
                     brief.push_str("Build from what it gave. Read or browse other pages only for what it lacks, and never search the site for what it already shows.\n");
@@ -1136,6 +1450,7 @@ where
             };
             let (outcome, usage) = match call::call(self.run, model, request, role, None).await {
                 Ok(done) => done,
+                Err(CallFailure::TurnLimit) => break,
                 Err(CallFailure::Stopped) => {
                     return PartReport::ended(
                         WorkPartStateV1::Stopped,
@@ -1240,6 +1555,7 @@ where
                                 searches += usize::from(matches!(kind, WorkStepKindV1::Search { .. }));
                                 requests.push(Request {
                                     call: tool_call.id.clone(),
+                                    purpose: super::task::intent(&tool_call.arguments).or_else(||spec.purpose.clone()),
                                     kind,
                                     mine: tool_call
                                         .arguments
@@ -1591,15 +1907,18 @@ where
                                 answer: Some(answer),
                                 purpose: Some(WorkAskPurposeV1::Connection),
                                 ..
-                            } if *asked == prompt => Some(super::route::way(answer)),
+                            } if *asked == prompt => Some((
+                                super::route::way(answer),
+                                execution.id == self.run.probe.execution(),
+                            )),
                             _ => None,
                         })
                 })
             });
         let way = match (earlier, offer) {
             // They went to connect it: now that they have, it is used.
-            (Some(Way::Connect), Some(_)) => Way::Connection,
-            (Some(Way::Connect), None) | (None, _) => {
+            (Some((Way::Connect, _)), Some(_)) => Way::Connection,
+            (Some((Way::Connect, false)), None) | (None, _) => {
                 match self
                     .run
                     .ask(WorkAskPurposeV1::Connection, prompt, options, None)
@@ -1611,7 +1930,7 @@ where
                     None => Way::Website,
                 }
             }
-            (Some(way), _) => way,
+            (Some((way, _)), _) => way,
         };
         // A connection the person did not add cannot be used.
         let way = match (way, offer) {
@@ -1642,6 +1961,9 @@ where
             .flat_map(|e| e.steps.iter())
             .filter(|s| s.part == Some(part))
             .collect();
+        if settled_public_wall(&steps, report) {
+            return;
+        }
         let persistent = projection.as_ref().and_then(|projection| {
             let blocked = crate::work_agent::WorkAgentService::site_blockers(projection);
             let sites = part_site(spec)
@@ -1650,9 +1972,15 @@ where
                     WorkStepKindV1::Read { url, .. } => crate::work_sites::site_of(url),
                     _ => None,
                 }));
-            sites
-                .into_iter()
-                .find_map(|site| blocked.iter().find(|blocked| blocked.site == site).cloned())
+            sites.into_iter().find_map(|site| {
+                blocked
+                    .iter()
+                    .find(|blocked| {
+                        blocked.site == site
+                            && crate::work_agent::names_site(&self.objective, &site)
+                    })
+                    .cloned()
+            })
         });
         if let Some(blocked) = persistent {
             // A help page or optimistic helper report does not resolve an
@@ -1664,6 +1992,7 @@ where
             report.digest.push_str(&format!("\n{}", blocked.notice()));
             return;
         }
+        read_is_done(report, &steps);
         if report.state == WorkPartStateV1::Done {
             report.need = None;
             return;
@@ -1974,6 +2303,9 @@ pub(crate) fn step_request(
     args: &Value,
     run: &super::run::LeadRun,
 ) -> Result<WorkStepKindV1, String> {
+    if name == "run_command" && !run.computer {
+        return Err("Local commands are unavailable on this desk.".into());
+    }
     let text = |key: &str| text_arg(args, key);
     let kind = match name {
         "web_search" => {
@@ -2179,6 +2511,13 @@ fn admit_kind(
                 .or_else(|| records.collection_for_site(url));
         }
     }
+    if let WorkStepKindV1::Read { url, .. } = &kind {
+        if run.skip_admission(url) {
+            return Err(
+                "This page is an access or consent wall. Read another source for it.".into(),
+            );
+        }
+    }
     if let WorkStepKindV1::Search { query } = &kind {
         zephium_core::work::search::validate_public_search_query(query)
             .map_err(|_| "query is one line of at most 512 characters".to_owned())?;
@@ -2357,6 +2696,7 @@ fn need_arg(value: Option<&Value>) -> Option<WorkPartNeedV1> {
         Some("not_found") => Some(WorkPartReasonV1::NotFound),
         Some("site_error") => Some(WorkPartReasonV1::SiteError),
         Some("no_answer") => Some(WorkPartReasonV1::NoAnswer),
+        Some("consent") => Some(WorkPartReasonV1::Consent),
         _ => None,
     };
     Some(match value.get("kind").and_then(Value::as_str)? {
@@ -2418,6 +2758,9 @@ fn need_words(need: &WorkPartNeedV1) -> String {
                 Some(WorkPartReasonV1::NoAnswer) => {
                     format!("another try: {site} did not answer in time")
                 }
+                Some(WorkPartReasonV1::Consent) => {
+                    format!("another try: {site} kept its cookie page over the content")
+                }
                 None if host.is_some() => format!("another try on {site}"),
                 None => "another try".into(),
             }
@@ -2436,6 +2779,99 @@ fn page_handoff(step: &WorkStepFact) -> Option<WorkPageHandoffKindV1> {
             _ => None,
         },
     }
+}
+
+fn settled_public_wall(steps: &[&WorkStepFact], report: &mut PartReport) -> bool {
+    if steps
+        .iter()
+        .any(|step| step.note.as_deref() == Some(crate::work_agent::walls::SKIPPED))
+        && !steps
+            .iter()
+            .any(|step| step.account.is_some() && step.status != WorkStepStatus::Succeeded)
+    {
+        report.need = None;
+        let useful = steps
+            .iter()
+            .filter(|s| {
+                matches!(s.kind, WorkStepKindV1::Read { .. })
+                    && s.status == WorkStepStatus::Succeeded
+                    && !s.artifacts.is_empty()
+            })
+            .count();
+        if useful > 0 && report.state != WorkPartStateV1::Stopped {
+            report.state = WorkPartStateV1::Done;
+            report.judged_empty = false;
+            report.summary = Some(if useful == 1 {
+                "1 source read".into()
+            } else {
+                format!("{useful} sources read")
+            });
+            report
+                .digest
+                .push_str("\nA blocked source was skipped. Use the other findings.");
+        } else if report.state != WorkPartStateV1::Stopped
+            && report.objects.is_empty()
+            && !steps
+                .iter()
+                .any(|s| s.status == WorkStepStatus::Succeeded && s.evidence.is_some())
+        {
+            report.state = WorkPartStateV1::Failed;
+            report.judged_empty = true;
+            report.summary = None;
+            report.digest = crate::work_agent::walls::SKIPPED.into();
+            // The row says what the last site tried did, in the frame's own words.
+            report.need = Some(WorkPartNeedV1::Retry {
+                host: steps
+                    .iter()
+                    .rev()
+                    .find_map(|s| match &s.kind {
+                        WorkStepKindV1::Read { url, .. } => crate::work_sites::host_of(url),
+                        _ => None,
+                    })
+                    .map(|host| host.trim_start_matches("www.").to_owned())
+                    .filter(|host| public_host(host)),
+                reason: step_reason(steps, true, None),
+            });
+        }
+        return true;
+    }
+    false
+}
+
+/// A part whose pages gave findings did its job, even when its helper ran
+/// out of calls or turns before it reported: it never ends "nothing matched".
+fn read_is_done(report: &mut PartReport, steps: &[&WorkStepFact]) {
+    let read: Vec<&&WorkStepFact> = steps
+        .iter()
+        .filter(|s| {
+            matches!(s.kind, WorkStepKindV1::Read { .. })
+                && s.status == WorkStepStatus::Succeeded
+                && !s.artifacts.is_empty()
+        })
+        .collect();
+    if report.state != WorkPartStateV1::Failed
+        || read.is_empty()
+        || report.judged_empty
+        || !matches!(report.need, None | Some(WorkPartNeedV1::Retry { .. }))
+    {
+        return;
+    }
+    report.state = WorkPartStateV1::Done;
+    report.need = None;
+    let title = read[0]
+        .local
+        .as_ref()
+        .and_then(|local| local.page_title.as_deref())
+        .map(|title| title.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|title| !title.is_empty());
+    report.summary = Some(match (read.len(), title) {
+        (1, Some(title)) => clip(&title, 80),
+        (1, None) => "1 source read".into(),
+        (count, _) => format!("{count} sources read"),
+    });
+    report
+        .digest
+        .push_str("\nIts helper stopped before reporting; what its pages gave stands.");
 }
 
 fn ground_handoff_report(report: &mut PartReport, steps: &[&WorkStepFact]) {
@@ -2538,9 +2974,22 @@ fn step_reason(
     });
     if let Some(step) = failed {
         return match step.measurements.and_then(|m| m.outcome) {
-            Some(WorkPageOutcomeV1::NeedsSignIn) => Some(WorkPartReasonV1::SignedOut),
-            Some(WorkPageOutcomeV1::NeedsCheck) => Some(WorkPartReasonV1::BlockedByCheck),
+            Some(
+                WorkPageOutcomeV1::NeedsSignIn
+                | WorkPageOutcomeV1::ReadBlocked {
+                    reason: WorkReadFailure::LoginRequired,
+                },
+            ) => Some(WorkPartReasonV1::SignedOut),
+            Some(
+                WorkPageOutcomeV1::NeedsCheck
+                | WorkPageOutcomeV1::ReadBlocked {
+                    reason: WorkReadFailure::Challenge,
+                },
+            ) => Some(WorkPartReasonV1::BlockedByCheck),
             Some(WorkPageOutcomeV1::SiteError) => Some(WorkPartReasonV1::SiteError),
+            Some(WorkPageOutcomeV1::ReadBlocked {
+                reason: WorkReadFailure::Consent,
+            }) => Some(WorkPartReasonV1::Consent),
             // A local storage failure says nothing about the site, even when a helper guessed why.
             Some(WorkPageOutcomeV1::Refused {
                 stage: WorkPageFailureStageV1::Storage,
@@ -2609,9 +3058,52 @@ fn results_pages(pages: &[(&str, String)]) -> String {
     text
 }
 
+/// The site as the part's title spells it ("Booking.com" in "Booking.com stays"), never the whole title.
+fn site_as_written(title: &str, label: &str) -> Option<String> {
+    let label = label.to_lowercase();
+    title
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .find(|word| !label.is_empty() && word.to_lowercase().contains(&label))
+        .map(str::to_owned)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_takes_the_site_as_the_title_spells_it_not_the_whole_title() {
+        assert_eq!(
+            site_as_written("Booking.com stays", "booking").as_deref(),
+            Some("Booking.com")
+        );
+        assert_eq!(
+            super::super::found::title(
+                super::super::found::Facet::Stay,
+                site_as_written("Lisbon hotels on Booking.com", "booking").as_deref(),
+                "Lisbon hotels"
+            ),
+            "Stays on Booking.com"
+        );
+        assert_eq!(site_as_written("Lisbon hotels", "booking"), None);
+    }
+
+    #[test]
+    fn a_consent_wall_is_not_a_page_to_read() {
+        assert!(crate::work_agent::walls::address(
+            "https://consent.google.com/m?continue=https://store.google.com/product/pixel"
+        ));
+        assert!(crate::work_agent::walls::address(
+            "https://CONSENT.youtube.com/ml"
+        ));
+        assert!(!crate::work_agent::walls::address(
+            "https://store.google.com/product/pixel_10_pro"
+        ));
+        assert!(!crate::work_agent::walls::address(
+            "https://www.consentmanager.net/"
+        ));
+        assert!(!crate::work_agent::walls::address("not a url"));
+    }
 
     #[test]
     fn a_digest_states_every_commit_the_helper_left_out() {
@@ -2677,6 +3169,7 @@ mod tests {
     #[test]
     fn a_page_the_person_gave_is_read_as_given_by_the_part_for_its_site() {
         let spec = PartSpec {
+            purpose: None,
             title: "Sets".into(),
             helper: WorkHelperV1::Browser,
             goal: "Pick three sets".into(),
@@ -2742,6 +3235,7 @@ mod tests {
     #[test]
     fn a_typed_search_skips_only_the_bare_entry_page_and_keeps_specific_sources() {
         let mut part = PartSpec {
+            purpose: None,
             title: "Catalog".into(),
             helper: WorkHelperV1::Browser,
             goal: "Find three matching items".into(),
@@ -2905,6 +3399,7 @@ mod tests {
         let part =
             |title: &str, ended: Option<(WorkPartStateV1, Option<WorkPartNeedV1>, usize)>| {
                 SitePart {
+                    purpose: "prices".into(),
                     site: "x-kom.pl".into(),
                     title: title.into(),
                     ended: ended.map(|(state, need, pages)| SiteEnd {
@@ -2921,10 +3416,19 @@ mod tests {
                 reason,
             })
         };
-        assert_eq!(site_turn(&[], "x-kom.pl"), SiteTurn::Go);
-        let refused =
-            |sites: &[SitePart]| matches!(site_turn(sites, "x-kom.pl"), SiteTurn::Refuse(_));
+        assert_eq!(site_turn(&[], "x-kom.pl", "prices"), SiteTurn::Go);
+        let refused = |sites: &[SitePart]| {
+            matches!(site_turn(sites, "x-kom.pl", "prices"), SiteTurn::Refuse(_))
+        };
         assert!(refused(&[part("x-kom", None)]));
+        assert_eq!(
+            site_turn(
+                &[part("x-kom", Some((WorkPartStateV1::Done, None, 1)))],
+                "x-kom.pl",
+                "ports"
+            ),
+            SiteTurn::Go
+        );
         assert!(refused(&[part(
             "x-kom",
             Some((WorkPartStateV1::Done, None, 1))
@@ -2939,7 +3443,8 @@ mod tests {
                         1
                     ))
                 )],
-                "x-kom.pl"
+                "x-kom.pl",
+                "prices"
             ),
             SiteTurn::Retry(_)
         ));
@@ -2974,12 +3479,13 @@ mod tests {
         assert_eq!(
             site_turn(
                 &[part("x-kom", Some((WorkPartStateV1::Stopped, None, 1)))],
-                "x-kom.pl"
+                "x-kom.pl",
+                "prices"
             ),
             SiteTurn::Go
         );
         assert_eq!(
-            site_turn(&[part("x-kom", None)], "allegro.pl"),
+            site_turn(&[part("x-kom", None)], "allegro.pl", "prices"),
             SiteTurn::Go
         );
     }
@@ -2987,6 +3493,7 @@ mod tests {
     #[test]
     fn unknown_account_services_never_take_the_eager_public_read_path() {
         let mut part = PartSpec {
+            purpose: None,
             title: "Test account".into(),
             helper: WorkHelperV1::Browser,
             goal: "Read my account inbox".into(),
@@ -3026,6 +3533,7 @@ mod tests {
     #[test]
     fn a_services_pricing_is_its_public_site_not_the_persons_app() {
         let part = |goal: &str| PartSpec {
+            purpose: None,
             title: "Linear".into(),
             helper: WorkHelperV1::Browser,
             goal: goal.into(),
@@ -3069,10 +3577,10 @@ mod tests {
         assert_eq!(stay.goal, "Find stays in Lisbon on booking.com");
         let briefed = super::spec(&serde_json::json!({
             "title": "Entry", "helper": "research",
-            "brief": "Visa rules for Polish citizens in the US. Passport validity too."
+            "brief": "Visa rules for Irish citizens in the US. Passport validity too."
         }))
         .unwrap();
-        assert_eq!(briefed.goal, "Visa rules for Polish citizens in the US");
+        assert_eq!(briefed.goal, "Visa rules for Irish citizens in the US");
         let long = format!(
             "Find Lisbon hotels for 4 to 7 December. {}",
             "Rated 8 or more. ".repeat(12)
@@ -3175,6 +3683,27 @@ mod tests {
             ground_handoff_report(&mut valid, &[&read("https://example.com/", native)]);
             assert!(valid.need.is_some());
             assert_eq!(valid.digest, "A helper claimed a wall");
+            let mut skipped = read("https://example.com/", native);
+            skipped.note = Some(crate::work_agent::walls::SKIPPED.into());
+            let mut good = skipped.clone();
+            good.id = WorkStepId::generate();
+            good.note = None;
+            good.status = WorkStepStatus::Succeeded;
+            good.artifacts.push(WorkArtifactId::generate());
+            let mut mixed = report();
+            assert!(settled_public_wall(&[&skipped, &good], &mut mixed));
+            assert_eq!(mixed.state, WorkPartStateV1::Done);
+            assert!(mixed.need.is_none());
+            assert_eq!(mixed.summary.as_deref(), Some("1 source read"));
+            let mut empty = report();
+            assert!(settled_public_wall(&[&skipped], &mut empty));
+            assert_eq!(empty.state, WorkPartStateV1::Failed);
+            // A skipped wall claims nothing of the person: only a retry naming the site tried.
+            assert!(
+                matches!(&empty.need, Some(WorkPartNeedV1::Retry { host, .. }) if host.as_deref() == Some("example.com")),
+                "{:?}",
+                empty.need
+            );
             let mut unrelated = report();
             ground_handoff_report(&mut unrelated, &[&read("https://other.test/", native)]);
             assert!(unrelated.need.is_none());
@@ -3206,6 +3735,129 @@ mod tests {
                 assert!(known.need.is_some());
             }
         }
+    }
+
+    #[test]
+    fn a_failed_site_is_said_in_the_rows_words() {
+        let mut report = PartReport::ended(WorkPartStateV1::Failed, "", vec![]);
+        report.need = Some(WorkPartNeedV1::Check {
+            host: "kayak.com".into(),
+        });
+        let first = site_line(Some("kayak.com"), &report).unwrap();
+        report.need = Some(WorkPartNeedV1::Retry {
+            host: Some("google.com".into()),
+            reason: Some(WorkPartReasonV1::Consent),
+        });
+        let second = site_line(Some("google.com"), &report).unwrap();
+        assert_eq!(
+            format!("{first}, {second}"),
+            "Kayak asked for a human check, Google's cookie page stayed"
+        );
+        assert_eq!(site_line(None, &report), None);
+        let consent = WorkStepFact {
+            id: WorkStepId::generate(),
+            turn: 1,
+            kind: WorkStepKindV1::Read {
+                verbatim: None,
+                url: "https://www.google.com/travel/flights".into(),
+                goal: None,
+                collection: None,
+            },
+            status: WorkStepStatus::Failed,
+            usage: None,
+            artifacts: vec![],
+            evidence: None,
+            note: Some(crate::work_agent::walls::SKIPPED.into()),
+            measurements: Some(WorkStepMeasurementsV1 {
+                outcome: Some(WorkPageOutcomeV1::ReadBlocked {
+                    reason: WorkReadFailure::Consent,
+                }),
+                ..Default::default()
+            }),
+            local: None,
+            account: None,
+            part: None,
+            model_fault: None,
+        };
+        let mut walled = PartReport::ended(WorkPartStateV1::Failed, "", vec![]);
+        assert!(settled_public_wall(&[&consent], &mut walled));
+        assert_eq!(walled.summary, None);
+        assert_eq!(
+            walled.need,
+            Some(WorkPartNeedV1::Retry {
+                host: Some("google.com".into()),
+                reason: Some(WorkPartReasonV1::Consent),
+            })
+        );
+    }
+
+    #[test]
+    fn a_part_whose_page_gave_findings_ends_done_however_its_helper_stopped() {
+        let step = |kind, artifacts: Vec<WorkArtifactId>| WorkStepFact {
+            id: WorkStepId::generate(),
+            turn: 1,
+            kind,
+            status: WorkStepStatus::Succeeded,
+            usage: Some(WorkUsage::default()),
+            artifacts,
+            evidence: None,
+            note: None,
+            measurements: None,
+            local: None,
+            account: None,
+            part: None,
+            model_fault: None,
+        };
+        let search = step(
+            WorkStepKindV1::Search {
+                query: "Spain entry documents".into(),
+            },
+            vec![],
+        );
+        let mut read = step(
+            WorkStepKindV1::Read {
+                verbatim: None,
+                url: "https://europa.eu/youreurope/citizens/travel/entry-exit/".into(),
+                goal: None,
+                collection: None,
+            },
+            vec![WorkArtifactId::generate()],
+        );
+        read.local = Some(Box::new(WorkLocalStepV1 {
+            page_title: Some("Travel documents for EU nationals".into()),
+            ..Default::default()
+        }));
+        // Out of calls (no need) and refused (a retry need): either way it read a page.
+        for need in [
+            None,
+            Some(WorkPartNeedV1::Retry {
+                host: None,
+                reason: None,
+            }),
+        ] {
+            let mut report = PartReport::ended(WorkPartStateV1::Failed, "", vec![]);
+            report.need = need;
+            read_is_done(&mut report, &[&search, &read]);
+            assert_eq!(report.state, WorkPartStateV1::Done);
+            assert_eq!(report.need, None);
+            assert_eq!(
+                report.summary.as_deref(),
+                Some("Travel documents for EU nationals")
+            );
+            assert_eq!(
+                step_reason(&[&search, &read], report.objects.is_empty(), None)
+                    .filter(|_| report.state != WorkPartStateV1::Done),
+                None
+            );
+        }
+        let mut judged = PartReport::ended(WorkPartStateV1::Failed, "", vec![]);
+        judged.judged_empty = true;
+        read_is_done(&mut judged, &[&search, &read]);
+        assert_eq!(judged.state, WorkPartStateV1::Failed);
+        let mut blank = PartReport::ended(WorkPartStateV1::Failed, "", vec![]);
+        read.artifacts.clear();
+        read_is_done(&mut blank, &[&search, &read]);
+        assert_eq!(blank.state, WorkPartStateV1::Failed);
     }
 
     #[test]
@@ -3271,6 +3923,7 @@ mod tests {
         wall.account = Some(Box::new(WorkPageAccountV1 {
             host: "mail.example.com".into(),
             badge: true,
+            task_only: false,
         }));
         assert!(!handoff_resolved(
             &[&wall, &receipt],

@@ -42,6 +42,7 @@ impl WorkLeadModels {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CallFailure {
+    TurnLimit,
     /// Nothing was sent or nothing was charged; the note says why.
     Refused(WorkModelError),
     /// The call may have been charged, with no usable answer.
@@ -101,6 +102,15 @@ pub(crate) async fn call(
     role: WorkModelRole,
     completed_tool: Option<&(dyn Fn(WorkModelToolCall) + Send + Sync)>,
 ) -> Result<(WorkModelOutcome, WorkUsage), CallFailure> {
+    let mut request = request;
+    let boundary = zephium_agentic::PageDataBoundary::for_run(run.probe.execution().bytes());
+    for message in &mut request.messages {
+        if let WorkModelMessage::ToolResults(results) = message {
+            for result in results {
+                result.content = boundary.evidence(std::mem::take(&mut result.content));
+            }
+        }
+    }
     let started = std::time::Instant::now();
     let first_event = std::sync::atomic::AtomicU64::new(0);
     let completed = std::sync::atomic::AtomicBool::new(false);
@@ -126,10 +136,21 @@ pub(crate) async fn call(
         if run.cancelled().await {
             return Err(CallFailure::Stopped);
         }
+        if !run.take_model_call(completed_tool.is_some()) {
+            return Err(CallFailure::TurnLimit);
+        }
         let deadline = run
             .probe
             .deadline()
             .min(std::time::Instant::now() + CALL_TIMEOUT);
+        let deadline = {
+            let task = run.task();
+            if task.comparison {
+                deadline.min(task.deadline)
+            } else {
+                deadline
+            }
+        };
         let result = tokio::select! {
             biased;
             _ = run.probe.wait_cancelled() => {

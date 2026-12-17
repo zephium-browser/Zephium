@@ -1,0 +1,27 @@
+[package]
+name = "zephium-workflows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+zephium-core.workspace = true
+zephium-app.workspace = true
+zephium-agentic.workspace = true
+zephium-engine = { workspace = true, features = ["agentic-browser"] }
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+tokio = { workspace = true, features = ["time"] }
+jiff = "=0.2.39"
+futures-util = "=0.3.34"
+
+[dev-dependencies]
+tempfile.workspace = true
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+raw-window-handle.workspace = true

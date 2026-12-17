@@ -266,7 +266,7 @@ impl CatalogUpdateWorker {
                     admission.refresh_pending.store(false, Ordering::Release);
                     return RefreshAdmission::Busy;
                 }
-                let operation = admission.next_operation.fetch_update(
+                let operation = admission.next_operation.try_update(
                     Ordering::AcqRel,
                     Ordering::Acquire,
                     |operation| operation.checked_add(1),
@@ -493,7 +493,7 @@ impl CatalogUpdateWorker {
         let operation = match inherited_operation {
             Some(operation) => operation,
             None => {
-                let operation = admission.next_operation.fetch_update(
+                let operation = admission.next_operation.try_update(
                     Ordering::AcqRel,
                     Ordering::Acquire,
                     |operation| operation.checked_add(1),

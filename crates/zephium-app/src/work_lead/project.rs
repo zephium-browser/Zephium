@@ -1294,24 +1294,24 @@ mod tests {
         }
         std::fs::write(
             root.join("package.json"),
-            r#"{"name":"lunios","description":"","scripts":{"dev":"vite dev","build":"vite build"},
+            r#"{"name":"pebble-notes","description":"","scripts":{"dev":"vite dev","build":"vite build"},
             "devDependencies":{"@sveltejs/kit":"^2.8.0","svelte":"^5.1.0","typescript":"~5.6.2","vite":"^6.0.3","@tauri-apps/cli":"^2"}}"#,
         )
         .unwrap();
         std::fs::write(root.join("pnpm-lock.yaml"), "").unwrap();
         std::fs::write(
             root.join("src-tauri/Cargo.toml"),
-            "[package]\nname = \"lunios\"\ndescription = \"A Tauri App\"\n\n[dependencies]\ntauri = { version = \"2\", features = [\n  \"tray-icon\",\n] }\nserde = \"1\"\n",
+            "[package]\nname = \"pebble-notes\"\ndescription = \"A Tauri App\"\n\n[dependencies]\ntauri = { version = \"2\", features = [\n  \"tray-icon\",\n] }\nserde = \"1\"\n",
         )
         .unwrap();
         std::fs::write(
             root.join("src-tauri/tauri.conf.json"),
-            r#"{"productName":"Lunios","version":"0.1.0"}"#,
+            r#"{"productName":"Pebble Notes","version":"0.1.0"}"#,
         )
         .unwrap();
         std::fs::write(
             root.join("README.md"),
-            "# Lunios\n\n![badge](x)\nLunios keeps your moon notes. It syncs.\n",
+            "# Pebble Notes\n\n![badge](x)\nPebble Notes organizes your field notes. It syncs.\n",
         )
         .unwrap();
         for file in [
@@ -1342,8 +1342,8 @@ mod tests {
         else {
             panic!("project")
         };
-        assert_eq!(name, "Lunios");
-        assert_eq!(summary, "Lunios keeps your moon notes.");
+        assert_eq!(name, "Pebble Notes");
+        assert_eq!(summary, "Pebble Notes organizes your field notes.");
         let names: Vec<&str> = stack.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
@@ -1446,11 +1446,11 @@ mod tests {
     fn a_readme_gives_the_summary_when_the_manifests_say_nothing() {
         assert_eq!(
             sentence(
-                "# Lunios\n\n![badge](x)\nLunios keeps your moon notes. It syncs.\n",
+                "# Pebble Notes\n\n![badge](x)\nPebble Notes organizes your field notes. It syncs.\n",
                 160
             )
             .as_deref(),
-            Some("Lunios keeps your moon notes.")
+            Some("Pebble Notes organizes your field notes.")
         );
         assert_eq!(sentence("# Title only\n", 160), None);
     }

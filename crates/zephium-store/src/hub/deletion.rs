@@ -28,7 +28,7 @@ impl ProfileDeletionJournalEntry {
 
 impl Hub {
     #[cfg(test)]
-    pub(crate) fn open_for_new_process(dir: PathBuf) -> rusqlite::Result<Self> {
+    pub(crate) fn open_for_new_process(dir: PathBuf) -> Result<Self, super::StoreOpenError> {
         Self::open_with_deletion_process_generation(dir, new_deletion_process_generation())
     }
 
@@ -411,6 +411,9 @@ impl Hub {
                 .retire_profile(profile)
                 .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         }
+        if let Some(pictures) = &self.desk_pictures {
+            pictures.forget_profile(profile);
+        }
         if let Some(dir) = &self.dir {
             // Only this exact durable row authorizes unlinking. Arbitrary
             // profile-shaped orphans are never discovered or removed here.
@@ -480,7 +483,13 @@ fn purge_profile_file(dir: &Path, profile: ProfileId) -> rusqlite::Result<()> {
     // physical secure erasure on copy-on-write filesystems or SSD media.
     // Notes go first: if erasing them fails, the database and its journal
     // authorization remain and the whole cleanup is retried.
-    for owner in ["notes", "media", "work-frames"] {
+    for owner in [
+        "notes",
+        "media",
+        "work-frames",
+        "desk-pictures",
+        "browser-cache",
+    ] {
         remove_profile_directory(dir, profile, owner)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     }
@@ -564,7 +573,11 @@ fn remove_extension_profile_artifacts(dir: &Path, profile: ProfileId) -> rusqlit
 /// Renames a profile-owned content directory aside before removing it, so a
 /// partial removal is never mistaken for a live folder. Links are unlinked,
 /// never traversed, and an aliased owner directory fails closed.
-fn remove_profile_directory(dir: &Path, profile: ProfileId, owner: &str) -> std::io::Result<()> {
+pub(super) fn remove_profile_directory(
+    dir: &Path,
+    profile: ProfileId,
+    owner: &str,
+) -> std::io::Result<()> {
     let notes = dir.join(owner);
     match std::fs::symlink_metadata(&notes) {
         Ok(meta) if meta.file_type().is_dir() => {}
@@ -608,12 +621,37 @@ fn scrub_profile_database(path: &Path) -> rusqlite::Result<()> {
     tx.execute_batch(
         "INSERT INTO history_fts(history_fts, rank) VALUES('secure-delete', 1);
          INSERT INTO work_memories_fts(work_memories_fts, rank) VALUES('secure-delete', 1);
+         INSERT INTO desk_fts(desk_fts, rank) VALUES('secure-delete', 1);
+         DELETE FROM agent_session_items;
+         DELETE FROM agent_links;
+         DELETE FROM agent_sessions;
+         DELETE FROM agent_pairs;
+         DELETE FROM agent_folder_trust;
+         DELETE FROM agent_acp_agents;
          DELETE FROM work_memories;
          DELETE FROM work_context_consent;
          DELETE FROM work_environment_checkpoints;
          DELETE FROM work_environment_commands;
          DELETE FROM work_environment_selection;
+         DELETE FROM desk_agent_starts;
+         DELETE FROM desk_agent_commands;
+         DELETE FROM work_human_waits;
+         DELETE FROM map_glance; DELETE FROM map_robots; DELETE FROM map_site; DELETE FROM map_picture; DELETE FROM tab_preview;
+         DELETE FROM page_frames; DELETE FROM page_frame_usage; DELETE FROM moment_contacts; DELETE FROM desk_moments; DELETE FROM desk_threads;
+         DELETE FROM desk_pictures;
+         DELETE FROM desk_pages;
+         DELETE FROM desk_searches;
+         DELETE FROM automations;
+         DELETE FROM work_environment_refs;
          DELETE FROM work_environments;
+         DELETE FROM desk_fts;
+         DELETE FROM desk_payload_usage;
+         DELETE FROM desk_fetched_cleanup;
+         DELETE FROM desk_protected_erasure;
+         DELETE FROM desk_held_cleanup;
+         DELETE FROM desk_record_media_cleanup;
+         DELETE FROM desk_erasure_works;
+         DELETE FROM desk_erasure;
          DELETE FROM work_authoring_commands;
          DELETE FROM works;
          DELETE FROM work_payload_usage;
@@ -622,8 +660,17 @@ fn scrub_profile_database(path: &Path) -> rusqlite::Result<()> {
          DELETE FROM popup_sites;
          DELETE FROM download_sites;
          DELETE FROM app_link_sites;
-         DELETE FROM task_list_receipts;
-         DELETE FROM task_lists;
+         DELETE FROM github_seen_comments;
+         DELETE FROM github_outbox;
+         DELETE FROM github_links;
+         DELETE FROM github_account;
+         DELETE FROM inbox_items;
+         DELETE FROM task_activity;
+         DELETE FROM task_activity_usage;
+         DELETE FROM task_links;
+         DELETE FROM areas;
+         DELETE FROM project_receipts;
+         DELETE FROM projects;
          DELETE FROM user_resource_receipts;
          DELETE FROM user_resources;
          DELETE FROM user_resource_usage;
@@ -688,7 +735,7 @@ mod tests {
     fn profile_erasure_inventory_and_purge_include_external_file_owners() {
         let temp = tempfile::tempdir().unwrap();
         let profile = ProfileId::from(71);
-        for owner in ["media", "work-frames"] {
+        for owner in ["media", "work-frames", "desk-pictures", "browser-cache"] {
             let dir = temp.path().join(owner).join(profile.to_string());
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("private-content"), b"private").unwrap();
@@ -833,9 +880,52 @@ mod tests {
         // Environment rows have no objective FK; scrub them explicitly before
         // their accounting singleton, including selected state and replay IDs.
         conn.execute("INSERT INTO work_environments(id,space_id,revision,view_revision,body,view) VALUES ('00000000000000000000000007','00000000000000000000000008',1,1,?1,?1)", [PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO automations(id,area,desk,revision,body,cursor_ms,baseline,digest) SELECT id,space_id,id,1,json_object('name',?1),0,?1,zeroblob(32) FROM work_environments", [PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO automation_runs(id,automation,status,body) SELECT id,id,'done',json_object('summary',?1) FROM automations", [PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO automation_versions(automation,version,text) SELECT id,1,?1 FROM automations", [PROFILE_SCRUB_MARKER]).unwrap();
         conn.execute("INSERT INTO work_environment_selection(space_id,environment_id) VALUES ('00000000000000000000000008','00000000000000000000000007')", []).unwrap();
         conn.execute("INSERT INTO work_environment_checkpoints(environment_id,expected_revision,digest,applied_revision) VALUES ('00000000000000000000000007',1,zeroblob(32),2)", []).unwrap();
         conn.execute("INSERT INTO work_environment_commands(command_id,digest,environment_id,revision,view_revision) VALUES ('00000000000000000000000009',zeroblob(32),'00000000000000000000000007',1,1)", []).unwrap();
+        conn.execute("INSERT INTO work_environment_refs(environment_id,kind,target) VALUES ('00000000000000000000000007','objective','00000000000000000000000001')", []).unwrap();
+        conn.execute(
+            "INSERT INTO desk_agent_commands(command_id,environment_id,work_id,digest,context)
+             VALUES ('0000000000000000000000000E','00000000000000000000000007','00000000000000000000000001',zeroblob(32),?1)",
+            [PROFILE_SCRUB_MARKER],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO desk_agent_starts VALUES (
+                '0000000000000000000000000E','0000000000000000000000000F','00000000000000000000000008',
+                '00000000000000000000000007','00000000000000000000000001','00000000000000000000000004',
+                'pending',NULL,NULL)",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO work_human_waits VALUES (
+                '00000000000000000000000001','00000000000000000000000003','0000000000000000000000000G',1800000)",
+            [],
+        ).unwrap();
+        conn.execute("INSERT INTO desk_searches(id,environment_id,text,kind,engine,asked_ms,body) VALUES ('00000000000000a1','00000000000000000000000007',?1,'other','duckduckgo',1,'{\"v\":1}')", [PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO desk_pages(id,environment_id,search_id,url,title,host,opened_ms) VALUES ('0000000000000000000000000B','00000000000000000000000007','00000000000000a1','https://private.example/',?1,'private.example',1)", [PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO desk_threads VALUES ('0000000000000000000000000H','00000000000000000000000007',?1,1,1)",[PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO desk_moments VALUES ('00000000000000a1','00000000000000000000000007','0000000000000000000000000H',1,NULL,'00000000000000a1',NULL)",[]).unwrap();
+        conn.execute(
+            "INSERT INTO moment_contacts VALUES ('00000000000000a1',?1,0)",
+            [PROFILE_SCRUB_MARKER],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO page_frames VALUES ('0000000000000000000000000B',?1,CAST(?1 AS BLOB),1,1)",
+            [PROFILE_SCRUB_MARKER],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO desk_pictures(environment_id,name,node,mime,bytes,seen_ms) VALUES ('00000000000000000000000007','0123456789abcdef0123456789abcdef',?1,'image/png',1,1)", [PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute(
+            "INSERT INTO desk_fts(environment,text) VALUES ('00000000000000000000000007',?1)",
+            [PROFILE_SCRUB_MARKER],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO desk_erasure(environment_id,recorded_ms,files_done,works_done) VALUES ('0000000000000000000000000C',1,0,0)", []).unwrap();
+        conn.execute("INSERT INTO desk_erasure_works(environment_id,work_id) VALUES ('0000000000000000000000000C','0000000000000000000000000D')", []).unwrap();
         conn.execute("INSERT INTO work_memories(id,text,kind,work,execution,created_ms) VALUES ('0000000000000000000000000A',?1,'fact','00000000000000000000000001',NULL,1)", [PROFILE_SCRUB_MARKER]).unwrap();
         conn.execute("INSERT INTO work_context_consent(work,source,allowed) VALUES ('00000000000000000000000001','history',1)", []).unwrap();
         let body = serde_json::to_string(&zephium_core::resources::ResourceDraft {
@@ -848,9 +938,15 @@ mod tests {
                 completed: false,
                 due_date: None,
                 due_time: None,
-                status: zephium_core::resources::TaskStatus::Open,
-                assignee: zephium_core::resources::TaskActor::User,
-                origin: zephium_core::resources::TaskActor::User,
+                status: zephium_core::resources::TaskState::Ready,
+                owner: zephium_core::resources::TaskOwner::You,
+                area: Some(1.into()),
+                project: None,
+                agent: None,
+                repeat: None,
+                reminders: vec![],
+                next_action: None,
+                origin: zephium_core::resources::TaskOrigin::You,
                 context: None,
                 sort_key: None,
                 work: None,
@@ -859,8 +955,15 @@ mod tests {
         .unwrap();
         conn.execute("INSERT INTO user_resources(id,kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text,completed) VALUES('00000000000000000000000001','task',1,?1,0,0,1,1,?2,?1,0)",params![PROFILE_SCRUB_MARKER,body]).unwrap();
         conn.execute("INSERT INTO user_resource_receipts(request_id,digest,resource_id,revision,retained) VALUES(?1,?2,'00000000000000000000000001',1,1)",params![PROFILE_SCRUB_MARKER,vec![1_u8;32]]).unwrap();
-        conn.execute("INSERT INTO task_lists(id,title,revision,deleted) VALUES('00000000000000000000000002',?1,1,0)",[PROFILE_SCRUB_MARKER]).unwrap();
-        conn.execute("INSERT INTO task_list_receipts(request_id,digest,list_id,retained) VALUES(?1,?2,'00000000000000000000000002',1)",params![PROFILE_SCRUB_MARKER,vec![2_u8;32]]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO desk_fetched_cleanup VALUES ('00000000000000000000000001','0000000000000000000000000C');
+             INSERT INTO desk_held_cleanup VALUES (CAST('0000000000000000000000000C' AS BLOB),0);
+             INSERT INTO desk_protected_erasure VALUES ('0000000000000000000000000C','0000000000000000000000000D');
+             INSERT INTO desk_record_media_cleanup VALUES ('0000000000000000000000000D',1);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO projects(id,title,revision,deleted) VALUES('00000000000000000000000002',?1,1,0)",[PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO project_receipts(request_id,digest,project_id,retained) VALUES(?1,?2,'00000000000000000000000002',1)",params![PROFILE_SCRUB_MARKER,vec![2_u8;32]]).unwrap();
         conn.execute(
             "INSERT INTO bookmarks(parent_id,position,title,url,added_at) VALUES(NULL,0,?1,'https://scrub.example/',1)",
             [PROFILE_SCRUB_MARKER],
@@ -886,6 +989,21 @@ mod tests {
             params![vec![0xaa_u8; 16], vec![0xbb_u8; 32]],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO agent_folder_trust(folder,trusted_at) VALUES(?1,'yesterday')",
+            [PROFILE_SCRUB_MARKER],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO areas VALUES ('00000000000000000000000001',1,'{}',1);
+             INSERT INTO task_activity(task,at_ms,actor,kind,body) VALUES ('00000000000000000000000001',1,'you','comment','{}');
+             INSERT INTO task_links(task,id,kind,target,created_ms) VALUES ('00000000000000000000000001','00000000000000000000000009','github','https://github.com/x/y/issues/1',1);
+             INSERT INTO github_links(id,task,kind,owner,repo,number) VALUES ('00000000000000000000000009','00000000000000000000000001','issue','x','y',1);
+             INSERT INTO github_seen_comments(task,node) VALUES ('00000000000000000000000001','private-node');
+             INSERT INTO github_outbox(link,field,value,queued_ms,next_ms) VALUES ('00000000000000000000000009','comment','private',1,1);
+             UPDATE github_account SET login='private',state='connected';
+             INSERT INTO inbox_items(id,kind,revision,body,state,created_ms) VALUES ('00000000000000000000000004','result',1,'{}','open',1);"
+        ).unwrap();
         drop(conn);
 
         scrub_profile_database(&path).unwrap();
@@ -904,16 +1022,50 @@ mod tests {
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
         let expected_tables = [
+            "agent_acp_agents",
+            "agent_folder_trust",
+            "agent_links",
+            "agent_pairs",
+            "agent_session_items",
+            "agent_sessions",
             "app_link_sites",
+            "areas",
+            "automation_runs",
+            "automation_versions",
+            "automations",
             "blocker_statistics",
             "bookmarks",
             "chats",
+            "desk_agent_commands",
+            "desk_agent_starts",
+            "desk_erasure",
+            "desk_erasure_works",
+            "desk_fetched_cleanup",
+            "desk_fts",
+            "desk_fts_config",
+            "desk_fts_content",
+            "desk_fts_data",
+            "desk_fts_docsize",
+            "desk_fts_idx",
+            "desk_held_cleanup",
+            "desk_moments",
+            "desk_pages",
+            "desk_payload_usage",
+            "desk_pictures",
+            "desk_protected_erasure",
+            "desk_record_media_cleanup",
+            "desk_searches",
+            "desk_threads",
             "download_cleanup",
             "download_preferences",
             "download_sites",
             "downloads",
             "favicons",
             "focus",
+            "github_account",
+            "github_links",
+            "github_outbox",
+            "github_seen_comments",
             "history",
             "history_fts",
             "history_fts_config",
@@ -921,11 +1073,21 @@ mod tests {
             "history_fts_docsize",
             "history_fts_idx",
             "history_usage",
+            "inbox_items",
             "items",
+            "map_glance",
+            "map_picture",
+            "map_robots",
+            "map_site",
+            "moment_contacts",
             "page_favicons",
+            "page_frame_usage",
+            "page_frames",
             "page_permission_catalog",
             "page_permission_grants",
             "popup_sites",
+            "project_receipts",
+            "projects",
             "resource_titles_fts",
             "resource_titles_fts_config",
             "resource_titles_fts_data",
@@ -936,8 +1098,10 @@ mod tests {
             "site_zoom",
             "spaces",
             "sqlite_sequence",
-            "task_list_receipts",
-            "task_lists",
+            "tab_preview",
+            "task_activity",
+            "task_activity_usage",
+            "task_links",
             "time_batch_receipts",
             "time_spent",
             "user_resource_receipts",
@@ -950,10 +1114,12 @@ mod tests {
             "work_context_consent",
             "work_environment_checkpoints",
             "work_environment_commands",
+            "work_environment_refs",
             "work_environment_selection",
             "work_environments",
             "work_events",
             "work_executions",
+            "work_human_waits",
             "work_memories",
             "work_memories_fts",
             "work_memories_fts_config",
@@ -973,6 +1139,19 @@ mod tests {
         );
 
         for table in [
+            "areas",
+            "automations",
+            "automation_runs",
+            "automation_versions",
+            "task_activity",
+            "task_activity_usage",
+            "task_links",
+            "inbox_items",
+            "github_links",
+            "github_outbox",
+            "github_seen_comments",
+            "github_account",
+            "agent_folder_trust",
             "blocker_statistics",
             "time_spent",
             "time_batch_receipts",
@@ -982,8 +1161,8 @@ mod tests {
             "download_preferences",
             "downloads",
             "search_queries",
-            "task_list_receipts",
-            "task_lists",
+            "project_receipts",
+            "projects",
             "user_resource_receipts",
             "user_resources",
             "user_resource_usage",
@@ -1010,12 +1189,37 @@ mod tests {
             "work_questions",
             "work_events",
             "work_executions",
+            "work_human_waits",
             "work_authoring_commands",
             "work_commands",
             "work_environment_checkpoints",
             "work_environment_commands",
             "work_environment_selection",
             "work_environments",
+            "work_environment_refs",
+            "desk_agent_commands",
+            "desk_agent_starts",
+            "desk_searches",
+            "desk_pages",
+            "desk_threads",
+            "desk_moments",
+            "moment_contacts",
+            "page_frames",
+            "page_frame_usage",
+            "desk_pictures",
+            "desk_fts",
+            "desk_payload_usage",
+            "map_glance",
+            "map_robots",
+            "map_site",
+            "map_picture",
+            "tab_preview",
+            "desk_erasure",
+            "desk_erasure_works",
+            "desk_fetched_cleanup",
+            "desk_held_cleanup",
+            "desk_protected_erasure",
+            "desk_record_media_cleanup",
             "work_memories",
             "work_context_consent",
         ] {
@@ -1045,6 +1249,14 @@ mod tests {
             retained_memory_terms, 0,
             "profile scrub retained memory terms"
         );
+        let retained_desk_terms: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM desk_fts WHERE desk_fts MATCH ?1",
+                [PROFILE_SCRUB_MARKER],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained_desk_terms, 0, "profile scrub retained desk terms");
         let history_sequence: i64 = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_sequence WHERE name = 'history'",

@@ -6,7 +6,7 @@ tools: [ask, search_notes, start_part, create, finish]
 # Exam prep
 
 ## First
-- Know the course or subject, the exam date and the time per day. Ask only what is missing, in one ask with options (time: "1 hour a day", "2–3 hours a day", "Full days").
+- Know the course or subject, the exam date and the time per day. Ask only what is missing, in one ask before any part, with two to four short options (the app adds "Decide for me") (time: "1 hour a day", "2–3 hours a day", "Full days").
 - When the person keeps notes, search_notes for the subject: their notes and the course's own syllabus decide the topics.
 
 ## Parts (in one turn)

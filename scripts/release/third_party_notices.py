@@ -2,14 +2,12 @@
 """Write the third-party notices shipped inside Zephium's installers.
 
 Covers every non-workspace crate linked into the desktop app for the release
-targets (including the vendored forks) and every production npm package in the
-frame bundle, each with the license and notice texts it ships.
+targets (including the vendored forks) with their license and notice texts.
 """
 
 import argparse
 import json
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -107,7 +105,7 @@ def rust_packages() -> dict[tuple[str, str], dict]:
         by_id = {package["id"]: package for package in metadata["packages"]}
         nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
         members = set(metadata["workspace_members"])
-        root = next(id for id in members if by_id[id]["name"] == "zephium-desktop")
+        root = next(id for id in members if by_id[id]["name"] == "zephium-native")
         # Only normal dependencies end up in the shipped binary.
         stack, seen = [root], {root}
         while stack:
@@ -119,23 +117,6 @@ def rust_packages() -> dict[tuple[str, str], dict]:
             package = by_id[id]
             packages[(package["name"], package["version"])] = package
     return packages
-
-
-def npm_packages() -> list[dict]:
-    listing = json.loads(
-        subprocess.run(
-            [shutil.which("pnpm") or "pnpm", "licenses", "list", "--prod", "--json"],
-            cwd=ROOT / "frame", check=True, capture_output=True, text=True, encoding="utf-8",
-        ).stdout
-    )
-    packages = []
-    for license, entries in listing.items():
-        for entry in entries:
-            for version, path in zip(entry["versions"], entry["paths"]):
-                packages.append({"name": entry["name"], "version": version,
-                                 "license": license, "path": Path(path),
-                                 "homepage": entry.get("homepage") or ""})
-    return sorted(packages, key=lambda package: (package["name"], package["version"]))
 
 
 def section(name: str, version: str, license: str, source: str, texts) -> str:
@@ -160,9 +141,6 @@ def main() -> int:
         directory = Path(package["manifest_path"]).parent
         sections.append(section(name, version, package.get("license") or "",
                                 package.get("repository") or "", license_texts(directory)))
-    for package in npm_packages():
-        sections.append(section(package["name"], package["version"], package["license"],
-                                package["homepage"], license_texts(package["path"])))
 
     header = (
         "Zephium third-party notices\n\n"
@@ -171,7 +149,7 @@ def main() -> int:
         "EasyList, EasyPrivacy and uBlock Origin filter lists are covered by\n"
         "licenses/blocker/.\n"
     )
-    apache = (ROOT / "vendor/tauri/LICENSE_APACHE-2.0").read_text(encoding="utf-8").strip()
+    apache = (ROOT / "vendor/wry/LICENSE-APACHE").read_text(encoding="utf-8").strip()
     mpl = (ROOT / "LICENSE").read_text(encoding="utf-8").strip()
     appendix = [RULE, "License texts for packages that ship none of their own"]
     for name, text in (("MIT", MIT), ("Apache-2.0", apache), ("BSD-2-Clause", BSD_2),

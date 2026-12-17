@@ -141,9 +141,7 @@ pub(crate) fn dismissal(observation: &SemanticObservation) -> Option<SemanticRef
     dismissable(snapshot)
         .into_iter()
         .map(|(_, close)| &snapshot.nodes()[close])
-        .find(|node| {
-            node.geometry().is_some() && super::consent::banner_choice(node, snapshot).is_none()
-        })
+        .find(|node| node.geometry().is_some() && super::consent::region(node, snapshot).is_none())
         .map(SemanticNode::reference)
 }
 

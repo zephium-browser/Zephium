@@ -435,6 +435,49 @@ fn same_origin_history_url_observation_preserves_current_document_title() {
 }
 
 #[test]
+fn a_completed_load_captures_after_the_exact_native_reveal_is_queued() {
+    let (mut shell, engine, chrome, screen) = setup_with_async_chrome();
+    shell.handle(Command::Bootstrap);
+    let id = active_id(&screen);
+    let url = "https://preview.example/";
+    shell.handle(Command::Navigate {
+        id,
+        input: url.into(),
+    });
+    commit_url(&mut shell, id, url);
+    let queue = CommandQueue::new();
+    shell.self_queue = Some(queue.clone());
+    let navigation = NavigationPresentationId::from_raw(42);
+    shell.handle(Command::Engine(presentation_pending(id, navigation, url)));
+    shell.handle(Command::Engine(EngineEvent::LoadingChanged {
+        id,
+        loading: false,
+    }));
+    shell.capture_tab_preview();
+    assert!(engine.tab_preview_completions.lock().unwrap().is_empty());
+
+    chrome.complete_next(true);
+    shell.handle(queue.try_recv().unwrap());
+    assert!(engine.tab_preview_completions.lock().unwrap().is_empty());
+    let deadline = shell.presentation.pending_presentations[&id].hard_deadline;
+    shell.on_presentation_fallback(id, navigation, deadline);
+    chrome.complete_next(true);
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    let calls = engine.calls();
+    let present = calls
+        .iter()
+        .position(|call| call == &format!("present {id} 42"))
+        .unwrap();
+    let capture = calls
+        .iter()
+        .position(|call| call == &format!("capture-preview {id}"))
+        .unwrap();
+    assert!(present < capture, "{calls:?}");
+}
+
+#[test]
 fn loading_state_never_delays_exact_committed_url_presentation() {
     let (mut shell, engine, screen) = setup();
     shell.handle(Command::Bootstrap);

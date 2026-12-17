@@ -253,6 +253,45 @@ mod tests {
         }
     }
     #[test]
+    fn release_manifest_and_chunk_names_match_the_legacy_storage_contract() {
+        use zephium_credentials::{native_name, CredentialIdentity, LogicalName, RELEASE_IDENTITY};
+
+        let store = Memory::default();
+        let service = super::super::service("profile", "server");
+        let namespace = prefix(&service, "bearer");
+        write_to(&store, &namespace, b"fixture").unwrap();
+        let identity = CredentialIdentity::new(RELEASE_IDENTITY).unwrap();
+        let physical = |target: &str| {
+            native_name(
+                Some(&identity),
+                LogicalName::CredentialManager {
+                    target,
+                    inventory: false,
+                },
+            )
+            .unwrap()
+            .name
+        };
+        let manifest = format!("{namespace}manifest");
+        let generation = Manifest::parse(&store.read(&manifest).unwrap())
+            .unwrap()
+            .generation;
+        let names: Vec<_> = store
+            .items
+            .borrow()
+            .keys()
+            .map(|target| physical(target))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                format!("app.zephium.connection.70726f66696c65.736572766572/626561726572/{generation}000"),
+                "app.zephium.connection.70726f66696c65.736572766572/626561726572/manifest".into(),
+            ]
+        );
+    }
+
+    #[test]
     fn complete_large_secret_replaces_and_retires_old_chunks() {
         let store = Memory::default();
         let namespace = prefix("app.zephium.connection.profile.server", "oauth");

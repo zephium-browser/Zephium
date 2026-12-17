@@ -71,26 +71,102 @@ pub fn turn_within(patience: Duration) -> Result<Turn, VaultError> {
     Ok(Turn(()))
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
-fn isolated_identity(identifier: &str) -> Option<&str> {
-    match identifier {
-        "app.zephium" | "app.zephium.dev" => None,
-        other => Some(other),
-    }
+mod name;
+pub use name::{native_name, CredentialIdentity, LogicalName, NativeName, RELEASE_IDENTITY};
+
+static IDENTITY: std::sync::OnceLock<CredentialIdentity> = std::sync::OnceLock::new();
+
+/// Installs the running identity before native vault access.
+pub fn set_identity(identifier: &str) -> Result<(), VaultError> {
+    IDENTITY
+        .set(CredentialIdentity::new(identifier)?)
+        .map_err(|_| VaultError::Inaccessible)
+}
+
+/// Returns the process identity installed by desktop startup.
+pub fn running_identity() -> Option<&'static CredentialIdentity> {
+    IDENTITY.get()
 }
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{delete, list, present, read, set_windows_identity, write};
-
-#[cfg(any(windows, test))]
-mod windows_target;
+pub use windows::{delete, list, present, read, write};
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "macos")]
-pub use macos::{delete, present, read, write};
+
+/// Reads an exact password for an explicitly selected or running identity.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn read_password(
+    identity: Option<&CredentialIdentity>,
+    service: &str,
+    account: &str,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, VaultError> {
+    #[cfg(windows)]
+    {
+        let _ = account;
+        windows::read_for(identity, service)
+    }
+    #[cfg(target_os = "macos")]
+    macos::read(identity, service, account)
+}
+
+/// Writes an exact password under the running identity.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn write_password(service: &str, account: &str, bytes: &[u8]) -> Result<(), VaultError> {
+    #[cfg(windows)]
+    {
+        let _ = account;
+        windows::write(service, bytes)
+    }
+    #[cfg(target_os = "macos")]
+    macos::write(service, account, bytes)
+}
+
+/// Replaces a provider password with the native provider item's existing write behavior.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn replace_provider_password(
+    service: &str,
+    account: &str,
+    bytes: &[u8],
+) -> Result<(), VaultError> {
+    #[cfg(windows)]
+    {
+        let _ = account;
+        windows::write(service, bytes)
+    }
+    #[cfg(target_os = "macos")]
+    macos::replace_provider(service, account, bytes)
+}
+
+/// Checks an exact password under the given identity.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn password_present(
+    identity: Option<&CredentialIdentity>,
+    service: &str,
+    account: &str,
+) -> Result<bool, VaultError> {
+    #[cfg(windows)]
+    {
+        let _ = account;
+        windows::present_for(identity, service)
+    }
+    #[cfg(target_os = "macos")]
+    macos::present(identity, service, account)
+}
+
+/// Deletes an exact password under the running identity.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn delete_password(service: &str, account: &str) -> Result<(), VaultError> {
+    #[cfg(windows)]
+    {
+        let _ = account;
+        windows::delete(service)
+    }
+    #[cfg(target_os = "macos")]
+    macos::delete(service, account)
+}
 
 #[cfg(test)]
 mod tests {

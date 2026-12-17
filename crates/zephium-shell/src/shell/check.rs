@@ -1,0 +1,701 @@
+//! A foreground journey through the real window. Only the local pages and
+//! questions with system side effects are supplied by the harness.
+use super::*;
+mod work;
+use anyhow::{ensure, Context as _, Result};
+use ask::{Access, Answer, Question};
+use gpui::{
+    AsyncWindowContext, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
+    WeakEntity,
+};
+use std::{cell::Cell, path::PathBuf, rc::Weak, sync::Arc, time::Instant};
+use zephium_core::ports::engine::NavigationPresentationId;
+use zephium_ui::Appearance;
+
+pub(super) type Target = Rc<Cell<Option<gpui::Point<gpui::Pixels>>>>;
+
+pub(super) fn locate(button: zephium_ui::Button, target: Target) -> impl gpui::IntoElement {
+    use gpui::{ParentElement, Styled};
+    gpui::div().relative().flex_none().child(button).child(
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, _, _, _| target.set(Some(bounds.center())),
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
+pub struct PixelsReady {
+    pub id: CardId,
+    pub navigation: NavigationPresentationId,
+    pub receive: tokio::sync::oneshot::Receiver<Option<Vec<u8>>>,
+}
+
+pub struct Frame {
+    pub id: CardId,
+    pub navigation: NavigationPresentationId,
+    pub pixels: Arc<gpui::RenderImage>,
+    pub painted: Cell<bool>,
+}
+
+pub trait Capture {
+    fn previews(&self) -> Result<Vec<PixelsReady>>;
+    fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
+    fn thaw(&mut self, cx: &mut gpui::App) -> bool;
+    fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
+}
+
+struct Check<'a, H> {
+    cx: &'a mut AsyncWindowContext,
+    shell: WeakEntity<Shell>,
+    host: Weak<RefCell<H>>,
+    out: PathBuf,
+    url: String,
+}
+
+fn record(label: &str, passed: bool) -> bool {
+    println!("{} {label}", if passed { "PASS" } else { "FAIL" });
+    passed
+}
+
+impl<H: Capture> Check<'_, H> {
+    fn update<R>(
+        &mut self,
+        f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) -> R,
+    ) -> Result<R> {
+        self.shell.update_in(self.cx, f)
+    }
+    fn host(&self) -> Result<Rc<RefCell<H>>> {
+        self.host.upgrade().context("window closed")
+    }
+    async fn pause(&self, ms: u64) {
+        self.cx
+            .background_executor()
+            .timer(Duration::from_millis(ms))
+            .await;
+    }
+    async fn wait(&self, label: &str, condition: impl Fn(&Shell) -> bool) -> Result<bool> {
+        let start = Instant::now();
+        while !self.shell.read_with(self.cx, |s, _| condition(s))? {
+            if start.elapsed() > Duration::from_secs(8) {
+                return Ok(record(label, false));
+            }
+            self.pause(35).await;
+        }
+        Ok(record(label, true))
+    }
+    fn key(&mut self, key: &'static str) -> Result<()> {
+        let key = Keystroke::parse(key)?;
+        self.cx.update(|w, cx| w.dispatch_keystroke(key, cx))?;
+        Ok(())
+    }
+    async fn picture(&mut self, name: &str, live: Option<CardId>) -> Result<()> {
+        self.pause(400).await;
+        for (theme, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
+            let file = format!("{name}-{theme}");
+            if self.capture(&file, appearance, live).await.is_err() {
+                record(&format!("picture {file}"), false);
+            }
+        }
+        Ok(())
+    }
+    async fn capture(
+        &mut self,
+        file: &str,
+        appearance: Appearance,
+        live: Option<CardId>,
+    ) -> Result<()> {
+        self.update(|s, w, cx| {
+            zephium_ui::theme::install(appearance, cx);
+            s.set_look(cx.look(), cx);
+            w.refresh();
+        })?;
+        self.pause(100).await;
+        let mut frames = vec![];
+        let previews = self.host()?.borrow().previews()?;
+        ensure!(live.is_none_or(|id| previews.iter().any(|p| p.id == id)));
+        for p in previews {
+            let bytes = tokio::time::timeout(Duration::from_secs(3), p.receive)
+                .await??
+                .context("no preview")?;
+            let pixels = tokio::task::spawn_blocking(move || media::decode(&bytes, 1800))
+                .await?
+                .context("bad preview")?;
+            frames.push(Frame {
+                id: p.id,
+                navigation: p.navigation,
+                pixels: Arc::new(pixels),
+                painted: Cell::new(false),
+            });
+        }
+        // Native surfaces do not appear in the renderer's readback. Paint
+        // their current previews in the same slots for just this draw.
+        let host = self.host()?;
+        let image = self.cx.update(|w, cx| -> Result<_> {
+            host.borrow_mut().freeze(frames)?;
+            w.refresh();
+            w.draw(cx).clear(cx);
+            let image = w.render_to_image();
+            let complete = host.borrow_mut().thaw(cx);
+            w.refresh();
+            ensure!(complete);
+            image
+        })??;
+        let path = self.out.join(format!("{file}.png"));
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let (width, height) = image.dimensions();
+            ensure!(width > 0 && height > 0);
+            let frame = image::imageops::resize(
+                &image,
+                1500,
+                height * 1500 / width,
+                image::imageops::FilterType::Triangle,
+            );
+            ensure!(frame.pixels().any(|p| p != frame.get_pixel(0, 0)));
+            if live.is_some() {
+                ensure!(
+                    frame
+                        .pixels()
+                        .filter(|p| p[0].abs_diff(23) < 12
+                            && p[1].abs_diff(76) < 12
+                            && p[2].abs_diff(66) < 12)
+                        .take(1000)
+                        .count()
+                        == 1000
+                );
+            }
+            frame.save(path)?;
+            Ok(())
+        })
+        .await??;
+        Ok(())
+    }
+    async fn back(&mut self) -> Result<()> {
+        self.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
+        self.wait("back to canvas", |s| {
+            s.place == Place::Canvas && s.cards().iter().all(|c| !c.open)
+        })
+        .await?;
+        Ok(())
+    }
+    async fn open(&mut self, id: CardId) -> Result<bool> {
+        self.update(|s, w, cx| s.open(id, w, cx))?;
+        self.wait("open page", |s| {
+            s.place == Place::Open(id)
+                && s.top.value() == 1.
+                && s.card(id).is_some_and(|c| c.open)
+                && s.pages.borrow().presented(id)
+        })
+        .await
+    }
+    async fn press(&mut self, id: u64, index: usize) -> Result<bool> {
+        self.pause(90).await;
+        let Some(position) = self.shell.read_with(self.cx, |s, _| {
+            s.asking
+                .iter()
+                .find(|q| s.place == Place::Open(q.card))
+                .filter(|q| q.id == id)
+                .and_then(|q| q.buttons.get(index)?.get())
+        })?
+        else {
+            return Ok(false);
+        };
+        self.cx.update(|w, cx| {
+            let button = MouseButton::Left;
+            w.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            w.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+        })?;
+        self.pause(60).await;
+        self.shell
+            .read_with(self.cx, |s, _| !s.asking.iter().any(|q| q.id == id))
+    }
+    async fn sheets(&mut self, page: CardId) -> Result<()> {
+        let answers = Rc::new(RefCell::new(None));
+        let result = answers.clone();
+        let _subscription = self.update(|_, _, cx| {
+            cx.subscribe(&cx.entity(), move |_, _, a: &ask::Answered, _| {
+                result.replace(Some((a.card, a.id, a.answer.clone())));
+            })
+        })?;
+        let cases = [
+            (
+                "camera",
+                Question::Access(Access::Camera),
+                Answer::Deny,
+                Some(Answer::Allow),
+            ),
+            (
+                "microphone",
+                Question::Access(Access::Microphone),
+                Answer::Deny,
+                Some(Answer::Allow),
+            ),
+            (
+                "camera-microphone",
+                Question::Access(Access::CameraAndMicrophone),
+                Answer::Deny,
+                Some(Answer::Allow),
+            ),
+            (
+                "location",
+                Question::Access(Access::Location),
+                Answer::Deny,
+                Some(Answer::Allow),
+            ),
+            (
+                "notifications",
+                Question::Access(Access::Notifications),
+                Answer::Deny,
+                Some(Answer::Allow),
+            ),
+            (
+                "clipboard",
+                Question::Access(Access::Clipboard),
+                Answer::Deny,
+                Some(Answer::Allow),
+            ),
+            (
+                "download",
+                Question::Download {
+                    name: "Journal.pdf".into(),
+                    size: Some(24000),
+                },
+                Answer::Cancel,
+                Some(Answer::Save),
+            ),
+            (
+                "files",
+                Question::Files {
+                    multiple: true,
+                    kinds: vec![],
+                },
+                Answer::Cancel,
+                Some(Answer::Choose),
+            ),
+            (
+                "certificate",
+                Question::Certificate {
+                    problem: "Unknown issuer".into(),
+                    can_continue: true,
+                },
+                Answer::Back,
+                Some(Answer::Proceed),
+            ),
+            (
+                "stuck",
+                Question::Stuck,
+                Answer::Cancel,
+                Some(Answer::Proceed),
+            ),
+            (
+                "leave",
+                Question::Dialog {
+                    text: "Leave the walk?".into(),
+                    confirm: false,
+                    leaving: true,
+                },
+                Answer::Cancel,
+                Some(Answer::Proceed),
+            ),
+            (
+                "alert",
+                Question::Dialog {
+                    text: "New walk".into(),
+                    confirm: false,
+                    leaving: false,
+                },
+                Answer::Cancel,
+                Some(Answer::Proceed),
+            ),
+            (
+                "site-sign-in",
+                Question::Credentials {
+                    proxy: false,
+                    insecure: true,
+                    retry: false,
+                },
+                Answer::Cancel,
+                None,
+            ),
+            (
+                "accounts",
+                Question::SignIn {
+                    accounts: vec!["Local reader".into()],
+                },
+                Answer::Deny,
+                Some(Answer::Account(0)),
+            ),
+        ];
+        let mut serial = u64::MAX;
+        for (name, q, no, yes) in cases {
+            for (accept, expected) in [Some(no), yes].into_iter().enumerate() {
+                let Some(expected) = expected else { continue };
+                serial -= 1;
+                self.update(|s, w, cx| s.ask(page, serial, "127.0.0.1".into(), q.clone(), w, cx))?;
+                if accept == 0 {
+                    self.picture(name, Some(page)).await?;
+                }
+                let reverse = matches!(q, Question::Certificate { .. } | Question::Stuck);
+                let button = if matches!(expected, Answer::Account(0)) {
+                    2
+                } else {
+                    usize::from((accept == 0) ^ reverse)
+                };
+                let closed = self.press(serial, button).await?;
+                record(
+                    &format!(
+                        "{name} {}",
+                        if accept == 0 { "refusal" } else { "acceptance" }
+                    ),
+                    closed && answers.take() == Some((page, serial, expected)),
+                );
+                if !closed {
+                    self.update(|s, _, cx| s.withdraw(page, serial, cx))?;
+                }
+            }
+        }
+        Ok(())
+    }
+    async fn dialogs(&mut self, page: CardId) -> Result<()> {
+        for (name, y, no, yes) in [
+            ("confirm", 344., "Discarded", "Kept"),
+            ("prompt", 404., "Skipped", "Cliffs"),
+        ] {
+            for (refuse, title) in [(true, no), (false, yes)] {
+                self.pause(200).await;
+                self.host()?.borrow().click(page, &self.url, y)?;
+                let matches = |a: &ask::Asking| {
+                    a.card == page
+                        && match &a.question {
+                            Question::Dialog {
+                                confirm: true,
+                                text,
+                                ..
+                            } => name == "confirm" && text == "Keep this walk?",
+                            Question::Prompt { text, .. } => {
+                                name == "prompt" && text == "Name this walk"
+                            }
+                            _ => false,
+                        }
+                };
+                if !self.wait(name, |s| s.asking.iter().any(matches)).await? {
+                    continue;
+                }
+                let id = self
+                    .shell
+                    .read_with(self.cx, |s, _| {
+                        s.asking.iter().find(|q| matches(q)).map(|q| q.id)
+                    })?
+                    .context("question lost")?;
+                if refuse {
+                    self.picture(name, Some(page)).await?;
+                }
+                if !self.press(id, usize::from(refuse)).await? {
+                    record("dialog button", false);
+                    self.update(|s, _, cx| s.dismiss_question(cx))?;
+                }
+                self.wait(title, |s| s.card(page).is_some_and(|c| c.title == title))
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+    async fn browse(&mut self) -> Result<()> {
+        let url = self.url.clone();
+        self.update(|s, w, cx| s.type_in_field(&url, w, cx))?;
+        self.picture("02-field", None).await?;
+        let correct = self.update(|s, w, cx| {
+            let pick = s.field.rows.get(s.field.highlight).map(|r| &r.pick);
+            s.field.focused(w, cx) && matches!(pick,Some(field::Pick::Go(u)) if u == &url)
+        })?;
+        ensure!(record("loopback address", correct));
+        let start = Instant::now();
+        self.key("enter")?;
+        ensure!(
+            self.wait("address card", |s| {
+                s.cards().iter().any(|c| {
+                    c.origin == Origin::Field
+                        && matches!(s.store.content(c.kind),Some(Content::Page{url:u}) if u==url)
+                })
+            })
+            .await?
+        );
+        let page = self
+            .shell
+            .read_with(self.cx, |s, _| {
+                s.cards()
+                    .iter()
+                    .find(
+                        |c| matches!(s.store.content(c.kind),Some(Content::Page{url:u}) if u==url),
+                    )
+                    .map(|c| c.id)
+            })?
+            .context("missing card")?;
+        let ready = |s: &Shell| {
+            s.pages.borrow().presented(page)
+                && s.info
+                    .get(&page)
+                    .is_some_and(|i| i.url == url && !i.failed && !i.loading)
+                && s.card(page).is_some_and(|c| c.title == "Field notes")
+        };
+        let on_canvas = self.wait("presented on canvas", ready).await?;
+        if on_canvas {
+            println!("PAGE_MS {}", start.elapsed().as_millis());
+        }
+        self.picture("03-card", Some(page)).await?;
+        ensure!(self.open(page).await?);
+        if !on_canvas && self.wait("document ready", ready).await? {
+            println!("PAGE_MS {}", start.elapsed().as_millis());
+        }
+        self.picture("04-page", Some(page)).await?;
+        self.back().await?;
+        ensure!(self.open(page).await?);
+        self.sheets(page).await?;
+        self.dialogs(page).await?;
+        for (path, y, title) in [
+            ("link", 224., "Coastal journal"),
+            ("window", 284., "Walking map"),
+        ] {
+            if self
+                .shell
+                .read_with(self.cx, |s, _| s.place != Place::Open(page))?
+            {
+                ensure!(self.open(page).await?);
+            }
+            self.pause(300).await;
+            self.host()?.borrow().click(page, &url, y)?;
+            let child_url = format!("{url}{path}");
+            self.wait(path, |s| {
+                s.cards().iter().any(|c| {
+                    c.origin == Origin::Card(page)
+                        && c.title == title
+                        && s.card(page).is_some_and(|p| p.group == c.group)
+                        && s.info
+                            .get(&c.id)
+                            .is_some_and(|i| i.url == child_url && !i.failed && !i.loading)
+                })
+            })
+            .await?;
+            self.picture(path, None).await?;
+            self.back().await?;
+        }
+        self.update(|s, _, cx| s.show_everything(cx))?;
+        self.wait("grouped children", |s| {
+            s.cards()
+                .iter()
+                .filter(|c| c.origin == Origin::Card(page))
+                .count()
+                == 2
+                && s.snap.canvas.as_ref().is_some_and(|c| c.groups.len() == 1)
+        })
+        .await?;
+        self.picture("05-group", None).await?;
+        Ok(())
+    }
+    async fn notes(&mut self) -> Result<()> {
+        self.update(|s, w, cx| {
+            s.new_field(w, cx);
+            s.type_in_field("Coastal walk", w, cx);
+        })?;
+        self.pause(150).await;
+        self.key("up")?;
+        let selected = self.shell.read_with(self.cx, |s, _| {
+            matches!(
+                s.field.rows.get(s.field.highlight).map(|r| &r.pick),
+                Some(field::Pick::Note(_))
+            )
+        })?;
+        ensure!(record("note suggestion", selected));
+        self.key("enter")?;
+        let note = |s: &Shell, text: &str| {
+            s.cards()
+                .iter()
+                .find(|c| matches!(s.store.content(c.kind),Some(Content::Note{text:t}) if t==text))
+                .map(|c| c.id)
+        };
+        ensure!(
+            self.wait("new note", |s| note(s, "Coastal walk").is_some())
+                .await?
+        );
+        self.pause(600).await;
+        self.key("s")?;
+        self.wait("typing", |s| note(s, "Coastal walks").is_some())
+            .await?;
+        self.picture("06-note", None).await?;
+        self.key(key!("z"))?;
+        self.wait("undo typing", |s| note(s, "Coastal walk").is_some())
+            .await?;
+        let (id, original) = self
+            .shell
+            .read_with(self.cx, |s, _| {
+                s.cards()
+                    .iter()
+                    .find(|c| matches!(c.kind, CardKind::Note(_)))
+                    .map(|c| (c.id, c.bounds))
+            })?
+            .context("missing note")?;
+        let moved = Bounds {
+            x: original.x + 85,
+            y: original.y + 62,
+            ..original
+        };
+        self.update(|s, w, cx| {
+            s.focus_canvas(w, cx);
+            s.canvas.update(cx, |_, cx| {
+                cx.emit(CanvasIntent::Place(vec![(id, moved.rect())]))
+            });
+        })?;
+        if self
+            .wait("personal placement", |s| {
+                s.card(id)
+                    .is_some_and(|c| c.bounds == moved && c.placed_by == PlacedBy::Person)
+            })
+            .await?
+        {
+            self.picture("07-moved", None).await?;
+            self.key(key!("z"))?;
+            self.wait("undo placement", |s| {
+                s.card(id).is_some_and(|c| c.bounds == original)
+            })
+            .await?;
+        }
+        let other = self
+            .shell
+            .read_with(self.cx, |s, _| {
+                s.cards()
+                    .iter()
+                    .find(|c| matches!(c.kind, CardKind::Page(_)))
+                    .map(|c| c.id)
+            })?
+            .context("missing page")?;
+        self.update(|s, _, cx| {
+            s.canvas.update(cx, |canvas, cx| {
+                canvas.selection.select(other, false);
+                canvas.selection.select(id, true);
+                cx.notify();
+            })
+        })?;
+        self.pause(80).await;
+        self.key(key!("g"))?;
+        self.wait("group selection", |s| {
+            s.card(id)
+                .zip(s.card(other))
+                .is_some_and(|(a, b)| a.group == b.group)
+        })
+        .await?;
+        self.picture("07-group-selection", None).await?;
+        Ok(())
+    }
+    async fn workspaces(&mut self, today: WorkspaceId) -> Result<()> {
+        let cards = self.shell.read_with(self.cx, |s, _| {
+            s.cards().iter().map(|c| c.id).collect::<Vec<_>>()
+        })?;
+        for target in [0., 1.] {
+            self.update(|s, w, cx| s.command(Command::Sidebar, w, cx))?;
+            self.wait("sidebar", |s| {
+                s.sidebar.value() == target && !s.sidebar.moving()
+            })
+            .await?;
+            if target == 0. {
+                self.picture("08-hidden-sidebar", None).await?;
+            }
+        }
+        self.update(Shell::create_workspace)?;
+        self.wait("new workspace", |s| {
+            s.snap.canvas.as_ref().is_some_and(|c| {
+                c.workspace.id != today && c.workspace.day.is_none() && c.cards.is_empty()
+            })
+        })
+        .await?;
+        self.picture("09-new-workspace", None).await?;
+        self.update(|s, w, cx| {
+            s.escape(w, cx);
+            s.switch_workspace(today, w, cx);
+        })?;
+        self.wait("Today", |s| {
+            s.workspace() == Some(today)
+                && s.snap
+                    .canvas
+                    .as_ref()
+                    .is_some_and(|c| c.workspace.day.is_some())
+                && !cards.is_empty()
+                && cards.iter().all(|id| s.card(*id).is_some())
+        })
+        .await?;
+        self.picture("10-today", None).await?;
+        Ok(())
+    }
+}
+
+pub async fn run<H: Capture>(
+    shell: WeakEntity<Shell>,
+    host: Weak<RefCell<H>>,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let start = Instant::now();
+    let port = std::env::var("ZEPHIUM_CHECK_PORT")?.parse::<u16>()?;
+    let out = PathBuf::from(std::env::var_os("ZEPHIUM_CHECK_OUT").context("missing destination")?);
+    ensure!(port != 0 && out.is_absolute());
+    let mut check = Check {
+        cx,
+        shell,
+        host,
+        out,
+        url: format!("http://127.0.0.1:{port}/"),
+    };
+    let today = check
+        .shell
+        .read_with(check.cx, |s, _| s.workspace())?
+        .context("no workspace")?;
+    check.picture("01-start", None).await?;
+    if check.browse().await.is_err() {
+        record("browsing interrupted", false);
+    }
+    if check.notes().await.is_err() {
+        record("notes interrupted", false);
+    }
+    check.workspaces(today).await?;
+    let profile = check
+        .update(|s, _, _| s.store.product().map(|p| p.scope().0.profile))?
+        .context("temporary profile")?;
+    ensure!(zephium_engine::workflow::check_fixture(profile, port));
+    ensure!(
+        std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_none()
+            && std::env::var("ZEPHIUM_SEARCH_ORIGIN")? == check.url.trim_end_matches('/')
+    );
+    if check.agent(port).await.is_err() {
+        record("agent interrupted", false);
+    }
+    if check.workflow().await.is_err() {
+        record("workflow interrupted", false);
+    }
+    if check.places().await.is_err() {
+        record("places interrupted", false);
+    }
+    if check.map().await.is_err() {
+        record("map interrupted", false);
+    }
+    if let Some(remaining) = Duration::from_secs(61).checked_sub(start.elapsed()) {
+        check.cx.background_executor().timer(remaining).await;
+    }
+    println!("PASS journey complete");
+    Ok(())
+}

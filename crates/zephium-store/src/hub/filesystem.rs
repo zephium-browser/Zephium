@@ -262,7 +262,13 @@ pub(super) fn profile_owned_artifacts(
     profile: ProfileId,
 ) -> rusqlite::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
-    for owner in ["notes", "media", "work-frames"] {
+    for owner in [
+        "notes",
+        "media",
+        "work-frames",
+        "desk-pictures",
+        "browser-cache",
+    ] {
         match std::fs::symlink_metadata(dir.join(owner)) {
             Ok(meta) if meta.file_type().is_dir() => {}
             Ok(_) => return Err(rusqlite::Error::InvalidPath(dir.join(owner))),
@@ -365,6 +371,26 @@ pub(super) fn configure_validation(conn: &Connection) -> rusqlite::Result<()> {
          PRAGMA temp_store=MEMORY;
          PRAGMA busy_timeout=5000;",
     )
+}
+
+pub(super) fn open_inventory_database(path: &Path) -> rusqlite::Result<Option<Connection>> {
+    if !regular_file_exists(path)? {
+        return Ok(None);
+    }
+    let connection = read_only(path)?;
+    migrations::validate_current(&connection, migrations::PROFILE)?;
+    Ok(Some(connection))
+}
+
+pub(super) fn read_only(path: &Path) -> rusqlite::Result<Connection> {
+    let (connection, _) = open_existing_database(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    configure_validation(&connection)?;
+    Ok(connection)
 }
 
 pub(super) fn harden_registered_profile_files(

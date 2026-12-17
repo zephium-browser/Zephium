@@ -5,6 +5,8 @@
 //! Rust admits every tool call.
 pub(crate) mod blocks;
 mod call;
+mod comparison;
+pub(crate) mod continuation;
 mod folders;
 mod found;
 mod hands;
@@ -13,6 +15,7 @@ pub mod objects;
 mod parts;
 mod project;
 mod prompt;
+mod question;
 mod recipes;
 mod records;
 pub mod registry;
@@ -20,8 +23,10 @@ pub(crate) mod route;
 mod run;
 mod schema;
 pub mod skills;
+mod task;
 pub mod tools;
 mod value_sources;
+pub mod workspace;
 
 use std::future::Future;
 use std::time::Duration;
@@ -102,6 +107,11 @@ pub enum WorkLeadDiagnostic {
     ModelRefused {
         error: zephium_core::work::model::WorkModelError,
     },
+    /// A blocked or empty browser part went another way: the next known
+    /// site, or one public search.
+    PartRerouted {
+        search: bool,
+    },
     PartEnded {
         helper: WorkHelperV1,
         state: WorkPartStateV1,
@@ -112,6 +122,19 @@ pub enum WorkLeadDiagnostic {
         /// The schema path the refusal names (`steps[3].detail`), when its
         /// words name one; only path characters, never a value.
         at: Option<SchemaPath>,
+    },
+    /// A finish was sent back, by its closed reason.
+    FinishHeld {
+        hold: lead::FinishHold,
+    },
+    /// A comparison tool call was sent back, by its tool and closed reason.
+    ComparisonHeld {
+        tool: &'static str,
+        hold: comparison::ComparisonHold,
+    },
+    /// A follow-up's revision of its result was sent back, by its closed reason.
+    ReviseHeld {
+        hold: lead::ReviseHold,
     },
     /// A batch of searches, page reads or file steps settled.
     Fetched {
@@ -148,19 +171,43 @@ const THREAD: usize = 12;
 const CONTEXT_BODY_CHARS: usize = 1_500;
 
 pub struct WorkLeadService {
+    computer: bool,
+    desk_selection: Option<zephium_core::work::desk::DeskAgentSelection>,
     handle: crate::Handle,
     diagnostic: Option<fn(WorkLeadDiagnostic)>,
+    signed_in: zephium_ipc::work::WorkSignedInV1,
 }
 
 impl WorkLeadService {
     pub fn new(handle: crate::Handle) -> Self {
         Self {
             handle,
+            computer: true,
             diagnostic: None,
+            desk_selection: None,
+            signed_in: Default::default(),
         }
     }
     pub fn with_diagnostic(mut self, diagnostic: fn(WorkLeadDiagnostic)) -> Self {
         self.diagnostic = Some(diagnostic);
+        self
+    }
+
+    pub fn without_computer(mut self) -> Self {
+        self.computer = false;
+        self
+    }
+
+    pub fn with_desk_context(
+        mut self,
+        context: Option<zephium_core::work::desk::DeskAgentSelection>,
+    ) -> Self {
+        self.desk_selection = context;
+        self
+    }
+
+    pub fn with_signed_in_intent(mut self, intent: zephium_ipc::work::WorkSignedInV1) -> Self {
+        self.signed_in = intent;
         self
     }
 
@@ -188,6 +235,30 @@ impl WorkLeadService {
         if command.version != 1 || !grant.accounts.is_empty() || grant.no_usage_charge {
             return Err(WorkError::Invalid);
         }
+        let continuation = if matches!(
+            self.signed_in,
+            zephium_ipc::work::WorkSignedInV1::ContinueSite { .. }
+        ) {
+            if grant.private {
+                return Err(WorkError::Invalid);
+            }
+            let state = crate::work_runtime::read(&self.handle, profile, command.work).await?;
+            if state.work.revision != command.expected_revision {
+                return Err(WorkError::Conflict);
+            }
+            let offer = crate::work_sites::continuation_offer(&state, &self.signed_in)?;
+            let site = crate::work_sites::site_of(&offer.url).ok_or(WorkError::Invalid)?;
+            let standing = crate::work_sites::standing(&self.handle, profile).await?;
+            if standing.iter().any(|entry| {
+                entry.site == site
+                    && entry.access == zephium_core::work::sites::WorkSiteAccessV1::Never
+            }) {
+                return Err(WorkError::Invalid);
+            }
+            Some(offer)
+        } else {
+            None
+        };
         grant.lead = Some(models.lead.entry.model.clone());
         let search_grant = search.grant();
         let search_fallback = search.fallback();
@@ -199,18 +270,26 @@ impl WorkLeadService {
             grant.model = model;
             grant.search_fallback = search_fallback;
         }
-        grant.max_turns = u8::MAX;
+        grant.max_turns = run::MAX_TURNS;
         grant.max_steps = u8::MAX;
         grant.validate()?;
         let no_usage_charge = models.all_free() && free_search;
         let work = command.work;
         let command_id = command.command;
         let block_selection = selection.clone();
-        let (mut request, bodies, tabs) = match selection {
-            Some(selection) => {
-                let admitted = crate::work_context::WorkContextAdmission::new(self.handle.clone())
+        let admission = crate::work_context::WorkContextAdmission::new(self.handle.clone());
+        let admitted = match (self.desk_selection.clone(), selection) {
+            (Some(selection), None) => Some(admission.admit_desk(profile, selection).await?),
+            (None, Some(selection)) => Some(
+                admission
                     .admit(profile, context::WorkContextPurpose::Agent, &selection)
-                    .await?;
+                    .await?,
+            ),
+            (None, None) => None,
+            (Some(_), Some(_)) => return Err(WorkError::Invalid),
+        };
+        let (mut request, bodies, tabs) = match admitted {
+            Some(admitted) => {
                 let tabs = admitted.disclosure.tabs.clone();
                 let zephium_ipc::work::WorkCommandV1 {
                     work,
@@ -299,7 +378,14 @@ impl WorkLeadService {
         let original = attempt.attempt();
         let limits = attempt.specification().limits;
         let (granted, allowed) = folders::earlier(&projection, receipt.execution);
-        let run = run::LeadRun::new(
+        let objective = attempt.disclosure_objective()?;
+        let request = execution
+            .spec
+            .request
+            .as_deref()
+            .unwrap_or(&attempt.node().objective);
+        let mut run = run::LeadRun::new(
+            request,
             attempt.probe(),
             self.handle.clone(),
             profile,
@@ -309,7 +395,14 @@ impl WorkLeadService {
             attempt.node().outputs[0].clone(),
             self.diagnostic,
         );
-        let objective = attempt.disclosure_objective()?;
+        let continuation_url = continuation.as_ref().map(|offer| offer.url.clone());
+        if let Some(offer) = continuation {
+            run.allow_links_in(&offer.url);
+            run.site_continuation = Some(crate::work_sites::SiteContinuation::from_person(
+                offer, &run.probe,
+            ));
+        }
+        run.computer = self.computer;
         run.blocks.bind(block_selection, &objective);
         let named = if grant.private {
             Vec::new()
@@ -317,7 +410,7 @@ impl WorkLeadService {
             folders::ask_in_place(&run, &objective).await
         };
         run.allow_links_in(&objective);
-        run.trust_sites_in(&objective);
+        run.trust_sites_in(request);
         let earlier: Vec<&WorkExecutionFact> = projection
             .executions
             .iter()
@@ -352,15 +445,68 @@ impl WorkLeadService {
             .await;
         }
         let unnamed = !projection.executions.iter().any(|e| e.title.is_some());
+        let canvas = objects::canvas(&projection, receipt.execution);
+        let target = continuation::target(&canvas, &execution.spec, earlier.last().copied())
+            .filter(|_| grant.draft.is_none() && !continues(&objective));
+        let result_id = target.map(|object| object.artifact.id);
         let mut context = context_text(
             &objective,
-            &projection,
+            (&projection, &canvas),
             receipt.execution,
             &bodies,
             &tabs,
             attempt.decisions(),
             &grant,
         );
+        if let Some(address) = continuation_url {
+            context.push_str("\nThe person granted their session for the blocked site in this request. Resume the missing evidence at this page first: ");
+            context.push_str(&address);
+            context.push('\n');
+        }
+        if let Some(target) = target {
+            let id = target.artifact.id.to_string();
+            let boundary = zephium_agentic::PageDataBoundary::for_run(receipt.execution.bytes());
+            context.push_str(
+                "\nPrior result in this work (structured data with this run's source keys):\n",
+            );
+            context.push_str(&boundary.evidence(objects::read(&run, &canvas, &[id])));
+            if continuation::additive(&objective) {
+                let id = target.artifact.id;
+                let prior = earlier
+                    .iter()
+                    .find(|e| e.id == target.artifact.execution)
+                    .and_then(|e| {
+                        e.steps
+                            .iter()
+                            .find(|s| s.artifacts.contains(&id))
+                            .filter(|s| {
+                                !e.user_artifacts
+                                    .iter()
+                                    .any(|u| s.artifacts.contains(&u.artifact))
+                            })
+                            .and_then(|s| {
+                                Some((s.local.as_ref()?.comparison.as_ref()?, &s.artifacts))
+                            })
+                    });
+                if let Some((contract, ids)) = prior {
+                    let objects = canvas
+                        .iter()
+                        .filter(|o| o.current && ids.contains(&o.artifact.id))
+                        .map(|o| (o.artifact.data.kind_name().into(), o.artifact.id))
+                        .collect();
+                    run.task().extend(contract, objects);
+                    let candidates: Vec<_> = contract
+                        .candidates
+                        .iter()
+                        .map(|c| (&c.id, &c.name))
+                        .collect();
+                    context.push_str(&format!("\nThe comparison already has these candidate IDs: {candidates:?}. Check the additional candidate on {}. Use record_candidate and finish with one winner id.\n", contract.required.join(", ")));
+                } else {
+                    context.push_str(&format!("\nExtend result {id} with revise. Keep its fields, values and citations and add the requested material before finish.\n"));
+                }
+            }
+        }
+        drop(canvas);
         context.push_str(&folders::context(&run, &named));
         if run.blocks.available() {
             context.push_str("\nCanvas blocks: read_block resolves only the specifically requested checklist, table or calendar. Read it before revise_block; do not inspect unrelated blocks or replace unseen rows. If several match, ask the person to select one.\n");
@@ -395,6 +541,7 @@ impl WorkLeadService {
             context,
             memory,
         );
+        lead.result_id = result_id;
         lead.name_work = unnamed;
         let outcome = lead.drive().await;
         drop(lead);
@@ -575,7 +722,11 @@ fn inputs(
 /// Earlier requests of this work with what each ended on and the answers the
 /// person gave in it, stopped runs included; a "Continue" resumes the stopped
 /// one with them.
-fn earlier_text(objective: &str, earlier: &[&WorkExecutionFact]) -> String {
+fn earlier_text(
+    objective: &str,
+    earlier: &[&WorkExecutionFact],
+    boundary: &zephium_agentic::PageDataBoundary,
+) -> String {
     let mut out = String::new();
     if !earlier.is_empty() {
         out.push_str("\nEarlier requests in this work, oldest first:\n");
@@ -603,7 +754,7 @@ fn earlier_text(objective: &str, earlier: &[&WorkExecutionFact]) -> String {
             out.push_str(&format!(
                 "- \"{}\" ({ended}) {}\n",
                 call::clip(request, 400),
-                call::clip(&said, 240)
+                boundary.evidence(call::clip(&said, 240))
             ));
             for (question, answer) in answered(execution) {
                 out.push_str(&format!(
@@ -629,7 +780,7 @@ fn earlier_text(objective: &str, earlier: &[&WorkExecutionFact]) -> String {
                     call::clip(request, 400)
                 ));
                 for part in &stopped.parts {
-                    out.push_str(&format!(
+                    out.push_str(&boundary.evidence(format!(
                         "  Part {} ({}): {}\n",
                         part.title,
                         if part.state == WorkPartStateV1::Done {
@@ -638,7 +789,7 @@ fn earlier_text(objective: &str, earlier: &[&WorkExecutionFact]) -> String {
                             "not finished, start it again"
                         },
                         call::clip(part.summary.as_deref().unwrap_or(&part.goal), 160)
-                    ));
+                    )));
                 }
             }
         }
@@ -703,7 +854,7 @@ fn entered_sites(earlier: &[&WorkExecutionFact]) -> Vec<String> {
     let mut sites: Vec<String> = earlier
         .iter()
         .flat_map(|execution| &execution.steps)
-        .filter_map(|step| step.account.as_ref())
+        .filter_map(|step| step.account.as_ref().filter(|account| !account.task_only))
         .filter_map(|account| crate::work_sites::site_of(&format!("https://{}/", account.host)))
         .collect();
     sites.sort();
@@ -743,7 +894,7 @@ fn continues(objective: &str) -> bool {
 /// before in this work and what the person attached. Never whole objects.
 fn context_text(
     objective: &str,
-    projection: &WorkRuntimeProjection,
+    (projection, objects): (&WorkRuntimeProjection, &[objects::CanvasObject]),
     current: WorkExecutionId,
     bodies: &[context::WorkContextBody],
     tabs: &[context::WorkContextTabV1],
@@ -756,16 +907,18 @@ fn context_text(
             "The person pressed Send on draft {draft}: this request sends it. Start the part for its destination with start_part's draft set to {draft}.\n"
         ));
     }
+    let boundary = zephium_agentic::PageDataBoundary::for_run(current.bytes());
     let earlier: Vec<&WorkExecutionFact> = projection
         .executions
         .iter()
         .filter(|e| e.id != current)
         .collect();
-    out.push_str(&earlier_text(objective, &earlier));
+    out.push_str(&earlier_text(objective, &earlier, &boundary));
+    let evidence_start = out.len();
     out.push_str(&crate::work_agent::WorkAgentService::site_blocker_context(
         projection,
     ));
-    let canvas = objects::view(&objects::canvas(projection, current));
+    let canvas = objects::view(objects);
     if !canvas.is_empty() {
         out.push_str("\nOn the canvas (read_canvas returns an object's data):\n");
         out.push_str(&canvas);
@@ -781,6 +934,10 @@ fn context_text(
             ));
         }
     }
+    if out.len() > evidence_start {
+        let evidence = out.split_off(evidence_start);
+        out.push_str(&boundary.evidence(evidence));
+    }
     if !decisions.is_empty() {
         out.push_str("\nThe person's answers so far:\n");
         for decision in decisions {
@@ -789,6 +946,7 @@ fn context_text(
     }
     if !tabs.is_empty() {
         out.push_str("\nThe person's open tabs:\n");
+        let start = out.len();
         for tab in tabs.iter().take(30) {
             out.push_str(&format!(
                 "- {} — {}{}\n",
@@ -797,6 +955,8 @@ fn context_text(
                 if tab.signed_in { " (signed in)" } else { "" }
             ));
         }
+        let evidence = out.split_off(start);
+        out.push_str(&boundary.evidence(evidence));
     }
     if grant.private {
         out.push_str("\nThis is a private run: no page uses the person's sessions.\n");
@@ -871,7 +1031,7 @@ mod tests {
     fn a_continue_after_a_stop_resumes_the_request_with_its_answers() {
         let stopped = execution(
             "01M3RV9DBTWYS7770BES8YYKT1",
-            "Plan my YC trip from Warsaw",
+            "Plan my Conference trip from Dublin",
             "cancelled",
             json!([
                 {"id": "01M3RV9DBTWYS7770BES8YYKT2", "turn": 1, "status": "succeeded",
@@ -881,17 +1041,18 @@ mod tests {
             ]),
             json!([
                 {"id": "01M3RV9DBTWYS7770BES8YYKT4", "title": "Stay", "helper": "browser", "goal": "Homes near YC", "state": "done", "summary": "3 homes"},
-                {"id": "01M3RV9DBTWYS7770BES8YYKT5", "title": "Flights", "helper": "browser", "goal": "Flights WAW to SFO", "state": "stopped"}
+                {"id": "01M3RV9DBTWYS7770BES8YYKT5", "title": "Flights", "helper": "browser", "goal": "Flights DUB to BOS", "state": "stopped"}
             ]),
         );
-        let text = earlier_text("Continue", &[&stopped]);
+        let boundary = zephium_agentic::PageDataBoundary::fresh();
+        let text = earlier_text("Continue", &[&stopped], &boundary);
         assert!(
             text.contains("the person answered \"6 to 12 January\""),
             "{text}"
         );
         assert!(!text.contains("Allow"), "{text}");
         assert!(
-            text.contains("This request continues \"Plan my YC trip from Warsaw\""),
+            text.contains("This request continues \"Plan my Conference trip from Dublin\""),
             "{text}"
         );
         assert!(text.contains("Part Stay (done): 3 homes"), "{text}");
@@ -899,7 +1060,7 @@ mod tests {
             text.contains("Part Flights (not finished, start it again)"),
             "{text}"
         );
-        let later = earlier_text("Now make it cheaper", &[&stopped]);
+        let later = earlier_text("Now make it cheaper", &[&stopped], &boundary);
         assert!(
             later.contains("6 to 12 January") && !later.contains("continues"),
             "{later}"

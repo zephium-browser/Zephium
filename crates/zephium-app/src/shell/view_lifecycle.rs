@@ -344,6 +344,7 @@ impl ResidencyState {
 }
 
 pub(super) struct Warmth {
+    map_victims: std::collections::HashSet<ItemId>,
     warm: std::collections::HashSet<ItemId>,
     // The most recent hidden page, kept even when heavy.
     instant: Option<ItemId>,
@@ -672,7 +673,9 @@ impl Shell {
                     .capacity_blocked
                     .insert(request.id, request.url);
                 self.project_tab(request.id);
-            } else if self.items.view_ids().len() < LIVE_VIEW_ABSOLUTE_LIMIT {
+            } else if self.items.view_ids().len() < LIVE_VIEW_ABSOLUTE_LIMIT
+                && !self.map_capacity_full(request.id, &Default::default())
+            {
                 let effects = self.items.navigate(request.id, &request.url);
                 self.apply(effects);
                 let _ = self.relayout();
@@ -686,6 +689,7 @@ impl Shell {
         }
     }
     pub(super) fn on_view_creation_failed(&mut self, id: ItemId) {
+        self.home_results_failed(id);
         self.record_view_retirement(id);
         crate::diagnostic!("view-create: native failure or presentation retirement");
         self.zoom.pending.remove(&id);
@@ -913,7 +917,8 @@ impl Shell {
         }
 
         let urgent = self.discard_is_urgent(live_count);
-        let capacity = !self.residency.capacity_requests.is_empty();
+        let capacity =
+            !self.residency.capacity_requests.is_empty() && live_count >= LIVE_VIEW_ABSOLUTE_LIMIT;
         // A suspended page is a candidate like any other once its discard
         // grace has passed: suspension saves CPU, only a discard frees its
         // memory. The probe below resumes it first, one wake per discard.
@@ -999,16 +1004,13 @@ impl Shell {
 
     pub(super) fn discard_protected_leaves(&self) -> std::collections::HashSet<ItemId> {
         let mut protected: std::collections::HashSet<ItemId> = self.mini_pages().collect();
+        protected.extend(self.home_reading_tabs());
         let Some(window) = self.windows.focused() else {
             return protected;
         };
-        if self.active_browser_page().is_some() {
-            if let Some(id) = self.work_pane_tab() {
-                if self.item_in_scope(id, window.profile, window.space) {
-                    protected.insert(id);
-                }
-            }
-        } else if let Some(active) = window.active {
+        if let Some(id) = self.work_pane_tab() {
+            protected.insert(id);
+        } else if let Some(active) = self.foreground_tab() {
             if self.item_in_scope(active, window.profile, window.space) {
                 protected.insert(active);
                 if let Some(tree) = &window.splits {
@@ -1038,12 +1040,60 @@ impl Shell {
             && self.wants_discard(id, live_count, &self.warm_views(&protected))
     }
 
+    fn map_window(&self, tab: ItemId) -> Option<WindowId> {
+        self.windows
+            .iter()
+            .find(|w| {
+                w.active == Some(tab) || w.splits.as_ref().is_some_and(|tree| tree.contains(tab))
+            })
+            .or_else(|| {
+                self.windows
+                    .iter()
+                    .find(|w| self.item_in_scope(tab, w.profile, w.space))
+            })
+            .or_else(|| {
+                self.windows.iter().find(|w| {
+                    w.kind == WindowKind::Main && Some(w.profile) == self.profile_of_item(tab)
+                })
+            })
+            .map(|w| w.id)
+    }
+
+    pub(super) fn map_capacity_full(
+        &self,
+        id: ItemId,
+        exclude: &std::collections::HashSet<ItemId>,
+    ) -> bool {
+        self.map_page_pin(id) == Some(false) && self.map_window_full(id, exclude)
+    }
+
+    pub(super) fn map_window_full(
+        &self,
+        id: ItemId,
+        exclude: &std::collections::HashSet<ItemId>,
+    ) -> bool {
+        let owner = self.map_window(id);
+        self.items
+            .view_ids()
+            .into_iter()
+            .filter(|tab| {
+                *tab != id
+                    && !exclude.contains(tab)
+                    && self.map_page_pin(*tab) == Some(false)
+                    && self.map_window(*tab) == owner
+            })
+            .take(zephium_core::work::threads::LIVE_MAP_PAGES)
+            .count()
+            >= zephium_core::work::threads::LIVE_MAP_PAGES
+    }
+
     /// Memory is needed now, so idle grace and the warm set no longer apply.
     fn discard_is_urgent(&self, live_count: usize) -> bool {
         self.residency.memory_pressure == MemoryPressure::Critical
             || (self.residency.sleeping
-                && (!self.residency.capacity_requests.is_empty()
-                    || live_count > self.residency.live_view_pressure_limit))
+                && (self.residency.capacity_requests.iter().any(|r| {
+                    self.map_page_pin(r.id) != Some(false) || live_count >= LIVE_VIEW_ABSOLUTE_LIMIT
+                }) || live_count > self.residency.live_view_pressure_limit))
     }
 
     /// Policy intent only; the engine probe still vetoes unsafe pages. The
@@ -1052,10 +1102,13 @@ impl Shell {
     /// OS killing renderers outright, may still discard. A page that keeps
     /// running is not asked: the probe would refuse it, and over and over.
     fn wants_discard(&self, id: ItemId, live_count: usize, warm: &Warmth) -> bool {
-        if self.site_kept_awake(id, false) || self.keeps_running(id) {
+        if self.map_page_pin(id) == Some(true)
+            || self.site_kept_awake(id, false)
+            || self.keeps_running(id)
+        {
             return false;
         }
-        if self.discard_is_urgent(live_count) {
+        if warm.map_victims.contains(&id) || self.discard_is_urgent(live_count) {
             return true;
         }
         let heavy = self
@@ -1079,7 +1132,30 @@ impl Shell {
             .filter(|id| !protected.contains(id))
             .collect();
         hidden.sort_by_key(|id| std::cmp::Reverse((self.last_view_activity(*id).copied(), *id)));
+        let mut per_window = std::collections::HashMap::<_, usize>::new();
+        for id in protected
+            .iter()
+            .copied()
+            .filter(|id| self.map_page_pin(*id) == Some(false))
+        {
+            if self.items.tab(id).is_some_and(TabState::has_view)
+                || self.residency.capacity_requests.iter().any(|r| r.id == id)
+            {
+                *per_window.entry(self.map_window(id)).or_default() += 1;
+            }
+        }
+        let mut map_victims = std::collections::HashSet::new();
+        for &id in &hidden {
+            if self.map_page_pin(id) == Some(false) {
+                let count = per_window.entry(self.map_window(id)).or_default();
+                *count += 1;
+                if *count > zephium_core::work::threads::LIVE_MAP_PAGES {
+                    map_victims.insert(id);
+                }
+            }
+        }
         Warmth {
+            map_victims,
             instant: hidden.first().copied(),
             warm: hidden
                 .into_iter()
@@ -1172,6 +1248,21 @@ impl Shell {
     }
 
     pub(super) fn on_discard_safety(
+        &mut self,
+        id: ItemId,
+        probe: DiscardProbeId,
+        can_discard: bool,
+    ) {
+        if can_discard
+            && matches!(self.residency.discard_probes.get(&id),Some(PendingDiscardProbe::Probing{probe:current,..}) if *current==probe)
+            && self.capture_before_retire(id, super::tab_previews::AfterFrame::Discard(probe))
+        {
+            return;
+        }
+        self.finish_discard_safety(id, probe, can_discard);
+    }
+
+    pub(super) fn finish_discard_safety(
         &mut self,
         id: ItemId,
         probe: DiscardProbeId,
@@ -1336,14 +1427,7 @@ impl Shell {
         let Some(window) = self.windows.focused() else {
             return false;
         };
-        let active = if self.active_browser_page().is_some() {
-            self.work_pane
-                .as_ref()
-                .filter(|pane| pane.window == window.id)
-                .and_then(|_| self.work_pane_tab())
-        } else {
-            window.active
-        };
+        let active = self.foreground_tab();
         active == Some(id) && self.item_in_scope(id, window.profile, window.space)
     }
 
@@ -1376,6 +1460,7 @@ impl Shell {
     }
 
     pub(super) fn record_view_retirement(&mut self, id: ItemId) {
+        self.presentation.restoring.remove(&id);
         self.tab_previews.invalidate_capture(id);
         self.residency.resident_since.remove(&id);
         self.residency.inactive_since.remove(&id);
@@ -1413,6 +1498,7 @@ impl Shell {
     /// A shown tab's crash is said in its pane. A hidden one (often reclaimed
     /// by the system for memory) just sleeps and reloads when opened.
     fn retire_crashed_view(&mut self, id: ItemId, shown: bool) {
+        self.home_results_failed(id);
         // Renderer death is physical retirement proof and supersedes an
         // unfinished discard. Its old terminal callback may never arrive.
         self.clear_discard_after_retirement(id);
@@ -1516,10 +1602,14 @@ impl Shell {
             // A repeatedly crashing active leaf has no native token. Focus a
             // successfully recreated sibling so layout collapses to that live
             // leaf until the protected tab is explicitly activated again.
-            if let Some(replacement) = visible_order.into_iter().find(|id| {
-                !suppressed_visible.contains(id)
-                    && self.items.tab(*id).is_some_and(TabState::has_view)
-            }) {
+            let replacement = self.windows.focused().and_then(|window| {
+                self.visible_tab_order(window).into_iter().find(|id| {
+                    visible_order.contains(id)
+                        && !suppressed_visible.contains(id)
+                        && self.items.tab(*id).is_some_and(TabState::has_view)
+                })
+            });
+            if let Some(replacement) = replacement {
                 if let Some(window) = self.windows.focused_mut() {
                     window.active = Some(replacement);
                 }

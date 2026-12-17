@@ -47,7 +47,7 @@ jobs:
           "${RUNNER_TEMP}/actionlint" -color
 
   # Decides which jobs a pull request needs: docs and repository metadata
-  # need none, frame changes skip Rust unless Rust reads the file, and a CI
+  # need none, semantic script changes run their guards, and a CI
   # change runs everything. Main always runs everything: a release needs a
   # full run for its exact commit. Skipped jobs satisfy required checks, so
   # the classifier always comes from the base branch: a pull request cannot
@@ -99,7 +99,7 @@ jobs:
           { echo "Jobs needed:"; echo "${scope}"; } >> "${GITHUB_STEP_SUMMARY}"
 
   frontend:
-    name: Frontend
+    name: Semantic runtime
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
     runs-on: ubuntu-24.04
@@ -114,16 +114,9 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Build tools run while producing signed artifacts, so dev dependencies
-      # are in scope.
-      - run: node --test scripts/ci/audit-dependencies.test.mjs
-      - run: node scripts/ci/audit-dependencies.mjs
-      - name: Typecheck, lint and unit tests
-        run: pnpm --dir frame run check
+      - run: pnpm audit --audit-level high
       - name: Windows semantic input guards
         run: node scripts/test-semantic-cdp-action.mjs
-      - run: pnpm --dir frame run build
-      - run: pnpm --dir frame run check:styles
 
   # Zephium ships on macOS and Windows only, so Linux builds no app code; it
   # runs the platform-neutral policy gates.
@@ -158,7 +151,7 @@ jobs:
       # crates must be downloaded first.
       - run: |
           cargo fetch --locked
-          for fork in adblock tauri tauri-runtime-wry wry; do
+          for fork in adblock wry; do
             cargo fetch --locked --manifest-path "vendor/${fork}/Cargo.toml"
           done
       - run: cargo xtask check-security-fork-locks
@@ -182,26 +175,16 @@ jobs:
         with:
           tool: cargo-nextest@0.9.137
           fallback: none
+      - run: cargo run --locked -p xtask -- bundle-cli
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # `--all-targets` lets test-only uses hide dead production code.
       - run: cargo clippy --workspace --lib --locked -- -D warnings
-      - name: Vendored updater tests
-        run: cargo test -p tauri-plugin-updater --lib --locked
+      - name: Updater tests
+        run: cargo test -p zephium-updater --lib --locked
       - run: cargo nextest run --workspace --locked --profile ci --retries 2
       - name: Report flaky tests
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/flaky-summary.py target/nextest/ci/junit.xml
-      # The desktop export test regenerates all three IPC contracts.
-      - name: Bindings drift
-        run: |
-          drift="$(git status --porcelain --untracked-files=all -- \
-            frame/src/shared/ipc/bindings.ts \
-            frame/src/shared/ipc/work-constants.ts \
-            frame/src/shared/ipc/theme-presets.json)"
-          if [ -n "$drift" ]; then
-            printf '%s\n' "$drift"
-            exit 1
-          fi
       # Proves the bundled seed lists compile in the real
       # WKContentRuleListStore, which a seed refresh can break.
       - name: Prove the exact bundled blocker seed compiles in native WKContentRuleListStore
@@ -248,22 +231,21 @@ jobs:
         with:
           tool: cargo-nextest@0.9.137
           fallback: none
+      - run: cargo run --locked -p xtask -- bundle-cli
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Vendored updater tests
-        run: cargo test -p tauri-plugin-updater --lib --locked
-      # The desktop test binary needs the WebView2 loader at run time, which
-      # hosted runners lack; the log-policy crate covers its Windows-only code.
+      - name: Updater tests
+        run: cargo test -p zephium-updater --lib --locked
       # The native Work storage tests exercise real NTFS handles and process
       # ownership; hosted runners' antivirus makes them flaky. The Work journal
       # tests need a private namespace, which must be owned by the user, and the
       # elevated runner creates directories owned by Administrators. Both run on
       # the Windows QA machine instead.
       - run: >-
-          cargo nextest run --workspace --exclude zephium-desktop --locked --profile ci --retries 2 --no-fail-fast
+          cargo nextest run --workspace --exclude zephium-native --locked --profile ci --retries 2 --no-fail-fast
           -E 'not (test(/^platform::windows::native_storage::work::tests::/)
           or (package(zephium-store) and test(/^(hub::agent_work|actor::tests::work_journal_|hub::work_document::runtime_store::tests::approved_deadline_)/)))'
       - name: Report flaky tests
         if: ${{ !cancelled() }}
         shell: bash
         run: python scripts/ci/flaky-summary.py target/nextest/ci/junit.xml
-      - run: cargo test --locked --manifest-path desktop/windows-log-tests/Cargo.toml
+      - run: cargo test --locked --manifest-path crates/zephium-host/windows-log-tests/Cargo.toml

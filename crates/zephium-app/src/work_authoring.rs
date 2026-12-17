@@ -220,13 +220,14 @@ impl WorkDocumentSubmission {
             | WorkRequest::Delete { id, .. } => Some(*id),
             WorkRequest::List { .. }
             | WorkRequest::Environment { .. }
+            | WorkRequest::Desk { .. }
             | WorkRequest::ReadMediaContext { .. }
             | WorkRequest::SiteAccess { .. }
             | WorkRequest::ScreenshotAccess { .. }
             | WorkRequest::Personal(_) => None,
         };
         pending
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < LIMIT).then_some(n + 1)
             })
             .map_err(|_| WorkError::Capacity)?;

@@ -142,6 +142,11 @@ impl ContextNavigationTarget {
         &self.0
     }
 
+    /// Whether the exact URL can be disclosed as a public destination.
+    pub fn is_public_disclosure_safe(&self) -> bool {
+        crate::semantic_wire::model_safe_public_url(self)
+    }
+
     /// Consumes the wrapper at the trusted native adapter boundary.
     pub fn into_url(self) -> Url {
         self.0

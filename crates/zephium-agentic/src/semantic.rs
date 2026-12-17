@@ -271,6 +271,13 @@ pub enum SemanticRole {
     FrameBoundary,
 }
 
+impl SemanticRole {
+    /// Stable role label used by the semantic wire projections.
+    pub fn label(self) -> &'static str {
+        crate::semantic_model::role_label(self)
+    }
+}
+
 /// Valid HTML/ARIA heading level.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SemanticHeadingLevel(u8);
@@ -761,7 +768,7 @@ pub enum SemanticTruncation {
     InspectionLimit,
     /// Fixed encoded response ceiling omitted a suffix of otherwise valid nodes.
     WireLimit,
-    /// Trusted host omitted whole trailing nodes to fit the model projection budget.
+    /// Trusted host omitted whole nodes to fit the model projection budget.
     ModelProjectionLimit,
     /// Requested progressive-observation boundary reached.
     ScopeBoundary,
@@ -1280,6 +1287,7 @@ pub struct SemanticSnapshot {
     pub(crate) media: Vec<crate::SemanticMediaEvidence>,
     pub(crate) scroll_sample: Option<crate::semantic_wire::ScrollSample>,
     pub(crate) page_dialog_sample: Option<crate::semantic_wire::PageDialogSample>,
+    pub(crate) response_status: Option<u16>,
     invocation: SemanticInvocationId,
     frame: SemanticFrameJoin,
     generation: SemanticSnapshotGeneration,
@@ -1290,6 +1298,30 @@ pub struct SemanticSnapshot {
 }
 
 impl SemanticSnapshot {
+    pub(crate) fn retain_model_nodes(&mut self, indices: &[usize]) {
+        let mut positions = vec![None; self.nodes.len()];
+        for (new, &old) in indices.iter().enumerate() {
+            positions[old] = Some(new as u16);
+        }
+        let mut index = 0;
+        self.nodes.retain_mut(|node| {
+            let keep = positions[index].is_some();
+            index += 1;
+            if keep {
+                node.parent = node
+                    .parent
+                    .map(|p| positions[usize::from(p)].expect("retained ancestor"));
+            }
+            keep
+        });
+        let mut index = 0;
+        self.references.retain(|_| {
+            index += 1;
+            positions[index - 1].is_some()
+        });
+        self.retain_model_prefix(self.nodes.len());
+    }
+
     pub(crate) fn retain_model_prefix(&mut self, count: usize) {
         self.nodes.truncate(count);
         self.references.truncate(count);
@@ -1354,6 +1386,11 @@ impl SemanticSnapshot {
     /// Truthful complete/truncated state.
     pub const fn completeness(&self) -> SemanticCompleteness {
         self.completeness
+    }
+
+    /// HTTP status reported by this document's isolated navigation timing.
+    pub const fn response_status(&self) -> Option<u16> {
+        self.response_status
     }
 
     /// Complete bounded node cohort in deterministic preorder.
@@ -1433,7 +1470,36 @@ impl SemanticSnapshot {
             reference.id = ordinal;
             node.reference = ordinal;
         }
+        if first_ordinal != 1 && !self.media.is_empty() {
+            let map = self
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(index, node)| {
+                    (
+                        SemanticReferenceId::new(index as u16 + 1).expect("local reference"),
+                        node.reference,
+                    )
+                })
+                .collect();
+            for media in &mut self.media {
+                media.remap(&map);
+            }
+        }
         Ok(())
+    }
+
+    pub(crate) fn remap_references(
+        &mut self,
+        map: &std::collections::BTreeMap<SemanticReferenceId, SemanticReferenceId>,
+    ) {
+        for (node, capability) in self.nodes.iter_mut().zip(&mut self.references) {
+            node.reference = map[&node.reference];
+            capability.id = node.reference;
+        }
+        for media in &mut self.media {
+            media.remap(map);
+        }
     }
 
     fn resolve_exact(
@@ -1522,6 +1588,7 @@ impl SemanticSnapshot {
             completeness,
             media: Vec::new(),
             page_dialog_sample: None,
+            response_status: None,
             scroll_sample: None,
             nodes,
             references,

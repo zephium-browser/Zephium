@@ -46,9 +46,10 @@ pub(super) struct TimeState {
     focus_retry_failures: u32,
 }
 
-impl Default for TimeState {
-    fn default() -> Self {
-        Self {
+impl TimeState {
+    pub(super) fn load(store: &SharedStore) -> Self {
+        let setting = |key: &str| store.app_setting(key).unwrap_or_default();
+        let mut state = Self {
             tracker: Tracker::default(),
             ledger: Ledger::default(),
             app_active: false,
@@ -57,7 +58,9 @@ impl Default for TimeState {
             tracked: true,
             feature: true,
             retention_days: DEFAULT_RETENTION_DAYS,
-            focus: None,
+            focus: serde_json::from_str::<FocusSession>(&setting(SESSION_KEY))
+                .ok()
+                .filter(FocusSession::valid),
             blocked: Vec::new(),
             covered: None,
             stilled: std::collections::HashSet::new(),
@@ -66,24 +69,16 @@ impl Default for TimeState {
             pending_focus_records: std::collections::VecDeque::new(),
             focus_retry_at: None,
             focus_retry_failures: 0,
-        }
-    }
-}
-
-impl TimeState {
-    pub(super) fn load(&mut self, store: &SharedStore) {
-        let setting = |key: &str| store.app_setting(key).unwrap_or_default();
-        self.focus = serde_json::from_str::<FocusSession>(&setting(SESSION_KEY))
-            .ok()
-            .filter(FocusSession::valid);
+        };
         for key in [
             "time.enabled",
             "time.track",
             "time.retention",
             "focus.blocked",
         ] {
-            self.apply_setting(key, &setting(key));
+            state.apply_setting(key, &setting(key));
         }
+        state
     }
 
     fn apply_setting(&mut self, key: &str, value: &str) {
@@ -122,7 +117,7 @@ fn utc_now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
-fn local_day(utc_ms: i64) -> i64 {
+pub(super) fn local_day(utc_ms: i64) -> i64 {
     local_ms(utc_ms).div_euclid(24 * HOUR_MS)
 }
 
@@ -171,8 +166,8 @@ impl Shell {
             return None;
         }
         let place = match self.active_browser_page() {
-            Some(crate::BrowserPage::Work) => Place::Work,
             Some(_) => return None,
+            None if self.front_desk().is_some() => Place::Work,
             None => {
                 let tab = self.items.tab(window.active?)?;
                 if tab.content != zephium_core::item::TabContent::Web {

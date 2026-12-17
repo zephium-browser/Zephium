@@ -46,7 +46,7 @@ pub(crate) mod fullscreen;
 pub(crate) use automatic_pip::{after_document_fullscreen, automatic_pip};
 pub(crate) use fullscreen::{exit as exit_fullscreen, state as fullscreen_state};
 pub(crate) mod autofill;
-mod content_filter;
+pub(crate) mod content_filter;
 mod credentials;
 mod find;
 mod location;
@@ -69,7 +69,7 @@ mod semantic_screenshot;
 #[cfg(feature = "agentic-browser")]
 pub(crate) use semantic_screenshot::capture_work_frame;
 #[cfg(any(feature = "agentic-browser", feature = "native-agentic-input-probe"))]
-mod passive_page;
+pub(crate) mod passive_page;
 #[cfg(feature = "agentic-browser")]
 mod work_human_presentation;
 #[cfg(feature = "agentic-browser")]
@@ -80,7 +80,6 @@ pub(crate) use work_human_presentation::WorkHumanPresentation;
 pub(crate) use work_observation_presentation::retained_page_hidden;
 #[cfg(feature = "agentic-browser")]
 pub(crate) use work_observation_presentation::{PresentationState, WorkObservationPresentation};
-mod pointer_cover;
 mod stage;
 pub(crate) mod store_button;
 mod webext_action_icon;
@@ -157,7 +156,6 @@ pub use agentic_semantic_probe::{
 use dispatch2::DispatchObject as _;
 
 pub(crate) use location::blocked_by_system as location_blocked_by_system;
-pub(crate) use native::permission_owner_is_focused;
 #[cfg(feature = "native-page-permission-probes")]
 pub(crate) use native::run_page_permission_probe;
 #[cfg(feature = "native-isolation-probes")]
@@ -173,6 +171,7 @@ pub(crate) use native::{ask_web_process, end_web_process};
 pub(crate) use native::{
     background_preferences_key, native_discard_idle, page_footprint, set_background_suspension,
 };
+pub(crate) use native::{install_capture_menu, permission_owner_is_focused};
 pub use navigation::NavigationObserver;
 use objc2::rc::Retained;
 use objc2_web_kit::{WKWebView, WKWebViewConfiguration, WKWebsiteDataStore};
@@ -514,7 +513,7 @@ fn settle_ephemeral_obligation(
     if !verified_empty {
         failed.store(true, Ordering::Release);
     }
-    match remaining.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+    match remaining.try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
         current.checked_sub(1)
     }) {
         Ok(previous) if previous > 1 => EphemeralCohortProgress::Pending,

@@ -63,7 +63,9 @@ impl Shell {
         // residency, or split topology. A captured divider path cannot cross
         // that boundary; resize/sidebar geometry updates deliberately bypass
         // `commit` and remain draggable through path-based recomputation.
-        self.capture_departed_tab_preview();
+        if !tab_previews::CAPTURES_ONLY_ON_SCREEN {
+            self.capture_departed_tab_preview();
+        }
         self.drop_divider();
         let mut native = self.apply(effects);
         self.schedule_persist();
@@ -71,8 +73,12 @@ impl Shell {
         // suspend request for an already-hidden controller; recording the
         // request first would permanently lose the transition.
         native.record(self.relayout());
+        if tab_previews::CAPTURES_ONLY_ON_SCREEN {
+            self.capture_departed_tab_preview();
+        }
         self.maintain_views();
         self.reconcile_recent_tabs();
+        self.desk_prepare_home();
         self.project_items();
         self.project_private_if_changed();
         self.project_recently_closed_if_changed();
@@ -135,7 +141,7 @@ impl Shell {
         // creates in actor order. This keeps the ceiling exact without
         // rejecting an early visible leaf because a later leaf pre-set its
         // bit.
-        let optimistic_creates: std::collections::HashSet<ItemId> = effects
+        let mut optimistic_creates: std::collections::HashSet<ItemId> = effects
             .iter()
             .filter_map(|effect| match effect {
                 Effect::CreateView { id, .. }
@@ -164,7 +170,10 @@ impl Shell {
                             "view-create: extension surface unsettled; opening without it"
                         );
                     }
-                    if logical_residents >= LIVE_VIEW_ABSOLUTE_LIMIT {
+                    optimistic_creates.remove(&id);
+                    if logical_residents >= LIVE_VIEW_ABSOLUTE_LIMIT
+                        || self.map_capacity_full(id, &optimistic_creates)
+                    {
                         crate::diagnostic!(
                             "view-create: resident ceiling live={logical_residents} limit={LIVE_VIEW_ABSOLUTE_LIMIT}"
                         );
@@ -183,10 +192,16 @@ impl Shell {
                     }
                     self.clear_capacity_status(id);
                     let url = self.https_first(id, &url).unwrap_or(url);
-                    if !self
-                        .engine
-                        .create_view(id, self.partition_of(id), &url, bounds)
-                    {
+                    self.prepare_map_restore(id, &url);
+                    let cover = self.restore_cover(id, &url);
+                    let restoring = cover.is_some();
+                    if !self.engine.create_view_with_cover(
+                        id,
+                        self.partition_of(id),
+                        &url,
+                        bounds,
+                        cover,
+                    ) {
                         crate::diagnostic!("view-create: native dispatch refused");
                         // Dispatch rejection is synchronous and must not rely
                         // on a callback entering an already-overloaded queue.
@@ -195,6 +210,9 @@ impl Shell {
                         rejected_creates.insert(id);
                         native.rejected = true;
                         continue;
+                    }
+                    if restoring {
+                        self.presentation.restoring.insert(id);
                     }
                     self.record_view_creation(id);
                     self.restore_tab_mute(id);

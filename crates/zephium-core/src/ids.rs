@@ -72,6 +72,8 @@ macro_rules! ulid_id {
 ulid_id!(DownloadId);
 ulid_id!(ClosedSessionId);
 ulid_id!(ItemId);
+ulid_id!(CardId);
+ulid_id!(GroupId);
 ulid_id!(SpaceId);
 ulid_id!(ProfileId);
 ulid_id!(ExtensionInstallId);

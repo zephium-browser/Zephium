@@ -1,0 +1,479 @@
+//! One service per ordinary profile. The host checks window authority before
+//! constructing Scope. Page messages must never reach this interface directly.
+pub mod connected;
+pub mod outside;
+mod persistence;
+mod records;
+use persistence::Cache;
+#[cfg(test)]
+mod tests;
+pub use records::*;
+mod results;
+pub use results::PageReader;
+use std::path::PathBuf;
+use tokio::sync::{broadcast, mpsc, oneshot};
+pub use zephium_core::product::*;
+use zephium_core::{profiles::ProfileKind, session::PersistedProfile};
+pub use zephium_store::CanvasEdit;
+use zephium_store::ProductStore;
+
+type Job = Box<dyn FnOnce(&mut State) + Send>;
+
+struct State {
+    store: ProductStore,
+    records: Cache,
+    changes: broadcast::Sender<Operation>,
+    day: Date,
+    now: i64,
+}
+
+impl State {
+    fn transact<T>(&mut self, f: impl FnOnce(&mut Worker) -> Result<T, Error>) -> Result<T, Error> {
+        let mut changes = vec![];
+        let records = &mut self.records;
+        let result = self.store.edit_with_records(|store| {
+            let mut worker = Worker {
+                store,
+                records,
+                day: self.day,
+                now: self.now,
+                changes: &mut changes,
+            };
+            let value = f(&mut worker)?;
+            let rows = worker.records.save(&worker.store)?;
+            Ok((value, rows))
+        });
+        let value = records.finish(result)?;
+        for change in changes {
+            let _ = self.changes.send(change);
+        }
+        Ok(value)
+    }
+}
+
+struct Worker<'a> {
+    store: zephium_store::ProductEdit<'a>,
+    records: &'a mut Cache,
+    changes: &'a mut Vec<Operation>,
+    day: Date,
+    now: i64,
+}
+
+impl Worker<'_> {
+    fn read(&self, scope: Scope, query: Query) -> Result<View, Error> {
+        let mut view = self.store.read(scope, self.day, query)?;
+        self.records.project(&mut view);
+        Ok(view)
+    }
+    fn snapshot(&self, scope: Scope) -> Result<Snapshot, Error> {
+        let View::Snapshot(snapshot) = self.read(scope, Query::Snapshot)? else {
+            return Err(Error::Unavailable);
+        };
+        Ok(snapshot)
+    }
+    fn apply(&mut self, scope: Scope, base: Revision, intent: Intent) -> Result<Operation, Error> {
+        self.edit(scope, base, CanvasEdit::Intent(intent))
+    }
+    fn edit(&mut self, scope: Scope, base: Revision, edit: CanvasEdit) -> Result<Operation, Error> {
+        let mut edit = edit;
+        let audience = match &edit {
+            CanvasEdit::Intent(Intent::Learn { applies, .. }) => Some(*applies),
+            CanvasEdit::Intent(Intent::Correct(id, _) | Intent::Forget(id)) => {
+                let View::Knowledge(pages) = self.read(scope, Query::Knowledge)? else {
+                    return Err(Error::Missing);
+                };
+                Some(
+                    pages
+                        .into_iter()
+                        .find(|p| p.id == *id && p.applies.includes(scope))
+                        .ok_or(Error::Missing)?
+                        .applies,
+                )
+            }
+            _ => None,
+        };
+        let mut outside = None;
+        let mut corrected = None;
+        let mut forgotten = None;
+        match &mut edit {
+            CanvasEdit::Intent(Intent::SaveTask(t)) => {
+                if let Owner::OutsideAgent(agent) = t.context.owner
+                    && self.records.sessions.contains_key(&agent)
+                {
+                    outside = Some(agent);
+                    t.context.owner = Owner::Agent;
+                }
+            }
+            CanvasEdit::Intent(Intent::Learn { learned_by, .. }) => {
+                if let Owner::OutsideAgent(agent) = *learned_by
+                    && self.records.sessions.contains_key(&agent)
+                {
+                    outside = Some(agent);
+                    *learned_by = Owner::Agent;
+                }
+            }
+            CanvasEdit::Intent(Intent::Correct(id, _)) => corrected = Some(*id),
+            CanvasEdit::Intent(Intent::Forget(id)) => forgotten = Some(*id),
+            _ => {}
+        }
+        let saving = matches!(edit, CanvasEdit::Intent(Intent::SaveTask(_)));
+        let receipt = self.store.edit(scope, base, self.day, self.now, edit)?;
+        if let Some(applies) = audience {
+            self.records
+                .knowledge_changes
+                .retain(|(a, _)| *a != applies);
+            self.records
+                .knowledge_changes
+                .push((applies, receipt.revision));
+        }
+        for change in &receipt.changes {
+            if let Change::Workflow(id) = change {
+                self.records.workflow_changes.insert(*id, receipt.revision);
+            }
+            if let Change::Task(id) | Change::Learned(id) = change {
+                if let Some(agent) = outside {
+                    self.records.outside_owners.insert(*id, agent);
+                } else if saving {
+                    self.records.outside_owners.remove(id);
+                }
+            }
+        }
+        if let Some(id) = corrected {
+            self.records.pages.entry(id).or_default().corrected_ms = Some(self.now);
+        }
+        if let Some(id) = forgotten {
+            self.records.pages.remove(&id);
+            self.records.outside_owners.remove(&id);
+            for page in self.records.pages.values_mut() {
+                page.links.retain(|other| *other != id);
+            }
+        }
+        if !receipt.changes.is_empty() {
+            self.changes.push(receipt.clone());
+        }
+        Ok(receipt)
+    }
+}
+
+enum Request {
+    Job(Job),
+    Read(Scope, Query, oneshot::Sender<Result<View, Error>>),
+    Apply(
+        Scope,
+        Revision,
+        Box<CanvasEdit>,
+        oneshot::Sender<Result<Operation, Error>>,
+    ),
+    Resume(oneshot::Sender<Result<Option<(SpaceId, WorkspaceId)>, Error>>),
+    Close(oneshot::Sender<()>),
+}
+
+#[derive(Clone)]
+pub struct ProductService {
+    requests: mpsc::Sender<Request>,
+    changes: broadcast::Sender<Operation>,
+}
+
+impl ProductService {
+    /// Supply the private destination and optionally the offline 1.x directory.
+    /// No filesystem work happens on the caller's executor.
+    pub async fn open(
+        directory: PathBuf,
+        profile: PersistedProfile,
+        source: Option<PathBuf>,
+    ) -> Result<Self, Error> {
+        if profile.kind == ProfileKind::Incognito {
+            return Err(Error::Invalid);
+        }
+        let (requests, mut queue) = mpsc::channel(64);
+        let (changes, _) = broadcast::channel(128);
+        let events = changes.clone();
+        let (started, ready) = oneshot::channel();
+        std::thread::Builder::new()
+            .name("zephium-product".into())
+            .spawn(move || {
+                let store = match ProductStore::open(&directory, profile.id, source.as_deref()) {
+                    Ok(store) => store,
+                    Err(error) => {
+                        let _ = started.send(Err(error));
+                        return;
+                    }
+                };
+                let Ok(day) = jiff::Zoned::now().date().to_string().parse() else {
+                    let _ = started.send(Err(Error::Unavailable));
+                    return;
+                };
+                let records = match store
+                    .read_records(profile.id)
+                    .and_then(|rows| Cache::load(profile.id, rows))
+                {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let _ = started.send(Err(error));
+                        return;
+                    }
+                };
+                let mut worker = State {
+                    store,
+                    records,
+                    day,
+                    now: 0,
+                    changes: events,
+                };
+                if started.send(Ok(())).is_err() {
+                    return;
+                }
+                while let Some(request) = queue.blocking_recv() {
+                    let now = jiff::Zoned::now();
+                    let Ok(day) = now.date().to_string().parse() else {
+                        break;
+                    };
+                    worker.day = day;
+                    worker.now = now.timestamp().as_millisecond();
+                    match request {
+                        Request::Job(job) => job(&mut worker),
+                        Request::Read(scope, query, reply) => {
+                            let _ = reply.send(worker.transact(|w| w.read(scope, query)));
+                        }
+                        Request::Apply(scope, expected, intent, reply) => {
+                            let _ =
+                                reply.send(worker.transact(|w| w.submit(scope, expected, *intent)));
+                        }
+                        Request::Resume(reply) => {
+                            let _ = reply.send(worker.store.resume());
+                        }
+                        Request::Close(reply) => {
+                            queue.close();
+                            drop(worker);
+                            let _ = reply.send(());
+                            return;
+                        }
+                    }
+                }
+            })
+            .map_err(|_| Error::Unavailable)?;
+        ready.await.map_err(|_| Error::Unavailable)??;
+        Ok(Self { requests, changes })
+    }
+
+    /// Subscribe before reading the snapshot. Discard revisions already drawn
+    /// and re-read on Lagged or a revision gap.
+    pub fn subscribe(&self) -> broadcast::Receiver<Operation> {
+        self.changes.subscribe()
+    }
+
+    pub async fn read(&self, scope: Scope, query: Query) -> Result<View, Error> {
+        let (send, recv) = oneshot::channel();
+        self.send(Request::Read(scope, query, send))?;
+        recv.await.map_err(|_| Error::Unavailable)?
+    }
+
+    /// Rebuild off the foreground executor after local content changes.
+    pub async fn field(&self, scope: Scope) -> Result<zephium_search::Field, Error> {
+        let View::Field(rows) = self.read(scope, Query::Field).await? else {
+            return Err(Error::Unavailable);
+        };
+        tokio::task::spawn_blocking(move || zephium_search::Field::new(scope.profile, rows))
+            .await
+            .map_err(|_| Error::Unavailable)
+    }
+
+    /// Keep the full subject visible on rejection, including stale placement.
+    pub async fn keep_results(
+        &self,
+        scope: Scope,
+        expected: Revision,
+        card: CardId,
+        subject: &mut zephium_search::Subject,
+        chosen: &[(&str, Option<Bounds>)],
+    ) -> Result<Operation, Error> {
+        let intent = subject.keep(card, chosen).map_err(|_| Error::Invalid)?;
+        let receipt = self.submit(scope, expected, intent).await?;
+        subject.fold(true);
+        Ok(receipt)
+    }
+
+    pub async fn snapshot(&self, scope: Scope) -> Result<Snapshot, Error> {
+        match self.read(scope, Query::Snapshot).await? {
+            View::Snapshot(snapshot) => Ok(snapshot),
+            _ => Err(Error::Unavailable),
+        }
+    }
+
+    /// Resolves after commit. Only overlapping edits invalidate a stale base.
+    pub async fn submit(
+        &self,
+        scope: Scope,
+        expected: Revision,
+        intent: Intent,
+    ) -> Result<Operation, Error> {
+        self.edit(scope, expected, CanvasEdit::Intent(intent)).await
+    }
+
+    pub async fn resume(&self) -> Result<Option<(SpaceId, WorkspaceId)>, Error> {
+        let (send, recv) = oneshot::channel();
+        self.send(Request::Resume(send))?;
+        recv.await.map_err(|_| Error::Unavailable)?
+    }
+
+    pub async fn edit(
+        &self,
+        scope: Scope,
+        expected: Revision,
+        intent: CanvasEdit,
+    ) -> Result<Operation, Error> {
+        let (send, recv) = oneshot::channel();
+        self.send(Request::Apply(scope, expected, Box::new(intent), send))?;
+        recv.await.map_err(|_| Error::Unavailable)?
+    }
+
+    async fn on_worker<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Worker) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
+        let (send, recv) = oneshot::channel();
+        self.send(Request::Job(Box::new(move |worker| {
+            if !send.is_closed() {
+                let _ = send.send(worker.transact(f));
+            }
+        })))?;
+        recv.await.map_err(|_| Error::Unavailable)?
+    }
+
+    fn send(&self, request: Request) -> Result<(), Error> {
+        self.requests.try_send(request).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => Error::Capacity,
+            mpsc::error::TrySendError::Closed(_) => Error::Unavailable,
+        })
+    }
+
+    /// Drain admitted operations and release the database before profile removal.
+    pub async fn close(self) -> Result<(), Error> {
+        let (send, recv) = oneshot::channel();
+        self.requests
+            .send(Request::Close(send))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        recv.await.map_err(|_| Error::Unavailable)
+    }
+}
+
+#[cfg(test)]
+mod service_tests {
+    use super::*;
+    #[tokio::test]
+    async fn profile_isolation_in_storage_replies_and_ordered_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = |id| PersistedProfile {
+            id: ProfileId::from(id),
+            name: "Profile".into(),
+            kind: ProfileKind::Named,
+        };
+        let first = ProductService::open(dir.path().into(), profile(1), None)
+            .await
+            .unwrap();
+        let second = ProductService::open(dir.path().into(), profile(2), None)
+            .await
+            .unwrap();
+        let scope = Scope {
+            profile: 1.into(),
+            space: 3.into(),
+            workspace: None,
+        };
+        let mut events = first.subscribe();
+        let mut other = second.subscribe();
+        let space = Space {
+            id: scope.space,
+            name: "Studio".into(),
+            order: 0,
+            look: Default::default(),
+            context: "Private".into(),
+        };
+        let op = first
+            .submit(scope, 0, Intent::SaveSpace(space))
+            .await
+            .unwrap();
+        assert_eq!(events.recv().await.unwrap(), op);
+        assert_eq!(second.snapshot(scope).await, Err(Error::Missing));
+        assert_eq!(
+            second.submit(scope, 0, Intent::Today).await,
+            Err(Error::Missing)
+        );
+        assert_eq!(
+            first.submit(scope, 0, Intent::Today).await,
+            Err(Error::Conflict)
+        );
+        let op = first.submit(scope, 1, Intent::Today).await.unwrap();
+        assert_eq!(op.revision, 2);
+        assert_eq!(events.recv().await.unwrap(), op);
+        let here = Scope {
+            workspace: op.workspace,
+            ..scope
+        };
+        let open = first
+            .submit(
+                here,
+                op.revision,
+                Intent::Open {
+                    origin: Origin::Field,
+                    content: Open::Search("orchards".into()),
+                },
+            )
+            .await
+            .unwrap();
+        let card = open
+            .changes
+            .iter()
+            .find_map(|change| match change {
+                Change::Card(_, id) => Some(*id),
+                _ => None,
+            })
+            .unwrap();
+        let data = br#"event: start
+data: {"search":"one","expect":["web"]}
+
+event: items
+data: {"part":"web","items":[{"kind":"web","id":"a","title":"Fruit","url":"https://fruit.example.org","site":{"name":"Fruit"},"facts":[],"keep":"session"}]}
+
+event: done
+data: {"cost":{}}
+
+"#;
+        let mut subject = zephium_search::replay(
+            zephium_search::Request::new("orchards", zephium_search::Mode::Everything),
+            [data.as_slice()],
+            |_| {},
+        )
+        .unwrap();
+        let pick = &[("a", None)];
+        assert_eq!(
+            first
+                .keep_results(here, op.revision, card, &mut subject, pick)
+                .await,
+            Err(Error::Conflict)
+        );
+        assert!(!subject.folded());
+        first
+            .keep_results(here, open.revision, card, &mut subject, pick)
+            .await
+            .unwrap();
+        assert!(subject.folded());
+        let index = first.field(here).await.unwrap();
+        assert!(matches!(
+            index.understand(here.profile, "fruit.example.org").unwrap(),
+            zephium_search::Action::Switch(FieldTarget::Card(..))
+        ));
+        assert!(matches!(second.field(here).await, Err(Error::Missing)));
+        let empty = second
+            .snapshot(Scope {
+                profile: 2.into(),
+                ..scope
+            })
+            .await
+            .unwrap();
+        assert!(empty.spaces.is_empty() && empty.active.is_empty());
+        assert_eq!(other.try_recv(), Err(broadcast::error::TryRecvError::Empty));
+        first.close().await.unwrap();
+        second.close().await.unwrap();
+    }
+}

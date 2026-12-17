@@ -466,7 +466,7 @@ pub(super) fn replay_agent_turn(
             std::thread::Builder::new()
                 .stack_size(PROVIDER_THREAD_STACK_BYTES)
                 .spawn(move || -> Result<Vec<(usize, bool)>, Error> {
-                    let key = load_macos_probe_openai_credential().map_err(|_| Error::Keychain)?;
+                    let key = load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY).map_err(|_| Error::Keychain)?;
                     let transport =
                         AgentProviderTransport::try_new(AgentProviderTransportConfig::STANDARD)
                             .map_err(|_| Error::Runtime)?;
@@ -605,7 +605,8 @@ fn run_mode(mode: Mode) -> Result<(), super::ProbeFailure> {
     }
     let blocker = super::work_application::seeded_blocker(data.path())?;
     // Credentials never enter Work, model context, diagnostics or serialized reports.
-    let planning_key = load_macos_probe_openai_credential().map_err(|_| Error::Keychain)?;
+    let planning_key = load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY)
+        .map_err(|_| Error::Keychain)?;
     let browser_keys = (0..if matches!(
         mode,
         Mode::Agent
@@ -632,7 +633,7 @@ fn run_mode(mode: Mode) -> Result<(), super::ProbeFailure> {
     } else {
         4
     })
-        .map(|_| load_macos_probe_openai_credential())
+        .map(|_| load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| Error::Keychain)?;
     let owner_store = store.clone();
@@ -2379,8 +2380,8 @@ async fn agent_workflow(
         Mode::AgentFiles => files_objective.as_deref().unwrap_or_default(),
         Mode::AgentCollection => AGENT_COLLECTION_OBJECTIVE,
         Mode::AgentDetails => AGENT_DETAILS_OBJECTIVE,
-        Mode::AgentTrip => "Plan a trip from Poland to San Francisco for a YC batch as a solo founder; for flats check Airbnb. Use public sources for batch timing, travel logistics and practical accommodation tradeoffs, with cited findings. Read Airbnb itself before making any claim about its listings. Dates and budget are unspecified: state planning assumptions and leave live availability and total stay cost unknown unless the pages establish them. Do not book, submit forms, sign in, create accounts, send messages or interact with verification controls. Report blocked pages honestly.",
-        Mode::AgentAirbnb => "Find three good Airbnb options in San Francisco for a solo founder attending a YC batch, compare and recommend one using cited public page evidence. Inspect Airbnb itself and observed listing links. Dates and budget are unspecified: state assumptions, distinguish nightly prices from total stay costs, and leave unavailable details unknown. Include observed pictures when available. Do not book, submit forms, sign in, create accounts, send messages or interact with verification controls. If access prevents three verified options, report that limitation instead of inventing options.",
+        Mode::AgentTrip => "Plan a trip from Ireland to Boston for a design conference; for flats check Airbnb. Use public sources for conference timing, travel logistics and practical accommodation tradeoffs, with cited findings. Read Airbnb itself before making any claim about its listings. Dates and budget are unspecified: state planning assumptions and leave live availability and total stay cost unknown unless the pages establish them. Do not book, submit forms, sign in, create accounts, send messages or interact with verification controls. Report blocked pages honestly.",
+        Mode::AgentAirbnb => "Find three good Airbnb options in Boston for one conference attendee, compare and recommend one using cited public page evidence. Inspect Airbnb itself and observed listing links. Dates and budget are unspecified: state assumptions, distinguish nightly prices from total stay costs, and leave unavailable details unknown. Include observed pictures when available. Do not book, submit forms, sign in, create accounts, send messages or interact with verification controls. If access prevents three verified options, report that limitation instead of inventing options.",
         Mode::AgentMoney => AGENT_MONEY_OBJECTIVE,
         Mode::AgentArchitecture => AGENT_ARCHITECTURE_OBJECTIVE,
         Mode::AgentEngineChart => AGENT_ENGINE_CHART_OBJECTIVE,
@@ -2443,14 +2444,15 @@ async fn agent_workflow(
             fault.dropped
         );
     });
-    let link_primary =
-        tokio::task::spawn_blocking(zephium_agentic::load_macos_development_typesafe_credential)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|key| {
-                zephium_agentic::JevDecisionClient::direct(transport.clone(), key).ok()
-            });
+    let link_primary = tokio::task::spawn_blocking(|| {
+        zephium_agentic::load_macos_development_typesafe_credential(
+            crate::PROBE_CREDENTIAL_IDENTITY,
+        )
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .and_then(|key| zephium_agentic::JevDecisionClient::direct(transport.clone(), key).ok());
     let agent = agent
         .with_link_decisions(
             link_primary,
@@ -2504,12 +2506,15 @@ async fn agent_workflow(
     )
     .map_err(|_| "search_provider")?
     .with_public_response_retention();
-    let primary =
-        tokio::task::spawn_blocking(zephium_agentic::load_macos_development_typesafe_credential)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|key| zephium_agentic::JevDecisionClient::direct(transport, key).ok());
+    let primary = tokio::task::spawn_blocking(|| {
+        zephium_agentic::load_macos_development_typesafe_credential(
+            crate::PROBE_CREDENTIAL_IDENTITY,
+        )
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .and_then(|key| zephium_agentic::JevDecisionClient::direct(transport, key).ok());
     let search = search
         .with_decision_ranking(
             primary,
@@ -2637,10 +2642,12 @@ async fn agent_workflow(
                     async move {
                         let key = match key {
                             Some(key) => key,
-                            None => tokio::task::spawn_blocking(load_macos_probe_openai_credential)
-                                .await
-                                .map_err(|_| WorkError::Unavailable)?
-                                .map_err(|_| WorkError::Unavailable)?,
+                            None => tokio::task::spawn_blocking(|| {
+                                load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY)
+                            })
+                            .await
+                            .map_err(|_| WorkError::Unavailable)?
+                            .map_err(|_| WorkError::Unavailable)?,
                         };
                         let _ = writeln!(
                             std::io::stdout().lock(),

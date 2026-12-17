@@ -213,6 +213,7 @@ impl Shell {
             offered.profile == snapshot.profile
                 && offered.spaces == snapshot.spaces
                 && offered.active_space_id == snapshot.active_space_id
+                && offered.selected_desk_id == snapshot.selected_desk_id
                 && offered.nodes == snapshot.nodes
                 && offered.tabs == snapshot.tabs
                 && offered.active == snapshot.active
@@ -335,12 +336,14 @@ impl Shell {
             profile: Some(profile_view),
             spaces,
             active_space_id: Some(active_space.id.to_string()),
+            selected_desk_id: self.selected_desk(profile.id, active_space.id),
             nodes: sidebar.nodes,
             tabs: sidebar.tabs,
             active: active
                 .filter(|id| sidebar.tab_ids.contains(id))
                 .map(|id| id.to_string()),
             split_group,
+            home: self.home_on() && self.new_tab_is_home(profile.id),
         })
     }
 
@@ -369,6 +372,13 @@ impl Shell {
         let kind = match &item.kind {
             ItemKind::Folder { name } => SidebarNodeKindView::Folder { name: name.clone() },
             ItemKind::Tab(tab) => {
+                let space = match placement {
+                    Placement::Favorites { space } | Placement::Space { space, .. } => space,
+                    Placement::Mini { .. } => return,
+                };
+                if !self.item_in_scope(id, profile, space) {
+                    return;
+                }
                 projection.tab_ids.insert(id);
                 projection
                     .tabs
@@ -412,9 +422,15 @@ impl Shell {
         {
             self.project_blocker_status();
         }
-        let profile = self.profile_of_item(id);
+        let Some(window) = self.windows.focused() else {
+            return;
+        };
+        if !self.item_in_scope(id, window.profile, window.space) {
+            self.project_items();
+            return;
+        }
         if let Some(tab) = self.items.tab(id) {
-            let projection = self.generic_tab_view(id, tab, profile);
+            let projection = self.generic_tab_view(id, tab, Some(window.profile));
             self.record_tab_projection_revision(id, &projection.projection_revision);
             self.publish_icons();
             (self.emit)(Projection::Tab(projection));
@@ -457,6 +473,25 @@ impl Shell {
         profile: Option<ProfileId>,
     ) -> TabView {
         let mut view = self.presentation_tab_view(id, tab, self.tab_icon(id, tab, profile));
+        if self.presentation.restoring.contains(&id)
+            && view.availability.is_none()
+            && view.failure.is_none()
+        {
+            let preview = self
+                .windows
+                .focused()
+                .filter(|w| w.active == Some(id) && Some(w.profile) == profile)
+                .and_then(|w| {
+                    self.tab_previews.url(
+                        w.id,
+                        id,
+                        view.url.as_deref(),
+                        self.tab_preview_navigation(id),
+                    )
+                })
+                .map(|url| url.replacen("localhost/", "localhost/restore/", 1));
+            view.availability = Some(zephium_ipc::TabAvailability::Restoring { preview });
+        }
         if self
             .presentation
             .deferred_first_content_layout
@@ -509,6 +544,12 @@ impl Shell {
     ) -> TabView {
         let mut view = tab_view(id, tab, icon, self.next_projection_revision());
         view.zoom = self.zoom_view(id, tab);
+        view.home = self.is_home_tab(id);
+        view.search = self.home_tab_search(id);
+        view.desk_id = self
+            .windows
+            .focused()
+            .and_then(|window| self.desk_sidebar_membership(window, id));
         view.audio = (tab.audio.muted || tab.audio.shown()).then(|| zephium_ipc::TabAudioView {
             muted: tab.audio.muted,
             can_mute: self.engine.can_mute(),
@@ -874,5 +915,8 @@ fn tab_view(
         ),
         zoom: None,
         audio: None,
+        home: false,
+        search: None,
+        desk_id: None,
     }
 }

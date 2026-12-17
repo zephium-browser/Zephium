@@ -86,7 +86,7 @@ impl PublicReadWorkInvocation {
     }
 
     /// A browser search's results page, read by Rust with no model call
-    /// and nothing pressed.
+    /// after any code-owned consent refusal.
     #[cfg(feature = "durable-runtime")]
     pub(crate) fn with_results_page(
         self,

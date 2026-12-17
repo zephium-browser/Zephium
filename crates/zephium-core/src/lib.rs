@@ -13,6 +13,8 @@ pub mod export;
 pub mod extension_data;
 pub mod extensions;
 pub mod geometry;
+/// Searches asked from Home and where the pages opened from them came from.
+pub mod home;
 pub mod http_auth;
 pub mod icon;
 pub mod ids;
@@ -28,6 +30,7 @@ pub mod navigation;
 pub mod notes;
 pub mod permissions;
 pub mod ports;
+pub mod product;
 pub mod profiles;
 pub mod proxy;
 pub mod runtime_security;
@@ -52,3 +55,11 @@ pub mod theme;
 
 /// Durable user-authored resources shared by Browse and Work.
 pub mod resources;
+
+pub mod areas;
+pub mod automations;
+pub mod capture;
+pub mod github;
+pub mod inbox;
+pub mod projects;
+pub mod tasks;

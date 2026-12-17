@@ -618,7 +618,7 @@
 "y": 568
 },
 "k": 45,
-"m": "https://avatars.slack-edge.com/2026-02-18/10535141103446_0ece1ca02364d378cddd_36.png",
+"m": "https://images.example.com/avatars/one.png",
 "n": "Google Calendar, opens in app marketplace",
 "p": 43,
 "r": "image"
@@ -672,7 +672,7 @@
 "y": 596
 },
 "k": 49,
-"m": "https://avatars.slack-edge.com/2020-10-15/1431340572002_5b33ac427113b206abee_36.png",
+"m": "https://images.example.com/avatars/two.png",
 "n": "Google Drive, opens in app marketplace",
 "p": 47,
 "r": "image"
@@ -1157,7 +1157,7 @@
 "k": 87,
 "p": 53,
 "r": "list_item",
-"t": "Person A 8:55 AM joined #general."
+"t": "Person A 9:00 AM joined #general."
 },
 {
 "b": {
@@ -1191,11 +1191,11 @@
 "y": 409
 },
 "k": 90,
-"n": "Sep 26th at 8:55:31 AM",
+"n": "Jan 1st at 9:00:00 AM",
 "o": 9,
 "p": 87,
 "r": "link",
-"u": "https://acme.slack.com/archives/C01GENERAL0/p1790405731104239"
+"u": "https://chat.example.com/archives/C01GENERAL0/p1893459600000001"
 },
 {
 "b": {
@@ -1242,7 +1242,7 @@
 "k": 94,
 "p": 53,
 "r": "list_item",
-"t": "Person A 3:06 PM Message text one"
+"t": "Person A 10:20 AM Message text one"
 },
 {
 "b": {
@@ -1276,11 +1276,11 @@
 "y": 511
 },
 "k": 97,
-"n": "Today at 3:06:44 PM",
+"n": "Today at 10:20:00 AM",
 "o": 9,
 "p": 94,
 "r": "link",
-"u": "https://acme.slack.com/archives/C01GENERAL0/p1790773604112819"
+"u": "https://chat.example.com/archives/C01GENERAL0/p1893546000000002"
 },
 {
 "b": {
@@ -1292,7 +1292,7 @@
 "k": 98,
 "p": 53,
 "r": "list_item",
-"t": "3:06 Message text two"
+"t": "10:20 Message text two"
 },
 {
 "b": {
@@ -1313,11 +1313,11 @@
 "y": 564
 },
 "k": 100,
-"n": "Today at 3:06:44 PM",
+"n": "Today at 10:20:00 AM",
 "o": 9,
 "p": 98,
 "r": "link",
-"u": "https://acme.slack.com/archives/C01GENERAL0/p1790773604330839"
+"u": "https://chat.example.com/archives/C01GENERAL0/p1893546000000003"
 },
 {
 "b": {

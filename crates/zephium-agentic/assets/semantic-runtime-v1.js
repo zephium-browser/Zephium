@@ -4,7 +4,7 @@
   const GLOBAL_NAME = "__zephiumSemanticRuntimeV1";
   const PROTOCOL_VERSION = 1;
   const WIRE_VERSION = 1;
-  const MAX_REQUEST_BYTES = 17707;
+  const MAX_REQUEST_BYTES = 17716;
   const MAX_SAFE_INTEGER = 9007199254740991;
   const MAX_NODES = 512;
   const MAX_TEXT_BYTES = 131072;
@@ -73,16 +73,15 @@
 
   const apply = (callable, receiver, argumentsList) =>
     reflectApply(callable, receiver, argumentsList);
-  const getter = (prototype, name) => {
+  const accessor = (prototype, name, kind) => {
     if (typeof prototype !== "object" || prototype === null) return null;
-    const descriptor = objectGetOwnPropertyDescriptor(prototype, name);
-    return descriptor && typeof descriptor.get === "function" ? descriptor.get : null;
+    const method = objectGetOwnPropertyDescriptor(prototype, name)?.[kind];
+    return typeof method === "function" ? method : null;
   };
-  const setter = (prototype, name) => {
-    if (typeof prototype !== "object" || prototype === null) return null;
-    const descriptor = objectGetOwnPropertyDescriptor(prototype, name);
-    return descriptor && typeof descriptor.set === "function" ? descriptor.set : null;
-  };
+  const getter = (prototype, name) => accessor(prototype, name, "get");
+  const setter = (prototype, name) => accessor(prototype, name, "set");
+  const nativeGetter = (constructor, name) =>
+    getter(typeof constructor === "function" ? constructor.prototype : null, name);
   const read = (accessor, receiver) =>
     accessor === null ? undefined : apply(accessor, receiver, []);
   const write = (accessor, receiver, value) =>
@@ -110,8 +109,7 @@
   const fixedScrollIntoView = Element.prototype.scrollIntoView;
   const documentActiveGetter = getter(Document.prototype, "activeElement");
   const documentReadyStateGetter = getter(Document.prototype, "readyState");
-  const shadowActiveGetter =
-    typeof ShadowRoot === "function" ? getter(ShadowRoot.prototype, "activeElement") : null;
+  const shadowActiveGetter = nativeGetter(globalThis.ShadowRoot, "activeElement");
   const nodeListLengthGetter = getter(NodeList.prototype, "length");
   const nodeListItem = NodeList.prototype.item;
   const getAttribute = Element.prototype.getAttribute;
@@ -138,8 +136,8 @@
   const rangeCollapse = typeof Range === "function" ? Range.prototype.collapse : null;
   const selectionRemoveAllRanges = typeof Selection === "function" ? Selection.prototype.removeAllRanges : null;
   const selectionAddRange = typeof Selection === "function" ? Selection.prototype.addRange : null;
-  const selectionAnchorGetter = typeof Selection === "function" ? getter(Selection.prototype,"anchorNode") : null;
-  const selectionFocusGetter = typeof Selection === "function" ? getter(Selection.prototype,"focusNode") : null;
+  const selectionAnchorGetter = nativeGetter(globalThis.Selection, "anchorNode");
+  const selectionFocusGetter = nativeGetter(globalThis.Selection, "focusNode");
   const eventTargetGetter = getter(Event.prototype,"target");
   const eventComposedPath = Event.prototype.composedPath;
   const eventStopImmediatePropagation = Event.prototype.stopImmediatePropagation;
@@ -164,7 +162,6 @@
   const inputStepUp = HTMLInputElement.prototype.stepUp;
   const inputStepDown = HTMLInputElement.prototype.stepDown;
   const textareaValueSetter = setter(HTMLTextAreaElement.prototype, "value");
-  const nodeTextSetter = setter(Node.prototype, "textContent");
   const nodeTextGetter = getter(Node.prototype, "textContent");
   const editableGetter = getter(HTMLElement.prototype, "isContentEditable");
   const promiseResolve = Promise.resolve;
@@ -172,23 +169,21 @@
   const weakMapGet = WeakMap.prototype.get;
   const weakMapSet = WeakMap.prototype.set;
 
-  const inputValueGetter =
-    typeof HTMLInputElement === "function" ? getter(HTMLInputElement.prototype, "value") : null;
-  const anchorHrefGetter =
-    typeof HTMLAnchorElement === "function" ? getter(HTMLAnchorElement.prototype, "href") : null;
-  const imageCompleteGetter = typeof HTMLImageElement === "function" ? getter(HTMLImageElement.prototype, "complete") : null;
-  const imageNaturalWidthGetter = typeof HTMLImageElement === "function" ? getter(HTMLImageElement.prototype, "naturalWidth") : null;
-  const videoPosterGetter = typeof HTMLVideoElement === "function" ? getter(HTMLVideoElement.prototype, "poster") : null;
-  const imageCurrentSrcGetter = typeof HTMLImageElement === "function" ? getter(HTMLImageElement.prototype, "currentSrc") : null;
-  const imageSrcGetter = typeof HTMLImageElement === "function" ? getter(HTMLImageElement.prototype, "src") : null;
-  const titleTextGetter = typeof HTMLTitleElement === "function" ? getter(HTMLTitleElement.prototype, "text") : null;
-  const scriptTextGetter = typeof HTMLScriptElement === "function" ? getter(HTMLScriptElement.prototype, "text") : null;
-  const detailsOpenGetter = typeof HTMLDetailsElement === "function" ? getter(HTMLDetailsElement.prototype, "open") : null;
-  const buttonTypeGetter = typeof HTMLButtonElement === "function" ? getter(HTMLButtonElement.prototype, "type") : null;
-  const buttonFormGetter = typeof HTMLButtonElement === "function" ? getter(HTMLButtonElement.prototype, "form") : null;
+  const inputValueGetter = nativeGetter(globalThis.HTMLInputElement, "value");
+  const anchorHrefGetter = nativeGetter(globalThis.HTMLAnchorElement, "href");
+  const imageCompleteGetter = nativeGetter(globalThis.HTMLImageElement, "complete");
+  const imageNaturalWidthGetter = nativeGetter(globalThis.HTMLImageElement, "naturalWidth");
+  const videoPosterGetter = nativeGetter(globalThis.HTMLVideoElement, "poster");
+  const imageCurrentSrcGetter = nativeGetter(globalThis.HTMLImageElement, "currentSrc");
+  const imageSrcGetter = nativeGetter(globalThis.HTMLImageElement, "src");
+  const titleTextGetter = nativeGetter(globalThis.HTMLTitleElement, "text");
+  const scriptTextGetter = nativeGetter(globalThis.HTMLScriptElement, "text");
+  const detailsOpenGetter = nativeGetter(globalThis.HTMLDetailsElement, "open");
+  const buttonTypeGetter = nativeGetter(globalThis.HTMLButtonElement, "type");
+  const buttonFormGetter = nativeGetter(globalThis.HTMLButtonElement, "form");
   const inputTypeGetter = getter(HTMLInputElement.prototype, "type");
   const inputFormGetter = getter(HTMLInputElement.prototype, "form");
-  const textareaFormGetter = typeof HTMLTextAreaElement === "function" ? getter(HTMLTextAreaElement.prototype, "form") : null;
+  const textareaFormGetter = nativeGetter(globalThis.HTMLTextAreaElement, "form");
   const formProto = typeof HTMLFormElement === "function" ? HTMLFormElement.prototype : null;
   const formMethodGetter = getter(formProto, "method");
   const formActionGetter = getter(formProto, "action");
@@ -201,38 +196,20 @@
   const collectionItem = collectionProto && collectionProto.item;
   const workLocation = globalThis.location;
   const locationOriginGetter = getter(workLocation, "origin");
-  const inputCheckedGetter =
-    typeof HTMLInputElement === "function" ? getter(HTMLInputElement.prototype, "checked") : null;
-  const inputLabelsGetter =
-    typeof HTMLInputElement === "function" ? getter(HTMLInputElement.prototype, "labels") : null;
-  const textareaValueGetter =
-    typeof HTMLTextAreaElement === "function"
-      ? getter(HTMLTextAreaElement.prototype, "value")
-      : null;
-  const textareaLabelsGetter =
-    typeof HTMLTextAreaElement === "function"
-      ? getter(HTMLTextAreaElement.prototype, "labels")
-      : null;
-  const selectIndexGetter =
-    typeof HTMLSelectElement === "function"
-      ? getter(HTMLSelectElement.prototype, "selectedIndex")
-      : null;
+  const inputCheckedGetter = nativeGetter(globalThis.HTMLInputElement, "checked");
+  const inputLabelsGetter = nativeGetter(globalThis.HTMLInputElement, "labels");
+  const textareaValueGetter = nativeGetter(globalThis.HTMLTextAreaElement, "value");
+  const textareaLabelsGetter = nativeGetter(globalThis.HTMLTextAreaElement, "labels");
+  const selectIndexGetter = nativeGetter(globalThis.HTMLSelectElement, "selectedIndex");
   const selectIndexSetter =
     typeof HTMLSelectElement === "function"
       ? setter(HTMLSelectElement.prototype, "selectedIndex")
       : null;
-  const selectLabelsGetter =
-    typeof HTMLSelectElement === "function" ? getter(HTMLSelectElement.prototype, "labels") : null;
-  const optionIndexGetter =
-    typeof HTMLOptionElement === "function" ? getter(HTMLOptionElement.prototype, "index") : null;
-  const optionLabelGetter =
-    typeof HTMLOptionElement === "function" ? getter(HTMLOptionElement.prototype, "label") : null;
-  const optionSelectedGetter =
-    typeof HTMLOptionElement === "function"
-      ? getter(HTMLOptionElement.prototype, "selected")
-      : null;
-  const shadowHostGetter =
-    typeof ShadowRoot === "function" ? getter(ShadowRoot.prototype, "host") : null;
+  const selectLabelsGetter = nativeGetter(globalThis.HTMLSelectElement, "labels");
+  const optionIndexGetter = nativeGetter(globalThis.HTMLOptionElement, "index");
+  const optionLabelGetter = nativeGetter(globalThis.HTMLOptionElement, "label");
+  const optionSelectedGetter = nativeGetter(globalThis.HTMLOptionElement, "selected");
+  const shadowHostGetter = nativeGetter(globalThis.ShadowRoot, "host");
 
   const approvalCrypto = globalThis.crypto;
   const approvalRandom = approvalCrypto && approvalCrypto.getRandomValues;
@@ -429,7 +406,7 @@
     } else if (objectHasOwn(request, "sc")) return null;
     if (objectHasOwn(request, "u")) actionKeys.push("u");
     if (objectHasOwn(request, "q")) {
-      if (!numberIsSafeInteger(request.q) || request.q < 1 || request.q > 5000 || request.k === "scroll") return null;
+      if (!numberIsSafeInteger(request.q) || request.q < 1 || request.q > 1500) return null;
       actionKeys.push("q");
     }
     if (request.k === "press") {
@@ -1032,6 +1009,36 @@
     return false;
   }
 
+  const tagRoles = objectFreeze({
+    fieldset: "group", details: "group", figure: "group", article: "document",
+    p: "paragraph", pre: "paragraph", blockquote: "paragraph", dt: "paragraph", dd: "paragraph",
+    button: "button", summary: "button", textarea: "textbox", option: "option", dialog: "dialog",
+    ul: "list", ol: "list", menu: "list", li: "list_item", table: "table", tr: "row",
+    th: "cell_header", td: "cell", progress: "progress", meter: "progress", output: "status"
+  });
+  const inputRoles = objectFreeze({
+    button: "button", submit: "button", reset: "button", image: "button", checkbox: "checkbox",
+    radio: "radio", range: "slider", number: "spinbutton", search: "searchbox"
+  });
+  const bookingFields = objectFreeze({
+    "price-and-discounted-price": "Displayed price",
+    "price-for-x-nights": "Stay duration",
+    "review-score": "Guest review score",
+    "address": "Property area",
+    "property-type": "Property type"
+  });
+
+  const amazon = /^https:\/\/(?:[a-z0-9-]+\.)*amazon\.com$/.test(read(locationOriginGetter, workLocation));
+  function productOfferLabel(node) {
+    for (let depth = 0; depth < 10 && node && nodeType(node) === 1; depth++) {
+      const id = attribute(node, "id", 96);
+      if (id === "corePrice_feature_div" || id === "corePriceDisplay_desktop_feature_div" || id === "priceblock_ourprice") return "Product offer";
+      if (id === "olp_feature_div" || id === "moreBuyingChoices_feature_div" || id === "aod-offer-price") return "Other seller offer";
+      node = read(nodeParentGetter, node);
+    }
+    return null;
+  }
+
   function classify(node) {
     if (node === document) return { role: "document", tag: "#document", inputType: "" };
     if (nodeType(node) !== 1) return null;
@@ -1052,16 +1059,29 @@
     const editableWitness = editable ? { context: null, empty: true } : null;
     const editableSupport = editable ? editableHostSupport(node, editableStructure, editableWitness) : 2;
     const plainTextEditable = editableSupport === 1;
-    // A rich editor (Slack's composer, ProseMirror, Notion's blocks) keeps
-    // its text in paragraphs; it is filled through the browser's own editing.
+    // Rich editors keep their editable text in paragraphs.
     const richText = editable && editableSupport === 7 && richTextShape(node);
     const explicit = explicitRole(node);
+    if (!editable && ["div", "span", "article", "li", "img"].includes(tag) &&
+        (explicit === null || ["group", "list_item", "paragraph", "document"].includes(explicit.role))) {
+      const lodging = tag !== "img" && has(node, "itemscope") &&
+        /^https?:\/\/schema\.org\/(Hotel|LodgingBusiness|VacationRental)$/.test(attribute(node, "itemtype", 96));
+      const field = attribute(node, "data-testid", 64);
+      const booking = field && /^https:\/\/(?:[a-z0-9-]+\.)*booking\.com$/.test(read(locationOriginGetter, workLocation));
+      if (lodging || (booking && field === "property-card" && tag !== "img"))
+        return { role: "list_item", tag, inputType, cardLabel: "Property card", noOperations: true };
+      if (booking && tag === "img" && field === "image")
+        return { role: "image", tag, inputType, cardLabel: "Property photo" };
+      if (booking && tag !== "img" && objectHasOwn(bookingFields, field))
+        return { role: "paragraph", tag, inputType, cardLabel: bookingFields[field], cardValue: true, noOperations: true };
+    }
+    const editor = { contentEditable: editable, plainTextEditable, richText, editableSupport, editableStructure, editableEmpty: editableWitness && editableWitness.empty, editingContext: editableWitness && editableWitness.context };
     if (explicit !== null) {
       if (explicit.suppressed === true) return isRenderedPhoto(node, tag) ? { role: "image", tag, inputType } : null;
-      return { role: explicit.role, landmark: explicit.landmark, tag, inputType, contentEditable: editable, plainTextEditable, richText, editableSupport, editableStructure, editableEmpty: editableWitness && editableWitness.empty, editingContext: editableWitness && editableWitness.context };
+      return { role: explicit.role, landmark: explicit.landmark, tag, inputType, ...editor };
     }
 
-    if (editable) return { role: "textbox", tag, inputType, contentEditable: true, plainTextEditable, richText, editableSupport, editableStructure, editableEmpty: editableWitness.empty, editingContext: editableWitness.context };
+    if (editable) return { role: "textbox", tag, inputType, ...editor };
 
     // Some focus-managed widgets omit a role but declare enabled/disabled state.
     if (["div","span"].includes(tag) && ["0","-1"].includes(attribute(node,"tabindex",8)) &&
@@ -1071,7 +1091,14 @@
       return { role: "image", tag, inputType, mediaKind: "background" };
     }
     const moneyText=(tag==="div" || tag==="span")?shownMoneyText(node):null;
-    if(moneyText!==null && !pointerTextControl(node))return {role:"paragraph",tag,inputType,moneyText,noOperations:true};
+    if (amazon && (tag === "div" || tag === "span")) {
+      const id = attribute(node, "id", 96);
+      const label = id === "productTitle" ? "Product title" :
+        id === "olp_feature_div" ? "Other seller offer" :
+        ["availability", "mir-layout-DELIVERY_BLOCK-slot-DELIVERY_MESSAGE", "deliveryBlockMessage"].includes(id) ? "Product availability" : null;
+      if (label) return {role:"paragraph",tag,inputType,cardLabel:label,cardValue:true,noOperations:true};
+    }
+    if(moneyText!==null && !pointerTextControl(node))return {role:"paragraph",tag,inputType,moneyText,cardLabel:amazon ? productOfferLabel(node) : null,noOperations:true};
     if ((tag === "div" || tag === "span") && genericTextDescriptor(node,tag,inputType)!==null && pointerTextControl(node)) {
       return {role:"button",tag,inputType,pointerText:true};
     }
@@ -1079,13 +1106,8 @@
     if (["video", "canvas", "svg"].includes(tag) && isRenderedPhoto(node, tag)) {
       return { role: "image", tag, inputType, mediaKind: tag === "video" ? "poster" : tag };
     }
-    if (tag === "html" || tag === "body" || tag === "div" || tag === "fieldset" || tag === "details") {
-      return tag === "fieldset" || tag === "details"
-        ? { role: "group", tag, inputType }
-        : genericTextDescriptor(node, tag, inputType);
-    }
-    if (tag === "figure" || tag === "form" && !hasAuthorName(node)) return { role: "group", tag, inputType };
-    if (tag === "article") return { role: "document", tag, inputType };
+    if (objectHasOwn(tagRoles, tag)) return { role: tagRoles[tag], tag, inputType };
+    if (tag === "form" && !hasAuthorName(node)) return { role: "group", tag, inputType };
     if (tag === "main" || tag === "nav" || tag === "header" || tag === "footer" || tag === "aside") {
       const landmark = { main: "main", nav: "navigation", header: "banner", footer: "contentinfo", aside: "complementary" }[tag];
       return { role: "landmark", landmark, tag, inputType };
@@ -1096,39 +1118,18 @@
     if (/^h[1-6]$/.test(tag)) {
       return { role: "heading", tag, inputType, level: Number(tag[1]) };
     }
-    if (tag === "p" || tag === "pre" || tag === "blockquote" || tag === "dt" || tag === "dd") {
-      return { role: "paragraph", tag, inputType };
-    }
     if (tag === "a" && attribute(node, "href", 1) !== null) {
       return { role: "link", tag, inputType };
     }
-    if (tag === "button" || tag === "summary") return { role: "button", tag, inputType };
     if (tag === "input") {
-      if (["button", "submit", "reset", "image"].includes(inputType)) {
-        return { role: "button", tag, inputType };
-      }
-      if (inputType === "checkbox") return { role: "checkbox", tag, inputType };
-      if (inputType === "radio") return { role: "radio", tag, inputType };
-      if (inputType === "range") return { role: "slider", tag, inputType };
-      if (inputType === "number") return { role: "spinbutton", tag, inputType };
-      if (inputType === "search") return { role: "searchbox", tag, inputType };
       if (inputType === "file") return { role: "button", tag, inputType, noOperations: true };
-      return { role: "textbox", tag, inputType };
+      return { role: objectHasOwn(inputRoles, inputType) ? inputRoles[inputType] : "textbox", tag, inputType };
     }
-    if (tag === "textarea") return { role: "textbox", tag, inputType };
     if (tag === "select") {
       const multiple = has(node, "multiple");
       const size = Number(attribute(node, "size", 16) || "0");
       return { role: multiple || size > 1 ? "listbox" : "combobox", tag, inputType };
     }
-    if (tag === "option") return { role: "option", tag, inputType };
-    if (tag === "dialog") return { role: "dialog", tag, inputType };
-    if (tag === "ul" || tag === "ol" || tag === "menu") return { role: "list", tag, inputType };
-    if (tag === "li") return { role: "list_item", tag, inputType };
-    if (tag === "table") return { role: "table", tag, inputType };
-    if (tag === "tr") return { role: "row", tag, inputType };
-    if (tag === "th") return { role: "cell_header", tag, inputType };
-    if (tag === "td") return { role: "cell", tag, inputType };
     if (tag === "img" && (attribute(node, "alt", 1) !== null || isRenderedPhoto(node, tag))) {
       return { role: "image", tag, inputType };
     }
@@ -1139,8 +1140,6 @@
       const facts = structuredFacts(node);
       if (facts !== null) return { role: "paragraph", tag, inputType, pageFacts: facts, headMeta: true, noOperations: true };
     }
-    if (tag === "progress" || tag === "meter") return { role: "progress", tag, inputType };
-    if (tag === "output") return { role: "status", tag, inputType };
     return genericTextDescriptor(node, tag, inputType);
   }
 
@@ -1162,35 +1161,80 @@
     );
   }
 
-  // A price can split integer and fractional parts into spans,
-  // hiding one from accessibility. Read the bounded inline unit atomically.
-  function shownMoneyText(element) {
-    const pending=[element];let text="",count=0;
-    while(pending.length) {
-      if(++count>16)return null;
-      const node=pending.pop(),type=nodeType(node);
-      if(type===3) {const raw=read(characterDataGetter,node);if(typeof raw!=="string" || text.length+raw.length>64 || /\d$/u.test(text) && /^\d/u.test(raw))return null;text+=raw;continue;}
-      if(type!==1 || !["div","span","b","strong","i","em","small","sup","sub"].includes(tagName(node)) ||
-          has(node,"hidden") || has(node,"inert") || has(node,"contenteditable") || explicitRole(node)!==null || !styleIsVisible(node))return null;
-      const children=childNodes(node),length=listLength(children);if(length+pending.length>16)return null;
-      for(let index=length-1;index>=0;index--)pending.push(listItem(children,index));
+  function moneyAmount(text) {
+    return FIGURE_TEXT.test(text) && CURRENCY_TEXT.test(text) &&
+      /^[\s\d.,'\u2019+\u2212()\-]+$/u.test(text.replace(CURRENCY_TEXT, ""));
+  }
+
+  function earlierPrice(element) {
+    for (let depth = 0; depth < 8 && element && nodeType(element) === 1; depth++) {
+      if (["del", "s", "strike"].includes(tagName(element)) || attribute(element, "data-a-strike", 8) === "true" ||
+          apply(getComputedStyleFixed, globalThis, [element]).textDecorationLine?.includes("line-through")) return true;
+      element = read(nodeParentGetter, element);
     }
-    const rect=elementRect(element);
-    return rect!==null && rect.width>4 && rect.height>4 && FIGURE_TEXT.test(text) && CURRENCY_TEXT.test(text) &&
-      /^[\s\d.,'\u2019+\u2212()\-]+$/u.test(text.replace(CURRENCY_TEXT,"")) ? text : null;
+    return false;
+  }
+
+  function shownMoneyText(element) {
+    const pending = [element];
+    let text = "", full = null, fractionAt = -1, count = 0;
+    while (pending.length) {
+      if (++count > 24) return null;
+      const node = pending.pop();
+      if (nodeType(node) === 3) {
+        const raw = read(characterDataGetter, node);
+        if (typeof raw !== "string" || raw.length > 64) return null;
+        if (!raw.trim()) continue;
+        if (text.length + raw.length > 64 || /\d$/u.test(text) && /^\d/u.test(raw)) return null;
+        text += raw;
+        continue;
+      }
+      if (nodeType(node) !== 1 || !["div","span","b","strong","i","em","small","sup","sub"].includes(tagName(node)) ||
+          has(node, "hidden") || has(node, "inert") || has(node, "contenteditable") || explicitRole(node) !== null) return null;
+      const classes = (attribute(node, "class", 256) || "").split(/\s+/u);
+      if (node !== element && classes.includes("a-price")) return null;
+      const children = childNodes(node), length = listLength(children);
+      if (classes.includes("a-price-decimal") || classes.includes("a-offscreen")) {
+        if (length !== 1 || nodeType(listItem(children, 0)) !== 3) return null;
+        const raw = read(characterDataGetter, listItem(children, 0));
+        if (typeof raw !== "string" || raw.length > 64) return null;
+        if (classes.includes("a-price-decimal")) {
+          if (!/^[.,]$/u.test(raw)) return null;
+          text += raw;
+        } else {
+          if (full !== null) return null;
+          if (styleIsVisible(node) && moneyAmount(raw)) full = raw;
+        }
+        continue;
+      }
+      if (!styleIsVisible(node) || length + pending.length > 24) return null;
+      if (classes.includes("a-price-fraction") && /\d$/u.test(text)) {
+        fractionAt = text.length;
+        text += ".";
+      }
+      for (let i = length - 1; i >= 0; i--) pending.push(listItem(children, i));
+    }
+    if (!moneyAmount(text)) return null;
+    const rect = elementRect(element);
+    if (!rect || rect.width <= 4 || rect.height <= 4) return null;
+    // The accessible duplicate can supply punctuation only for this same displayed amount.
+    if (full !== null) {
+      const shown = text.trim();
+      const localized = fractionAt < 0 ? shown : (text.slice(0, fractionAt) + "," + text.slice(fractionAt + 1)).trim();
+      if (full.trim() === shown || full.trim() === localized) text = full;
+    }
+    return earlierPrice(element) ? "Earlier price: " + text : text;
   }
   function isShownPrice(element, tag) {
     return tag!=="svg" && tag!=="img" && shownMoneyText(element)!==null;
   }
 
-  // The page's own picture (og:image) is the one image every product or
-  // listing page names for itself; it is projected as a document-level image.
+  // Project og:image as the document image.
   function isPageImageMeta(element, tag) {
     return tag === "meta" && lower(attribute(element, "property", 32) || "") === "og:image";
   }
 
-  // The page's canonical address (rel=canonical or og:url), projected as one
-  // document-level link without operations; it names the page, not a target.
+  // Canonical page metadata is a document link with no operations.
   function isPageAddressMeta(element, tag) {
     return (tag === "link" && lower(attribute(element, "rel", 32) || "") === "canonical") ||
       (tag === "meta" && lower(attribute(element, "property", 32) || "") === "og:url");
@@ -1210,16 +1254,14 @@
     if (value !== null && typeof value === "object") value = value.url || value.contentUrl || value.name || value.value;
     return typeof value === "number" ? "" + value : typeof value === "string" ? apply(stringSlice, apply(stringTrim, value, []), [0, limit]) : "";
   }
-  // One item as "type: name | key: value ...", items joined by " ;; ": its offer, rating, brand and
-  // the plain properties it states (piece count, age range, sku), then its
-  // picture and address when there is room.
+  // Keep each named offer, its facts, picture and address in one item.
   function factPairs(item, type) {
     const offer = (arrayIsArray(item.offers) ? item.offers[0] : item.offers) || {};
     const rating = item.aggregateRating || {};
     const pairs = [];
     const add = (key, value) => { if (value !== "" && value !== "N/A" && pairs.length < 14) pairs.push(key + ": " + value); };
     const price = fact(offer.price || offer.lowPrice, 24);
-    if (price !== "") add("price", apply(stringTrim, price + " " + fact(offer.priceCurrency, 8), []));
+    if (price !== "") add("price", apply(stringTrim, (amazon && !offer.price && offer.lowPrice ? "from " : "") + price + " " + fact(offer.priceCurrency, 8), []));
     if (fact(rating.ratingValue, 8) !== "") add("rating", fact(rating.ratingValue, 8) + (fact(rating.reviewCount || rating.ratingCount, 12) !== "" ? " (" + fact(rating.reviewCount || rating.ratingCount, 12) + ")" : ""));
     add("brand", fact(item.brand, 60));
     const availability = fact(offer.availability, 80);
@@ -1266,8 +1308,7 @@
     return lines.length === 0 || lines[0].length > MAX_FACT_BYTES ? null : lines.join(" ;; ");
   }
 
-  // The page's own title (og:title, or the document <title>), projected as a
-  // document-level text node; null for anything else, including SVG titles.
+  // Project the document title, excluding SVG titles.
   function pageTitleText(element, tag) {
     let text = null;
     try {
@@ -1279,9 +1320,7 @@
     return typeof text === "string" && apply(stringTrim, text, []) !== "" ? text : null;
   }
 
-  // An aria-hidden wrapper around a gallery photo hides it from assistive
-  // tech only because its button carries the label. The photos inside stay
-  // image nodes; everything else in the wrapper stays hidden.
+  // Under an aria-hidden gallery wrapper only rendered photos survive.
   function pushHiddenPhotos(stack, item, state) {
     const node = item.node;
     if (tagName(node) === "img" || has(node, "hidden") || has(node, "inert")) return;
@@ -1310,9 +1349,7 @@
     }
   }
 
-  // A gallery photo is often aria-hidden because the button around it
-  // carries the label; a photo drawn at a real size stays an image node,
-  // while hidden icons and spacers still drop out.
+  // Skip spacers and icons inside gallery buttons.
   function isRenderedPhoto(element, tag) {
     if (!["img", "canvas", "svg"].includes(tag) &&
         !(tag === "video" && attribute(element, "poster", 1) !== null) &&
@@ -1329,7 +1366,6 @@
     } catch (_) { return null; }
   }
 
-  // The label of the button or link an unnamed photo sits in.
   function ancestorLabel(element, state) {
     let current = element;
     for (let depth = 0; depth < 3; depth += 1) {
@@ -1341,13 +1377,11 @@
     return null;
   }
 
-  // A form control the page left unnamed reads by the words beside it, then
-  // its description, then its form name; never by any value.
   const FALLBACK_NAMED_ROLES = ["textbox", "searchbox", "spinbutton", "combobox", "listbox", "checkbox", "radio"];
   const FALLBACK_NAME_BYTES = 64;
   const INLINE_LABEL_TAGS = ["span", "b", "strong", "em", "i", "small", "font"];
 
-  function adjacentLabel(element, following, state) {
+  function adjacentLabel(element, following, state, row) {
     const parent = read(nodeParentGetter, element);
     if (parent === null || nodeType(parent) !== 1) return null;
     const children = read(nodeChildNodesGetter, parent);
@@ -1363,13 +1397,17 @@
       const type = nodeType(node);
       let raw;
       if (type === 3) raw = read(characterDataGetter, node);
-      else if (type === 1 && INLINE_LABEL_TAGS.includes(tagName(node))) raw = flatText(node, state, FALLBACK_NAME_BYTES + 1);
+      else if (row && type === 1 && ["td", "th"].includes(tagName(node)) && !shouldSkipSubtree(node) && !read(editableGetter, node)) {
+        const first = listItem(childNodes(node), 0);
+        if (!first || nodeType(first) !== 3 || !textNodeVisible(first)) continue;
+        raw = read(characterDataGetter, first);
+      } else if (type === 1 && INLINE_LABEL_TAGS.includes(tagName(node))) raw = flatText(node, state, FALLBACK_NAME_BYTES + 1);
       else if (type === 1) return null;
       else continue;
       const text = normalizeText(raw, FALLBACK_NAME_BYTES);
       if (text.truncated) return null;
       if (text.value === "") continue;
-      // Words just after a check box are its own label, not the next field's.
+
       if (!following && index > 0) {
         const before = listItem(children, index - 1);
         if (nodeType(before) === 1 && tagName(before) === "input" &&
@@ -1382,15 +1420,39 @@
     return null;
   }
 
+  function buttonHint(node, state) {
+    for (const key of ["aria-description", "data-icon"]) {
+      const hint = attribute(node, key, FALLBACK_NAME_BYTES + 1);
+      if (hint && hint.length <= FALLBACK_NAME_BYTES) return hint;
+    }
+    const children = childNodes(node);
+    for (let i = 0; i < mathMin(listLength(children), 4); i += 1) {
+      const icon = listItem(children, i);
+      if (nodeType(icon) !== 1) continue;
+      for (const key of ["aria-label", "data-icon", "alt"]) {
+        const hint = attribute(icon, key, FALLBACK_NAME_BYTES + 1);
+        if (hint && hint.length <= FALLBACK_NAME_BYTES) return hint;
+      }
+      const part = listItem(childNodes(icon), 0);
+      if (part && nodeType(part) === 1 && tagName(part) === "use") {
+        const id = attribute(part, "href", 65);
+        if (id && /^#[a-z][\w-]{0,62}$/i.test(id)) return nameWords(id.slice(1));
+      }
+    }
+    const nearby = ancestorLabel(node, state) || adjacentLabel(node, false, state) || adjacentLabel(node, true, state);
+    if (nearby) return nearby;
+    const cell = read(nodeParentGetter, node);
+    if (cell && nodeType(cell) === 1 && ["td", "th"].includes(tagName(cell))) return adjacentLabel(cell, false, state, true) || adjacentLabel(cell, true, state, true);
+    return null;
+  }
+
   function nameWords(raw) {
     const words = apply(stringSplit, raw, [/[\s_\-.[\]]+|(?=[A-Z][a-z])/u]);
     const text = normalizeText(lower(words.join(" ")), FALLBACK_NAME_BYTES);
     return text.truncated || text.value === "" ? null : text.value;
   }
 
-  // An editor's placeholder sits on its host or its empty first block
-  // (ProseMirror, TipTap), or in a placeholder element beside it (Lexical,
-  // Draft.js).
+  // Editors may render their placeholder on the host, a block or a sibling.
   function editorPlaceholder(element, state) {
     let current = element;
     for (let depth = 0; depth < 3 && current !== null; depth += 1) {
@@ -1483,8 +1545,7 @@
     return rect.x + rect.width > 0 && rect.y + rect.height > 0 && rect.x < width && rect.y < height;
   }
 
-  // An anchor inside a narrow column that also holds several checkboxes or
-  // radios: a listing's filter panel, not its results.
+  // A narrow column of choices is a listing filter.
   function facetPanel(anchor, choices) {
     const width = numberIsFinite(Number(globalThis.innerWidth)) ? Number(globalThis.innerWidth) : 0;
     if (width <= 0 || choices.length < 3 || anchor.rect === null || anchor.rect === undefined ||
@@ -1739,7 +1800,6 @@
     }
   }
 
-  // The queued child holding focus goes on top of the stack.
   function focusFirst(stack, from, focused) {
     for (let at = stack.length - 1; at >= from; at -= 1) {
       const child = stack[at].node;
@@ -1750,7 +1810,6 @@
     }
   }
 
-  // A referenced label names its control even when aria-hidden itself.
   function flatText(root, state, limit, referenced) {
     const chunks = [];
     let bytes = 0;
@@ -2181,7 +2240,7 @@
         role === "textbox" || role === "password" || role === "searchbox" ||
         role === "spinbutton" || role === "combobox" || role === "listbox" || role === "option") break;
       if (index !== item.sink && record.sink === "name") appendSink(record, raw, state);
-      if (!proseSeen && record.sink === "text") {
+      if ((!proseSeen || record.cardValue) && record.sink === "text") {
         proseSeen = true;
         if (index !== item.sink) appendSink(record, raw, state);
       }
@@ -2189,28 +2248,29 @@
   }
 
   function recordSink(descriptor, hasName) {
-    if (descriptor.role === "option" && hasName) return "text";
+    const role = descriptor.role;
+    if (role === "option" && hasName) return "text";
     if (
-      descriptor.role === "button" ||
-      descriptor.role === "link" ||
-      descriptor.role === "heading" ||
-      descriptor.role === "checkbox" ||
-      descriptor.role === "radio" ||
-      descriptor.role === "option" ||
-      descriptor.role === "tab" ||
-      descriptor.role === "menu_item" ||
-      descriptor.role === "image"
+      role === "button" ||
+      role === "link" ||
+      role === "heading" ||
+      role === "checkbox" ||
+      role === "radio" ||
+      role === "option" ||
+      role === "tab" ||
+      role === "menu_item" ||
+      role === "image"
     ) {
       return hasName ? null : "name";
     }
-    if (descriptor.contentEditable === true && textFillRole(descriptor.role)) return "value";
+    if (descriptor.contentEditable === true && textFillRole(role)) return "value";
     if (
-      descriptor.role === "paragraph" ||
-      (descriptor.role === "document" && descriptor.tag === "article") ||
-      descriptor.role === "list_item" ||
-      descriptor.role === "cell_header" ||
-      descriptor.role === "cell" ||
-      descriptor.role === "status"
+      role === "paragraph" ||
+      (role === "document" && descriptor.tag === "article") ||
+      role === "list_item" ||
+      role === "cell_header" ||
+      role === "cell" ||
+      role === "status"
     ) {
       return "text";
     }
@@ -2332,15 +2392,15 @@
     }
     if (rect !== null && state.request.b.geo) wire.b = wireRect(rect);
 
-    const record = { wire, sink: null, sinkBytes: 0, sensitivity: "public", element,
+    const record = { wire, sink: null, sinkBytes: 0, sensitivity: "public", element, cardValue: descriptor.cardValue,
       media: descriptor.mediaKind || (descriptor.tag === "article" || descriptor.role === "list_item" ? "record" : null) || (descriptor.role !== "image" ? null : descriptor.pageImage ? "page_image" : descriptor.tag === "img" ? "image" : ["canvas","svg"].includes(descriptor.tag) ? descriptor.tag : descriptor.tag === "video" ? "poster" : "graphic") };
     if (!isDocument) {
       const sensitivity = sensitivityFor(element);
       if (sensitivity !== "public") setSensitivity(record, sensitivity);
-      let name = descriptor.pageImage === true ? "Page image" :
+      let name = descriptor.cardLabel || (descriptor.pageImage === true ? "Page image" :
         descriptor.pageAddress === true ? "Page address" :
         descriptor.pageTitle === true ? "Page title" :
-        typeof descriptor.pageFacts === "string" ? "Page facts" : labelledText(element, descriptor, state);
+        typeof descriptor.pageFacts === "string" ? "Page facts" : labelledText(element, descriptor, state));
       if ((name === null || name === "") && descriptor.role === "image") name = ancestorLabel(element, state);
       else if ((name === null || name === "") && FALLBACK_NAMED_ROLES.includes(descriptor.role)) {
         name = fallbackFieldName(element, descriptor, state);
@@ -2446,19 +2506,13 @@
 
   function traverse(root, state, anchored) {
     const records = [];
-    // Only metadata is queued during the ordinary viewport traversal. Deferred
-    // headings consume spare output capacity afterward, never displacing a
-    // visible control or prose record that appears later in document order.
+    // Defer offscreen headings so visible controls keep priority.
     const headings = [];
-    // So do the main content's records below the fold (a results list's
-    // items, a table's rows, articles, a document's prose),
-    // before the headings: a listing page then shows its records in one
-    // look instead of its header and filters, a reference page its text.
+    // Below the fold, prefer main content and listing rows to headings.
     const deferred = [];
-    // Unmarked product grids still need a bounded scan
-    // defers its content below the fold in document order instead.
+    // Unmarked grids defer below-fold content in document order.
     const loose = [];
-    // Checkboxes and radios the pass met, to tell a filter panel by.
+    // Choices identify filter panels.
     const choices = [];
     let sawMain = false;
     const focused = focusedElements();
@@ -2523,9 +2577,7 @@
           const visibleStyle = descriptor.headMeta === true || styleIsVisible(item.node);
           const rect = visibleStyle ? elementRect(item.node) : null;
           const optionInExpansion = descriptor.role === "option" && anchored;
-          // Closed native options lack geometry. Admit only under a retained
-          // select, never an offscreen/filtered select. Brand-check the parent:
-          // filtering can leave Document here, which rejects Element getters.
+          // Only a retained native select admits its geometry-free options. Brand-check the parent.
           const optionOfAdmittedSelect =
             descriptor.role === "option" &&
             descriptor.tag === "option" &&
@@ -2556,8 +2608,7 @@
                descriptor.role === "paragraph" || (item.main !== true && descriptor.role === "link"))) {
             const into = item.main === true ? deferred : loose;
             if (!into.some(anchor => apply(nodeContains, anchor.element, [item.node]))) {
-              // A filter panel's anchors have their own smaller allowance, so
-              // a long facet list cannot crowd the results out of the list.
+              // Cap facet anchors separately from results.
               const aside = facetPanel({ element: item.node, rect }, choices);
               if (into.filter(anchor => anchor.aside === aside).length <
                   (aside ? MAX_DEFERRED_RECORDS : MAX_DEFERRED_ANCHORS)) {
@@ -2597,8 +2648,7 @@
             const index = addRecord(records, record, state);
             if (index === null) break;
             parent = index;
-            // Structural wrappers and named links retain their enclosing prose
-            // sink; their own labels never replace the visible descendant text.
+            // Named links and structural wrappers keep the enclosing prose sink.
             const inheritsProse = descriptor.role === "link" || descriptor.role === "document" ||
               descriptor.role === "group" || descriptor.role === "landmark" || descriptor.role === "list";
             sink = record.sink !== null ? index :
@@ -2608,10 +2658,7 @@
               if(record.sensitivity==="public")appendVisibleText(records,{sink:null,parent:item.parent,nameAncestors},descriptor.moneyText,state);
               continue;
             }
-            // A region is one structural level, not a full-DOM subtree. Keep
-            // nested regions as current, independently expandable anchors so
-            // an earlier navigation/sidebar cannot consume the parent's prose
-            // budget. Subtree retains explicit recursive semantics.
+            // Region expands one structural level. Nested regions remain independently expandable.
             if (anchored && state.request.s?.k === "region" && item.node !== root &&
                 (descriptor.role === "landmark" || descriptor.role === "document" ||
                  descriptor.role === "list" || descriptor.role === "table")) {
@@ -2638,8 +2685,7 @@
         if (sink === null && focused.size !== 0) focusFirst(stack, from, focused);
       }
     }
-    // A look cut short leaves the records still collecting descendant text
-    // unfinished; every other record it holds was read whole.
+    // Only records still collecting text can be incomplete.
     if (state.stopped) {
       const open = current === null ? stack : [...stack, current];
       const unfinished = new Set();
@@ -2731,6 +2777,13 @@
         addRecord(records, record, state);
       }
       state.request = original;
+    }
+    for (const record of records) {
+      if (state.stopped) break;
+      if (record.wire.r === "button" && !record.wire.n && record.sensitivity === "public" && record.wire.fc !== false) {
+        const hint = buttonHint(record.element, state);
+        if (hint) addName(record, hint, state);
+      }
     }
     return records;
   }
@@ -3212,7 +3265,7 @@
     for (const record of records) encodedNodes.push(apply(jsonStringify, JSON, [record.wire]));
 
     const compose = (status) => {
-      const header = `{"v":${WIRE_VERSION},"i":${request.i},"g":${request.g},"c":"${status}"${dialogSample}${scrollSample}${approvalNonce === null ? "" : `,"ap":"${approvalNonce}"`},"n":[`;
+      const header = `{"v":${WIRE_VERSION},"i":${request.i},"g":${request.g},"c":"${status}"${dialogSample}${scrollSample}${globalThis.__zephiumRecordMediaV1?.navigationStatus?.() ?? ""}${approvalNonce === null ? "" : `,"ap":"${approvalNonce}"`},"n":[`;
       const parts = [];
       let bytes = utf8Length(header, request.b.w + 1) + 2;
       let truncated = false;
@@ -3535,7 +3588,7 @@
     return (
       expected.a === actual.a && expected.r === actual.r && expected.o === actual.o && expected.q === actual.q &&
       expected.n === actual.n && actual.vo === 0 && !actual.vb && actual.vk === 1 &&
-      plainWords(actual.vt) === plainWords(value)
+      actual.vt === value.replace(/\u00a0/g, " ")
     );
   }
 
@@ -3648,7 +3701,7 @@
   function richValue(host, limit) {
     const lines = [""];
     const stack = [{ node: host, depth: 0, index: 0 }];
-    let seen = 0;
+    let seen = 0, chars = 0;
     while (stack.length !== 0) {
       if (seen >= limit) return null;
       const frame = stack[stack.length - 1];
@@ -3664,7 +3717,8 @@
       const kind = nodeType(child);
       if (kind === 3) {
         const text = read(characterDataGetter, child);
-        if (typeof text === "string") lines[lines.length - 1] += text.replace(/\u00a0/g, " ");
+        if ((chars += text.length) > MAX_VALUE_BYTES) return null;
+        lines[lines.length - 1] += text.replace(/\u00a0/g, " ");
       } else if (kind === 1) {
         const tag = tagName(child);
         if (tag === "br") {
@@ -3680,7 +3734,6 @@
     return plainWords(value) === "" ? "" : value;
   }
 
-  // Text as a person reads it, for comparing a rich editor with its input.
   function plainWords(value) {
     return typeof value === "string"
       ? apply(stringTrim, value.replace(/[\s\u00a0]+/g, " "), [])
@@ -3691,8 +3744,6 @@
     return role === "textbox" || role === "searchbox" || role === "combobox";
   }
 
-  // Typed inputs take only a value the browser stores unchanged, so the
-  // exact-value proof holds; any other value is refused before dispatch.
   const FILL_FORMATS = {
     text: /^[^\t\n\r]*$/u, search: /^[^\t\n\r]*$/u, tel: /^[^\t\n\r]*$/u,
     email: /^\S*$/u, url: /^(\S(.*\S)?)?$/u,
@@ -3718,9 +3769,6 @@
     return 0;
   }
 
-  // The browser's own editing replaces a rich editor's text: select the
-  // host's contents and insert, one paragraph at a time, so the editor
-  // takes it through its input events like typed text.
   let cdpPreparing = false;
   let pendingCdpAction = null;
 
@@ -3737,7 +3785,7 @@
 
   function startCdpInputs(request, steps, revalidate, finish, cleanup = () => {}) {
     if (pendingCdpAction !== null || steps.length > 8192 || steps.length === 0) return actionFault("unsupported_interaction");
-    pendingCdpAction = {attempt:request.a,index:0,steps,revalidate,finish,cleanup};
+    pendingCdpAction = {attempt:request.a,index:0,steps,revalidate,finish,cleanup,ceiling:request.k === "fill" ? undefined : request.q};
     return nextCdpAction(request.a, 0, false);
   }
 
@@ -3848,7 +3896,8 @@
       if (index === pending.steps.length) {
         pendingCdpAction = null;
         pending.cleanup();
-        const result = pending.finish();
+        let result = pending.finish();
+        if (pending.ceiling !== undefined) result = settleQuiet(result, pending.ceiling);
         if (typeof result === "string") { busy = false; return result; }
         return apply(promiseThen,result,[(result) => {busy=false;return result;},() => {busy=false;return actionFault("applied_unverified_postcondition");}]);
       }
@@ -3870,7 +3919,8 @@
     busy = true;
     cdpPreparing = true;
     try {
-      const result = runAction(request);
+      let result = runAction(request);
+      if (request.k !== "fill" && request.q !== undefined && !(typeof result === "string" && result.startsWith("P2:"))) result = settleQuiet(result, request.q);
       if (typeof result === "string") {
         if (!result.startsWith("P2:")) busy = false;
         return result;
@@ -3892,8 +3942,7 @@
       const selection = apply(documentGetSelection, document, []);
       const range = apply(documentCreateRange, document, []);
       apply(rangeSelectNodeContents, range, [target]);
-      // Inside the paragraphs, as an editor's own select-all does: replacing
-      // them keeps the first paragraph the editor expects its text in.
+      // Preserve the editor's first paragraph when replacing its contents.
       const children = read(nodeChildNodesGetter, target);
       const first = listLength(children) === 0 ? null : listItem(children, 0);
       const last = listLength(children) === 0 ? null : listItem(children, listLength(children) - 1);
@@ -3974,25 +4023,17 @@
     return "ok";
   }
 
-  // Only runAction's admitted private ref can reach this recipe. There is no
-  // page-world request listener, shared callback, transport marker or token.
   function runFixedFill(target, descriptor, request, finish) {
     const value = request.z;
     const kind = fillControlKind(descriptor, value);
-    // A rich editor has no recorded editing context; it must stay under the
-    // parent it had when the fill was admitted.
     let parentAtAdmission = null;
     try { parentAtAdmission = read(nodeParentGetter, target); } catch (_) { return "unsupported_interaction"; }
-    // The target is still the admitted, writable, non-credential field in the
-    // same editing context; the descriptor check holds only before the write.
     const sameTarget = () => {
       if (resolveKeyAtGeneration(request.t, request.g) !== target ||
           read(nodeConnectedGetter, target) !== true ||
           apply(nodeGetRoot, target, []) !== document) return false;
       const current = classify(target);
       const now = current === null ? 0 : fillControlKind(current, value);
-      // An empty or text-only editor becomes a rich one once its first
-      // paragraph is typed, and that is the same editor.
       if (now === 0 || (kind >= 3 ? now < 3 : now !== kind) ||
           disabledState(target, false) || has(target, "readonly") ||
           lower(attribute(target, "aria-readonly", 16) || "") === "true" ||
@@ -4005,18 +4046,14 @@
       ? read(documentActiveGetter, document) === target &&
         descriptorMatchesFocusedField(request.f, runtimeDescriptor(target, request.g))
       : descriptorMatches(request.f, runtimeDescriptor(target, request.g)));
-    // Contenteditable hosts with an internal text model need native editing.
     if (kind === 3 || kind === 4) {
       if (!validActionText(value)) return "unsupported_interaction";
-      // Before focusing, the whole descriptor must still match; from then on
-      // focus and the typed value change it, so identity, state and label decide.
       const label = attribute(target, "aria-label", 512) || "";
       let checks = 0;
       const sameLabeled = () => sameTarget() && (attribute(target, "aria-label", 512) || "") === label;
       return runRichFill(target, value, () => (checks++ < 1 ? revalidate() : sameLabeled()), sameLabeled, finish, request);
     }
-    const valueSetter = kind === 1 ? inputValueSetter :
-      kind === 2 ? textareaValueSetter : kind === 3 ? nodeTextSetter : null;
+    const valueSetter = kind === 1 ? inputValueSetter : textareaValueSetter;
     if (valueSetter === null || typeof nativeInputEvent !== "function" ||
         typeof htmlElementFocus !== "function" ||
         (descriptor.role === "textbox" && typeof htmlElementBlur !== "function") ||
@@ -4050,22 +4087,20 @@
       if (!revalidate()) return "applied_unverified_beforeinput_revalidation";
     } catch (_) { return "applied_unverified_beforeinput_revalidation"; }
     try {
-      write(valueSetter, target, value);
+      const max = target.maxLength;
+      let length = value.length;
+      if (numberIsSafeInteger(max) && max >= 0 && max < length && (kind === 2 ||
+          ["text", "search", "url", "tel", "email"].includes(descriptor.inputType))) {
+        length = max;
+        if (length && /[\uD800-\uDBFF]/u.test(value[length - 1])) length -= 1;
+      }
+      write(valueSetter, target, value.slice(0, length));
       apply(fixedDispatchEvent, target, [input]);
-      // A person's edit ends in change and leaving the field: forms validate
-      // and save on those. A combobox or search box keeps its suggestions.
       apply(fixedDispatchEvent, target, [new nativeEvent("change", { bubbles: true })]);
       if (descriptor.role === "textbox" && read(documentActiveGetter, document) === target) {
         apply(htmlElementBlur, target, []);
       }
     } catch (_) { return "applied_unverified_mutation"; }
-    try {
-      if (kind === 3) {
-        const current = classify(target);
-        if (current === null || !editingContextMatches(target, request, current.editingContext))
-          return "applied_unverified_postcondition";
-      }
-    } catch (_) { return "applied_unverified_postcondition"; }
     return "ok";
   }
 
@@ -4134,40 +4169,48 @@
     });
   }
 
-  // A page settles once its DOM and its resource loads have been quiet for a
-  // moment, or at the host's ceiling: sockets, polling and animations bound
-  // the wait instead of holding it. Style-only changes are animation.
-  const SETTLE_QUIET_MILLIS = 200;
+  const clockNow = Performance.prototype.now.bind(globalThis.performance);
+  const SETTLE_QUIET_MILLIS = 150;
   function settleQuiet(result, ceiling) {
     if (typeof result !== "string") return apply(promiseThen, result, [(value) => settleQuiet(value, ceiling)]);
-    if (result.startsWith("E") || typeof nativeMutationObserver !== "function") return result;
+    if (result.startsWith("E")) return result;
     return new nativePromise((resolve) => {
-      let quiet = null, done = false, changes = null, loads = null;
-      const finish = () => {
+      const expires = clockNow() + ceiling;
+      let quiet, pulse, last, done = false, changes, loads;
+      const finish = (ready = false) => {
         if (done) return;
         done = true;
-        apply(fixedClearTimeout, globalThis, [quiet]);
-        apply(fixedClearTimeout, globalThis, [cap]);
-        for (const observer of [changes, loads]) try { if (observer !== null) observer.disconnect(); } catch (_) {}
-        resolve(result);
+        for (const timer of [quiet, cap, pulse]) fixedClearTimeout(timer);
+        changes?.disconnect();
+        loads?.disconnect();
+        apply(eventTargetRemoveEventListener, document, ["readystatechange", restart]);
+        resolve(ready && clockNow() <= expires ? result : actionFault("applied_unverified_postcondition"));
+      };
+      const check = () => {
+        if (changes.takeRecords().length || loads.takeRecords().length || (last !== undefined && clockNow() - last >= 50)) restart();
+        else if (read(documentReadyStateGetter, document) === "complete") finish(true);
       };
       const restart = () => {
         if (done) return;
-        apply(fixedClearTimeout, globalThis, [quiet]);
-        quiet = apply(fixedTimeout, globalThis, [finish, SETTLE_QUIET_MILLIS]);
+        fixedClearTimeout(quiet);
+        quiet = fixedTimeout(check, SETTLE_QUIET_MILLIS);
+      };
+      const beat = () => {
+        const now = clockNow();
+        if (now - last >= 50 || now < last) restart();
+        last = now;
+        pulse = fixedTimeout(beat, 25);
       };
       const cap = apply(fixedTimeout, globalThis, [finish, ceiling]);
       try {
-        changes = new nativeMutationObserver((records) => {
-          if (records.some(record => record.type !== "attributes" || record.attributeName !== "style")) restart();
-        });
+        changes = new nativeMutationObserver(restart);
         changes.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
-        if (typeof nativePerformanceObserver === "function") {
-          loads = new nativePerformanceObserver(restart);
-          loads.observe({ type: "resource" });
-        }
+        loads = new nativePerformanceObserver(restart);
+        loads.observe({ entryTypes: ["resource", "longtask"] });
+        if (!nativePerformanceObserver.supportedEntryTypes.includes("longtask")) beat();
+        apply(eventTargetAddEventListener, document, ["readystatechange", restart]);
+        restart();
       } catch (_) {}
-      restart();
     });
   }
 
@@ -4335,14 +4378,9 @@
       return pendingDialogSample === null ? result : finishActionRendering(result, pendingDialogSample.before);
     } else if (request.k === "fill") {
       const nativeFill = cdpPreparing && fillControlKind(descriptor,request.z)>=3;
-      const finishFill = (result) => {
-        if (result !== "ok") {
-          return actionFault(result);
-        }
+      const readBack = () => {
         const finalTarget = resolveKeyAtGeneration(request.t, request.g);
         const finalDescriptor = finalTarget === target ? classify(target) : null;
-        // The captured isolated-world setter has run when the recipe returns ok.
-        // Every later mismatch is indeterminate, never a retryable target fault.
         if (finalDescriptor === null || finalDescriptor.role !== request.r) {
           return actionFault("applied_unverified_postcondition");
         }
@@ -4356,8 +4394,11 @@
           return actionFault("applied_unverified_postcondition");
         }
         const filledDescriptor = runtimeDescriptor(target, request.g);
-        // An editor typed into takes focus, as typing gives it.
         const rich = fillControlKind(finalDescriptor, request.z) >= 3;
+        if (!rich && read(finalDescriptor.tag === "input" ? inputValueGetter : textareaValueGetter, target) !== request.z)
+          return actionFault("fill_value_mismatch");
+        if (rich && filledDescriptor && filledDescriptor.vk === 1 && filledDescriptor.vt !== request.z.replace(/\u00a0/g, " "))
+          return actionFault("fill_value_mismatch");
         if (rich ? !descriptorMatchesRichValue(request.f, filledDescriptor, request.z)
           : !descriptorMatchesFilledValue(request.f, filledDescriptor, request.z)) {
           return actionFault("applied_unverified_postcondition");
@@ -4371,6 +4412,11 @@
           point,
           delta
         );
+      };
+      const finishFill = result => {
+        if (result !== "ok") return actionFault(result);
+        if (request.q === undefined) return readBack();
+        return apply(promiseThen, settleQuiet("ok", request.q), [settled => settled === "ok" ? readBack() : settled]);
       };
       const result = runFixedFill(target, descriptor, request, finishFill);
       if (cdpPreparing && typeof result === "string" && result.startsWith("P2:")) return result;
@@ -4612,6 +4658,7 @@
   }
   function invoke(encoded) {
     if (busy) return fault("busy");
+    if (typeof encoded === "string" && /^J1:[1-9]\d{0,3}$/.test(encoded)) return settleQuiet("J1", mathMin(1500, Number(encoded.slice(3))));
     if (typeof encoded === "string" && ["M1:","V1:","U1:"].includes(encoded.slice(0,3))) return globalThis.__zephiumRecordMediaV1.invoke(encoded, pixelPrivacy);
     if (encoded === "P1:privacy") return pixelPrivacy();
     if (encoded === "P1:public") return pixelPrivacy(true);
@@ -4623,7 +4670,7 @@
       let result;
       try {
         result = runAction(request);
-        if (objectHasOwn(request, "q")) result = settleQuiet(result, request.q);
+        if (request.q !== undefined && request.k !== "fill") result = settleQuiet(result, request.q);
       } catch (_) {
         busy = false;
         return actionFault("internal");
@@ -4686,9 +4733,15 @@
 
       const invoked = invoke(encoded);
       const result = typeof invoked === "string" ? invoked : await invoked;
+      let terminal = result;
       let acknowledgement;
       try {
-        acknowledgement = await apply(post, channel, [`${CHANNEL_RESULT_PREFIX}${result}`]);
+        for (;;) {
+          acknowledgement = await apply(post, channel, [CHANNEL_RESULT_PREFIX + terminal]);
+          if (typeof acknowledgement !== "string" || !acknowledgement.startsWith("J1:")) break;
+          const waited = await invoke(acknowledgement);
+          if (waited !== "J1") terminal = actionFault("applied_unverified_postcondition");
+        }
       } catch (_) {
         return;
       }
@@ -4698,7 +4751,7 @@
     try {
       await apply(post, channel, [CHANNEL_EXHAUSTED]);
     } catch (_) {
-      // Native teardown or document replacement rejects the final notice.
+
     }
   }
 

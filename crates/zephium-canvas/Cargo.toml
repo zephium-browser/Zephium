@@ -1,0 +1,16 @@
+[package]
+name = "zephium-canvas"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+zephium-canvas-model.workspace = true
+gpui.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+[dev-dependencies]
+gpui_platform = { workspace = true, features = ["test-support", "runtime_shaders"] }
+memory-stats = "1"
+anyhow = "1"

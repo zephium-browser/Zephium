@@ -219,6 +219,8 @@ pub struct DecisionRowDiscovery {
     account: AgentContextAccountBinding,
     sources: Vec<ColumnSource>,
     rows: Vec<RowPick>,
+    flight_headings: Vec<SemanticReferenceId>,
+    property_nodes: BTreeSet<SemanticReferenceId>,
     max_items: usize,
 }
 
@@ -292,7 +294,9 @@ impl DecisionRowDiscovery {
                     .filter(|node| {
                         node.role() != SemanticRole::Image
                             && !document_metadata(node)
-                            && copied_text(node).is_some()
+                            && copied_text(node)
+                                .and_then(|text| field.price_source(text))
+                                .is_some()
                     })
                     .map(|node| (node.reference().model_token().to_string(), Value::Null))
                     .collect();
@@ -349,10 +353,19 @@ impl DecisionRowDiscovery {
                         }) {
                             Some(ResolvedDecision::Answer { answer, .. }) => match answer.value() {
                                 AnswerValue::Choice { choice, .. } => {
-                                    let target = SemanticReferenceId::parse(choice)
+                                    match SemanticReferenceId::parse(choice)
                                         .filter(|target| row.subtree.contains(target))
-                                        .ok_or(SemanticExtractionError::SourceInvalid)?;
-                                    Cell::Found(target)
+                                    {
+                                        Some(target) => Cell::Found(target),
+                                        None if !self.projection.columns[column].required() => {
+                                            Cell::Absent
+                                        }
+                                        None => {
+                                            return Err(SemanticExtractionError::SourceInvalid {
+                                                check: SemanticSourceCheck::RowTarget,
+                                            })
+                                        }
+                                    }
                                 }
                                 _ => return Err(SemanticExtractionError::TypeMismatch),
                             },
@@ -431,19 +444,47 @@ impl DecisionRowDiscovery {
                 }
             }
         }
-        let mut all: BTreeSet<_> = targets.iter().flatten().flatten().copied().collect();
+        let mut base: BTreeSet<_> = targets
+            .iter()
+            .flat_map(|row| row.iter().zip(&self.projection.columns))
+            .filter(|(_, field)| !field.is_row_addition())
+            .filter_map(|(target, _)| *target)
+            .collect();
         if let (Some((reference, _)), false) = (facts, from_facts.is_empty()) {
-            all.insert(reference);
+            base.insert(reference);
         }
-        let read = crate::semantic_read::read_located_semantic_observation_at(
-            observation,
-            &self.baseline,
-            captured_at,
-            &self.projection.schema,
-            &all,
-            None,
-        )
-        .map_err(|_| SemanticExtractionError::ReadNotDelivered)?;
+        base.extend(&self.property_nodes);
+        let mut all = base.clone();
+        all.extend(targets.iter().flatten().flatten().copied());
+        if self
+            .projection
+            .columns
+            .iter()
+            .any(|field| matches!(field.name(), "price_basis" | "legs"))
+        {
+            for row in &self.rows {
+                all.extend(&row.subtree);
+            }
+            all.extend(&self.flight_headings);
+        }
+        let located = |references| {
+            crate::semantic_read::read_located_semantic_observation_at(
+                observation,
+                &self.baseline,
+                captured_at,
+                &self.projection.schema,
+                references,
+                None,
+            )
+            .map_err(|_| SemanticExtractionError::ReadNotDelivered)
+        };
+        let mut read = located(&all)?;
+        if all != base
+            && (read.omissions().contains(SemanticReadOmission::ItemLimit)
+                || read.omissions().contains(SemanticReadOmission::ByteLimit))
+        {
+            read = located(&base)?;
+        }
         let facts_token = facts.and_then(|(reference, _)| {
             read.fragments()
                 .iter()
@@ -455,7 +496,7 @@ impl DecisionRowDiscovery {
                 .map(|fragment| fragment.id().model_token().to_string())
         });
         let mut rows = Vec::new();
-        'rows: for (row_index, row_targets) in targets.iter().enumerate() {
+        for (row_index, row_targets) in targets.iter().enumerate() {
             let mut fields = Vec::new();
             for (column, (field, target)) in
                 self.projection.columns.iter().zip(row_targets).enumerate()
@@ -467,15 +508,13 @@ impl DecisionRowDiscovery {
                         let token = facts_token.as_ref()?;
                         Some(json!({"k":"text","sources":[token],"value":value}))
                     });
-                match value {
-                    Some(value) => fields.push(json!({"name":field.name(),"value":value})),
-                    None if field.required() => continue 'rows,
-                    None => {}
+                if let Some(value) = value {
+                    fields.push(json!({"name":field.name(),"value":value}));
                 }
             }
             rows.push(fields);
         }
-        if rows.is_empty() {
+        if rows.is_empty() && self.property_nodes.is_empty() {
             return Err(SemanticExtractionError::MissingRequiredField);
         }
         Ok(DecisionLocatedRead {
@@ -581,7 +620,7 @@ fn copy(
         SemanticExtractionValueKind::Url => json!({"k":"url","sources":[token]}),
         SemanticExtractionValueKind::ImageUrl => json!({"k":"image_url","sources":[token]}),
         _ => {
-            let text = field.verbatim_value(fragment.verbatim_text()?);
+            let text = field.verbatim_value(field.price_source(fragment.verbatim_text()?)?);
             // Too long for its column: unknown, or the record is dropped when required.
             if field.max_text_bytes().is_some_and(|max| text.len() > max) {
                 return None;
@@ -614,10 +653,37 @@ impl DecisionObservationAnswers {
             self.projection.read = Some(projection);
             return Ok(None);
         };
-        let Some(sources) = column_sources(&projection.columns) else {
+        let Some(sources) = column_sources(&projection.columns, observation) else {
             return Ok(None);
         };
         let references = self.projection.references().clone();
+        let mut property_nodes = BTreeSet::new();
+        let mut properties = Vec::new();
+        if let Some(frame) = observation.frames().first().filter(|frame| {
+            frame.frame().frame() == crate::FrameId::MAIN
+                && projection
+                    .columns
+                    .iter()
+                    .any(|field| field.name() == "price_basis")
+        }) {
+            let nodes = frame.nodes();
+            let mut inside = vec![false; nodes.len()];
+            for (index, node) in nodes.iter().enumerate() {
+                let property = node.role() == SemanticRole::ListItem
+                    && node
+                        .name()
+                        .is_some_and(|name| name.as_str() == "Property card")
+                    && node.sensitivity() == SemanticSensitivity::Public
+                    && references.contains(&node.reference());
+                inside[index] = property || node.parent().is_some_and(|p| inside[usize::from(p)]);
+                if property {
+                    properties.push((0, 0, index));
+                }
+                if inside[index] && references.contains(&node.reference()) {
+                    property_nodes.insert(node.reference());
+                }
+            }
+        }
         let mut selected = Vec::new();
         for (index, group) in row_groups(observation, &references).iter().enumerate() {
             let subjects = match self.results.take(&format!("group_{index}")) {
@@ -661,6 +727,9 @@ impl DecisionObservationAnswers {
             };
             selected.extend(rows.into_iter().map(|row| (group.rank, group.frame, row)));
         }
+        if !properties.is_empty() {
+            selected = properties;
+        }
         // The richest groups first, each in document order.
         selected.sort_by_key(|(rank, frame, row)| (std::cmp::Reverse(*rank), *frame, *row));
         let mut seen = BTreeSet::new();
@@ -679,9 +748,26 @@ impl DecisionObservationAnswers {
             })
             .take(max_items)
             .collect();
-        if rows.is_empty() {
+        if rows.is_empty() && property_nodes.is_empty() {
             return Ok(None);
         }
+        let flight_headings = if projection
+            .columns
+            .iter()
+            .any(|field| field.name() == "legs")
+        {
+            observation
+                .frames()
+                .iter()
+                .flat_map(SemanticSnapshot::nodes)
+                .filter(|node| {
+                    node.role() == SemanticRole::Heading && references.contains(&node.reference())
+                })
+                .map(SemanticNode::reference)
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(Some(DecisionRowDiscovery {
             projection,
             baseline: SemanticObservationAcknowledgement::from_fingerprint(
@@ -690,13 +776,28 @@ impl DecisionObservationAnswers {
             account,
             sources,
             rows,
+            flight_headings,
+            property_nodes,
             max_items,
         }))
     }
 }
 
 /// Each column's source; none when a required column cannot be copied.
-fn column_sources(columns: &[SemanticExtractionFieldSchema]) -> Option<Vec<ColumnSource>> {
+fn column_sources(
+    columns: &[SemanticExtractionFieldSchema],
+    observation: &SemanticObservation,
+) -> Option<Vec<ColumnSource>> {
+    let host = observation
+        .frames()
+        .first()?
+        .frame()
+        .origin()
+        .as_url()
+        .domain()
+        .unwrap_or_default();
+    let booking = host == "booking.com" || host.ends_with(".booking.com");
+    let flights = host == "google.com" || host.ends_with(".google.com");
     let mut link = false;
     let mut pictures = 0;
     columns
@@ -705,6 +806,25 @@ fn column_sources(columns: &[SemanticExtractionFieldSchema]) -> Option<Vec<Colum
         .map(|(index, field)| {
             let source = match field.kind() {
                 SemanticExtractionValueKind::Text if index == 0 => ColumnSource::Name,
+                SemanticExtractionValueKind::Text
+                    if field.is_row_addition()
+                        && (flights && field.name() == "legs"
+                            || booking
+                                && matches!(
+                                    field.name(),
+                                    "price_basis"
+                                        | "nightly_rate"
+                                        | "members_only"
+                                        | "before_discount"
+                                        | "guest_rating"
+                                        | "property_type"
+                                        | "area"
+                                        | "rating"
+                                        | "kind"
+                                )) =>
+                {
+                    ColumnSource::Unknown
+                }
                 SemanticExtractionValueKind::Text => ColumnSource::Located,
                 SemanticExtractionValueKind::Url if !link => {
                     link = true;

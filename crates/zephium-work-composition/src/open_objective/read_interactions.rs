@@ -13,52 +13,7 @@ enum Interaction {
     Consent,
 }
 
-/// Dismiss names in preference order: refusing optional cookies first, then
-/// acknowledging. Matched as whole words, English and Polish.
-const CONSENT_REFUSE: [&str; 16] = [
-    "reject",
-    "reject all",
-    "decline",
-    "refuse",
-    "deny",
-    "necessary only",
-    "only necessary",
-    "necessary cookies only",
-    "essential only",
-    "only essential",
-    "continue without accepting",
-    "odrzuć",
-    "odrzuć wszystkie",
-    "tylko niezbędne",
-    "nie zgadzam się",
-    "nie akceptuję",
-];
-const CONSENT_ACKNOWLEDGE: [&str; 12] = [
-    "accept",
-    "accept all",
-    "agree",
-    "i agree",
-    "allow all",
-    "ok",
-    "okay",
-    "got it",
-    "continue",
-    "akceptuj",
-    "zgadzam się",
-    "rozumiem",
-];
 const CONSENT_TOPIC: [&str; 4] = ["cookie", "cookies", "ciasteczek", "ciasteczka"];
-const CONSENT_SETTINGS: [&str; 8] = [
-    "settings",
-    "manage",
-    "customize",
-    "preferences",
-    "ustawienia",
-    "zarządzaj",
-    "ustaw",
-    "preferencje",
-];
-
 /// Disclosure names that may hold a read's values, matched as whole words.
 const DETAIL_DISCLOSURES: [&str; 9] = [
     "specifications",
@@ -125,16 +80,10 @@ fn consent_rank(node: &SemanticNode) -> Option<u8> {
     if node.role() != SemanticRole::Button {
         return None;
     }
-    let name = words(node.name()?.as_str());
-    if names_any(&name, &CONSENT_SETTINGS) {
-        return None;
-    }
-    if names_any(&name, &CONSENT_REFUSE) {
-        Some(0)
-    } else if names_any(&name, &CONSENT_ACKNOWLEDGE) {
-        Some(1)
-    } else {
-        None
+    match super::consent::choice(node)? {
+        super::consent::Choice::Refuse => Some(0),
+        super::consent::Choice::Acknowledge => Some(1),
+        _ => None,
     }
 }
 
@@ -193,10 +142,14 @@ fn interaction(
     {
         return None;
     }
+    if super::consent::banner_choice(node, snapshot) == Some(super::consent::Choice::Accept) {
+        return None;
+    }
     let ordinary = ordinary_interaction(node, observation);
     if ordinary.is_none()
         && consent_rank(node).is_some()
-        && consent_dialog(node, snapshot).is_some()
+        && (consent_dialog(node, snapshot).is_some()
+            || super::consent::region(node, snapshot).is_some())
     {
         return Some(Interaction::Consent);
     }
@@ -352,6 +305,14 @@ fn consequential(text: &str) -> bool {
 }
 
 impl AgentWorkLocalActionPolicy for ReadingInteractionPolicy {
+    fn read_block(&self, observation: &SemanticObservation) -> Option<WorkReadFailure> {
+        super::site_work::read_block(observation)
+    }
+
+    fn allows_access_handoff(&self) -> bool {
+        false
+    }
+
     fn prefers_direct_extraction(&self) -> bool {
         true
     }
@@ -423,6 +384,13 @@ impl AgentWorkLocalActionPolicy for ReadingInteractionPolicy {
         Ok(Some(recipe))
     }
 
+    fn consent_controls(
+        &self,
+        look: &SemanticObservation,
+    ) -> zephium_agent_controller::ConsentControls {
+        super::consent::read_controls(look, self.consent_dismissal(look))
+    }
+
     fn consent_dismissal(&self, observation: &SemanticObservation) -> Option<SemanticReferenceId> {
         let snapshot = observation.frames().first()?;
         snapshot
@@ -432,7 +400,8 @@ impl AgentWorkLocalActionPolicy for ReadingInteractionPolicy {
                 matches!(
                     interaction(node, observation, SemanticOperationClass::Click),
                     Some(Interaction::Consent | Interaction::Dismiss)
-                ) && consent_dialog(node, snapshot).is_some()
+                ) && (consent_dialog(node, snapshot).is_some()
+                    || super::consent::region(node, snapshot).is_some())
             })
             .filter_map(|node| Some((consent_rank(node)?, node.reference())))
             .min_by_key(|(rank, _)| *rank)
@@ -525,6 +494,8 @@ impl AgentWorkLocalActionPolicy for ReadingInteractionPolicy {
                 ),
                 Interaction::Dismiss | Interaction::Consent => {
                     action.verification() == SemanticVerification::PageDialogClosed
+                        || (action.verification() == SemanticVerification::PageChanged
+                            && self.consent_dismissal(observation) == Some(node.reference()))
                 }
                 Interaction::Scroll => false,
             },
@@ -546,6 +517,10 @@ impl AgentWorkLocalActionPolicy for ReadingInteractionPolicy {
 pub(super) struct SessionReadingPolicy;
 
 impl AgentWorkLocalActionPolicy for SessionReadingPolicy {
+    fn read_block(&self, observation: &SemanticObservation) -> Option<WorkReadFailure> {
+        super::site_work::read_block(observation)
+    }
+
     fn human_wall(&self, observation: &SemanticObservation) -> Option<AgentBrowserHumanReason> {
         super::site_work::reading_wall(observation)
     }

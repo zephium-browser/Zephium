@@ -3,6 +3,7 @@
 //! through ports, projections go to the UI.
 
 mod diagnostics;
+pub mod product;
 
 #[cfg(all(test, feature = "work-execution-probe"))]
 mod work_provider_fixture;
@@ -32,13 +33,17 @@ macro_rules! contract_failure {
 pub(crate) use contract_failure;
 
 mod actor;
+pub mod agent_sessions;
 mod api;
+pub mod control;
+pub mod home;
 mod lookup;
 mod onboarding;
 pub mod profile_cleanup;
 mod reply;
 mod shell;
 mod store_reads;
+pub mod system;
 #[cfg(feature = "work-execution")]
 mod work;
 #[cfg(feature = "work-execution")]
@@ -94,7 +99,7 @@ pub use api::{
     WorkPaneTarget,
 };
 pub use lookup::{NoteMatch, TaskMatch};
-pub use onboarding::{finish_onboarding, onboarding_due};
+pub use onboarding::{decide_desk_intro, finish_onboarding, onboarding_due};
 #[cfg(feature = "work-planning")]
 pub mod work_context;
 pub use shell::{

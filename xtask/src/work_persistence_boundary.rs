@@ -13,11 +13,22 @@ pub(crate) fn check(root: &Path) -> Result<(), String> {
     }
     let manifest = fs::read_to_string(root.join("crates/zephium-store/Cargo.toml"))
         .map_err(|_| "missing Store manifest")?;
-    if !manifest.contains("work-execution = [\"dep:zephium-private-fs\"]")
-        || !manifest.contains("zephium-private-fs = { workspace = true, optional = true }")
+    // Map storage also uses private-fs. Check the actual journal modules
+    // rather than inferring their activation from a shared dependency.
+    if !manifest.contains("work-execution = []")
+        || !manifest.contains("zephium-private-fs.workspace = true")
         || !manifest.contains("default = []")
     {
         return Err("Work persistence must remain an optional, idle-free Store adapter".into());
+    }
+    for path in [
+        "crates/zephium-store/src/actor.rs",
+        "crates/zephium-store/src/hub/mod.rs",
+    ] {
+        let source = fs::read_to_string(root.join(path)).map_err(|_| format!("missing {path}"))?;
+        if !source.contains("#[cfg(feature = \"work-execution\")]\nmod agent_work;") {
+            return Err(format!("Work journal is not feature gated in {path}"));
+        }
     }
     let hub = fs::read_to_string(root.join("crates/zephium-store/src/hub/agent_work.rs"))
         .map_err(|_| "missing Work hub")?;

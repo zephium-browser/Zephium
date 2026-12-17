@@ -1,7 +1,7 @@
 ---
 name: research
 description: Find out what is true now about a subject from current sources and give a cited answer.
-tools: [web_search, web_fetch, start_part, create, finish]
+tools: [web_search, web_fetch, start_part, create, revise, finish]
 ---
 # Research
 
@@ -12,6 +12,7 @@ tools: [web_search, web_fetch, start_part, create, finish]
 - For wide research with several threads (markets, regions, competitors), start research parts, one per thread, so page text stays out of your view; build the result from their digests.
 
 ## Result
+- A follow-up extends the current result with revise. Keep the earlier entries, field definitions and source keys. Fill the same fields for the addition, cite its claims, and update the verdict. Put missing evidence in one line of the reply.
 - Pick the object by the shape of what you found: a **sheet** for comparable facts across several subjects, a **plot** for numbers over time or across subjects (with a basis naming the source), a **list** for findings that stand alone (requirements, risks, events), **picks** for things to choose between.
 - Every object cites its sources; each row or item names its source key.
 - The **reply**: a headline that answers the question, text with the key finding and its date, figures for the numbers that matter.

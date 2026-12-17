@@ -134,6 +134,7 @@ fn normalize_fields(
         _ => Vec::new(),
     };
     let mut slots: Vec<Option<Value>> = vec![None; schemas.len()];
+    let mut duplicate_details = std::collections::BTreeSet::new();
     for (name, value) in entries {
         let key = field_key(&name);
         let Some(index) = schemas
@@ -148,7 +149,12 @@ fn normalize_fields(
             *dropped += 1;
             continue;
         };
-        if slots[index].is_some() || value.is_null() {
+        if slots[index].is_some() && schemas[index].is_row_addition() && !value.is_null() {
+            duplicate_details.insert(index);
+            slots[index] = None;
+            *dropped += 1;
+        }
+        if duplicate_details.contains(&index) || slots[index].is_some() || value.is_null() {
             continue;
         }
         if let Some(value) = normalize_value(&schemas[index], value, dropped, ambiguous_records) {
@@ -257,31 +263,34 @@ fn split_complete_record_groups(
     fields: &Value,
 ) -> Option<Vec<Value>> {
     let fields = fields.as_array()?;
-    let width = schemas.len();
-    if width == 0 || fields.len() <= width || !fields.len().is_multiple_of(width) {
-        return None;
-    }
-    if !fields.chunks_exact(width).all(|group| {
-        group
-            .iter()
-            .zip(schemas)
-            .all(|(field, schema)| field.get("name").and_then(Value::as_str) == Some(schema.name()))
-    }) {
+    let identity = schemas.first()?.name();
+    let name = |field: &Value| field.get("name").and_then(Value::as_str) == Some(identity);
+    if !fields.first().is_some_and(name) || !fields.iter().skip(1).any(name) {
         return None;
     }
     let mut identities = Vec::new();
-    for group in fields.chunks_exact(width) {
-        if identities.contains(&&group[0]) {
+    let mut rows = Vec::new();
+    for group in fields.chunk_by(|_, next| !name(next)) {
+        let mut columns = group.iter().peekable();
+        for field in schemas {
+            if columns
+                .peek()
+                .and_then(|cell| cell.get("name"))
+                .and_then(Value::as_str)
+                == Some(field.name())
+            {
+                columns.next();
+            } else if !field.is_row_addition() {
+                return None;
+            }
+        }
+        if columns.next().is_some() || identities.contains(&&group[0]) {
             return None;
         }
         identities.push(&group[0]);
+        rows.push(Value::Array(group.to_vec()));
     }
-    Some(
-        fields
-            .chunks_exact(width)
-            .map(|group| Value::Array(group.to_vec()))
-            .collect(),
-    )
+    Some(rows)
 }
 
 fn duplicate_record_fields(schemas: &[SemanticExtractionFieldSchema], fields: &Value) -> bool {
@@ -300,7 +309,7 @@ fn duplicate_record_fields(schemas: &[SemanticExtractionFieldSchema], fields: &V
         schemas
             .iter()
             .position(|schema| field_key(schema.name()) == key)
-            .is_some_and(|index| !seen.insert(index))
+            .is_some_and(|index| !schemas[index].is_row_addition() && !seen.insert(index))
     })
 }
 
@@ -335,10 +344,7 @@ fn normalize_value(
                     None => Value::Object(object),
                 },
                 Value::Array(fields) => Value::Array(fields),
-                _ => {
-                    *dropped += 1;
-                    continue;
-                }
+                _ => Value::Null,
             };
             // Only complete, ordered repetitions of the declared columns have
             // unambiguous record boundaries. Every source/value is still admitted.
@@ -613,6 +619,49 @@ mod tests {
             );
         }
         assert_eq!(repaired.dropped, 0);
+    }
+
+    #[test]
+    fn missing_flattened_details_and_duplicate_row_details_preserve_the_base_fields() {
+        let listing = three_listing_schema();
+        let mut fields = listing.fields()[0].row_fields().unwrap().to_vec();
+        fields.push(SemanticExtractionFieldSchema::try_text("legs".into(), false, 64).unwrap());
+        let schema = SemanticExtractionSchema::try_new(
+            listing.id(),
+            vec![
+                SemanticExtractionFieldSchema::try_rows("listings".into(), true, fields, 3)
+                    .unwrap(),
+            ],
+        )
+        .unwrap();
+        let mut output = flattened_listings();
+        let repaired = |output: &Value| {
+            normalize_extraction_output(&schema, &serde_json::to_vec(output).unwrap()).unwrap()
+        };
+        let partial = repaired(&output);
+        assert!(!partial.ambiguous_records);
+        assert_eq!(
+            partial.value["fields"][0]["value"]["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        let fields = output["fields"][0]["value"]["items"][0]["fields"]
+            .as_array_mut()
+            .unwrap();
+        fields.truncate(3);
+        let detail = serde_json::json!({"name":"legs","value":{"k":"text","value":"outbound","sources":["@r5"]}});
+        fields.extend([detail.clone(), detail]);
+        let partial = repaired(&output);
+        assert!(!partial.ambiguous_records);
+        assert_eq!(
+            partial.value["fields"][0]["value"]["items"][0]["fields"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
     }
 
     #[test]

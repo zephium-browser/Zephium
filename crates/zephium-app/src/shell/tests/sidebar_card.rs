@@ -226,7 +226,7 @@ fn peek_intent_belongs_to_its_window_and_shutdown_retires_every_window() {
     );
     assert_eq!(
         shell.windows.get(first_id).unwrap().metrics.sidebar_width,
-        240.0
+        zephium_core::layout::Metrics::default().sidebar_width
     );
 
     let (ack, done) = sync_channel(1);

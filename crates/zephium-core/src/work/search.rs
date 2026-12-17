@@ -356,8 +356,21 @@ pub enum WorkSearchWall {
     Consent,
     /// The engine found nothing for the query.
     NoResults,
+    Blocked(super::runtime::WorkReadFailure),
     /// The page loaded but showed no result this reader recognises.
     Unreadable,
+}
+impl WorkSearchWall {
+    pub const fn reason(self) -> super::runtime::WorkReadFailure {
+        use super::runtime::WorkReadFailure;
+        match self {
+            Self::Blocked(reason) => reason,
+            Self::Challenge => WorkReadFailure::Challenge,
+            Self::Consent => WorkReadFailure::Consent,
+            Self::NoResults => WorkReadFailure::NoResults,
+            Self::Unreadable => WorkReadFailure::Unreadable,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorkPublicSearchError {

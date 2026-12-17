@@ -554,7 +554,24 @@ return stringify(crop(request,privacy));
 }
 finally{clearTimeout(timer);pending=null;}
 }
-Object.defineProperty(globalThis,NAME,{value:Object.freeze({evidence,invoke}),writable:false,configurable:false});
+const performanceEntries=Performance.prototype.getEntriesByType;
+const statusGetter=Object.getOwnPropertyDescriptor(
+globalThis.PerformanceResourceTiming?.prototype??{},"responseStatus"
+)?.get;
+const nameGetter=Object.getOwnPropertyDescriptor(PerformanceEntry.prototype,"name")?.get;
+const documentUrl=Object.getOwnPropertyDescriptor(Document.prototype,"URL")?.get;
+function navigationStatus(){
+if(!statusGetter|| !nameGetter|| !documentUrl)return"";
+try{
+const[entry]=performanceEntries.call(performance,"navigation");
+if(!entry||nameGetter.call(entry)!==documentUrl.call(document))return"";
+const status=statusGetter.call(entry);
+return Number.isInteger(status)&&status>=100&&status<=599?`,"hs":${status}`:"";
+}catch(_){
+return"";
+}
+}
+Object.defineProperty(globalThis,NAME,{value:Object.freeze({evidence,invoke,navigationStatus}),writable:false,configurable:false});
 })();
 (()=>{
 "use strict";
@@ -696,7 +713,7 @@ Object.defineProperty(globalThis,NAME,{value:Object.freeze({probe}),writable:fal
 const GLOBAL_NAME="__zephiumSemanticRuntimeV1";
 const PROTOCOL_VERSION=1;
 const WIRE_VERSION=1;
-const MAX_REQUEST_BYTES=17707;
+const MAX_REQUEST_BYTES=17716;
 const MAX_SAFE_INTEGER=9007199254740991;
 const MAX_NODES=512;
 const MAX_TEXT_BYTES=131072;
@@ -762,16 +779,15 @@ return;
 }
 const apply=(callable,receiver,argumentsList)=>
 reflectApply(callable,receiver,argumentsList);
-const getter=(prototype,name)=>{
+const accessor=(prototype,name,kind)=>{
 if(typeof prototype!=="object"||prototype===null)return null;
-const descriptor=objectGetOwnPropertyDescriptor(prototype,name);
-return descriptor&&typeof descriptor.get==="function"?descriptor.get:null;
+const method=objectGetOwnPropertyDescriptor(prototype,name)?.[kind];
+return typeof method==="function"?method:null;
 };
-const setter=(prototype,name)=>{
-if(typeof prototype!=="object"||prototype===null)return null;
-const descriptor=objectGetOwnPropertyDescriptor(prototype,name);
-return descriptor&&typeof descriptor.set==="function"?descriptor.set:null;
-};
+const getter=(prototype,name)=>accessor(prototype,name,"get");
+const setter=(prototype,name)=>accessor(prototype,name,"set");
+const nativeGetter=(constructor,name)=>
+getter(typeof constructor==="function"?constructor.prototype:null,name);
 const read=(accessor,receiver)=>
 accessor===null?undefined:apply(accessor,receiver,[]);
 const write=(accessor,receiver,value)=>
@@ -798,8 +814,7 @@ const fixedScrollBy=Element.prototype.scrollBy;
 const fixedScrollIntoView=Element.prototype.scrollIntoView;
 const documentActiveGetter=getter(Document.prototype,"activeElement");
 const documentReadyStateGetter=getter(Document.prototype,"readyState");
-const shadowActiveGetter=
-typeof ShadowRoot==="function"?getter(ShadowRoot.prototype,"activeElement"):null;
+const shadowActiveGetter=nativeGetter(globalThis.ShadowRoot,"activeElement");
 const nodeListLengthGetter=getter(NodeList.prototype,"length");
 const nodeListItem=NodeList.prototype.item;
 const getAttribute=Element.prototype.getAttribute;
@@ -826,8 +841,8 @@ const rangeSetEnd=typeof Range==="function"?Range.prototype.setEnd:null;
 const rangeCollapse=typeof Range==="function"?Range.prototype.collapse:null;
 const selectionRemoveAllRanges=typeof Selection==="function"?Selection.prototype.removeAllRanges:null;
 const selectionAddRange=typeof Selection==="function"?Selection.prototype.addRange:null;
-const selectionAnchorGetter=typeof Selection==="function"?getter(Selection.prototype,"anchorNode"):null;
-const selectionFocusGetter=typeof Selection==="function"?getter(Selection.prototype,"focusNode"):null;
+const selectionAnchorGetter=nativeGetter(globalThis.Selection,"anchorNode");
+const selectionFocusGetter=nativeGetter(globalThis.Selection,"focusNode");
 const eventTargetGetter=getter(Event.prototype,"target");
 const eventComposedPath=Event.prototype.composedPath;
 const eventStopImmediatePropagation=Event.prototype.stopImmediatePropagation;
@@ -852,30 +867,27 @@ const inputValueSetter=setter(HTMLInputElement.prototype,"value");
 const inputStepUp=HTMLInputElement.prototype.stepUp;
 const inputStepDown=HTMLInputElement.prototype.stepDown;
 const textareaValueSetter=setter(HTMLTextAreaElement.prototype,"value");
-const nodeTextSetter=setter(Node.prototype,"textContent");
 const nodeTextGetter=getter(Node.prototype,"textContent");
 const editableGetter=getter(HTMLElement.prototype,"isContentEditable");
 const promiseResolve=Promise.resolve;
 const promiseThen=Promise.prototype.then;
 const weakMapGet=WeakMap.prototype.get;
 const weakMapSet=WeakMap.prototype.set;
-const inputValueGetter=
-typeof HTMLInputElement==="function"?getter(HTMLInputElement.prototype,"value"):null;
-const anchorHrefGetter=
-typeof HTMLAnchorElement==="function"?getter(HTMLAnchorElement.prototype,"href"):null;
-const imageCompleteGetter=typeof HTMLImageElement==="function"?getter(HTMLImageElement.prototype,"complete"):null;
-const imageNaturalWidthGetter=typeof HTMLImageElement==="function"?getter(HTMLImageElement.prototype,"naturalWidth"):null;
-const videoPosterGetter=typeof HTMLVideoElement==="function"?getter(HTMLVideoElement.prototype,"poster"):null;
-const imageCurrentSrcGetter=typeof HTMLImageElement==="function"?getter(HTMLImageElement.prototype,"currentSrc"):null;
-const imageSrcGetter=typeof HTMLImageElement==="function"?getter(HTMLImageElement.prototype,"src"):null;
-const titleTextGetter=typeof HTMLTitleElement==="function"?getter(HTMLTitleElement.prototype,"text"):null;
-const scriptTextGetter=typeof HTMLScriptElement==="function"?getter(HTMLScriptElement.prototype,"text"):null;
-const detailsOpenGetter=typeof HTMLDetailsElement==="function"?getter(HTMLDetailsElement.prototype,"open"):null;
-const buttonTypeGetter=typeof HTMLButtonElement==="function"?getter(HTMLButtonElement.prototype,"type"):null;
-const buttonFormGetter=typeof HTMLButtonElement==="function"?getter(HTMLButtonElement.prototype,"form"):null;
+const inputValueGetter=nativeGetter(globalThis.HTMLInputElement,"value");
+const anchorHrefGetter=nativeGetter(globalThis.HTMLAnchorElement,"href");
+const imageCompleteGetter=nativeGetter(globalThis.HTMLImageElement,"complete");
+const imageNaturalWidthGetter=nativeGetter(globalThis.HTMLImageElement,"naturalWidth");
+const videoPosterGetter=nativeGetter(globalThis.HTMLVideoElement,"poster");
+const imageCurrentSrcGetter=nativeGetter(globalThis.HTMLImageElement,"currentSrc");
+const imageSrcGetter=nativeGetter(globalThis.HTMLImageElement,"src");
+const titleTextGetter=nativeGetter(globalThis.HTMLTitleElement,"text");
+const scriptTextGetter=nativeGetter(globalThis.HTMLScriptElement,"text");
+const detailsOpenGetter=nativeGetter(globalThis.HTMLDetailsElement,"open");
+const buttonTypeGetter=nativeGetter(globalThis.HTMLButtonElement,"type");
+const buttonFormGetter=nativeGetter(globalThis.HTMLButtonElement,"form");
 const inputTypeGetter=getter(HTMLInputElement.prototype,"type");
 const inputFormGetter=getter(HTMLInputElement.prototype,"form");
-const textareaFormGetter=typeof HTMLTextAreaElement==="function"?getter(HTMLTextAreaElement.prototype,"form"):null;
+const textareaFormGetter=nativeGetter(globalThis.HTMLTextAreaElement,"form");
 const formProto=typeof HTMLFormElement==="function"?HTMLFormElement.prototype:null;
 const formMethodGetter=getter(formProto,"method");
 const formActionGetter=getter(formProto,"action");
@@ -888,38 +900,20 @@ const collectionLengthGetter=getter(collectionProto,"length");
 const collectionItem=collectionProto&&collectionProto.item;
 const workLocation=globalThis.location;
 const locationOriginGetter=getter(workLocation,"origin");
-const inputCheckedGetter=
-typeof HTMLInputElement==="function"?getter(HTMLInputElement.prototype,"checked"):null;
-const inputLabelsGetter=
-typeof HTMLInputElement==="function"?getter(HTMLInputElement.prototype,"labels"):null;
-const textareaValueGetter=
-typeof HTMLTextAreaElement==="function"
-?getter(HTMLTextAreaElement.prototype,"value")
-:null;
-const textareaLabelsGetter=
-typeof HTMLTextAreaElement==="function"
-?getter(HTMLTextAreaElement.prototype,"labels")
-:null;
-const selectIndexGetter=
-typeof HTMLSelectElement==="function"
-?getter(HTMLSelectElement.prototype,"selectedIndex")
-:null;
+const inputCheckedGetter=nativeGetter(globalThis.HTMLInputElement,"checked");
+const inputLabelsGetter=nativeGetter(globalThis.HTMLInputElement,"labels");
+const textareaValueGetter=nativeGetter(globalThis.HTMLTextAreaElement,"value");
+const textareaLabelsGetter=nativeGetter(globalThis.HTMLTextAreaElement,"labels");
+const selectIndexGetter=nativeGetter(globalThis.HTMLSelectElement,"selectedIndex");
 const selectIndexSetter=
 typeof HTMLSelectElement==="function"
 ?setter(HTMLSelectElement.prototype,"selectedIndex")
 :null;
-const selectLabelsGetter=
-typeof HTMLSelectElement==="function"?getter(HTMLSelectElement.prototype,"labels"):null;
-const optionIndexGetter=
-typeof HTMLOptionElement==="function"?getter(HTMLOptionElement.prototype,"index"):null;
-const optionLabelGetter=
-typeof HTMLOptionElement==="function"?getter(HTMLOptionElement.prototype,"label"):null;
-const optionSelectedGetter=
-typeof HTMLOptionElement==="function"
-?getter(HTMLOptionElement.prototype,"selected")
-:null;
-const shadowHostGetter=
-typeof ShadowRoot==="function"?getter(ShadowRoot.prototype,"host"):null;
+const selectLabelsGetter=nativeGetter(globalThis.HTMLSelectElement,"labels");
+const optionIndexGetter=nativeGetter(globalThis.HTMLOptionElement,"index");
+const optionLabelGetter=nativeGetter(globalThis.HTMLOptionElement,"label");
+const optionSelectedGetter=nativeGetter(globalThis.HTMLOptionElement,"selected");
+const shadowHostGetter=nativeGetter(globalThis.ShadowRoot,"host");
 const approvalCrypto=globalThis.crypto;
 const approvalRandom=approvalCrypto&&approvalCrypto.getRandomValues;
 const approvalBytes=globalThis.Uint8Array;
@@ -1100,7 +1094,7 @@ if(!arrayIsArray(request.sc)||request.sc.length!==2||
 }else if(objectHasOwn(request,"sc"))return null;
 if(objectHasOwn(request,"u"))actionKeys.push("u");
 if(objectHasOwn(request,"q")){
-if(!numberIsSafeInteger(request.q)||request.q<1||request.q>5000||request.k==="scroll")return null;
+if(!numberIsSafeInteger(request.q)||request.q<1||request.q>1500)return null;
 actionKeys.push("q");
 }
 if(request.k==="press"){
@@ -1664,6 +1658,34 @@ current=parent;
 }catch(_){}
 return false;
 }
+const tagRoles=objectFreeze({
+fieldset:"group",details:"group",figure:"group",article:"document",
+p:"paragraph",pre:"paragraph",blockquote:"paragraph",dt:"paragraph",dd:"paragraph",
+button:"button",summary:"button",textarea:"textbox",option:"option",dialog:"dialog",
+ul:"list",ol:"list",menu:"list",li:"list_item",table:"table",tr:"row",
+th:"cell_header",td:"cell",progress:"progress",meter:"progress",output:"status"
+});
+const inputRoles=objectFreeze({
+button:"button",submit:"button",reset:"button",image:"button",checkbox:"checkbox",
+radio:"radio",range:"slider",number:"spinbutton",search:"searchbox"
+});
+const bookingFields=objectFreeze({
+"price-and-discounted-price":"Displayed price",
+"price-for-x-nights":"Stay duration",
+"review-score":"Guest review score",
+"address":"Property area",
+"property-type":"Property type"
+});
+const amazon= /^https:\/\/(?:[a-z0-9-]+\.)*amazon\.com$/.test(read(locationOriginGetter,workLocation));
+function productOfferLabel(node){
+for(let depth=0;depth<10&&node&&nodeType(node)===1;depth++){
+const id=attribute(node,"id",96);
+if(id==="corePrice_feature_div"||id==="corePriceDisplay_desktop_feature_div"||id==="priceblock_ourprice")return"Product offer";
+if(id==="olp_feature_div"||id==="moreBuyingChoices_feature_div"||id==="aod-offer-price")return"Other seller offer";
+node=read(nodeParentGetter,node);
+}
+return null;
+}
 function classify(node){
 if(node===document)return{role:"document",tag:"#document",inputType:""};
 if(nodeType(node)!==1)return null;
@@ -1685,31 +1707,47 @@ const editableSupport=editable?editableHostSupport(node,editableStructure,editab
 const plainTextEditable=editableSupport===1;
 const richText=editable&&editableSupport===7&&richTextShape(node);
 const explicit=explicitRole(node);
+if(!editable&&["div","span","article","li","img"].includes(tag)&&
+(explicit===null||["group","list_item","paragraph","document"].includes(explicit.role))){
+const lodging=tag!=="img"&&has(node,"itemscope")&&
+/^https?:\/\/schema\.org\/(Hotel|LodgingBusiness|VacationRental)$/.test(attribute(node,"itemtype",96));
+const field=attribute(node,"data-testid",64);
+const booking=field&& /^https:\/\/(?:[a-z0-9-]+\.)*booking\.com$/.test(read(locationOriginGetter,workLocation));
+if(lodging||(booking&&field==="property-card"&&tag!=="img"))
+return{role:"list_item",tag,inputType,cardLabel:"Property card",noOperations:true};
+if(booking&&tag==="img"&&field==="image")
+return{role:"image",tag,inputType,cardLabel:"Property photo"};
+if(booking&&tag!=="img"&&objectHasOwn(bookingFields,field))
+return{role:"paragraph",tag,inputType,cardLabel:bookingFields[field],cardValue:true,noOperations:true};
+}
+const editor={contentEditable:editable,plainTextEditable,richText,editableSupport,editableStructure,editableEmpty:editableWitness&&editableWitness.empty,editingContext:editableWitness&&editableWitness.context};
 if(explicit!==null){
 if(explicit.suppressed===true)return isRenderedPhoto(node,tag)?{role:"image",tag,inputType}:null;
-return{role:explicit.role,landmark:explicit.landmark,tag,inputType,contentEditable:editable,plainTextEditable,richText,editableSupport,editableStructure,editableEmpty:editableWitness&&editableWitness.empty,editingContext:editableWitness&&editableWitness.context};
+return{role:explicit.role,landmark:explicit.landmark,tag,inputType,...editor};
 }
-if(editable)return{role:"textbox",tag,inputType,contentEditable:true,plainTextEditable,richText,editableSupport,editableStructure,editableEmpty:editableWitness.empty,editingContext:editableWitness.context};
+if(editable)return{role:"textbox",tag,inputType,...editor};
 if(["div","span"].includes(tag)&&["0","-1"].includes(attribute(node,"tabindex",8))&&
 ["true","false"].includes(lower(attribute(node,"aria-disabled",16)||"")))return{role:"button",tag,inputType};
 if((tag==="div"||tag==="span")&&listLength(childNodes(node))<=1&&backgroundSource(node)!==null&&isRenderedPhoto(node,tag)){
 return{role:"image",tag,inputType,mediaKind:"background"};
 }
 const moneyText=(tag==="div"||tag==="span")?shownMoneyText(node):null;
-if(moneyText!==null&& !pointerTextControl(node))return{role:"paragraph",tag,inputType,moneyText,noOperations:true};
+if(amazon&&(tag==="div"||tag==="span")){
+const id=attribute(node,"id",96);
+const label=id==="productTitle"?"Product title":
+id==="olp_feature_div"?"Other seller offer":
+["availability","mir-layout-DELIVERY_BLOCK-slot-DELIVERY_MESSAGE","deliveryBlockMessage"].includes(id)?"Product availability":null;
+if(label)return{role:"paragraph",tag,inputType,cardLabel:label,cardValue:true,noOperations:true};
+}
+if(moneyText!==null&& !pointerTextControl(node))return{role:"paragraph",tag,inputType,moneyText,cardLabel:amazon?productOfferLabel(node):null,noOperations:true};
 if((tag==="div"||tag==="span")&&genericTextDescriptor(node,tag,inputType)!==null&&pointerTextControl(node)){
 return{role:"button",tag,inputType,pointerText:true};
 }
 if(["video","canvas","svg"].includes(tag)&&isRenderedPhoto(node,tag)){
 return{role:"image",tag,inputType,mediaKind:tag==="video"?"poster":tag};
 }
-if(tag==="html"||tag==="body"||tag==="div"||tag==="fieldset"||tag==="details"){
-return tag==="fieldset"||tag==="details"
-?{role:"group",tag,inputType}
-:genericTextDescriptor(node,tag,inputType);
-}
-if(tag==="figure"||tag==="form"&& !hasAuthorName(node))return{role:"group",tag,inputType};
-if(tag==="article")return{role:"document",tag,inputType};
+if(objectHasOwn(tagRoles,tag))return{role:tagRoles[tag],tag,inputType};
+if(tag==="form"&& !hasAuthorName(node))return{role:"group",tag,inputType};
 if(tag==="main"||tag==="nav"||tag==="header"||tag==="footer"||tag==="aside"){
 const landmark={main:"main",nav:"navigation",header:"banner",footer:"contentinfo",aside:"complementary"}[tag];
 return{role:"landmark",landmark,tag,inputType};
@@ -1720,39 +1758,18 @@ return{role:"landmark",landmark:tag==="form"?"form":"region",tag,inputType};
 if(/^h[1-6]$/.test(tag)){
 return{role:"heading",tag,inputType,level:Number(tag[1])};
 }
-if(tag==="p"||tag==="pre"||tag==="blockquote"||tag==="dt"||tag==="dd"){
-return{role:"paragraph",tag,inputType};
-}
 if(tag==="a"&&attribute(node,"href",1)!==null){
 return{role:"link",tag,inputType};
 }
-if(tag==="button"||tag==="summary")return{role:"button",tag,inputType};
 if(tag==="input"){
-if(["button","submit","reset","image"].includes(inputType)){
-return{role:"button",tag,inputType};
-}
-if(inputType==="checkbox")return{role:"checkbox",tag,inputType};
-if(inputType==="radio")return{role:"radio",tag,inputType};
-if(inputType==="range")return{role:"slider",tag,inputType};
-if(inputType==="number")return{role:"spinbutton",tag,inputType};
-if(inputType==="search")return{role:"searchbox",tag,inputType};
 if(inputType==="file")return{role:"button",tag,inputType,noOperations:true};
-return{role:"textbox",tag,inputType};
+return{role:objectHasOwn(inputRoles,inputType)?inputRoles[inputType]:"textbox",tag,inputType};
 }
-if(tag==="textarea")return{role:"textbox",tag,inputType};
 if(tag==="select"){
 const multiple=has(node,"multiple");
 const size=Number(attribute(node,"size",16)||"0");
 return{role:multiple||size>1?"listbox":"combobox",tag,inputType};
 }
-if(tag==="option")return{role:"option",tag,inputType};
-if(tag==="dialog")return{role:"dialog",tag,inputType};
-if(tag==="ul"||tag==="ol"||tag==="menu")return{role:"list",tag,inputType};
-if(tag==="li")return{role:"list_item",tag,inputType};
-if(tag==="table")return{role:"table",tag,inputType};
-if(tag==="tr")return{role:"row",tag,inputType};
-if(tag==="th")return{role:"cell_header",tag,inputType};
-if(tag==="td")return{role:"cell",tag,inputType};
 if(tag==="img"&&(attribute(node,"alt",1)!==null||isRenderedPhoto(node,tag))){
 return{role:"image",tag,inputType};
 }
@@ -1763,8 +1780,6 @@ if(tag==="script"){
 const facts=structuredFacts(node);
 if(facts!==null)return{role:"paragraph",tag,inputType,pageFacts:facts,headMeta:true,noOperations:true};
 }
-if(tag==="progress"||tag==="meter")return{role:"progress",tag,inputType};
-if(tag==="output")return{role:"status",tag,inputType};
 return genericTextDescriptor(node,tag,inputType);
 }
 function shouldSkipSubtree(element){
@@ -1784,20 +1799,66 @@ has(element,"inert")||
 !isShownPrice(element,tag))
 );
 }
-function shownMoneyText(element){
-const pending=[element];let text="",count=0;
-while(pending.length){
-if(++count>16)return null;
-const node=pending.pop(),type=nodeType(node);
-if(type===3){const raw=read(characterDataGetter,node);if(typeof raw!=="string"||text.length+raw.length>64|| /\d$/u.test(text)&& /^\d/u.test(raw))return null;text+=raw;continue;}
-if(type!==1|| !["div","span","b","strong","i","em","small","sup","sub"].includes(tagName(node))||
-has(node,"hidden")||has(node,"inert")||has(node,"contenteditable")||explicitRole(node)!==null|| !styleIsVisible(node))return null;
-const children=childNodes(node),length=listLength(children);if(length+pending.length>16)return null;
-for(let index=length-1;index>=0;index--)pending.push(listItem(children,index));
+function moneyAmount(text){
+return FIGURE_TEXT.test(text)&&CURRENCY_TEXT.test(text)&&
+/^[\s\d.,'\u2019+\u2212()\-]+$/u.test(text.replace(CURRENCY_TEXT,""));
 }
+function earlierPrice(element){
+for(let depth=0;depth<8&&element&&nodeType(element)===1;depth++){
+if(["del","s","strike"].includes(tagName(element))||attribute(element,"data-a-strike",8)==="true"||
+apply(getComputedStyleFixed,globalThis,[element]).textDecorationLine?.includes("line-through"))return true;
+element=read(nodeParentGetter,element);
+}
+return false;
+}
+function shownMoneyText(element){
+const pending=[element];
+let text="",full=null,fractionAt= -1,count=0;
+while(pending.length){
+if(++count>24)return null;
+const node=pending.pop();
+if(nodeType(node)===3){
+const raw=read(characterDataGetter,node);
+if(typeof raw!=="string"||raw.length>64)return null;
+if(!raw.trim())continue;
+if(text.length+raw.length>64|| /\d$/u.test(text)&& /^\d/u.test(raw))return null;
+text+=raw;
+continue;
+}
+if(nodeType(node)!==1|| !["div","span","b","strong","i","em","small","sup","sub"].includes(tagName(node))||
+has(node,"hidden")||has(node,"inert")||has(node,"contenteditable")||explicitRole(node)!==null)return null;
+const classes=(attribute(node,"class",256)||"").split(/\s+/u);
+if(node!==element&&classes.includes("a-price"))return null;
+const children=childNodes(node),length=listLength(children);
+if(classes.includes("a-price-decimal")||classes.includes("a-offscreen")){
+if(length!==1||nodeType(listItem(children,0))!==3)return null;
+const raw=read(characterDataGetter,listItem(children,0));
+if(typeof raw!=="string"||raw.length>64)return null;
+if(classes.includes("a-price-decimal")){
+if(!/^[.,]$/u.test(raw))return null;
+text+=raw;
+}else{
+if(full!==null)return null;
+if(styleIsVisible(node)&&moneyAmount(raw))full=raw;
+}
+continue;
+}
+if(!styleIsVisible(node)||length+pending.length>24)return null;
+if(classes.includes("a-price-fraction")&& /\d$/u.test(text)){
+fractionAt=text.length;
+text+=".";
+}
+for(let i=length-1;i>=0;i--)pending.push(listItem(children,i));
+}
+if(!moneyAmount(text))return null;
 const rect=elementRect(element);
-return rect!==null&&rect.width>4&&rect.height>4&&FIGURE_TEXT.test(text)&&CURRENCY_TEXT.test(text)&&
-/^[\s\d.,'\u2019+\u2212()\-]+$/u.test(text.replace(CURRENCY_TEXT,""))?text:null;
+if(!rect||rect.width<=4||rect.height<=4)return null;
+if(full!==null){
+const shown=text.trim();
+const localized=fractionAt<0?shown:(text.slice(0,fractionAt)+","+text.slice(fractionAt+1)).trim();
+if(full.trim()===shown||full.trim()===localized)text=full;
+}
+return earlierPrice(element)?"Earlier price: "+text:text;
 }
 function isShownPrice(element,tag){
 return tag!=="svg"&&tag!=="img"&&shownMoneyText(element)!==null;
@@ -1828,7 +1889,7 @@ const rating=item.aggregateRating||{};
 const pairs=[];
 const add=(key,value)=>{if(value!==""&&value!=="N/A"&&pairs.length<14)pairs.push(key+": "+value);};
 const price=fact(offer.price||offer.lowPrice,24);
-if(price!=="")add("price",apply(stringTrim,price+" "+fact(offer.priceCurrency,8),[]));
+if(price!=="")add("price",apply(stringTrim,(amazon&& !offer.price&&offer.lowPrice?"from ":"")+price+" "+fact(offer.priceCurrency,8),[]));
 if(fact(rating.ratingValue,8)!=="")add("rating",fact(rating.ratingValue,8)+(fact(rating.reviewCount||rating.ratingCount,12)!==""?" ("+fact(rating.reviewCount||rating.ratingCount,12)+")":""));
 add("brand",fact(item.brand,60));
 const availability=fact(offer.availability,80);
@@ -1937,7 +1998,7 @@ return null;
 const FALLBACK_NAMED_ROLES=["textbox","searchbox","spinbutton","combobox","listbox","checkbox","radio"];
 const FALLBACK_NAME_BYTES=64;
 const INLINE_LABEL_TAGS=["span","b","strong","em","i","small","font"];
-function adjacentLabel(element,following,state){
+function adjacentLabel(element,following,state,row){
 const parent=read(nodeParentGetter,element);
 if(parent===null||nodeType(parent)!==1)return null;
 const children=read(nodeChildNodesGetter,parent);
@@ -1953,7 +2014,11 @@ const node=listItem(children,index);
 const type=nodeType(node);
 let raw;
 if(type===3)raw=read(characterDataGetter,node);
-else if(type===1&&INLINE_LABEL_TAGS.includes(tagName(node)))raw=flatText(node,state,FALLBACK_NAME_BYTES+1);
+else if(row&&type===1&&["td","th"].includes(tagName(node))&& !shouldSkipSubtree(node)&& !read(editableGetter,node)){
+const first=listItem(childNodes(node),0);
+if(!first||nodeType(first)!==3|| !textNodeVisible(first))continue;
+raw=read(characterDataGetter,first);
+}else if(type===1&&INLINE_LABEL_TAGS.includes(tagName(node)))raw=flatText(node,state,FALLBACK_NAME_BYTES+1);
 else if(type===1)return null;
 else continue;
 const text=normalizeText(raw,FALLBACK_NAME_BYTES);
@@ -1968,6 +2033,31 @@ let end=text.value.length;
 while(end>0&&(text.value[end-1]===":"||text.value[end-1]===" "))end-=1;
 return end===0?null:apply(stringSlice,text.value,[0,end]);
 }
+return null;
+}
+function buttonHint(node,state){
+for(const key of["aria-description","data-icon"]){
+const hint=attribute(node,key,FALLBACK_NAME_BYTES+1);
+if(hint&&hint.length<=FALLBACK_NAME_BYTES)return hint;
+}
+const children=childNodes(node);
+for(let i=0;i<mathMin(listLength(children),4);i+=1){
+const icon=listItem(children,i);
+if(nodeType(icon)!==1)continue;
+for(const key of["aria-label","data-icon","alt"]){
+const hint=attribute(icon,key,FALLBACK_NAME_BYTES+1);
+if(hint&&hint.length<=FALLBACK_NAME_BYTES)return hint;
+}
+const part=listItem(childNodes(icon),0);
+if(part&&nodeType(part)===1&&tagName(part)==="use"){
+const id=attribute(part,"href",65);
+if(id&& /^#[a-z][\w-]{0,62}$/i.test(id))return nameWords(id.slice(1));
+}
+}
+const nearby=ancestorLabel(node,state)||adjacentLabel(node,false,state)||adjacentLabel(node,true,state);
+if(nearby)return nearby;
+const cell=read(nodeParentGetter,node);
+if(cell&&nodeType(cell)===1&&["td","th"].includes(tagName(cell)))return adjacentLabel(cell,false,state,true)||adjacentLabel(cell,true,state,true);
 return null;
 }
 function nameWords(raw){
@@ -2698,35 +2788,36 @@ if(record.wire.v!==undefined||record.sensitivity!=="public"||
 role==="textbox"||role==="password"||role==="searchbox"||
 role==="spinbutton"||role==="combobox"||role==="listbox"||role==="option")break;
 if(index!==item.sink&&record.sink==="name")appendSink(record,raw,state);
-if(!proseSeen&&record.sink==="text"){
+if((!proseSeen||record.cardValue)&&record.sink==="text"){
 proseSeen=true;
 if(index!==item.sink)appendSink(record,raw,state);
 }
 }
 }
 function recordSink(descriptor,hasName){
-if(descriptor.role==="option"&&hasName)return"text";
+const role=descriptor.role;
+if(role==="option"&&hasName)return"text";
 if(
-descriptor.role==="button"||
-descriptor.role==="link"||
-descriptor.role==="heading"||
-descriptor.role==="checkbox"||
-descriptor.role==="radio"||
-descriptor.role==="option"||
-descriptor.role==="tab"||
-descriptor.role==="menu_item"||
-descriptor.role==="image"
+role==="button"||
+role==="link"||
+role==="heading"||
+role==="checkbox"||
+role==="radio"||
+role==="option"||
+role==="tab"||
+role==="menu_item"||
+role==="image"
 ){
 return hasName?null:"name";
 }
-if(descriptor.contentEditable===true&&textFillRole(descriptor.role))return"value";
+if(descriptor.contentEditable===true&&textFillRole(role))return"value";
 if(
-descriptor.role==="paragraph"||
-(descriptor.role==="document"&&descriptor.tag==="article")||
-descriptor.role==="list_item"||
-descriptor.role==="cell_header"||
-descriptor.role==="cell"||
-descriptor.role==="status"
+role==="paragraph"||
+(role==="document"&&descriptor.tag==="article")||
+role==="list_item"||
+role==="cell_header"||
+role==="cell"||
+role==="status"
 ){
 return"text";
 }
@@ -2840,15 +2931,15 @@ const identity=approvalKey(element);
 if(identity!==null)wire.ai=identity;
 }
 if(rect!==null&&state.request.b.geo)wire.b=wireRect(rect);
-const record={wire,sink:null,sinkBytes:0,sensitivity:"public",element,
+const record={wire,sink:null,sinkBytes:0,sensitivity:"public",element,cardValue:descriptor.cardValue,
 media:descriptor.mediaKind||(descriptor.tag==="article"||descriptor.role==="list_item"?"record":null)||(descriptor.role!=="image"?null:descriptor.pageImage?"page_image":descriptor.tag==="img"?"image":["canvas","svg"].includes(descriptor.tag)?descriptor.tag:descriptor.tag==="video"?"poster":"graphic")};
 if(!isDocument){
 const sensitivity=sensitivityFor(element);
 if(sensitivity!=="public")setSensitivity(record,sensitivity);
-let name=descriptor.pageImage===true?"Page image":
+let name=descriptor.cardLabel||(descriptor.pageImage===true?"Page image":
 descriptor.pageAddress===true?"Page address":
 descriptor.pageTitle===true?"Page title":
-typeof descriptor.pageFacts==="string"?"Page facts":labelledText(element,descriptor,state);
+typeof descriptor.pageFacts==="string"?"Page facts":labelledText(element,descriptor,state));
 if((name===null||name==="")&&descriptor.role==="image")name=ancestorLabel(element,state);
 else if((name===null||name==="")&&FALLBACK_NAMED_ROLES.includes(descriptor.role)){
 name=fallbackFieldName(element,descriptor,state);
@@ -3193,6 +3284,13 @@ if(record.depth>MAX_TREE_DEPTH){mark(state,"depth_limit");break;}
 addRecord(records,record,state);
 }
 state.request=original;
+}
+for(const record of records){
+if(state.stopped)break;
+if(record.wire.r==="button"&& !record.wire.n&&record.sensitivity==="public"&&record.wire.fc!==false){
+const hint=buttonHint(record.element,state);
+if(hint)addName(record,hint,state);
+}
 }
 return records;
 }
@@ -3627,7 +3725,7 @@ scrollSample=`,"j":${apply(jsonStringify,JSON,[{...sample,after}])}`;
 const encodedNodes=[];
 for(const record of records)encodedNodes.push(apply(jsonStringify,JSON,[record.wire]));
 const compose=(status)=>{
-const header=`{"v":${WIRE_VERSION},"i":${request.i},"g":${request.g},"c":"${status}"${dialogSample}${scrollSample}${approvalNonce===null?"":`,"ap":"${approvalNonce}"`},"n":[`;
+const header=`{"v":${WIRE_VERSION},"i":${request.i},"g":${request.g},"c":"${status}"${dialogSample}${scrollSample}${globalThis.__zephiumRecordMediaV1?.navigationStatus?.()??""}${approvalNonce===null?"":`,"ap":"${approvalNonce}"`},"n":[`;
 const parts=[];
 let bytes=utf8Length(header,request.b.w+1)+2;
 let truncated=false;
@@ -3923,7 +4021,7 @@ if(!validRuntimeDescriptor(expected)|| !validRuntimeDescriptor(actual))return fa
 return(
 expected.a===actual.a&&expected.r===actual.r&&expected.o===actual.o&&expected.q===actual.q&&
 expected.n===actual.n&&actual.vo===0&& !actual.vb&&actual.vk===1&&
-plainWords(actual.vt)===plainWords(value)
+actual.vt===value.replace(/\u00a0/g," ")
 );
 }
 function descriptorMatchesSelectedValue(expected,actual,desired){
@@ -4025,7 +4123,7 @@ const RICH_TEXT_BLOCKS=["p","div","li","blockquote","pre","h1","h2","h3","ul","o
 function richValue(host,limit){
 const lines=[""];
 const stack=[{node:host,depth:0,index:0}];
-let seen=0;
+let seen=0,chars=0;
 while(stack.length!==0){
 if(seen>=limit)return null;
 const frame=stack[stack.length-1];
@@ -4041,7 +4139,8 @@ seen+=1;
 const kind=nodeType(child);
 if(kind===3){
 const text=read(characterDataGetter,child);
-if(typeof text==="string")lines[lines.length-1]+=text.replace(/\u00a0/g," ");
+if((chars+=text.length)>MAX_VALUE_BYTES)return null;
+lines[lines.length-1]+=text.replace(/\u00a0/g," ");
 }else if(kind===1){
 const tag=tagName(child);
 if(tag==="br"){
@@ -4098,7 +4197,7 @@ return{k:"key",p:payload};
 }
 function startCdpInputs(request,steps,revalidate,finish,cleanup=()=>{}){
 if(pendingCdpAction!==null||steps.length>8192||steps.length===0)return actionFault("unsupported_interaction");
-pendingCdpAction={attempt:request.a,index:0,steps,revalidate,finish,cleanup};
+pendingCdpAction={attempt:request.a,index:0,steps,revalidate,finish,cleanup,ceiling:request.k==="fill"?undefined:request.q};
 return nextCdpAction(request.a,0,false);
 }
 function guardedCdpInputs(request,target,steps,revalidate,finish){
@@ -4197,7 +4296,8 @@ return actionFault("applied_unverified_beforeinput_revalidation");
 if(index===pending.steps.length){
 pendingCdpAction=null;
 pending.cleanup();
-const result=pending.finish();
+let result=pending.finish();
+if(pending.ceiling!==undefined)result=settleQuiet(result,pending.ceiling);
 if(typeof result==="string"){busy=false;return result;}
 return apply(promiseThen,result,[(result)=>{busy=false;return result;},()=>{busy=false;return actionFault("applied_unverified_postcondition");}]);
 }
@@ -4218,7 +4318,8 @@ if(request===null||request.o!=="action_execute")return actionFault("invalid_requ
 busy=true;
 cdpPreparing=true;
 try{
-const result=runAction(request);
+let result=runAction(request);
+if(request.k!=="fill"&&request.q!==undefined&& !(typeof result==="string"&&result.startsWith("P2:")))result=settleQuiet(result,request.q);
 if(typeof result==="string"){
 if(!result.startsWith("P2:"))busy=false;
 return result;
@@ -4346,8 +4447,7 @@ let checks=0;
 const sameLabeled=()=>sameTarget()&&(attribute(target,"aria-label",512)||"")===label;
 return runRichFill(target,value,()=>(checks++ <1?revalidate():sameLabeled()),sameLabeled,finish,request);
 }
-const valueSetter=kind===1?inputValueSetter:
-kind===2?textareaValueSetter:kind===3?nodeTextSetter:null;
+const valueSetter=kind===1?inputValueSetter:textareaValueSetter;
 if(valueSetter===null||typeof nativeInputEvent!=="function"||
 typeof htmlElementFocus!=="function"||
 (descriptor.role==="textbox"&&typeof htmlElementBlur!=="function")||
@@ -4381,20 +4481,20 @@ return"applied_unverified_beforeinput_cancelled";
 if(!revalidate())return"applied_unverified_beforeinput_revalidation";
 }catch(_){return"applied_unverified_beforeinput_revalidation";}
 try{
-write(valueSetter,target,value);
+const max=target.maxLength;
+let length=value.length;
+if(numberIsSafeInteger(max)&&max>=0&&max<length&&(kind===2||
+["text","search","url","tel","email"].includes(descriptor.inputType))){
+length=max;
+if(length&& /[\uD800-\uDBFF]/u.test(value[length-1]))length-=1;
+}
+write(valueSetter,target,value.slice(0,length));
 apply(fixedDispatchEvent,target,[input]);
 apply(fixedDispatchEvent,target,[new nativeEvent("change",{bubbles:true})]);
 if(descriptor.role==="textbox"&&read(documentActiveGetter,document)===target){
 apply(htmlElementBlur,target,[]);
 }
 }catch(_){return"applied_unverified_mutation";}
-try{
-if(kind===3){
-const current=classify(target);
-if(current===null|| !editingContextMatches(target,request,current.editingContext))
-return"applied_unverified_postcondition";
-}
-}catch(_){return"applied_unverified_postcondition";}
 return"ok";
 }
 function runFixedSelect(target,desired){
@@ -4456,37 +4556,48 @@ if(!finished)frame=apply(fixedAnimationFrame,globalThis,[check]);
 }catch(_){finish();}
 });
 }
-const SETTLE_QUIET_MILLIS=200;
+const clockNow=Performance.prototype.now.bind(globalThis.performance);
+const SETTLE_QUIET_MILLIS=150;
 function settleQuiet(result,ceiling){
 if(typeof result!=="string")return apply(promiseThen,result,[(value)=>settleQuiet(value,ceiling)]);
-if(result.startsWith("E")||typeof nativeMutationObserver!=="function")return result;
+if(result.startsWith("E"))return result;
 return new nativePromise((resolve)=>{
-let quiet=null,done=false,changes=null,loads=null;
-const finish=()=>{
+const expires=clockNow()+ceiling;
+let quiet,pulse,last,done=false,changes,loads;
+const finish=(ready=false)=>{
 if(done)return;
 done=true;
-apply(fixedClearTimeout,globalThis,[quiet]);
-apply(fixedClearTimeout,globalThis,[cap]);
-for(const observer of[changes,loads])try{if(observer!==null)observer.disconnect();}catch(_){}
-resolve(result);
+for(const timer of[quiet,cap,pulse])fixedClearTimeout(timer);
+changes?.disconnect();
+loads?.disconnect();
+apply(eventTargetRemoveEventListener,document,["readystatechange",restart]);
+resolve(ready&&clockNow()<=expires?result:actionFault("applied_unverified_postcondition"));
+};
+const check=()=>{
+if(changes.takeRecords().length||loads.takeRecords().length||(last!==undefined&&clockNow()-last>=50))restart();
+else if(read(documentReadyStateGetter,document)==="complete")finish(true);
 };
 const restart=()=>{
 if(done)return;
-apply(fixedClearTimeout,globalThis,[quiet]);
-quiet=apply(fixedTimeout,globalThis,[finish,SETTLE_QUIET_MILLIS]);
+fixedClearTimeout(quiet);
+quiet=fixedTimeout(check,SETTLE_QUIET_MILLIS);
+};
+const beat=()=>{
+const now=clockNow();
+if(now-last>=50||now<last)restart();
+last=now;
+pulse=fixedTimeout(beat,25);
 };
 const cap=apply(fixedTimeout,globalThis,[finish,ceiling]);
 try{
-changes=new nativeMutationObserver((records)=>{
-if(records.some(record=>record.type!=="attributes"||record.attributeName!=="style"))restart();
-});
+changes=new nativeMutationObserver(restart);
 changes.observe(document,{subtree:true,childList:true,characterData:true,attributes:true});
-if(typeof nativePerformanceObserver==="function"){
 loads=new nativePerformanceObserver(restart);
-loads.observe({type:"resource"});
-}
-}catch(_){}
+loads.observe({entryTypes:["resource","longtask"]});
+if(!nativePerformanceObserver.supportedEntryTypes.includes("longtask"))beat();
+apply(eventTargetAddEventListener,document,["readystatechange",restart]);
 restart();
+}catch(_){}
 });
 }
 function runAction(request){
@@ -4647,10 +4758,7 @@ const result=encodeActionEvidence(request,"fixed_semantic_recipe",readiness,geom
 return pendingDialogSample===null?result:finishActionRendering(result,pendingDialogSample.before);
 }else if(request.k==="fill"){
 const nativeFill=cdpPreparing&&fillControlKind(descriptor,request.z)>=3;
-const finishFill=(result)=>{
-if(result!=="ok"){
-return actionFault(result);
-}
+const readBack=()=>{
 const finalTarget=resolveKeyAtGeneration(request.t,request.g);
 const finalDescriptor=finalTarget===target?classify(target):null;
 if(finalDescriptor===null||finalDescriptor.role!==request.r){
@@ -4667,6 +4775,10 @@ return actionFault("applied_unverified_postcondition");
 }
 const filledDescriptor=runtimeDescriptor(target,request.g);
 const rich=fillControlKind(finalDescriptor,request.z)>=3;
+if(!rich&&read(finalDescriptor.tag==="input"?inputValueGetter:textareaValueGetter,target)!==request.z)
+return actionFault("fill_value_mismatch");
+if(rich&&filledDescriptor&&filledDescriptor.vk===1&&filledDescriptor.vt!==request.z.replace(/\u00a0/g," "))
+return actionFault("fill_value_mismatch");
 if(rich? !descriptorMatchesRichValue(request.f,filledDescriptor,request.z)
 :!descriptorMatchesFilledValue(request.f,filledDescriptor,request.z)){
 return actionFault("applied_unverified_postcondition");
@@ -4680,6 +4792,11 @@ viewport,
 point,
 delta
 );
+};
+const finishFill=result=>{
+if(result!=="ok")return actionFault(result);
+if(request.q===undefined)return readBack();
+return apply(promiseThen,settleQuiet("ok",request.q),[settled=>settled==="ok"?readBack():settled]);
 };
 const result=runFixedFill(target,descriptor,request,finishFill);
 if(cdpPreparing&&typeof result==="string"&&result.startsWith("P2:"))return result;
@@ -4902,6 +5019,7 @@ return attribute(element,"maxlength",4)==="1"|| /(?:^|[^a-z])(?:code|otp[0-9]*|p
 }
 function invoke(encoded){
 if(busy)return fault("busy");
+if(typeof encoded==="string"&& /^J1:[1-9]\d{0,3}$/.test(encoded))return settleQuiet("J1",mathMin(1500,Number(encoded.slice(3))));
 if(typeof encoded==="string"&&["M1:","V1:","U1:"].includes(encoded.slice(0,3)))return globalThis.__zephiumRecordMediaV1.invoke(encoded,pixelPrivacy);
 if(encoded==="P1:privacy")return pixelPrivacy();
 if(encoded==="P1:public")return pixelPrivacy(true);
@@ -4913,7 +5031,7 @@ if(request.o==="action_execute"){
 let result;
 try{
 result=runAction(request);
-if(objectHasOwn(request,"q"))result=settleQuiet(result,request.q);
+if(request.q!==undefined&&request.k!=="fill")result=settleQuiet(result,request.q);
 }catch(_){
 busy=false;
 return actionFault("internal");
@@ -4974,9 +5092,15 @@ return;
 }
 const invoked=invoke(encoded);
 const result=typeof invoked==="string"?invoked:await invoked;
+let terminal=result;
 let acknowledgement;
 try{
-acknowledgement=await apply(post,channel,[`${CHANNEL_RESULT_PREFIX}${result}`]);
+for(;;){
+acknowledgement=await apply(post,channel,[CHANNEL_RESULT_PREFIX+terminal]);
+if(typeof acknowledgement!=="string"|| !acknowledgement.startsWith("J1:"))break;
+const waited=await invoke(acknowledgement);
+if(waited!=="J1")terminal=actionFault("applied_unverified_postcondition");
+}
 }catch(_){
 return;
 }

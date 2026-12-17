@@ -330,8 +330,8 @@ mod tests {
     fn a_memory_is_one_short_line_and_never_a_secret() {
         for fact in [
             "Prefers aisle seats on long flights",
-            "Anna Kowalska leads design at Zephium",
-            "Works from Warsaw, CET",
+            "Casey Reed leads design at Example Studio",
+            "Works from Dublin, GMT",
             "Budget for the YC trip is about $6,000",
             "Flies LOT when it's direct",
         ] {

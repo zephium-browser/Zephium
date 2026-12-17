@@ -495,7 +495,7 @@ async fn stop_revokes_a_hung_browser_and_closes_logical_work_before_its_native_d
             }
         }
     };
-    let running = service.run(
+    let running = Box::pin(service.run(
         profile,
         command(work, WorkRevision::INITIAL),
         None,
@@ -507,7 +507,7 @@ async fn stop_revokes_a_hung_browser_and_closes_logical_work_before_its_native_d
         &NoSearch,
         browser,
         |_| {},
-    );
+    ));
     let stopping = async {
         started.notified().await;
         let response = handle
@@ -861,6 +861,8 @@ async fn work_owned_terminal_refusal_recovers_a_published_reply_without_hiding_m
                 attempt: original,
                 step: step(
                     WorkStepKindV1::Finish {
+                        budget_ended: false,
+                        answered: false,
                         followups: vec![],
                         title: None,
                     },

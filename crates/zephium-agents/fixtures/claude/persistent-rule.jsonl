@@ -1,0 +1,1 @@
+{"type":"control_request","request_id":"persistent","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"example"},"permission_suggestions":[{"type":"addRules","destination":"localSettings","behavior":"allow","rules":[{"toolName":"Edit"}]}]}}

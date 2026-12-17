@@ -1,29 +1,15 @@
-//! Mechanical checks that the protection QA benchmark driver stays inside the
-//! isolated `adblock-qa` application (a debug or `protection-qa` profile build):
-//! the engine feature behind it is enabled by that one desktop feature and
-//! nothing else, and the sources keep every definition and hook behind the
-//! matching `cfg`.
-
 use std::path::{Path, PathBuf};
 
 use toml::Value;
 
-const DESKTOP_MANIFEST: &str = "desktop/Cargo.toml";
 const ENGINE_MANIFEST: &str = "crates/zephium-engine/Cargo.toml";
-const DESKTOP_LIB: &str = "desktop/src/lib.rs";
 const ENGINE_ROOT: &str = "crates/zephium-engine";
 const QA_FEATURE: &str = "adblock-qa";
 const ENGINE_FEATURE: &str = "blocker-bench";
-const ENGINE_FEATURE_IN_DESKTOP: &str = "zephium-engine/blocker-bench";
 const DRIVER_FILE: &str = "blocker_bench.rs";
 const TOKENS: [&str; 2] = ["blocker_bench", "blocker-bench"];
 /// Trees without workspace manifests or sources of ours.
 const SKIPPED: [&str; 6] = ["target", "node_modules", ".git", "vendor", "dist", "gen"];
-const DESKTOP_RELEASE_REFUSAL: &str = concat!(
-    "#[cfg(all(feature=\"adblock-qa\",any(not(any(debug_assertions,zephium_protection_qa_profile)),",
-    "not(any(target_os=\"macos\",target_os=\"windows\")))))]",
-    "compile_error!(\"protectionQArequiresamacOSorWindowsdebugorprotection-qabuild\");"
-);
 const ENGINE_RELEASE_REFUSAL: &str = concat!(
     "#[cfg(all(feature=\"blocker-bench\",not(any(debug_assertions,zephium_protection_qa_profile))))]",
     "compile_error!(\"theblockerbenchmarkdriverisforbiddeninoptimizedbuildsoutsideprotection-qa\");"
@@ -38,16 +24,11 @@ pub(crate) fn check(repository: &Path) -> Result<(), String> {
         let relative = relative(repository, &path);
         validate_manifest(&relative, &read(&path)?)?;
     }
-    for path in files(&repository.join("crates"), "rs")?
-        .into_iter()
-        .chain(files(&repository.join("desktop"), "rs")?)
-    {
+    for path in files(&repository.join("crates"), "rs")? {
         let relative = relative(repository, &path);
         let source = read(&path)?;
         if relative.starts_with(ENGINE_ROOT) {
             validate_engine_source(&relative, &source)?;
-        } else if relative.starts_with("desktop/src/") {
-            validate_desktop_source(&relative, &source)?;
         } else if mentions_driver(&source) {
             return Err(format!("{relative} may not know the benchmark driver"));
         }
@@ -56,16 +37,9 @@ pub(crate) fn check(repository: &Path) -> Result<(), String> {
     let host = compact(&read(
         &repository.join(ENGINE_ROOT).join("src/host/mod.rs"),
     )?);
-    let desktop = compact(&read(&repository.join(DESKTOP_LIB))?);
     for (label, source, required) in [
         ("engine root", &engine_root, ENGINE_RELEASE_REFUSAL),
         ("engine host", &host, ENGINE_DRIVER_MODULE),
-        ("desktop root", &desktop, DESKTOP_RELEASE_REFUSAL),
-        (
-            "desktop root",
-            &desktop,
-            "#[cfg(feature=\"adblock-qa\")]modblocker_bench;",
-        ),
     ] {
         if !source.contains(required) {
             return Err(format!("{label} lost its benchmark driver gate {required}"));
@@ -74,9 +48,6 @@ pub(crate) fn check(repository: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The desktop `adblock-qa` feature is the only way in: no other manifest, and
-/// no other feature or dependency table, may name the engine feature or the
-/// QA feature.
 fn validate_manifest(relative: &str, source: &str) -> Result<(), String> {
     let manifest: Value = toml::from_str(source)
         .map_err(|error| format!("{relative} is invalid TOML for the benchmark gate: {error}"))?;
@@ -84,40 +55,11 @@ fn validate_manifest(relative: &str, source: &str) -> Result<(), String> {
         .as_table()
         .ok_or_else(|| format!("{relative} is not a manifest table"))?;
     for (section, value) in table {
-        if section == "features" && relative == DESKTOP_MANIFEST {
-            validate_desktop_features(value)?;
-        } else if section == "features" && relative == ENGINE_MANIFEST {
+        if section == "features" && relative == ENGINE_MANIFEST {
             validate_engine_features(value)?;
         } else if mentions_feature(value) {
             return Err(format!(
                 "{relative} [{section}] reaches the benchmark driver outside adblock-qa"
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_desktop_features(features: &Value) -> Result<(), String> {
-    let features = features
-        .as_table()
-        .ok_or("desktop features are not a table")?;
-    let qa = features
-        .get(QA_FEATURE)
-        .and_then(Value::as_array)
-        .ok_or("desktop lost its adblock-qa feature")?;
-    if !qa
-        .iter()
-        .any(|entry| entry.as_str() == Some(ENGINE_FEATURE_IN_DESKTOP))
-    {
-        return Err("adblock-qa no longer enables the engine benchmark feature".into());
-    }
-    for (name, entries) in features {
-        if name == QA_FEATURE {
-            continue;
-        }
-        if name == ENGINE_FEATURE || mentions_feature(entries) {
-            return Err(format!(
-                "desktop feature {name} reaches the benchmark driver; only adblock-qa may"
             ));
         }
     }
@@ -178,33 +120,6 @@ fn validate_engine_source(relative: &str, source: &str) -> Result<(), String> {
                     index + 1
                 ));
             }
-        }
-    }
-    Ok(())
-}
-
-fn validate_desktop_source(relative: &str, source: &str) -> Result<(), String> {
-    if relative.ends_with(&format!("/{DRIVER_FILE}")) {
-        return Ok(());
-    }
-    if relative != DESKTOP_LIB {
-        return if mentions_driver(source) {
-            Err(format!("{relative} may not know the benchmark driver"))
-        } else {
-            Ok(())
-        };
-    }
-    let lines: Vec<&str> = source.lines().collect();
-    for (index, line) in lines.iter().enumerate() {
-        if line.trim_start().starts_with("//") || !mentions_driver(line) {
-            continue;
-        }
-        let gate = compact(&attributes_above(&lines, index));
-        if !gate.contains("#[cfg(feature=\"adblock-qa\")]") {
-            return Err(format!(
-                "{relative}:{} reaches the benchmark driver outside feature adblock-qa",
-                index + 1
-            ));
         }
     }
     Ok(())
@@ -338,7 +253,6 @@ fn files(directory: &Path, name_or_extension: &str) -> Result<Vec<PathBuf>, Stri
 mod tests {
     use super::*;
 
-    const DESKTOP: &str = "[features]\ndefault = [\"work-product\"]\nwork-product = []\nadblock-qa = [\"tauri/custom-protocol\", \"zephium-engine/blocker-bench\"]\n[dependencies]\nzephium-engine = { workspace = true }\n";
     const ENGINE: &str = "[features]\nagentic-browser-qa = []\nblocker-bench = []\n";
 
     #[test]
@@ -382,26 +296,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_qa_feature_may_enable_the_engine_feature() {
-        assert!(validate_manifest(DESKTOP_MANIFEST, DESKTOP).is_ok());
+    fn engine_feature_has_no_implicit_activation() {
         assert!(validate_manifest(ENGINE_MANIFEST, ENGINE).is_ok());
-        for desktop in [
-            DESKTOP.replace("default = [\"work-product\"]", "default = [\"adblock-qa\"]"),
-            DESKTOP.replace(
-                "work-product = []",
-                "work-product = [\"zephium-engine/blocker-bench\"]",
-            ),
-            DESKTOP.replace(
-                "{ workspace = true }",
-                "{ workspace = true, features = [\"blocker-bench\"] }",
-            ),
-            DESKTOP.replace(", \"zephium-engine/blocker-bench\"", ""),
-        ] {
-            assert!(
-                validate_manifest(DESKTOP_MANIFEST, &desktop).is_err(),
-                "{desktop}"
-            );
-        }
         for engine in [
             ENGINE.replace(
                 "blocker-bench = []",
@@ -424,7 +320,7 @@ mod tests {
         let other = "[features]\nqa = [\"zephium-engine/blocker-bench\"]\n";
         assert!(validate_manifest("crates/other/Cargo.toml", other).is_err());
         let dependency =
-            "[dependencies]\nzephium-desktop = { path = \"../desktop\", features = [\"adblock-qa\"] }\n";
+            "[dependencies]\nzephium-host = { path = \"../zephium-host\", features = [\"adblock-qa\"] }\n";
         assert!(validate_manifest("xtask/Cargo.toml", dependency).is_err());
         assert!(validate_manifest("xtask/Cargo.toml", "[features]\ndefault = []\n").is_ok());
     }
@@ -440,21 +336,6 @@ mod tests {
         assert!(
             validate_engine_source("crates/zephium-engine/src/host/mod.rs", wrong_feature).is_err()
         );
-    }
-
-    #[test]
-    fn desktop_hooks_need_the_qa_feature_attribute() {
-        let gated =
-            "fn a() {\n    #[cfg(feature = \"adblock-qa\")]\n    blocker_bench::start();\n}\n";
-        assert!(validate_desktop_source(DESKTOP_LIB, gated).is_ok());
-        let ungated = "fn a() {\n    let x = 1;\n    blocker_bench::start();\n}\n";
-        assert!(validate_desktop_source(DESKTOP_LIB, ungated).is_err());
-        assert!(validate_desktop_source(
-            "desktop/src/other.rs",
-            "fn a() { blocker_bench::start(); }"
-        )
-        .is_err());
-        assert!(validate_desktop_source("desktop/src/blocker_bench.rs", ungated).is_ok());
     }
 
     #[test]

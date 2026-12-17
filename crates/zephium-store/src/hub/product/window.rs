@@ -1,0 +1,507 @@
+use super::super::resources;
+use super::*;
+use zephium_core::resources::{DocumentNode, NoteDocument, ResourceContent, ResourceDraft};
+
+/// Window edits share the product transaction, revision and change feed.
+pub enum CanvasEdit {
+    Intent(Intent),
+    /// A child the window opened with its own browsing session.
+    BrowseChild {
+        parent: CardId,
+        url: String,
+        title: String,
+    },
+    /// Only a person opening this exact revision may switch partitions.
+    Visit {
+        card: CardId,
+        changed: Revision,
+    },
+    AnonymousPages(Box<dyn FnOnce(Vec<CardId>) + Send>),
+    LoadRun {
+        run: ResourceId,
+        reply: Box<dyn FnOnce(Vec<u8>) + Send>,
+    },
+    SaveRun {
+        run: ResourceId,
+        previous: u64,
+        bytes: Vec<u8>,
+    },
+    Remove(Vec<CardId>),
+    Place(Vec<(CardId, Bounds)>),
+    Undo,
+    Enter {
+        sidebar: SpaceId,
+    },
+    Note {
+        note: Option<ResourceId>,
+        text: String,
+    },
+    Reorder {
+        workspace: WorkspaceId,
+        to: usize,
+    },
+    Media {
+        name: String,
+        bytes: Vec<u8>,
+        center: (i32, i32),
+    },
+}
+
+impl CanvasEdit {
+    pub(super) fn metadata(&self, scope: Scope) -> Option<String> {
+        match self {
+            Self::Intent(intent) => edits::metadata(scope, intent),
+            Self::Note { note: Some(id), .. } => Some(format!("note:{id}")),
+            Self::Reorder { .. } => Some(format!("order:{}", scope.space)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn conflicts(&self, db: &Connection, scope: Scope, base: Revision) -> Result<bool> {
+        if matches!(
+            self,
+            Self::LoadRun { .. } | Self::SaveRun { .. } | Self::AnonymousPages(_)
+        ) {
+            return Ok(false);
+        }
+        if let Self::Intent(intent) = self {
+            return edits::conflicts(db, scope, base, intent);
+        }
+        if matches!(self, Self::Undo) {
+            return Ok(true);
+        }
+        if let Self::Place(moves) = self {
+            limit(moves.len() <= MAX_SELECTION)?;
+            for &(card, bounds) in moves {
+                if edits::conflicts(
+                    db,
+                    scope,
+                    base,
+                    &Intent::Place {
+                        card,
+                        bounds,
+                        by: PlacedBy::Person,
+                    },
+                )? {
+                    return Ok(true);
+                }
+            }
+        }
+        if let Self::Remove(ids) = self {
+            limit(ids.len() <= MAX_SELECTION)?;
+            for id in ids {
+                if edits::conflicts(db, scope, base, &Intent::Remove(*id))? {
+                    return Ok(true);
+                }
+            }
+        }
+        if edits::conflicts(db, scope, base, &Intent::Enter)? {
+            return Ok(true);
+        }
+        match self.metadata(scope) {
+            Some(key) => db
+                .prepare_cached("SELECT 1 FROM edit_revisions WHERE key=?1 AND changed>?2")?
+                .exists(params![key, base]),
+            None => Ok(false),
+        }
+    }
+}
+
+impl ProductStore {
+    pub fn resume(&self) -> std::result::Result<Option<(SpaceId, WorkspaceId)>, Error> {
+        self.db.query_row("SELECT last_space,last_workspace FROM product JOIN live_workspaces ON id=last_workspace
+            WHERE archived=0 AND EXISTS (SELECT 1 FROM spaces WHERE id=last_space AND removed=0)",[],
+            |r| Ok((parse(r.get(0)?)?,parse(r.get(1)?)?))).optional().map_err(error)
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum Step {
+    Opened,
+    Removed(Vec<CardId>),
+    Moved(Vec<(CardId, Bounds, PlacedBy, Bounds)>),
+}
+
+impl Edit<'_> {
+    fn remember(&self, w: WorkspaceId, step: Step) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO canvas_undo VALUES(?1,?2,?3)",
+            params![w.to_string(), self.next, json(&step)?],
+        )?;
+        self.db.execute("DELETE FROM canvas_undo WHERE workspace=?1 AND revision <=
+            (SELECT revision FROM canvas_undo WHERE workspace=?1 ORDER BY revision DESC LIMIT 1 OFFSET 64)",[w.to_string()])?;
+        Ok(())
+    }
+
+    fn undo(&mut self, w: WorkspaceId) -> Result<()> {
+        let key = w.to_string();
+        let db = self.db;
+        let row:Option<(i64,Step)>=db.query_row("SELECT revision,step FROM canvas_undo WHERE workspace=?1 ORDER BY revision DESC LIMIT 1",
+            [&key], |r|Ok((r.get(0)?,decode(r.get_ref(1)?.as_str()?)?))).optional()?;
+        let Some((revision, step)) = row else {
+            return Ok(());
+        };
+        match step {
+            Step::Opened => self.apply(Intent::UndoOpen(revision))?,
+            Step::Removed(ids) => {
+                limit(ids.len() <= MAX_SELECTION)?;
+                for id in ids {
+                    self.apply(Intent::UndoRemove(id))?;
+                }
+            }
+            Step::Moved(moves) => {
+                limit(moves.len() <= MAX_SELECTION)?;
+                for (id, bounds, by, expected) in moves.into_iter().rev() {
+                    require(bounds.valid())?;
+                    found(
+                        db.execute(
+                            "UPDATE placements SET bounds=?3,personal=?4,changed=?5
+                        WHERE workspace=?1 AND card=?2 AND removed=0 AND personal=1 AND bounds=?6",
+                            params![
+                                key,
+                                id.to_string(),
+                                json(&bounds)?,
+                                by == PlacedBy::Person,
+                                self.next,
+                                json(&expected)?
+                            ],
+                        )? == 1,
+                    )?;
+                    self.changes.push(Change::Card(w, id));
+                }
+                self.touch(w)?;
+            }
+        }
+        db.execute(
+            "DELETE FROM canvas_undo WHERE workspace=?1 AND revision=?2",
+            params![key, revision],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn record_window_edit(&mut self, edit: CanvasEdit) -> Result<()> {
+        let opened = matches!(
+            edit,
+            CanvasEdit::BrowseChild { .. }
+                | CanvasEdit::Intent(Intent::Open { .. })
+                | CanvasEdit::Note { note: None, .. }
+                | CanvasEdit::Media { .. }
+        );
+        self.window(edit)?;
+        if opened {
+            self.remember(self.current()?, Step::Opened)?;
+        }
+        Ok(())
+    }
+
+    fn window(&mut self, edit: CanvasEdit) -> Result<()> {
+        if let CanvasEdit::Intent(intent) = edit {
+            return self.apply(intent);
+        }
+        let db = self.db;
+        let space = self.scope.space;
+        found(contains(
+            db,
+            "SELECT 1 FROM spaces WHERE id=?1 AND removed=0",
+            space,
+        )?)?;
+        if let CanvasEdit::Reorder { workspace, to } = edit {
+            require(self.scope.workspace.is_none_or(|id| id == workspace))?;
+            let mut list=db.prepare_cached("SELECT id FROM live_workspaces WHERE space_id=?1 AND day IS NULL AND archived=0 ORDER BY sort_order,id")?
+                .query_map([space.to_string()],|r| parse(r.get(0)?))?.collect::<Result<Vec<WorkspaceId>>>()?;
+            let at = list
+                .iter()
+                .position(|id| *id == workspace)
+                .ok_or(DbError::QueryReturnedNoRows)?;
+            list.remove(at);
+            // The shell counts Today's pinned row.
+            list.insert(to.saturating_sub(1).min(list.len()), workspace);
+            let mut update = db.prepare_cached(
+                "UPDATE workspaces SET sort_order=?2 WHERE id=?1 AND sort_order<>?2",
+            )?;
+            for (i, id) in list.into_iter().enumerate() {
+                if update.execute(params![id.to_string(), i + 1])? > 0 {
+                    self.changes.push(Change::Workspace(id));
+                }
+            }
+            return Ok(());
+        }
+        let w = self.current()?;
+        let current = canvas::workspace(db, w, Some(space))?;
+        match edit {
+            CanvasEdit::Visit { card, changed } => {
+                let item = canvas::card(db, w, card)?.ok_or(DbError::QueryReturnedNoRows)?;
+                let CardKind::Page(page) = item.kind else {
+                    return Err(DbError::InvalidQuery);
+                };
+                require(item.changed == changed)?;
+                found(
+                    db.execute(
+                        "UPDATE pages SET anonymous=0 WHERE id=?1 AND anonymous=1",
+                        [page.to_string()],
+                    )? == 1,
+                )?;
+                self.refresh(card)
+            }
+            CanvasEdit::AnonymousPages(reply) => {
+                let ids = db.prepare_cached("SELECT c.id FROM placements p JOIN cards c ON c.id=p.card JOIN pages a ON a.id=c.kind ->> '$.Page' WHERE p.workspace=?1 AND p.removed=0 AND a.anonymous=1")?
+                  .query_map([w.to_string()], |r| parse(r.get(0)?))?.collect::<Result<Vec<CardId>>>()?;
+                reply(ids);
+                Ok(())
+            }
+            CanvasEdit::LoadRun { run, reply } => {
+                check_run(db, self.scope, run)?;
+                let bytes = db.query_row(
+                    "SELECT body FROM run_checkpoints WHERE run=?1 AND space=?2 AND workspace=?3",
+                    params![run.to_string(), space.to_string(), w.to_string()],
+                    |r| r.get(0),
+                )?;
+                reply(bytes);
+                Ok(())
+            }
+            CanvasEdit::BrowseChild { parent, url, title } => {
+                found(db.prepare_cached("SELECT 1 FROM cards c JOIN pages p ON p.id=c.kind ->> '$.Page' WHERE c.id=?1 AND p.anonymous=0")?.exists([parent.to_string()])?)?;
+                self.open(Open::Page { url, title }, Origin::Card(parent))?;
+                let Some(Change::Card(_, id)) = self.changes.first() else {
+                    return Err(DbError::InvalidQuery);
+                };
+                found(db.execute("UPDATE pages SET anonymous=0 WHERE id=(SELECT kind ->> '$.Page' FROM cards WHERE id=?1)",[id.to_string()])?==1)
+            }
+            CanvasEdit::Remove(ids) => {
+                require(!ids.is_empty())?;
+                limit(ids.len() <= MAX_SELECTION)?;
+                self.remember(w, Step::Removed(ids.clone()))?;
+                for id in ids {
+                    self.apply(Intent::Remove(id))?;
+                }
+                Ok(())
+            }
+            CanvasEdit::Place(moves) => {
+                require(!moves.is_empty())?;
+                limit(moves.len() <= MAX_SELECTION)?;
+                let mut before = Vec::with_capacity(moves.len());
+                for (card, bounds) in moves {
+                    let old = canvas::card(db, w, card)?.ok_or(DbError::QueryReturnedNoRows)?;
+                    before.push((card, old.bounds, old.placed_by, bounds));
+                    self.apply(Intent::Place {
+                        card,
+                        bounds,
+                        by: PlacedBy::Person,
+                    })?;
+                }
+                self.remember(w, Step::Moved(before))
+            }
+            CanvasEdit::Undo => self.undo(w),
+            CanvasEdit::Enter { sidebar } => {
+                require(sidebar == space || current.day.is_some())?;
+                found(contains(
+                    db,
+                    "SELECT 1 FROM spaces WHERE id=?1 AND removed=0",
+                    sidebar,
+                )?)?;
+                self.apply(Intent::Enter)?;
+                db.execute(
+                    "UPDATE product SET last_workspace=?1,last_space=?2",
+                    params![w.to_string(), sidebar.to_string()],
+                )?;
+                Ok(())
+            }
+            CanvasEdit::Note { note, text } => self.note(w, note, text),
+            CanvasEdit::Media {
+                name,
+                bytes,
+                center: (x, y),
+            } => {
+                self.apply(Intent::ImportMedia { name, bytes })?;
+                let Some(Change::Resource(id)) = self.changes.first().copied() else {
+                    return Err(DbError::InvalidQuery);
+                };
+                let record =
+                    resources::get(db, &id.to_string())?.ok_or(DbError::QueryReturnedNoRows)?;
+                let ResourceContent::Media { asset } = record.draft.content else {
+                    return Err(DbError::InvalidQuery);
+                };
+                let (kind, width, height) = match (asset.width, asset.height) {
+                    (Some(a), Some(b)) if a > 0 => (
+                        CardKind::Image(id),
+                        320,
+                        (320 * b / a).clamp(120, 480) as u16,
+                    ),
+                    _ => (CardKind::File(id), 260, 76),
+                };
+                let bounds = Bounds {
+                    x: x.saturating_sub(i32::from(width) / 2),
+                    y: y.saturating_sub(i32::from(height) / 2),
+                    width,
+                    height,
+                };
+                self.open(
+                    Open::Batch(vec![(
+                        Open::Reference {
+                            kind,
+                            title: record.draft.title,
+                        },
+                        Some(bounds),
+                    )]),
+                    Origin::External,
+                )
+            }
+            _ => Err(DbError::InvalidQuery),
+        }
+    }
+
+    fn note(&mut self, w: WorkspaceId, id: Option<ResourceId>, body: String) -> Result<()> {
+        require(text(&body, 64 * 1024))?;
+        let title = body
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("Note")
+            .trim()
+            .chars()
+            .take(100)
+            .collect::<String>();
+        let node = |kind: &str, content, text| DocumentNode {
+            kind: kind.into(),
+            content,
+            text,
+            attrs: None,
+            marks: vec![],
+        };
+        let paragraph = node(
+            "paragraph",
+            if body.is_empty() {
+                vec![]
+            } else {
+                vec![node("text", vec![], Some(body))]
+            },
+            None,
+        );
+        let content = ResourceContent::Note {
+            document: NoteDocument {
+                version: 1,
+                document: node("doc", vec![paragraph], None),
+            },
+        };
+        let Some(id) = id else {
+            let note = self.create_resource(ResourceDraft {
+                title: title.clone(),
+                content,
+                related: vec![],
+                pinned: false,
+            })?;
+            return self.open(
+                Open::Reference {
+                    kind: CardKind::Note(note),
+                    title,
+                },
+                Origin::Field,
+            );
+        };
+        let key = id.to_string();
+        let db = self.db;
+        let cards=db.prepare_cached("SELECT c.id FROM cards c JOIN placements p ON c.id=p.card WHERE p.workspace=?1 AND p.removed=0 AND c.kind ->> '$.Note'=?2")?
+            .query_map(params![w.to_string(),key],|r|parse(r.get(0)?))?.collect::<Result<Vec<CardId>>>()?;
+        found(!cards.is_empty())?;
+        let old = resources::get(db, &key)?
+            .filter(|r| !r.trashed && matches!(r.draft.content, ResourceContent::Note { .. }))
+            .ok_or(DbError::QueryReturnedNoRows)?;
+        let revision = old
+            .revision
+            .parse::<i64>()
+            .ok()
+            .and_then(|v| v.checked_add(1))
+            .ok_or(DbError::InvalidQuery)?;
+        let write = resources::Write {
+            log_created: false,
+            id: key,
+            revision,
+            created: old.created_at.parse().map_err(|_| DbError::InvalidQuery)?,
+            now: self.now,
+            trashed: false,
+            draft: ResourceDraft {
+                title: title.clone(),
+                content,
+                ..old.draft
+            },
+        };
+        resources::save_record(db, self.scope.profile, true, write)?
+            .map_err(|_| DbError::InvalidQuery)?;
+        self.changes.push(Change::Resource(id));
+        for card in cards {
+            db.execute(
+                "UPDATE cards SET title=?2 WHERE id=?1",
+                params![card.to_string(), title],
+            )?;
+            self.refresh(card)?;
+        }
+        Ok(())
+    }
+}
+
+fn check_run(db: &Connection, scope: Scope, run: ResourceId) -> Result<()> {
+    let w = scope.workspace.ok_or(DbError::InvalidQuery)?;
+    canvas::workspace(db, w, Some(scope.space))?;
+    let task = tasks::scoped(db, scope.space, run)?;
+    found(task.run && task.context.owner == Owner::Agent && task.context.workspace == Some(w))
+}
+
+pub(super) fn save_run(
+    db: &Connection,
+    scope: Scope,
+    run: ResourceId,
+    previous: u64,
+    bytes: Vec<u8>,
+) -> std::result::Result<(), Error> {
+    check_run(db, scope, run).map_err(error)?;
+    let w = scope.workspace.ok_or(Error::Invalid)?;
+    let next = previous
+        .checked_add(1)
+        .filter(|n| *n <= i64::MAX as u64)
+        .ok_or(Error::Capacity)?;
+    if bytes.is_empty() || bytes.len() > 512 * 1024 {
+        return Err(Error::Invalid);
+    }
+    #[derive(serde::Deserialize)]
+    struct Header {
+        generation: u64,
+        key: Key,
+    }
+    #[derive(serde::Deserialize)]
+    struct Key {
+        profile: ProfileId,
+        space: SpaceId,
+        workspace: WorkspaceId,
+        run: ResourceId,
+    }
+    let Header { generation, key } = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
+    if generation != next
+        || key.profile != scope.profile
+        || key.space != scope.space
+        || key.workspace != w
+        || key.run != run
+    {
+        return Err(Error::Invalid);
+    }
+    let sql = if previous == 0 {
+        "INSERT INTO run_checkpoints(run,space,workspace,generation,body) VALUES(?1,?2,?3,?4,?5)"
+    } else {
+        "UPDATE run_checkpoints SET generation=?4,body=?5 WHERE run=?1 AND space=?2 AND workspace=?3 AND generation=?4-1"
+    };
+    if db
+        .execute(
+            sql,
+            params![
+                run.to_string(),
+                scope.space.to_string(),
+                w.to_string(),
+                next,
+                bytes
+            ],
+        )
+        .map_err(error)?
+        != 1
+    {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}

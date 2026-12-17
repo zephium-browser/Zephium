@@ -30,8 +30,6 @@ pub const MAX_RESULT_BYTES: usize = 16 * 1024;
 pub const MAX_TOOLS: usize = 128;
 pub const MAX_RESOURCES: usize = 256;
 const MAX_LISTING_PAGES: usize = 32;
-// Preserve even 64 four-byte characters while bounding cache and confirmation text.
-const MAX_TOOL_NAME_BYTES: usize = 256;
 const MAX_DESCRIPTION_CHARS: usize = 1024;
 const MAX_INSTRUCTIONS_CHARS: usize = 2048;
 const HANDSHAKE: Duration = Duration::from_secs(30);
@@ -299,14 +297,8 @@ impl McpSession {
         Ok(tools
             .into_iter()
             .take(MAX_TOOLS)
-            // Skip names that cannot be shown intact. Clipping changes the call target.
-            .filter(|tool| {
-                !tool.name.trim().is_empty()
-                    && tool.name.len() <= MAX_TOOL_NAME_BYTES
-                    && !tool.name.chars().any(char::is_control)
-            })
             .map(|tool| McpTool {
-                name: tool.name.into_owned(),
+                name: clip(&tool.name, 64),
                 title: tool
                     .title
                     .as_deref()

@@ -1339,22 +1339,22 @@ pub(super) const LEAD_SCENARIOS: [LeadScenario; 26] = [
     },
     LeadScenario {
         name: "flight",
-        requests: &["Find me a flight WAW→SFO on 5 January 2027"],
+        requests: &["Find me a flight DUB→BOS on 8 April 2027"],
         answer: "One adult, economy, one way.",
         folder: false,
         site: None,
     },
     LeadScenario {
         name: "month",
-        requests: &["A month in San Francisco on Airbnb near South Park, from 1 January 2027"],
-        answer: "One adult, up to $6,000 for the month.",
+        requests: &["A month in Boston on Airbnb near the waterfront, from 1 April 2027"],
+        answer: "One adult, up to $4,800 for the month.",
         folder: false,
         site: None,
     },
     LeadScenario {
         name: "trip",
-        requests: &["Plan my YC batch trip from Warsaw"],
-        answer: "The Winter 2027 batch, 5 January to 20 March 2027. One traveller with a Polish passport. Budget up to $9,000 for flights and stay together.",
+        requests: &["Plan my design conference trip from Dublin"],
+        answer: "The conference is in Boston, 8 to 14 April 2027. One traveller with an Irish passport. Budget up to $2,400 for flights and accommodation.",
         folder: false,
         site: None,
     },
@@ -1364,7 +1364,7 @@ pub(super) const LEAD_SCENARIOS: [LeadScenario; 26] = [
             "A modern AI SaaS architecture",
             "Compare AWS, Vercel, Hetzner and Cloudflare for this",
         ],
-        answer: "A B2B SaaS with chat over the customer's documents, about 5,000 users in the first year.",
+        answer: "A garden scheduling service with 1,200 users projected in its first year.",
         folder: false,
         site: None,
     },
@@ -1415,14 +1415,14 @@ pub(super) const LEAD_SCENARIOS: [LeadScenario; 26] = [
     LeadScenario {
         name: "compare",
         requests: &["Compare AWS, Vercel, Hetzner, Cloudflare for an AI SaaS"],
-        answer: "A B2B SaaS with chat over the customer's documents, about 5,000 users in the first year.",
+        answer: "A garden scheduling service with 1,200 users projected in its first year.",
         folder: false,
         site: None,
     },
-    // The owner's own request: official pricing pages on three sites.
+    // Compare three providers using their official pricing pages.
     LeadScenario {
         name: "hosting",
-        requests: &["Compare current pricing, free tier limits, and regions for Vercel, Cloudflare and Hetzner"],
+        requests: &["Compare current pricing, free tier limits, and regions for Netlify, Render and DigitalOcean"],
         answer: "Use your judgment.",
         folder: false,
         site: None,
@@ -1466,15 +1466,15 @@ pub(super) const LEAD_SCENARIOS: [LeadScenario; 26] = [
     },
     LeadScenario {
         name: "pricing",
-        requests: &["How do Linear, Height and Plane price? I'm pricing a new issue tracker"],
+        requests: &["Compare current pricing tiers in Trello, Asana and Basecamp"],
         answer: "",
         folder: false,
         site: None,
     },
     LeadScenario {
         name: "exam",
-        requests: &["Help me prepare for my algorithms final (MIT 6.006)"],
-        answer: "The exam is in four weeks; 2 to 3 hours a day.",
+        requests: &["Make a study plan for an introductory statistics final"],
+        answer: "The exam is in three weeks; about one hour a day.",
         folder: false,
         site: None,
     },
@@ -1485,6 +1485,7 @@ pub(super) const LEAD_SCENARIOS: [LeadScenario; 26] = [
 async fn seed_tasks(
     handle: &zephium_app::Handle,
     profile: zephium_core::ids::ProfileId,
+    space: zephium_core::ids::SpaceId,
 ) -> Result<(), &'static str> {
     use zephium_core::resources::*;
     let today = zephium_app::work_personal::local_day();
@@ -1496,20 +1497,20 @@ async fn seed_tasks(
             TaskPriority::High,
         ),
         (
-            "Review Marta's onboarding PR",
-            "She is blocked until it is reviewed",
+            "Review Casey’s export patch",
+            "The demo depends on the review",
             Some("11:00"),
             TaskPriority::High,
         ),
         (
-            "Call the accountant about Q3 VAT",
+            "Call the printer about sample proofs",
             "",
             Some("15:30"),
             TaskPriority::Medium,
         ),
         (
-            "Book flights for the Berlin offsite",
-            "Offsite is 12 to 14 November",
+            "Reserve a room for the workshop",
+            "The workshop is next Thursday",
             None,
             TaskPriority::None,
         ),
@@ -1531,9 +1532,15 @@ async fn seed_tasks(
                         completed: false,
                         due_date: Some(today.clone()),
                         due_time: time.map(str::to_owned),
-                        status: TaskStatus::Open,
-                        assignee: TaskActor::User,
-                        origin: TaskActor::User,
+                        status: TaskState::Ready,
+                        owner: TaskOwner::You,
+                        area: Some(space),
+                        project: None,
+                        agent: None,
+                        repeat: None,
+                        reminders: vec![],
+                        next_action: None,
+                        origin: TaskOrigin::You,
                         context: None,
                         sort_key: None,
                         work: None,
@@ -2311,7 +2318,7 @@ pub(super) async fn lead_workflow(
         })
         .map_err(|_| "search_provider")?;
     if scenario.name == "day" {
-        seed_tasks(handle, profile).await?;
+        seed_tasks(handle, profile, space).await?;
     }
     let block_fixture = super::work_blocks::seed(handle, profile, space, scenario.name).await?;
     if let Some(fixture) = heldout_blocks {
@@ -2433,7 +2440,7 @@ pub(super) async fn lead_workflow(
                     let key = match key {
                         Some(key) => key,
                         None => tokio::task::spawn_blocking(
-                            zephium_agentic::load_macos_probe_openai_credential,
+                            || zephium_agentic::load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY),
                         )
                         .await
                         .map_err(|_| WorkError::Unavailable)?

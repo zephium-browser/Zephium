@@ -340,14 +340,9 @@ pub(crate) async fn ensure_presence() {
     if missing.is_empty() {
         return;
     }
-    let found = blocking(move || {
-        missing
-            .into_iter()
-            .map(|provider| (provider, vault().present(provider).unwrap_or(false)))
-            .collect::<Vec<_>>()
-    })
-    .await
-    .unwrap_or_default();
+    let found = blocking(move || observe_presence(vault().as_ref(), missing))
+        .await
+        .unwrap_or_default();
     let mut state = state();
     for (provider, present) in found {
         state.presence.entry(provider).or_insert(present);
@@ -358,6 +353,16 @@ pub(crate) async fn ensure_presence() {
         };
         state.verdicts.entry(provider).or_insert(verdict);
     }
+}
+
+fn observe_presence(
+    vault: &dyn keys::KeyVault,
+    providers: impl IntoIterator<Item = P>,
+) -> Vec<(P, bool)> {
+    providers
+        .into_iter()
+        .map(|provider| (provider, vault.present(provider).unwrap_or(false)))
+        .collect()
 }
 
 fn key_status(state: &State, provider: WorkModelProvider) -> WorkKeyStatus {
@@ -843,79 +848,97 @@ struct VaultCredential {
     provider: P,
     generation: u64,
 }
-impl LeadCredential for VaultCredential {
-    fn secret(&self) -> LeadSecretFuture<'_> {
-        Box::pin(async move {
-            let _guard = mutations().lock().await;
-            let provider = self.provider;
-            if generation(provider) != self.generation {
-                return Err(WorkModelError::Unauthorized);
-            }
-            match blocking(move || vault().load(provider)).await {
-                Some(Ok(secret)) => Ok(secret),
-                Some(Err(keys::LeadKeyError::Missing)) => Err(WorkModelError::MissingKey),
-                Some(Err(keys::LeadKeyError::AwaitingApproval)) => {
-                    record_failure(
-                        provider,
-                        self.generation,
-                        Some(WorkKeyFault::KeychainWaiting),
-                    );
-                    Err(WorkModelError::MissingKey)
-                }
-                _ => {
-                    record_failure(provider, self.generation, Some(WorkKeyFault::Keychain));
-                    // A vault refusal is not a provider authentication failure.
-                    Err(WorkModelError::MissingKey)
-                }
-            }
-        })
-    }
-    fn rejected(&self) {}
-}
-
-/// A local endpoint may need no key; it then gets a placeholder bearer.
-struct CompatibleCredential {
-    generation: u64,
-}
-
-impl CompatibleCredential {
-    async fn load(
+impl VaultCredential {
+    async fn secret_from(
         &self,
-        _guard: &tokio::sync::MutexGuard<'_, ()>,
+        vault: Arc<dyn keys::KeyVault>,
+        mutations: &tokio::sync::Mutex<()>,
+        deadline: tokio::time::Instant,
     ) -> Result<Arc<LeadSecret>, WorkModelError> {
-        if generation(P::Compatible) != self.generation {
+        let Ok(_guard) = tokio::time::timeout_at(deadline, mutations.lock()).await else {
+            record_failure(
+                self.provider,
+                self.generation,
+                Some(WorkKeyFault::KeychainWaiting),
+            );
+            return Err(WorkModelError::MissingKey);
+        };
+        if generation(self.provider) != self.generation {
             return Err(WorkModelError::Unauthorized);
         }
-        let stored = blocking(|| vault().load(P::Compatible)).await;
-        match stored {
-            Some(Ok(secret)) => Ok(secret),
-            Some(Err(keys::LeadKeyError::Missing)) => {
+        self.load(vault, deadline).await
+    }
+
+    async fn load(
+        &self,
+        vault: Arc<dyn keys::KeyVault>,
+        deadline: tokio::time::Instant,
+    ) -> Result<Arc<LeadSecret>, WorkModelError> {
+        let provider = self.provider;
+        match read_key(vault, provider, deadline).await {
+            Ok(secret) => Ok(secret),
+            Err(keys::LeadKeyError::Missing) if provider == P::Compatible => {
                 LeadSecret::new("zephium".into()).map(Arc::new)
             }
-            Some(Err(keys::LeadKeyError::AwaitingApproval)) => {
-                record_failure(
-                    P::Compatible,
-                    self.generation,
-                    Some(WorkKeyFault::KeychainWaiting),
-                );
-                Err(WorkModelError::MissingKey)
-            }
-            _ => {
-                record_failure(P::Compatible, self.generation, Some(WorkKeyFault::Keychain));
+            Err(keys::LeadKeyError::Missing) => Err(WorkModelError::MissingKey),
+            Err(error) => {
+                let fault = if error == keys::LeadKeyError::AwaitingApproval {
+                    WorkKeyFault::KeychainWaiting
+                } else {
+                    WorkKeyFault::Keychain
+                };
+                record_failure(provider, self.generation, Some(fault));
                 Err(WorkModelError::MissingKey)
             }
         }
     }
 }
 
-impl LeadCredential for CompatibleCredential {
+async fn read_key(
+    vault: Arc<dyn keys::KeyVault>,
+    provider: P,
+    deadline: tokio::time::Instant,
+) -> Result<Arc<LeadSecret>, keys::LeadKeyError> {
+    let reader = vault.clone();
+    let secret = keys::read_before(deadline, move || reader.load(provider)).await??;
+    vault.remember(provider, secret.clone());
+    Ok(secret)
+}
+
+impl LeadCredential for VaultCredential {
     fn secret(&self) -> LeadSecretFuture<'_> {
-        Box::pin(async move {
-            let _guard = mutations().lock().await;
-            self.load(&_guard).await
-        })
+        Box::pin(self.secret_from(
+            vault(),
+            mutations(),
+            tokio::time::Instant::now() + keys::KEY_READ_TIMEOUT,
+        ))
     }
     fn rejected(&self) {}
+}
+
+#[cfg(test)]
+pub(crate) struct InjectedCredential {
+    pub vault: Arc<dyn keys::KeyVault>,
+    pub provider: P,
+    pub mutations: tokio::sync::Mutex<()>,
+}
+
+#[cfg(test)]
+impl LeadCredential for InjectedCredential {
+    fn secret(&self) -> LeadSecretFuture<'_> {
+        Box::pin(async move {
+            VaultCredential {
+                provider: self.provider,
+                generation: generation(self.provider),
+            }
+            .secret_from(
+                self.vault.clone(),
+                &self.mutations,
+                tokio::time::Instant::now() + keys::KEY_READ_TIMEOUT,
+            )
+            .await
+        })
+    }
 }
 
 /// Whether the person's own key for `provider` can be used now.
@@ -997,7 +1020,8 @@ fn client_for(
         }
         P::Compatible => (
             LeadTarget::compatible(&compatible_base().ok_or(WorkModelError::MissingKey)?)?,
-            Arc::new(CompatibleCredential {
+            Arc::new(VaultCredential {
+                provider,
                 generation: state.generations.get(&provider).copied().unwrap_or(0),
             }),
         ),
@@ -1265,10 +1289,16 @@ pub async fn set_key(provider: P, secret: String) -> Result<WorkKeyStatus, WorkM
 
 pub async fn test_key(provider: P) -> Result<WorkKeyStatus, WorkModelError> {
     let _guard = mutations().lock().await;
-    let secret = match blocking(move || vault().load(provider)).await {
-        Some(Ok(secret)) => secret,
-        Some(Err(keys::LeadKeyError::Missing)) => return Ok(WorkKeyStatus::Missing),
-        Some(Err(keys::LeadKeyError::AwaitingApproval)) => {
+    let secret = match read_key(
+        vault(),
+        provider,
+        tokio::time::Instant::now() + keys::KEY_READ_TIMEOUT,
+    )
+    .await
+    {
+        Ok(secret) => secret,
+        Err(keys::LeadKeyError::Missing) => return Ok(WorkKeyStatus::Missing),
+        Err(keys::LeadKeyError::AwaitingApproval) => {
             record_failure(
                 provider,
                 generation(provider),
@@ -1424,21 +1454,15 @@ pub async fn more_models(
         return Ok(listed.clone());
     }
     let target = check_target(provider)?;
-    let secret: Arc<LeadSecret> = if provider == P::Compatible {
-        CompatibleCredential {
-            generation: current_generation,
-        }
-        .load(&_guard)
-        .await?
-    } else {
-        match blocking(move || vault().load(provider)).await {
-            Some(Ok(secret)) => secret,
-            Some(Err(keys::LeadKeyError::Missing | keys::LeadKeyError::AwaitingApproval)) => {
-                return Err(WorkModelError::MissingKey)
-            }
-            _ => return Err(WorkModelError::Unauthorized),
-        }
-    };
+    let secret = VaultCredential {
+        provider,
+        generation: current_generation,
+    }
+    .load(
+        vault(),
+        tokio::time::Instant::now() + keys::KEY_READ_TIMEOUT,
+    )
+    .await?;
     let listed = lead::list_models(&target, &secret).await;
     if let Err(error) = &listed {
         if let Some(fault) = failure(*error) {
@@ -1565,6 +1589,97 @@ mod tests {
         }
     }
 
+    #[test]
+    fn keyed_models_use_only_the_running_identity_items() {
+        use zephium_credentials::{native_name, CredentialIdentity, LogicalName, RELEASE_IDENTITY};
+
+        struct ScopedVault<'a> {
+            identity: CredentialIdentity,
+            items: &'a HashMap<String, Arc<LeadSecret>>,
+            keychain: bool,
+        }
+
+        impl keys::KeyVault for ScopedVault<'_> {
+            fn load(&self, provider: P) -> Result<Arc<LeadSecret>, keys::LeadKeyError> {
+                let service = keys::service(provider).ok_or(keys::LeadKeyError::Missing)?;
+                let logical = if self.keychain {
+                    LogicalName::Keychain {
+                        service,
+                        account: Some("development"),
+                    }
+                } else {
+                    LogicalName::CredentialManager {
+                        target: service,
+                        inventory: false,
+                    }
+                };
+                let name = native_name(Some(&self.identity), logical).unwrap();
+                self.items
+                    .get(&name.name)
+                    .cloned()
+                    .ok_or(keys::LeadKeyError::Missing)
+            }
+            fn store(&self, _: P, _: LeadSecret) -> Result<(), keys::LeadKeyError> {
+                unreachable!()
+            }
+            fn clear(&self, _: P) -> Result<(), keys::LeadKeyError> {
+                unreachable!()
+            }
+            fn present(&self, provider: P) -> Result<bool, keys::LeadKeyError> {
+                Ok(self.load(provider).is_ok())
+            }
+        }
+
+        let items = HashMap::from([(
+            "app.zephium.agent-provider.openai".to_owned(),
+            Arc::new(LeadSecret::new("release-fixture".into()).unwrap()),
+        )]);
+        let profile = ProfileId::from(49_u128);
+        for keychain in [true, false] {
+            for (identity, has_key) in [
+                (RELEASE_IDENTITY, true),
+                ("app.zephium.dev", false),
+                ("app.zephium.home-qa", false),
+            ] {
+                let vault = ScopedVault {
+                    identity: CredentialIdentity::new(identity).unwrap(),
+                    items: &items,
+                    keychain,
+                };
+                let state = State {
+                    presence: observe_presence(&vault, KEYED_PROVIDERS)
+                        .into_iter()
+                        .collect(),
+                    ..State::default()
+                };
+                assert_eq!(usable(&state, P::OpenAi), has_key);
+                assert_eq!(
+                    effective(&state, profile, WorkModelRole::Lead)
+                        .is_some_and(|entry| entry.model.provider == P::OpenAi),
+                    has_key
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn mutation_lock_wait_uses_the_credential_deadline() {
+        let lock = tokio::sync::Mutex::new(());
+        let guard = lock.lock().await;
+        let vault = Arc::new(MemoryVault::default());
+        let credential = VaultCredential {
+            provider: P::OpenAi,
+            generation: generation(P::OpenAi),
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(20);
+        assert_eq!(
+            credential.secret_from(vault, &lock, deadline).await.err(),
+            Some(WorkModelError::MissingKey)
+        );
+        assert!(tokio::time::Instant::now() >= deadline);
+        drop(guard);
+    }
+
     #[derive(Default)]
     pub(super) struct MemoryVault(Mutex<HashMap<P, Arc<LeadSecret>>>);
     impl keys::KeyVault for MemoryVault {
@@ -1628,7 +1743,8 @@ mod tests {
         set_compatible_base(Some("https://old-provider.example/v1"))
             .await
             .unwrap();
-        let retained = CompatibleCredential {
+        let retained = VaultCredential {
+            provider: P::Compatible,
             generation: generation(P::Compatible),
         };
         set_compatible_base(Some("https://new-provider.example/v1"))
@@ -1645,7 +1761,8 @@ mod tests {
             Some(WorkModelError::Unauthorized),
             "a retained endpoint must not receive its replacement's key"
         );
-        let current = CompatibleCredential {
+        let current = VaultCredential {
+            provider: P::Compatible,
             generation: generation(P::Compatible),
         };
         assert!(current.secret().await.is_ok());
@@ -1655,7 +1772,8 @@ mod tests {
             Some(WorkModelError::Unauthorized)
         );
         let guard = mutations().lock().await;
-        let queued = CompatibleCredential {
+        let queued = VaultCredential {
+            provider: P::Compatible,
             generation: generation(P::Compatible),
         };
         let waiting = tokio::spawn(async move { queued.secret().await.err() });

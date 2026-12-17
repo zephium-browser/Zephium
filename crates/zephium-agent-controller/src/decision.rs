@@ -36,6 +36,7 @@ pub(super) struct BrowserDecisions {
 }
 
 /// Who answers the typed questions the primary backend left open.
+#[derive(Clone)]
 enum DecisionEmulation {
     /// GPT-6 Luna through the session's OpenAI key.
     OpenAi(WorkPlanningConfig),
@@ -109,21 +110,7 @@ impl AgentBrowserSession {
         };
         let emulation = match model.or_else(|| self.chosen.clone()) {
             Some(model) => DecisionEmulation::Model(model),
-            None => {
-                let config = zephium_agent_model_catalog::try_gpt6_luna_decision_call_config(
-                    EMULATION_OUTPUT_TOKENS,
-                    zephium_agent_model_catalog::Gpt6LunaDecisionEffort::Low,
-                )
-                .map_err(|_| AgentBrowserProviderError::Catalog)?;
-                DecisionEmulation::OpenAi(
-                    WorkPlanningConfig::try_new(
-                        config,
-                        EMULATION_INPUT_TOKENS,
-                        EMULATION_COST_MICRO_USD,
-                    )
-                    .map_err(|_| AgentBrowserProviderError::Catalog)?,
-                )
-            }
+            None => Self::openai_decision_model()?,
         };
         self.decisions = Some(BrowserDecisions {
             jev,
@@ -308,17 +295,117 @@ impl AgentBrowserSession {
         observation: &zephium_agentic::SemanticObservation,
         projection: &DecisionObservation,
     ) -> Result<Option<zephium_decision::DecisionResponse>, AgentBrowserProviderError> {
-        self.check_live()?;
-        let model = match self
+        let mode = self
             .decisions
             .as_ref()
-            .map(|decisions| &decisions.emulation)
+            .map(|d| d.emulation.clone())
+            .ok_or(AgentBrowserProviderError::Authority)?;
+        self.ask_model(observation, projection, mode, self.deadline)
+            .await
+    }
+
+    fn openai_decision_model() -> Result<DecisionEmulation, AgentBrowserProviderError> {
+        let config = zephium_agent_model_catalog::try_gpt6_luna_decision_call_config(
+            EMULATION_OUTPUT_TOKENS,
+            zephium_agent_model_catalog::Gpt6LunaDecisionEffort::Low,
+        )
+        .map_err(|_| AgentBrowserProviderError::Catalog)?;
+        Ok(DecisionEmulation::OpenAi(
+            WorkPlanningConfig::try_new(config, EMULATION_INPUT_TOKENS, EMULATION_COST_MICRO_USD)
+                .map_err(|_| AgentBrowserProviderError::Catalog)?,
+        ))
+    }
+
+    pub(super) async fn pick_consent(
+        &mut self,
+        observation: &zephium_agentic::SemanticObservation,
+        buttons: &[zephium_agentic::SemanticReferenceId],
+    ) -> Result<Option<zephium_agentic::SemanticReferenceId>, AgentBrowserProviderError> {
+        self.check_live()?;
+        if self
+            .turns
+            .saturating_add(u8::from(self.reserve_record_read))
+            >= self.max_model_calls
+            || self.action.is_some()
+            || self.attempt.is_some()
+            || self.retained_terminal.is_some()
         {
-            Some(DecisionEmulation::Model(model)) => Some(model.clone()),
-            Some(DecisionEmulation::OpenAi(_)) => None,
-            None => return Err(AgentBrowserProviderError::Authority),
-        };
-        let output = if let Some(model) = model {
+            return Ok(None);
+        }
+        let projection =
+            match DecisionObservation::try_for_consent(observation, self.account, buttons) {
+                Ok(p) => p,
+                Err(DecisionProjectionError::Capacity) => return Ok(None),
+                Err(_) => return Err(AgentBrowserProviderError::Authority),
+            };
+        let mode = self.page_decision_model()?;
+        let answer = self
+            .ask_model(observation, &projection, mode, self.deadline)
+            .await?;
+        projection
+            .route(Err(DecisionCallFailure::Unavailable))
+            .map_err(|_| AgentBrowserProviderError::Authority)?
+            .finish(answer)
+            .take_consent_pick(observation, self.account)
+            .map_err(|_| AgentBrowserProviderError::Authority)
+    }
+
+    fn page_decision_model(&self) -> Result<DecisionEmulation, AgentBrowserProviderError> {
+        Ok(match &self.chosen {
+            Some(m) => DecisionEmulation::Model(m.clone()),
+            None => DecisionEmulation::OpenAi(
+                WorkPlanningConfig::try_new(
+                    self.config.clone(),
+                    EMULATION_INPUT_TOKENS,
+                    EMULATION_COST_MICRO_USD,
+                )
+                .map_err(|_| AgentBrowserProviderError::Catalog)?,
+            ),
+        })
+    }
+
+    pub(super) async fn person_check(
+        &mut self,
+        observation: &zephium_agentic::SemanticObservation,
+        deadline: Instant,
+    ) -> Result<bool, AgentBrowserProviderError> {
+        self.check_live()?;
+        if self.account.account() != zephium_agentic::AgentAccountScope::Anonymous
+            || !self.has_decision_capacity()?
+        {
+            return Ok(false);
+        }
+        let projection = DecisionObservation::try_for_person_check(observation, self.account)
+            .map_err(|_| AgentBrowserProviderError::Authority)?;
+        let mode = self.page_decision_model()?;
+        let answer = self
+            .ask_model(
+                observation,
+                &projection,
+                mode,
+                deadline
+                    .min(self.deadline)
+                    .min(Instant::now() + Duration::from_secs(8)),
+            )
+            .await?;
+        Ok(projection
+            .route(Err(DecisionCallFailure::Unavailable))
+            .map_err(|_| AgentBrowserProviderError::Authority)?
+            .finish(answer)
+            .take_challenge(observation, self.account)
+            .map_err(|_| AgentBrowserProviderError::Authority)?
+            == Some(true))
+    }
+
+    async fn ask_model(
+        &mut self,
+        observation: &zephium_agentic::SemanticObservation,
+        projection: &DecisionObservation,
+        mode: DecisionEmulation,
+        deadline: Instant,
+    ) -> Result<Option<zephium_decision::DecisionResponse>, AgentBrowserProviderError> {
+        self.check_live()?;
+        let output = if let DecisionEmulation::Model(model) = mode {
             let budget = ModelDecisionCall::new(&self.transport, &model)
                 .call_budget()
                 .map_err(AgentBrowserProviderError::RequestPolicy)?;
@@ -337,17 +424,13 @@ impl AgentBrowserSession {
                     call,
                     observation,
                     projection,
-                    self.deadline,
+                    deadline,
                     &self.cancellation,
                     Some(&mut accounting),
                 )
                 .await
         } else {
-            let decisions = self
-                .decisions
-                .as_ref()
-                .ok_or(AgentBrowserProviderError::Authority)?;
-            let DecisionEmulation::OpenAi(config) = &decisions.emulation else {
+            let DecisionEmulation::OpenAi(config) = &mode else {
                 return Err(AgentBrowserProviderError::Authority);
             };
             let Some(AgentBrowserModelAccess::Exact(credential)) = self.access.as_ref() else {
@@ -358,13 +441,6 @@ impl AgentBrowserSession {
                 .call_budget()
                 .map_err(AgentBrowserProviderError::RequestPolicy)?;
             let call = self.next_model_call_request_with_budget(budget)?;
-            let decisions = self
-                .decisions
-                .as_ref()
-                .ok_or(AgentBrowserProviderError::Authority)?;
-            let DecisionEmulation::OpenAi(config) = &decisions.emulation else {
-                return Err(AgentBrowserProviderError::Authority);
-            };
             let Some(AgentBrowserModelAccess::Exact(credential)) = self.access.as_ref() else {
                 return Err(AgentBrowserProviderError::Cancelled);
             };
@@ -383,7 +459,7 @@ impl AgentBrowserSession {
                     call,
                     observation,
                     projection,
-                    self.deadline,
+                    deadline,
                     &self.cancellation,
                     Some(&mut accounting),
                 )

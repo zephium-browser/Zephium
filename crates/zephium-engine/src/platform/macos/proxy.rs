@@ -12,7 +12,7 @@ use objc2_web_kit::WKWebViewConfiguration;
 use zephium_core::proxy::{ProxyKind, ProxyServer};
 
 #[link(name = "Network", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn nw_endpoint_create_host(host: *const c_char, port: *const c_char) -> *mut NSObject;
     fn nw_proxy_config_create_http_connect(
         endpoint: *mut NSObject,

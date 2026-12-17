@@ -1,0 +1,18 @@
+//! The window's content: sidebar, canvas, open card and field, as one view.
+//! It reads its data and asks for every change through [`model::Store`], and
+//! shows pages through [`pages::Pages`].
+
+pub mod media;
+pub mod model;
+pub mod motion;
+pub mod pages;
+mod shell;
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub use shell::check;
+
+#[cfg(target_os = "macos")]
+pub use shell::install_menus;
+pub use shell::{
+    actions, answer, ask, bind_keys, civil, downloads, flow, places, search, Chrome, Command,
+    SearchAsked, Shell,
+};

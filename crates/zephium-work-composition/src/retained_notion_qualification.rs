@@ -450,8 +450,6 @@ mod tests {
             AgentBrowserToolKind::Navigate,
             AgentBrowserToolKind::Act,
             AgentBrowserToolKind::Back,
-            AgentBrowserToolKind::Forward,
-            AgentBrowserToolKind::Reload,
         ] {
             let mut observer = ApplicationObserver::default();
             observer.observe_kind(AgentWorkEventKind::ToolProposed(kind));

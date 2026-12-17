@@ -1,0 +1,210 @@
+use super::stream::{json, Items, Stream};
+use crate::*;
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
+use zephium_account::{AccountToken, Service};
+
+pub struct Server<'a>(pub &'a Service);
+
+#[derive(Clone)]
+pub(crate) struct Session {
+    token: Weak<AccountToken>,
+    search: String,
+}
+
+impl Server<'_> {
+    async fn post(
+        &self,
+        path: &str,
+        body: &impl serde::Serialize,
+        token: &Arc<AccountToken>,
+        stream: bool,
+    ) -> Result<reqwest::Response> {
+        let (origin, active) = self.0.active_session().ok_or(Error::Refused)?;
+        if !Arc::ptr_eq(&active, token) {
+            return Err(Error::Refused);
+        }
+        post(&origin, path, body, Some(token), stream).await
+    }
+
+    fn active(&self, token: &Arc<AccountToken>) -> Result<()> {
+        if self
+            .0
+            .active_session()
+            .is_some_and(|(_, active)| Arc::ptr_eq(&active, token))
+        {
+            Ok(())
+        } else {
+            Err(Error::Refused)
+        }
+    }
+
+    async fn follow<T: serde::de::DeserializeOwned>(
+        &self,
+        session: &Session,
+        path: &str,
+        body: serde_json::Value,
+    ) -> Result<T> {
+        let token = session.token.upgrade().ok_or(Error::Refused)?;
+        let mut reply = self.post(path, &body, &token, false).await?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = reply.chunk().await.map_err(|_| Error::Unavailable)? {
+            if bytes.len() + chunk.len() > 512 * 1024 {
+                return Err(Error::Limit);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        self.active(&token)?;
+        json(&bytes)
+    }
+
+    pub async fn more(&self, subject: &mut Subject, part: Kind) -> Result<()> {
+        let session = subject.session.as_ref().ok_or(Error::Refused)?;
+        let cursor = subject.cursors.get(&part).ok_or(Error::Invalid)?;
+        let batch: Items = self
+            .follow(
+                session,
+                "/v1/search/more",
+                serde_json::json!({"search":session.search,"part":part,"cursor":cursor}),
+            )
+            .await?;
+        if batch.part != part {
+            return Err(Error::Protocol);
+        }
+        batch.apply(subject)
+    }
+
+    pub async fn item(&self, subject: &Subject, id: &str) -> Result<Item> {
+        let session = subject.session.as_ref().ok_or(Error::Refused)?;
+        let original = &subject
+            .find(id)
+            .and_then(|h| h.records().find(|r| r.item.id == id))
+            .ok_or(Error::Invalid)?
+            .item;
+        let mut item: Item = self
+            .follow(
+                session,
+                "/v1/search/item",
+                serde_json::json!({"kind":original.kind,"url":original.url}),
+            )
+            .await?;
+        if !item.valid() || item.kind != original.kind || item.url != original.url {
+            return Err(Error::Protocol);
+        }
+        if original.keep == Keep::Session {
+            item.keep = Keep::Session;
+        }
+        Ok(item)
+    }
+}
+
+impl Source for Server<'_> {
+    async fn search(
+        self,
+        request: Request,
+        access: Access,
+        mut publish: impl FnMut(&Subject) + Send,
+    ) -> Result<Subject> {
+        if access == Access::Private {
+            return Err(Error::Refused);
+        }
+        request.check()?;
+        let (_, token) = self.0.active_session().ok_or(Error::Refused)?;
+        let mut response = self.post("/v1/search", &request, &token, true).await?;
+        let mut stream = Stream::new(request)?;
+        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
+            self.active(&token)?;
+            if stream.push(&chunk, &mut publish)? {
+                break;
+            }
+        }
+        let (mut subject, search) = stream.finish()?;
+        subject.session = Some(Session {
+            token: Arc::downgrade(&token),
+            search,
+        });
+        Ok(subject)
+    }
+}
+
+async fn post(
+    origin: &zephium_account::Origin,
+    path: &str,
+    body: &impl serde::Serialize,
+    token: Option<&AccountToken>,
+    stream: bool,
+) -> Result<reqwest::Response> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(45))
+        .build()
+        .map_err(|_| Error::Unavailable)?;
+    let mime = if stream {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    let request = client.post(format!("{}{path}", origin.as_str()));
+    let response = match token {
+        Some(token) => request.bearer_auth(token.expose()),
+        None => request,
+    }
+    .header("Accept", mime)
+    .header("Content-Type", "application/json")
+    .body(serde_json::to_vec(body).map_err(|_| Error::Invalid)?)
+    .send()
+    .await
+    .map_err(|_| Error::Unavailable)?;
+    if matches!(response.status().as_u16(), 401 | 403) {
+        return Err(Error::Refused);
+    }
+    if !response.status().is_success() {
+        return Err(Error::Unavailable);
+    }
+    if response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_none_or(|v| !v.trim().eq_ignore_ascii_case(mime))
+    {
+        return Err(Error::Protocol);
+    }
+    Ok(response)
+}
+
+/// An explicitly configured Zephium endpoint. No account session, cookies
+/// or vault access. Authenticated continuations remain exclusive to Server.
+#[derive(Clone)]
+pub struct ConfiguredServer(zephium_account::Origin);
+impl ConfiguredServer {
+    pub fn new(origin: &str) -> Result<Self> {
+        zephium_account::Origin::parse(origin)
+            .map(Self)
+            .map_err(|_| Error::Invalid)
+    }
+}
+impl Source for &ConfiguredServer {
+    async fn search(
+        self,
+        request: Request,
+        access: Access,
+        mut publish: impl FnMut(&Subject) + Send,
+    ) -> Result<Subject> {
+        if access == Access::Private {
+            return Err(Error::Refused);
+        }
+        request.check()?;
+        let mut response = post(&self.0, "/v1/search", &request, None, true).await?;
+        let mut stream = Stream::new(request)?;
+        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
+            if stream.push(&chunk, &mut publish)? {
+                break;
+            }
+        }
+        stream.finish().map(|(subject, _)| subject)
+    }
+}

@@ -5,7 +5,14 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+pub mod agent_session;
+pub mod control;
+pub mod desk;
+pub mod desk_agent;
+pub mod map;
+pub mod onboarding;
 pub mod page_assist;
+pub mod system;
 mod time;
 pub mod work;
 mod zoom;
@@ -64,6 +71,29 @@ pub struct TabView {
     #[serde(default)]
     #[specta(optional)]
     pub audio: Option<TabAudioView>,
+    /// The tab is the space's Home: an untouched new tab while Home is on.
+    #[serde(default)]
+    #[specta(optional)]
+    pub home: bool,
+    /// The search on Home this tab was opened from.
+    #[serde(default)]
+    #[specta(optional)]
+    pub search: Option<TabSearchView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub desk_id: Option<zephium_core::work::WorkEnvironmentId>,
+}
+
+/// The search a tab came from: its id on Home, the words asked, the engine
+/// asked and whether the tab is that search's results page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TabSearchView {
+    pub id: String,
+    pub text: String,
+    pub results: bool,
+    #[serde(default)]
+    #[specta(optional)]
+    pub engine: Option<zephium_core::search::SearchEngine>,
 }
 
 /// The sidebar's player: the media of the tab that most recently started
@@ -255,6 +285,7 @@ pub enum TabBlockReason {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum TabAvailability {
     Sleeping,
+    Restoring { preview: Option<String> },
     WaitingForCapacity { url: String },
     BlockedByCapacity { url: String },
 }
@@ -654,20 +685,42 @@ pub struct ItemsState {
     pub profile: Option<ProfileView>,
     pub spaces: Vec<SpaceView>,
     pub active_space_id: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub selected_desk_id: Option<zephium_core::work::WorkEnvironmentId>,
     pub nodes: Vec<SidebarNodeView>,
     /// Every tab referenced by `nodes`, in the same pre-order traversal.
     pub tabs: Vec<TabView>,
     pub active: Option<String>,
     pub split_group: Option<SplitGroupView>,
+    /// A new tab in this window's profile and space is Home.
+    #[serde(default)]
+    #[specta(optional)]
+    pub home: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "type")]
 pub enum SearchAction {
-    OpenNote { id: String },
-    ActivateTab { id: String },
-    OpenUrl { url: String },
-    RunCommand { id: String },
+    OpenDesk {
+        id: zephium_core::work::WorkEnvironmentId,
+    },
+    FocusDeskSearch {
+        desk: zephium_core::work::WorkEnvironmentId,
+        id: String,
+    },
+    OpenNote {
+        id: String,
+    },
+    ActivateTab {
+        id: String,
+    },
+    OpenUrl {
+        url: String,
+    },
+    RunCommand {
+        id: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -675,6 +728,7 @@ pub enum SearchAction {
 pub enum ToolKind {
     Notes,
     Tasks,
+    Inbox,
     Ai,
     History,
     Downloads,
@@ -684,11 +738,34 @@ pub enum ToolKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SearchContext {
+    #[serde(default)]
+    #[specta(optional)]
+    pub source_moment: Option<String>,
     pub window_id: String,
     pub session_id: String,
     pub request_id: String,
     pub profile_id: String,
     pub space_id: String,
+    /// Run the words as a plain search, never as a map on Home. Not part of
+    /// the search the context names.
+    #[serde(default)]
+    #[specta(optional)]
+    pub plain: Option<bool>,
+}
+
+impl SearchContext {
+    /// The same search session, whatever way a run was asked for.
+    pub fn same_search(&self, other: &Self) -> bool {
+        self.window_id == other.window_id
+            && self.session_id == other.session_id
+            && self.request_id == other.request_id
+            && self.profile_id == other.profile_id
+            && self.space_id == other.space_id
+    }
+
+    pub fn plain(&self) -> bool {
+        self.plain == Some(true)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -699,6 +776,10 @@ pub enum PanelIntent {
         revision: String,
     },
     Search,
+    SetMode {
+        session_id: String,
+        mode: PanelMode,
+    },
     Dismiss,
     /// Hands a destination to the browser, which already hosts its views, and
     /// puts the launcher away.
@@ -747,6 +828,15 @@ impl PanelLayout {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TabSwitcherAction {
+    Move {
+        dx: i8,
+        dy: i8,
+    },
+    #[serde(skip)]
+    #[specta(skip)]
+    GridColumns {
+        columns: u8,
+    },
     Step {
         reverse: bool,
     },
@@ -770,6 +860,8 @@ pub enum TabSwitcherAction {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TabSwitcherEntry {
+    #[serde(default)]
+    pub desk_name: Option<String>,
     pub tab_id: String,
     pub title: String,
     pub url_host: String,
@@ -789,6 +881,13 @@ pub struct TabSwitcherState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PanelState {
+    #[serde(default)]
+    #[specta(optional)]
+    pub mode: PanelMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_prefill: Option<CapturePrefill>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_refusal: Option<CaptureRefusal>,
     pub switcher: Option<TabSwitcherState>,
     pub window_id: Option<String>,
     pub revision: String,
@@ -805,6 +904,26 @@ pub struct PanelState {
     pub seed_tab: Option<String>,
     /// An address chosen in this presentation opens in a new mini window.
     pub mini: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CapturePrefill {
+    pub title: String,
+    pub context: zephium_core::capture::CaptureContext,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureRefusal {
+    NoPersistentProfile,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelMode {
+    #[default]
+    Search,
+    Task,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1384,6 +1503,16 @@ pub enum OperationOutcome {
     Rejected,
     NativeAdmissionFailed,
     Deferred,
+    OpenedNotKept { refusal: DeskSaveRefusal },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DeskSaveRefusal {
+    Capacity,
+    Unavailable,
+    Conflict,
+    Corrupt,
 }
 
 /// Stable, non-page-derived detail for an operation outcome. Keeping this an
@@ -1421,6 +1550,14 @@ pub enum OperationReason {
     ProfileDeletionCompleted,
     /// Work and AI features are switched off.
     FeatureDisabled,
+    /// The search opened as a map on Home instead of a results page.
+    HomeMapStarted,
+    /// Home is off, or nothing hosts its maps.
+    HomeUnavailable,
+    /// No search on Home has that id.
+    HomeSearchUnknown,
+    /// The page asked for is not one the search's map offers.
+    HomeTargetUnavailable,
 }
 
 /// The shell has processed an admitted operation in actor order. Consumers
@@ -1820,11 +1957,29 @@ pub struct PanelOwner {
     pub space_id: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ReminderTarget {
+    pub profile: zephium_core::ids::ProfileId,
+    pub task: zephium_core::ids::ResourceId,
+    pub window_id: String,
+}
+
 /// Snapshots for structural changes, single-row deltas for per-tab churn.
 #[derive(Clone, Debug)]
 pub enum Projection {
+    ReminderActivated(ReminderTarget),
     WorkEnvironmentChanged(work::WorkEnvironmentChangedV1),
+    DeskErased {
+        profile: zephium_core::ids::ProfileId,
+        erasure: zephium_core::work::desk::DeskErasure,
+    },
     WorkChanged(work::WorkChangedV1),
+    DeskAgentsChanged(desk_agent::DeskAgentsChangedV1),
+    WorkWaiting {
+        profile: zephium_core::ids::ProfileId,
+        work: zephium_core::work::WorkId,
+        steps: Vec<zephium_core::work::WorkStepId>,
+    },
     PanelOwner(PanelOwner),
     TabSwitcher {
         session: u64,
@@ -1848,6 +2003,9 @@ pub enum Projection {
         id: String,
     },
     Layout(LayoutState),
+    /// The page in front was opened from a desk map, so Escape goes back to
+    /// its moment. Native only; the frame is never told.
+    MapPage(bool),
     /// The page on screen is fullscreen and fills the browser window, which
     /// should itself be fullscreen until this turns false. Only engines that
     /// present fullscreen inside the browser window send it.
@@ -1859,7 +2017,14 @@ pub enum Projection {
     BlockerStatus(BlockerStatusView),
     Focus(FocusStatus),
     OperationProcessed(OperationDisposition),
-    Profiles(ProfilesView),
+    Profiles(
+        ProfilesView,
+        Vec<(
+            zephium_core::ids::ProfileId,
+            zephium_core::ids::SpaceId,
+            String,
+        )>,
+    ),
     /// The newest tabs the focused profile can reopen by name, for the menus.
     /// Sent only when that list changes; icons are not part of it.
     RecentlyClosed(Vec<ClosedTabView>),
@@ -1871,10 +2036,40 @@ pub enum Projection {
     /// Links another application handed over opened as tabs, so the main
     /// window comes forward. A link that opened a mini window does not.
     ExternalTabsOpened,
+    /// The searches on Home in this profile and space changed.
+    HomeChanged {
+        profile: String,
+        space: String,
+    },
+    /// Home came back to the front for this search, at the row the closed
+    /// page was opened from when there is one.
+    HomeShow {
+        search: String,
+        slot: Option<u8>,
+        entry: Option<String>,
+    },
 }
 
 /// Shared Rust-owned Notes/Tasks wire model.
-pub use zephium_core::resources::{ResourceCall, ResourceReply, ResourceResponse};
+pub use zephium_core::resources::ResourceCall;
+pub type ResourceReply = zephium_core::resources::ResourceReply<agent_session::AgentTileV1>;
+pub type ResourceResponse = zephium_core::resources::ResourceResponse<agent_session::AgentTileV1>;
+
+#[cfg(test)]
+mod tab_switcher_tests {
+    use super::TabSwitcherAction;
+
+    #[test]
+    fn the_frame_can_move_the_selection_but_cannot_supply_native_grid_geometry() {
+        let decode = serde_json::from_str::<TabSwitcherAction>;
+        assert_eq!(
+            decode(r#"{"type":"move","dx":0,"dy":-1}"#).unwrap(),
+            TabSwitcherAction::Move { dx: 0, dy: -1 }
+        );
+        assert!(decode(r#"{"type":"move","dx":128,"dy":0}"#).is_err());
+        assert!(decode(r#"{"type":"grid_columns","columns":4}"#).is_err());
+    }
+}
 
 #[cfg(test)]
 mod blocker_status_tests {

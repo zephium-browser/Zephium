@@ -1,0 +1,462 @@
+use crate::*;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use url::Url;
+use zephium_core::{
+    home::normalized,
+    product::{Bounds, CardId, Intent, Open, Origin},
+};
+use zephium_map::{key::PageMatch, PageKey, SiteKey};
+
+pub const MAX_ITEMS: usize = 512;
+pub(crate) const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum FromSource {
+    Page,
+    Server,
+    SavedLink,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Evidence {
+    Ranked,
+    Domain {
+        first: bool,
+        sitelinks: bool,
+        panel: bool,
+    },
+    SiteLink,
+    Media,
+    Discussion,
+    EntityLink,
+    OtherSite,
+    Related,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Record {
+    pub item: Item,
+    pub source: FromSource,
+    pub part: Kind,
+    pub rank: usize,
+    pub evidence: Evidence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Official,
+    Part,
+    Independent,
+    Media,
+    Discussion,
+    Related,
+}
+
+#[derive(Clone)]
+pub struct Hit {
+    pub first: Record,
+    pub also: Vec<Record>,
+}
+
+impl Hit {
+    pub fn records(&self) -> impl Iterator<Item = &Record> {
+        std::iter::once(&self.first).chain(&self.also)
+    }
+
+    pub fn price(&self) -> Option<(&Money, &Url)> {
+        self.records().find_map(|r| {
+            r.item.facts.iter().find_map(|f| match &f.value {
+                Value::Money(p)
+                    if matches!(
+                        normalized(&f.name).as_str(),
+                        "price" | "sale price" | "list price"
+                    ) =>
+                {
+                    Some((p, f.source.as_ref()?))
+                }
+                _ => None,
+            })
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+struct Index {
+    pages: HashMap<(Kind, PageMatch), usize>,
+    stories: HashMap<(Kind, String), usize>,
+    ids: HashMap<String, usize>,
+    bytes: usize,
+}
+
+fn story(item: &Item) -> Option<String> {
+    if !matches!(item.kind, Kind::Web | Kind::News | Kind::Paper) {
+        return None;
+    }
+    let words = |s: &str| {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let title = words(item.title.split(" | ").next()?);
+    let text = words(item.text.as_deref()?);
+    if title.len() < 18 || text.len() < 60 {
+        return None;
+    }
+    Some(format!(
+        "{title}\n{}",
+        &text[..text.floor_char_boundary(120.min(text.len()))]
+    ))
+}
+
+/// Append order is also card identity. Enrichment may add evidence, never
+/// replace the first record used to place the card.
+#[derive(Clone)]
+pub struct Subject {
+    pub(crate) request: Request,
+    pub(crate) session: Option<Session>,
+    pub(crate) entity: Option<Entity>,
+    pub(crate) entity_at: usize,
+    hits: Vec<Hit>,
+    index: Index,
+    folded: bool,
+    pub(crate) expected: Vec<Kind>,
+    pub(crate) failed: BTreeMap<Kind, bool>,
+    pub(crate) cursors: BTreeMap<Kind, String>,
+    pub(crate) cost: Option<serde_json::Value>,
+}
+
+impl Subject {
+    pub(crate) fn new(request: Request) -> Result<Self> {
+        request.check()?;
+        Ok(Self {
+            request,
+            session: None,
+            entity: None,
+            entity_at: 0,
+            hits: vec![],
+            index: Index::default(),
+            folded: false,
+            expected: vec![],
+            failed: BTreeMap::new(),
+            cursors: BTreeMap::new(),
+            cost: None,
+        })
+    }
+    pub fn request(&self) -> &Request {
+        &self.request
+    }
+    pub fn entity(&self) -> Option<&Entity> {
+        self.entity.as_ref()
+    }
+    pub fn hits(&self) -> &[Hit] {
+        &self.hits
+    }
+    pub fn expected(&self) -> &[Kind] {
+        &self.expected
+    }
+    pub fn failures(&self) -> &BTreeMap<Kind, bool> {
+        &self.failed
+    }
+    pub fn has_more(&self, kind: Kind) -> bool {
+        self.cursors.contains_key(&kind)
+    }
+    pub fn cost(&self) -> Option<&serde_json::Value> {
+        self.cost.as_ref()
+    }
+    pub fn folded(&self) -> bool {
+        self.folded
+    }
+    pub fn fold(&mut self, folded: bool) {
+        self.folded = folded;
+    }
+    pub fn find(&self, id: &str) -> Option<&Hit> {
+        self.hits.get(*self.index.ids.get(id)?)
+    }
+
+    pub(crate) fn append(&mut self, records: Vec<Record>) -> Result<()> {
+        if records.len() + self.index.ids.len() > MAX_ITEMS {
+            return Err(Error::Limit);
+        }
+        let mut bytes = self.index.bytes;
+        let mut batch = HashSet::new();
+        for r in &records {
+            if !r.item.valid()
+                || !self.request.accepts(r.item.kind)
+                || !batch.insert(&r.item.id)
+                || self.index.ids.contains_key(&r.item.id)
+            {
+                return Err(Error::Protocol);
+            }
+            bytes += serde_json::to_vec(r).map_err(|_| Error::Protocol)?.len();
+            if bytes > MAX_BYTES {
+                return Err(Error::Limit);
+            }
+        }
+        self.index.bytes = bytes;
+        for r in records {
+            let item = &r.item;
+            let key_url = if item.kind == Kind::Image {
+                item.picture.as_ref().map_or(&item.url, |p| &p.url)
+            } else {
+                &item.url
+            };
+            // The same published page may also arrive in a specialist part.
+            let family = match item.kind {
+                Kind::News | Kind::Discussion | Kind::Paper | Kind::Filing => Kind::Web,
+                kind => kind,
+            };
+            let key = (
+                family,
+                PageKey::from_url(key_url)
+                    .map_err(|_| Error::Protocol)?
+                    .page_match(),
+            );
+            let story = story(item).map(|s| (family, s));
+            let slot = self
+                .index
+                .pages
+                .get(&key)
+                .or_else(|| story.as_ref().and_then(|s| self.index.stories.get(s)))
+                .copied()
+                .unwrap_or(self.hits.len());
+            self.index.pages.insert(key, slot);
+            if let Some(s) = story {
+                self.index.stories.insert(s, slot);
+            }
+            self.index.ids.insert(item.id.clone(), slot);
+            if let Some(hit) = self.hits.get_mut(slot) {
+                hit.also.push(r);
+            } else {
+                self.hits.push(Hit {
+                    first: r,
+                    also: vec![],
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn official(&self) -> Option<(&Url, Evidence)> {
+        if let Some(link) = self.entity.as_ref().and_then(|e| {
+            e.links.iter().find(|l| {
+                matches!(
+                    normalized(&l.name).as_str(),
+                    "official" | "official website" | "official site" | "website" | "homepage"
+                )
+            })
+        }) {
+            return Some((&link.url, Evidence::EntityLink));
+        }
+        self.hits
+            .iter()
+            .flat_map(Hit::records)
+            .find_map(|r| match r.evidence {
+                Evidence::Domain { .. } => Some((&r.item.url, r.evidence)),
+                _ => None,
+            })
+    }
+
+    pub fn recognition(&self, hit: &Hit) -> Option<(Role, Evidence)> {
+        let r = &hit.first;
+        let item = &r.item;
+        if hit.records().any(|r| r.item.kind == Kind::Discussion) {
+            return Some((Role::Discussion, Evidence::Discussion));
+        }
+        match item.kind {
+            Kind::Image | Kind::Video => return Some((Role::Media, Evidence::Media)),
+            _ => {}
+        }
+        if let Some(e) = &self.entity
+            && item
+                .about
+                .iter()
+                .any(|id| e.related.iter().any(|rel| &rel.id == id))
+        {
+            return Some((Role::Related, Evidence::Related));
+        }
+        let (home, proof) = self.official()?;
+        if PageKey::from_url(home).ok()?.page_match()
+            == PageKey::from_url(&item.url).ok()?.page_match()
+        {
+            return Some((Role::Official, proof));
+        }
+        if SiteKey::from_url(home)? == SiteKey::from_url(&item.url)? {
+            return Some((
+                Role::Part,
+                if r.evidence == Evidence::SiteLink {
+                    r.evidence
+                } else {
+                    proof
+                },
+            ));
+        }
+        if matches!(item.kind, Kind::News | Kind::Web | Kind::Paper)
+            && self
+                .hits
+                .iter()
+                .take_while(|h| h.first.item.id != item.id)
+                .all(|h| SiteKey::from_url(&h.first.item.url) != SiteKey::from_url(&item.url))
+        {
+            return Some((Role::Independent, Evidence::OtherSite));
+        }
+        None
+    }
+
+    /// Submit this as one operation. Fold only when the owner receives its receipt.
+    pub fn keep(&self, search: CardId, chosen: &[(&str, Option<Bounds>)]) -> Result<Intent> {
+        if chosen.is_empty() || chosen.len() > self.hits.len() {
+            return Err(Error::Invalid);
+        }
+        let mut batch = Vec::new();
+        let mut seen = HashSet::new();
+        for (id, bounds) in chosen {
+            let slot = *self.index.ids.get(*id).ok_or(Error::Invalid)?;
+            if !seen.insert(slot) {
+                return Err(Error::Invalid);
+            }
+            let item = &self.hits[slot]
+                .records()
+                .find(|r| r.item.id == *id)
+                .ok_or(Error::Invalid)?
+                .item;
+            batch.push((
+                Open::Page {
+                    url: item.url.to_string(),
+                    title: item.title.clone(),
+                },
+                *bounds,
+            ));
+        }
+        Ok(Intent::Open {
+            content: Open::Batch(batch),
+            origin: Origin::Search(search),
+        })
+    }
+
+    pub fn compare<'a>(&'a self, ids: &[&str]) -> Result<Vec<Row<'a>>> {
+        if ids.len() < 2 || ids.len() > self.hits.len() {
+            return Err(Error::Invalid);
+        }
+        let mut seen = HashSet::new();
+        let mut rows = BTreeMap::new();
+        for (column, id) in ids.iter().enumerate() {
+            let slot = *self.index.ids.get(*id).ok_or(Error::Invalid)?;
+            if !seen.insert(slot) {
+                return Err(Error::Invalid);
+            }
+            for record in self.hits[slot].records() {
+                for f in &record.item.facts {
+                    let Some(source) = &f.source else { continue };
+                    let name = normalized(&f.name);
+                    if (rows.len() + 1) * ids.len() > 65536 && !rows.contains_key(&name) {
+                        return Err(Error::Limit);
+                    }
+                    let row = rows.entry(name).or_insert_with(|| Row {
+                        name: &f.name,
+                        values: vec![None; ids.len()],
+                    });
+                    row.values[column].get_or_insert(Cell { fact: f, source });
+                }
+            }
+        }
+        Ok(rows.into_values().collect())
+    }
+
+    /// Session results have no persistable metadata beyond their title and URL.
+    /// Search handles, continuation tokens and unlicensed entity data stay in RAM.
+    pub fn archive(&self, card: CardId) -> Result<Intent> {
+        let records = self
+            .hits
+            .iter()
+            .flat_map(Hit::records)
+            .map(|r| match r.item.keep {
+                Keep::Always => Saved::Full(Box::new(r.clone())),
+                Keep::Session => Saved::Link {
+                    title: r.item.title.clone(),
+                    url: r.item.url.clone(),
+                },
+            })
+            .collect();
+        let body = serde_json::to_string(&Archive {
+            v: 2,
+            mode: self.request.mode,
+            records,
+        })
+        .map_err(|_| Error::Invalid)?;
+        if body.len() > zephium_core::work::desk::MAX_DESK_SEARCH_BODY_BYTES {
+            return Err(Error::Limit);
+        }
+        Ok(Intent::SearchFinished {
+            card,
+            results: body,
+        })
+    }
+
+    pub fn restore(query: &str, body: &str) -> Result<Self> {
+        if body.len() > zephium_core::work::desk::MAX_DESK_SEARCH_BODY_BYTES {
+            return Err(Error::Limit);
+        }
+        let saved: Archive = serde_json::from_str(body).map_err(|_| Error::Invalid)?;
+        if saved.v != 2 || saved.records.len() > MAX_ITEMS {
+            return Err(Error::Invalid);
+        }
+        let mut subject = Self::new(Request::new(query, saved.mode))?;
+        let mut records = Vec::new();
+        for (i, r) in saved.records.into_iter().enumerate() {
+            records.push(match r {
+                Saved::Full(r) if r.item.keep == Keep::Always => *r,
+                Saved::Full(_) => return Err(Error::Invalid),
+                Saved::Link { title, url } => Record {
+                    source: FromSource::SavedLink,
+                    rank: i + 1,
+                    part: Kind::Web,
+                    evidence: Evidence::Ranked,
+                    item: Item {
+                        id: format!("restored-{i}"),
+                        kind: Kind::Web,
+                        title,
+                        site: Site {
+                            name: url.host_str().unwrap_or_default().into(),
+                            icon: None,
+                        },
+                        url,
+                        keep: Keep::Session,
+                        picture: None,
+                        text: None,
+                        published: None,
+                        about: vec![],
+                        facts: vec![],
+                    },
+                },
+            });
+        }
+        subject.append(records)?;
+        subject.fold(true);
+        Ok(subject)
+    }
+}
+
+pub struct Row<'a> {
+    pub name: &'a str,
+    pub values: Vec<Option<Cell<'a>>>,
+}
+#[derive(Clone, Copy)]
+pub struct Cell<'a> {
+    pub fact: &'a Fact,
+    pub source: &'a Url,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Archive {
+    v: u8,
+    mode: Mode,
+    records: Vec<Saved>,
+}
+#[derive(Serialize, Deserialize)]
+enum Saved {
+    Full(Box<Record>),
+    Link { title: String, url: Url },
+}

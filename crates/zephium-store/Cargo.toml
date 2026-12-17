@@ -6,15 +6,17 @@ license.workspace = true
 
 [features]
 default = []
-work-execution = ["dep:zephium-private-fs"]
+work-execution = []
 # Explicit non-shipping OS fixture campaign; private-fs rejects release builds.
 windows-namespace-validation = ["work-execution", "zephium-private-fs/windows-namespace-validation"]
 
 [dependencies]
+zephium-agents.workspace = true
 zephium-agentic.workspace = true
+zephium-ipc.workspace = true
 zephium-core.workspace = true
-zephium-private-fs = { workspace = true, optional = true }
-rusqlite.workspace = true
+zephium-private-fs.workspace = true
+rusqlite = { workspace = true, features = ["backup"] }
 serde.workspace = true
 sha2 = "=0.10.9"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

@@ -399,7 +399,13 @@ pub fn encode_semantic_diff(
         )?;
     }
 
-    let content = output.finish();
+    let content = output.finish_page(
+        frames
+            .first()
+            .ok_or(SemanticModelEncodingError::Invariant)?
+            .frame()
+            .context(),
+    )?;
     let lines = content.bytes().filter(|byte| *byte == b'\n').count();
     let stats = SemanticDiffEncodingStats {
         bytes: u32::try_from(content.len()).map_err(|_| SemanticModelEncodingError::Budget)?,
@@ -1131,7 +1137,7 @@ mod tests {
         )
         .is_ok());
         let larger = raw
-            .model_prefix(usize::from(projected.node_count()) + 1)
+            .model_part(&(0..=usize::from(projected.node_count())).collect::<Vec<_>>())
             .unwrap();
         assert!(matches!(
             encode_semantic_observation(&larger, budget),
@@ -1143,6 +1149,89 @@ mod tests {
             fit_semantic_observation_for_model(raw, tiny),
             Err(SemanticModelEncodingError::OutputLimit)
         ));
+    }
+
+    #[test]
+    fn oversized_listing_keeps_results_after_a_long_filter_panel() {
+        use crate::*;
+        let mut nodes = vec![
+            json!({"k":1,"r":"document"}),
+            json!({"k":2,"p":0,"r":"landmark","lm":"main"}),
+            json!({"k":3,"p":1,"r":"landmark","lm":"search"}),
+        ];
+        for index in 0..140 {
+            nodes.push(
+                json!({"k":4+index,"p":2,"r":"link","n":format!("Filter {index}"),
+                "u":format!("https://example.test/filters/{index}/{}", "x".repeat(165))}),
+            );
+        }
+        let main = 1;
+        for n in 0..10 {
+            nodes.push(json!({"k":201+n,"p":main,"r":"list_item","t":format!("Stay {n} €129 total for 3 nights")}));
+        }
+        let raw = observation_with_budget(
+            context(),
+            1,
+            11,
+            21,
+            Value::Array(nodes),
+            SemanticObservationBudget::WHOLE_PAGE,
+        );
+        let budget = SemanticModelEncodingBudget::INITIAL_PROVIDER_EXACT_CONSERVATIVE;
+        assert!(matches!(
+            encode_semantic_observation(&raw, budget),
+            Err(SemanticModelEncodingError::OutputLimit)
+        ));
+        assert!(
+            raw.oversized_listing_region(budget) == Some(raw.frames()[0].nodes()[main].reference())
+        );
+        let part = fit_semantic_observation_for_model(raw.clone(), budget).unwrap();
+        let payload = encode_semantic_observation(&part, budget)
+            .unwrap()
+            .admit_conservative_utf8(&revision())
+            .unwrap();
+        assert!(payload.stats().bytes() <= budget.max_bytes());
+        let snapshot = &part.frames()[0];
+        let main_ref = raw.frames()[0].nodes()[main].reference();
+        let rows: Vec<_> = snapshot
+            .nodes()
+            .iter()
+            .filter(|n| n.role() == SemanticRole::ListItem)
+            .collect();
+        assert_eq!(rows.len(), 10);
+        for row in rows {
+            assert_eq!(
+                snapshot.nodes()[usize::from(row.parent().unwrap())].reference(),
+                main_ref
+            );
+            assert_eq!(
+                part.resolve_node(row.reference(), snapshot.frame())
+                    .unwrap(),
+                row
+            );
+        }
+        let omitted = raw.frames()[0]
+            .nodes()
+            .iter()
+            .find(|node| {
+                part.resolve_node(node.reference(), snapshot.frame())
+                    .is_err()
+            })
+            .unwrap();
+        assert_eq!(omitted.role(), SemanticRole::Link);
+        let ack = payload
+            .settle_delivery(SemanticModelDeliverySettlement::Committed)
+            .unwrap();
+        assert!(ack.authenticates(&part) && !ack.authenticates(&raw));
+        assert!(part
+            .begin_expansion(
+                SemanticObservationId::new(2).unwrap(),
+                main_ref,
+                snapshot.frame(),
+                SemanticExpansionKind::Subtree,
+                SemanticObservationBudget::WHOLE_PAGE
+            )
+            .is_ok());
     }
 
     #[test]
@@ -1265,7 +1354,7 @@ mod tests {
         assert_eq!(first.stats().frames(), 1);
         assert_eq!(first.stats().entries(), 4);
         assert_eq!(first.stats().reference_rebases(), 0);
-        assert_eq!(first.stats().lines(), 6);
+        assert_eq!(first.stats().lines(), 8);
         assert_eq!(first.stats().secret_nodes(), 0);
         let debug = format!("{first:?}");
         assert!(!debug.contains("Private"));
