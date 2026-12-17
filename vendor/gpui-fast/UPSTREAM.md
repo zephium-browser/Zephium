@@ -1,0 +1,50 @@
+# Vendored gpui-fast provenance
+
+`vendor/gpui-fast` and `vendor/gpui-fast-d3d11` are the crates.io packages
+`gpui-fast` 0.1.23 and `gpui-fast-d3d11` 0.1.23 (Apache-2.0,
+<https://github.com/longbridge/gpui-fast>), copied unchanged from the registry
+and then patched as below. Every other gpui-fast crate comes from crates.io.
+
+## Purpose
+
+On macOS a page is a `NativeView`: it sits beneath all of GPUI's content, the
+renderer erases GPUI's pixels where the view's element paints, and whatever
+paints later covers it. On Windows `NativeView` is unavailable, and a page's
+composition surface sits above GPUI's whole base surface, so menus, sheets,
+the search field's results and other cards' chrome painted in the root view
+are hidden under live pages.
+
+The patch gives composition surfaces the `NativeView` model on Windows, so
+paint order decides what covers a page on both platforms.
+
+## Patch
+
+`gpui-fast`:
+
+- `Window::paint_composition_cutout(surface, hitbox)` (`src/fast/composition.rs`)
+  inserts the existing `PaintNativeView` primitive for a composition surface
+  placed below the base surface, and registers `hitbox` as its input anchor.
+- Native input routing (`native_target`) sends pointer input to an anchored
+  surface where its anchor is the topmost blocking hitbox, as over a
+  `NativeView`. Anchors are carried through retained-view replay like hitbox
+  owners. Windows without anchors route exactly as before.
+- `NativeViewId::for_cutout` names a cutout apart from `NativeView` ids.
+
+`gpui-fast-d3d11`:
+
+- The `NativeViews` batch, previously ignored on Windows, erases the target in
+  paint order (`draw_cutouts`, `create_cutout_blend_state`): the quad shader
+  draws full-coverage quads with a blend that keeps only what their coverage
+  leaves, at the batch's scene depth, so later opaque quads from the pre-pass
+  keep their pixels.
+- Native surface geometry is committed after the frame's presents instead of
+  from `set_bounds` during prepaint, so a page and its cutout move together.
+
+macOS and the Metal renderer are untouched; nothing on macOS calls the new
+hook.
+
+## Updating
+
+Re-copy both crates from the new release, re-apply the patch (search for
+"cutout" and `commit_geometry`), and run the Windows page composition check.
+The change is shaped to be offered upstream.

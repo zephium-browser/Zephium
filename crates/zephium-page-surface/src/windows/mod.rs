@@ -327,7 +327,17 @@ impl Page {
         Ok(())
     }
 
+    fn showing(&self) -> bool {
+        self.shown.get() && self.presented.get() && self.binding().is_some()
+    }
+
     fn visibility(&self) -> Result<()> {
+        // The cutout follows on the next frame.
+        self.window
+            .spawn(async |cx| {
+                let _ = cx.update(|window, _| window.refresh());
+            })
+            .detach();
         let visible = self.shown.get() && self.presented.get();
         if !visible {
             self.generation.set(self.generation.get().wrapping_add(1));
@@ -520,7 +530,29 @@ impl Host {
         }
     }
     pub fn element(&self) -> Div {
-        div().size_full().track_focus(&self.focus)
+        let element = div().size_full().track_focus(&self.focus);
+        let Some(page) = self.page.clone() else {
+            return element;
+        };
+        let shown = page.clone();
+        // The page shows through, and takes the pointer, only where it is
+        // the topmost element: later GPUI content covers it as on macOS.
+        element.child(
+            gpui::canvas(
+                move |bounds, window, _| {
+                    shown
+                        .showing()
+                        .then(|| window.insert_hitbox(bounds, gpui::HitboxBehavior::BlockMouse))
+                },
+                move |_, hitbox, window, _| {
+                    if let Some(hitbox) = hitbox {
+                        window.paint_composition_cutout(&page.portal, &hitbox);
+                    }
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
     }
     pub fn focus(&self, w: &mut Window, cx: &mut App, tab: Option<bool>) {
         let reason = match tab {
