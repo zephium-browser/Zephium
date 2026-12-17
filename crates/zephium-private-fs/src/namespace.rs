@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{Read, Seek, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, MutexGuard};
 
 use crate::identity::{DirectoryIdentity, FileIdentity};
@@ -2479,7 +2479,8 @@ impl LockedPrivateNamespace {
 
     fn open(root: PathBuf, create: bool) -> Result<Self, PrivateFsError> {
         platform::admit_namespace_support()?;
-        let root = normalize_root_spelling(&root)?;
+        #[cfg(unix)]
+        validate_root_spelling(&root)?;
         if !root.is_absolute() || root.file_name().is_none() {
             return Err(PrivateFsError::Unsafe);
         }
@@ -3397,27 +3398,23 @@ fn verify_core_boundary(
     Ok(())
 }
 
-/// Returns the exact component spelling of an absolute private root.
-///
-/// A trailing separator or a `.` component makes the kernel resolve the final
-/// component as a directory, so both `lstat` and the `O_NOFOLLOW` open would
-/// follow a symlink there even though the plain spelling is refused. Parent
-/// components are rejected for the same reason: they can redirect the leaf
-/// after the ancestor checks. Only the unchanged spelling is admitted.
-fn normalize_root_spelling(root: &Path) -> Result<PathBuf, PrivateFsError> {
-    let mut normalized = PathBuf::new();
-    for component in root.components() {
-        match component {
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
-                normalized.push(component.as_os_str());
-            }
-            Component::CurDir | Component::ParentDir => return Err(PrivateFsError::Unsafe),
-        }
-    }
-    if normalized.as_os_str() != root.as_os_str() {
+// A trailing slash or dot makes Unix resolve the leaf as a directory
+// before lstat or O_NOFOLLOW can reject a symlink. A parent component
+// can redirect resolution outside the checked chain.
+#[cfg(unix)]
+fn validate_root_spelling(root: &Path) -> Result<(), PrivateFsError> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = root.as_os_str().as_bytes();
+    if bytes.ends_with(b"/")
+        || bytes.ends_with(b"/.")
+        || root
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
         return Err(PrivateFsError::Unsafe);
     }
-    Ok(normalized)
+    Ok(())
 }
 
 fn validate_directory_chain(path: &Path, private_leaf: bool) -> Result<(), PrivateFsError> {
@@ -3496,10 +3493,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let parent = tempfile::tempdir().unwrap();
-        let real = parent.path().join("real");
+        let parent_path = parent.path().canonicalize().unwrap();
+        let real = parent_path.join("real");
         private_directory_builder().create(&real).unwrap();
         fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
-        let alias = parent.path().join("alias");
+        let alias = parent_path.join("alias");
         symlink(&real, &alias).unwrap();
 
         assert_eq!(
@@ -3508,13 +3506,18 @@ mod tests {
         );
         let mut trailing = alias.clone().into_os_string();
         trailing.push("/");
-        for spelling in [std::path::PathBuf::from(trailing), alias.join(".")] {
+        for spelling in [
+            PathBuf::from(trailing),
+            alias.join("."),
+            real.join("../real"),
+        ] {
             assert_eq!(
                 LockedPrivateNamespace::open_or_create(&spelling).err(),
                 Some(PrivateFsError::Unsafe),
                 "admitted {spelling:?}"
             );
         }
+        drop(LockedPrivateNamespace::open_or_create(&real).unwrap());
     }
 
     #[test]
