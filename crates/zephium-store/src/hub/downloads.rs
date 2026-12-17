@@ -215,14 +215,20 @@ impl Hub {
                 if decode_record(&receipt)?.staging_identity.as_ref() != Some(&expected) {
                     return Ok(DownloadStoreReply::Error(DownloadError::Invalid));
                 }
-                let value: Option<String> = tx
+                let history: Option<(bool, String)> = tx
                     .query_row(
-                        "SELECT payload FROM downloads WHERE id=?1 AND terminal=1",
+                        "SELECT terminal,payload FROM downloads WHERE id=?1",
                         [id.to_string()],
-                        |row| row.get(0),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
                     .optional()?;
-                if let Some(value) = value {
+                if let Some((terminal, value)) = history {
+                    // A live record still owns its staging file: an
+                    // acknowledgement that raced its resume must not retire
+                    // the cleanup receipt the next restart depends on.
+                    if !terminal {
+                        return Ok(DownloadStoreReply::Error(DownloadError::Invalid));
+                    }
                     let mut record = decode_record(&value)?;
                     if record.staging_identity.as_ref() == Some(&expected) {
                         record.staging = None;
@@ -530,5 +536,30 @@ mod tests {
         let foreign = ProfileId::from(2);
         hub.registry.insert(foreign);
         assert!(recovery(&mut hub, foreign, DownloadId::generate(), vec![]).is_empty());
+    }
+
+    #[test]
+    fn a_cleanup_acknowledgement_never_drops_a_live_records_staging_ownership() {
+        let (mut hub, profile) = registered_hub();
+        let record = staged_record();
+        assert!(matches!(
+            hub.download_call(profile, DownloadStoreCall::Save(Box::new(record.clone()))),
+            DownloadStoreReply::Saved
+        ));
+        let identity = record.staging_identity.clone().unwrap();
+        // A recovery acknowledgement that raced the record's resume still
+        // names the file it saw, but the live record keeps owning it.
+        assert!(matches!(
+            hub.download_call(
+                profile,
+                DownloadStoreCall::ClearStaging {
+                    id: record.id,
+                    expected: identity
+                }
+            ),
+            DownloadStoreReply::Error(DownloadError::Invalid)
+        ));
+        // After a restart the staged file is still offered for cleanup.
+        assert_eq!(recovery(&mut hub, profile, record.session, vec![]).len(), 1);
     }
 }

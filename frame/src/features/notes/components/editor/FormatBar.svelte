@@ -11,6 +11,8 @@
   } from "@hugeicons/core-free-icons";
   import Unlink02Icon from "@hugeicons/core-free-icons/Unlink02Icon";
   import * as m from "$shared/i18n/messages";
+  import { isComposing } from "$shared/lib/keyboard";
+  import { parseLinkAddress } from "$shared/lib/link-address";
   import { BLOCKS, activeBlock } from "../../lib/editor/blocks";
   import { toggleChecklist } from "../../lib/editor/behaviour";
   import { MARKS, markActive } from "../../lib/editor/marks";
@@ -108,13 +110,19 @@
 
   function applyLink() {
     const value = href.trim();
-    linking = false;
     if (!value) {
+      linking = false;
       editor.chain().focus().extendMarkRange("link").unsetMark("link").run();
       return;
     }
-    const url = /^[a-z][a-z0-9+.-]*:/iu.test(value) ? value : `https://${value}`;
-    const mark = { href: url, title: null, form: "inline" };
+    const address = parseLinkAddress(value);
+    if (!address) {
+      field?.setCustomValidity(m.field_invalid_url());
+      field?.reportValidity();
+      return;
+    }
+    linking = false;
+    const mark = { href: address.href, title: null, form: "inline" };
     const chain = editor.chain().focus();
     // With nothing selected, the address is the link's text.
     if (editor.state.selection.empty && !editor.isActive("link"))
@@ -152,18 +160,18 @@
       <input
         bind:this={field}
         bind:value={href}
-        type="url"
         inputmode="url"
+        autocapitalize="off"
+        oninput={(event) => event.currentTarget.setCustomValidity("")}
         spellcheck="false"
         autocomplete="off"
         placeholder={m.note_link_placeholder()}
         aria-label={m.note_link()}
         onkeydown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            linking = false;
-            editor.commands.focus();
-          }
+          if (event.key !== "Escape" || isComposing(event)) return;
+          event.preventDefault();
+          linking = false;
+          editor.commands.focus();
         }}
       />
       {#if active.link}<button

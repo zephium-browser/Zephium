@@ -300,6 +300,34 @@ async fn sign_in_inner(
 
 const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Returning to Zephium</title><style>body{font:15px -apple-system,system-ui,sans-serif;display:grid;place-items:center;height:90vh;margin:0;color:#1d1d1f;background:#fbfbfd}@media(prefers-color-scheme:dark){body{color:#f5f5f7;background:#161617}}p{margin:0}</style><p>Returning to Zephium…</p>";
 
+/// Reads a request head, however the browser splits it across writes, and
+/// returns the target path on its request line.
+async fn read_request_target(socket: &mut tokio::net::TcpStream) -> Option<String> {
+    let mut head = [0u8; 8192];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut used = 0;
+    while used < head.len() {
+        let read = tokio::time::timeout_at(deadline, socket.read(&mut head[used..]))
+            .await
+            .ok()?
+            .ok()?;
+        if read == 0 {
+            return None;
+        }
+        let start = used.saturating_sub(1);
+        used += read;
+        if let Some(end) = head[start..used]
+            .windows(2)
+            .position(|pair| pair == b"\r\n")
+        {
+            let line = std::str::from_utf8(&head[..start + end]).ok()?;
+            let (target, version) = line.strip_prefix("GET ")?.split_once(' ')?;
+            return matches!(version, "HTTP/1.0" | "HTTP/1.1").then(|| target.to_owned());
+        }
+    }
+    None
+}
+
 /// Waits for the one redirect to `/callback` and answers it with a short page.
 async fn catch_redirect(
     listener: &tokio::net::TcpListener,
@@ -308,19 +336,7 @@ async fn catch_redirect(
 ) -> Result<String, McpError> {
     loop {
         let (mut socket, _) = listener.accept().await.map_err(|_| McpError::Closed)?;
-        let mut request = vec![0u8; 8192];
-        let read =
-            match tokio::time::timeout(Duration::from_secs(5), socket.read(&mut request)).await {
-                Ok(Ok(read)) => read,
-                _ => continue,
-            };
-        let head = String::from_utf8_lossy(&request[..read]);
-        let Some(target) = head
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix("GET "))
-            .and_then(|rest| rest.split(' ').next())
-        else {
+        let Some(target) = read_request_target(&mut socket).await else {
             continue;
         };
         if !target.starts_with("/callback?") {
@@ -419,6 +435,48 @@ mod tests {
         ] {
             assert!(!valid_url(bad), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn incomplete_and_overlong_request_lines_are_rejected() {
+        for suffix in [String::new(), "a".repeat(8192) + " HTTP/1.1\r\n"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let line = format!("GET /callback?state=xyz&code=abc{suffix}");
+            client.write_all(line.as_bytes()).await.unwrap();
+            client.shutdown().await.unwrap();
+            assert!(read_request_target(&mut socket).await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_line_split_across_writes_is_still_caught() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let caught = tokio::spawn(async move { catch_redirect(&listener, port, "xyz").await });
+        let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        // The request line can arrive in more than one TCP segment.
+        socket
+            .write_all(b"GET /callback?code=abc&sta")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        socket
+            .write_all(b"te=xyz HTTP/1.1\r\nhost: x\r\n\r\n")
+            .await
+            .unwrap();
+        let mut answer = String::new();
+        socket.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert_eq!(
+            caught.await.unwrap().unwrap(),
+            format!("http://127.0.0.1:{port}/callback?code=abc&state=xyz")
+        );
     }
 
     #[tokio::test]

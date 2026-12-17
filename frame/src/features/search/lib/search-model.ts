@@ -2,12 +2,16 @@ import { matchRange as titleMatchRange } from "$shared/lib/match-range";
 import type { SearchResult, SearchContext } from "$shared/ipc/bindings";
 
 /** Canonical identity of the action a row runs. Selection follows this, not
- *  list position, so an incremental update cannot move the highlight. */
+ *  list position, so an incremental update cannot move the highlight. The kind
+ *  is part of an address row's identity because two rows may run the same
+ *  address: the typed search and a past search of it, or a typed address and
+ *  the page already visited. Sharing one identity made them one row to the
+ *  keyboard, which then could not reach the second. */
 export function resultIdentity(result: SearchResult): string {
   const action = result.action;
   if (action.type === "OpenNote") return `note:${action.id}`;
   if (action.type === "ActivateTab") return `tab:${action.id}`;
-  if (action.type === "OpenUrl") return `url:${action.url}`;
+  if (action.type === "OpenUrl") return `url:${result.kind}:${action.url}`;
   return `command:${action.id}`;
 }
 
@@ -100,6 +104,20 @@ export function resultHost(result: SearchResult): string {
   return result.action.type === "OpenUrl" ? hostOf(result.action.url) : "";
 }
 
+/** Native completes a host name only: `url.host_str()` drops a port, and
+ *  "www." comes back only when the typed prefix already carried it. A row's
+ *  host is read the same way so the two spellings meet. */
+function comparableHost(result: SearchResult, keepWWW: boolean): string {
+  const value =
+    result.kind === "tab"
+      ? "https://" + result.detail
+      : result.kind === "history" && result.action.type === "OpenUrl"
+        ? result.action.url
+        : "";
+  const host = URL.parse(value)?.hostname.toLowerCase() ?? "";
+  return keepWWW ? host : host.replace(/^www\./u, "");
+}
+
 /** The row a visible completion stands for. Once the field reads "notion.so",
  *  that is the destination the user is looking at, so it is what Enter must
  *  open — searching the fragment they typed instead is the wrong answer. */
@@ -108,7 +126,12 @@ export function completionTarget<T extends { result: SearchResult | null }>(
   completion: string | null,
 ): T | null {
   if (!completion) return null;
-  return rows.find((row) => !!row.result && resultHost(row.result) === completion) ?? null;
+  const wanted = completion.toLowerCase();
+  return (
+    rows.find(
+      (row) => !!row.result && comparableHost(row.result, wanted.startsWith("www.")) === wanted,
+    ) ?? null
+  );
 }
 
 /** Inline completion the field may apply. Native offers a host; the field only

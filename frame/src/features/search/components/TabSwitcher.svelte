@@ -107,8 +107,14 @@
     void tick().then(() => {
       const card = row?.querySelector<HTMLElement>(`#switcher-${selected}`);
       if (disposed || !row || !card) return;
-      const top = card.offsetTop - PAD;
-      const bottom = card.offsetTop + card.offsetHeight + PAD - row.clientHeight;
+      // A card's offsetTop is measured from its slot, the positioned ancestor,
+      // so it says nothing about where the card sits in the scroller. Read the
+      // card against the scroller's own box instead.
+      const view = row.getBoundingClientRect();
+      const box = card.getBoundingClientRect();
+      const offset = box.top - view.top + row.scrollTop;
+      const top = offset - PAD;
+      const bottom = offset + box.height + PAD - row.clientHeight;
       if (row.scrollTop > top) row.scrollTop = top;
       else if (row.scrollTop < bottom) row.scrollTop = bottom;
       edges();

@@ -28,8 +28,9 @@ export function position(now: number): number {
 
 export function init(): Promise<void> {
   if (initializing) return initializing;
+  if (unlisten) return Promise.resolve();
   const generation = ++lifecycle;
-  initializing = events.mediaPlayerChanged
+  const task = events.mediaPlayerChanged
     .listen((event) => {
       if (generation === lifecycle)
         held = event.payload ? { view: event.payload, at: performance.now() } : null;
@@ -38,7 +39,18 @@ export function init(): Promise<void> {
       if (generation === lifecycle) unlisten = stop;
       else stop();
     });
-  return initializing;
+  initializing = task;
+  // A failed subscription is not kept: the next init asks native again, as
+  // every other store does, instead of handing back the same rejection.
+  void task.then(
+    () => {
+      if (initializing === task) initializing = null;
+    },
+    () => {
+      if (initializing === task) initializing = null;
+    },
+  );
+  return task;
 }
 
 export function dispose() {

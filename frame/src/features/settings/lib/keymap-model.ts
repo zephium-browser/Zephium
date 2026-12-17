@@ -103,6 +103,8 @@ const SECTIONS: { id: string; title: () => string; holds: (entry: KeymapEntry) =
     holds: (entry) =>
       ["app", "file", "edit", "bookmarks", "help"].includes(entry.group) ||
       (entry.group === "window" && !tabCommand(entry)) ||
+      // A mini window is a browser window, not a tab, so its keys live here.
+      entry.id.startsWith("mini.") ||
       entry.id === "settings.clearData",
   },
   {

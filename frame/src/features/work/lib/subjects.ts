@@ -4,6 +4,7 @@ import type {
   WorkArtifactV1,
   WorkExecutionFact,
 } from "$shared/ipc/bindings";
+import { clipText } from "./canvas-model";
 
 type Subject = {
   name: string;
@@ -218,7 +219,7 @@ export function subjectFacts(execution: WorkExecutionFact, subject: Subject): Su
       seen.add(label);
       (value.kind === "money" ? money : other).push({
         label: factName(criterion.name),
-        value: text.slice(0, 120),
+        value: clipText(text, 120),
       });
     });
   }

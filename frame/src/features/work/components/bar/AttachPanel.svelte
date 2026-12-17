@@ -11,6 +11,7 @@
   import PickZone from "./PickZone.svelte";
   import "$shared/ui/Shine/shine.css";
   import { BrowserIcon, File01Icon, FolderAddIcon, Image01Icon, Link04Icon } from "../../lib/icons";
+  import { WORK_LINK_URL_LIMIT } from "../../lib/workspace/placing.svelte";
   import * as m from "$shared/i18n/messages";
 
   let {
@@ -104,16 +105,21 @@
           class="create"
           onsubmit={(event) => {
             event.preventDefault();
+            event.stopPropagation();
             void addLink();
           }}
         >
+          <!-- Keep one extra character so an overlong paste cannot submit a truncated URL. -->
           <Field
-            type="url"
+            inputmode="url"
+            autocapitalize="off"
+            spellcheck="false"
+            oninput={() => (linkFailed = false)}
             label={m.work_env_link_placeholder()}
             labelHidden
             placeholder={m.work_env_link_placeholder()}
             bind:value={link}
-            maxlength={2048}
+            maxlength={WORK_LINK_URL_LIMIT + 1}
             disabled={busy || linkPending}
           /><Button type="submit" size="compact" disabled={busy || linkPending || !link.trim()}
             >{m.work_env_link_add()}</Button
