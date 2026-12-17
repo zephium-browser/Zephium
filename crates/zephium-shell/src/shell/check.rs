@@ -677,10 +677,7 @@ pub async fn run<H: Capture>(
         .update(|s, _, _| s.store.product().map(|p| p.scope().0.profile))?
         .context("temporary profile")?;
     ensure!(zephium_engine::workflow::check_fixture(profile, port));
-    ensure!(
-        std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_none()
-            && std::env::var("ZEPHIUM_SEARCH_ORIGIN")? == check.url.trim_end_matches('/')
-    );
+    ensure!(std::env::var("ZEPHIUM_SEARCH_ORIGIN")? == check.url.trim_end_matches('/'));
     if check.agent(port).await.is_err() {
         record("agent interrupted", false);
     }
@@ -692,6 +689,10 @@ pub async fn run<H: Capture>(
     }
     if check.map().await.is_err() {
         record("map interrupted", false);
+    }
+    if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some() && check.live_agent().await.is_err() {
+        record("live agent interrupted", false);
+        check.picture("22-interrupted", None).await?;
     }
     if let Some(remaining) = Duration::from_secs(61).checked_sub(start.elapsed()) {
         check.cx.background_executor().timer(remaining).await;

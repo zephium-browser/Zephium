@@ -49,16 +49,18 @@ impl<H: Capture> Check<'_, H> {
         self.fresh().await?;
         let words = "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?";
         let agent = |p: &Pick| matches!(p, Pick::Agent(_));
-        self.submit(words, agent)?;
-        ensure!(
-            self.wait("not set up", |s| matches!(
-                s.running.as_ref().map(|r| &r.view.now),
-                Some(Now::NotSetUp)
-            ))
-            .await?
-        );
-        self.picture("11-setup", None).await?;
-        self.run_button(RunIntent::Dismiss)?;
+        if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_none() {
+            self.submit(words, agent)?;
+            ensure!(
+                self.wait("not set up", |s| matches!(
+                    s.running.as_ref().map(|r| &r.view.now),
+                    Some(Now::NotSetUp)
+                ))
+                .await?
+            );
+            self.picture("11-setup", None).await?;
+            self.run_button(RunIntent::Dismiss)?;
+        }
         let script = Scripted::local(port).ok().context("local script")?;
         self.update(|s, _, _| s.connected.agent.script = Some(script.clone()))?;
         self.submit(words, agent)?;
@@ -174,6 +176,123 @@ impl<H: Capture> Check<'_, H> {
                 && log.contains(&Activity::Adjusted(2)),
         );
         Ok(())
+    }
+    pub(super) async fn live_agent(&mut self) -> Result<()> {
+        self.fresh().await?;
+        let words = "How does GPUI compare with Tauri for a canvas application?";
+        self.update(|s, w, cx| {
+            s.connected.agent.script = None;
+            s.new_field(w, cx);
+            s.type_in_field(words, w, cx);
+            s.field.highlight = s
+                .field
+                .rows
+                .iter()
+                .position(|r| matches!(&r.pick,Pick::Agent(q) if q==words))
+                .context("missing agent choice")?;
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.picture("22-question", None).await?;
+        self.update(Shell::accept_field)?;
+        let started = Instant::now();
+        let mut plan = false;
+        let mut page = false;
+        let mut read = false;
+        let mut found = false;
+        loop {
+            let (planned, reading, finished, partial, done, ended) = self.update(|s, _, _| {
+                let a = &s.connected.agent;
+                let board = s.board.borrow();
+                let marked = |state| {
+                    s.cards().iter().any(|c| {
+                        matches!(c.kind, CardKind::Page(_))
+                            && board
+                                .runs
+                                .get(&c.id)
+                                .is_some_and(|(mark, _)| *mark == state)
+                            && (state == flow::RunState::Working
+                                || s.pages.borrow().presented(c.id))
+                    })
+                };
+                (
+                    !a.plan.is_empty(),
+                    marked(flow::RunState::Working),
+                    marked(flow::RunState::Done),
+                    a.document.as_ref().is_some_and(|d| {
+                        d.answer
+                            .blocks()
+                            .iter()
+                            .any(|b| matches!(b.part, crate::pages::runs::Part::Text { .. }))
+                    }),
+                    a.done && a.load.is_none() && a.document.is_some(),
+                    a.driver.is_none() && !a.done,
+                )
+            })?;
+            ensure!(!ended && started.elapsed() < Duration::from_secs(280));
+            if planned && !plan {
+                self.picture("23-plan", None).await?;
+                plan = true;
+            } else if reading && !page {
+                self.picture("24-reading", None).await?;
+                page = true;
+            } else if finished && !read {
+                self.picture("24-read", None).await?;
+                read = true;
+            } else if partial && !found && !done {
+                self.picture("25-finding", None).await?;
+                found = true;
+            } else if done {
+                break;
+            }
+            self.pause(80).await;
+        }
+        self.picture("26-comparison", None).await?;
+        let (block, value, first) = self
+            .update(|s, _, _| {
+                let d = s.connected.agent.document.as_ref()?;
+                let first = d.outputs.values().find_map(|v| match v {
+                    Output::Comparison {
+                        recommended: Some(id),
+                        rows,
+                    } if rows.len() >= 2
+                        && rows.iter().all(|r| {
+                            usize::from(r.name.source)
+                                .checked_sub(1)
+                                .and_then(|index| d.sources.get(index))
+                                .is_some_and(|src| {
+                                    src.page.is_some() && s.local(src.card).is_some()
+                                })
+                        }) =>
+                    {
+                        Some(*id)
+                    }
+                    _ => None,
+                })?;
+                d.outputs.iter().find_map(|(&id, v)| match v {
+                    Output::Control(n) => Some((id, if *n == 0 { 1 } else { 0 }, first)),
+                    _ => None,
+                })
+            })?
+            .context("missing comparison")?;
+        ensure!(record("live agent", plan && page && read && found));
+        self.update(|s, _, cx| {
+            s.answer_layer
+                .update(cx, |l, cx| l.set_control(block, value, cx))
+        })?;
+        ensure!(
+            self.wait("live adjustment", |s| {
+                let a = &s.connected.agent;
+                a.edit.is_none()
+                    && a.load.is_none()
+                    && a.document.as_ref().is_some_and(|d| {
+                        d.outputs.values().any(|v| {
+                            matches!(v, Output::Comparison { recommended: Some(id), .. } if *id != first)
+                        })
+                    })
+            })
+            .await?
+        );
+        self.picture("27-priority", None).await
     }
     pub(super) async fn workflow(&mut self) -> Result<()> {
         self.fresh().await?;

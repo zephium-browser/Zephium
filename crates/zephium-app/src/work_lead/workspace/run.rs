@@ -12,6 +12,8 @@ pub(super) struct State {
     generation: u64,
     pub key: Key,
     pub request: Request,
+    #[serde(default)]
+    pub plan: Vec<String>,
     corrections: Vec<String>,
     agent: CardId,
     card: Option<(CardId, ResourceId)>,
@@ -53,6 +55,8 @@ impl State {
                 && self.key == key
                 && self.generation > 0
                 && self.revision > 0
+                && self.plan.len() <= 5
+                && self.plan.iter().all(|s| safe(s, 80))
                 && self.record.len() <= 256
                 && self.corrections.len() <= 16
                 && self.sources.len() <= 32
@@ -265,6 +269,7 @@ impl<H: Host + Checkpoints> RunService<H> {
                 sources: vec![],
                 answer: Answer::default(),
                 card: None,
+                plan: vec![],
                 corrections: vec![],
                 learned: vec![],
                 status: TaskState::Running,
@@ -320,6 +325,10 @@ impl<H: Host + Checkpoints> RunService<H> {
 
     /// Also available when an uncertain effect blocks continuation.
     pub async fn history(&self, key: Key) -> Result<Vec<Activity>> {
+        Ok(self.progress(key).await?.1)
+    }
+
+    pub async fn progress(&self, key: Key) -> Result<(Vec<String>, Vec<Activity>)> {
         let View::Task(task) = self.product.read(key.scope(), Query::Task(key.run)).await? else {
             return Err(Error::Missing);
         };
@@ -328,7 +337,8 @@ impl<H: Host + Checkpoints> RunService<H> {
                 && task.context.owner == Owner::Agent
                 && task.context.workspace == Some(key.workspace),
         )?;
-        Ok(self.load(key).await?.record)
+        let saved = self.load(key).await?;
+        Ok((saved.plan, saved.record))
     }
 
     /// Resolve an answer from its actual canvas origin. No task is woken
@@ -392,6 +402,9 @@ impl<H: Host + Checkpoints> RunService<H> {
             return Err(Error::Unknown);
         }
         let mut run = self.attach(state);
+        if !run.state.plan.is_empty() {
+            run.events.push(Event::Plan(run.state.plan.clone()));
+        }
         if task.state.closed() {
             if task.state != run.state.status {
                 run.state.status = task.state;
@@ -750,10 +763,11 @@ impl<H: Host + Checkpoints> Run<H> {
         }
         let request = model::request(&self.state, model, outline, Value::Array(actions))?;
         self.save().await?;
+        let responding = || self.host.responding();
         let (usage, tool) = tokio::select! {
             biased;
             cmd=self.recv.recv()=>return self.command(cmd.ok_or(Error::Stale)?).await,
-            reply=model::turn(model,request)=>reply?,
+            reply=model::turn(model,request, &responding)=>reply?,
         };
         self.log(Activity::Model(usage));
         self.save().await?;

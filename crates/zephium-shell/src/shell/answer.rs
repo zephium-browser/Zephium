@@ -96,6 +96,7 @@ pub fn eval(calc: &[Op], controls: &HashMap<u16, i64>, fields: &[Option<i64>]) -
 #[derive(Clone)]
 pub enum Cell {
     Text(SharedString),
+    Observed(SharedString, Cite),
     Calc(Calc),
 }
 
@@ -245,6 +246,7 @@ pub enum AnswerIntent {
     },
     /// Show the card a figure came from.
     OpenSource(CardId),
+    Result(CardId, String),
     Rewrite(CardId),
 }
 
@@ -254,12 +256,30 @@ const ROW: f32 = 58.;
 const MOVE: Duration = Duration::from_millis(420);
 const ARRIVE: Duration = Duration::from_millis(320);
 
+pub(super) struct Findings {
+    pub card: CardId,
+    pub at: Point,
+    pub query: SharedString,
+    pub status: SharedString,
+    pub hits: Vec<(String, SharedString)>,
+}
+
+pub(super) struct QuestionCard {
+    pub searches: Vec<Findings>,
+    pub at: Point,
+    pub words: SharedString,
+    pub plan: Vec<SharedString>,
+    pub done: bool,
+}
+
 /// The answer drawn over the canvas, in world space.
 pub struct AnswerLayer {
+    pub(super) question: Option<QuestionCard>,
     canvas: Entity<Canvas>,
     look: Look,
     pub(super) doc: Option<(AnswerView, Point)>,
     pub(super) written: HashMap<u16, i64>,
+    pub(super) picks: HashMap<u16, Option<Cite>>,
     cards: HashMap<CardId, Rect>,
     arrived: HashMap<u16, Instant>,
     /// Comparison rows on their way from an earlier place: block, option, from.
@@ -280,7 +300,9 @@ impl AnswerLayer {
             canvas,
             look,
             doc: None,
+            question: None,
             written: Default::default(),
+            picks: Default::default(),
             cards: HashMap::new(),
             arrived: HashMap::new(),
             moving: HashMap::new(),
@@ -297,7 +319,7 @@ impl AnswerLayer {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.doc.is_none()
+        self.doc.is_none() && self.question.is_none()
     }
 
     fn place(&self) -> Option<(CardId, Point)> {
@@ -316,7 +338,7 @@ impl AnswerLayer {
         let now = Instant::now();
         match &doc {
             Some((view, _)) => {
-                let first = self.doc.is_none();
+                let first = self.doc.is_none() || self.look.reduce_motion;
                 for b in &view.blocks {
                     self.arrived
                         .entry(b.id)
@@ -324,7 +346,11 @@ impl AnswerLayer {
                 }
             }
             None => {
+                self.question = None;
+                self.track.clear();
+                self.hover = None;
                 self.written.clear();
+                self.picks.clear();
                 self.arrived.clear();
                 self.moving.clear();
                 self.bars.clear();
@@ -477,9 +503,6 @@ impl Render for AnswerLayer {
             let c = self.canvas.read(cx);
             (c.camera(), c.viewport())
         };
-        let Some((doc, at)) = self.doc.clone() else {
-            return root;
-        };
         if view.size.x < 1. {
             return root;
         }
@@ -496,15 +519,151 @@ impl Render for AnswerLayer {
                 s.size.y,
             )
         };
-        let paper = self
-            .bounds()
-            .unwrap_or(Rect::new(at.x, at.y, ANSWER_W, 400.));
+        let viewport = Rect::new(0., 0., view.size.x, view.size.y);
+        let mut kids: Vec<AnyElement> = Vec::new();
+        if let Some(q) = &self.question {
+            let frame = screen(Rect::new(q.at.x, q.at.y, 360., 340.));
+            if frame.overlaps(viewport) {
+                kids.push(
+                    div()
+                        .absolute()
+                        .left(px(frame.origin.x))
+                        .top(px(frame.origin.y))
+                        .w(px(frame.size.x))
+                        .p(z.u(22.))
+                        .rounded(z.u(18.))
+                        .border_1()
+                        .border_color(p.line)
+                        .shadow(look.depth(Elevation::Rest))
+                        .bg(p.surface)
+                        .flex()
+                        .flex_col()
+                        .gap(z.u(13.))
+                        .child(ink.text(
+                            if q.done { "Answer ready" } else { "Question" },
+                            13.,
+                            18.,
+                            1,
+                            if q.done { p.positive } else { p.accent_ink },
+                            FontWeight::MEDIUM,
+                        ))
+                        .child(ink.text(q.words.clone(), 19., 25., 4, p.ink, FontWeight::SEMIBOLD))
+                        .when(!q.plan.is_empty(), |el| {
+                            el.child(div().h(px(1.)).bg(p.line))
+                        })
+                        .children(q.plan.iter().enumerate().map(|(i, step)| {
+                            div()
+                                .flex()
+                                .gap(z.u(10.))
+                                .items_baseline()
+                                .child(ink.text(
+                                    format!("{:02}", i + 1),
+                                    12.,
+                                    18.,
+                                    1,
+                                    p.ink_faint,
+                                    FontWeight::MEDIUM,
+                                ))
+                                .child(div().flex_1().min_w_0().child(ink.text(
+                                    step.clone(),
+                                    14.,
+                                    19.,
+                                    2,
+                                    p.ink_soft,
+                                    FontWeight::NORMAL,
+                                )))
+                        }))
+                        .into_any_element(),
+                );
+            }
+            for search in &q.searches {
+                let frame = screen(Rect::new(search.at.x, search.at.y, 376., 216.));
+                if !frame.overlaps(viewport) {
+                    continue;
+                }
+                let card = search.card;
+                kids.push(
+                    div()
+                        .id(("run-search", card))
+                        .absolute()
+                        .left(px(frame.origin.x))
+                        .top(px(frame.origin.y))
+                        .w(px(frame.size.x))
+                        .p(z.u(18.))
+                        .rounded(z.u(16.))
+                        .border_1()
+                        .border_color(p.line)
+                        .bg(p.surface)
+                        .flex()
+                        .flex_col()
+                        .gap(z.u(10.))
+                        .child(ink.text(
+                            search.status.clone(),
+                            13.,
+                            17.,
+                            1,
+                            p.accent_ink,
+                            FontWeight::MEDIUM,
+                        ))
+                        .child(ink.text(
+                            search.query.clone(),
+                            16.,
+                            21.,
+                            2,
+                            p.ink,
+                            FontWeight::SEMIBOLD,
+                        ))
+                        .children(search.hits.iter().enumerate().map(|(i, (key, title))| {
+                            let key = key.clone();
+                            let other = key.clone();
+                            div()
+                                .id(("result", i))
+                                .cursor_pointer()
+                                .role(gpui::Role::Link)
+                                .aria_label(title.clone())
+                                .tab_index(0)
+                                .rounded(z.u(5.))
+                                .hover(|el| el.bg(p.hover))
+                                .focus(|el| el.bg(p.hover))
+                                .child(ink.text(
+                                    title.clone(),
+                                    14.,
+                                    19.,
+                                    1,
+                                    p.ink_soft,
+                                    FontWeight::NORMAL,
+                                ))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(AnswerIntent::Result(card, key.clone()))
+                                }))
+                                .on_key_down(cx.listener(
+                                    move |_, e: &gpui::KeyDownEvent, _, cx| {
+                                        if e.keystroke.key == "enter" {
+                                            cx.stop_propagation();
+                                            cx.emit(AnswerIntent::Result(card, other.clone()));
+                                        }
+                                    },
+                                ))
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        let Some(paper) = self.bounds() else {
+            return root.children(kids);
+        };
+        if !screen(paper).overlaps(viewport) && self.hover.is_none() {
+            return root.children(kids);
+        }
+        let Some((doc, _)) = &self.doc else {
+            return root.children(kids);
+        };
+        let doc = doc.clone();
         let ps = screen(paper);
         let controls = doc.controls();
-        let mut busy = doc.next.is_some() && !look.reduce_motion;
+        let mut busy = false;
 
         // The figure being pointed at leads to its card.
-        let mut kids: Vec<AnyElement> = Vec::new();
         if let Some(target) = self.hover.and_then(|n| doc.source(n)).and_then(|s| s.card)
             && let Some(card) = self.cards.get(&target)
         {
@@ -674,8 +833,9 @@ impl Render for AnswerLayer {
                             .when(!head, |el| el.border_t_1().border_color(p.line))
                             .children(cells.into_iter().enumerate().map(|(i, c)| {
                                 div()
-                                    .when(i == 0, |el| el.flex_1().min_w_0())
-                                    .when(i > 0, |el| el.w(z.u(116.)).flex().justify_end())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when(i > 0, |el| el.flex().justify_end())
                                     .child(c)
                             }))
                     };
@@ -705,6 +865,7 @@ impl Render for AnswerLayer {
                                     .map(|(i, c)| {
                                         let s: SharedString = match c {
                                             Cell::Text(s) => s.clone(),
+                                            Cell::Observed(s, n) => format!("{s}  [{n}]").into(),
                                             Cell::Calc(f) => eval(f, &controls, &[])
                                                 .map_or("—".into(), |n| amount(n, "").into()),
                                         };
@@ -712,7 +873,7 @@ impl Render for AnswerLayer {
                                             s,
                                             15.,
                                             20.,
-                                            1,
+                                            2,
                                             if i == 0 { p.ink } else { p.ink_soft },
                                             if i == 0 {
                                                 FontWeight::MEDIUM
@@ -828,6 +989,7 @@ impl Render for AnswerLayer {
             };
             parts.push(
                 div()
+                    .id(("answer-block", b.id as u64))
                     .opacity(t)
                     .mt(z.u(6. * (1. - t)))
                     .child(el)
@@ -964,6 +1126,20 @@ impl AnswerLayer {
                     div()
                         .id(("cite", n as u64))
                         .role(gpui::Role::Link)
+                        .when(card.is_some(), |el| {
+                            el.tab_index(0)
+                                .focus(|el| el.bg(p.hover))
+                                .on_key_down(cx.listener(
+                                    move |_, e: &gpui::KeyDownEvent, _, cx| {
+                                        if e.keystroke.key == "enter"
+                                            && let Some(id) = card
+                                        {
+                                            cx.stop_propagation();
+                                            cx.emit(AnswerIntent::OpenSource(id));
+                                        }
+                                    },
+                                ))
+                        })
                         .aria_label(SharedString::from(format!("Source {n}: {}", s.site)))
                         .h(z.u(24.))
                         .px(z.u(8.))
@@ -1085,8 +1261,8 @@ impl AnswerLayer {
     ) -> AnyElement {
         let p = ink.look.palette;
         let z = ink.z;
-        let span = (max - min).max(1);
-        let f = ((value - min) as f32 / span as f32).clamp(0., 1.);
+        let span = max.abs_diff(min).max(1);
+        let f = (value.abs_diff(min) as f32 / span as f32).clamp(0., 1.);
         let bounds = self
             .track
             .entry(id)
@@ -1100,15 +1276,41 @@ impl AnswerLayer {
                 return None;
             }
             let f = (f32::from(x - b.origin.x) / w).clamp(0., 1.);
-            let raw = min as f32 + f * span as f32;
-            let n = ((raw - min as f32) / step as f32).round() as i64 * step + min;
-            Some(n.clamp(min, max))
+            let steps = max.abs_diff(min) / step as u64;
+            let offset = ((f64::from(f) * span as f64 / step as f64).round() as u64).min(steps);
+            Some(min.wrapping_add_unsigned(offset * step as u64))
         };
         let pick2 = pick.clone();
         let knob = 20.;
         div()
             .id(("answer-track", id as u64))
             .role(gpui::Role::Slider)
+            .aria_label(
+                self.doc
+                    .as_ref()
+                    .and_then(|(d, _)| {
+                        d.blocks.iter().find_map(|b| match &b.part {
+                            Part::Control { label, .. } if b.id == id => Some(label.clone()),
+                            _ => None,
+                        })
+                    })
+                    .unwrap_or_default(),
+            )
+            .tab_index(0)
+            .focus(|el| el.bg(p.hover))
+            .on_key_down(cx.listener(move |this, e: &gpui::KeyDownEvent, _, cx| {
+                let n = match e.keystroke.key.as_str() {
+                    "left" | "down" => value.checked_sub(step),
+                    "right" | "up" => value.checked_add(step),
+                    "home" => Some(min),
+                    "end" => Some(max.wrapping_sub_unsigned(max.abs_diff(min) % step as u64)),
+                    _ => return,
+                };
+                cx.stop_propagation();
+                if let Some(n) = n.filter(|n| (min..=max).contains(n)) {
+                    this.set_control(id, n, cx);
+                }
+            }))
             .aria_numeric_value(value as f64)
             .aria_min_numeric_value(min as f64)
             .aria_max_numeric_value(max as f64)
@@ -1188,7 +1390,7 @@ impl AnswerLayer {
     ) -> AnyElement {
         let p = ink.look.palette;
         let z = ink.z;
-        let col = 112.;
+        let col = (330. / fields.len().max(1) as f32).min(275.);
         let tops = row_tops(order);
         let best = order.first().filter(|o| o.1).map(|o| o.0);
         let split = order.iter().any(|o| o.1) && order.iter().any(|o| !o.1);
@@ -1203,7 +1405,10 @@ impl AnswerLayer {
                 continue;
             };
             let y = self.row_now(id, *i, *settled);
-            let is_best = best == Some(*i);
+            let is_best = self
+                .picks
+                .get(&id)
+                .map_or(best == Some(*i), |choice| *choice == Some(o.source));
             let rank = order.iter().position(|r| r.0 == *i).unwrap_or(0) + 1;
             let lit = self.hover == Some(o.source);
             let src = o.source;
@@ -1211,6 +1416,20 @@ impl AnswerLayer {
             rows.push(
                 div()
                     .id(("answer-row", (id as u64) << 16 | *i as u64))
+                    .role(gpui::Role::Link)
+                    .aria_label(SharedString::from(format!("Source for {}", o.name)))
+                    .when(card.is_some(), |el| {
+                        el.tab_index(0)
+                            .focus(|el| el.bg(p.hover))
+                            .on_key_down(cx.listener(move |_, e: &gpui::KeyDownEvent, _, cx| {
+                                if e.keystroke.key == "enter"
+                                    && let Some(id) = card
+                                {
+                                    cx.stop_propagation();
+                                    cx.emit(AnswerIntent::OpenSource(id));
+                                }
+                            }))
+                    })
                     .absolute()
                     .left(z.u(-12.))
                     .right(z.u(-12.))
@@ -1297,9 +1516,9 @@ impl AnswerLayer {
                     .children(o.values.iter().map(|v| {
                         div().w(z.u(col)).flex().justify_end().child(ink.text(
                             v.clone(),
-                            16.,
-                            21.,
-                            1,
+                            15.,
+                            20.,
+                            2,
                             if fits { p.ink } else { p.ink_soft },
                             FontWeight::MEDIUM,
                         ))
@@ -1327,6 +1546,16 @@ impl AnswerLayer {
                         ))
                     })),
             )
+            .when(!order.iter().any(|o| o.1), |el| {
+                el.child(ink.text(
+                    "No options match these settings",
+                    14.,
+                    20.,
+                    2,
+                    p.ink_soft,
+                    FontWeight::MEDIUM,
+                ))
+            })
             .child(
                 div()
                     .relative()
@@ -1400,6 +1629,22 @@ impl AnswerLayer {
                     };
                     div()
                         .id(("answer-bar", n as u64))
+                        .role(gpui::Role::Link)
+                        .aria_label(SharedString::from(format!("Source for {label}")))
+                        .when(card.is_some(), |el| {
+                            el.tab_index(0)
+                                .focus(|el| el.bg(p.hover))
+                                .on_key_down(cx.listener(
+                                    move |_, e: &gpui::KeyDownEvent, _, cx| {
+                                        if e.keystroke.key == "enter"
+                                            && let Some(id) = card
+                                        {
+                                            cx.stop_propagation();
+                                            cx.emit(AnswerIntent::OpenSource(id));
+                                        }
+                                    },
+                                ))
+                        })
                         .h(z.u(38.))
                         .mx(z.u(-10.))
                         .px(z.u(10.))
@@ -1523,6 +1768,7 @@ pub enum RunIntent {
         text: String,
     },
     Stop(u64),
+    Cancel(u64),
     Continue(u64),
     TryAgain(u64),
     Open(CardId),
@@ -1704,16 +1950,27 @@ impl Shell {
         };
         let mut buttons: Vec<AnyElement> = Vec::new();
         match &r.view.now {
-            Now::Working(_) => buttons.push(
-                Button::new("run-stop", "Stop")
-                    .kind(ButtonKind::Ghost)
-                    .size(ButtonSize::Small)
-                    .on_click(intent(RunIntent::Stop(run)))
-                    .into_any_element(),
-            ),
+            Now::Working(_) => {
+                if working {
+                    buttons.push(
+                        Button::new("run-cancel", "Cancel")
+                            .kind(ButtonKind::Ghost)
+                            .size(ButtonSize::Small)
+                            .on_click(intent(RunIntent::Cancel(run)))
+                            .into_any_element(),
+                    );
+                }
+                buttons.push(
+                    Button::new("run-stop", if working { "Pause" } else { "Stop" })
+                        .kind(ButtonKind::Ghost)
+                        .size(ButtonSize::Small)
+                        .on_click(intent(RunIntent::Stop(run)))
+                        .into_any_element(),
+                );
+            }
             Now::Stopped(_) => {
                 buttons.push(
-                    Button::new("run-dismiss", "Done")
+                    Button::new("run-dismiss", "Close")
                         .kind(ButtonKind::Ghost)
                         .size(ButtonSize::Small)
                         .on_click(intent(RunIntent::Dismiss(run)))

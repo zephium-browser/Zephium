@@ -81,7 +81,7 @@ impl<H: Host + Checkpoints> Run<H> {
         Ok(())
     }
 
-    fn evidence(
+    pub(super) fn evidence(
         &mut self,
         item: Card,
         text: String,
@@ -271,6 +271,15 @@ impl<H: Host + Checkpoints> Run<H> {
     pub(super) async fn execute(&mut self, tool: Tool) -> Result<()> {
         let key = self.key();
         match tool {
+            Tool::Plan { steps } => {
+                require(
+                    (2..=5).contains(&steps.len())
+                        && steps.iter().all(|s| safe(s, 80))
+                        && self.state.plan.is_empty(),
+                )?;
+                self.state.plan = steps.clone();
+                self.events.push(Event::Plan(steps));
+            }
             Tool::WebFetch { url, parent } => {
                 require(
                     safe(&url, 4096)

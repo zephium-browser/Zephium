@@ -106,7 +106,8 @@ def report(out, log, status, samples):
             errors.append(next((term for term in ("panic", "shutdown", "cleanup", "workspace", "policy", "page", "window", "profile") if term in line.lower()), "other"))
     if status != 0:
         failures.append(f"process exit {status}")
-    for required in ("clean quit", "journey complete", "Today", "not set up", "agent refused",
+    agent = ("live agent", "live adjustment") if os.getenv("ZEPHIUM_MODEL_ORIGIN") else ("not set up",)
+    for required in ("clean quit", "journey complete", "Today", *agent, "agent refused",
                      "agent allowed", "agent paused", "agent replay", "budget changed", "opening rewritten",
                      "recording", "grab preview", "workflow review", "workflow saved", "workflow run",
                      "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map"):
@@ -149,14 +150,17 @@ def report(out, log, status, samples):
 
 def main():
     common = subprocess.check_output(["git", "rev-parse", "--git-common-dir"], text=True).strip()
-    out = Path(common).resolve().parent / ".claude/plans/zephium-2/build/checks" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    base = Path(common).resolve().parent / ".claude/plans/zephium-2/build/checks"
+    out = Path(os.getenv("ZEPHIUM_CHECK_ROOT", base)).resolve() / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out.mkdir(mode=0o700, parents=True)
     samples = {}
     binary = ROOT / "target/debug" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
         threading.Thread(target=site.serve_forever, daemon=True).start()
         env = dict(os.environ, ZEPHIUM_CHECK_PORT=str(site.server_port), ZEPHIUM_CHECK_OUT=str(out))
-        env.pop("ZEPHIUM_MODEL_ORIGIN", None)
+        if "ZEPHIUM_MODEL_ORIGIN" in env and env["ZEPHIUM_MODEL_ORIGIN"] not in (
+                "http://127.0.0.1:8787", "http://127.0.0.1:8787/"):
+            raise SystemExit("The agent check requires the local development service")
         env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
         started = time.monotonic()
         with subprocess.Popen([binary, "--temporary", "--check-app"], env=env,
@@ -165,7 +169,10 @@ def main():
             def drain():
                 for raw in app.stdout:
                     if len(log) < 4096:
-                        log.append(raw[:512].decode(errors="replace"))
+                        line = raw[:512].decode(errors="replace")
+                        log.append(line)
+                        if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}\n", line):
+                            print(line.rstrip(), flush=True)
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
             try:

@@ -353,6 +353,9 @@ fn board(b: &p::ResultBoard) -> String {
 }
 
 impl w::Host for Host {
+    fn responding(&self) {
+        let _ = self.events.try_send(Update::Responding);
+    }
     async fn read(&self, key: Key, mode: ReadMode, s: Selection) -> Result<Reading> {
         self.offers.lock().map_err(|_| Error::Unavailable)?.clear();
         let item = self.card(key, s.card, s.changed).await?;
@@ -372,17 +375,26 @@ impl w::Host for Host {
                     Some(body) => zephium_search::Subject::restore(&query, &body)
                         .map_err(|_| Error::Invalid)?,
                     None if mode == ReadMode::Public => {
-                        let subject = self
-                            .runs
-                            .search
-                            .results(
-                                zephium_search::Request::new(
-                                    query,
-                                    zephium_search::Mode::Everything,
-                                ),
-                                |_| {},
-                            )
-                            .await
+                        use zephium_search::{Access, ConfiguredServer, Mode, Request, Source};
+                        let mut request = Request::new(query, Mode::Everything);
+                        request.parts = vec![zephium_search::Kind::Web];
+                        let mut count = 0;
+                        let mut update = |subject: &zephium_search::Subject| {
+                            let hits = subject.hits().len();
+                            if hits > count {
+                                count = hits;
+                                let _ = self.events.try_send(Update::Found(s.card, hits));
+                            }
+                        };
+                        let subject =
+                            if let Some(local) = model::development(self.runs.partition) {
+                                ConfiguredServer::new(local)
+                                    .map_err(|_| Error::Invalid)?
+                                    .search(request, Access::Ordinary, &mut update)
+                                    .await
+                            } else {
+                                self.runs.search.results(request, &mut update).await
+                            }
                             .map_err(|_| Error::Unavailable)?;
                         self.runs.check(key)?;
                         let archive = subject.archive(s.card).map_err(|_| Error::Invalid)?;

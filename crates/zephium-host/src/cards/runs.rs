@@ -28,7 +28,7 @@ pub use zephium_app::work_lead::workspace::{
     Request, Result, Selection, Source,
 };
 use zephium_app::{
-    product::{self as p, CanvasEdit, CardId, ProductService, Query, ResourceId, Scope, View},
+    product::{self as p, CardId, ProductService, Query, ResourceId, Scope, View},
     work_lead::{workspace as w, LeadModel},
 };
 use zephium_core::{ids::ItemId, ports::engine::Partition};
@@ -160,6 +160,8 @@ impl From<Error> for StartError {
 }
 
 pub enum Update {
+    Found(CardId, usize),
+    Responding,
     Agent(Event),
     Workflow(workflows::Progress),
     End(Result<p::TaskState>),
@@ -378,6 +380,12 @@ impl Runs {
             .document(self.scope, card)
             .await
     }
+    pub async fn progress(&self, key: Key) -> Result<(Vec<String>, Vec<Activity>)> {
+        self.check(key)?;
+        self.service(mpsc::channel(1).0, HashMap::new())
+            .progress(key)
+            .await
+    }
     pub async fn history(&self, key: Key) -> Result<Vec<Activity>> {
         self.check(key)?;
         self.service(mpsc::channel(1).0, HashMap::new())
@@ -464,7 +472,7 @@ impl Runs {
             };
             let control = run.control();
             if start.send(Ok(session)).is_err() || *shutdown.borrow() {
-                let _ = control.stop();
+                let _ = control.pause();
             }
             let drive = async {
                 let emit = |event| {
@@ -495,7 +503,7 @@ impl Runs {
             let result = tokio::select! {
                 result = &mut drive => result,
                 _ = cancel => {
-                    let _ = control.stop();
+                    let _ = control.pause();
                     tokio::time::timeout(Duration::from_secs(16),drive).await.unwrap_or(Err(Error::Unknown))
                 }
             };
@@ -512,39 +520,13 @@ impl w::Checkpoints for Host {
         if key.scope() != self.runs.scope {
             return Err(Error::Invalid);
         }
-        let (send, recv) = oneshot::channel();
-        self.runs
-            .product
-            .edit(
-                key.scope(),
-                0,
-                CanvasEdit::LoadRun {
-                    run: key.run,
-                    reply: Box::new(move |bytes| {
-                        let _ = send.send(bytes);
-                    }),
-                },
-            )
-            .await?;
-        recv.await.map_err(|_| Error::Unavailable)
+        self.runs.product.load(key).await
     }
     async fn replace(&self, key: Key, previous: u64, bytes: Vec<u8>) -> Result<()> {
         if key.scope() != self.runs.scope {
             return Err(Error::Invalid);
         }
-        self.runs
-            .product
-            .edit(
-                key.scope(),
-                0,
-                CanvasEdit::SaveRun {
-                    run: key.run,
-                    previous,
-                    bytes,
-                },
-            )
-            .await?;
-        Ok(())
+        self.runs.product.replace(key, previous, bytes).await
     }
 }
 

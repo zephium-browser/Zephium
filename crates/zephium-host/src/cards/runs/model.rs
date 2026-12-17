@@ -9,23 +9,28 @@ impl From<WorkModelError> for StartError {
         Self::Run(Error::Model(error))
     }
 }
+pub(super) fn development(partition: Partition) -> Option<&'static str> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    local_origin(partition, &std::env::var("ZEPHIUM_MODEL_ORIGIN").ok()?)
+}
+
+fn local_origin(partition: Partition, address: &str) -> Option<&'static str> {
+    const LOCAL: &str = "http://127.0.0.1:8787";
+    (matches!(partition, Partition::Ephemeral(_))
+        && address.strip_suffix('/').unwrap_or(address) == LOCAL)
+        .then_some(LOCAL)
+}
+
 impl Runs {
     pub(super) async fn model(&self) -> std::result::Result<LeadModel, StartError> {
         let mut account = None;
-        let (origin, credential): (String, Arc<dyn LeadCredential>) = if let Ok(address) =
-            std::env::var("ZEPHIUM_MODEL_ORIGIN")
+        let (origin, credential): (String, Arc<dyn LeadCredential>) = if let Some(local) =
+            development(self.partition)
         {
-            let origin = url::Url::parse(&address).map_err(|_| WorkModelError::BadRequest)?;
-            if origin.origin().ascii_serialization() != address.trim_end_matches('/')
-                || !(origin.scheme() == "https"
-                    || (origin.scheme() == "http"
-                        && matches!(origin.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
-            {
-                return Err(WorkModelError::BadRequest.into());
-            }
-            // An anonymous session identifier, never the person's account bearer.
             let session = LeadSecret::new(ResourceId::generate().to_string())?;
-            (address, Arc::new(LeadStaticCredential::new(session)))
+            (local.into(), Arc::new(LeadStaticCredential::new(session)))
         } else {
             if matches!(self.partition, Partition::Ephemeral(_)) {
                 return Err(StartError::NotSetUp);
@@ -40,7 +45,12 @@ impl Runs {
             target
         };
         let secret = credential.secret().await?;
-        let catalog = lead::fetch_cloud_catalog(&origin, &secret).await?;
+        let catalog = tokio::time::timeout(
+            Duration::from_secs(20),
+            lead::fetch_cloud_catalog(&origin, &secret),
+        )
+        .await
+        .map_err(|_| WorkModelError::Network)??;
         let default = catalog.defaults.and_then(|d| d.lead);
         let row = catalog
             .models
@@ -71,5 +81,27 @@ impl Runs {
             entry: row.entry,
             client: Arc::new(client),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_temporary_profile_can_use_the_exact_loopback_origin() {
+        let local = "http://127.0.0.1:8787";
+        let temporary = Partition::Ephemeral(1.into());
+        assert_eq!(local_origin(temporary, local), Some(local));
+        assert_eq!(local_origin(temporary, &format!("{local}/")), Some(local));
+        assert_eq!(local_origin(Partition::Persistent(1.into()), local), None);
+        for address in [
+            "http://127.0.0.1:8787@elsewhere.example",
+            "http://127.0.0.1:8787/v1",
+            "http://127.0.0.1:8788",
+            "https://elsewhere.example",
+        ] {
+            assert_eq!(local_origin(temporary, address), None);
+        }
     }
 }
