@@ -104,7 +104,7 @@ pub fn is_prepared(dir: &Path, revision: &str) -> bool {
 
 pub fn access_revision(sites: Option<&[String]>) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"zephium-windows-manifest-v1");
+    hash.update(b"zephium-windows-manifest-v2");
     hash.update(OBSERVER);
     hash.update(WORKER_COMPAT);
     hash.update(HOST_SCRIPT);
@@ -264,8 +264,8 @@ mod tests {
     #[test]
     fn host_and_scheme_matching_ignores_case() {
         let mut manifest = json!({
-            "host_permissions": ["HTTPS://API.Example.COM/*"],
-            "content_scripts": [{"matches": ["https://Sub.Example.com/x*"], "js": ["a.js"]}]
+            "host_permissions": ["HTTPS://API.Example.COM/*", "HTTPS://NotExample.COM/*", "FILE://API.Example.COM/*"],
+            "content_scripts": [{"matches": ["https://Sub.Example.com/X*"], "js": ["a.js"]}]
         });
         narrow_hosts(&mut manifest, &["example.com".into()]).unwrap();
         assert_eq!(
@@ -274,7 +274,7 @@ mod tests {
         );
         assert_eq!(
             manifest["content_scripts"][0]["matches"],
-            json!(["https://sub.example.com/x*"])
+            json!(["https://sub.example.com/X*"])
         );
     }
 
