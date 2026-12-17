@@ -1,0 +1,33 @@
+# Vendored gpui-fast-windows provenance
+
+crates.io `gpui-fast-windows` 0.1.23 (Apache-2.0,
+<https://github.com/longbridge/gpui-fast>), copied unchanged from the registry
+and then patched as below.
+
+## Purpose
+
+A window stopped drawing frames for good if it asked for one while it could
+not be seen. Every window does: it is created hidden and asks for its first
+frame before it is shown. The VSync worker skips a window that is hidden,
+minimized or cloaked and leaves its request pending; later requests coalesce
+into a pending one without waking the worker, which sleeps until a device
+notification. `show_initially` draws one frame itself, so the window appeared,
+then never drew again except on a real `WM_PAINT`: typed text and hover showed
+up only when the window was dragged or resized.
+
+## Patch
+
+- `FrameRequest::rearm` (`src/fast/frame_schedule.rs`) wakes the worker for a
+  request left pending; `WM_WINDOWPOSCHANGED`, sent after a window is shown,
+  restored or moved, calls it (`src/events.rs`).
+- While a window that cannot be seen still wants a frame, the worker rechecks
+  every 250 ms instead of sleeping until a wake (`src/platform.rs`), because DWM
+  cloaking sends the window no message. A window with nothing pending costs
+  nothing; an idle visible window still costs no wakes at all.
+- Tests for both in `src/fast/frame_schedule.rs`.
+
+## Updating
+
+Re-copy from the new release and re-apply (search for `rearm` and `deferred`),
+unless upstream fixed the stuck request. The change is shaped to be offered
+upstream.

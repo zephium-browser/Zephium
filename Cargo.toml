@@ -3,6 +3,7 @@ resolver = "2"
 members = ["crates/*", "xtask"]
 exclude = [
     "vendor/adblock",
+    "vendor/gpui-fast-windows",
     "vendor/tauri-plugin-updater",
     "vendor/wry",
 ]
@@ -83,6 +84,8 @@ tough = { version = "=0.24.0", default-features = false }
 # process-isolation policy reproducible without relying on mutable forks.
 [patch.crates-io]
 adblock = { path = "vendor/adblock" }
+# Windows frame scheduling: see vendor/gpui-fast-windows/UPSTREAM.md.
+gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
 wry = { path = "vendor/wry" }
 
 [profile.release]
