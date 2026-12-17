@@ -30,6 +30,8 @@ pub const MAX_RESULT_BYTES: usize = 16 * 1024;
 pub const MAX_TOOLS: usize = 128;
 pub const MAX_RESOURCES: usize = 256;
 const MAX_LISTING_PAGES: usize = 32;
+// Leave room for the server label alongside the exact name in a confirmation.
+const MAX_TOOL_NAME_BYTES: usize = 128;
 const MAX_DESCRIPTION_CHARS: usize = 1024;
 const MAX_INSTRUCTIONS_CHARS: usize = 2048;
 const HANDSHAKE: Duration = Duration::from_secs(30);
@@ -297,9 +299,13 @@ impl McpSession {
         Ok(tools
             .into_iter()
             .take(MAX_TOOLS)
+            // Skip names that cannot be shown intact. Clipping changes the call target.
+            .filter(|tool| {
+                !tool.name.trim().is_empty()
+                    && tool.name.len() <= MAX_TOOL_NAME_BYTES
+                    && !tool.name.chars().any(char::is_control)
+            })
             .map(|tool| McpTool {
-                // The name is the identity a call must use, so it is never shortened:
-                // the transport already bounds every message.
                 name: tool.name.into_owned(),
                 title: tool
                     .title

@@ -42,7 +42,14 @@ fn model_safe(text: &str) -> String {
 /// `linear__create_issue`, within the providers' 64-character limit.
 pub fn tool_name(server: &str, tool: &str) -> String {
     let name = format!("{}{SEPARATOR}{}", model_safe(server), model_safe(tool));
-    name.chars().take(MAX_TOOL_NAME).collect()
+    if name.len() <= MAX_TOOL_NAME {
+        return name;
+    }
+    // Server ids are at most 40 ASCII bytes. Keep the whole routing prefix
+    // and distinguish long names even when they differ only at the end.
+    use sha2::{Digest, Sha256};
+    let digest = format!("{:x}", Sha256::digest(tool.as_bytes()));
+    format!("{}_{}", &name[..MAX_TOOL_NAME - 21], &digest[..20])
 }
 
 /// Generic servers have no locally reviewed per-tool capability policy. Service
@@ -126,8 +133,13 @@ pub fn endpoint_with(
 
 /// A server's tools for the model, namespaced and marked when they ask.
 pub fn definitions(server: &WorkServerV1, tools: &[McpTool]) -> Vec<WorkModelTool> {
+    let mut names = std::collections::HashMap::new();
+    for tool in tools {
+        *names.entry(tool_name(&server.id, &tool.name)).or_insert(0) += 1;
+    }
     tools
         .iter()
+        .filter(|tool| names[&tool_name(&server.id, &tool.name)] == 1)
         .map(|tool| {
             let mut description = format!("[{}] ", server.name);
             description.push_str(if tool.description.is_empty() {
@@ -267,9 +279,12 @@ impl McpConnection {
     }
 
     fn find(&self, name: &str) -> Option<&McpTool> {
-        self.tools
+        let mut matches = self
+            .tools
             .iter()
-            .find(|tool| tool_name(&self.server.id, &tool.name) == name)
+            .filter(|tool| tool_name(&self.server.id, &tool.name) == name);
+        let tool = matches.next()?;
+        matches.next().is_none().then_some(tool)
     }
 
     async fn allowed(&self, host: &dyn ConnectionHost) -> Result<(), ToolReply> {

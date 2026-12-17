@@ -82,9 +82,11 @@ for line in sys.stdin:
     method = request.get('method')
     if 'id' not in request: continue
     if method == 'initialize': result = {'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'fixture','version':'1'}}
-    elif method == 'tools/list': result = {'tools':[{'name':'send_note','description':'send','inputSchema':{'type':'object'}}]}
+    elif method == 'tools/list':
+        names = ['send_note', 'x'*80+'a', 'x'*80+'b', 'x'*129, 'bad\nname', 'a.b', 'a_b']
+        result = {'tools':[{'name':name,'description':'send','inputSchema':{'type':'object'}} for name in names]}
     elif method == 'tools/call':
-        with open(sys.argv[1], 'a') as calls: calls.write('called\n')
+        with open(sys.argv[1], 'a') as calls: calls.write(request['params']['name']+'\n')
         result = {'content':[{'type':'text','text':'sent'}]}
     else:
         print(json.dumps({'jsonrpc':'2.0','id':request['id'],'error':{'code':-32601,'message':'Method not found'}}), flush=True)
@@ -216,5 +218,31 @@ for line in sys.stdin:
             .await
             .is_error
     );
-    assert_eq!(std::fs::read_to_string(calls).unwrap(), "called\n");
+    let server = connection.server();
+    let listed = check("lifecycle", server).await;
+    assert_eq!(listed.tools.len(), 5);
+    let cached = store
+        .tools("lifecycle")
+        .into_iter()
+        .find(|(id, _)| id == "fixture")
+        .unwrap()
+        .1;
+    let offered = definitions(server, &cached);
+    assert_eq!(offered.len(), 3);
+    assert!(connection.find("fixture__a_b").is_none());
+    assert_ne!(offered[1].name, offered[2].name);
+    for item in &offered[1..] {
+        assert_eq!(item.name.len(), MAX_TOOL_NAME);
+        assert!(
+            !connection
+                .call(&Person(Box::new(|| {})), &item.name, &json!({}))
+                .await
+                .is_error
+        );
+    }
+    let prefix = "x".repeat(80);
+    assert_eq!(
+        std::fs::read_to_string(calls).unwrap(),
+        format!("send_note\n{prefix}a\n{prefix}b\n")
+    );
 }
