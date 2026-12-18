@@ -9,6 +9,7 @@ use zephium_host::cards::outside;
 
 mod agent;
 mod maps;
+pub(super) mod projection;
 mod workflows;
 
 #[derive(Default)]
