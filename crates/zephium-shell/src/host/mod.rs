@@ -851,7 +851,9 @@ impl Pages for Host {
 
     fn fetch_icon(&mut self, url: &str) {
         #[cfg(all(debug_assertions, feature = "check-app"))]
-        if std::env::args_os().any(|arg| arg == "--check-app") {
+        if std::env::args_os().any(|arg| arg == "--check-app")
+            && std::env::var_os("ZEPHIUM_CHECK_LIVE_ONLY").is_none()
+        {
             return;
         }
         let icons = self.core.icons.clone();

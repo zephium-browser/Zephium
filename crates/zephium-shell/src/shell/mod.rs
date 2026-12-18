@@ -948,9 +948,16 @@ impl Shell {
             p.ink,
             if self.look.is_dark() { 0.035 } else { 0.055 },
         );
+        let runs = self.run_cards();
+        let run = |c: &&m::Card| {
+            runs.is_some_and(|r| {
+                r.contains_key(&c.id) || c.origin.parent().is_some_and(|p| r.contains_key(&p))
+            })
+        };
         let mut shapes = Vec::new();
         for (g, cards) in canvas.outline() {
-            if cards.len() < 2 {
+            // A run's cards are laid out by the run, beside its answer.
+            if cards.len() < 2 || cards.iter().any(run) {
                 continue;
             }
             // A group is named after what started it: the card that

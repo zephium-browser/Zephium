@@ -223,6 +223,24 @@ pub enum Part {
     },
 }
 
+impl Part {
+    /// What a part of this kind must hold, for a refusal.
+    fn shape(&self) -> &'static str {
+        match self {
+            Self::Text { .. } => "text needs a title under 160 characters, text under 4096, existing sources, and every {n} in the words backed by values",
+            Self::Figures { .. } => "figures needs 1 to 6 items, each a label with a fact under 24 characters or an amount",
+            Self::Table { .. } => "table needs 1 to 12 columns, 1 to 64 rows each as long as columns, cells as {\"label\"}, {\"observed\"} or {\"calculated\"}, and pick below the column count",
+            Self::Chart { .. } => "chart needs a unit and 1 to 128 points, each a fact label and a formula",
+            Self::Diagram { .. } => "diagram needs 2 to 16 nodes with unique short ids and labels under 48 characters, and edges between existing ids",
+            Self::Image { .. } => "image needs a source that is a picture and alt text",
+            Self::Excerpt { .. } => "excerpt needs a quote copied word for word",
+            Self::Shortlist { .. } | Self::Comparison { .. } => "use a table instead",
+            Self::Plan { .. } => "plan needs 1 to 64 items, each a fact copied word for word",
+            Self::Control { .. } => "control needs a label under 100 characters and a value its input accepts",
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Block {
@@ -294,7 +312,12 @@ impl Answer {
             self.written_for.entry(block.id).or_insert(value);
         }
         if let Some(old) = self.blocks.iter_mut().find(|b| b.id == block.id) {
-            require(std::mem::discriminant(&old.part) == std::mem::discriminant(&block.part))?;
+            if std::mem::discriminant(&old.part) != std::mem::discriminant(&block.part) {
+                return Err(why(format!(
+                    "block {} is already another kind of part; give this one a new id",
+                    block.id
+                )));
+            }
             *old = block;
         } else {
             require(self.blocks.len() < 64)?;
@@ -342,7 +365,10 @@ impl Answer {
             }
         }
         for block in &self.blocks {
-            let value = ctx.project(&block.part, request)?;
+            let value = ctx.project(&block.part, request).map_err(|e| match e {
+                Error::Invalid => why_or(|| format!("block {}: {}", block.id, block.part.shape())),
+                e => e,
+            })?;
             require(values.insert(block.id, value).is_none())?;
         }
         Ok(values)
@@ -367,11 +393,22 @@ impl<'a> Context<'a> {
             .map_err(|_| why(format!("there is no source {}", f.source)))?;
         require(safe(&f.text, 2048))?;
         if exact && !contains_value(&s.text, &f.text) {
-            return Err(why(format!(
-                "source {} does not contain \"{}\" word for word",
-                f.source,
-                truncate(&f.text, 80).0
-            )));
+            let words = truncate(&f.text, 80).0;
+            let elsewhere = (1..=self.sources.len())
+                .filter(|n| contains_value(&self.sources[n - 1].text, &f.text))
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>();
+            return Err(why(if elsewhere.is_empty() {
+                format!(
+                    "no source contains \"{words}\" word for word; copy shorter words exactly as written, or leave the fact out"
+                )
+            } else {
+                format!(
+                    "source {} does not contain \"{words}\"; source {} does",
+                    f.source,
+                    elsewhere.join(", ")
+                )
+            }));
         }
         Ok(())
     }

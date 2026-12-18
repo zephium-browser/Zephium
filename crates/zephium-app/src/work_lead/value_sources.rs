@@ -101,8 +101,22 @@ pub(super) fn ground_sheet(
 }
 
 pub(super) fn contains_value(text: &str, value: &str) -> bool {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Typographic quotes and dashes read the same as typed ones.
+    let plain = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .map(|c| match c {
+                '\u{2018}' | '\u{2019}' | '\u{2032}' => '\'',
+                '\u{201C}' | '\u{201D}' | '\u{2033}' => '"',
+                '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+                c => c,
+            })
+            .collect::<String>()
+    };
+    let text = plain(text);
+    let value = plain(value);
     if value.is_empty() {
         return false;
     }

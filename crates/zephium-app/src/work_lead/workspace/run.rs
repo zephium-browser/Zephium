@@ -35,6 +35,8 @@ pub(super) struct State {
 
 pub(super) const MAX_SOURCES: usize = 32;
 pub(super) const MAX_FETCHES: usize = 8;
+/// Searches one run may make.
+pub(super) const MAX_SEARCHES: usize = 3;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
 
 impl State {
@@ -725,6 +727,10 @@ impl<H: Host + Checkpoints> Run<H> {
             .take_while(|a| matches!(a, Activity::Refused))
             .count();
         if refusals >= 3 {
+            // What was already checked and published stands as the answer.
+            if self.execute(Tool::Finish {}).await.is_ok() {
+                return Ok(());
+            }
             return Err(Error::Capacity);
         }
         let outline = canvas
@@ -851,6 +857,12 @@ impl<H: Host + Checkpoints> Run<H> {
             Err(e) => Err(e),
         };
         self.state.refusal = (!reasons.is_empty()).then(|| truncate(&reasons.join("; "), 1024).0);
+        #[cfg(debug_assertions)]
+        if let Some(r) = &self.state.refusal
+            && std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some()
+        {
+            eprintln!("REFUSED {r}");
+        }
         if !reasons.is_empty() && !done {
             self.log(Activity::Refused);
         }

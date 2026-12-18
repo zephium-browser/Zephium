@@ -24,6 +24,8 @@ pub(in crate::shell) struct Agent {
     reading: Option<p::CardId>,
     /// Results read without opening them, by search: address and what became of it.
     pub(in crate::shell) results: HashMap<p::CardId, Vec<(String, answer::Fate)>>,
+    /// Sites whose icons were asked for.
+    icons: std::collections::HashSet<String>,
     pub(in crate::shell) done: bool,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
@@ -571,6 +573,10 @@ impl Shell {
             Update::Agent(_) => {}
             Update::Workflow(event) => self.workflow_progress(event, w, cx),
             Update::End(result) => {
+                #[cfg(debug_assertions)]
+                if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
+                    eprintln!("ENDED {:?}", result.as_ref().err());
+                }
                 let agent = &mut self.connected.agent;
                 agent.driver = None;
                 agent.control = None;
@@ -721,7 +727,7 @@ impl Shell {
             })
             .map(|c| c.id);
         let agent = &self.connected.agent;
-        let searches = cards
+        let searches: Vec<answer::Findings> = cards
             .iter()
             .filter_map(|(&id, c)| {
                 if c.origin != p::Origin::Agent(parent) || !matches!(c.kind, p::CardKind::Search(_))
@@ -742,12 +748,13 @@ impl Shell {
                 let media = &self.board.borrow().media;
                 let hits: Vec<answer::Hit> = order
                     .into_iter()
-                    .take(8)
+                    .take(answer::FINDINGS_HITS)
                     .map(|hit| {
                         let item = &hit.first.item;
                         let url = item.url.as_str();
                         let host = media::site(url);
                         answer::Hit {
+                            url: url.to_owned(),
                             key: item.id.clone(),
                             title: item.title.clone().into(),
                             site: media::site_name(url).unwrap_or_default().into(),
@@ -779,8 +786,23 @@ impl Shell {
                 })
             })
             .collect();
+        let missing: Vec<String> = searches
+            .iter()
+            .flat_map(|f: &answer::Findings| &f.hits)
+            .filter(|h| h.icon.is_none())
+            .map(|h| h.url.clone())
+            .collect();
+        let local = cards.iter().find(|(_, c)| c.id == parent).map(|(k, _)| *k);
+        let pages = self
+            .cards()
+            .iter()
+            .filter(|c| local.is_some() && c.origin.parent() == local)
+            .filter(|c| matches!(c.kind, CardKind::Page(_)))
+            .map(|c| c.id)
+            .collect();
         let question = answer::QuestionCard {
             searches,
+            pages,
             at: Point::new(bounds.x as f32, bounds.y as f32),
             words: agent.words.clone().into(),
             plan: agent.plan.iter().cloned().map(Into::into).collect(),
@@ -794,6 +816,7 @@ impl Shell {
             l.question = Some(question);
             cx.notify()
         });
+        self.ask_icons(missing);
         for (id, m) in &self.connected.agent.marks {
             if let Some(local) = self.local(*id) {
                 self.board.borrow_mut().runs.insert(local, m.clone());
@@ -844,6 +867,20 @@ impl Shell {
             });
         }));
     }
+    /// Asks once per site for the icons results and sources are drawn with.
+    fn ask_icons(&mut self, urls: Vec<String>) {
+        for url in urls {
+            let Some(site) = media::site(&url) else {
+                continue;
+            };
+            if self.connected.agent.icons.len() < 256
+                && self.board.borrow().media.site_icon(&site).is_none()
+                && self.connected.agent.icons.insert(site)
+            {
+                self.pages.borrow_mut().fetch_icon(&url);
+            }
+        }
+    }
     fn draw_answer(&mut self, cx: &mut Context<Self>) {
         let agent = &self.connected.agent;
         let Some(card) = agent.answer.and_then(|id| self.local(id)) else {
@@ -884,6 +921,11 @@ impl Shell {
                     live,
                 }
             })
+            .collect();
+        let missing: Vec<String> = sources
+            .iter()
+            .filter(|s: &&answer::Source| s.icon.is_none())
+            .filter_map(|s| s.url.as_ref().map(|u| u.to_string()))
             .collect();
         let blocks = doc
             .answer
@@ -927,6 +969,7 @@ impl Shell {
             l.written = written;
             l.picks = picks;
         });
+        self.ask_icons(missing);
         self.show_answer(Some(view), cx)
     }
     pub(super) fn handle_run(&mut self, i: &RunIntent, w: &mut Window, cx: &mut Context<Self>) {

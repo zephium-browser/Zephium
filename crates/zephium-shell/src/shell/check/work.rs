@@ -277,7 +277,7 @@ impl<H: Capture> Check<'_, H> {
                 println!("STEP {n} read {}", started.elapsed().as_millis());
                 read = true;
             } else if partial && !found && !done {
-                println!("STEP {n} first part {}", started.elapsed().as_millis());
+                println!("STEP {n} part {}", started.elapsed().as_millis());
                 self.picture(&name(3, "finding"), None).await?;
                 found = true;
             } else if done {

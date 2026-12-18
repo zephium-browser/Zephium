@@ -37,8 +37,104 @@ fn layout(doc: &AnswerView) -> Layout<'_> {
     l
 }
 
+/// Calm curves from each start to its end, leaving and arriving level.
+pub(super) fn curves(lines: Vec<(Point, Point)>, scale: f32, color: gpui::Hsla) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |b, _, window, _| {
+            let o = b.origin;
+            let at = |p: Point| gpui::point(o.x + px(p.x * scale), o.y + px(p.y * scale));
+            for (a, e) in &lines {
+                let (a, e) = (at(*a), at(*e));
+                let dx = (e.x - a.x) * 0.5;
+                let mut path = gpui::PathBuilder::stroke(px((1.25 * scale).clamp(0.75, 1.5)));
+                path.move_to(a);
+                path.cubic_bezier_to(e, gpui::point(a.x + dx, a.y), gpui::point(e.x - dx, e.y));
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+                let r = px((2.5 * scale).clamp(1.5, 3.));
+                let mut dot = gpui::PathBuilder::fill();
+                dot.move_to(gpui::point(e.x + r, e.y));
+                dot.arc_to(
+                    gpui::point(r, r),
+                    px(0.),
+                    false,
+                    true,
+                    gpui::point(e.x - r, e.y),
+                );
+                dot.arc_to(
+                    gpui::point(r, r),
+                    px(0.),
+                    false,
+                    true,
+                    gpui::point(e.x + r, e.y),
+                );
+                if let Ok(path) = dot.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
 impl AnswerLayer {
+    /// The run's threads: question to what it searched and opened, and
+    /// what was read on to the answer.
+    pub(super) fn links(&self, screen: &dyn Fn(Rect) -> Rect) -> Option<AnyElement> {
+        let q = self.question.as_ref()?;
+        let p = self.look.palette;
+        let ask = screen(Rect::new(q.at.x, q.at.y, 360., 96.));
+        let searches: Vec<Rect> = q
+            .searches
+            .iter()
+            .map(|s| screen(Rect::new(s.at.x, s.at.y, FINDINGS_W, FINDINGS_H)))
+            .collect();
+        let pages: Vec<Rect> = q
+            .pages
+            .iter()
+            .filter_map(|id| self.cards.get(id))
+            .map(|r| screen(*r))
+            .collect();
+        let left = |r: &Rect| Point::new(r.origin.x, r.origin.y + 44.0f32.min(r.size.y / 2.));
+        let right = |r: &Rect| {
+            Point::new(
+                r.origin.x + r.size.x,
+                r.origin.y + 44.0f32.min(r.size.y / 2.),
+            )
+        };
+        let mut lines = Vec::new();
+        let from = right(&ask);
+        for s in &searches {
+            lines.push((from, left(s)));
+        }
+        for page in &pages {
+            // From the search beside or above it, else from the question.
+            let start = searches
+                .iter()
+                .filter(|s| s.origin.y <= page.origin.y + 1.)
+                .last()
+                .or(searches.first())
+                .map_or(from, right);
+            lines.push((start, left(page)));
+        }
+        if let Some((_, at)) = &self.doc {
+            let end = left(&screen(Rect::new(at.x, at.y, LEAD_W, 96.)));
+            let ends: &[Rect] = if pages.is_empty() { &searches } else { &pages };
+            for r in ends {
+                lines.push((right(r), end));
+            }
+        }
+        (!lines.is_empty()).then(|| curves(lines, 1., p.line_strong))
+    }
+
     /// The answer's size on the canvas, as last drawn, else as expected.
+
     pub(super) fn extent(&self) -> Point {
         if let Ok(Some(size)) = self.extent.lock().map(|e| *e) {
             return size;
@@ -119,7 +215,14 @@ impl AnswerLayer {
         });
 
         // The lead: verdict, why, key numbers and what can be changed.
-        let mut lead = card(div()).child(self.lead_head(doc, ink));
+        // The lead sits on the canvas itself, like a page's opening.
+        let mut lead = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(z.of(space::S7))
+            .pt(z.of(space::S4))
+            .child(self.lead_head(doc, ink));
         if let Some(b) = l.lead
             && let Part::Text {
                 title,
@@ -140,14 +243,14 @@ impl AnswerLayer {
                     } else {
                         title.clone()
                     },
-                    text::HEADLINE,
+                    text::DISPLAY,
                     3,
                     p.ink,
                     FontWeight::SEMIBOLD,
                 ))
                 .child(ink.step(
                     words.clone(),
-                    text::BODY,
+                    text::LEAD,
                     12,
                     p.ink_soft,
                     FontWeight::NORMAL,
@@ -157,7 +260,7 @@ impl AnswerLayer {
         } else {
             lead = lead.child(ink.step(
                 doc.asked.clone(),
-                text::HEADLINE,
+                text::DISPLAY,
                 3,
                 p.ink,
                 FontWeight::SEMIBOLD,
@@ -452,7 +555,6 @@ impl AnswerLayer {
             (n, s) => format!("Read {n} pages, cites {s} sites"),
         };
         let working = doc.next.is_some();
-        let beat = (self.started.elapsed().as_secs_f32() * 2.4).sin() * 0.5 + 0.5;
         div()
             .flex()
             .items_center()
@@ -464,11 +566,7 @@ impl AnswerLayer {
                     .items_center()
                     .gap(z.of(space::S3))
                     .child(div().size(z.u(7.)).rounded_full().bg(if working {
-                        p.alive.opacity(if look.reduce_motion {
-                            0.8
-                        } else {
-                            0.35 + 0.55 * beat
-                        })
+                        p.accent
                     } else {
                         p.positive
                     }))
@@ -954,15 +1052,14 @@ impl AnswerLayer {
         }
         let tallest = rows.iter().copied().max().unwrap_or(1);
         let inner = PARTS_W - CARD_PAD * 2.;
-        let gap_x = if cols > 1 {
-            ((inner - cols as f32 * NODE_W) / (cols - 1) as f32).clamp(24., 96.)
+        let (gap_x, w) = if cols > 1 {
+            let gap = ((inner - cols as f32 * NODE_W) / (cols - 1) as f32).clamp(32., 140.);
+            (
+                gap,
+                ((inner - gap * (cols - 1) as f32) / cols as f32).clamp(96., 220.),
+            )
         } else {
-            0.
-        };
-        let w = if cols > 1 {
-            ((inner - gap_x * (cols - 1) as f32) / cols as f32).min(NODE_W)
-        } else {
-            NODE_W
+            (0., NODE_W.max(inner * 0.5))
         };
         let gap_y = 16.;
         let height = tallest as f32 * (NODE_H + gap_y) - gap_y;
@@ -983,61 +1080,23 @@ impl AnswerLayer {
                 )
             })
             .collect();
-        let color = p.line_strong;
-        let scale = z.0;
-        let paint = canvas(
-            |_, _, _| {},
-            move |b, _, window, _| {
-                for (a, e) in &lines {
-                    let o = b.origin;
-                    let a = gpui::point(o.x + px(a.x * scale), o.y + px(a.y * scale));
-                    let e = gpui::point(o.x + px(e.x * scale), o.y + px(e.y * scale));
-                    let dx = (e.x - a.x) * 0.5;
-                    let mut path = gpui::PathBuilder::stroke(px(1.25 * scale.max(0.5)));
-                    path.move_to(a);
-                    path.cubic_bezier_to(e, gpui::point(a.x + dx, a.y), gpui::point(e.x - dx, e.y));
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, color);
-                    }
-                    let r = px(2.5 * scale.max(0.5));
-                    let mut dot = gpui::PathBuilder::fill();
-                    dot.move_to(gpui::point(e.x + r, e.y));
-                    dot.arc_to(
-                        gpui::point(r, r),
-                        px(0.),
-                        false,
-                        true,
-                        gpui::point(e.x - r, e.y),
-                    );
-                    dot.arc_to(
-                        gpui::point(r, r),
-                        px(0.),
-                        false,
-                        true,
-                        gpui::point(e.x + r, e.y),
-                    );
-                    if let Ok(path) = dot.build() {
-                        window.paint_path(path, color);
-                    }
-                }
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
+        let paint = curves(lines, z.0, p.line_strong);
         let labels = edges
             .iter()
-            .filter(|(a, b, l)| *a < n && *b < n && !l.is_empty())
+            // A word on a link only where it fits between neighbours.
+            .filter(|(a, b, l)| {
+                *a < n && *b < n && !l.is_empty() && gap_x >= 72. && depth[*b] == depth[*a] + 1
+            })
             .map(|(a, b, label)| {
                 let (pa, pb) = (at(*a), at(*b));
                 let x = (pa.x + w + pb.x) / 2.;
                 let y = (pa.y + pb.y) / 2. + NODE_H / 2.;
+                let lw = gap_x - 8.;
                 div()
                     .absolute()
-                    .left(z.u(x - 40.))
-                    .top(z.u(y - 16.))
-                    .w(z.u(80.))
+                    .left(z.u(x - lw / 2.))
+                    .top(z.u(y - 18.))
+                    .w(z.u(lw))
                     .flex()
                     .justify_center()
                     .child(
@@ -1283,11 +1342,9 @@ impl AnswerLayer {
         let shown = list.len().min(10);
         div()
             .w_full()
-            .rounded(z.of(radius::PANEL))
-            .bg(p.surface.opacity(0.7))
-            .border_1()
-            .border_color(look.edge())
-            .p(z.u(22.))
+            .pt(z.of(space::S5))
+            .border_t_1()
+            .border_color(p.line)
             .flex()
             .flex_col()
             .gap(z.of(space::S2))

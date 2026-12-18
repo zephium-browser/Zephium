@@ -60,6 +60,16 @@ fn why(reason: String) -> Error {
     WHY.with(|w| *w.borrow_mut() = Some(reason));
     Error::Invalid
 }
+/// Like [`why`], keeping a more exact reason already given.
+fn why_or(reason: impl FnOnce() -> String) -> Error {
+    WHY.with(|w| {
+        let mut w = w.borrow_mut();
+        if w.is_none() {
+            *w = Some(reason());
+        }
+    });
+    Error::Invalid
+}
 fn take_why() -> Option<String> {
     WHY.with(|w| w.borrow_mut().take())
 }

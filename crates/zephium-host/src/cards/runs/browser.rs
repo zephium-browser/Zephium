@@ -425,6 +425,15 @@ fn plain(markdown: &str) -> String {
                 rest = after;
                 continue;
             }
+            // "\-" and "\*" are escapes, not words.
+            if c == '\\'
+                && let Some(next) = rest[1..].chars().next()
+                && next.is_ascii_punctuation()
+            {
+                words.push(next);
+                rest = &rest[1 + next.len_utf8()..];
+                continue;
+            }
             if c != '`' {
                 words.push(c);
             }

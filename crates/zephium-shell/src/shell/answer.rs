@@ -301,6 +301,9 @@ pub enum AnswerIntent {
 const ROW: f32 = 58.;
 /// A search the run made, as drawn beside its question.
 pub const FINDINGS_W: f32 = 480.;
+pub const FINDINGS_H: f32 = 320.;
+/// Results a search card lists; the rest count as read.
+pub const FINDINGS_HITS: usize = 6;
 const MOVE: Duration = Duration::from_millis(420);
 const ARRIVE: Duration = Duration::from_millis(320);
 
@@ -324,6 +327,7 @@ pub enum Fate {
 }
 
 pub(super) struct Hit {
+    pub url: String,
     pub key: String,
     pub title: SharedString,
     pub site: SharedString,
@@ -333,6 +337,8 @@ pub(super) struct Hit {
 
 pub(super) struct QuestionCard {
     pub searches: Vec<Findings>,
+    /// Pages the run opened on the canvas.
+    pub pages: Vec<CardId>,
     pub at: Point,
     pub words: SharedString,
     pub plan: Vec<SharedString>,
@@ -658,19 +664,13 @@ impl Render for AnswerLayer {
                 );
             }
             for search in &q.searches {
-                let tall = 112. + search.hits.len() as f32 * 34.;
-                let frame = screen(Rect::new(search.at.x, search.at.y, FINDINGS_W, tall));
+                let frame = screen(Rect::new(search.at.x, search.at.y, FINDINGS_W, FINDINGS_H));
                 if !frame.overlaps(viewport) {
                     continue;
                 }
                 let card = search.card;
                 let read =
                     search.hits.iter().filter(|h| h.fate == Fate::Read).count() + search.more;
-                let reading = search.hits.iter().any(|h| h.fate == Fate::Reading);
-                let beat = (self.started.elapsed().as_secs_f32() * 3.).sin() * 0.5 + 0.5;
-                if reading && !look.reduce_motion && window.is_window_active() {
-                    window.request_animation_frame();
-                }
                 kids.push(
                     surface(div(), radius::XL)
                         .id(("run-search", card))
@@ -678,6 +678,8 @@ impl Render for AnswerLayer {
                         .left(px(frame.origin.x))
                         .top(px(frame.origin.y))
                         .w(px(frame.size.x))
+                        .h(px(frame.size.y))
+                        .overflow_hidden()
                         .p(z.of(space::S6))
                         .flex()
                         .flex_col()
@@ -736,14 +738,7 @@ impl Render for AnswerLayer {
                                 .map(|icon| self.icons.tune(icon, look.is_dark()));
                             let (mark, color) = match hit.fate {
                                 Fate::Found => (None, p.ink_soft),
-                                Fate::Reading => (
-                                    Some(p.alive.opacity(if look.reduce_motion {
-                                        0.8
-                                    } else {
-                                        0.3 + 0.6 * beat
-                                    })),
-                                    p.ink,
-                                ),
+                                Fate::Reading => (Some(p.accent), p.ink),
                                 Fate::Read => (Some(p.positive), p.ink),
                                 Fate::Failed => (Some(p.line_strong), p.ink_faint),
                             };
@@ -797,6 +792,9 @@ impl Render for AnswerLayer {
                 );
             }
         }
+        if let Some(links) = self.links(&screen) {
+            kids.insert(0, links);
+        }
         let Some(paper) = self.bounds() else {
             return root.children(kids);
         };
@@ -847,11 +845,8 @@ impl Render for AnswerLayer {
             );
         }
 
-        let (answer, mut busy) = self.compose(&doc, ps, &ink, cx);
+        let (answer, busy) = self.compose(&doc, ps, &ink, cx);
         kids.push(answer);
-        if doc.next.is_some() {
-            busy |= !look.reduce_motion && window.is_window_active();
-        }
         if busy {
             window.request_animation_frame();
         }
@@ -1027,22 +1022,59 @@ impl AnswerLayer {
                 el.child(ink.step(shown, text::TITLE, 1, p.ink, FontWeight::SEMIBOLD))
             });
         let body: AnyElement = match input {
+            // Segments drawn at the canvas's zoom, so they stay the
+            // answer's size wherever the camera is.
             InputKind::Choice(labels) => {
-                let layer = cx.entity().downgrade();
-                zephium_ui::controls::Segmented::new(
-                    ("answer-choice", id as u64),
-                    name.clone(),
-                    labels
-                        .iter()
-                        .cloned()
-                        .map(zephium_ui::controls::Segment::new)
-                        .collect(),
-                    value.max(0) as usize,
-                )
-                .on_change(move |i, _, cx| {
-                    let _ = layer.update(cx, |l, cx| l.set_control(id, i as i64, cx));
-                })
-                .into_any_element()
+                let look = ink.look;
+                let chosen = value.max(0) as usize;
+                div()
+                    .id(("answer-choice", id as u64))
+                    .role(gpui::Role::RadioGroup)
+                    .aria_label(name.clone())
+                    .flex()
+                    .p(z.u(3.))
+                    .gap(z.u(3.))
+                    .rounded(z.of(radius::MD))
+                    .bg(p.sunken)
+                    .children(labels.iter().enumerate().map(|(i, label)| {
+                        let on = i == chosen;
+                        div()
+                            .id(("answer-segment", (id as u64) << 8 | i as u64))
+                            .role(gpui::Role::RadioButton)
+                            .aria_label(label.clone())
+                            .tab_index(0)
+                            .flex_1()
+                            .min_w_0()
+                            .h(z.of(size::CONTROL))
+                            .px(z.of(space::S4))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(z.of(radius::SM))
+                            .cursor_pointer()
+                            .when(on, |el| {
+                                el.bg(p.surface).shadow(look.depth(Elevation::Rest))
+                            })
+                            .when(!on, |el| el.hover(|el| el.bg(p.hover)))
+                            .focus_visible(move |el| el.shadow(look.focus_ring()))
+                            .child(ink.step(
+                                label.clone(),
+                                text::UI,
+                                1,
+                                if on { p.ink } else { p.ink_soft },
+                                FontWeight::MEDIUM,
+                            ))
+                            .on_click(
+                                cx.listener(move |l, _, _, cx| l.set_control(id, i as i64, cx)),
+                            )
+                            .on_key_down(cx.listener(move |l, e: &gpui::KeyDownEvent, _, cx| {
+                                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    l.set_control(id, i as i64, cx)
+                                }
+                            }))
+                    }))
+                    .into_any_element()
             }
             InputKind::Number { min, max } => self.track(id, (*min, *max, 1), value, ink, cx),
             InputKind::Range { min, max, step } => {
@@ -1052,10 +1084,13 @@ impl AnswerLayer {
         div()
             .flex()
             .flex_col()
-            .gap(z.of(space::S5))
+            .gap(z.of(space::S4))
             .p(z.of(space::S6))
-            .rounded(z.of(radius::LG))
-            .bg(p.sunken)
+            .rounded(z.of(radius::XL))
+            .bg(p.surface)
+            .border_1()
+            .border_color(ink.look.edge())
+            .shadow(ink.look.depth(Elevation::Rest))
             .child(top)
             .child(body)
             .into_any_element()
@@ -1662,13 +1697,20 @@ impl Shell {
                 {
                     at
                 }
-                _ => rects.get(&v.card).map(|r| r.origin).unwrap_or_else(|| {
-                    let mut at = self.free_spot();
-                    if let Some(map) = self.search.read(cx).bounds() {
-                        at.x = at.x.max(map.end().x + 120.)
-                    }
-                    at
-                }),
+                _ => rects
+                    .get(&v.card)
+                    .map(|r| r.origin)
+                    .or_else(|| {
+                        let b = self.run_cards()?.get(&v.card)?.bounds;
+                        Some(Point::new(b.x as f32, b.y as f32))
+                    })
+                    .unwrap_or_else(|| {
+                        let mut at = self.free_spot();
+                        if let Some(map) = self.search.read(cx).bounds() {
+                            at.x = at.x.max(map.end().x + 120.)
+                        }
+                        at
+                    }),
             };
             (v, at)
         });

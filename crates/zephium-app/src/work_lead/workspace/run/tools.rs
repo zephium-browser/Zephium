@@ -8,7 +8,6 @@ use zephium_core::{
     },
 };
 
-const MAX_SEARCHES: usize = 3;
 const MAX_PAGES_PER_SITE: usize = 3;
 
 /// The same document, whatever the scheme, a leading www, a closing slash
@@ -423,9 +422,13 @@ impl<H: Host + Checkpoints> Run<H> {
                     .iter()
                     .filter(|a| matches!(a, Activity::Search(_)))
                     .count();
+                if searches >= MAX_SEARCHES {
+                    return Err(why(format!(
+                        "no searches left after {MAX_SEARCHES}: read_results from the results you have"
+                    )));
+                }
                 require(
-                    searches < MAX_SEARCHES
-                        && validate_public_search_query(&query).is_ok()
+                    validate_public_search_query(&query).is_ok()
                         && crate::work_agent::public_query_allowed(
                             &query,
                             &self.state.words(),
@@ -677,12 +680,19 @@ impl<H: Host + Checkpoints> Run<H> {
 
     /// Lay the run out left to right: the question, a column of what it
     /// searches and opens, then the answer.
+    /// The run reads left to right: the question, its searches, the pages
+    /// it opened, then the answer.
     async fn lay_out(&mut self, item: Card) -> Result<Card> {
         const GAP: i32 = 120;
         const COLUMN: u16 = 480;
         let scope = self.key().scope();
         let agent = card(&self.product, scope, self.state.agent).await?.bounds;
-        let column = agent.x + i32::from(agent.width) + GAP;
+        let searches = agent.x + i32::from(agent.width) + GAP;
+        let pages = searches + i32::from(COLUMN) + 80;
+        let column = match item.kind {
+            CardKind::Search(_) => searches,
+            _ => pages,
+        };
         let mut bottom = None::<i32>;
         for a in &self.state.record {
             let (Activity::Opened(id) | Activity::Search(id)) = *a else {
@@ -698,22 +708,23 @@ impl<H: Host + Checkpoints> Run<H> {
                 bottom = Some(bottom.map_or(end, |b| b.max(end)));
             }
         }
+        let y = bottom.map_or(agent.y, |b| b + 40);
         let bounds = match item.kind {
             CardKind::Answer(_) => Bounds {
-                x: column + i32::from(COLUMN) + GAP,
+                x: pages + i32::from(COLUMN) + GAP,
                 y: agent.y,
-                width: 1280,
+                width: 1200,
                 height: 960,
             },
             CardKind::Search(_) => Bounds {
                 x: column,
-                y: bottom.map_or(agent.y, |b| b + 48),
+                y,
                 width: COLUMN,
-                height: 400,
+                height: 320,
             },
             _ => Bounds {
                 x: column,
-                y: bottom.map_or(agent.y, |b| b + 48),
+                y,
                 width: COLUMN,
                 height: 360,
             },
