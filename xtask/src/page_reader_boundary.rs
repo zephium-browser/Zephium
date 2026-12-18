@@ -16,6 +16,8 @@ const MACOS_READER: &str = "crates/zephium-engine/src/platform/macos/browse_read
 const WINDOWS_READER: &str = "crates/zephium-engine/src/platform/windows/browse_reader.rs";
 const PROTOCOL: &str = "crates/zephium-engine/src/platform/agent_semantic_cdp_protocol.rs";
 const HOST: &str = "crates/zephium-engine/src/host/page_reader.rs";
+const WORKFLOW_HOST: &str = "crates/zephium-engine/src/host/workflow.rs";
+const SHELL_MANIFEST: &str = "crates/zephium-shell/Cargo.toml";
 const CONSTRUCTION: &str = "crates/zephium-engine/src/host/construction.rs";
 const PUBLIC: &str = "crates/zephium-engine/src/page_reader.rs";
 const RUNTIME: &str = "crates/zephium-engine/src/platform/macos/semantic_runtime.rs";
@@ -94,6 +96,12 @@ pub(crate) fn check(repository: &Path) -> Result<(), String> {
         &read(repository, CONSTRUCTION)?,
         &read(repository, ENGINE)?,
     )?;
+    check_fixture(
+        &read(repository, WORKFLOW_HOST)?,
+        &read(repository, HOST)?,
+        &read(repository, ENGINE_MANIFEST)?,
+        &read(repository, SHELL_MANIFEST)?,
+    )?;
     check_public(&read(repository, PUBLIC)?)?;
     check_runtime_recipe(&read(repository, RUNTIME)?)?;
     check_probe_gate(&read(repository, ENGINE_MANIFEST)?)?;
@@ -103,8 +111,12 @@ pub(crate) fn check(repository: &Path) -> Result<(), String> {
         repository,
     )?;
     for manifest in SHIPPING_MANIFESTS {
-        if read(repository, manifest)?.contains("page-reader-probe") {
+        let manifest_text = read(repository, manifest)?;
+        if manifest_text.contains("page-reader-probe") {
             return Err(format!("{manifest} reaches the page reader probe"));
+        }
+        if manifest_text.contains("check-app") {
+            return Err(format!("{manifest} reaches the app check's fixture"));
         }
     }
     Ok(())
@@ -500,7 +512,7 @@ fn check_host(host: &str, construction: &str, engine: &str) -> Result<(), String
     {
         return Err("the anonymous card reader lost its dedicated partition or URL guard".to_owned());
     }
-    const GATE: &str = "ifpublic_card||!matches!(partition,Partition::Ephemeral(_)){";
+    const GATE: &str = "ifpublic_card||super::workflow::check_page(partition,url)||!matches!(partition,Partition::Ephemeral(_)){";
     let gated = construction
         .match_indices("BrowseReader::new(")
         .all(|(at, _)| {
@@ -513,6 +525,54 @@ fn check_host(host: &str, construction: &str, engine: &str) -> Result<(), String
     }
     if construction.matches("BrowseReader::new(").count() != 2 {
         return Err("the page reader gained a construction path".to_owned());
+    }
+    Ok(())
+}
+
+/// The app check runs in a throwaway private profile, so its one local page
+/// needs the reader there. That exception is compiled only into a debug build
+/// with the check's feature, and matches one registered profile and address.
+fn check_fixture(
+    workflow: &str,
+    host: &str,
+    engine_manifest: &str,
+    shell_manifest: &str,
+) -> Result<(), String> {
+    const CFG: &str = "#[cfg(all(debug_assertions,feature=\"check-app\"))]";
+    let workflow = compact(production(workflow));
+    for required in [
+        "pub(super)staticCHECK_PAGE:std::sync::OnceLock<(ProfileId,String)>=std::sync::OnceLock::new();",
+        "pubfncheck_fixture(profile:ProfileId,port:u16)->bool{port!=0&&CHECK_PAGE.set((profile,format!(\"http://127.0.0.1:{port}/workflow\"))).is_ok()}",
+        "ifletSome((id,url))=CHECK_PAGE.get()&&partition.profile()==*id{returnmatches!(partition,Partition::Ephemeral(_))&&_url.is_none_or(|u|u==url);}!matches!(partition,Partition::Ephemeral(_))}",
+    ] {
+        if !workflow.contains(&format!("{CFG}{required}")) {
+            return Err("the app check's fixture could exist outside the check".to_owned());
+        }
+    }
+    let exception = format!(
+        "pub(super)fncheck_page(partition:Partition,url:&str)->bool{{{CFG}ifletPartition::Ephemeral(id)=partition{{returnCHECK_PAGE.get().is_some_and(|(profile,page)|*profile==id&&page==url);}}let_=(partition,url);false}}"
+    );
+    // One declaration, one registration and two reads.
+    if !workflow.contains(&exception) || workflow.matches("CHECK_PAGE").count() != 4 {
+        return Err("the app check's page reader exception widened".to_owned());
+    }
+    let host = compact(production(host));
+    if !host.contains(&format!(
+        "{CFG}ifsuper::workflow::CHECK_PAGE.get().is_some_and(|(_,url)|url==target){{returnenabled();}}"
+    )) || host.matches("CHECK_PAGE").count() != 1
+    {
+        return Err("the reader admits more than the app check's page".to_owned());
+    }
+    // Nothing but the shell's own check feature may switch the fixture on.
+    let engine_manifest = compact(engine_manifest);
+    let shell_manifest = compact(shell_manifest);
+    if engine_manifest.matches("check-app").count() != 1
+        || !engine_manifest.contains("check-app=[]")
+        || shell_manifest.matches("zephium-engine/check-app").count() != 1
+        || !shell_manifest.contains("check-app=[\"dep:serde\"")
+        || shell_manifest.contains("\"check-app\"")
+    {
+        return Err("a build other than the app check reaches its fixture".to_owned());
     }
     Ok(())
 }
@@ -683,12 +743,83 @@ mod tests {
         .is_err());
         assert!(check_host(
             &host,
-            &construction.replacen("if public_card ||", "if true ||", 1),
+            &construction.replacen("if public_card\n", "if true\n", 1),
             &engine
         )
         .is_err());
+        for (from, to) in [
+            ("super::workflow::check_page(partition, url)", "true"),
+            (
+                "super::workflow::check_page(partition, url)",
+                "super::workflow::workflow_allowed(partition, None)",
+            ),
+            (
+                "super::workflow::check_page(partition, url)",
+                "cfg!(feature = \"check-app\")",
+            ),
+        ] {
+            let looser = construction.replacen(from, to, 1);
+            assert_ne!(looser, construction);
+            assert!(check_host(&host, &looser, &engine).is_err(), "{to}");
+        }
         let workflow = read(&repository, WORKFLOW).unwrap();
         assert!(check_workflow(&format!("{workflow}\nfetch('x')")).is_err());
+    }
+
+    #[test]
+    fn a_looser_app_check_exception_is_refused() {
+        const CFG: &str = "#[cfg(all(debug_assertions, feature = \"check-app\"))]\n";
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let [workflow, host, engine, shell] =
+            [WORKFLOW_HOST, HOST, ENGINE_MANIFEST, SHELL_MANIFEST]
+                .map(|path| read(&repository, path).unwrap());
+        assert!(check_fixture(&workflow, &host, &engine, &shell).is_ok());
+        // Each gate in turn: gone, without the feature, without the debug build.
+        for (at, _) in workflow.match_indices(CFG) {
+            for gate in [
+                "",
+                "#[cfg(debug_assertions)]\n",
+                "#[cfg(feature = \"check-app\")]\n",
+            ] {
+                let looser = format!("{}{gate}{}", &workflow[..at], &workflow[at + CFG.len()..]);
+                assert!(check_fixture(&looser, &host, &engine, &shell).is_err());
+            }
+        }
+        for (from, to) in [
+            ("*profile == id && page == url", "*profile == id"),
+            ("*profile == id && page == url", "page == url"),
+            ("*profile == id && page == url", "true"),
+            (
+                "(partition, url);\n    false",
+                "(partition, url);\n    true",
+            ),
+            (
+                "http://127.0.0.1:{port}/workflow",
+                "http://example.com:{port}/",
+            ),
+        ] {
+            let looser = workflow.replacen(from, to, 1);
+            assert_ne!(looser, workflow);
+            assert!(
+                check_fixture(&looser, &host, &engine, &shell).is_err(),
+                "{to}"
+            );
+        }
+        assert!(check_fixture(&workflow, &host.replacen(CFG, "", 1), &engine, &shell).is_err());
+        assert!(check_fixture(
+            &workflow,
+            &host,
+            &engine.replace("[features]", "[features]\ndefault = [\"check-app\"]"),
+            &shell
+        )
+        .is_err());
+        assert!(check_fixture(
+            &workflow,
+            &host,
+            &engine,
+            &shell.replace("[features]", "[features]\ndefault = [\"check-app\"]")
+        )
+        .is_err());
     }
 
     #[test]

@@ -345,6 +345,19 @@ pub fn check_fixture(profile: ProfileId, port: u16) -> bool {
             .is_ok()
 }
 
+/// The app check's fixture page in its own throwaway profile. Any other page
+/// or partition is refused, and so is everything in a shipping build.
+pub(super) fn check_page(partition: Partition, url: &str) -> bool {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    if let Partition::Ephemeral(id) = partition {
+        return CHECK_PAGE
+            .get()
+            .is_some_and(|(profile, page)| *profile == id && page == url);
+    }
+    let _ = (partition, url);
+    false
+}
+
 pub fn workflow_allowed(partition: Partition, _url: Option<&str>) -> bool {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     if let Some((id, url)) = CHECK_PAGE.get()
