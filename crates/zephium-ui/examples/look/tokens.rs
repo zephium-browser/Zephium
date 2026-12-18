@@ -416,6 +416,9 @@ pub mod light {
     pub const LEAN_MAX: f32 = FRAC_PI_4 * 1.6;
     /// Radians the light turns for each point a second of travel.
     pub const LEAN_PER_SPEED: f32 = 0.0022;
+    /// The light stands on one of this many places around a circle; between
+    /// two of them no eye sees a step.
+    pub const STEPS: f32 = 128.;
     /// One turn of the light around something that works, in seconds.
     pub const TURN: f32 = 1.6;
     /// What is left of the light on the sides it is not on.

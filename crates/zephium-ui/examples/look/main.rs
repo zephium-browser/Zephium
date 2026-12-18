@@ -5,6 +5,7 @@
 //! Writes the pictures without opening a window.
 
 mod controls;
+mod corners;
 mod glyph;
 mod material;
 mod motion;

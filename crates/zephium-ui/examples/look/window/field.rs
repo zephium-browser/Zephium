@@ -106,8 +106,8 @@ pub fn body(well: Bounds<Pixels>, open: f32) -> impl IntoElement {
                 }
                 window.paint_drop_shadows(hung, gpui::Corners::all(cut.field_radius), &shadow);
             });
-            cut.paint_field(look.tone.material, look.tone.material, window);
-            Outline::canvas_cut(&cut).paint(&look.edge(Relief::Raised, Reach::Window), window);
+            cut.paint_field(look.tone.material, window);
+            Outline::Cut(cut).paint(&look.edge(Relief::Raised, Reach::Window), window);
         },
     )
     .absolute()

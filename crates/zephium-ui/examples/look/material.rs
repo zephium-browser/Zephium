@@ -1,17 +1,16 @@
 //! The material: one sheet, one light. A shape is seen by its edge, and the
 //! edge is lit by the way it faces.
 //!
-//! Along a straight side the light is constant. Around a corner it equals
-//! `normal · light`, which is linear in position, so a corner is drawn exactly
-//! by a two-stop gradient instead of many short strokes.
-
-use std::f32::consts::{FRAC_PI_2, PI, SQRT_2};
+//! Along a straight side the light is constant, so a side is one thin fill.
+//! Around a corner it follows `normal · light`; a corner is worked out once
+//! for its radius and light, pixel by pixel, and kept as a small picture. An
+//! edge is then four fills and four pictures, whatever its size.
 
 use gpui::{
-    canvas, linear_color_stop, linear_gradient, point, px, App, Bounds, Div, Hsla, IntoElement,
-    ParentElement, PathBuilder, Pixels, Point, Styled, Window,
+    canvas, point, px, App, Bounds, Div, Hsla, IntoElement, ParentElement, Pixels, Styled, Window,
 };
 
+use crate::corners::{self, Turn};
 use crate::tokens::{light, line, EdgeStrength, Look};
 
 /// Whether a thing stands out of its panel, lies in it, or is pushed into it.
@@ -115,304 +114,254 @@ impl Edge {
         self.light += angle;
         self
     }
+
+    /// One colour all the way round.
+    fn is_even(&self) -> bool {
+        self.near.a == 0. && self.far.a == 0.
+    }
+
+    /// What tells its corners from those of another edge.
+    pub fn key(&self) -> [u32; 4] {
+        let packed = |c: Hsla| u32::from(gpui::Rgba::from(c));
+        [
+            packed(self.near),
+            packed(self.far),
+            packed(self.base),
+            self.light.to_bits(),
+        ]
+    }
+
+    /// The edge with its light on one of the steps corners are kept for.
+    fn steady(mut self) -> Self {
+        let step = std::f32::consts::TAU / light::STEPS;
+        self.light = ((self.light - light::REST) / step).round() * step + light::REST;
+        self
+    }
+
+    /// The colour where the edge faces `(x, y)`, a direction of length one.
+    pub fn towards(&self, x: f32, y: f32) -> Hsla {
+        let facing = x * self.light.cos() + y * self.light.sin();
+        let lit = if facing > 0. { self.near } else { self.far };
+        over(lit.opacity(facing.abs()), self.base)
+    }
 }
 
-type P = (f32, f32);
+/// `top` laid over `under`, as one colour.
+fn over(top: Hsla, under: Hsla) -> Hsla {
+    if under.a <= 0. {
+        return top;
+    }
+    let (t, u) = (gpui::Rgba::from(top), gpui::Rgba::from(under));
+    let a = t.a + u.a * (1. - t.a);
+    if a <= 0. {
+        return top;
+    }
+    let mix = |t_c: f32, u_c: f32| (t_c * t.a + u_c * u.a * (1. - t.a)) / a;
+    gpui::Rgba {
+        r: mix(t.r, u.r),
+        g: mix(t.g, u.g),
+        b: mix(t.b, u.b),
+        a,
+    }
+    .into()
+}
 
-/// One part of an outline.
+/// A direction in device pixels.
+type Way = (f32, f32);
+
+const RIGHT: Way = (1., 0.);
+const DOWN: Way = (0., 1.);
+const LEFT: Way = (-1., 0.);
+const UP: Way = (0., -1.);
+
+/// One part of an outline, in whole device pixels.
 #[derive(Clone, Copy, Debug)]
 enum Piece {
-    /// A straight run; `out` points away from the material.
-    Side { from: P, to: P, out: P },
-    /// A quarter turn. `quarter` counts clockwise from the lower right.
-    /// A hollow turn has the material outside its circle.
+    /// A straight run from `(x0, y0)` to `(x1, y1)`, the line the material
+    /// ends at; `out` points away from the material.
+    Side {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        out: Way,
+    },
     Turn {
-        centre: P,
-        radius: f32,
-        quarter: u8,
-        hollow: bool,
+        x: f32,
+        y: f32,
+        turn: Turn,
     },
 }
 
 /// The line around a piece of material.
-#[derive(Clone, Debug, Default)]
-pub struct Outline {
-    pieces: Vec<Piece>,
+#[derive(Clone, Copy, Debug)]
+pub enum Outline {
+    Rounded(Bounds<Pixels>, Pixels),
+    /// The edge of the window's material where a canvas is cut into it and
+    /// the field hangs into the canvas from the top: one unbroken line.
+    Cut(CanvasCut),
 }
 
-const RIGHT: P = (1., 0.);
-const DOWN: P = (0., 1.);
-const LEFT: P = (-1., 0.);
-const UP: P = (0., -1.);
+/// Rounds lengths to the pixels of the screen.
+#[derive(Clone, Copy)]
+struct Grid(f32);
 
-fn f(v: Pixels) -> f32 {
-    f32::from(v)
+impl Grid {
+    fn of(window: &Window) -> Self {
+        Self(window.scale_factor())
+    }
+    fn to(self, v: Pixels) -> f32 {
+        (f32::from(v) * self.0).round()
+    }
+    fn thin(self, v: Pixels) -> f32 {
+        self.to(v).max(1.)
+    }
+    fn bounds(self, x0: f32, y0: f32, x1: f32, y1: f32) -> Bounds<Pixels> {
+        let at = |v: f32| px(v / self.0);
+        Bounds::from_corners(
+            point(at(x0.min(x1)), at(y0.min(y1))),
+            point(at(x0.max(x1)), at(y0.max(y1))),
+        )
+    }
 }
 
-impl Outline {
-    /// A rectangle with round corners.
-    pub fn rounded(bounds: Bounds<Pixels>, radius: Pixels) -> Self {
-        let (x0, y0) = (f(bounds.left()), f(bounds.top()));
-        let (x1, y1) = (f(bounds.right()), f(bounds.bottom()));
-        let r = f(radius).min((x1 - x0) / 2.).min((y1 - y0) / 2.).max(0.);
-        let mut pieces = Vec::with_capacity(8);
-        if x1 - x0 > 2. * r {
-            pieces.push(Piece::Side {
-                from: (x0 + r, y0),
-                to: (x1 - r, y0),
-                out: UP,
-            });
-            pieces.push(Piece::Side {
-                from: (x1 - r, y1),
-                to: (x0 + r, y1),
-                out: DOWN,
-            });
-        }
-        if y1 - y0 > 2. * r {
-            pieces.push(Piece::Side {
-                from: (x1, y0 + r),
-                to: (x1, y1 - r),
-                out: RIGHT,
-            });
-            pieces.push(Piece::Side {
-                from: (x0, y1 - r),
-                to: (x0, y0 + r),
-                out: LEFT,
-            });
-        }
-        for (centre, quarter) in [
-            ((x1 - r, y1 - r), 0),
-            ((x0 + r, y1 - r), 1),
-            ((x0 + r, y0 + r), 2),
-            ((x1 - r, y0 + r), 3),
-        ] {
-            pieces.push(Piece::Turn {
-                centre,
-                radius: r,
-                quarter,
-                hollow: false,
-            });
-        }
-        Self { pieces }
-    }
-
-    /// The edge of the window's material where a canvas is cut into it and the
-    /// field hangs into the canvas from the top: one unbroken line.
-    pub fn canvas_cut(cut: &CanvasCut) -> Self {
-        let w = &cut.well;
-        let (x0, y0) = (f(w.left()), f(w.top()));
-        let (x1, y1) = (f(w.right()), f(w.bottom()));
-        let r = f(cut.radius);
-        let (a, b) = (f(cut.field_left), f(cut.field_right));
-        let (s, fr, yb) = (f(cut.shoulder), f(cut.field_radius), f(cut.field_bottom));
-        // The material lies outside the well, so its outward side points in.
-        let pieces = vec![
-            Piece::Side {
-                from: (x0 + r, y0),
-                to: (a - s, y0),
-                out: DOWN,
-            },
-            Piece::Side {
-                from: (b + s, y0),
-                to: (x1 - r, y0),
-                out: DOWN,
-            },
-            Piece::Side {
-                from: (x1, y0 + r),
-                to: (x1, y1 - r),
-                out: LEFT,
-            },
-            Piece::Side {
-                from: (x1 - r, y1),
-                to: (x0 + r, y1),
-                out: UP,
-            },
-            Piece::Side {
-                from: (x0, y1 - r),
-                to: (x0, y0 + r),
-                out: RIGHT,
-            },
-            Piece::Side {
-                from: (a, y0 + s),
-                to: (a, yb - fr),
-                out: LEFT,
-            },
-            Piece::Side {
-                from: (a + fr, yb),
-                to: (b - fr, yb),
-                out: DOWN,
-            },
-            Piece::Side {
-                from: (b, yb - fr),
-                to: (b, y0 + s),
-                out: RIGHT,
-            },
-            turn(x1 - r, y1 - r, r, 0, true),
-            turn(x0 + r, y1 - r, r, 1, true),
-            turn(x0 + r, y0 + r, r, 2, true),
-            turn(x1 - r, y0 + r, r, 3, true),
-            turn(a - s, y0 + s, s, 3, true),
-            turn(b + s, y0 + s, s, 2, true),
-            turn(a + fr, yb - fr, fr, 1, false),
-            turn(b - fr, yb - fr, fr, 0, false),
-        ];
-        Self { pieces }
-    }
-
-    /// Draws the edge just inside the material.
-    pub fn paint(&self, edge: &Edge, window: &mut Window) {
-        let w = f(edge.width);
-        let lit = (edge.light.cos(), edge.light.sin());
-        if edge.base.a > 0. {
-            let mut path = PathBuilder::fill();
-            for piece in &self.pieces {
-                piece.trace(w, &mut path);
-            }
-            fill(path, edge.base, window);
-        }
-        for piece in &self.pieces {
-            match *piece {
-                Piece::Side { out, .. } => {
-                    let facing = out.0 * lit.0 + out.1 * lit.1;
-                    let color = if facing > 0. { edge.near } else { edge.far };
-                    let color = color.opacity(facing.abs());
-                    if color.a > 0. {
-                        let mut path = PathBuilder::fill();
-                        piece.trace(w, &mut path);
-                        fill(path, color, window);
-                    }
-                }
-                Piece::Turn {
-                    radius,
-                    quarter,
-                    hollow,
-                    ..
-                } => {
-                    if radius <= 0. {
-                        continue;
-                    }
-                    // `normal · light` at the ends and the middle of the turn.
-                    let from = quarter as f32 * FRAC_PI_2;
-                    let sign = if hollow { -1. } else { 1. };
-                    let facing = |a: f32| sign * (a.cos() * lit.0 + a.sin() * lit.1);
-                    let (mut low, mut high) = (f32::MAX, f32::MIN);
-                    for a in [0., 0.25, 0.5, 0.75, 1.] {
-                        let s = facing(from + a * FRAC_PI_2);
-                        low = low.min(s);
-                        high = high.max(s);
-                    }
-                    // Where the gradient stands: its line runs through the
-                    // middle of the turn's square, towards the light.
-                    let mid = from + FRAC_PI_2 / 2.;
-                    let offset = -(mid.cos() * lit.0 + mid.sin() * lit.1) * SQRT_2 / 2.;
-                    let outer = if hollow { radius + w } else { radius };
-                    let at = |facing: f32| sign * facing * radius / outer + offset + 0.5;
-                    let degrees = edge.light * 180. / PI + 90.;
-                    let mut sweep = |color: Hsla, towards: f32| {
-                        let mut path = PathBuilder::fill();
-                        piece.trace(w, &mut path);
-                        if let Ok(path) = path.build() {
-                            let (zero, full) = (at(0.), at(towards));
-                            let dark = color.opacity(0.);
-                            let (first, second) = if zero < full {
-                                (
-                                    linear_color_stop(dark, zero),
-                                    linear_color_stop(color, full),
-                                )
-                            } else {
-                                (
-                                    linear_color_stop(color, full),
-                                    linear_color_stop(dark, zero),
-                                )
-                            };
-                            window.paint_path(
-                                path,
-                                linear_gradient(degrees.rem_euclid(360.), first, second),
-                            );
-                        }
-                    };
-                    const SEEN: f32 = 0.01;
-                    if high > SEEN && edge.near.a > 0. {
-                        sweep(edge.near, 1.);
-                    }
-                    if low < -SEEN && edge.far.a > 0. {
-                        sweep(edge.far, -1.);
-                    }
-                }
-            }
-        }
+fn side(x0: f32, y0: f32, x1: f32, y1: f32, out: Way) -> Piece {
+    Piece::Side {
+        x0,
+        y0,
+        x1,
+        y1,
+        out,
     }
 }
 
 fn turn(x: f32, y: f32, radius: f32, quarter: u8, hollow: bool) -> Piece {
     Piece::Turn {
-        centre: (x, y),
-        radius,
-        quarter,
-        hollow,
+        x,
+        y,
+        turn: Turn {
+            radius: radius as u16,
+            quarter,
+            hollow,
+        },
     }
 }
 
-fn at(p: P) -> Point<Pixels> {
-    point(px(p.0), px(p.1))
-}
-
-fn fill(path: PathBuilder, color: Hsla, window: &mut Window) {
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
+impl Outline {
+    pub fn rounded(bounds: Bounds<Pixels>, radius: Pixels) -> Self {
+        Self::Rounded(bounds, radius)
     }
-}
 
-impl Piece {
-    /// Adds the strip of this piece that lies inside the material.
-    fn trace(&self, w: f32, path: &mut PathBuilder) {
-        match *self {
-            Self::Side { from, to, out } => {
-                let inward = |p: P| at((p.0 - out.0 * w, p.1 - out.1 * w));
-                path.move_to(at(from));
-                path.line_to(at(to));
-                path.line_to(inward(to));
-                path.line_to(inward(from));
-                path.close();
-            }
-            Self::Turn {
-                centre,
-                radius,
-                quarter,
-                hollow,
-            } => {
-                let other = if hollow {
-                    radius + w
-                } else {
-                    (radius - w).max(0.)
-                };
-                let (a, b) = (
-                    quarter as f32 * FRAC_PI_2,
-                    (quarter as f32 + 1.) * FRAC_PI_2,
-                );
-                let on = |a: f32, r: f32| at((centre.0 + r * a.cos(), centre.1 + r * a.sin()));
-                path.move_to(on(a, radius));
-                path.arc_to(
-                    point(px(radius), px(radius)),
-                    px(0.),
-                    false,
-                    true,
-                    on(b, radius),
-                );
-                path.line_to(on(b, other));
-                if other > 0. {
-                    path.arc_to(
-                        point(px(other), px(other)),
-                        px(0.),
-                        false,
-                        false,
-                        on(a, other),
-                    );
+    /// Calls `each` with every part, in device pixels.
+    fn pieces(&self, grid: Grid, mut each: impl FnMut(Piece)) {
+        match self {
+            Self::Rounded(bounds, radius) => {
+                let (x0, y0) = (grid.to(bounds.left()), grid.to(bounds.top()));
+                let (x1, y1) = (grid.to(bounds.right()), grid.to(bounds.bottom()));
+                let r = grid.to(*radius).min(((x1 - x0).min(y1 - y0) / 2.).floor());
+                if r < 1. {
+                    return;
                 }
-                path.close();
+                each(side(x0 + r, y0, x1 - r, y0, UP));
+                each(side(x0 + r, y1, x1 - r, y1, DOWN));
+                each(side(x0, y0 + r, x0, y1 - r, LEFT));
+                each(side(x1, y0 + r, x1, y1 - r, RIGHT));
+                each(turn(x1 - r, y1 - r, r, 0, false));
+                each(turn(x0 + r, y1 - r, r, 1, false));
+                each(turn(x0 + r, y0 + r, r, 2, false));
+                each(turn(x1 - r, y0 + r, r, 3, false));
+            }
+            Self::Cut(cut) => {
+                let w = &cut.well;
+                let (x0, y0) = (grid.to(w.left()), grid.to(w.top()));
+                let (x1, y1) = (grid.to(w.right()), grid.to(w.bottom()));
+                let r = grid.to(cut.radius);
+                let (a, b) = (grid.to(cut.field_left), grid.to(cut.field_right));
+                let s = grid.to(cut.shoulder);
+                let fr = grid.to(cut.field_radius);
+                let yb = grid.to(cut.field_bottom);
+                // The material lies outside the well, so its outward side
+                // points in.
+                each(side(x0 + r, y0, a - s, y0, DOWN));
+                each(side(b + s, y0, x1 - r, y0, DOWN));
+                each(side(x1, y0 + r, x1, y1 - r, LEFT));
+                each(side(x0 + r, y1, x1 - r, y1, UP));
+                each(side(x0, y0 + r, x0, y1 - r, RIGHT));
+                each(side(a, y0 + s, a, yb - fr, LEFT));
+                each(side(a + fr, yb, b - fr, yb, DOWN));
+                each(side(b, y0 + s, b, yb - fr, RIGHT));
+                each(turn(x1 - r, y1 - r, r, 0, true));
+                each(turn(x0 + r, y1 - r, r, 1, true));
+                each(turn(x0 + r, y0 + r, r, 2, true));
+                each(turn(x1 - r, y0 + r, r, 3, true));
+                each(turn(a - s, y0 + s, s, 3, true));
+                each(turn(b + s, y0 + s, s, 2, true));
+                each(turn(a + fr, yb - fr, fr, 1, false));
+                each(turn(b - fr, yb - fr, fr, 0, false));
             }
         }
     }
+
+    /// Draws the edge just inside the material.
+    pub fn paint(&self, edge: &Edge, window: &mut Window) {
+        let grid = Grid::of(window);
+        if let (Self::Rounded(bounds, radius), true) = (self, edge.is_even()) {
+            window.paint_quad(
+                gpui::outline(*bounds, edge.base, gpui::BorderStyle::Solid)
+                    .corner_radii(*radius)
+                    .border_widths(edge.width),
+            );
+            return;
+        }
+        let w = grid.thin(edge.width);
+        let edge = edge.steady();
+        // The parts never overlap, so they share one place in the drawing
+        // order; finding one for each would cost more than drawing them.
+        window.paint_layer(self.bounds().dilate(edge.width), |window| {
+            self.pieces(grid, |piece| match piece {
+                Piece::Side {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    out,
+                } => {
+                    let color = edge.towards(out.0, out.1);
+                    if color.a > 0. && (x1 > x0 || y1 > y0) {
+                        let strip = grid.bounds(x0, y0, x1 - out.0 * w, y1 - out.1 * w);
+                        window.paint_quad(gpui::fill(strip, color));
+                    }
+                }
+                Piece::Turn { x, y, turn } => {
+                    let picture = corners::edge(turn, w as u16, &edge);
+                    place(picture, x, y, turn, grid, window);
+                }
+            })
+        });
+    }
+
+    fn bounds(&self) -> Bounds<Pixels> {
+        match self {
+            Self::Rounded(bounds, _) => *bounds,
+            Self::Cut(cut) => cut.well,
+        }
+    }
+}
+
+/// Lays the picture of a quarter turn around its centre.
+fn place(
+    picture: std::sync::Arc<gpui::RenderImage>,
+    x: f32,
+    y: f32,
+    turn: Turn,
+    grid: Grid,
+    window: &mut Window,
+) {
+    let reach = picture.size(0).width.0 as f32;
+    let (dx, dy) = turn.way();
+    let bounds = grid.bounds(x, y, x + dx * reach, y + dy * reach);
+    // A picture that can't be kept is an edge without its corner, not an error.
+    let _ = window.paint_image(bounds, bounds, gpui::Corners::default(), picture, 0, false);
 }
 
 /// The canvas cut into the window's material, with the field hanging into it.
@@ -429,29 +378,23 @@ pub struct CanvasCut {
 
 impl CanvasCut {
     /// Fills the field where it hangs into the well.
-    pub fn paint_field(&self, top: Hsla, bottom: Hsla, window: &mut Window) {
-        let y = self.well.top();
-        let (s, r) = (self.shoulder, self.field_radius);
-        let (a, b, yb) = (self.field_left, self.field_right, self.field_bottom);
-        let mut path = PathBuilder::fill();
-        path.move_to(point(a - s, y));
-        path.arc_to(point(s, s), px(0.), false, true, point(a, y + s));
-        path.line_to(point(a, yb - r));
-        path.arc_to(point(r, r), px(0.), false, false, point(a + r, yb));
-        path.line_to(point(b - r, yb));
-        path.arc_to(point(r, r), px(0.), false, false, point(b, yb - r));
-        path.line_to(point(b, y + s));
-        path.arc_to(point(s, s), px(0.), false, true, point(b + s, y));
-        path.close();
-        if let Ok(path) = path.build() {
-            window.paint_path(
-                path,
-                linear_gradient(
-                    180.,
-                    linear_color_stop(top, 0.),
-                    linear_color_stop(bottom, 1.),
-                ),
-            );
+    pub fn paint_field(&self, tone: Hsla, window: &mut Window) {
+        let grid = Grid::of(window);
+        let (a, b) = (grid.to(self.field_left), grid.to(self.field_right));
+        let (y, s) = (grid.to(self.well.top()), grid.to(self.shoulder));
+        let body = grid.bounds(a, y, b, grid.to(self.field_bottom));
+        window.paint_quad(gpui::fill(body, tone).corner_radii(gpui::Corners {
+            bottom_left: self.field_radius,
+            bottom_right: self.field_radius,
+            ..gpui::Corners::default()
+        }));
+        for (x, quarter) in [(a - s, 3), (b + s, 2)] {
+            let turn = Turn {
+                radius: s as u16,
+                quarter,
+                hollow: true,
+            };
+            place(corners::fill(turn, tone), x, y + s, turn, grid, window);
         }
     }
 }
