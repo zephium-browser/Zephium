@@ -93,6 +93,12 @@ pub fn site(url: &str) -> Option<String> {
     Some(host.strip_prefix("www.").unwrap_or(host).to_owned())
 }
 
+/// What a person calls the site at `url`: a known name, else its address
+/// without the scheme, port or path. Never the raw address.
+pub fn site_name(url: &str) -> Option<String> {
+    site(url).map(|s| zephium_app::work_sites::site_name(&s))
+}
+
 /// Decodes a picture, at most `side` pixels on its longer edge.
 pub fn decode(bytes: &[u8], side: u32) -> Option<RenderImage> {
     if bytes.len() > 48 * 1024 * 1024 {

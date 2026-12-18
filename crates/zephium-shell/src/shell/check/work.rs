@@ -40,7 +40,7 @@ impl<H: Capture> Check<'_, H> {
     }
     fn run_button(&mut self, make: impl FnOnce(u64) -> RunIntent) -> Result<()> {
         self.update(|s, w, cx| {
-            let id = s.running.as_ref().context("missing bar")?.view.id;
+            let id = s.running.as_ref().context("missing run")?.view.id;
             s.run_intent(make(id), w, cx);
             Ok(())
         })?
@@ -99,16 +99,15 @@ impl<H: Capture> Check<'_, H> {
         let script = Scripted::local(port).ok().context("local script")?;
         self.update(|s, _, _| s.connected.agent.script = Some(script.clone()))?;
         self.submit(words, agent)?;
-        let target = self.url.trim_end_matches('/').to_owned();
+        // The sheet names the site, never its address.
+        let site = media::site_name(&self.url).context("check site")?;
         for (calls, choice) in [(2, FlowIntent::DoItMyself), (5, FlowIntent::AllowOnce)] {
             ensure!(
                 self.wait("host permission", |s| script.calls() == calls
-                    && s.flow
-                        .stop
-                        .as_ref()
-                        .is_some_and(|q| q.target.as_deref() == Some(target.as_str())
-                            && q.kind == flow::Consequence::Irreversible
-                            && q.step.contains("Compare body")))
+                    && s.flow.stop.as_ref().is_some_and(|q| q.site.as_ref() == site
+                        && q.target.is_none()
+                        && q.kind == flow::Consequence::Irreversible
+                        && q.step.contains("Compare body")))
                     .await?
             );
             if calls == 2 {
@@ -130,6 +129,7 @@ impl<H: Capture> Check<'_, H> {
             ))
             .await?
         );
+        self.picture("23-field-paused", None).await?;
         self.run_button(RunIntent::Continue)?;
         ensure!(
             self.wait("answer complete", |s| {

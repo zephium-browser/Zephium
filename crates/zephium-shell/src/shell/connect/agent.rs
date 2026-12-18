@@ -355,11 +355,12 @@ impl Shell {
                     E::Local => return,
                 };
                 self.connected.agent.permission = Some(q.id);
+                let site = media::site_name(&q.target).unwrap_or_else(|| "this site".into());
                 self.stop_before(
                     Some(flow::StopView {
-                        command: "Zephium".into(),
-                        site: q.target.clone().into(),
-                        target: Some(q.target.into()),
+                        command: "".into(),
+                        site: site.into(),
+                        target: None,
                         kind,
                         step: q.preview.into(),
                     }),
@@ -694,12 +695,13 @@ impl Shell {
             .iter()
             .map(|s| {
                 let card = self.local(s.card);
-                let site = s
-                    .page
-                    .as_ref()
-                    .and_then(|(url, _)| media::site(url))
+                let url = s.page.as_ref().map(|(url, _)| url.as_str());
+                let host = url.and_then(media::site);
+                let site = url
+                    .and_then(media::site_name)
                     .unwrap_or_else(|| s.summary());
-                let icon = card.and_then(|id| self.board.borrow().icon(id, Some(&site)));
+                // The layer tunes the icon to the appearance it draws on.
+                let icon = card.and_then(|id| self.board.borrow().media.icon(id, host.as_deref()));
                 answer::Source {
                     card,
                     site: site.into(),

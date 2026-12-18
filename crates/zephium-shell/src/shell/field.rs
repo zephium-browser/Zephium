@@ -15,6 +15,7 @@ use zephium_ui::style::TextStyled;
 use zephium_ui::{Glyph, Icon, IconName, Keys};
 
 use super::search::Mode;
+use super::status::RunLine;
 use super::{Place, SearchAsked, Shell};
 use crate::model::{CardId, CardKind, Origin, ResourceId, WorkspaceId};
 
@@ -506,6 +507,17 @@ impl Shell {
     ) {
         let n = self.field.rows.len();
         let key = e.keystroke.key.as_str();
+        // With the run opened, keys belong to its line to add to it; Escape
+        // folds it away.
+        if self.field.run_open && !self.field.focused(window, cx) {
+            if key == "escape" {
+                self.field.run_open = false;
+                self.return_focus(window, cx);
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
         // On an empty workspace the arrow keys walk what it offers.
         if n == 0
             && self.field.text(cx).is_empty()
@@ -614,22 +626,17 @@ impl Shell {
         let empty = self.field.text(cx).is_empty();
         let u = self.unfold.value().clamp(0., 1.);
         let open_card = self.place.card();
-        let working = (!over_page && !focused)
-            .then_some(self.running.as_ref())
-            .flatten()
-            .and_then(|r| match &r.view.now {
-                super::answer::Now::Working(what) => Some((r.view.id, what.clone())),
-                _ => None,
-            });
-        // A run that stopped to ask the person holds still and turns warm.
-        let waiting = working.is_some() && (!self.asking.is_empty() || self.flow.stop.is_some());
+        // The run in this workspace speaks through the field: what it does,
+        // what it waits for, or why it stopped. A run that stopped to ask the
+        // person holds still and turns warm.
+        let line = (!over_page && !focused).then(|| self.run_line()).flatten();
+        let working = line.as_ref().is_some_and(RunLine::live);
         // One clock for everything that lives while an agent works.
-        let beat =
-            if working.is_some() && !waiting && !look.reduce_motion && window.is_window_active() {
-                Some(self.started.elapsed().as_secs_f32())
-            } else {
-                None
-            };
+        let beat = if working && !look.reduce_motion && window.is_window_active() {
+            Some(self.started.elapsed().as_secs_f32())
+        } else {
+            None
+        };
 
         // Width: compact at rest, wider open, never under the window's buttons.
         // Room for the page tools, or for the corner that stands in for a
@@ -691,57 +698,8 @@ impl Shell {
                                         .child(rest),
                                 ),
                         )
-                } else if let Some((id, what)) = working.clone() {
-                    let open = self.field.run_open;
-                    el.cursor_pointer()
-                        .child(working_mark(&look, beat, waiting))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .one_line()
-                                .text_step(text::UI)
-                                .medium()
-                                .text_color(p.ink)
-                                .child(what),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(2.))
-                                .child(
-                                    Icon::new(if open {
-                                        IconName::ArrowUp
-                                    } else {
-                                        IconName::ArrowDown
-                                    })
-                                    .size(px(13.))
-                                    .color(p.ink_faint),
-                                )
-                                .child(
-                                    zephium_ui::Button::icon(
-                                        "field-stop-quick",
-                                        IconName::Stop,
-                                        "Stop",
-                                    )
-                                    .size(zephium_ui::ButtonSize::Small)
-                                    .on_click({
-                                        let shell = cx.entity().downgrade();
-                                        move |window, cx| {
-                                            let _ = shell.update(cx, |this, cx| {
-                                                this.field.run_open = false;
-                                                this.run_intent(
-                                                    super::answer::RunIntent::Stop(id),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        }
-                                    }),
-                                ),
-                        )
+                } else if let Some(line) = &line {
+                    el.children(self.run_bar(line, beat, cx))
                 } else {
                     el.child(
                         Icon::new(if agent_first {
@@ -802,7 +760,7 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(2.))
+                    .gap(space::S1)
                     .children(Mode::ALL.iter().map(|m| {
                         let on = *m == now;
                         let m = *m;
@@ -811,11 +769,11 @@ impl Shell {
                             .role(gpui::Role::RadioButton)
                             .aria_label(SharedString::from(m.name()))
                             .aria_selected(on)
-                            .h(px(26.))
+                            .h(size::CONTROL_SM)
                             .px(space::S4)
                             .flex()
                             .items_center()
-                            .rounded(radius::FULL)
+                            .rounded(radius::SM)
                             .text_step(text::SMALL)
                             .cursor_pointer()
                             .when(on, |el| el.bg(p.selected).text_color(p.ink).medium())
@@ -841,12 +799,12 @@ impl Shell {
                     .role(gpui::Role::RadioButton)
                     .aria_label(name)
                     .aria_selected(on)
-                    .h(px(26.))
+                    .h(size::CONTROL_SM)
                     .px(space::S4)
                     .flex()
                     .items_center()
                     .gap(space::S3)
-                    .rounded(px(7.))
+                    .rounded(radius::SM)
                     .text_step(text::SMALL)
                     .medium()
                     .cursor_pointer()
@@ -894,9 +852,9 @@ impl Shell {
                     div()
                         .flex_none()
                         .flex()
-                        .p(px(2.))
-                        .gap(px(2.))
-                        .rounded(px(9.))
+                        .p(space::S1)
+                        .gap(space::S1)
+                        .rounded(radius::MD)
                         .bg(if dark {
                             p.sunken
                         } else {
@@ -1001,86 +959,13 @@ impl Shell {
                 }))
         });
 
-        // The run, opened from its status: what was asked, what it does now,
-        // and a way to stop it.
-        let mut run_h = RUN_H;
-        let run = (self.field.run_open && working.is_some() && !focused).then(|| {
-            let (id, what) = working.clone().unwrap_or_default();
-            let asked = self
-                .running
-                .as_ref()
-                .map(|r| r.view.asked.clone())
-                .unwrap_or_default();
-            // One line of question or two: the panel is only as tall as it.
-            if asked.chars().count() as f32 * 7.8 < width - 48. {
-                run_h -= 22.;
-            }
-            div()
-                .flex()
-                .flex_none()
-                .flex_col()
-                .gap(space::S3)
-                .h(px(run_h))
-                .px(px(16.))
-                .pt(space::S5)
-                .child(
-                    div()
-                        .text_step(text::MICRO)
-                        .medium()
-                        .text_color(p.ink_faint)
-                        .child("YOU ASKED"),
-                )
-                .child(
-                    div()
-                        .text_step(text::BODY)
-                        .text_color(p.ink)
-                        .line_clamp(2)
-                        .child(asked),
-                )
-                .child(
-                    div()
-                        .mt(space::S2)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(space::S4)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S3)
-                                .min_w_0()
-                                .child(StateDot::new(AgentState::Working))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .one_line()
-                                        .text_step(text::SMALL)
-                                        .text_color(p.ink_soft)
-                                        .child(what),
-                                ),
-                        )
-                        .child(
-                            zephium_ui::Button::new("field-stop", "Stop")
-                                .leading(IconName::Stop)
-                                .size(zephium_ui::ButtonSize::Small)
-                                .kind(zephium_ui::ButtonKind::Secondary)
-                                .on_click({
-                                    let shell = cx.entity().downgrade();
-                                    move |window, cx| {
-                                        let _ = shell.update(cx, |this, cx| {
-                                            this.field.run_open = false;
-                                            this.run_intent(
-                                                super::answer::RunIntent::Stop(id),
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                }),
-                        ),
-                )
-        });
+        // The run, opened from its line in the field.
+        let run = line
+            .as_ref()
+            .filter(|l| self.field.run_open && l.opens())
+            .and_then(|l| self.run_panel(l, width, cx));
+        let run_h = run.as_ref().map_or(0., |r| r.1);
+        let run = run.map(|r| r.0);
 
         // The keys that work here, at the foot of the opened field.
         let hint = |k: &'static str, what: &'static str| {
@@ -1142,7 +1027,7 @@ impl Shell {
             } else {
                 0.
             }
-            + if run.is_some() { run_h } else { 0. }
+            + run_h
             + if footer.is_some() { FOOT_H } else { 0. };
         self.field_h.set(total, look.reduce_motion);
         if self.field_h.step() || beat.is_some() {
@@ -1233,6 +1118,7 @@ impl Shell {
             .children(run)
             .children(footer);
 
+        let has_line = line.is_some();
         let piece = div()
             .id("field")
             .key_context("Field")
@@ -1262,9 +1148,8 @@ impl Shell {
                 cx.listener(move |this, _, window, cx| {
                     if this.place != Place::Canvas && !this.field.focused(window, cx) {
                         this.edit_field(window, cx);
-                    } else if working.is_some() && !this.field.focused(window, cx) {
-                        this.field.run_open = !this.field.run_open;
-                        cx.notify();
+                    } else if has_line {
+                        // The run's line and panel take their own clicks.
                     } else if !this.field.focused(window, cx) {
                         this.field.focus(window, cx);
                     }
@@ -1718,7 +1603,6 @@ const ROW_GAP: f32 = 2.;
 const ROWS_PAD: f32 = 6.;
 const SWITCH_H: f32 = 42.;
 const FOOT_H: f32 = 32.;
-const RUN_H: f32 = 132.;
 /// The curve where the field meets the top edge.
 const SHOULDER: f32 = 16.;
 const RADIUS: f32 = 14.;
@@ -1830,7 +1714,11 @@ fn row_tile(glyph: Glyph, kind: Tile, look: &zephium_ui::Look) -> AnyElement {
 
 /// An agent at work, as one mark: a point of the living colour inside a
 /// ring that breathes. Still under reduced motion.
-fn working_mark(look: &zephium_ui::Look, beat: Option<f32>, waiting: bool) -> AnyElement {
+pub(super) fn working_mark(
+    look: &zephium_ui::Look,
+    beat: Option<f32>,
+    waiting: bool,
+) -> AnyElement {
     let p = look.palette;
     if waiting {
         return div()

@@ -14,8 +14,8 @@ impl Render for DragLabel {
         div()
             .bg(p.raised)
             .text_color(p.ink)
-            .rounded(px(10.))
-            .p(px(12.))
+            .rounded(radius::MD)
+            .p(space::S5)
             .max_w(px(280.))
             .truncate()
             .shadow(self.1.depth(Elevation::Lifted))
@@ -282,7 +282,6 @@ impl SearchLayer {
         if !lit {
             return None;
         }
-        let p = self.look.palette;
         let selected = self.selection.contains(&id);
         let keep = !self.pulled.contains_key(&id);
         let label = if self
@@ -297,44 +296,37 @@ impl SearchLayer {
         } else {
             "Keep"
         };
-        let button = |key: &'static str, name: &'static str| {
-            div()
-                .id((key, id))
-                .role(gpui::Role::Button)
-                .aria_label(name)
-                .bg(p.solid)
-                .text_color(p.on_solid)
-                .rounded(px(12.))
-                .px(px(9.))
-                .py(px(4.))
-                .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
-                .child(name)
-        };
+        let weak = cx.weak_entity();
+        let button =
+            |key: &'static str, name: &'static str, act: fn(&mut Self, u64, &mut Context<Self>)| {
+                let weak = weak.clone();
+                zephium_ui::Button::new((key, id), name)
+                    .kind(zephium_ui::ButtonKind::Secondary)
+                    .size(zephium_ui::ButtonSize::Small)
+                    .on_click(move |_, cx| {
+                        // The result under the button keeps its own click.
+                        cx.stop_propagation();
+                        let _ = weak.update(cx, |this, cx| act(this, id, cx));
+                    })
+            };
         Some(
             div()
                 .absolute()
-                .top(px(6.))
-                .right(px(6.))
+                .top(space::S3)
+                .right(space::S3)
                 .flex()
-                .gap(px(4.))
+                .gap(space::S2)
                 .when(keep, |el| {
-                    el.child(
-                        button("keep", label).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.choose(id, true, cx)
-                        })),
-                    )
+                    el.child(button("keep", label, |this, id, cx| {
+                        this.choose(id, true, cx)
+                    }))
                 })
                 .when(selected || self.selection.len() < 3, |el| {
-                    el.child(
-                        button("compare", if selected { "Remove" } else { "Compare" }).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle(id, cx)
-                            }),
-                        ),
-                    )
+                    el.child(button(
+                        "compare",
+                        if selected { "Remove" } else { "Compare" },
+                        |this, id, cx| this.toggle(id, cx),
+                    ))
                 }),
         )
     }
