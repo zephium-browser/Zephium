@@ -11,8 +11,6 @@ controls product intent.
 - [Security model](security-model.md): the guarantees the tree enforces and the gates for disabled capabilities.
 - [Product system](product-system.md): what Zephium is, the first-release scope and the target architecture.
 - [Native interface design](design.md) covers components, interaction and motion.
-- [macOS and WebKit review](macos-webkit-security-review-2026-12-18.md) and
-  [WebView2 review](windows-webview2-security-review-2026-12-18.md) contain evidence awaiting sign-off.
 
 ## Browser features
 
