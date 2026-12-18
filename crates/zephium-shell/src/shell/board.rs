@@ -9,7 +9,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, img, point, px, quad, size, AnyElement, AnyView, App, AppContext as _, Bounds, Context,
     Corners, FontWeight, IntoElement, ObjectFit, ParentElement, Pixels, Render, SharedString,
-    Styled, StyledImage as _, TransformationMatrix, Window,
+    Styled, StyledImage as _, Window,
 };
 use zephium_canvas::model::{Detail, Id, Rect};
 use zephium_canvas::{CardFrame, Cards, PagePlacement};
@@ -602,7 +602,8 @@ impl Cards for Painter {
                         Default::default(),
                     ));
                     let g = 20. * z;
-                    let _ = window.paint_svg(
+                    zephium_ui::icon::paint_icon(
+                        zephium_ui::IconName::File,
                         Bounds::new(
                             point(
                                 t.origin.x + px((tile - g) / 2.),
@@ -610,10 +611,8 @@ impl Cards for Painter {
                             ),
                             size(px(g), px(g)),
                         ),
-                        zephium_ui::IconName::File.path().into(),
-                        None,
-                        TransformationMatrix::unit(),
-                        p.text.secondary,
+                        Some(p.text.secondary),
+                        window,
                         cx,
                     );
                     let x = t.origin.x + px(tile + 12. * z);
@@ -779,12 +778,11 @@ fn paint_plate(
             let _ = window.paint_image(gb, gb, Corners::all(px(g * 0.22)), icon, 0, false);
         }
         None => {
-            let _ = window.paint_svg(
+            zephium_ui::icon::paint_icon(
+                zephium_ui::IconName::Globe,
                 gb,
-                zephium_ui::IconName::Globe.path().into(),
-                None,
-                TransformationMatrix::unit(),
-                p.text.tertiary,
+                Some(p.text.tertiary),
+                window,
                 cx,
             );
         }
