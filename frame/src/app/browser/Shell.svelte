@@ -279,7 +279,7 @@
   let shownSpace: string | null = null;
   let glideFrom: ReturnType<typeof selectionGlide.capture> = null;
   $effect.pre(() => {
-    const next = tabs.activeId();
+    const next = tabs.shownActiveId();
     const space = tabs.activeSpaceId();
     untrack(() => {
       if (next === shownActive) return;
@@ -288,7 +288,7 @@
     });
   });
   $effect(() => {
-    const next = tabs.activeId();
+    const next = tabs.shownActiveId();
     const space = tabs.activeSpaceId();
     untrack(() => {
       if (next === shownActive) {

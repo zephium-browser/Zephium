@@ -9,9 +9,22 @@ import { TabProjectionModel } from "./tabs-model";
 
 const model = new TabProjectionModel();
 let state = $state.raw<ItemsState>(model.value);
+/**
+ * The row the person just chose, echoed here until native projects the same
+ * choice back. It is a transient selection hint for the sidebar, never the
+ * authoritative active tab: the shell's verified sentinel, address field and
+ * page content all read the confirmed projection.
+ */
+let pendingActive = $state.raw<string | null>(null);
+let pendingActiveTimer: ReturnType<typeof setTimeout> | undefined;
+/** Long enough to cover a busy actor; a refusal or a lost tab clears it sooner. */
+const PENDING_ACTIVE_TIMEOUT_MS = 1500;
 
 export const tabs = () => state.tabs;
 export const activeId = () => state.active;
+export const pendingActiveId = () => pendingActive;
+/** What the sidebar highlights: the pending choice when there is one. */
+export const shownActiveId = () => pendingActive ?? state.active;
 export const splitGroup = () => state.split_group;
 export const profile = () => state.profile;
 export const spaces = () => state.spaces;
@@ -28,9 +41,24 @@ let initialized = false;
 let initializing: Promise<void> | null = null;
 let unlisten: Unlisten | null = null;
 
+function clearPendingActive() {
+  if (pendingActiveTimer !== undefined) {
+    clearTimeout(pendingActiveTimer);
+    pendingActiveTimer = undefined;
+  }
+  pendingActive = null;
+}
+
 function publishModelState() {
-  if (state.profile?.id !== model.value.profile?.id) menuTarget = null;
-  state = model.value;
+  const next = model.value;
+  if (state.profile?.id !== next.profile?.id) menuTarget = null;
+  state = next;
+  if (
+    pendingActive !== null &&
+    (next.active === pendingActive || !next.tabs.some((tab) => tab.id === pendingActive))
+  ) {
+    clearPendingActive();
+  }
 }
 
 async function initialize(generation: number) {
@@ -105,6 +133,7 @@ export function init(): Promise<void> {
 
 export function dispose() {
   menuTarget = null;
+  clearPendingActive();
   if (!initialized && initializing === null && unlisten === null) return;
 
   lifecycle += 1;
@@ -115,8 +144,24 @@ export function dispose() {
 }
 
 export const open = () => void commands.tabsOpen();
-export const activate = (id: string) => void commands.tabsActivate(id);
-export const close = (id: string) => void commands.tabsClose(id);
+export const activate = (id: string) => {
+  // Native owns the switch; the sidebar highlights the chosen row at once so
+  // the click never waits for the actor round trip to show a response.
+  if (id === state.active) clearPendingActive();
+  else if (state.tabs.some((tab) => tab.id === id)) {
+    if (pendingActiveTimer !== undefined) clearTimeout(pendingActiveTimer);
+    pendingActive = id;
+    pendingActiveTimer = setTimeout(() => {
+      pendingActiveTimer = undefined;
+      if (pendingActive === id) pendingActive = null;
+    }, PENDING_ACTIVE_TIMEOUT_MS);
+  }
+  void commands.tabsActivate(id);
+};
+export const close = (id: string) => {
+  if (pendingActive === id) clearPendingActive();
+  void commands.tabsClose(id);
+};
 /** The window's one tab, with nothing open in it yet. Closing it would only
  *  put another empty tab in its place, so it offers no close. */
 export const loneNewTab = (id: string) => {

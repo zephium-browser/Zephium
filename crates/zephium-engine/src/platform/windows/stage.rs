@@ -533,7 +533,7 @@ impl Stage {
         visible: &[ItemId],
         active: Option<ItemId>,
     ) -> bool {
-        let (hide_now, cancelled_focus) = {
+        let (hide_now, immediate_swap, cancelled_focus) = {
             let Ok(mut s) = self.state.try_borrow_mut() else {
                 return false;
             };
@@ -603,6 +603,12 @@ impl Stage {
                 .symmetric_difference(&next_visible)
                 .copied()
                 .collect::<Vec<_>>();
+            // Switching tabs or spaces changes which panes are visible; the
+            // old pane must not survive behind the new tab, and the new pane
+            // must not wait a timer tick to appear. Geometry-only layouts
+            // (resize, divider drags, sidebar slides) keep the coalesced
+            // timer so a burst collapses into one native pass.
+            let immediate_swap = !changed.is_empty() || s.hidden != region.is_none();
             s.dirty.extend(changed);
             // Geometry/DPI/parent-position changes only affect the currently
             // visible split leaves, never every tab accumulated in the host.
@@ -625,7 +631,7 @@ impl Stage {
                 None
             };
             s.revision = s.revision.wrapping_add(1);
-            (hide_now, cancelled_focus)
+            (hide_now, immediate_swap, cancelled_focus)
         };
         // Preserve the old no-flash invariant: obsolete panes are hidden in
         // this call; positioning/showing the latest panes is coalesced.
@@ -636,7 +642,14 @@ impl Stage {
         if let Some(transition) = self.state.borrow().fullscreen_transition.clone() {
             transition.layout_changed();
         }
-        schedule_sync(&self.state);
+        if immediate_swap {
+            // A tab or space switch shows its replacement in the same UI
+            // turn the obsolete pane was hidden, so the compositor never
+            // presents a frame with neither page on screen.
+            sync(&self.state);
+        } else {
+            schedule_sync(&self.state);
+        }
         true
     }
 
