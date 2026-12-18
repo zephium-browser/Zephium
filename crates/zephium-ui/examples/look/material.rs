@@ -213,8 +213,10 @@ impl Grid {
     fn to(self, v: Pixels) -> f32 {
         (f32::from(v) * self.0).round()
     }
+    /// The width of a line. It may end inside a pixel, which is then drawn
+    /// in part.
     fn thin(self, v: Pixels) -> f32 {
-        self.to(v).max(1.)
+        (f32::from(v) * self.0).max(1.)
     }
     fn bounds(self, x0: f32, y0: f32, x1: f32, y1: f32) -> Bounds<Pixels> {
         let at = |v: f32| px(v / self.0);
@@ -328,12 +330,21 @@ impl Outline {
                 } => {
                     let color = edge.towards(out.0, out.1);
                     if color.a > 0. && (x1 > x0 || y1 > y0) {
-                        let strip = grid.bounds(x0, y0, x1 - out.0 * w, y1 - out.1 * w);
-                        window.paint_quad(gpui::fill(strip, color));
+                        let mut strip = |from: f32, to: f32, color: Hsla| {
+                            let (a, b) = (from * out.0, from * out.1);
+                            let (c, d) = (to * out.0, to * out.1);
+                            let strip = grid.bounds(x0 - a, y0 - b, x1 - c, y1 - d);
+                            window.paint_quad(gpui::fill(strip, color));
+                        };
+                        let (full, rest) = (w.floor(), w.fract());
+                        strip(0., full, color);
+                        if rest > 0. {
+                            strip(full, full + 1., color.opacity(rest));
+                        }
                     }
                 }
                 Piece::Turn { x, y, turn } => {
-                    let picture = corners::edge(turn, w as u16, &edge);
+                    let picture = corners::edge(turn, w, &edge);
                     place(picture, x, y, turn, grid, window);
                 }
             })

@@ -37,7 +37,7 @@ impl Turn {
 enum Key {
     Edge {
         turn: Turn,
-        width: u16,
+        width: u32,
         edge: [u32; 4],
     },
     Fill {
@@ -91,20 +91,20 @@ fn inside(radius: f32, away: f32) -> f32 {
 
 /// The lit edge around a quarter turn, `width` device pixels wide, just
 /// inside the material.
-pub fn edge(turn: Turn, width: u16, edge: &Edge) -> Arc<RenderImage> {
+pub fn edge(turn: Turn, width: f32, edge: &Edge) -> Arc<RenderImage> {
     let key = Key::Edge {
         turn,
-        width,
+        width: width.to_bits(),
         edge: edge.key(),
     };
     kept(key, || {
-        let (r, w) = (f32::from(turn.radius), f32::from(width));
+        let (r, w) = (f32::from(turn.radius), width);
         let (outer, inner, sign) = if turn.hollow {
             (r + w, r, -1.)
         } else {
             (r, r - w, 1.)
         };
-        draw(turn, outer as u32, |(x, y), away| {
+        draw(turn, outer.ceil() as u32, |(x, y), away| {
             let mut c = Rgba::from(edge.towards(x * sign, y * sign));
             c.a *= inside(outer, away) - inside(inner, away);
             c
