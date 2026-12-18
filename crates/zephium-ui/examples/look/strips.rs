@@ -1,0 +1,452 @@
+//! Movement laid out as pictures: one row for a movement left alone, one for
+//! the same movement turned back half way.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    div, img, px, size as area, AnyElement, App, AppContext as _, Bounds, Context, Entity,
+    IntoElement, ParentElement, Pixels, Render, RenderImage, SharedString, Size, Styled, Window,
+};
+use image::imageops::{self, FilterType};
+use image::RgbaImage;
+
+use crate::controls::{to_render, RunMark, RunState, Segment, Segmented, Switch, Typed as _};
+use crate::glyph::Sign;
+use crate::material::{edge_layer, Edge};
+use crate::motion;
+use crate::studio::Studio;
+use crate::tokens::{light, line, radius, size, space, text, ActiveLook as _};
+use crate::window::field::{self, Opening};
+use crate::window::pictures::Pictures;
+use crate::window::{self, Scene, Workspace};
+
+/// A moment to draw, and what is done right after it.
+#[derive(Clone, Copy)]
+struct Moment {
+    at: u64,
+    turn: Option<bool>,
+}
+
+fn run(times: &[u64], turns: &[(u64, bool)]) -> Vec<Moment> {
+    times
+        .iter()
+        .map(|at| Moment {
+            at: *at,
+            turn: turns.iter().find(|(t, _)| t == at).map(|(_, on)| *on),
+        })
+        .collect()
+}
+
+/// One frame with the words under it.
+#[derive(Clone)]
+struct Frame {
+    picture: Arc<RenderImage>,
+    time: SharedString,
+    said: Option<SharedString>,
+}
+
+struct Strip {
+    title: &'static str,
+    frames: Vec<Frame>,
+}
+
+/// The finished picture.
+struct Strips {
+    strips: Vec<Strip>,
+    frame: Size<Pixels>,
+    columns: usize,
+}
+
+const CAPTION: Pixels = px(34.);
+const TITLE: Pixels = px(44.);
+
+impl Strips {
+    fn size(&self) -> Size<Pixels> {
+        let rows: usize = self
+            .strips
+            .iter()
+            .map(|s| s.frames.len().div_ceil(self.columns))
+            .sum();
+        area(
+            space::S32 * 2.
+                + self.frame.width * self.columns as f32
+                + space::S12 * (self.columns - 1) as f32,
+            space::S24
+                + TITLE * self.strips.len() as f32
+                + (self.frame.height + CAPTION) * rows as f32
+                + space::S16,
+        )
+    }
+}
+
+impl Render for Strips {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = cx.look();
+        let frame = self.frame;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .px(space::S32)
+            .pt(space::S24)
+            .bg(look.tone.material)
+            .children(self.strips.iter().map(|strip| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(TITLE)
+                            .flex()
+                            .items_center()
+                            .step(text::LABEL)
+                            .text_color(look.ink.primary)
+                            .child(strip.title),
+                    )
+                    .child(div().flex().flex_wrap().gap_x(space::S12).children(
+                        strip.frames.iter().map(|f| {
+                            div()
+                                .w(frame.width)
+                                .h(frame.height + CAPTION)
+                                .child(
+                                    img(f.picture.clone())
+                                        .w(frame.width)
+                                        .h(frame.height)
+                                        .rounded(radius::ROW),
+                                )
+                                .child(
+                                    div()
+                                        .pt(space::S6)
+                                        .flex()
+                                        .justify_between()
+                                        .step(text::CAPTION)
+                                        .text_color(look.ink.tertiary)
+                                        .child(f.time.clone())
+                                        .children(f.said.clone().map(|said| {
+                                            div().text_color(look.accent.text).child(said)
+                                        })),
+                                )
+                        }),
+                    ))
+            }))
+    }
+}
+
+/// Runs a view through `moments` on the test clock and draws each.
+fn film<V: Render + 'static>(
+    studio: &mut Studio,
+    canvas: Size<Pixels>,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+    turn: impl Fn(&mut V, bool, &mut Context<V>),
+    moments: &[Moment],
+    shot: impl Fn(RgbaImage) -> RgbaImage,
+    words: [&'static str; 2],
+) -> anyhow::Result<Vec<Frame>> {
+    let window = studio.cx.open_window(canvas, build)?;
+    studio.cx.run_until_parked();
+    studio.refresh(window.into())?;
+    let mut clock = 0;
+    let mut frames = Vec::new();
+    for moment in moments {
+        studio
+            .cx
+            .advance_clock(Duration::from_millis(moment.at - clock));
+        clock = moment.at;
+        studio.refresh(window.into())?;
+        let image = studio.cx.capture_screenshot(window.into())?;
+        frames.push(Frame {
+            picture: to_render(shot(image)),
+            time: format!("{} ms", moment.at).into(),
+            said: moment.turn.map(|on| words[usize::from(!on)].into()),
+        });
+        if let Some(on) = moment.turn {
+            studio.cx.update_window(window.into(), |view, _, cx| {
+                if let Ok(view) = view.downcast::<V>() {
+                    view.update(cx, |view, cx| turn(view, on, cx));
+                }
+            })?;
+            studio.refresh(window.into())?;
+        }
+    }
+    studio
+        .cx
+        .update_window(window.into(), |_, window, _| window.remove_window())?;
+    Ok(frames)
+}
+
+/// One control on a panel.
+struct Stage {
+    on: bool,
+    show: fn(bool) -> AnyElement,
+}
+
+impl Render for Stage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(cx.look().tone.raised)
+            .child((self.show)(self.on))
+    }
+}
+
+fn magnify(by: u32) -> impl Fn(RgbaImage) -> RgbaImage {
+    move |image| {
+        let (w, h) = image.dimensions();
+        imageops::resize(&image, w * by, h * by, FilterType::CatmullRom)
+    }
+}
+
+const TIMES: [u64; 8] = [0, 30, 60, 90, 130, 180, 250, 400];
+const BACK: [u64; 8] = [0, 40, 80, 100, 120, 160, 220, 400];
+/// When the second row is turned back.
+const TURNED: u64 = 80;
+
+/// How one control is filmed.
+struct Take {
+    canvas: Size<Pixels>,
+    /// How much larger than life it is shown.
+    zoom: u32,
+    columns: usize,
+    words: [&'static str; 2],
+    titles: [&'static str; 2],
+    show: fn(bool) -> AnyElement,
+}
+
+fn control(studio: &mut Studio, name: &str, take: Take) -> anyhow::Result<()> {
+    let Take {
+        canvas,
+        zoom,
+        columns,
+        words,
+        titles,
+        show,
+    } = take;
+    let mut strips = Vec::new();
+    for (title, moments) in titles.into_iter().zip([
+        run(&TIMES, &[(0, true)]),
+        run(&BACK, &[(0, true), (TURNED, false)]),
+    ]) {
+        let frames = film(
+            studio,
+            canvas,
+            move |_, cx| cx.new(|_| Stage { on: false, show }),
+            |stage, on, cx| {
+                stage.on = on;
+                cx.notify();
+            },
+            &moments,
+            magnify(zoom),
+            words,
+        )?;
+        strips.push(Strip { title, frames });
+    }
+    save(
+        studio,
+        name,
+        strips,
+        canvas.map(|v| v * zoom as f32),
+        columns,
+    )
+}
+
+fn save(
+    studio: &mut Studio,
+    name: &str,
+    strips: Vec<Strip>,
+    frame: Size<Pixels>,
+    columns: usize,
+) -> anyhow::Result<()> {
+    let sheet = Strips {
+        strips,
+        frame,
+        columns,
+    };
+    studio.picture(name, sheet.size(), move |_, cx| cx.new(|_| sheet))
+}
+
+/// Writes every strip.
+pub fn write(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Result<()> {
+    control(
+        studio,
+        &format!("motion-switch-{tag}"),
+        Take {
+            canvas: area(px(56.), px(36.)),
+            zoom: 3,
+            columns: 8,
+            words: ["turned on", "turned off"],
+            titles: ["Switch, turned on", "Turned off again on the way"],
+            show: |on| Switch::new("switch", "Blocking", on).into_any_element(),
+        },
+    )?;
+    control(
+        studio,
+        &format!("motion-choice-{tag}"),
+        Take {
+            canvas: area(px(184.), px(46.)),
+            zoom: 2,
+            columns: 4,
+            words: ["Agent", "Search"],
+            titles: ["Choice, from Search to Agent", "Back to Search on the way"],
+            show: |on| {
+                Segmented::new(
+                    "choice",
+                    "Who answers",
+                    vec![
+                        Segment::new("Search").sign(Sign::Search),
+                        Segment::new("Agent").sign(Sign::Agent),
+                    ],
+                    usize::from(on),
+                )
+                .into_any_element()
+            },
+        },
+    )?;
+    opening(studio, pictures, tag)?;
+    working(studio, pictures, tag)
+}
+
+/// The field, opened and turned back.
+fn opening(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Result<()> {
+    const SCALE: f32 = 0.5;
+    let well = window::well();
+    let part = Bounds::centered_at(
+        gpui::point(well.center().x, (field::open_height() + space::S32) / 2.),
+        area(
+            size::FIELD_OPEN + space::S32 * 2.,
+            field::open_height() + space::S32,
+        ),
+    );
+    let shown = part.size.map(|v| (v * SCALE).round());
+    let mut strips = Vec::new();
+    for (title, moments) in [
+        (
+            "The field, opened",
+            run(&[0, 40, 80, 120, 170, 230, 300, 440], &[(0, true)]),
+        ),
+        (
+            "Closed again on the way",
+            run(
+                &[0, 60, 120, 140, 170, 210, 270, 420],
+                &[(0, true), (120, false)],
+            ),
+        ),
+    ] {
+        let pictures = pictures.clone();
+        let frames = film(
+            studio,
+            window::SIZE,
+            move |_, cx| {
+                cx.new(|_| Workspace {
+                    scene: Scene::Quiet,
+                    opening: Opening::at(false),
+                    pictures,
+                })
+            },
+            |workspace, on, cx| {
+                workspace.opening.turn(on, cx.look().reduce_motion);
+                cx.notify();
+            },
+            &moments,
+            move |image| {
+                let device = |v: Pixels| (f32::from(v) * 2.).round() as u32;
+                let cut = imageops::crop_imm(
+                    &image,
+                    device(part.left()),
+                    device(part.top().max(px(0.))),
+                    device(part.size.width),
+                    device(part.size.height),
+                )
+                .to_image();
+                imageops::resize(
+                    &cut,
+                    device(shown.width),
+                    device(shown.height),
+                    FilterType::Lanczos3,
+                )
+            },
+            ["opened", "closed"],
+        )?;
+        strips.push(Strip { title, frames });
+    }
+    save(studio, &format!("motion-field-{tag}"), strips, shown, 4)
+}
+
+/// Work: the light goes round, and nothing else moves.
+struct Work {
+    seconds: f32,
+    page: Arc<RenderImage>,
+}
+
+impl Render for Work {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = cx.look();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(space::S12)
+            .bg(look.tone.raised)
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        img(self.page.clone())
+                            .w(window::pictures::THUMB)
+                            .h(window::pictures::page_height(window::pictures::THUMB))
+                            .rounded(radius::GROOVE),
+                    )
+                    .child(edge_layer(
+                        radius::GROOVE,
+                        Edge::travelling(
+                            look.accent.solid,
+                            light::AROUND,
+                            line::FOCUS,
+                            motion::turning(self.seconds),
+                        ),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S8)
+                    .step(text::SMALL)
+                    .text_color(look.ink.primary)
+                    .child(RunMark::new(RunState::Working(self.seconds)))
+                    .child("Fit with glasses"),
+            )
+    }
+}
+
+fn working(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Result<()> {
+    const FRAMES: usize = 8;
+    let canvas = area(px(174.), px(150.));
+    let page = pictures.page(window::pages::Page::Review, window::pictures::THUMB);
+    let mut frames = Vec::new();
+    for i in 0..FRAMES {
+        let seconds = light::TURN * i as f32 / FRAMES as f32;
+        let page = page.clone();
+        let image = studio.draw(canvas, move |_, cx| cx.new(|_| Work { seconds, page }))?;
+        frames.push(Frame {
+            picture: to_render(image),
+            time: format!("{:.1} s", seconds).into(),
+            said: None,
+        });
+    }
+    save(
+        studio,
+        &format!("motion-working-{tag}"),
+        vec![Strip {
+            title: "An agent reading a page, one turn of the light",
+            frames,
+        }],
+        canvas,
+        FRAMES,
+    )
+}

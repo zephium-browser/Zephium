@@ -1,0 +1,467 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    canvas, div, App, Bounds, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, Window,
+};
+
+use super::slide::{paint_groove, paint_slab, slide, Piece};
+use super::{held, Changed, Handler, Held, Pointer, Touch, Typed};
+use crate::glyph::{Glyph, Sign};
+use crate::material::{focus_ring, Edge, Lit, Reach, Relief};
+use crate::tokens::{line, radius, size, space, text, ActiveLook, DISABLED};
+
+/// One of a few options.
+#[derive(Clone)]
+pub struct Segment {
+    name: SharedString,
+    sign: Option<Sign>,
+}
+
+impl Segment {
+    pub fn new(name: impl Into<SharedString>) -> Self {
+        Self {
+            name: name.into(),
+            sign: None,
+        }
+    }
+    pub fn sign(mut self, sign: Sign) -> Self {
+        self.sign = Some(sign);
+        self
+    }
+}
+
+/// A choice between a few options in one groove. The chosen one is where the
+/// panel comes back up.
+#[derive(IntoElement)]
+pub struct Segmented {
+    id: ElementId,
+    name: SharedString,
+    segments: Vec<Segment>,
+    chosen: usize,
+    /// The option the gallery draws the pointer on.
+    over: Option<usize>,
+    held: Held,
+    change: Option<Changed<usize>>,
+}
+
+held!(Segmented);
+
+impl Segmented {
+    pub fn new(
+        id: impl Into<ElementId>,
+        name: impl Into<SharedString>,
+        segments: Vec<Segment>,
+        chosen: usize,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            segments,
+            chosen,
+            over: None,
+            held: Held::default(),
+            change: None,
+        }
+    }
+    pub fn over(mut self, option: usize) -> Self {
+        self.over = Some(option);
+        self
+    }
+    pub fn on_change(mut self, change: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.change = Some(Rc::new(change));
+        self
+    }
+}
+
+impl RenderOnce for Segmented {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let slab = window.use_keyed_state((self.id.clone(), "slab"), cx, |_, _| None);
+        let whole = Touch::new(&self.id, self.held, window, cx);
+        let places: Rc<Vec<Cell<Bounds<Pixels>>>> =
+            Rc::new(self.segments.iter().map(|_| Cell::default()).collect());
+        let chosen = self.chosen;
+        let inset = size::GROOVE_INSET;
+        let corner = radius::GROOVE;
+        let seen = places.clone();
+        let count = self.segments.len();
+        let held_pointer = self.held.pointer;
+        let groove = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                paint_groove(bounds, corner, look.fill.groove, &look, window);
+                let Some(place) = seen.get(chosen).map(Cell::get) else {
+                    return;
+                };
+                let left = place.left() - bounds.left();
+                let at = slide(&slab, left, place.size.width, window, cx);
+                let piece = Bounds::new(
+                    bounds.origin + gpui::point(at.left(), inset),
+                    gpui::size(at.width(), bounds.size.height - inset * 2.),
+                );
+                let pointer = held_pointer.unwrap_or_default();
+                let corner = radius::inner(corner, inset);
+                paint_slab(
+                    &Piece {
+                        groove: bounds,
+                        bounds: piece,
+                        corner,
+                        pointer,
+                        lean: at.lean(),
+                        index: None,
+                    },
+                    &look,
+                    window,
+                );
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let change = self.change.clone().filter(|_| !self.held.disabled);
+        let id = self.id.clone();
+        let parts = self.segments.into_iter().enumerate().map(|(i, segment)| {
+            let touch = Touch::new(
+                &ElementId::NamedInteger("segment".into(), i as u64),
+                Held {
+                    pointer: self.over.map(|over| {
+                        if over == i {
+                            Pointer::Over
+                        } else {
+                            Pointer::Away
+                        }
+                    }),
+                    ..Held::default()
+                },
+                window,
+                cx,
+            );
+            let here = i == chosen;
+            let words = if here {
+                look.ink.primary
+            } else if touch.pointer(cx) == Pointer::Away {
+                look.ink.secondary
+            } else {
+                look.ink.primary
+            };
+            let press = change
+                .clone()
+                .map(|change| -> Handler { Rc::new(move |window, cx| change(i, window, cx)) });
+            let places = places.clone();
+            let el = div()
+                .id(("segment", i))
+                .role(Role::Tab)
+                .aria_label(segment.name.clone())
+                .aria_selected(here)
+                .relative()
+                .flex()
+                .items_center()
+                .gap(space::S6)
+                .h(size::CONTROL_M - inset * 2.)
+                .pl(if segment.sign.is_some() {
+                    space::S8
+                } else {
+                    space::S12
+                })
+                .pr(space::S12)
+                .step(text::LABEL)
+                .text_color(words)
+                .whitespace_nowrap()
+                .child(
+                    canvas(move |bounds, _, _| places[i].set(bounds), |_, _, _, _| ())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
+                .when_some(segment.sign, |el, sign| {
+                    el.child(Glyph::new(sign).size(size::ICON_M).color(words))
+                })
+                .child(segment.name);
+            touch.wire(el, press)
+        });
+        let parts: Vec<_> = parts.collect();
+        let focus = whole.shows_focus(window);
+        let keys = self.change;
+        let el = div()
+            .id(id)
+            .role(Role::TabList)
+            .aria_label(self.name)
+            .relative()
+            .flex()
+            .flex_none()
+            .h(size::CONTROL_M)
+            .p(inset)
+            .when(self.held.disabled, |el| el.opacity(DISABLED))
+            .child(groove)
+            .children(parts)
+            .when(focus, |el| el.child(focus_ring(corner, &look)));
+        let el = whole.wire(el, None);
+        el.on_key_down(move |e, window, cx| {
+            let next = match e.keystroke.key.as_str() {
+                "left" => chosen.checked_sub(1),
+                "right" => Some(chosen + 1).filter(|n| *n < count),
+                _ => return,
+            };
+            cx.stop_propagation();
+            if let (Some(next), Some(change)) = (next, keys.as_ref()) {
+                change(next, window, cx);
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checked {
+    No,
+    Yes,
+    /// Some of what it stands for.
+    Partly,
+}
+
+/// A box to tick.
+#[derive(IntoElement)]
+pub struct Check {
+    id: ElementId,
+    name: SharedString,
+    checked: Checked,
+    words: bool,
+    held: Held,
+    change: Option<Changed<bool>>,
+}
+
+held!(Check);
+
+impl Check {
+    pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>, checked: Checked) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            checked,
+            words: true,
+            held: Held::default(),
+            change: None,
+        }
+    }
+    /// Only the box, where the words stand elsewhere in its row.
+    pub fn bare(mut self) -> Self {
+        self.words = false;
+        self
+    }
+    pub fn on_change(mut self, change: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.change = Some(Rc::new(change));
+        self
+    }
+}
+
+impl RenderOnce for Check {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let touch = Touch::new(&self.id, self.held, window, cx);
+        let pointer = touch.pointer(cx);
+        let on = self.checked != Checked::No;
+        let next = self.checked != Checked::Yes;
+        let press = self
+            .change
+            .map(|change| -> Handler { Rc::new(move |window, cx| change(next, window, cx)) });
+        let gain = if pointer == Pointer::Away {
+            1.
+        } else {
+            look.edge.hover_gain
+        };
+        let side = size::CONTROL_S - space::S8;
+        let el = div()
+            .id(self.id)
+            .role(Role::CheckBox)
+            .aria_label(self.name.clone())
+            .aria_toggled(match self.checked {
+                Checked::No => Toggled::False,
+                Checked::Yes => Toggled::True,
+                Checked::Partly => Toggled::Mixed,
+            })
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::S8)
+            .when(self.held.disabled, |el| el.opacity(DISABLED))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(side)
+                    .bg(match (on, pointer) {
+                        (true, Pointer::Down) => look.main.pressed,
+                        (true, _) => look.ink.primary,
+                        (false, _) => look.fill.paper,
+                    })
+                    .lit(
+                        radius::MARK,
+                        if on {
+                            look.main_edge()
+                        } else {
+                            Edge::closed(look.check_line(), line::EDGE).gain(gain)
+                        },
+                    )
+                    .when(on, |el| {
+                        el.child(
+                            Glyph::new(if self.checked == Checked::Partly {
+                                Sign::Minus
+                            } else {
+                                Sign::Tick
+                            })
+                            .size(size::MARK)
+                            .color(look.ink.on_ink),
+                        )
+                    })
+                    .when(touch.shows_focus(window), |el| {
+                        el.child(focus_ring(radius::MARK, &look))
+                    }),
+            )
+            .when(self.words, |el| {
+                el.child(
+                    div()
+                        .step(text::BODY)
+                        .text_color(look.ink.primary)
+                        .child(self.name),
+                )
+            });
+        touch.wire(el, press)
+    }
+}
+
+/// A small thing that stands for something: a filter, a source, what was
+/// added to a question.
+#[derive(IntoElement)]
+pub struct Chip {
+    id: ElementId,
+    name: SharedString,
+    sign: Option<Sign>,
+    picture: Option<gpui::AnyElement>,
+    count: Option<SharedString>,
+    on: bool,
+    removable: bool,
+    held: Held,
+    press: Option<Handler>,
+}
+
+held!(Chip);
+
+impl Chip {
+    pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            sign: None,
+            picture: None,
+            count: None,
+            on: false,
+            removable: false,
+            held: Held::default(),
+            press: None,
+        }
+    }
+    pub fn sign(mut self, sign: Sign) -> Self {
+        self.sign = Some(sign);
+        self
+    }
+    /// A site's own icon in place of ours.
+    pub fn picture(mut self, picture: impl IntoElement) -> Self {
+        self.picture = Some(picture.into_any_element());
+        self
+    }
+    pub fn count(mut self, count: impl Into<SharedString>) -> Self {
+        self.count = Some(count.into());
+        self
+    }
+    pub fn on(mut self, on: bool) -> Self {
+        self.on = on;
+        self
+    }
+    pub fn removable(mut self) -> Self {
+        self.removable = true;
+        self
+    }
+    pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.press = Some(Rc::new(press));
+        self
+    }
+}
+
+impl RenderOnce for Chip {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let touch = Touch::new(&self.id, self.held, window, cx);
+        let pointer = touch.pointer(cx);
+        let (tone, edge) = match pointer {
+            Pointer::Away if self.on => (
+                look.fill.hover,
+                look.edge(Relief::Raised, Reach::Control)
+                    .gain(look.edge.hover_gain),
+            ),
+            Pointer::Away => (
+                gpui::transparent_black(),
+                look.edge(Relief::Level, Reach::Control),
+            ),
+            Pointer::Over => (
+                look.fill.rest,
+                look.edge(Relief::Level, Reach::Control)
+                    .gain(look.edge.hover_gain),
+            ),
+            Pointer::Down => (look.fill.pressed, look.edge(Relief::Sunken, Reach::Control)),
+        };
+        let words = if self.on || pointer != Pointer::Away {
+            look.ink.primary
+        } else {
+            look.ink.secondary
+        };
+        let round = size::CONTROL_S / 2.;
+        let lead = self.sign.is_some() || self.picture.is_some();
+        let el = div()
+            .id(self.id)
+            .role(Role::Button)
+            .aria_label(self.name.clone())
+            .aria_selected(self.on)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::S6)
+            .h(size::CONTROL_S)
+            .pl(if lead { space::S6 } else { px_pad() })
+            .pr(if self.removable { space::S6 } else { px_pad() })
+            .bg(tone)
+            .step(text::SMALL)
+            .text_color(words)
+            .whitespace_nowrap()
+            .lit(round, edge)
+            .when(self.held.disabled, |el| el.opacity(DISABLED))
+            .when_some(self.sign, |el, sign| {
+                el.child(Glyph::new(sign).size(size::ICON_S).color(words))
+            })
+            .children(self.picture)
+            .child(self.name)
+            .when_some(self.count, |el, count| {
+                el.child(div().text_color(look.ink.tertiary).child(count))
+            })
+            .when(self.removable, |el| {
+                el.child(
+                    Glyph::new(Sign::Close)
+                        .size(size::DOT * 2.)
+                        .color(look.ink.tertiary),
+                )
+            })
+            .when(touch.shows_focus(window), |el| {
+                el.child(focus_ring(round, &look))
+            });
+        touch.wire(el, self.press)
+    }
+}
+
+fn px_pad() -> Pixels {
+    space::S8 + space::S2
+}
