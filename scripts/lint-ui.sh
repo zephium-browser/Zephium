@@ -8,7 +8,6 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from pathlib import Path
 import re
-import subprocess
 import sys
 
 # Match calls, including ones split across lines, without counting examples in
@@ -20,16 +19,13 @@ calls = re.compile(r"""
   | \b(?:hex|rgb|rgba|hsla|Duration\s*::\s*from_millis)\s*\([^()]*\)
   | \b(?:hex|rgb|rgba|hsla|Duration\s*::\s*from_millis)\s*\(
 """, re.X)
-scan = subprocess.run(["rg", "--no-config", "--files-with-matches", "--no-ignore",
-                       "-g", "*.rs", "-g", "!look.rs", "-g", "!{motion,platform,macos,windows}.rs",
-                       "-g", "!**/{motion,platform,macos,windows}/**",
-                       r"\b(hex|rgb|rgba|hsla|px|Duration)\b",
-                       "crates/zephium-shell/src/shell", "crates/zephium-ui/src"],
-                      stdout=subprocess.PIPE, text=True)
-if scan.returncode not in (0, 1):
-    sys.exit(scan.returncode)
+skip_dirs = {"motion", "platform", "macos", "windows"}
+files = [f for root in ("crates/zephium-shell/src/shell", "crates/zephium-ui/src")
+         for f in Path(root).rglob("*.rs")
+         if f.name != "look.rs" and f.stem not in skip_dirs
+         and not skip_dirs.intersection(f.relative_to(root).parts[:-1])]
 found = defaultdict(list)
-for path in sorted(map(Path, scan.stdout.splitlines())):
+for path in sorted(files):
     source = path.read_text(encoding="utf-8")
     code = tokens.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), source)
     skip = 0
