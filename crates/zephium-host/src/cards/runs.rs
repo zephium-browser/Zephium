@@ -134,7 +134,9 @@ impl Visible {
             .lock()
             .is_ok_and(|s| s.active && s.window.scope == Some(scope))
     }
-    fn page(&self, scope: Scope, card: CardId, changed: p::Revision) -> Option<Page> {
+    /// `changed: None` takes the card at any revision: a page the agent
+    /// opened retitles itself while it loads.
+    fn page(&self, scope: Scope, card: CardId, changed: Option<p::Revision>) -> Option<Page> {
         let s = self.0.lock().ok()?;
         if !s.active || s.window.scope != Some(scope) {
             return None;
@@ -143,7 +145,7 @@ impl Visible {
             .window
             .cards
             .iter()
-            .find(|(_, pair)| **pair == (card, changed))?;
+            .find(|(_, pair)| pair.0 == card && changed.is_none_or(|c| pair.1 == c))?;
         s.shown.get(id).copied()
     }
 }
@@ -161,6 +163,8 @@ impl From<Error> for StartError {
 
 pub enum Update {
     Found(CardId, usize),
+    /// The agent is waiting to read this page: it reads only what is on screen.
+    Show(CardId),
     Responding,
     Agent(Event),
     Workflow(workflows::Progress),
@@ -550,12 +554,12 @@ mod tests {
         });
         visible.active(true);
         let item = ItemId::generate();
-        let page = || visible.page(scope, card, 5);
+        let page = || visible.page(scope, card, Some(5));
         visible.present(4, item, 6, false);
         assert!(page().is_none());
         visible.present(4, item, 6, true);
         let presented = page().unwrap();
-        assert!(visible.page(scope, card, 7).is_none());
+        assert!(visible.page(scope, card, Some(7)).is_none());
         visible.touched(item);
         assert!(page().is_some_and(|p| p != presented));
         let touched = page();

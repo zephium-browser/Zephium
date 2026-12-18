@@ -32,7 +32,7 @@ fn project(block: &runs::Block, output: &runs::Output) -> Option<answer::Block> 
     use core::{Input, Output as O, Part as P};
     let part = match (&block.part, output) {
         (P::Text { text, sources }, _) => Part::Text {
-            text: text.clone().into(),
+            text: plain(text).into(),
             sources: sources.clone(),
         },
         (P::Excerpt { quote }, _) => Part::Excerpt {
@@ -153,6 +153,38 @@ fn project(block: &runs::Block, output: &runs::Output) -> Option<answer::Block> 
         _ => return None,
     };
     Some(answer::Block { id: block.id, part })
+}
+
+/// Model text is shown as written words: emphasis marks and inline source
+/// numbers are dropped, since the sources row carries the citations.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("**").or_else(|| rest.strip_prefix("__")) {
+            rest = after;
+            continue;
+        }
+        if c == '['
+            && let Some(end) = rest.find(']')
+            && end > 1
+            && rest[1..end]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b',' || b == b' ')
+        {
+            rest = &rest[end + 1..];
+            continue;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out.split(' ')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(" .", ".")
+        .replace(" ,", ",")
+        .replace(" ;", ";")
 }
 
 impl Shell {
@@ -288,6 +320,18 @@ impl Shell {
         match u {
             Update::Responding => {
                 self.agent_now(Now::Working("Preparing the next step".into()), w, cx)
+            }
+            Update::Show(id) => {
+                let card = self.local(id).and_then(|local| self.card(local));
+                if let Some(card) = card
+                    && self.place == Place::Canvas
+                {
+                    // Pages draw live only at a readable size, so frame it at one.
+                    let doc = self.board.borrow().doc_width;
+                    let width = f32::from(card.bounds.width).max(1.);
+                    let min = (board::READABLE * doc * 1.1 / width).min(1.);
+                    self.look_near(card.bounds.rect(), min, cx)
+                }
             }
             Update::Found(id, count) => {
                 if self.connected.agent.reading == Some(id) {

@@ -28,7 +28,13 @@ impl Checkpoints for Fixture {
 
 impl Host for Fixture {
     async fn read(&self, _: Key, mode: ReadMode, selection: Selection) -> Result<Reading> {
-        assert_eq!(mode, ReadMode::Workspace);
+        if mode == ReadMode::Public {
+            return Ok(Reading {
+                detail: None,
+                text: "Public notes".into(),
+                actions: vec![],
+            });
+        }
         if let Some(text) = selection.quote {
             return Ok(Reading {
                 detail: None,
@@ -583,4 +589,66 @@ async fn priority_changes_the_recommendation_only_with_matching_page_quotes() {
         }
     ));
     service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_page_the_run_opened_reads_after_it_moves_but_a_chosen_card_does_not() {
+    let (_dir, service, scope, request) = setup().await;
+    let product = service.product.clone();
+    let moved = |id: CardId| {
+        let product = product.clone();
+        async move {
+            let item = card(&product, scope, id).await.unwrap();
+            let revision = product.snapshot(scope).await.unwrap().revision;
+            let bounds = Bounds {
+                x: item.bounds.x + 400,
+                ..item.bounds
+            };
+            product
+                .submit(
+                    scope,
+                    revision,
+                    Intent::Place {
+                        card: id,
+                        bounds,
+                        by: PlacedBy::System,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    };
+    let mut chosen = service.start(scope, request.clone()).await.unwrap();
+    let selection = chosen.state.queue[0].clone();
+    moved(selection.card).await;
+    assert_eq!(chosen.read(selection).await, Err(Error::Invalid));
+    assert!(chosen.state.sources.is_empty());
+
+    let words = "Summarize https://example.org/notes".to_owned();
+    let mut run = service
+        .start(
+            scope,
+            Request {
+                words,
+                selected: vec![],
+                workspace: false,
+                workflows: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    run.execute(Tool::WebFetch {
+        url: "https://example.org/notes".into(),
+        parent: None,
+    })
+    .await
+    .unwrap();
+    let opened = run.state.queue[0].clone();
+    moved(opened.card).await;
+    run.read(opened.clone()).await.unwrap();
+    let now = card(&product, scope, opened.card).await.unwrap().changed;
+    assert!(now > opened.changed);
+    assert_eq!(run.state.sources.len(), 1);
+    assert_eq!(run.state.sources[0].changed, now);
+    product.close().await.unwrap();
 }

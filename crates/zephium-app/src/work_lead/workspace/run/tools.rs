@@ -8,20 +8,12 @@ use zephium_core::{
     },
 };
 
+const MAX_SEARCHES: usize = 3;
+
 impl<H: Host + Checkpoints> Run<H> {
-    pub(super) async fn read(&mut self, s: Selection) -> Result<()> {
+    pub(super) async fn read(&mut self, mut s: Selection) -> Result<()> {
         let key = self.key();
         let item = card(&self.product, key.scope(), s.card).await?;
-        require(self.state.admits(s.card) && item.changed == s.changed)?;
-        if let Some(selected) = self
-            .state
-            .request
-            .selected
-            .iter()
-            .find(|x| x.card == s.card)
-        {
-            require(selected.quote == s.quote && selected.changed == s.changed)?;
-        }
         let mode = if self
             .state
             .record
@@ -32,6 +24,22 @@ impl<H: Host + Checkpoints> Run<H> {
         } else {
             ReadMode::Workspace
         };
+        // A page this run opened changes as it loads and as its neighbours
+        // are placed; what it is stays the same. The person's own cards are
+        // read only at the revision they chose.
+        if mode == ReadMode::Public {
+            s.changed = item.changed;
+        }
+        require(self.state.admits(s.card) && item.changed == s.changed)?;
+        if let Some(selected) = self
+            .state
+            .request
+            .selected
+            .iter()
+            .find(|x| x.card == s.card)
+        {
+            require(selected.quote == s.quote && selected.changed == s.changed)?;
+        }
         let result = tokio::select! {
             biased;
             cmd=self.recv.recv()=>return self.command(cmd.ok_or(Error::Stale)?).await,
@@ -63,7 +71,14 @@ impl<H: Host + Checkpoints> Run<H> {
         } else {
             None
         };
-        require(card(&self.product, key.scope(), s.card).await?.changed == s.changed)?;
+        let after = card(&self.product, key.scope(), s.card).await?;
+        require(
+            after.kind == item.kind && (after.changed == s.changed || mode == ReadMode::Public),
+        )?;
+        let item = Card {
+            changed: after.changed,
+            ..item
+        };
         require(
             reading.actions.len() <= 16
                 && (reading.actions.is_empty() || page.is_some())
@@ -72,7 +87,15 @@ impl<H: Host + Checkpoints> Run<H> {
         let detail = reading
             .detail
             .filter(|d| page.is_some() && d.valid(&self.state.request.words));
-        let source = self.evidence(item, reading.text, page, detail)?;
+        let source = match self.evidence(item, reading.text, page, detail) {
+            // A full evidence budget ends reading, not the run: the model
+            // sees no room left and answers from what it has.
+            Err(Error::Capacity) => {
+                self.log(Activity::Refused);
+                return Ok(());
+            }
+            other => other?,
+        };
         self.actions = reading
             .actions
             .into_iter()
@@ -103,8 +126,8 @@ impl<H: Host + Checkpoints> Run<H> {
             .filter(|s| selected(s.card))
             .map(|s| s.text.len())
             .sum::<usize>();
-        if self.state.sources.len() >= 32
-            || bytes + text.len() > 96 * 1024
+        if self.state.sources.len() >= MAX_SOURCES
+            || bytes + text.len() > MAX_EVIDENCE
             || (selected(item.id) && selected_bytes + text.len() > MAX_CONTEXT_TOTAL_BYTES)
         {
             return Err(Error::Capacity);
@@ -330,8 +353,16 @@ impl<H: Host + Checkpoints> Run<H> {
                 self.queue(item);
             }
             Tool::WebSearch { query } => {
+                // Searching again and again is a loop, not research.
+                let searches = self
+                    .state
+                    .record
+                    .iter()
+                    .filter(|a| matches!(a, Activity::Search(_)))
+                    .count();
                 require(
-                    validate_public_search_query(&query).is_ok()
+                    searches < MAX_SEARCHES
+                        && validate_public_search_query(&query).is_ok()
                         && crate::work_agent::public_query_allowed(
                             &query,
                             &self.state.words(),
@@ -461,6 +492,19 @@ impl<H: Host + Checkpoints> Run<H> {
             }
             Tool::Publish { block } => self.publish(block).await?,
             Tool::Finish {} => {
+                // An answer from several pages is built, not only written.
+                let pages = self
+                    .state
+                    .sources
+                    .iter()
+                    .filter(|s| s.page.is_some())
+                    .count();
+                let built = self
+                    .answer()
+                    .blocks()
+                    .iter()
+                    .any(|b| !matches!(b.part, Part::Control { .. } | Part::Text { .. }));
+                require(pages < 2 || built)?;
                 require(
                     self.answer()
                         .blocks()

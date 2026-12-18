@@ -27,7 +27,18 @@ pub(super) struct State {
     revision: Revision,
 }
 
+pub(super) const MAX_SOURCES: usize = 32;
+pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
+
 impl State {
+    /// Sources and bytes of evidence the run can still take in.
+    pub(super) fn room(&self) -> (usize, usize) {
+        let bytes = self.sources.iter().map(|s| s.text.len()).sum::<usize>();
+        (
+            MAX_SOURCES.saturating_sub(self.sources.len()),
+            MAX_EVIDENCE.saturating_sub(bytes),
+        )
+    }
     pub fn words(&self) -> String {
         let mut words = self.request.words.clone();
         for change in &self.corrections {
@@ -59,7 +70,7 @@ impl State {
                 && self.plan.iter().all(|s| safe(s, 80))
                 && self.record.len() <= 256
                 && self.corrections.len() <= 16
-                && self.sources.len() <= 32
+                && self.sources.len() <= MAX_SOURCES
                 && self.queue.len() <= MAX_CONTEXT_ITEMS
                 && self.learned.len() <= 16
                 && self.corrections.iter().all(|c| safe(c, 2048)),
@@ -764,7 +775,7 @@ impl<H: Host + Checkpoints> Run<H> {
         let request = model::request(&self.state, model, outline, Value::Array(actions))?;
         self.save().await?;
         let responding = || self.host.responding();
-        let (usage, tool) = tokio::select! {
+        let (usage, tools) = tokio::select! {
             biased;
             cmd=self.recv.recv()=>return self.command(cmd.ok_or(Error::Stale)?).await,
             reply=model::turn(model,request, &responding)=>reply?,
@@ -775,8 +786,17 @@ impl<H: Host + Checkpoints> Run<H> {
             return self.command(cmd).await;
         }
         self.budget()?;
-        let result = match tool {
-            Ok(tool) => self.execute(tool).await,
+        let result = match tools {
+            Ok(tools) => {
+                let mut result = Ok(());
+                for tool in tools {
+                    if self.state.status.closed() || self.pending.is_some() || result.is_err() {
+                        break;
+                    }
+                    result = self.execute(tool).await;
+                }
+                result
+            }
             Err(e) => Err(e),
         };
         match result {
