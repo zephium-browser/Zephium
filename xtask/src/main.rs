@@ -12,6 +12,7 @@ mod blocker_prune;
 mod blocker_seed;
 mod bundle_cli;
 mod foreground_rendering_boundary;
+mod layers;
 mod macos_imports;
 mod macos_process_family;
 mod map_bench;
@@ -84,6 +85,13 @@ fn main() {
             check_engine_floors(strict_flag(&arguments[1..], "check-engine-floors"))
         }
         Some("check-release-engine-security") => check_release_engine_security(),
+        Some("check-layers") => check_layers(),
+        Some("sizes") => {
+            if let Err(error) = layers::sizes() {
+                eprintln!("Cannot report crate sizes: {error}");
+                exit(1);
+            }
+        }
         Some("check-agentic-probe-boundary") => check_agentic_probe_boundary(),
         Some("check-agent-model-catalog-boundary") => check_agent_model_catalog_boundary(),
         Some("check-page-assist-boundary") => check_page_assist_boundary(),
@@ -162,7 +170,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci|bundle-cli [--target T] [--release]|check-cli-bundle PATH|webext-suite [--only NAME,...] [--soak]|blocker-bench --zephium PATH [--browsers LIST] [--runs N] [--only SITES] [--settle-ms N] [--youtube|--startup N] [--label NAME] [--compare RESULTS]|map-bench <record|replay|report> ...|map <query> --site HOST [--site HOST] [--private]|check-macos-imports <binary>|check-engine-floors [--strict]|check-release-engine-security|check-release-assets <directory> <tag> <owner/repo>|check-agentic-probe-boundary|check-advisory-exceptions [--strict]|check-security-fork-locks|check-native-adapter-locks|check-blocker-security-fork|measure-macos-process-family --bundle-id ID --duration-seconds N [--interval-millis N] [--label LABEL]|serve-password-manager-webauthn-qa [--port PORT]|check-blocker-seed|materialize-blocker-seed-webkit --output PATH|{UPDATE_BLOCKER_SEED_USAGE}|blocker-prune <materialize|notify|hosts|build> ...|check-webview2-floor [--strict]>"
+                "usage: cargo xtask <ci|bundle-cli [--target T] [--release]|check-cli-bundle PATH|webext-suite [--only NAME,...] [--soak]|blocker-bench --zephium PATH [--browsers LIST] [--runs N] [--only SITES] [--settle-ms N] [--youtube|--startup N] [--label NAME] [--compare RESULTS]|map-bench <record|replay|report> ...|map <query> --site HOST [--site HOST] [--private]|check-macos-imports <binary>|check-engine-floors [--strict]|check-release-engine-security|check-release-assets <directory> <tag> <owner/repo>|check-layers|sizes|check-agentic-probe-boundary|check-advisory-exceptions [--strict]|check-security-fork-locks|check-native-adapter-locks|check-blocker-security-fork|measure-macos-process-family --bundle-id ID --duration-seconds N [--interval-millis N] [--label LABEL]|serve-password-manager-webauthn-qa [--port PORT]|check-blocker-seed|materialize-blocker-seed-webkit --output PATH|{UPDATE_BLOCKER_SEED_USAGE}|blocker-prune <materialize|notify|hosts|build> ...|check-webview2-floor [--strict]>"
             );
             exit(2);
         }
@@ -554,7 +562,15 @@ fn check_release_engine_security() {
     }
 }
 
+fn check_layers() {
+    if let Err(error) = layers::check() {
+        eprintln!("Layer check failed:\n{error}");
+        exit(1);
+    }
+}
+
 fn ci() {
+    check_layers();
     check_agentic_probe_boundary();
     check_agent_model_catalog_boundary();
     check_page_assist_boundary();

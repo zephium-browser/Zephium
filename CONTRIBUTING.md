@@ -82,6 +82,23 @@ Windows logging tests and the macOS WebKit blocker probes.
 
 ### Policy and nightly checks
 
+Run `cargo xtask check-layers` before changing crate boundaries. The fast
+policy job checks direct dependencies on all targets, including optional and
+build dependencies. It reports development edges separately and applies the
+same rules. Add new workspace members to [the table](xtask/layers.toml)
+with a rank and the lower crates they may use. Prefix test-only grants with
+`dev:`. See [the architecture](docs/architecture.md#1-the-shape).
+
+Each line in [the exception list](xtask/layer-exceptions.txt) gives the
+dependency kind, both package names and the move that removes it. Delete the
+line with the dependency. Local checks compare with HEAD and CI compares
+with the first parent. Adding or swapping exceptions fails the check.
+
+`cargo xtask sizes` counts physical Rust lines per crate, including tests,
+excluding build output and nested packages. Nightly shows signed growth
+since [the baseline](xtask/sizes.toml), counting new crates from zero.
+Watch `zephium-host` as owners move into it. Growth never fails the job.
+
 CI checks the shipping dependency graphs for both targets and runs
 `cargo deny --locked check` across the workspace. Fetch the locked workspace
 and standalone vendor graphs before `cargo xtask check-security-fork-locks`.

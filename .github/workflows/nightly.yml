@@ -63,6 +63,17 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: shell-${{ matrix.check }}
+      - name: Report Rust lines and growth by crate
+        if: matrix.check == 'tests' && runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          cargo run --locked -p xtask -- sizes > "$RUNNER_TEMP/sizes.txt"
+          {
+            echo '### Workspace sizes'
+            echo '```'
+            cat "$RUNNER_TEMP/sizes.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Run every workspace test including doctests
         if: matrix.check == 'tests'
         run: |
