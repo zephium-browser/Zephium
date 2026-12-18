@@ -1,4 +1,5 @@
-//! The visual language: every colour, size and curve the interface uses, defined once.
+//! The visual language of `docs/design.md`: type, geometry, colour and depth,
+//! defined once. Motion lives in [`crate::motion`].
 
 use std::time::Duration;
 
@@ -11,59 +12,103 @@ pub enum Appearance {
     Dark,
 }
 
-/// Colours by role. Depth comes from tone, hairlines and soft shadow.
-#[derive(Clone, Copy, Debug)]
-pub struct Palette {
-    /// The sidebar where the system material is not available.
+/// Text and glyph colours, strongest first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextColors {
+    pub primary: Hsla,
+    pub secondary: Hsla,
+    pub tertiary: Hsla,
+    pub quaternary: Hsla,
+    /// Text on the accent or a status fill.
+    pub on_accent: Hsla,
+}
+
+/// What things stand on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surfaces {
+    /// Panes, cards, sheets: where content is read.
+    pub content: Hsla,
+    /// The sidebar without its material, headers and bars.
     pub chrome: Hsla,
-    /// A faint tone laid over the system material so the sidebar keeps our
-    /// character on any wallpaper.
-    pub material_tint: Hsla,
-    /// The workspace ground the canvas is drawn on.
-    pub ground: Hsla,
-    /// Faint marks on the ground (the dot grid).
-    pub ground_mark: Hsla,
-    /// Cards and panels resting on the ground.
-    pub surface: Hsla,
-    /// Menus, popovers, the open field and dialogs above everything else.
-    pub raised: Hsla,
-    /// Wells inside a surface: inputs, code, empty slots.
-    pub sunken: Hsla,
-    /// A group's tray on the canvas.
-    pub tray: Hsla,
-    /// Light catching the top edge of a raised surface.
-    pub sheen: Hsla,
+    /// The workspace ground cards rest on.
+    pub canvas: Hsla,
+    /// Menus, popovers and the opened field, above everything else.
+    pub overlay: Hsla,
+}
 
-    pub ink: Hsla,
-    pub ink_soft: Hsla,
-    pub ink_faint: Hsla,
-    /// Text and icons on `solid`.
-    pub on_solid: Hsla,
-    /// The strongest fill: primary buttons.
-    pub solid: Hsla,
-
-    pub line: Hsla,
-    pub line_strong: Hsla,
-
+/// Fills of controls and quiet wells, translucent so they read on any surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Controls {
+    pub fill: Hsla,
     pub hover: Hsla,
-    pub press: Hsla,
-    pub selected: Hsla,
+    pub pressed: Hsla,
+    /// The edge of a text input or a check box.
+    pub border: Hsla,
+}
 
-    pub accent: Hsla,
-    pub accent_soft: Hsla,
-    pub accent_ink: Hsla,
-    /// The second stop of the living gradient an agent at work carries.
-    pub alive: Hsla,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Selection {
+    /// Selected while the list does not have the keyboard.
+    pub inactive: Hsla,
+    /// Selected where the keyboard is: the system's selected-content colour.
+    pub active: Hsla,
+}
 
+/// Colour that carries a state. Never decoration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Status {
     pub positive: Hsla,
     pub warning: Hsla,
     pub danger: Hsla,
-    pub danger_soft: Hsla,
-    pub warning_soft: Hsla,
-    pub positive_soft: Hsla,
+    pub positive_tint: Hsla,
+    pub warning_tint: Hsla,
+    pub danger_tint: Hsla,
+}
 
+/// Colours by role.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palette {
+    pub text: TextColors,
+    pub surface: Surfaces,
+    pub separator: Hsla,
+    pub control: Controls,
+    pub selection: Selection,
+    /// The system accent: progress, the default action, the chosen option.
+    pub accent: Hsla,
+    /// A faint wash of the accent behind a chosen chip.
+    pub accent_tint: Hsla,
+    /// The keyboard focus ring.
+    pub focus: Hsla,
+    pub link: Hsla,
+    pub status: Status,
     pub shadow: Hsla,
     pub scrim: Hsla,
+}
+
+/// The colours the platform decides for one appearance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SystemColors {
+    pub accent: Hsla,
+    pub selection: Hsla,
+    pub focus: Hsla,
+}
+
+impl SystemColors {
+    /// What a Mac shows with the blue accent, for when the platform says nothing.
+    pub fn fallback(appearance: Appearance) -> Self {
+        match appearance {
+            Appearance::Light => Self {
+                accent: hex(0x007aff),
+                selection: hex(0x0064e1),
+                focus: hexa(0x007aff, 0.5),
+            },
+            Appearance::Dark => Self {
+                accent: hex(0x0a84ff),
+                selection: hex(0x0058d0),
+                focus: hexa(0x0a84ff, 0.5),
+            },
+        }
+    }
 }
 
 fn hex(value: u32) -> Hsla {
@@ -80,85 +125,108 @@ fn hexa(value: u32, alpha: f32) -> Hsla {
     hex(value).opacity(alpha)
 }
 
+fn black(alpha: f32) -> Hsla {
+    hexa(0x000000, alpha)
+}
+
+fn white(alpha: f32) -> Hsla {
+    hexa(0xffffff, alpha)
+}
+
 impl Palette {
-    pub fn light() -> Self {
-        let ink = 0x1d1d1f;
-        let accent = 0x2f6bf0;
+    pub fn light(system: Option<SystemColors>) -> Self {
+        let s = system.unwrap_or(SystemColors::fallback(Appearance::Light));
         Self {
-            chrome: hex(0xebebea),
-            material_tint: hexa(0xf6f6f4, 0.42),
-            ground: hex(0xf7f7f6),
-            ground_mark: hexa(ink, 0.085),
-            surface: hex(0xffffff),
-            raised: hex(0xffffff),
-            sunken: hex(0xf2f2f1),
-            tray: hexa(ink, 0.03),
-            sheen: hexa(0xffffff, 0.9),
-            ink: hex(ink),
-            ink_soft: hex(0x66666b),
-            ink_faint: hex(0x98989d),
-            on_solid: hex(0xfbfbfa),
-            solid: hex(0x1d1d1f),
-            line: hexa(ink, 0.08),
-            line_strong: hexa(ink, 0.14),
-            hover: hexa(ink, 0.045),
-            press: hexa(ink, 0.085),
-            selected: hexa(ink, 0.075),
-            accent: hex(accent),
-            accent_soft: hexa(accent, 0.1),
-            accent_ink: hex(0x2457d1),
-            alive: hex(0x8b5cf6),
-            positive: hex(0x1f8a50),
-            warning: hex(0xb46a00),
-            danger: hex(0xd23a2f),
-            danger_soft: hexa(0xd23a2f, 0.09),
-            warning_soft: hexa(0xc77c02, 0.12),
-            positive_soft: hexa(0x1f8a50, 0.1),
-            shadow: hex(0x15151a),
-            scrim: hexa(0x1d1d1f, 0.24),
+            text: TextColors {
+                primary: black(0.85),
+                secondary: black(0.5),
+                tertiary: black(0.26),
+                quaternary: black(0.1),
+                on_accent: hex(0xffffff),
+            },
+            surface: Surfaces {
+                content: hex(0xffffff),
+                chrome: hex(0xf5f5f5),
+                canvas: hex(0xf5f5f5),
+                overlay: hex(0xffffff),
+            },
+            separator: black(0.1),
+            control: Controls {
+                fill: black(0.07),
+                hover: black(0.1),
+                pressed: black(0.13),
+                border: black(0.15),
+            },
+            selection: Selection {
+                // #DCDCDC over white, kept translucent for the sidebar material.
+                inactive: black(0.137),
+                active: s.selection,
+            },
+            accent: s.accent,
+            accent_tint: s.accent.opacity(0.12),
+            focus: s.focus,
+            link: hex(0x0068da),
+            status: Status {
+                positive: hex(0x248a3d),
+                warning: hex(0xc93400),
+                danger: hex(0xd70015),
+                positive_tint: hexa(0x248a3d, 0.12),
+                warning_tint: hexa(0xc93400, 0.12),
+                danger_tint: hexa(0xd70015, 0.1),
+            },
+            shadow: hex(0x000000),
+            scrim: black(0.2),
         }
     }
 
-    pub fn dark() -> Self {
-        let accent = 0x5e8bff;
+    pub fn dark(system: Option<SystemColors>) -> Self {
+        let s = system.unwrap_or(SystemColors::fallback(Appearance::Dark));
         Self {
-            chrome: hex(0x1f1f21),
-            material_tint: hexa(0x161618, 0.4),
-            ground: hex(0x19191b),
-            ground_mark: hexa(0xffffff, 0.075),
-            surface: hex(0x252527),
-            raised: hex(0x2c2c2f),
-            sunken: hex(0x141415),
-            tray: hexa(0xffffff, 0.028),
-            sheen: hexa(0xffffff, 0.07),
-            ink: hex(0xf0f0f1),
-            ink_soft: hex(0xa3a3a8),
-            ink_faint: hex(0x6f6f75),
-            on_solid: hex(0x1d1d1f),
-            solid: hex(0xf0f0f1),
-            line: hexa(0xffffff, 0.075),
-            line_strong: hexa(0xffffff, 0.13),
-            hover: hexa(0xffffff, 0.055),
-            press: hexa(0xffffff, 0.095),
-            selected: hexa(0xffffff, 0.085),
-            accent: hex(accent),
-            accent_soft: hexa(accent, 0.16),
-            accent_ink: hex(0x9cb6ff),
-            alive: hex(0xb18cff),
-            positive: hex(0x4cc283),
-            warning: hex(0xe6a940),
-            danger: hex(0xf2685e),
-            danger_soft: hexa(0xf2685e, 0.14),
-            warning_soft: hexa(0xe6a940, 0.14),
-            positive_soft: hexa(0x4cc283, 0.14),
+            text: TextColors {
+                primary: white(0.85),
+                secondary: white(0.55),
+                tertiary: white(0.25),
+                quaternary: white(0.1),
+                on_accent: hex(0xffffff),
+            },
+            surface: Surfaces {
+                content: hex(0x1e1e1e),
+                chrome: hex(0x252525),
+                canvas: hex(0x141414),
+                overlay: hex(0x2a2a2a),
+            },
+            separator: white(0.12),
+            control: Controls {
+                fill: white(0.08),
+                hover: white(0.11),
+                pressed: white(0.15),
+                border: white(0.15),
+            },
+            selection: Selection {
+                // #464646 over #1E1E1E.
+                inactive: white(0.178),
+                active: s.selection,
+            },
+            accent: s.accent,
+            accent_tint: s.accent.opacity(0.2),
+            focus: s.focus,
+            link: hex(0x419cff),
+            status: Status {
+                positive: hex(0x30d158),
+                warning: hex(0xff9f0a),
+                danger: hex(0xff453a),
+                positive_tint: hexa(0x30d158, 0.16),
+                warning_tint: hexa(0xff9f0a, 0.16),
+                danger_tint: hexa(0xff453a, 0.16),
+            },
             shadow: hex(0x000000),
-            scrim: hexa(0x000000, 0.48),
+            scrim: black(0.45),
         }
     }
 }
 
-/// One step of the type scale.
-#[derive(Clone, Copy, Debug)]
+/// One step of the type ramp: size and line height in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextStep {
     pub size: Pixels,
     pub line: Pixels,
@@ -171,8 +239,8 @@ const fn step(size: f32, line: f32) -> TextStep {
     }
 }
 
-/// Type scale on the system's own interface face: SF Pro on macOS, Segoe UI
-/// Variable on Windows.
+/// The type ramp on the system's own face: SF Pro on macOS, Segoe UI
+/// Variable on Windows. Measured from `NSFont.preferredFont`, macOS 27.2.1.
 pub mod text {
     use std::sync::OnceLock;
 
@@ -212,272 +280,137 @@ pub mod text {
         }
     }
 
-    /// Counts, timestamps, keys, the smallest labels.
-    pub const MICRO: TextStep = step(11., 14.);
-    /// Secondary lines, metadata, section headers.
-    pub const SMALL: TextStep = step(12., 16.);
-    /// Controls, rows, menus: the interface's own voice.
-    pub const UI: TextStep = step(13., 18.);
-    /// Reading text inside cards and answers.
-    pub const BODY: TextStep = step(14., 21.);
-    /// The field's typed text and card titles at full size.
-    pub const LEAD: TextStep = step(15., 20.);
-    /// Panel and sheet titles.
-    pub const TITLE: TextStep = step(17., 22.);
-    /// An answer's or empty workspace's heading.
-    pub const HEADLINE: TextStep = step(22., 28.);
-    /// The largest words on a screen.
-    pub const DISPLAY: TextStep = step(28., 34.);
+    /// The largest words on a screen: a workspace's or a map's heading.
+    pub const LARGE_TITLE: TextStep = step(26., 32.);
+    /// Page and answer titles.
+    pub const TITLE1: TextStep = step(22., 26.);
+    /// Section titles in an answer.
+    pub const TITLE2: TextStep = step(17., 22.);
+    /// Card titles, sheet titles, the field's typed text.
+    pub const TITLE3: TextStep = step(15., 20.);
+    /// All interface text: rows, menus, buttons.
+    pub const BODY: TextStep = step(13., 16.);
+    /// Supporting text under a row or a title.
+    pub const CALLOUT: TextStep = step(12., 15.);
+    /// Section headers (Semibold), help tags, counts.
+    pub const SUBHEAD: TextStep = step(11., 14.);
+    /// Timestamps and key hints, the smallest text.
+    pub const FOOTNOTE: TextStep = step(10., 13.);
+    /// Long answer prose only.
+    pub const READING: TextStep = step(14., 21.);
 }
 
-/// A 4 px rhythm.
+/// Spacing, named by its value in points. The steps are 4 to 24; 2 and 6
+/// are for insets inside controls, 32 and 48 between large regions.
 pub mod space {
     use gpui::{px, Pixels};
-    pub const S1: Pixels = px(2.);
-    pub const S2: Pixels = px(4.);
-    pub const S3: Pixels = px(6.);
-    pub const S4: Pixels = px(8.);
-    pub const S5: Pixels = px(12.);
-    pub const S6: Pixels = px(16.);
-    pub const S7: Pixels = px(20.);
-    pub const S8: Pixels = px(24.);
-    pub const S9: Pixels = px(32.);
-    pub const S10: Pixels = px(48.);
+    pub const S2: Pixels = px(2.);
+    pub const S4: Pixels = px(4.);
+    pub const S6: Pixels = px(6.);
+    pub const S8: Pixels = px(8.);
+    pub const S12: Pixels = px(12.);
+    pub const S16: Pixels = px(16.);
+    pub const S20: Pixels = px(20.);
+    pub const S24: Pixels = px(24.);
+    pub const S32: Pixels = px(32.);
+    pub const S48: Pixels = px(48.);
 }
 
-/// Corner radii. A shape inside another uses the outer radius minus the gap
-/// between them, so the curves run parallel.
+/// Corner radii from a base of 8. A shape inset inside another uses
+/// [`inset_radius`] so both corners share a centre.
 pub mod radius {
     use gpui::{px, Pixels};
-    pub const XS: Pixels = px(4.);
-    pub const SM: Pixels = px(6.);
-    pub const MD: Pixels = px(8.);
-    pub const LG: Pixels = px(12.);
-    pub const XL: Pixels = px(16.);
-    /// Sheets, the field's opened panel, dialogs.
-    pub const PANEL: Pixels = px(20.);
-    pub const FULL: Pixels = px(999.);
+    pub const BASE: Pixels = px(8.);
+    /// Check boxes, key caps, the smallest marks.
+    pub const SMALL: Pixels = px(4.);
+    /// Inputs, small buttons, rows (base × 0.75).
+    pub const CONTROL: Pixels = px(6.);
+    /// Buttons (base).
+    pub const BUTTON: Pixels = px(8.);
+    /// Menus, popovers, inset groups (base × 1.25).
+    pub const PANEL: Pixels = px(10.);
+    /// Cards, sheets and other window-like surfaces (base × 1.5).
+    pub const WINDOW: Pixels = px(12.);
+    /// Fully round ends.
+    pub const CAPSULE: Pixels = px(999.);
 
-    /// The radius of a shape inset by `gap` inside one with radius `outer`.
-    pub fn inner(outer: Pixels, gap: Pixels) -> Pixels {
-        (outer - gap).max(px(2.))
+    /// The radius of a shape inset by `inset` inside one with radius `outer`.
+    pub fn inset_radius(outer: Pixels, inset: Pixels) -> Pixels {
+        (outer - inset).max(px(2.))
     }
 }
 
 /// Lines between and around things.
 pub mod line {
     use gpui::{px, Pixels};
-    /// Separators and card edges. One device pixel on a Retina display.
+    /// Separators and overlay edges: one device pixel on a Retina display.
     pub const HAIRLINE: Pixels = px(0.5);
     /// Edges that must hold on any display.
     pub const EDGE: Pixels = px(1.);
-    /// The keyboard focus ring and selection.
+    /// The keyboard focus ring and selection edges.
     pub const RING: Pixels = px(2.);
+    /// The gap between a control and its focus ring.
+    pub const RING_OFFSET: Pixels = px(2.);
 }
 
-/// Control and layout sizes.
+/// Geometry measured from AppKit, macOS 27.2.1.
 pub mod size {
     use gpui::{px, Pixels};
-    pub const CONTROL_SM: Pixels = px(24.);
-    pub const CONTROL: Pixels = px(28.);
-    pub const CONTROL_LG: Pixels = px(36.);
-    /// A row in a list, a menu or the sidebar.
-    pub const ROW: Pixels = px(28.);
-    pub const ICON_SM: Pixels = px(14.);
+    pub const CONTROL_SMALL: Pixels = px(20.);
+    pub const CONTROL: Pixels = px(24.);
+    pub const CONTROL_LARGE: Pixels = px(28.);
+    /// A toolbar button as drawn, and the area that takes the pointer.
+    pub const TOOLBAR: Pixels = px(28.);
+    pub const TOOLBAR_HIT: Pixels = px(36.);
+    pub const MENU_ROW: Pixels = px(24.);
+    /// Space above the first and below the last menu row.
+    pub const MENU_CHROME: Pixels = px(5.);
+    pub const MENU_SEPARATOR: Pixels = px(11.);
+    pub const SIDEBAR_ROW: Pixels = px(28.);
+    pub const SIDEBAR_INDENT: Pixels = px(16.);
+    /// How far a sidebar selection sits in from the sidebar's edges.
+    pub const SELECTION_INSET: Pixels = px(6.);
+    pub const ICON_SMALL: Pixels = px(14.);
     pub const ICON: Pixels = px(16.);
-    pub const ICON_LG: Pixels = px(20.);
+    pub const ICON_LARGE: Pixels = px(20.);
     pub const SIDEBAR: Pixels = px(240.);
-    /// The band at the top of the window: traffic lights, the field at rest,
-    /// the open card's controls.
-    pub const TOP: Pixels = px(44.);
-    /// Height of the field at rest, hanging from the top edge.
-    pub const FIELD: Pixels = px(34.);
+    pub const INSPECTOR: Pixels = px(280.);
+    pub const INSPECTOR_MIN: Pixels = px(240.);
+    /// The window's top band with a toolbar.
+    pub const HEADER: Pixels = px(52.);
 }
 
-/// Motion. Things that move use springs and keep their velocity when
-/// retargeted; things that appear fade. Nothing bounces. With reduced motion
-/// every movement is a cut and live indicators hold still.
-pub mod motion {
-    use std::time::{Duration, Instant};
-
-    pub const QUICK: Duration = Duration::from_millis(120);
-    pub const STEADY: Duration = Duration::from_millis(200);
-    pub const GENTLE: Duration = Duration::from_millis(320);
-    /// The camera flying between places on the canvas.
-    pub const TRAVEL: Duration = Duration::from_millis(460);
-    /// One breath of a live agent indicator.
-    pub const BREATH: Duration = Duration::from_millis(1800);
-
-    /// Ease-out used for everything that arrives.
-    pub fn arrive(t: f32) -> f32 {
-        1. - (1. - t).powi(3)
-    }
-
-    /// Ease-in-out for things that move between two places.
-    pub fn travel(t: f32) -> f32 {
-        if t < 0.5 {
-            4. * t * t * t
-        } else {
-            1. - (-2. * t + 2.).powi(3) / 2.
-        }
-    }
-
-    /// Stiffness and damping of a spring.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    pub struct Tension {
-        pub stiffness: f32,
-        pub damping: f32,
-    }
-
-    /// Panels opening and closing, the sidebar, the field: responsive, settles
-    /// in about a quarter of a second with no overshoot.
-    pub const SNAPPY: Tension = Tension {
-        stiffness: 520.,
-        damping: 46.,
-    };
-    /// Larger moves such as a card filling the window.
-    pub const SMOOTH: Tension = Tension {
-        stiffness: 300.,
-        damping: 35.,
-    };
-
-    #[derive(Clone, Copy, Debug)]
-    pub struct Spring {
-        value: f32,
-        velocity: f32,
-        target: f32,
-        tension: Tension,
-        last: Option<Instant>,
-    }
-
-    impl Spring {
-        pub fn new(value: f32) -> Self {
-            Self::with(value, SNAPPY)
-        }
-
-        pub fn with(value: f32, tension: Tension) -> Self {
-            Self {
-                value,
-                velocity: 0.,
-                target: value,
-                tension,
-                last: None,
-            }
-        }
-
-        pub fn value(&self) -> f32 {
-            self.value
-        }
-
-        pub fn target(&self) -> f32 {
-            self.target
-        }
-
-        /// Moves toward `target`, keeping the current velocity. With reduced
-        /// motion it is there at once.
-        pub fn set(&mut self, target: f32, reduce: bool) {
-            if reduce {
-                self.jump(target);
-                return;
-            }
-            if target != self.target || self.moving() {
-                self.target = target;
-                self.last.get_or_insert_with(Instant::now);
-            }
-        }
-
-        pub fn jump(&mut self, value: f32) {
-            self.value = value;
-            self.target = value;
-            self.velocity = 0.;
-            self.last = None;
-        }
-
-        pub fn moving(&self) -> bool {
-            self.last.is_some()
-        }
-
-        /// Advances to now. Returns whether it is still moving.
-        pub fn step(&mut self) -> bool {
-            let Some(last) = self.last else {
-                return false;
-            };
-            let now = Instant::now();
-            let mut left = now.duration_since(last).as_secs_f32().min(1. / 20.);
-            self.last = Some(now);
-            let Tension { stiffness, damping } = self.tension;
-            while left > 0. {
-                let dt = left.min(1. / 240.);
-                left -= dt;
-                let force = -stiffness * (self.value - self.target) - damping * self.velocity;
-                self.velocity += force * dt;
-                self.value += self.velocity * dt;
-            }
-            let span = 1f32.max(self.target.abs());
-            if (self.value - self.target).abs() < 0.0005 * span
-                && self.velocity.abs() < 0.005 * span
-            {
-                self.jump(self.target);
-                return false;
-            }
-            true
-        }
-    }
-
-    /// A short eased fade from 0 to 1 that starts when asked.
-    #[derive(Clone, Copy, Debug, Default)]
-    pub struct Fade {
-        start: Option<Instant>,
-        duration: Duration,
-    }
-
-    impl Fade {
-        pub fn start(duration: Duration) -> Self {
-            Self {
-                start: Some(Instant::now()),
-                duration,
-            }
-        }
-
-        pub fn done() -> Self {
-            Self::default()
-        }
-
-        /// Progress from 0 to 1, eased out, and whether it still runs.
-        pub fn progress(&self) -> (f32, bool) {
-            let Some(start) = self.start else {
-                return (1., false);
-            };
-            if self.duration.is_zero() {
-                return (1., false);
-            }
-            let t = (start.elapsed().as_secs_f32() / self.duration.as_secs_f32()).min(1.);
-            (arrive(t), t < 1.)
-        }
-    }
-}
-
-/// How far a surface sits above the ground.
+/// How far a surface stands above what is under it. Only real overlays cast
+/// a shadow; everything else rests flat on a hairline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Elevation {
-    /// Flat on the ground: hairline only.
     Flat,
-    /// A card resting on the canvas.
-    Rest,
-    /// A card being hovered or dragged, the field at rest.
-    Lifted,
-    /// Menus, popovers, tooltips, the opened field.
-    Float,
-    /// Dialogs.
-    Modal,
+    /// The knob of a switch or slider, the chosen segment: a contact shadow.
+    Control,
+    /// Menus, popovers, help tags, the opened field, a card being dragged.
+    Popover,
+    /// Sheets and alerts.
+    Sheet,
+    /// A panel that floats like a window of its own.
+    Window,
 }
 
-/// The active look: appearance, palette and motion preference.
-#[derive(Clone, Copy, Debug)]
+/// What the platform says about the person's settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Platform {
+    pub light: Option<SystemColors>,
+    pub dark: Option<SystemColors>,
+    pub reduce_motion: bool,
+    pub reduce_transparency: bool,
+}
+
+/// The active look: appearance, palette and the person's preferences.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     pub appearance: Appearance,
     pub palette: Palette,
     pub reduce_motion: bool,
+    pub reduce_transparency: bool,
     /// The sidebar stands on the system's material, so it draws no ground.
     pub material: bool,
 }
@@ -486,13 +419,18 @@ impl Global for Look {}
 
 impl Look {
     pub fn new(appearance: Appearance) -> Self {
+        Self::with(appearance, &Platform::default())
+    }
+
+    pub fn with(appearance: Appearance, platform: &Platform) -> Self {
         Self {
             appearance,
             palette: match appearance {
-                Appearance::Light => Palette::light(),
-                Appearance::Dark => Palette::dark(),
+                Appearance::Light => Palette::light(platform.light),
+                Appearance::Dark => Palette::dark(platform.dark),
             },
-            reduce_motion: false,
+            reduce_motion: platform.reduce_motion,
+            reduce_transparency: platform.reduce_transparency,
             material: false,
         }
     }
@@ -510,73 +448,54 @@ impl Look {
         }
     }
 
-    /// What the sidebar paints under its content.
+    /// What the sidebar paints under its content: nothing over the material,
+    /// the chrome colour where there is none or transparency is reduced.
     pub fn sidebar(&self) -> Hsla {
-        if self.material {
-            self.palette.material_tint
+        if self.material && !self.reduce_transparency {
+            gpui::transparent_black()
         } else {
-            self.palette.chrome
+            self.palette.surface.chrome
         }
     }
 
-    /// The edge of a raised surface: a hairline that holds on both grounds.
+    /// The edge of an overlay or a resting card.
     pub fn edge(&self) -> Hsla {
-        if self.is_dark() {
-            self.palette.line_strong
-        } else {
-            self.palette.line
-        }
+        self.palette.separator
     }
 
-    /// Layered shadows for an elevation: a tight contact shadow and a soft
-    /// ambient one, plus the inner top sheen.
-    pub fn depth(&self, elevation: Elevation) -> Vec<BoxShadow> {
-        let p = &self.palette;
-        let k = if self.is_dark() { 3. } else { 1. };
-        let s = |y: f32, blur: f32, spread: f32, a: f32| BoxShadow {
-            color: p.shadow.opacity((a * k).min(0.6)),
-            offset: point(px(0.), px(y)),
-            blur_radius: px(blur),
-            spread_radius: px(spread),
-            inset: false,
-        };
-        let sheen = BoxShadow {
-            color: p.sheen,
-            offset: point(px(0.), px(0.5)),
-            blur_radius: px(0.),
-            spread_radius: px(0.),
-            inset: true,
-        };
-        let mut layers = match elevation {
-            Elevation::Flat => vec![],
-            Elevation::Rest => vec![s(0.5, 1., 0., 0.05), s(2., 8., -2., 0.05)],
-            Elevation::Lifted => vec![s(1., 2., 0., 0.05), s(8., 20., -6., 0.1)],
-            Elevation::Float => vec![
-                s(0.5, 1., 0., 0.05),
-                s(4., 10., -2., 0.06),
-                s(16., 36., -10., 0.14),
-            ],
-            Elevation::Modal => vec![
-                s(1., 2., 0., 0.06),
-                s(8., 20., -4., 0.08),
-                s(28., 64., -16., 0.2),
-            ],
-        };
-        if elevation != Elevation::Flat {
-            layers.push(sheen);
-        }
-        layers
-    }
-
-    /// The keyboard focus ring: the accent, just outside the control.
+    /// The keyboard focus ring for a part that can only restyle itself, as a
+    /// state style: it hugs the shape. Parts that can hold a child use
+    /// `style::focus_ring`, which stands off the shape.
     pub fn focus_ring(&self) -> Vec<BoxShadow> {
         vec![BoxShadow {
-            color: self.palette.accent.opacity(0.55),
+            color: self.palette.focus,
             offset: point(px(0.), px(0.)),
             blur_radius: px(0.),
-            spread_radius: px(3.),
+            spread_radius: line::RING + px(1.),
             inset: false,
         }]
+    }
+
+    /// The shadow of an elevation. Values from `docs/design.md`.
+    pub fn depth(&self, elevation: Elevation) -> Vec<BoxShadow> {
+        let dark = self.is_dark();
+        let shadow = |y: f32, blur: f32, light: f32, dark_alpha: f32| BoxShadow {
+            color: self
+                .palette
+                .shadow
+                .opacity(if dark { dark_alpha } else { light }),
+            offset: point(px(0.), px(y)),
+            blur_radius: px(blur),
+            spread_radius: px(0.),
+            inset: false,
+        };
+        match elevation {
+            Elevation::Flat => vec![],
+            Elevation::Control => vec![shadow(0.5, 1.5, 0.16, 0.4)],
+            Elevation::Popover => vec![shadow(4., 16., 0.18, 0.38)],
+            Elevation::Sheet => vec![shadow(8., 28., 0.22, 0.44)],
+            Elevation::Window => vec![shadow(12., 40., 0.24, 0.48)],
+        }
     }
 }
 

@@ -296,7 +296,6 @@ pub struct Shell {
     look: Look,
     /// The window's size at the last frame, in logical pixels.
     size: (f32, f32),
-    started: std::time::Instant,
     asking: Vec<ask::Asking>,
     outside: std::collections::VecDeque<(u64, zephium_host::cards::outside::Permission)>,
     /// Search results pulled out as cards: result to card.
@@ -472,7 +471,6 @@ impl Shell {
                 let s = window.viewport_size();
                 (f32::from(s.width), f32::from(s.height))
             },
-            started: std::time::Instant::now(),
             asking: Vec::new(),
             outside: Default::default(),
             pulled: HashMap::new(),
@@ -514,6 +512,10 @@ impl Shell {
     }
 
     /// The look changed: light, dark or reduced motion.
+    pub fn look(&self) -> Look {
+        self.look
+    }
+
     pub fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
         self.look = look;
         {
@@ -946,8 +948,8 @@ impl Shell {
         };
         let p = self.look.palette;
         let tray = paint::mix(
-            p.ground,
-            p.ink,
+            p.surface.canvas,
+            p.text.primary,
             if self.look.is_dark() { 0.035 } else { 0.055 },
         );
         let runs = self.run_cards();
@@ -977,7 +979,7 @@ impl Shell {
                     rect,
                     color: tray,
                     radius: 22.,
-                    label: (i == 0 && !name.is_empty()).then(|| (name.clone(), p.ink_soft)),
+                    label: (i == 0 && !name.is_empty()).then(|| (name.clone(), p.text.secondary)),
                 });
             }
         }
@@ -2276,13 +2278,13 @@ fn canvas_style(look: &Look) -> Style {
     let p = look.palette;
     Style {
         label: "Canvas".into(),
-        ground: p.ground,
-        grid: Some(p.ground_mark),
-        connection: p.line_strong,
+        ground: p.surface.canvas,
+        grid: Some(p.text.quaternary),
+        connection: p.control.border,
         selection: p.accent,
         radius: board::RADIUS,
         text_size: 14.,
-        travel: look.duration(zephium_ui::motion::TRAVEL),
+        travel: look.duration(zephium_ui::motion::settle_time(zephium_ui::motion::PANE)),
     }
 }
 

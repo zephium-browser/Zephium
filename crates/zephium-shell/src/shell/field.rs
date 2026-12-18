@@ -9,13 +9,12 @@ use gpui::{
     Window,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use zephium_ui::activity::{AgentState, StateDot};
+use zephium_ui::activity::{AgentState, StateMark};
 use zephium_ui::look::{radius, size, space, text, Elevation};
 use zephium_ui::style::TextStyled;
 use zephium_ui::{Glyph, Icon, IconName, Keys};
 
 use super::search::Mode;
-use super::status::RunLine;
 use super::{Place, SearchAsked, Shell};
 use crate::model::{CardId, CardKind, Origin, ResourceId, WorkspaceId};
 
@@ -281,9 +280,9 @@ impl Shell {
                         );
                         let agent = Row {
                             pick: Pick::Agent(words.to_owned()),
-                            glyph: IconName::Bot.into(),
+                            glyph: IconName::Task.into(),
                             title: words.to_owned().into(),
-                            detail: "Ask Zephium".into(),
+                            detail: "Agent".into(),
                         };
                         if agent_first {
                             rows.insert(0, agent)
@@ -630,13 +629,6 @@ impl Shell {
         // what it waits for, or why it stopped. A run that stopped to ask the
         // person holds still and turns warm.
         let line = (!over_page && !focused).then(|| self.run_line()).flatten();
-        let working = line.as_ref().is_some_and(RunLine::live);
-        // One clock for everything that lives while an agent works.
-        let beat = if working && !look.reduce_motion && window.is_window_active() {
-            Some(self.started.elapsed().as_secs_f32())
-        } else {
-            None
-        };
 
         // Width: compact at rest, wider open, never under the window's buttons.
         // Room for the page tools, or for the corner that stands in for a
@@ -675,61 +667,65 @@ impl Shell {
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::S4)
+            .gap(space::S8)
             .h(px(FIELD_H))
             .pl(px(14.))
-            .pr(space::S4)
+            .pr(space::S8)
             .map(|el| {
                 if let Some((glyph, host, rest)) = address {
                     el.justify_center()
                         .cursor_text()
-                        .child(glyph.render(px(15.), p.ink_soft))
+                        .child(glyph.render(px(15.), p.text.secondary))
                         .child(
                             div()
                                 .flex()
                                 .min_w_0()
-                                .text_step(text::UI)
-                                .child(div().flex_none().text_color(p.ink).medium().child(host))
+                                .text_step(text::BODY)
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(p.text.primary)
+                                        .medium()
+                                        .child(host),
+                                )
                                 .child(
                                     div()
                                         .min_w_0()
                                         .one_line()
-                                        .text_color(p.ink_faint)
+                                        .text_color(p.text.tertiary)
                                         .child(rest),
                                 ),
                         )
                 } else if let Some(line) = &line {
-                    el.children(self.run_bar(line, beat, cx))
+                    el.children(self.run_bar(line, cx))
                 } else {
                     el.child(
                         Icon::new(if agent_first {
-                            IconName::Sparkles
+                            IconName::Task
                         } else {
                             IconName::Search
                         })
                         .size(size::ICON)
-                        .color(if agent_first {
-                            p.alive
-                        } else if focused {
-                            p.ink_soft
+                        .color(if focused {
+                            p.text.secondary
                         } else {
-                            p.ink_faint
+                            p.text.tertiary
                         }),
                     )
                     .child(
-                        div().flex_1().min_w_0().text_color(p.ink).child(
+                        div().flex_1().min_w_0().text_color(p.text.primary).child(
                             Input::new(&self.field.input)
                                 .appearance(false)
                                 .px_0()
                                 .py_0()
                                 .h(px(22.))
-                                .text_size(text::LEAD.size),
+                                .text_size(text::TITLE3.size),
                         ),
                     )
                     .when(!focused && !empty, |el| {
                         el.child(
                             zephium_ui::Button::icon("field-clear", IconName::Cancel, "Clear")
-                                .size(zephium_ui::ButtonSize::Small)
+                                .size(zephium_ui::ButtonSize::Regular)
                                 .on_click({
                                     let shell = cx.entity().downgrade();
                                     move |window, cx| {
@@ -760,7 +756,7 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::S1)
+                    .gap(space::S2)
                     .children(Mode::ALL.iter().map(|m| {
                         let on = *m == now;
                         let m = *m;
@@ -769,17 +765,22 @@ impl Shell {
                             .role(gpui::Role::RadioButton)
                             .aria_label(SharedString::from(m.name()))
                             .aria_selected(on)
-                            .h(size::CONTROL_SM)
-                            .px(space::S4)
+                            .h(size::CONTROL)
+                            .px(space::S8)
                             .flex()
                             .items_center()
-                            .rounded(radius::SM)
-                            .text_step(text::SMALL)
+                            .rounded(radius::CONTROL)
+                            .text_step(text::CALLOUT)
                             .cursor_pointer()
-                            .when(on, |el| el.bg(p.selected).text_color(p.ink).medium())
+                            .when(on, |el| {
+                                el.bg(p.selection.inactive)
+                                    .text_color(p.text.primary)
+                                    .medium()
+                            })
                             .when(!on, |el| {
-                                el.text_color(p.ink_faint)
-                                    .hover(move |s| s.bg(p.hover).text_color(p.ink_soft))
+                                el.text_color(p.text.tertiary).hover(move |s| {
+                                    s.bg(p.control.fill).text_color(p.text.secondary)
+                                })
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -793,33 +794,32 @@ impl Shell {
                             .child(m.name())
                     }))
             });
-            let side = |id: &'static str, icon: IconName, name: &'static str, on: bool, agent| {
+            let side = |id: &'static str, name: &'static str, on: bool, agent| {
                 div()
                     .id(id)
                     .role(gpui::Role::RadioButton)
                     .aria_label(name)
                     .aria_selected(on)
-                    .h(size::CONTROL_SM)
-                    .px(space::S4)
+                    .h(size::CONTROL_SMALL)
+                    .px(px(10.))
                     .flex()
                     .items_center()
-                    .gap(space::S3)
-                    .rounded(radius::SM)
-                    .text_step(text::SMALL)
-                    .medium()
+                    .rounded(radius::inset_radius(radius::BUTTON, space::S2))
+                    .text_step(text::CALLOUT)
+                    .when(on, |el| el.medium())
                     .cursor_pointer()
                     .map(|el| {
                         if on {
                             el.bg(if dark {
-                                p.surface.blend(p.hover)
+                                gpui::white().opacity(0.2)
                             } else {
-                                p.surface
+                                p.surface.content
                             })
-                            .shadow(look.depth(Elevation::Rest))
-                            .text_color(p.ink)
+                            .shadow(look.depth(Elevation::Control))
+                            .text_color(p.text.primary)
                         } else {
-                            el.text_color(p.ink_soft)
-                                .hover(move |s| s.text_color(p.ink))
+                            el.text_color(p.text.secondary)
+                                .hover(move |s| s.text_color(p.text.primary))
                         }
                     })
                     .on_mouse_down(
@@ -830,50 +830,25 @@ impl Shell {
                             this.suggest(cx);
                         }),
                     )
-                    .child(Icon::new(icon).size(size::ICON_SM).color(if on {
-                        if agent {
-                            p.alive
-                        } else {
-                            p.accent
-                        }
-                    } else {
-                        p.ink_faint
-                    }))
                     .child(name)
             };
             div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(space::S5)
+                .gap(space::S12)
                 .h(px(SWITCH_H))
-                .px(space::S4)
+                .px(space::S8)
                 .child(
                     div()
                         .flex_none()
                         .flex()
-                        .p(space::S1)
-                        .gap(space::S1)
-                        .rounded(radius::MD)
-                        .bg(if dark {
-                            p.sunken
-                        } else {
-                            p.press.opacity(0.75)
-                        })
-                        .child(side(
-                            "as-search",
-                            IconName::Search,
-                            "Search",
-                            !agent_first,
-                            false,
-                        ))
-                        .child(side(
-                            "as-agent",
-                            IconName::Sparkles,
-                            "Agent",
-                            agent_first,
-                            true,
-                        )),
+                        .p(space::S2)
+                        .gap(space::S2)
+                        .rounded(radius::BUTTON)
+                        .bg(p.control.fill)
+                        .child(side("as-search", "Search", !agent_first, false))
+                        .child(side("as-agent", "Agent", agent_first, true)),
                 )
                 .when(!agent_first, |el| el.children(modes))
                 .when(agent_first, |el| {
@@ -881,8 +856,8 @@ impl Shell {
                         div()
                             .min_w_0()
                             .one_line()
-                            .text_step(text::SMALL)
-                            .text_color(p.ink_faint)
+                            .text_step(text::CALLOUT)
+                            .text_color(p.text.tertiary)
                             .child("Works in this workspace. Asks before anything it cannot undo."),
                     )
                 })
@@ -896,16 +871,11 @@ impl Shell {
                 .flex_none()
                 .flex_col()
                 .gap(px(ROW_GAP))
-                .px(space::S3)
+                .px(space::S6)
                 .py(px(ROWS_PAD))
                 .children(self.field.rows.iter().enumerate().map(|(i, row)| {
                     let lit = i == self.field.highlight;
                     let pick = row.pick.clone();
-                    let kind = match row.pick {
-                        Pick::Agent(_) => Tile::Agent,
-                        Pick::Search { .. } => Tile::Search,
-                        _ => Tile::Plain,
-                    };
                     div()
                         .id(("pick", i))
                         .role(gpui::Role::ListBoxOption)
@@ -913,12 +883,12 @@ impl Shell {
                         .aria_selected(lit)
                         .flex()
                         .items_center()
-                        .gap(space::S4)
+                        .gap(space::S8)
                         .h(px(ROW_H))
-                        .px(space::S3)
+                        .px(space::S6)
                         .rounded(px(10.))
-                        .when(lit, |el| el.bg(p.selected))
-                        .when(!lit, |el| el.hover(move |s| s.bg(p.hover)))
+                        .when(lit, |el| el.bg(p.selection.inactive))
+                        .when(!lit, |el| el.hover(move |s| s.bg(p.control.fill)))
                         .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
@@ -927,22 +897,26 @@ impl Shell {
                                 this.pick(pick.clone(), window, cx);
                             }),
                         )
-                        .child(row_tile(row.glyph.clone(), kind, &look))
+                        .child(row_tile(row.glyph.clone(), &look))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .one_line()
-                                .text_step(text::UI)
-                                .text_color(p.ink)
+                                .text_step(text::BODY)
+                                .text_color(p.text.primary)
                                 .when(lit, |el| el.medium())
                                 .child(row.title.clone()),
                         )
                         .child(
                             div()
                                 .flex_none()
-                                .text_step(text::SMALL)
-                                .text_color(if lit { p.ink_soft } else { p.ink_faint })
+                                .text_step(text::CALLOUT)
+                                .text_color(if lit {
+                                    p.text.secondary
+                                } else {
+                                    p.text.tertiary
+                                })
                                 .child(match (&search_detail, i) {
                                     (Some(d), 0) => d.clone(),
                                     _ => row.detail.clone(),
@@ -972,7 +946,7 @@ impl Shell {
             div()
                 .flex()
                 .items_center()
-                .gap(space::S2)
+                .gap(space::S4)
                 .child(Keys(k.into()))
                 .child(what)
         };
@@ -992,14 +966,14 @@ impl Shell {
                 .h(px(FOOT_H))
                 .px(px(16.))
                 .border_t_1()
-                .border_color(p.line)
-                .text_step(text::MICRO)
-                .text_color(p.ink_faint)
+                .border_color(p.separator)
+                .text_step(text::SUBHEAD)
+                .text_color(p.text.tertiary)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::S5)
+                        .gap(space::S12)
                         .child(hint("↵", open_word))
                         .child(hint("↑↓", "Move")),
                 )
@@ -1007,7 +981,7 @@ impl Shell {
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::S5)
+                        .gap(space::S12)
                         .when(can_ask, |el| el.child(hint("Tab", "Search or agent")))
                         .child(hint("Esc", "Close")),
                 )
@@ -1030,7 +1004,7 @@ impl Shell {
             + run_h
             + if footer.is_some() { FOOT_H } else { 0. };
         self.field_h.set(total, look.reduce_motion);
-        if self.field_h.step() || beat.is_some() {
+        if self.field_h.step(cx.background_executor().now()) {
             window.request_animation_frame();
         }
         let height = self.field_h.value().max(FIELD_H);
@@ -1041,16 +1015,18 @@ impl Shell {
             0.
         };
 
-        let fill = if dark { p.raised } else { p.surface };
-        let edge = if dark {
-            p.line_strong
+        let fill = if dark {
+            p.surface.overlay
         } else {
-            p.ink.opacity(0.09)
+            p.surface.content
+        };
+        let edge = if dark {
+            p.control.border
+        } else {
+            p.text.primary.opacity(0.09)
         };
         let lifted = focused || opened || self.field_h.moving();
         let quiet = over_page && !lifted;
-        let sweep = beat.map(|t| (t / 1.6).fract());
-        let (accent, alive) = (p.accent, p.alive);
         let shape = gpui::canvas(
             |_, _, _| {},
             move |b, _, window, _| {
@@ -1060,9 +1036,9 @@ impl Shell {
                     gpui::size(b.size.width, b.size.height + px(radius)),
                 );
                 let depth = if lifted {
-                    look.depth(Elevation::Float)
+                    look.depth(Elevation::Popover)
                 } else if quiet {
-                    look.depth(Elevation::Rest)
+                    look.depth(Elevation::Flat)
                 } else {
                     rest_depth(&look)
                 };
@@ -1072,30 +1048,6 @@ impl Shell {
                 }
                 if let Some(path) = notch(b, radius, true) {
                     window.paint_path(path, edge);
-                }
-                // While an agent works, light runs along the foot of the field.
-                if let Some(phase) = sweep {
-                    let bottom = b.origin.y + b.size.height - px(1.5);
-                    let left = b.origin.x + px(radius);
-                    let span = b.size.width - px(radius * 2.);
-                    let seg = span * 0.42;
-                    let at = left - seg + (span + seg) * phase;
-                    let line =
-                        gpui::Bounds::new(gpui::point(left, bottom), gpui::size(span, px(1.5)));
-                    window.with_content_mask(Some(gpui::ContentMask { bounds: line }), |window| {
-                        window.paint_quad(gpui::quad(
-                            gpui::Bounds::new(gpui::point(at, bottom), gpui::size(seg, px(1.5))),
-                            px(0.75),
-                            gpui::linear_gradient(
-                                90.,
-                                gpui::linear_color_stop(accent.opacity(0.), 0.),
-                                gpui::linear_color_stop(alive, 1.),
-                            ),
-                            px(0.),
-                            gpui::transparent_black(),
-                            Default::default(),
-                        ));
-                    });
                 }
             },
         )
@@ -1111,7 +1063,7 @@ impl Shell {
             .flex_none()
             .opacity(shown)
             .when(opened, |el| {
-                el.child(div().mx(px(14.)).h(px(1.)).bg(p.line))
+                el.child(div().mx(px(14.)).h(px(1.)).bg(p.separator))
             })
             .children(switch)
             .children(rows)
@@ -1206,19 +1158,19 @@ impl Shell {
             div()
                 .flex()
                 .items_baseline()
-                .gap(space::S3)
-                .mb(space::S4)
+                .gap(space::S6)
+                .mb(space::S8)
                 .child(
                     div()
-                        .text_step(text::SMALL)
+                        .text_step(text::CALLOUT)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.ink_soft)
+                        .text_color(p.text.secondary)
                         .child(label),
                 )
                 .children(count.map(|n| {
                     div()
-                        .text_step(text::SMALL)
-                        .text_color(p.ink_faint)
+                        .text_step(text::CALLOUT)
+                        .text_color(p.text.tertiary)
                         .child(n.to_string())
                 }))
         };
@@ -1229,18 +1181,18 @@ impl Shell {
             .w(px(col))
             .child(
                 div()
-                    .text_size(text::DISPLAY.size)
-                    .line_height(text::DISPLAY.line)
+                    .text_size(text::LARGE_TITLE.size)
+                    .line_height(text::LARGE_TITLE.line)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.ink)
+                    .text_color(p.text.primary)
                     .one_line()
                     .child(title),
             )
             .child(
                 div()
-                    .mt(space::S3)
-                    .text_step(text::BODY)
-                    .text_color(p.ink_soft)
+                    .mt(space::S6)
+                    .text_step(text::READING)
+                    .text_color(p.text.secondary)
                     .child(subtitle),
             );
 
@@ -1264,11 +1216,15 @@ impl Shell {
                             div()
                                 .flex()
                                 .flex_col()
-                                .rounded(radius::LG)
-                                .bg(if look.is_dark() { p.surface } else { p.raised })
+                                .rounded(radius::PANEL)
+                                .bg(if look.is_dark() {
+                                    p.surface.content
+                                } else {
+                                    p.surface.overlay
+                                })
                                 .border_1()
-                                .border_color(p.line)
-                                .shadow(look.depth(Elevation::Rest))
+                                .border_color(p.separator)
+                                .shadow(look.depth(Elevation::Flat))
                                 .overflow_hidden()
                                 .children(waiting.into_iter().take(4).enumerate().map(
                                     |(k, (i, t))| {
@@ -1280,13 +1236,15 @@ impl Shell {
                                             .aria_label(t.title.clone())
                                             .flex()
                                             .items_center()
-                                            .gap(space::S5)
+                                            .gap(space::S12)
                                             .h(px(52.))
-                                            .px(space::S6)
-                                            .when(k > 0, |el| el.border_t_1().border_color(p.line))
+                                            .px(space::S16)
+                                            .when(k > 0, |el| {
+                                                el.border_t_1().border_color(p.separator)
+                                            })
                                             .cursor_pointer()
-                                            .when(lit(i), |el| el.bg(p.selected))
-                                            .hover(move |s| s.bg(p.hover))
+                                            .when(lit(i), |el| el.bg(p.selection.inactive))
+                                            .hover(move |s| s.bg(p.control.fill))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.field.tile = None;
                                                 this.place_intent(
@@ -1295,10 +1253,10 @@ impl Shell {
                                                     cx,
                                                 );
                                             }))
-                                            .child(StateDot::new(if failed {
+                                            .child(StateMark::new(if failed {
                                                 AgentState::Failed
                                             } else {
-                                                AgentState::NeedsYou
+                                                AgentState::Waiting
                                             }))
                                             .child(
                                                 div()
@@ -1309,16 +1267,16 @@ impl Shell {
                                                     .child(
                                                         div()
                                                             .one_line()
-                                                            .text_step(text::UI)
+                                                            .text_step(text::BODY)
                                                             .medium()
-                                                            .text_color(p.ink)
+                                                            .text_color(p.text.primary)
                                                             .child(t.title.clone()),
                                                     )
                                                     .child(
                                                         div()
                                                             .one_line()
-                                                            .text_step(text::SMALL)
-                                                            .text_color(p.ink_soft)
+                                                            .text_step(text::CALLOUT)
+                                                            .text_color(p.text.secondary)
                                                             .child(t.detail.clone()),
                                                     ),
                                             )
@@ -1327,14 +1285,14 @@ impl Shell {
                                                     .flex_none()
                                                     .max_w(px(180.))
                                                     .one_line()
-                                                    .text_step(text::SMALL)
-                                                    .text_color(p.ink_faint)
+                                                    .text_step(text::CALLOUT)
+                                                    .text_color(p.text.tertiary)
                                                     .child(name)
                                             }))
                                             .child(
                                                 Icon::new(IconName::ArrowRight)
                                                     .size(px(14.))
-                                                    .color(p.ink_faint),
+                                                    .color(p.text.tertiary),
                                             )
                                     },
                                 )),
@@ -1378,15 +1336,11 @@ impl Shell {
                         .flex()
                         .gap(px(gap))
                         .children(starts.into_iter().map(|(i, start)| {
-                            let (icon, tone, kind) = match start.kind {
-                                StartKind::Ask => {
-                                    (IconName::Sparkles, Tile::Agent, "Ask the agent")
-                                }
-                                StartKind::Search => {
-                                    (IconName::Search, Tile::Search, "Search the web")
-                                }
-                                StartKind::Open => (IconName::Globe, Tile::Plain, "Open the site"),
-                                StartKind::Note => (IconName::Note, Tile::Plain, "Write a note"),
+                            let (icon, kind) = match start.kind {
+                                StartKind::Ask => (IconName::Task, "Agent"),
+                                StartKind::Search => (IconName::Search, "Search the web"),
+                                StartKind::Open => (IconName::Globe, "Open the site"),
+                                StartKind::Note => (IconName::Note, "Write a note"),
                             };
                             let on = lit(i);
                             let text = start.text.clone();
@@ -1400,18 +1354,22 @@ impl Shell {
                                 .flex()
                                 .flex_col()
                                 .justify_between()
-                                .rounded(radius::XL)
-                                .bg(if look.is_dark() { p.surface } else { p.raised })
-                                .border_1()
-                                .border_color(p.line)
-                                .shadow(look.depth(if on {
-                                    Elevation::Lifted
+                                .rounded(radius::WINDOW)
+                                .bg(if look.is_dark() {
+                                    p.surface.content
                                 } else {
-                                    Elevation::Rest
+                                    p.surface.overlay
+                                })
+                                .border_1()
+                                .border_color(p.separator)
+                                .shadow(look.depth(if on {
+                                    Elevation::Popover
+                                } else {
+                                    Elevation::Flat
                                 }))
                                 .when(on, |el| el.shadow(look.focus_ring()))
                                 .cursor_pointer()
-                                .hover(move |s| s.border_color(p.line_strong))
+                                .hover(move |s| s.border_color(p.control.border))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.field.tile = None;
                                     this.take_start(&start, window, cx);
@@ -1420,21 +1378,21 @@ impl Shell {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(space::S3)
-                                        .child(row_tile(icon.into(), tone, &look))
+                                        .gap(space::S6)
+                                        .child(row_tile(icon.into(), &look))
                                         .child(
                                             div()
-                                                .text_step(text::SMALL)
-                                                .text_color(p.ink_faint)
+                                                .text_step(text::CALLOUT)
+                                                .text_color(p.text.tertiary)
                                                 .child(kind),
                                         ),
                                 )
                                 .child(
                                     div().h(px(38.)).flex().items_end().child(
                                         div()
-                                            .text_step(text::UI)
+                                            .text_step(text::BODY)
                                             .medium()
-                                            .text_color(p.ink)
+                                            .text_color(p.text.primary)
                                             .line_clamp(2)
                                             .child(text),
                                     ),
@@ -1448,7 +1406,7 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::S3)
+                    .gap(space::S6)
                     .child(Keys(k))
                     .child(what)
             };
@@ -1457,9 +1415,9 @@ impl Shell {
                     .mt(px(32.))
                     .flex()
                     .flex_wrap()
-                    .gap(space::S7)
-                    .text_step(text::SMALL)
-                    .text_color(p.ink_faint)
+                    .gap(space::S20)
+                    .text_step(text::CALLOUT)
+                    .text_color(p.text.tertiary)
                     .child(keys_line(super::side::keys("L"), "Search, open or ask"))
                     .child(keys_line(
                         super::side::keys("\\"),
@@ -1668,78 +1626,38 @@ fn rest_depth(look: &zephium_ui::Look) -> Vec<gpui::BoxShadow> {
     ]
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Tile {
-    Agent,
-    Search,
-    Plain,
-}
-
-/// A suggestion's mark on a small tile that says what kind of thing it is.
-fn row_tile(glyph: Glyph, kind: Tile, look: &zephium_ui::Look) -> AnyElement {
+/// A suggestion's mark on a small quiet tile: the site's picture, or a
+/// glyph in the secondary tone.
+fn row_tile(glyph: Glyph, look: &zephium_ui::Look) -> AnyElement {
     let p = look.palette;
-    let dark = look.is_dark();
     let tile = div()
         .flex_none()
         .size(px(26.))
-        .rounded(px(7.))
+        .rounded(radius::CONTROL)
         .flex()
         .items_center()
         .justify_center();
-    match (kind, glyph) {
-        (_, Glyph::Image(image)) => tile
-            .bg(if dark { p.ink.opacity(0.08) } else { p.surface })
+    match glyph {
+        Glyph::Image(image) => tile
+            .bg(if look.is_dark() {
+                p.control.fill
+            } else {
+                p.surface.content
+            })
             .border_1()
-            .border_color(p.line)
-            .child(Glyph::Image(image).render(px(16.), p.ink))
+            .border_color(p.separator)
+            .child(Glyph::Image(image).render(px(16.), p.text.primary))
             .into_any_element(),
-        (Tile::Agent, glyph) => tile
-            .bg(gpui::linear_gradient(
-                135.,
-                gpui::linear_color_stop(p.accent, 0.),
-                gpui::linear_color_stop(p.alive, 1.),
-            ))
-            .child(glyph.render(px(14.), gpui::white()))
-            .into_any_element(),
-        (Tile::Search, glyph) => tile
-            .bg(p.accent_soft)
-            .child(glyph.render(px(14.), p.accent_ink))
-            .into_any_element(),
-        (Tile::Plain, glyph) => tile
-            .bg(if dark { p.ink.opacity(0.07) } else { p.sunken })
-            .child(glyph.render(px(14.), p.ink_soft))
+        glyph => tile
+            .bg(p.control.fill)
+            .child(glyph.render(px(14.), p.text.secondary))
             .into_any_element(),
     }
 }
 
-/// An agent at work, as one mark: a point of the living colour inside a
-/// ring that breathes. Still under reduced motion.
-pub(super) fn working_mark(
-    look: &zephium_ui::Look,
-    beat: Option<f32>,
-    waiting: bool,
-) -> AnyElement {
-    let p = look.palette;
-    if waiting {
-        return div()
-            .flex_none()
-            .size(px(18.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .size(px(16.))
-                    .rounded_full()
-                    .bg(p.warning_soft)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(div().size(px(8.)).rounded_full().bg(p.warning)),
-            )
-            .into_any_element();
-    }
-    let t = beat.map_or(0.5, |t| (t * std::f32::consts::TAU / 1.8).sin() * 0.5 + 0.5);
+/// A run's mark in the field: the spinner while it works, the waiting
+/// dot while it asks.
+pub(super) fn working_mark(waiting: bool) -> AnyElement {
     div()
         .flex_none()
         .size(px(18.))
@@ -1747,18 +1665,12 @@ pub(super) fn working_mark(
         .items_center()
         .justify_center()
         .child(
-            div()
-                .size(px(12. + 6. * t))
-                .rounded_full()
-                .bg(p.alive.opacity(0.10 + 0.12 * (1. - t)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(div().size(px(8.)).rounded_full().bg(gpui::linear_gradient(
-                    135.,
-                    gpui::linear_color_stop(p.accent, 0.),
-                    gpui::linear_color_stop(p.alive, 1.),
-                ))),
+            StateMark::new(if waiting {
+                AgentState::Waiting
+            } else {
+                AgentState::Working
+            })
+            .size(size::ICON_SMALL),
         )
         .into_any_element()
 }
@@ -1806,19 +1718,23 @@ impl Shell {
                 .w(px(tile_w))
                 .flex()
                 .flex_col()
-                .rounded(radius::XL)
-                .bg(if look.is_dark() { p.surface } else { p.raised })
+                .rounded(radius::WINDOW)
+                .bg(if look.is_dark() {
+                    p.surface.content
+                } else {
+                    p.surface.overlay
+                })
                 .border_1()
-                .border_color(p.line)
+                .border_color(p.separator)
                 .overflow_hidden()
                 .shadow(look.depth(if lit {
-                    Elevation::Lifted
+                    Elevation::Popover
                 } else {
-                    Elevation::Rest
+                    Elevation::Flat
                 }))
                 .when(lit, |el| el.shadow(look.focus_ring()))
                 .cursor_pointer()
-                .hover(move |s| s.border_color(p.line_strong))
+                .hover(move |s| s.border_color(p.control.border))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.field.tile = None;
                     this.switch_workspace(w, window, cx);
@@ -1826,9 +1742,13 @@ impl Shell {
                 .child(
                     div()
                         .h(px((tile_w * 0.56).round()))
-                        .bg(if look.is_dark() { p.sunken } else { p.ground })
+                        .bg(if look.is_dark() {
+                            p.control.fill
+                        } else {
+                            p.surface.canvas
+                        })
                         .border_b_1()
-                        .border_color(p.line)
+                        .border_color(p.separator)
                         .child(
                             gpui::canvas(
                                 |_, _, _| {},
@@ -1846,21 +1766,21 @@ impl Shell {
                         .flex()
                         .items_baseline()
                         .justify_between()
-                        .gap(space::S3)
+                        .gap(space::S6)
                         .child(
                             div()
                                 .min_w_0()
                                 .one_line()
-                                .text_step(text::UI)
+                                .text_step(text::BODY)
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.ink)
+                                .text_color(p.text.primary)
                                 .child(peek.name.clone()),
                         )
                         .child(
                             div()
                                 .flex_none()
-                                .text_step(text::SMALL)
-                                .text_color(p.ink_faint)
+                                .text_step(text::CALLOUT)
+                                .text_color(p.text.tertiary)
                                 .child(count),
                         ),
                 )

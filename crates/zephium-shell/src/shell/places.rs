@@ -224,44 +224,53 @@ impl Shell {
             .w(px(w))
             .h(px(h))
             .rounded(px(22.))
-            .bg(if look.is_dark() { p.raised } else { p.surface })
+            .bg(if look.is_dark() {
+                p.surface.overlay
+            } else {
+                p.surface.content
+            })
             .border_1()
             .border_color(if look.is_dark() {
-                p.line_strong
+                p.control.border
             } else {
-                p.line
+                p.separator
             })
-            .shadow(look.depth(Elevation::Float))
+            .shadow(look.depth(Elevation::Popover))
             .occlude()
             .flex()
             .flex_col()
             .child(
                 div()
                     .flex_none()
-                    .px(space::S8)
-                    .pt(space::S7)
-                    .pb(space::S5)
+                    .px(space::S24)
+                    .pt(space::S20)
+                    .pb(space::S12)
                     .flex()
                     .items_start()
-                    .gap(space::S5)
+                    .gap(space::S12)
                     .child(
                         div()
                             .flex_1()
                             .flex()
                             .flex_col()
-                            .gap(space::S2)
+                            .gap(space::S4)
                             .child(
                                 div()
-                                    .text_step(text::TITLE)
+                                    .text_step(text::TITLE2)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.ink)
+                                    .text_color(p.text.primary)
                                     .child(title),
                             )
-                            .child(div().text_step(text::UI).text_color(p.ink_soft).child(lead)),
+                            .child(
+                                div()
+                                    .text_step(text::BODY)
+                                    .text_color(p.text.secondary)
+                                    .child(lead),
+                            ),
                     )
                     .child(
                         Button::icon("panel-close", IconName::Cancel, "Close")
-                            .size(ButtonSize::Small)
+                            .size(ButtonSize::Regular)
                             .on_click({
                                 let shell = cx.entity().downgrade();
                                 move |_, cx| {
@@ -276,8 +285,8 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(space::S8)
-                    .pb(space::S8)
+                    .px(space::S24)
+                    .pb(space::S24)
                     .child(body),
             )
             .into_any_element();
@@ -306,11 +315,11 @@ impl Shell {
             ("Running", group(&[TaskState::Running])),
             ("Done", group(&[TaskState::Done])),
         ];
-        let mut col = div().flex().flex_col().gap(space::S7);
+        let mut col = div().flex().flex_col().gap(space::S20);
         if view.tasks.is_empty() {
             col = col.child(quiet(
                 "Nothing is running. Ask something in the field and it shows here while it works.",
-                p.ink_faint,
+                p.text.tertiary,
             ));
         }
         for (name, rows) in sections {
@@ -321,7 +330,7 @@ impl Shell {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::S2)
+                    .gap(space::S4)
                     .child(heading(name, rows.len(), &look))
                     .children(rows.into_iter().map(|t| self.task_row(t, cx))),
             );
@@ -331,11 +340,11 @@ impl Shell {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::S2)
+                    .gap(space::S4)
                     .child(heading("Outside agents", view.outside.len(), &look))
-                    .child(div().pb(space::S2).child(quiet(
+                    .child(div().pb(space::S4).child(quiet(
                         "Access granted to programs working through Zephium.",
-                        p.ink_faint,
+                        p.text.tertiary,
                     )))
                     .children(view.outside.into_iter().map(|o| self.outside_row(o, cx))),
             );
@@ -348,9 +357,9 @@ impl Shell {
         let p = look.palette;
         let (tone, glyph): (Hsla, Option<IconName>) = match t.state {
             TaskState::Running => (p.accent, None),
-            TaskState::Waiting => (p.warning, Some(IconName::Alert)),
-            TaskState::Failed => (p.warning, Some(IconName::AlertCircle)),
-            TaskState::Done => (p.positive, Some(IconName::Tick)),
+            TaskState::Waiting => (p.status.warning, Some(IconName::Alert)),
+            TaskState::Failed => (p.status.warning, Some(IconName::AlertCircle)),
+            TaskState::Done => (p.status.positive, Some(IconName::Tick)),
         };
         let id = t.id;
         let shell = cx.entity().downgrade();
@@ -361,13 +370,13 @@ impl Shell {
             .aria_label(t.title.clone())
             .mx(px(-12.))
             .px(px(12.))
-            .py(space::S3)
-            .rounded(radius::LG)
+            .py(space::S6)
+            .rounded(radius::PANEL)
             .flex()
             .items_center()
-            .gap(space::S5)
+            .gap(space::S12)
             .cursor_pointer()
-            .hover(move |s| s.bg(p.hover))
+            .hover(move |s| s.bg(p.control.fill))
             .on_click(move |_, window, cx| {
                 let i = match target {
                     Some(w) => PlaceIntent::OpenWorkspace(w),
@@ -379,7 +388,7 @@ impl Shell {
                 div()
                     .flex_none()
                     .size(px(30.))
-                    .rounded(radius::MD)
+                    .rounded(radius::BUTTON)
                     .bg(tone.opacity(if look.is_dark() { 0.16 } else { 0.1 }))
                     .flex()
                     .items_center()
@@ -404,22 +413,22 @@ impl Shell {
                         div()
                             .flex()
                             .items_baseline()
-                            .gap(space::S3)
+                            .gap(space::S6)
                             .child(
                                 div()
                                     .min_w_0()
                                     .one_line()
-                                    .text_step(text::UI)
+                                    .text_step(text::BODY)
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.ink)
+                                    .text_color(p.text.primary)
                                     .child(t.title.clone()),
                             )
                             .when_some(t.by.clone(), |el, by| {
                                 el.child(
                                     div()
                                         .flex_none()
-                                        .text_step(text::MICRO)
-                                        .text_color(p.ink_faint)
+                                        .text_step(text::SUBHEAD)
+                                        .text_color(p.text.tertiary)
                                         .child(format!("by {by}")),
                                 )
                             }),
@@ -427,11 +436,11 @@ impl Shell {
                     .child(
                         div()
                             .one_line()
-                            .text_step(text::SMALL)
+                            .text_step(text::CALLOUT)
                             .text_color(if t.state == TaskState::Waiting {
-                                p.ink_soft
+                                p.text.secondary
                             } else {
-                                p.ink_faint
+                                p.text.tertiary
                             })
                             .child(t.detail.clone()),
                     ),
@@ -444,13 +453,13 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap(px(4.))
-                        .text_step(text::SMALL)
-                        .text_color(p.ink_faint)
+                        .text_step(text::CALLOUT)
+                        .text_color(p.text.tertiary)
                         .child(div().one_line().child(name))
                         .child(
                             Icon::new(IconName::ArrowRight)
                                 .size(px(12.))
-                                .color(p.ink_faint),
+                                .color(p.text.tertiary),
                         ),
                 )
             })
@@ -464,25 +473,25 @@ impl Shell {
         let shell = cx.entity().downgrade();
         let initial: String = o.name.chars().take(1).collect();
         div()
-            .py(space::S3)
+            .py(space::S6)
             .flex()
             .items_start()
-            .gap(space::S5)
+            .gap(space::S12)
             .opacity(if o.cut { 0.6 } else { 1. })
             .child(
                 div()
                     .flex_none()
                     .size(px(30.))
-                    .rounded(radius::MD)
-                    .bg(p.sunken)
+                    .rounded(radius::BUTTON)
+                    .bg(p.control.fill)
                     .border_1()
-                    .border_color(p.line)
+                    .border_color(p.separator)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_step(text::SMALL)
+                    .text_step(text::CALLOUT)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.ink_soft)
+                    .text_color(p.text.secondary)
                     .child(initial),
             )
             .child(
@@ -496,18 +505,18 @@ impl Shell {
                         div()
                             .flex()
                             .items_baseline()
-                            .gap(space::S3)
+                            .gap(space::S6)
                             .child(
                                 div()
-                                    .text_step(text::UI)
+                                    .text_step(text::BODY)
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.ink)
+                                    .text_color(p.text.primary)
                                     .child(o.name.clone()),
                             )
                             .child(
                                 div()
-                                    .text_step(text::MICRO)
-                                    .text_color(p.ink_faint)
+                                    .text_step(text::SUBHEAD)
+                                    .text_color(p.text.tertiary)
                                     .child(o.seen.clone()),
                             ),
                     )
@@ -519,13 +528,13 @@ impl Shell {
                             .children(o.may.iter().map(|m| {
                                 div()
                                     .h(px(22.))
-                                    .px(space::S3)
+                                    .px(space::S6)
                                     .rounded(px(6.))
-                                    .bg(p.sunken.opacity(0.8))
+                                    .bg(p.control.fill.opacity(0.8))
                                     .flex()
                                     .items_center()
-                                    .text_step(text::MICRO)
-                                    .text_color(p.ink_soft)
+                                    .text_step(text::SUBHEAD)
+                                    .text_color(p.text.secondary)
                                     .child(m.clone())
                             })),
                     ),
@@ -534,14 +543,14 @@ impl Shell {
                 div()
                     .flex_none()
                     .pt(px(6.))
-                    .text_step(text::SMALL)
-                    .text_color(p.ink_faint)
+                    .text_step(text::CALLOUT)
+                    .text_color(p.text.tertiary)
                     .child("Access cut")
                     .into_any_element()
             } else {
                 Button::new(("cut", id), "Cut access")
                     .kind(ButtonKind::Ghost)
-                    .size(ButtonSize::Small)
+                    .size(ButtonSize::Regular)
                     .on_click(move |window, cx| {
                         let _ = shell.update(cx, |this, cx| {
                             this.place_intent(PlaceIntent::CutAccess(id), window, cx)
@@ -557,11 +566,11 @@ impl Shell {
         let p = look.palette;
         let known = self.places.known.clone();
         let editing = self.places.editing.clone();
-        let mut col = div().flex().flex_col().gap(space::S7);
+        let mut col = div().flex().flex_col().gap(space::S20);
         if known.iter().all(|k| k.facts.is_empty()) {
             col = col.child(quiet(
                 "Nothing yet. What you tell it and what it reads for you will show here, with where it came from.",
-                p.ink_faint,
+                p.text.tertiary,
             ));
         }
         for k in known.into_iter().filter(|k| !k.facts.is_empty()) {
@@ -582,12 +591,12 @@ impl Shell {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(space::S3)
+                            .gap(space::S6)
                             .child(
                                 div()
                                     .h(px(38.))
-                                    .px(space::S4)
-                                    .rounded(radius::MD)
+                                    .px(space::S8)
+                                    .rounded(radius::BUTTON)
                                     .border_1()
                                     .border_color(p.accent)
                                     .flex()
@@ -597,11 +606,11 @@ impl Shell {
                             .child(
                                 div()
                                     .flex()
-                                    .gap(space::S2)
+                                    .gap(space::S4)
                                     .child(
                                         Button::new(("fact-cancel", id), "Cancel")
                                             .kind(ButtonKind::Ghost)
-                                            .size(ButtonSize::Small)
+                                            .size(ButtonSize::Regular)
                                             .on_click(move |_, cx| {
                                                 let _ = s1.update(cx, |this, cx| {
                                                     this.places.editing = None;
@@ -612,7 +621,7 @@ impl Shell {
                                     .child(
                                         Button::new(("fact-save", id), "Save")
                                             .kind(ButtonKind::Primary)
-                                            .size(ButtonSize::Small)
+                                            .size(ButtonSize::Regular)
                                             .on_click(move |window, cx| {
                                                 let text = save.read(cx).value().trim().to_string();
                                                 if text.is_empty() {
@@ -636,17 +645,18 @@ impl Shell {
                         .gap(px(3.))
                         .child(
                             div()
-                                .text_step(text::UI)
-                                .text_color(p.ink)
+                                .text_step(text::BODY)
+                                .text_color(p.text.primary)
                                 .child(f.text.clone()),
                         )
                         .child(
                             div()
                                 .id(("fact-from", id))
-                                .text_step(text::SMALL)
-                                .text_color(p.ink_faint)
+                                .text_step(text::CALLOUT)
+                                .text_color(p.text.tertiary)
                                 .when(open.is_some(), |el| {
-                                    el.cursor_pointer().hover(move |s| s.text_color(p.ink_soft))
+                                    el.cursor_pointer()
+                                        .hover(move |s| s.text_color(p.text.secondary))
                                 })
                                 .on_click(move |_, window, cx| {
                                     if let Some(w) = open {
@@ -667,12 +677,12 @@ impl Shell {
                 div()
                     .id(("fact", id))
                     .group("fact")
-                    .py(space::S3)
+                    .py(space::S6)
                     .border_t_1()
-                    .border_color(p.line)
+                    .border_color(p.separator)
                     .flex()
                     .items_start()
-                    .gap(space::S5)
+                    .gap(space::S12)
                     .child(div().flex_1().min_w_0().child(body))
                     .when(
                         self.places.editing.as_ref().is_none_or(|(e, _)| *e != id),
@@ -685,7 +695,7 @@ impl Shell {
                                     .child(
                                         Button::new(("fact-correct", id), "Correct")
                                             .kind(ButtonKind::Ghost)
-                                            .size(ButtonSize::Small)
+                                            .size(ButtonSize::Regular)
                                             .on_click(move |window, cx| {
                                                 let _ = s4.update(cx, |this, cx| {
                                                     this.correct_fact(id, window, cx)
@@ -695,7 +705,7 @@ impl Shell {
                                     .child(
                                         Button::new(("fact-forget", id), "Forget")
                                             .kind(ButtonKind::Ghost)
-                                            .size(ButtonSize::Small)
+                                            .size(ButtonSize::Regular)
                                             .on_click(move |window, cx| {
                                                 let _ = s5.update(cx, |this, cx| {
                                                     this.place_intent(
@@ -714,7 +724,7 @@ impl Shell {
                 div()
                     .flex()
                     .flex_col()
-                    .child(div().pb(space::S3).child(heading(&k.space, 0, &look)))
+                    .child(div().pb(space::S6).child(heading(&k.space, 0, &look)))
                     .children(rows),
             );
         }
@@ -727,19 +737,19 @@ fn heading(name: &str, count: usize, look: &zephium_ui::look::Look) -> AnyElemen
     div()
         .flex()
         .items_baseline()
-        .gap(space::S3)
+        .gap(space::S6)
         .child(
             div()
-                .text_step(text::SMALL)
+                .text_step(text::CALLOUT)
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.ink_soft)
+                .text_color(p.text.secondary)
                 .child(name.to_string()),
         )
         .when(count > 0, |el| {
             el.child(
                 div()
-                    .text_step(text::SMALL)
-                    .text_color(p.ink_faint)
+                    .text_step(text::CALLOUT)
+                    .text_color(p.text.tertiary)
                     .child(count.to_string()),
             )
         })
@@ -748,7 +758,7 @@ fn heading(name: &str, count: usize, look: &zephium_ui::look::Look) -> AnyElemen
 
 fn quiet(s: &'static str, color: Hsla) -> AnyElement {
     div()
-        .text_step(text::UI)
+        .text_step(text::BODY)
         .text_color(color)
         .child(s)
         .into_any_element()

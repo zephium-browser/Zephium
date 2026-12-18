@@ -76,7 +76,7 @@ impl RenderOnce for Ground {
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(p.ground)
+            .bg(p.surface.canvas)
             .child(
                 canvas(
                     |_, _, _| {},
@@ -93,7 +93,7 @@ impl RenderOnce for Ground {
                             while x < w {
                                 let at = bounds.origin + point(px(x), px(y));
                                 window.paint_quad(
-                                    fill(Bounds::new(at, size(dot, dot)), p.ground_mark)
+                                    fill(Bounds::new(at, size(dot, dot)), p.text.quaternary)
                                         .corner_radii(px(0.75)),
                                 );
                                 x += s;
@@ -115,7 +115,7 @@ impl RenderOnce for Ground {
                                 let color = if *live {
                                     p.accent.opacity(0.7)
                                 } else {
-                                    p.line_strong
+                                    p.control.border
                                 };
                                 window.paint_path(path, color);
                             }
@@ -124,7 +124,7 @@ impl RenderOnce for Ground {
                                 window.paint_quad(
                                     fill(
                                         Bounds::new(end - point(r, r), size(r * 2., r * 2.)),
-                                        if *live { p.accent } else { p.ink_faint },
+                                        if *live { p.accent } else { p.text.tertiary },
                                     )
                                     .corner_radii(r),
                                 );
@@ -199,19 +199,19 @@ impl RenderOnce for OpenCardTop {
             .aria_keyshortcuts("Escape")
             .flex()
             .items_center()
-            .gap(space::S2)
+            .gap(space::S4)
             .h(px(28.))
-            .pl(space::S2)
-            .pr(space::S4)
-            .rounded(radius::MD)
-            .text_step(text::UI)
-            .text_color(p.ink_soft)
+            .pl(space::S4)
+            .pr(space::S8)
+            .rounded(radius::BUTTON)
+            .text_step(text::BODY)
+            .text_color(p.text.secondary)
             .cursor_pointer()
-            .hover(move |s| s.bg(p.hover).text_color(p.ink))
+            .hover(move |s| s.bg(p.control.fill).text_color(p.text.primary))
             .child(
                 Icon::new(IconName::ArrowLeft)
                     .size(px(16.))
-                    .color(p.ink_soft),
+                    .color(p.text.secondary),
             )
             .child(self.workspace)
             .when_some(self.on_back, |el, h| el.on_click(move |_, w, cx| h(w, cx)));
@@ -223,17 +223,17 @@ impl RenderOnce for OpenCardTop {
             .flex()
             .items_center()
             .justify_center()
-            .gap(space::S3)
+            .gap(space::S6)
             .h(px(30.))
-            .px(space::S5)
+            .px(space::S12)
             .min_w(px(280.))
             .max_w(px(560.))
-            .rounded(radius::MD)
-            .bg(p.sunken)
+            .rounded(radius::BUTTON)
+            .bg(p.control.fill)
             .border_1()
-            .border_color(p.line)
-            .text_step(text::UI)
-            .text_color(p.ink)
+            .border_color(p.separator)
+            .text_step(text::BODY)
+            .text_color(p.text.primary)
             .when(self.address.is_some(), |el| {
                 el.child(
                     Icon::new(if self.secure {
@@ -242,7 +242,11 @@ impl RenderOnce for OpenCardTop {
                         IconName::Alert
                     })
                     .size(px(13.))
-                    .color(if self.secure { p.ink_faint } else { p.warning }),
+                    .color(if self.secure {
+                        p.text.tertiary
+                    } else {
+                        p.status.warning
+                    }),
                 )
             })
             .child(div().one_line().child(self.address.unwrap_or(self.title)));
@@ -252,12 +256,12 @@ impl RenderOnce for OpenCardTop {
             .flex_none()
             .flex()
             .items_center()
-            .pl(space::S5 + self.leading_inset)
-            .pr(space::S5)
-            .gap(space::S5)
-            .bg(p.chrome)
+            .pl(space::S12 + self.leading_inset)
+            .pr(space::S12)
+            .gap(space::S12)
+            .bg(p.surface.chrome)
             .border_b_1()
-            .border_color(p.line)
+            .border_color(p.separator)
             .ui_font()
             .child(div().flex_1().flex().child(back))
             .child(center)
@@ -266,7 +270,7 @@ impl RenderOnce for OpenCardTop {
                     .flex_1()
                     .flex()
                     .justify_end()
-                    .gap(space::S2)
+                    .gap(space::S4)
                     .children(self.actions),
             )
     }
@@ -281,21 +285,21 @@ pub fn zoom_control(percent: u32, cx: &App) -> impl IntoElement {
         .items_center()
         .gap(px(2.))
         .p(px(3.))
-        .rounded(radius::MD + px(3.))
-        .bg(p.raised)
+        .rounded(radius::BUTTON + px(3.))
+        .bg(p.surface.overlay)
         .border_1()
-        .border_color(p.line)
-        .shadow(look.depth(crate::look::Elevation::Rest))
+        .border_color(p.separator)
+        .shadow(look.depth(crate::look::Elevation::Flat))
         .ui_font()
-        .child(Button::icon("zoom-out", IconName::Minus, "Zoom out").size(ButtonSize::Small))
+        .child(Button::icon("zoom-out", IconName::Minus, "Zoom out").size(ButtonSize::Regular))
         .child(
             div()
                 .w(px(44.))
                 .text_center()
-                .text_step(text::SMALL)
+                .text_step(text::CALLOUT)
                 .medium()
-                .text_color(p.ink_soft)
+                .text_color(p.text.secondary)
                 .child(format!("{percent}%")),
         )
-        .child(Button::icon("zoom-in", IconName::Add, "Zoom in").size(ButtonSize::Small))
+        .child(Button::icon("zoom-in", IconName::Add, "Zoom in").size(ButtonSize::Regular))
 }

@@ -192,11 +192,11 @@ impl Shell {
             .map(|(&id, (t, ws))| {
                 use p::TaskState as T;
                 let (status, detail) = match t.state {
-                    T::Done => (TaskState::Done, "Finished"),
+                    T::Done => (TaskState::Done, "Done"),
                     T::Cancelled => (TaskState::Failed, "Stopped"),
                     T::Running => (TaskState::Running, "Working"),
                     T::Waiting => (TaskState::Waiting, "Paused"),
-                    T::NeedsYou => (TaskState::Waiting, "Needs you"),
+                    T::NeedsYou => (TaskState::Waiting, "Waiting for you"),
                     T::Ready => (TaskState::Waiting, "Ready"),
                     T::Inbox => (TaskState::Waiting, "Inbox"),
                 };

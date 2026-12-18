@@ -294,7 +294,7 @@ impl Shell {
             let shell = shell.clone();
             let button = Button::new(id, label)
                 .kind(kind)
-                .size(ButtonSize::Medium)
+                .size(ButtonSize::Large)
                 .on_click(move |_, cx| {
                     let _ = shell.update(cx, |this, cx| {
                         if this.place.card() != Some(card)
@@ -332,7 +332,7 @@ impl Shell {
                 Question::Credentials { .. } => &["Name", "Password"],
                 _ => &["Answer"],
             };
-            div().pl(px(52.)).flex().flex_col().gap(space::S4).children(
+            div().pl(px(52.)).flex().flex_col().gap(space::S8).children(
                 a.inputs.iter().zip(labels).map(|(input, label)| {
                     zephium_ui::field::TextInput::new(input, *label).focused(false)
                 }),
@@ -341,12 +341,12 @@ impl Shell {
 
         let body = div()
             .flex()
-            .gap(space::S6)
+            .gap(space::S16)
             .child(
                 div()
                     .flex_none()
                     .size(px(36.))
-                    .rounded(radius::LG)
+                    .rounded(radius::PANEL)
                     .bg(tone.opacity(0.12))
                     .flex()
                     .items_center()
@@ -359,48 +359,48 @@ impl Shell {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(space::S2)
+                    .gap(space::S4)
                     .child(
                         div()
-                            .text_step(text::SMALL)
-                            .text_color(p.ink_faint)
+                            .text_step(text::CALLOUT)
+                            .text_color(p.text.tertiary)
                             .font_weight(FontWeight::MEDIUM)
                             .child(a.site.clone()),
                     )
                     .child(
                         div()
-                            .text_step(text::BODY)
+                            .text_step(text::READING)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.ink)
+                            .text_color(p.text.primary)
                             .child(title),
                     )
                     .children(detail.map(|d| {
                         div()
-                            .text_step(text::UI)
-                            .text_color(p.ink_soft)
+                            .text_step(text::BODY)
+                            .text_color(p.text.secondary)
                             .line_clamp(4)
                             .child(d)
                     })),
             );
 
         let list = (!accounts.is_empty()).then(|| {
-            div().flex().flex_col().gap(space::S1).pl(px(52.)).children(
+            div().flex().flex_col().gap(space::S2).pl(px(52.)).children(
                 accounts.iter().take(3).enumerate().map(|(i, name)| {
                     let row = div()
                         .id(("account", i))
                         .role(gpui::Role::Button)
                         .aria_label(SharedString::from(format!("Sign in as {name}")))
                         .h(px(44.))
-                        .px(space::S4)
+                        .px(space::S8)
                         .flex()
                         .items_center()
-                        .gap(space::S4)
-                        .rounded(radius::MD)
+                        .gap(space::S8)
+                        .rounded(radius::BUTTON)
                         .border_1()
-                        .border_color(p.line)
+                        .border_color(p.separator)
                         .cursor_pointer()
-                        .hover(move |s| s.bg(p.hover).border_color(p.line_strong))
-                        .active(move |s| s.bg(p.press))
+                        .hover(move |s| s.bg(p.control.fill).border_color(p.control.border))
+                        .active(move |s| s.bg(p.control.pressed))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.answer(Answer::Account(i), cx)),
                         )
@@ -408,13 +408,13 @@ impl Shell {
                             div()
                                 .size(px(24.))
                                 .rounded_full()
-                                .bg(p.accent_soft)
+                                .bg(p.accent_tint)
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_step(text::MICRO)
+                                .text_step(text::SUBHEAD)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.accent_ink)
+                                .text_color(p.link)
                                 .child(
                                     name.chars()
                                         .next()
@@ -426,15 +426,15 @@ impl Shell {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_step(text::UI)
+                                .text_step(text::BODY)
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.ink)
+                                .text_color(p.text.primary)
                                 .child(name.clone()),
                         )
                         .child(
                             Icon::new(IconName::ArrowRight)
                                 .size(px(12.))
-                                .color(p.ink_faint),
+                                .color(p.text.tertiary),
                         );
                     #[cfg(all(debug_assertions, feature = "check-app"))]
                     let row = row.relative().when(i == 0, |el| {
@@ -456,12 +456,12 @@ impl Shell {
         let actions = div()
             .flex()
             .items_center()
-            .gap(space::S4)
+            .gap(space::S8)
             .child(
                 div()
                     .flex_1()
-                    .text_step(text::MICRO)
-                    .text_color(p.ink_faint)
+                    .text_step(text::SUBHEAD)
+                    .text_color(p.text.tertiary)
                     .when(waiting > 0, |el| {
                         el.child(if waiting == 1 {
                             "1 more question".to_string()
@@ -510,21 +510,25 @@ impl Shell {
             .w(px(width))
             .flex()
             .flex_col()
-            .gap(space::S6)
-            .p(space::S7)
-            .rounded_b(radius::XL)
-            .bg(if look.is_dark() { p.raised } else { p.surface })
+            .gap(space::S16)
+            .p(space::S20)
+            .rounded_b(radius::WINDOW)
+            .bg(if look.is_dark() {
+                p.surface.overlay
+            } else {
+                p.surface.content
+            })
             .border_1()
             .border_t_0()
             .border_color(if look.is_dark() {
-                p.line
+                p.separator
             } else {
-                p.line_strong.opacity(0.6)
+                p.control.border.opacity(0.6)
             })
-            .shadow(look.depth(Elevation::Float))
+            .shadow(look.depth(Elevation::Popover))
             .occlude()
             .when(warn, |el| {
-                el.border_t_2().border_color(p.danger.opacity(0.7))
+                el.border_t_2().border_color(p.status.danger.opacity(0.7))
             })
             .child(body)
             .children(list)
@@ -567,7 +571,7 @@ fn words(
         ),
         Question::Certificate { problem, .. } => (
             IconName::Lock,
-            p.danger,
+            p.status.danger,
             "This connection is not private".into(),
             Some(format!("{problem} Someone could be reading or changing what you send. Go back unless you know why this happens.").into()),
         ),
@@ -596,7 +600,7 @@ fn words(
             retry,
         } => (
             IconName::Lock,
-            if *insecure || *retry { p.warning } else { p.accent },
+            if *insecure || *retry { p.status.warning } else { p.accent },
             if *proxy {
                 "Sign in to your network's proxy".into()
             } else {
@@ -617,7 +621,7 @@ fn words(
         ),
         Question::Prompt { text, .. } => (
             IconName::Comment,
-            p.ink_soft,
+            p.text.secondary,
             if text.trim().is_empty() {
                 "The page asks you to type something".into()
             } else {
@@ -631,7 +635,7 @@ fn words(
             leaving,
         } => (
             IconName::Comment,
-            p.ink_soft,
+            p.text.secondary,
             if *leaving {
                 "Leave this page?".into()
             } else {
@@ -641,7 +645,7 @@ fn words(
         ),
         Question::Stuck => (
             IconName::Alert,
-            p.ink_soft,
+            p.text.secondary,
             "This page is not responding".into(),
             Some("You can wait for it, or stop it and load it again.".into()),
         ),
@@ -752,7 +756,7 @@ impl Shell {
             let weak = cx.entity().downgrade();
             Button::new(key, label)
                 .disabled(self.connected.permission_reply.is_some())
-                .size(ButtonSize::Medium)
+                .size(ButtonSize::Large)
                 .kind(if allow {
                     ButtonKind::Secondary
                 } else {
@@ -769,26 +773,26 @@ impl Shell {
             .top(px(top))
             .w(px(width))
             .h(px(height))
-            .p(space::S7)
+            .p(space::S20)
             .flex()
             .flex_col()
-            .gap(space::S5)
-            .rounded_b(radius::XL)
+            .gap(space::S12)
+            .rounded_b(radius::WINDOW)
             .border_1()
-            .border_color(p.line)
-            .bg(p.raised)
-            .shadow(self.look.depth(Elevation::Float))
+            .border_color(p.separator)
+            .bg(p.surface.overlay)
+            .shadow(self.look.depth(Elevation::Popover))
             .occlude()
             .child(
                 div()
-                    .text_step(text::BODY)
+                    .text_step(text::READING)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("An outside agent needs permission"),
             )
             .child(
                 div()
-                    .text_step(text::MICRO)
-                    .text_color(p.ink_soft)
+                    .text_step(text::SUBHEAD)
+                    .text_color(p.text.secondary)
                     .child(format!("Run {}", req.run)),
             )
             .child(
@@ -798,14 +802,14 @@ impl Shell {
                     .min_h_0()
                     .overflow_y_scroll()
                     .overflow_x_scroll()
-                    .text_step(text::UI)
+                    .text_step(text::BODY)
                     .child(req.detail.clone()),
             )
             .child(
                 div()
                     .flex()
                     .justify_end()
-                    .gap(space::S4)
+                    .gap(space::S8)
                     .when(req.can_allow, |el| {
                         el.child(button("allow-once", "Allow once", true))
                     })

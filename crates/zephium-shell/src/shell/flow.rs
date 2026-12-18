@@ -528,8 +528,8 @@ fn source_line(piece: &PieceView, ink: &Ink) -> AnyElement {
     let p = ink.look.palette;
     let z = ink.z;
     let (when, color) = match &piece.fresh {
-        Fresh::Read(t) => (t.clone(), p.ink_faint),
-        Fresh::Stale { since, .. } => (format!("Last read {since}").into(), p.warning),
+        Fresh::Read(t) => (t.clone(), p.text.tertiary),
+        Fresh::Stale { since, .. } => (format!("Last read {since}").into(), p.status.warning),
     };
     div()
         .flex()
@@ -548,7 +548,7 @@ fn source_line(piece: &PieceView, ink: &Ink) -> AnyElement {
             11.5,
             15.,
             1,
-            p.ink_soft,
+            p.text.secondary,
             FontWeight::MEDIUM,
         ))
         .child(div().flex_1())
@@ -563,7 +563,11 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
     let p = look.palette;
     let z = ink.z;
     let stale = matches!(piece.fresh, Fresh::Stale { .. });
-    let value_color = if stale { p.ink_soft } else { p.ink };
+    let value_color = if stale {
+        p.text.secondary
+    } else {
+        p.text.primary
+    };
     let body: AnyElement = match &piece.reading {
         Reading::Value {
             value,
@@ -589,10 +593,10 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                     .children(change.as_ref().map(|(c, since)| {
                         // Colour follows meaning, not sign.
                         let tone = match better {
-                            Some(Better::Up) if *c > 0. => p.positive,
-                            Some(Better::Down) if *c < 0. => p.positive,
-                            Some(_) if *c != 0. => p.warning,
-                            _ => p.ink_soft,
+                            Some(Better::Up) if *c > 0. => p.status.positive,
+                            Some(Better::Down) if *c < 0. => p.status.positive,
+                            Some(_) if *c != 0. => p.status.warning,
+                            _ => p.text.secondary,
                         };
                         div()
                             .flex()
@@ -611,7 +615,7 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                                 11.5,
                                 15.,
                                 1,
-                                p.ink_faint,
+                                p.text.tertiary,
                                 FontWeight::NORMAL,
                             ))
                     })),
@@ -619,7 +623,7 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
             .when(piece.history.len() > 1, |el| {
                 el.child(div().h(z.u(44.)).child(spark(
                     piece.history.clone(),
-                    if stale { p.ink_faint } else { p.accent },
+                    if stale { p.text.tertiary } else { p.accent },
                     true,
                 )))
             })
@@ -636,7 +640,14 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                 value_color,
                 FontWeight::SEMIBOLD,
             ))
-            .child(ink.text(noun.clone(), 15., 20., 1, p.ink_soft, FontWeight::MEDIUM))
+            .child(ink.text(
+                noun.clone(),
+                15.,
+                20.,
+                1,
+                p.text.secondary,
+                FontWeight::MEDIUM,
+            ))
             .into_any_element(),
         Reading::Text(t) => ink.text(t.clone(), 15., 20., 4, value_color, FontWeight::NORMAL),
         Reading::List(rows) => div()
@@ -648,13 +659,13 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                     .flex()
                     .items_center()
                     .gap(z.u(10.))
-                    .when(i > 0, |el| el.border_t_1().border_color(p.line))
+                    .when(i > 0, |el| el.border_t_1().border_color(p.separator))
                     .child(div().w(z.u(16.)).child(ink.text(
                         (i + 1).to_string(),
                         11.5,
                         15.,
                         1,
-                        p.ink_faint,
+                        p.text.tertiary,
                         FontWeight::MEDIUM,
                     )))
                     .child(div().flex_1().min_w_0().child(ink.text(
@@ -676,7 +687,7 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                     .flex()
                     .items_center()
                     .gap(z.u(8.))
-                    .when(i > 0, |el| el.border_t_1().border_color(p.line))
+                    .when(i > 0, |el| el.border_t_1().border_color(p.separator))
                     .children(row.iter().take(4).enumerate().map(|(c, cell)| {
                         div()
                             .flex_1()
@@ -687,7 +698,7 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                                 12.,
                                 16.,
                                 1,
-                                if i == 0 { p.ink_faint } else { value_color },
+                                if i == 0 { p.text.tertiary } else { value_color },
                                 if i == 0 || c == 0 {
                                     FontWeight::MEDIUM
                                 } else {
@@ -710,7 +721,7 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
             .mt(z.u(10.))
             .px(z.u(16.))
             .py(z.u(10.))
-            .bg(p.warning_soft)
+            .bg(p.status.warning_tint)
             .flex()
             .items_center()
             .gap(z.u(10.))
@@ -719,7 +730,7 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                 12.,
                 16.,
                 2,
-                p.ink,
+                p.text.primary,
                 FontWeight::NORMAL,
             )))
             .child(
@@ -731,15 +742,22 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                     .h(z.u(26.))
                     .px(z.u(10.))
                     .rounded(z.u(13.))
-                    .bg(p.surface)
+                    .bg(p.surface.content)
                     .border_1()
-                    .border_color(p.line_strong)
+                    .border_color(p.control.border)
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .hover(move |s| s.bg(p.hover))
+                    .hover(move |s| s.bg(p.control.fill))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(FlowIntent::PointAgain(id))))
-                    .child(ink.text("Point again", 12., 16., 1, p.ink, FontWeight::MEDIUM)),
+                    .child(ink.text(
+                        "Point again",
+                        12.,
+                        16.,
+                        1,
+                        p.text.primary,
+                        FontWeight::MEDIUM,
+                    )),
             )
     });
     if let Reading::Picture = piece.reading {
@@ -751,10 +769,10 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
             .flex_col()
             .rounded(z.u(14.))
             .overflow_hidden()
-            .bg(p.surface)
+            .bg(p.surface.content)
             .border_1()
-            .border_color(p.line)
-            .shadow(look.depth(Elevation::Rest))
+            .border_color(p.separator)
+            .shadow(look.depth(Elevation::Flat))
             .children(pic.map(|pic| picture(&pic, z.u(width), z.u(h), z.u(0.), &look)))
             .child(
                 div()
@@ -772,14 +790,14 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
         .flex_col()
         .rounded(z.u(14.))
         .overflow_hidden()
-        .bg(p.surface)
+        .bg(p.surface.content)
         .border_1()
         .border_color(if stale {
-            p.warning.opacity(0.55)
+            p.status.warning.opacity(0.55)
         } else {
-            p.line
+            p.separator
         })
-        .shadow(look.depth(Elevation::Rest))
+        .shadow(look.depth(Elevation::Flat))
         .px(z.u(16.))
         .pt(z.u(14.))
         .child(
@@ -793,7 +811,7 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                     13.,
                     17.,
                     1,
-                    p.ink_soft,
+                    p.text.secondary,
                     FontWeight::SEMIBOLD,
                 )),
         )
@@ -807,7 +825,7 @@ fn piece_card(piece: &PieceView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                 .flex()
                 .items_center()
                 .border_t_1()
-                .border_color(p.line)
+                .border_color(p.separator)
                 .child(source_line(piece, ink)),
         )
         .into_any_element()
@@ -858,10 +876,14 @@ fn board_card(board: &BoardView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
         .relative()
         .size_full()
         .rounded(z.u(24.))
-        .bg(if look.is_dark() { p.raised } else { p.surface })
+        .bg(if look.is_dark() {
+            p.surface.overlay
+        } else {
+            p.surface.content
+        })
         .border_1()
-        .border_color(p.line)
-        .shadow(look.depth(Elevation::Lifted))
+        .border_color(p.separator)
+        .shadow(look.depth(Elevation::Popover))
         .child(
             div()
                 .absolute()
@@ -881,7 +903,7 @@ fn board_card(board: &BoardView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                             24.,
                             30.,
                             1,
-                            p.ink,
+                            p.text.primary,
                             FontWeight::SEMIBOLD,
                         ))
                         .child(ink.text(
@@ -889,7 +911,7 @@ fn board_card(board: &BoardView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                             13.,
                             17.,
                             1,
-                            p.ink_faint,
+                            p.text.tertiary,
                             FontWeight::NORMAL,
                         )),
                 )
@@ -898,7 +920,7 @@ fn board_card(board: &BoardView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                     15.,
                     21.,
                     2,
-                    p.ink_soft,
+                    p.text.secondary,
                     FontWeight::NORMAL,
                 )),
         );
@@ -922,7 +944,14 @@ fn board_card(board: &BoardView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                 .top(z.u(pieces_bottom + 20.))
                 .flex()
                 .flex_col()
-                .child(ink.text("Not done", 12., 16., 1, p.ink_faint, FontWeight::SEMIBOLD))
+                .child(ink.text(
+                    "Not done",
+                    12.,
+                    16.,
+                    1,
+                    p.text.tertiary,
+                    FontWeight::SEMIBOLD,
+                ))
                 .children(board.problems.iter().map(|(what, why)| {
                     div()
                         .h(z.u(52.))
@@ -930,8 +959,8 @@ fn board_card(board: &BoardView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                         .items_center()
                         .gap(z.u(12.))
                         .border_b_1()
-                        .border_color(p.line)
-                        .child(div().size(z.u(8.)).rounded_full().bg(p.warning))
+                        .border_color(p.separator)
+                        .child(div().size(z.u(8.)).rounded_full().bg(p.status.warning))
                         .child(
                             div()
                                 .flex_1()
@@ -943,7 +972,7 @@ fn board_card(board: &BoardView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                                     13.,
                                     17.,
                                     1,
-                                    p.ink,
+                                    p.text.primary,
                                     FontWeight::MEDIUM,
                                 ))
                                 .child(ink.text(
@@ -951,7 +980,7 @@ fn board_card(board: &BoardView, ink: &Ink, width: f32, cx: &mut Context<FlowLay
                                     12.,
                                     16.,
                                     1,
-                                    p.ink_soft,
+                                    p.text.secondary,
                                     FontWeight::NORMAL,
                                 )),
                         )
@@ -978,14 +1007,18 @@ pub struct FlowState {
 fn sheet(look: &Look) -> gpui::Div {
     let p = look.palette;
     div()
-        .bg(if look.is_dark() { p.raised } else { p.surface })
+        .bg(if look.is_dark() {
+            p.surface.overlay
+        } else {
+            p.surface.content
+        })
         .border_1()
         .border_color(if look.is_dark() {
-            p.line
+            p.separator
         } else {
-            p.line_strong.opacity(0.6)
+            p.control.border.opacity(0.6)
         })
-        .shadow(look.depth(Elevation::Float))
+        .shadow(look.depth(Elevation::Popover))
 }
 
 impl Shell {
@@ -1162,7 +1195,10 @@ impl Shell {
                 let _ = shell.update(cx, |this, cx| this.flow_intent(i.clone(), cx));
             }
         };
-        let veil = p.ink.opacity(if look.is_dark() { 0.35 } else { 0.18 });
+        let veil = p
+            .text
+            .primary
+            .opacity(if look.is_dark() { 0.35 } else { 0.18 });
         let shade = |x: f32, y: f32, w: f32, h: f32| {
             div()
                 .absolute()
@@ -1217,22 +1253,22 @@ impl Shell {
             .w(px(bar_w))
             .h(px(52.))
             .rounded(px(16.))
-            .px(space::S5)
+            .px(space::S12)
             .flex()
             .items_center()
-            .gap(space::S4)
+            .gap(space::S8)
             .occlude()
             .child(
                 Button::icon("grab-smaller", IconName::Minus, "Take less")
-                    .size(ButtonSize::Small)
+                    .size(ButtonSize::Regular)
                     .on_click(intent(FlowIntent::Smaller)),
             )
             .child(
                 Button::icon("grab-larger", IconName::Add, "Take more")
-                    .size(ButtonSize::Small)
+                    .size(ButtonSize::Regular)
                     .on_click(intent(FlowIntent::Larger)),
             )
-            .child(div().w(px(1.)).h(px(20.)).bg(p.line))
+            .child(div().w(px(1.)).h(px(20.)).bg(p.separator))
             .children(follow)
             .child(
                 // What is selected, said where there is room, never over the page.
@@ -1247,16 +1283,16 @@ impl Shell {
                     .child(
                         div()
                             .flex_none()
-                            .text_step(text::SMALL)
+                            .text_step(text::CALLOUT)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.ink)
+                            .text_color(p.text.primary)
                             .child(g.name.clone()),
                     )
                     .child(
                         div()
                             .min_w_0()
-                            .text_step(text::SMALL)
-                            .text_color(p.ink_soft)
+                            .text_step(text::CALLOUT)
+                            .text_color(p.text.secondary)
                             .truncate()
                             .child(g.preview.clone()),
                     ),
@@ -1264,13 +1300,13 @@ impl Shell {
             .child(
                 Button::new("grab-cancel", "Cancel")
                     .kind(ButtonKind::Ghost)
-                    .size(ButtonSize::Small)
+                    .size(ButtonSize::Regular)
                     .on_click(intent(FlowIntent::CancelPointing)),
             )
             .child(
                 Button::new("grab-keep", "Keep on canvas")
                     .kind(ButtonKind::Primary)
-                    .size(ButtonSize::Small)
+                    .size(ButtonSize::Regular)
                     .shortcut("↩")
                     .on_click(intent(FlowIntent::Keep)),
             );
@@ -1281,8 +1317,8 @@ impl Shell {
             .w(px(bar_w))
             .flex()
             .justify_center()
-            .text_step(text::MICRO)
-            .text_color(p.ink_soft)
+            .text_step(text::SUBHEAD)
+            .text_color(p.text.secondary)
             .child("Point at what you came for · ↑ more · ↓ less");
         let el = div()
             .absolute()
@@ -1337,7 +1373,11 @@ impl Shell {
             .collect();
         let rows = shown.len() as f32;
         let h = 52. + if rows > 0. { rows * 30. + 14. } else { 0. };
-        let dot = if r.paused { p.ink_faint } else { p.danger };
+        let dot = if r.paused {
+            p.text.tertiary
+        } else {
+            p.status.danger
+        };
         let el = sheet(&look)
             .id("recorder")
             .absolute()
@@ -1351,17 +1391,21 @@ impl Shell {
             .child(
                 div()
                     .h(px(52.))
-                    .px(space::S5)
+                    .px(space::S12)
                     .flex()
                     .items_center()
-                    .gap(space::S4)
+                    .gap(space::S8)
                     .child(
                         div()
                             .size(px(10.))
                             .rounded_full()
                             .bg(dot)
                             .border_2()
-                            .border_color(if r.paused { p.line } else { p.danger_soft }),
+                            .border_color(if r.paused {
+                                p.separator
+                            } else {
+                                p.status.danger_tint
+                            }),
                     )
                     .child(
                         div()
@@ -1371,22 +1415,25 @@ impl Shell {
                             .flex_col()
                             .child(
                                 div()
-                                    .text_step(text::UI)
+                                    .text_step(text::BODY)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.ink)
+                                    .text_color(p.text.primary)
                                     .child(if r.paused {
                                         "Paused".to_string()
                                     } else {
                                         format!("Recording {}", r.command)
                                     }),
                             )
-                            .child(div().text_step(text::MICRO).text_color(p.ink_faint).child(
-                                format!(
-                                    "{clock} · {} {}",
-                                    n,
-                                    if n == 1 { "step" } else { "steps" }
-                                ),
-                            )),
+                            .child(
+                                div()
+                                    .text_step(text::SUBHEAD)
+                                    .text_color(p.text.tertiary)
+                                    .child(format!(
+                                        "{clock} · {} {}",
+                                        n,
+                                        if n == 1 { "step" } else { "steps" }
+                                    )),
+                            ),
                     )
                     .child(
                         Button::icon(
@@ -1398,13 +1445,13 @@ impl Shell {
                             },
                             if r.paused { "Go on" } else { "Pause" },
                         )
-                        .size(ButtonSize::Small)
+                        .size(ButtonSize::Regular)
                         .on_click(intent(FlowIntent::PauseRecording(!r.paused))),
                     )
                     .child(
                         Button::new("rec-finish", "Finish")
                             .kind(ButtonKind::Primary)
-                            .size(ButtonSize::Small)
+                            .size(ButtonSize::Regular)
                             .on_click(intent(FlowIntent::FinishRecording)),
                     ),
             )
@@ -1412,8 +1459,8 @@ impl Shell {
                 el.child(
                     div()
                         .border_t_1()
-                        .border_color(p.line)
-                        .px(space::S5)
+                        .border_color(p.separator)
+                        .px(space::S12)
                         .py(px(7.))
                         .flex()
                         .flex_col()
@@ -1424,13 +1471,13 @@ impl Shell {
                                 .h(px(30.))
                                 .flex()
                                 .items_center()
-                                .gap(space::S4)
+                                .gap(space::S8)
                                 .opacity(1. - age * 0.18)
                                 .child(
                                     div()
                                         .w(px(18.))
-                                        .text_step(text::MICRO)
-                                        .text_color(p.ink_faint)
+                                        .text_step(text::SUBHEAD)
+                                        .text_color(p.text.tertiary)
                                         .child((i + 1).to_string()),
                                 )
                                 .child(
@@ -1438,8 +1485,12 @@ impl Shell {
                                         .flex_1()
                                         .min_w_0()
                                         .one_line()
-                                        .text_step(text::SMALL)
-                                        .text_color(if newest { p.ink } else { p.ink_soft })
+                                        .text_step(text::CALLOUT)
+                                        .text_color(if newest {
+                                            p.text.primary
+                                        } else {
+                                            p.text.secondary
+                                        })
                                         .when(newest, |el| el.font_weight(FontWeight::MEDIUM))
                                         .child(s.clone()),
                                 )
@@ -1471,11 +1522,11 @@ impl Shell {
         let editing = review.editing.as_ref().map(|(i, s)| (*i, s.clone()));
         let rows = review.steps.iter().enumerate().map(|(i, step)| {
             let (tag, tone) = match step.kind {
-                StepKind::Visit => ("Opens", p.ink_faint),
-                StepKind::Read => ("Reads", p.ink_faint),
-                StepKind::Ask => ("Waits for you", p.ink_soft),
-                StepKind::Changes => ("Stops to ask you", p.warning),
-                StepKind::Note => ("Note", p.ink_faint),
+                StepKind::Visit => ("Opens", p.text.tertiary),
+                StepKind::Read => ("Reads", p.text.tertiary),
+                StepKind::Ask => ("Waits for you", p.text.secondary),
+                StepKind::Changes => ("Stops to ask you", p.status.warning),
+                StepKind::Note => ("Note", p.text.tertiary),
             };
             let s1 = shell.clone();
             let s2 = shell.clone();
@@ -1491,8 +1542,8 @@ impl Shell {
                     .flex_1()
                     .min_w_0()
                     .one_line()
-                    .text_step(text::UI)
-                    .text_color(p.ink)
+                    .text_step(text::BODY)
+                    .text_color(p.text.primary)
                     .cursor_text()
                     .child(step.sentence.clone())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1504,17 +1555,17 @@ impl Shell {
                 .id(("step", i))
                 .group("step")
                 .h(px(46.))
-                .px(space::S4)
+                .px(space::S8)
                 .flex()
                 .items_center()
-                .gap(space::S4)
-                .rounded(radius::MD)
-                .hover(move |s| s.bg(p.hover))
+                .gap(space::S8)
+                .rounded(radius::BUTTON)
+                .hover(move |s| s.bg(p.control.fill))
                 .child(
                     div()
                         .w(px(20.))
-                        .text_step(text::SMALL)
-                        .text_color(p.ink_faint)
+                        .text_step(text::CALLOUT)
+                        .text_color(p.text.tertiary)
                         .child((i + 1).to_string()),
                 )
                 .child(sentence)
@@ -1535,7 +1586,7 @@ impl Shell {
                 .child(
                     div()
                         .flex_none()
-                        .text_step(text::MICRO)
+                        .text_step(text::SUBHEAD)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(tone)
                         .child(tag),
@@ -1546,7 +1597,7 @@ impl Shell {
                         .gap(px(2.))
                         .child(
                             Button::icon(("step-up", i), IconName::ArrowUp, "Move up")
-                                .size(ButtonSize::Small)
+                                .size(ButtonSize::Regular)
                                 .disabled(i == 0)
                                 .on_click(move |_, cx| {
                                     let _ = s2.update(cx, |this, cx| this.move_step(i, -1, cx));
@@ -1554,7 +1605,7 @@ impl Shell {
                         )
                         .child(
                             Button::icon(("step-down", i), IconName::ArrowDown, "Move down")
-                                .size(ButtonSize::Small)
+                                .size(ButtonSize::Regular)
                                 .disabled(i + 1 == n)
                                 .on_click(move |_, cx| {
                                     let _ = s3.update(cx, |this, cx| this.move_step(i, 1, cx));
@@ -1562,7 +1613,7 @@ impl Shell {
                         )
                         .child(
                             Button::icon(("step-remove", i), IconName::Cancel, "Remove step")
-                                .size(ButtonSize::Small)
+                                .size(ButtonSize::Regular)
                                 .on_click(move |_, cx| {
                                     let _ = s4.update(cx, |this, cx| {
                                         if let Some(r) = &mut this.flow.review
@@ -1601,15 +1652,15 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_step(text::SMALL)
+                .text_step(text::CALLOUT)
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
-                .when(on, |el| el.bg(p.solid).text_color(p.on_solid))
+                .when(on, |el| el.bg(p.accent).text_color(p.text.on_accent))
                 .when(!on, |el| {
                     el.border_1()
-                        .border_color(p.line_strong)
-                        .text_color(p.ink_soft)
-                        .hover(move |st| st.bg(p.hover))
+                        .border_color(p.control.border)
+                        .text_color(p.text.secondary)
+                        .hover(move |st| st.bg(p.control.fill))
                 })
                 .on_click(move |_, _, cx| {
                     let _ = s.update(cx, |this, cx| {
@@ -1627,7 +1678,7 @@ impl Shell {
         let schedule = div()
             .flex()
             .items_center()
-            .gap(space::S5)
+            .gap(space::S12)
             .child(
                 zephium_ui::controls::Switch::new("timed", "Runs by itself", review.timed)
                     .hide_label()
@@ -1642,8 +1693,8 @@ impl Shell {
             )
             .child(
                 div()
-                    .text_step(text::UI)
-                    .text_color(p.ink_soft)
+                    .text_step(text::BODY)
+                    .text_color(p.text.secondary)
                     .child("Runs by itself at"),
             )
             .child(
@@ -1656,11 +1707,11 @@ impl Shell {
             )
             .child(
                 div()
-                    .text_step(text::SMALL)
+                    .text_step(text::CALLOUT)
                     .text_color(if read.is_some() {
-                        p.ink_faint
+                        p.text.tertiary
                     } else {
-                        p.warning
+                        p.status.warning
                     })
                     .child(match read {
                         Some((h, m)) => {
@@ -1692,9 +1743,9 @@ impl Shell {
         let s_discard = shell.clone();
         let label = |t: &'static str| {
             div()
-                .text_step(text::SMALL)
+                .text_step(text::CALLOUT)
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(p.ink_faint)
+                .text_color(p.text.tertiary)
                 .child(t)
         };
         let panel = sheet(&look)
@@ -1707,29 +1758,29 @@ impl Shell {
             .flex_col()
             .child(
                 div()
-                    .px(space::S8)
-                    .pt(space::S8)
-                    .pb(space::S6)
+                    .px(space::S24)
+                    .pt(space::S24)
+                    .pb(space::S16)
                     .flex()
                     .flex_col()
-                    .gap(space::S6)
+                    .gap(space::S16)
                     .child(
                         div()
-                            .text_step(text::TITLE)
+                            .text_step(text::TITLE2)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.ink)
+                            .text_color(p.text.primary)
                             .child("Your workflow"),
                     )
                     .child(
                         div()
                             .flex()
-                            .gap(space::S6)
+                            .gap(space::S16)
                             .child(
                                 div()
                                     .flex_1()
                                     .flex()
                                     .flex_col()
-                                    .gap(space::S2)
+                                    .gap(space::S4)
                                     .child(label("Name"))
                                     .child(zephium_ui::field::TextInput::new(&review.name, "Name")),
                             )
@@ -1738,7 +1789,7 @@ impl Shell {
                                     .w(px(180.))
                                     .flex()
                                     .flex_col()
-                                    .gap(space::S2)
+                                    .gap(space::S4)
                                     .child(label("Command"))
                                     .child(zephium_ui::field::TextInput::new(
                                         &review.command,
@@ -1753,26 +1804,26 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(space::S5)
+                    .px(space::S12)
                     .border_t_1()
                     .border_b_1()
-                    .border_color(p.line)
-                    .py(space::S3)
+                    .border_color(p.separator)
+                    .py(space::S6)
                     .children(rows),
             )
-            .child(div().px(space::S8).py(space::S6).child(schedule))
+            .child(div().px(space::S24).py(space::S16).child(schedule))
             .child(
                 div()
-                    .px(space::S8)
-                    .pb(space::S7)
+                    .px(space::S24)
+                    .pb(space::S20)
                     .flex()
                     .items_center()
-                    .gap(space::S4)
+                    .gap(space::S8)
                     .child(
                         div()
                             .flex_1()
-                            .text_step(text::SMALL)
-                            .text_color(p.ink_faint)
+                            .text_step(text::CALLOUT)
+                            .text_color(p.text.tertiary)
                             .child("Steps that send, buy or delete always stop and ask you first."),
                     )
                     .child(
@@ -1923,7 +1974,7 @@ impl Shell {
         let manual = self.connected.workflow.manual;
         let pending = self.connected.workflow.waiting;
         let tone = match k {
-            Consequence::Pay | Consequence::Delete | Consequence::Irreversible => p.warning,
+            Consequence::Pay | Consequence::Delete | Consequence::Irreversible => p.status.warning,
             Consequence::Send | Consequence::Publish => p.accent,
         };
         let el = sheet(&look)
@@ -1932,21 +1983,21 @@ impl Shell {
             .left(px(x))
             .top(px(y))
             .w(px(w))
-            .rounded(radius::PANEL)
+            .rounded(radius::WINDOW)
             .occlude()
-            .p(space::S7)
+            .p(space::S20)
             .flex()
             .flex_col()
-            .gap(space::S5)
+            .gap(space::S12)
             .child(
                 div()
                     .flex()
-                    .gap(space::S6)
+                    .gap(space::S16)
                     .child(
                         div()
                             .flex_none()
                             .size(px(36.))
-                            .rounded(radius::LG)
+                            .rounded(radius::PANEL)
                             .bg(tone.opacity(0.13))
                             .flex()
                             .items_center()
@@ -1959,12 +2010,12 @@ impl Shell {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(space::S2)
+                            .gap(space::S4)
                             .child(
                                 div()
-                                    .text_step(text::SMALL)
+                                    .text_step(text::CALLOUT)
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.ink_faint)
+                                    .text_color(p.text.tertiary)
                                     .child(if s.command.is_empty() {
                                         // The field above already says it waits.
                                         s.site.to_string()
@@ -1974,54 +2025,57 @@ impl Shell {
                             )
                             .child(
                                 div()
-                                    .text_step(text::BODY)
+                                    .text_step(text::READING)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.ink)
+                                    .text_color(p.text.primary)
                                     .child(s.step.clone()),
                             )
                             .when_some(s.target.clone(), |el, t| {
                                 el.child(
                                     div()
-                                        .mt(space::S2)
-                                        .px(space::S4)
-                                        .py(space::S3)
-                                        .rounded(radius::MD)
-                                        .bg(p.sunken.opacity(0.7))
+                                        .mt(space::S4)
+                                        .px(space::S8)
+                                        .py(space::S6)
+                                        .rounded(radius::BUTTON)
+                                        .bg(p.control.fill.opacity(0.7))
                                         .flex()
                                         .items_baseline()
-                                        .gap(space::S2)
+                                        .gap(space::S4)
                                         .child(
                                             div()
                                                 .flex_none()
                                                 .w(px(40.))
-                                                .text_step(text::SMALL)
-                                                .text_color(p.ink_faint)
+                                                .text_step(text::CALLOUT)
+                                                .text_color(p.text.tertiary)
                                                 .child(k.to()),
                                         )
                                         .child(
                                             div()
                                                 .min_w_0()
-                                                .text_step(text::UI)
+                                                .text_step(text::BODY)
                                                 .font_weight(FontWeight::MEDIUM)
-                                                .text_color(p.ink)
+                                                .text_color(p.text.primary)
                                                 .child(t),
                                         ),
                                 )
                             })
-                            .child(div().text_step(text::UI).text_color(p.ink_soft).child(
-                                if manual {
-                                    "Complete this step yourself, then continue."
-                                } else {
-                                    k.means()
-                                },
-                            )),
+                            .child(
+                                div()
+                                    .text_step(text::BODY)
+                                    .text_color(p.text.secondary)
+                                    .child(if manual {
+                                        "Complete this step yourself, then continue."
+                                    } else {
+                                        k.means()
+                                    }),
+                            ),
                     ),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::S4)
+                    .gap(space::S8)
                     .child(
                         Button::new("stop-stop", "Stop the run")
                             .disabled(pending)
@@ -2059,11 +2113,11 @@ impl Shell {
 pub fn run_tone(state: RunState, look: &Look) -> Hsla {
     let p = look.palette;
     match state {
-        RunState::Waiting => p.ink_faint,
+        RunState::Waiting => p.text.tertiary,
         RunState::Working => p.accent,
-        RunState::Done => p.positive,
-        RunState::NeedsYou => p.warning,
-        RunState::Failed => p.danger,
+        RunState::Done => p.status.positive,
+        RunState::NeedsYou => p.status.warning,
+        RunState::Failed => p.status.danger,
     }
 }
 

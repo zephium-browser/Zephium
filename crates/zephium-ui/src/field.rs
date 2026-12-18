@@ -4,18 +4,18 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, linear_color_stop, linear_gradient, px, AnyElement, App, ElementId, Entity,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
+    Window,
 };
 use gpui_component::input::{Input, InputState};
 
-use crate::activity::{ActivityLine, AgentState, StateDot};
+use crate::activity::{activity_lines, ActivityLine, AgentState, StateMark};
 use crate::button::{Button, ButtonSize, Handler, ValueHandler};
 use crate::controls::{Segment, Segmented};
 use crate::icon::{Icon, IconName};
 use crate::look::{radius, size, space, text, ActiveLook, Elevation};
-use crate::style::TextStyled;
+use crate::style::{focus_ring, TextStyled};
 
 /// A framed single-line text input. The kit edits the text; this draws it.
 #[derive(IntoElement)]
@@ -59,61 +59,43 @@ impl TextInput {
 }
 
 impl RenderOnce for TextInput {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let p = look.palette;
-        let mut depth = vec![gpui::BoxShadow {
-            color: p.shadow.opacity(if look.is_dark() { 0.3 } else { 0.04 }),
-            offset: gpui::point(px(0.), px(1.)),
-            blur_radius: px(1.),
-            spread_radius: px(0.),
-            inset: true,
-        }];
+        let focused = self.focused || self.state.read(cx).focus_handle(cx).is_focused(window);
         let border = if self.invalid.is_some() {
-            p.danger
-        } else if self.focused {
-            p.accent
+            p.status.danger
         } else {
-            p.line_strong
+            p.control.border
         };
-        if self.focused {
-            depth.push(gpui::BoxShadow {
-                color: if self.invalid.is_some() {
-                    p.danger
-                } else {
-                    p.accent
-                }
-                .opacity(0.3),
-                offset: gpui::point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(1.),
-                inset: false,
-            });
-        }
         div()
             .flex()
             .flex_col()
-            .gap(space::S2)
+            .gap(space::S4)
             .map(|el| match self.width {
                 Some(w) => el.w(w),
                 None => el.w_full(),
             })
             .child(
                 div()
+                    .relative()
                     .flex()
                     .items_center()
-                    .gap(space::S3)
-                    .h(size::CONTROL)
-                    .px(space::S4)
-                    .rounded(radius::MD)
-                    .bg(if look.is_dark() { p.sunken } else { p.surface })
+                    .gap(space::S6)
+                    .h(size::CONTROL_LARGE)
+                    .px(space::S8)
+                    .rounded(radius::CONTROL)
+                    .bg(if look.is_dark() {
+                        p.control.fill
+                    } else {
+                        p.surface.content
+                    })
                     .border_1()
                     .border_color(border)
-                    .shadow(depth)
-                    .text_step(text::UI)
-                    .text_color(p.ink)
+                    .text_step(text::BODY)
+                    .text_color(p.text.primary)
                     .when_some(self.icon, |el, icon| {
-                        el.child(Icon::new(icon).size(size::ICON).color(p.ink_faint))
+                        el.child(Icon::new(icon).size(size::ICON).color(p.text.tertiary))
                     })
                     .child(
                         div().flex_1().min_w_0().child(
@@ -121,18 +103,19 @@ impl RenderOnce for TextInput {
                                 .appearance(false)
                                 .px_0()
                                 .py_0()
-                                .h(size::CONTROL - px(2.))
-                                .text_size(text::UI.size)
+                                .h(size::CONTROL_LARGE - px(2.))
+                                .text_size(text::BODY.size)
                                 .aria_label(self.label.clone()),
                         ),
-                    ),
+                    )
+                    .when(focused, |el| el.child(focus_ring(radius::CONTROL, &look))),
             )
             .when_some(self.invalid, |el, msg| {
                 el.child(
                     div()
-                        .px(space::S1)
-                        .text_step(text::SMALL)
-                        .text_color(p.danger)
+                        .px(space::S2)
+                        .text_step(text::CALLOUT)
+                        .text_color(p.status.danger)
                         .child(msg),
                 )
             })
@@ -144,7 +127,7 @@ pub fn field_input(state: &Entity<InputState>, placement: FieldPlacement) -> Inp
     let step = if placement == FieldPlacement::Center {
         px(17.)
     } else {
-        text::LEAD.size
+        text::TITLE3.size
     };
     Input::new(state)
         .appearance(false)
@@ -320,26 +303,19 @@ impl RenderOnce for Field {
         let bar_h = if center { px(56.) } else { px(48.) };
         let outer_r = if center { px(20.) } else { px(18.) };
         let agent = self.mode == FieldMode::Agent;
-        let working = self
-            .run
-            .as_ref()
-            .is_some_and(|r| r.state == AgentState::Working);
 
         let mode_icon = if agent {
-            IconName::Sparkles
+            IconName::Task
         } else {
             IconName::Search
         };
-        let mode_color = if agent { p.accent } else { p.ink_faint };
+        let mode_color = p.text.tertiary;
 
         let on_mode = self.on_mode.clone();
         let mut switch = Segmented::new(
             "field-mode",
             "Search or agent",
-            vec![
-                Segment::new("Search").icon(IconName::Search),
-                Segment::new("Agent").icon(IconName::Sparkles),
-            ],
+            vec![Segment::new("Search"), Segment::new("Agent")],
             if agent { 1 } else { 0 },
         )
         .compact();
@@ -357,8 +333,8 @@ impl RenderOnce for Field {
             });
         }
 
-        let mut voice = Button::icon("field-voice", IconName::Mic, "Talk to Zephium")
-            .size(ButtonSize::Small)
+        let mut voice = Button::icon("field-voice", IconName::Mic, "Talk to the agent")
+            .size(ButtonSize::Regular)
             .selected(self.listening);
         if let Some(h) = self.on_voice.clone() {
             voice = voice.on_click(move |w, cx| h(w, cx));
@@ -367,22 +343,26 @@ impl RenderOnce for Field {
         let bar = div()
             .flex()
             .items_center()
-            .gap(space::S4)
+            .gap(space::S8)
             .h(bar_h)
-            .pl(if center { space::S7 } else { space::S6 })
-            .pr(space::S4)
-            .child(Icon::new(mode_icon).size(size::ICON_LG).color(mode_color))
+            .pl(if center { space::S20 } else { space::S16 })
+            .pr(space::S8)
+            .child(
+                Icon::new(mode_icon)
+                    .size(size::ICON_LARGE)
+                    .color(mode_color),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_step(text::LEAD)
-                    .text_color(p.ink)
+                    .text_step(text::TITLE3)
+                    .text_color(p.text.primary)
                     .map(|el| match self.input {
                         Some(input) => el.child(input),
                         None => el.child(
                             div()
-                                .text_color(p.ink_faint)
+                                .text_color(p.text.tertiary)
                                 .one_line()
                                 .child(self.placeholder.clone()),
                         ),
@@ -392,22 +372,18 @@ impl RenderOnce for Field {
             .child(voice);
 
         let has_results = !self.sections.is_empty();
-        let depth = look.depth(if self.focused || center {
-            Elevation::Float
-        } else {
-            Elevation::Lifted
-        });
+        let depth = look.depth(Elevation::Popover);
 
         let on_pick = self.on_pick.clone();
         let results =
             has_results.then(|| {
                 div()
                     .border_t_1()
-                    .border_color(p.line)
-                    .p(space::S3)
+                    .border_color(p.separator)
+                    .p(space::S6)
                     .flex()
                     .flex_col()
-                    .gap(space::S2)
+                    .gap(space::S4)
                     .children(self.sections.into_iter().enumerate().map(|(si, section)| {
                         let on_pick = on_pick.clone();
                         div()
@@ -415,12 +391,12 @@ impl RenderOnce for Field {
                             .flex_col()
                             .child(
                                 div()
-                                    .px(space::S4)
-                                    .pt(space::S3)
-                                    .pb(space::S2)
-                                    .text_step(text::MICRO)
+                                    .px(space::S8)
+                                    .pt(space::S6)
+                                    .pb(space::S4)
+                                    .text_step(text::SUBHEAD)
                                     .medium()
-                                    .text_color(p.ink_faint)
+                                    .text_color(p.text.tertiary)
                                     .child(section.title),
                             )
                             .children(
@@ -433,68 +409,58 @@ impl RenderOnce for Field {
 
         let run = self.run.map(|run| {
             let mut stop = Button::new("field-stop", "Stop")
-                .size(ButtonSize::Small)
+                .size(ButtonSize::Regular)
                 .leading(IconName::Stop);
             if let Some(h) = self.on_stop.clone() {
                 stop = stop.on_click(move |w, cx| h(w, cx));
             }
             div()
                 .border_t_1()
-                .border_color(p.line)
-                .px(space::S6)
-                .pt(space::S5)
-                .pb(space::S5)
+                .border_color(p.separator)
+                .px(space::S16)
+                .pt(space::S12)
+                .pb(space::S12)
                 .flex()
                 .flex_col()
-                .gap(space::S4)
+                .gap(space::S8)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::S4)
-                        .child(StateDot::new(run.state))
+                        .gap(space::S8)
+                        .child(StateMark::new(run.state))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .child(
                                     div()
-                                        .text_step(text::UI)
+                                        .text_step(text::BODY)
                                         .medium()
-                                        .text_color(p.ink)
+                                        .text_color(p.text.primary)
                                         .one_line()
                                         .child(run.task),
                                 )
                                 .child(
                                     div()
-                                        .text_step(text::SMALL)
-                                        .text_color(p.ink_faint)
+                                        .text_step(text::CALLOUT)
+                                        .text_color(p.text.tertiary)
                                         .child(format!("{} · {}", run.agent, run.state.word())),
                                 ),
                         )
-                        .when(run.state == AgentState::Working, |el| el.child(stop)),
+                        .when(run.state.busy(), |el| el.child(stop)),
                 )
-                .child(div().flex().flex_col().gap(space::S2).pl(px(19.)).children(
-                    run.lines.into_iter().map(|line| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S4)
-                            .text_step(text::SMALL)
-                            .text_color(if line.current { p.ink } else { p.ink_soft })
-                            .child(if line.current {
-                                Icon::new(IconName::Refresh).size(px(12.)).color(p.accent)
-                            } else {
-                                Icon::new(IconName::Tick).size(px(12.)).color(p.ink_faint)
-                            })
-                            .child(div().flex_1().one_line().child(line.text))
-                            .when_some(line.detail, |el, d| {
-                                el.child(div().text_color(p.ink_faint).child(d))
-                            })
-                    }),
-                ))
+                .child(
+                    div()
+                        .pl(size::ICON_SMALL + space::S8)
+                        .child(activity_lines(run.lines, p)),
+                )
                 .when_some(run.progress, |el, v| {
-                    el.child(crate::controls::Progress::new("Run progress", Some(v)).alive())
+                    el.child(
+                        div()
+                            .pl(size::ICON_SMALL + space::S8)
+                            .child(crate::controls::Progress::new("Run progress", Some(v))),
+                    )
                 })
         });
 
@@ -505,12 +471,12 @@ impl RenderOnce for Field {
             .w(self.width)
             .max_w_full()
             .rounded(outer_r)
-            .bg(p.raised)
+            .bg(p.surface.overlay)
             .border_1()
             .border_color(if look.is_dark() {
-                p.line_strong
+                p.control.border
             } else {
-                p.line
+                p.separator
             })
             .shadow(depth)
             .overflow_hidden()
@@ -527,23 +493,6 @@ impl RenderOnce for Field {
             .child(bar)
             .children(results)
             .children(run)
-            .when(working, |el| {
-                // The living edge: a thin band of the agent's gradient along the top.
-                el.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(px(24.))
-                        .right(px(24.))
-                        .h(px(2.))
-                        .rounded(radius::FULL)
-                        .bg(linear_gradient(
-                            90.,
-                            linear_color_stop(p.accent.opacity(0.), 0.),
-                            linear_color_stop(p.alive, 0.5),
-                        )),
-                )
-            })
     }
 }
 
@@ -566,25 +515,33 @@ fn field_row(
         .aria_selected(row.highlighted)
         .flex()
         .items_center()
-        .gap(space::S5)
+        .gap(space::S12)
         .h(px(40.))
-        .px(space::S4)
-        .rounded(radius::MD + px(2.))
-        .when(row.highlighted, |el| el.bg(p.selected))
+        .px(space::S8)
+        .rounded(radius::BUTTON + px(2.))
+        .when(row.highlighted, |el| el.bg(p.selection.inactive))
         .cursor_pointer()
-        .hover(move |s| s.bg(p.hover))
+        .hover(move |s| s.bg(p.control.fill))
         .child(
             div()
                 .size(px(26.))
                 .flex_none()
-                .rounded(radius::SM + px(1.))
-                .bg(if row.highlighted { p.surface } else { p.sunken })
+                .rounded(radius::CONTROL + px(1.))
+                .bg(if row.highlighted {
+                    p.surface.content
+                } else {
+                    p.control.fill
+                })
                 .border_1()
-                .border_color(p.line)
+                .border_color(p.separator)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Icon::new(row.icon).size(size::ICON_SM).color(p.ink_soft)),
+                .child(
+                    Icon::new(row.icon)
+                        .size(size::ICON_SMALL)
+                        .color(p.text.secondary),
+                ),
         )
         .child(
             div()
@@ -592,25 +549,25 @@ fn field_row(
                 .min_w_0()
                 .flex()
                 .items_baseline()
-                .gap(space::S4)
+                .gap(space::S8)
                 .child(
                     div()
                         .flex_none()
-                        .text_step(text::UI)
-                        .text_color(p.ink_soft)
+                        .text_step(text::BODY)
+                        .text_color(p.text.secondary)
                         .child(
                             div()
                                 .flex()
-                                .child(div().text_color(p.ink).semibold().child(matched))
-                                .child(div().text_color(p.ink).child(rest)),
+                                .child(div().text_color(p.text.primary).semibold().child(matched))
+                                .child(div().text_color(p.text.primary).child(rest)),
                         ),
                 )
                 .when_some(row.detail, |el, d| {
                     el.child(
                         div()
                             .min_w_0()
-                            .text_step(text::SMALL)
-                            .text_color(p.ink_faint)
+                            .text_step(text::CALLOUT)
+                            .text_color(p.text.tertiary)
                             .one_line()
                             .child(d),
                     )
@@ -621,9 +578,9 @@ fn field_row(
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::S2)
-                    .text_step(text::SMALL)
-                    .text_color(p.ink_faint)
+                    .gap(space::S4)
+                    .text_step(text::CALLOUT)
+                    .text_color(p.text.tertiary)
                     .child(hint)
                     .child(crate::button::Keys("↵".into())),
             )

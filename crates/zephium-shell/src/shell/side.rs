@@ -19,7 +19,7 @@ use zephium_ui::sidebar::{Mark, SideRow};
 use zephium_ui::style::TextStyled;
 use zephium_ui::{Glyph, Icon, IconName};
 
-use zephium_ui::activity::{AgentState, StateDot};
+use zephium_ui::activity::{AgentState, StateMark};
 
 use super::field::card_icon;
 use super::{Chrome, Place, Shell, SIDEBAR};
@@ -63,16 +63,16 @@ impl Render for Ghost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = self.1.palette;
         div()
-            .px(space::S4)
+            .px(space::S8)
             .h(px(26.))
             .flex()
             .items_center()
-            .rounded(radius::SM)
-            .bg(p.raised)
-            .shadow(self.1.depth(Elevation::Float))
-            .text_step(text::SMALL)
+            .rounded(radius::CONTROL)
+            .bg(p.surface.overlay)
+            .shadow(self.1.depth(Elevation::Popover))
+            .text_step(text::CALLOUT)
             .medium()
-            .text_color(p.ink)
+            .text_color(p.text.primary)
             .child(self.0.clone())
     }
 }
@@ -181,7 +181,7 @@ impl Shell {
                         .px_0()
                         .py_0()
                         .h(px(20.))
-                        .text_size(text::SMALL.size),
+                        .text_size(text::CALLOUT.size),
                 )
                 .into_any_element()
         })
@@ -208,7 +208,7 @@ impl Shell {
 
         // Top band: the window's own buttons sit at its left, hiding at its right.
         let hide = Button::icon("hide-sidebar", IconName::Sidebar, "Hide sidebar")
-            .size(ButtonSize::Small)
+            .size(ButtonSize::Regular)
             .on_click({
                 let shell = shell.clone();
                 move |_, cx| {
@@ -222,7 +222,7 @@ impl Shell {
             .flex()
             .items_center()
             .justify_end()
-            .px(space::S4)
+            .px(space::S8)
             .map(|el| drag_area(el, self.chrome))
             .child(
                 div()
@@ -239,8 +239,8 @@ impl Shell {
             .flex_wrap()
             .gap(px(APP_GAP))
             .px(px(EDGE))
-            .pt(space::S1)
-            .pb(space::S6)
+            .pt(space::S2)
+            .pb(space::S16)
             .children(self.snap.apps.iter().map(|a| {
                 let site = crate::media::site(&a.url);
                 let icon = self.board.borrow().site_icon(site.as_deref().unwrap_or(""));
@@ -280,8 +280,8 @@ impl Shell {
                 .children(date.map(|d| {
                     div()
                         .flex_none()
-                        .text_step(text::SMALL)
-                        .text_color(p.ink_faint)
+                        .text_step(text::CALLOUT)
+                        .text_color(p.text.tertiary)
                         .child(d)
                 }))
                 .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
@@ -363,7 +363,7 @@ impl Shell {
             SideRow::new("new-workspace", "New workspace")
                 .glyph(IconName::Plus)
                 .build(&look)
-                .text_color(p.ink_faint)
+                .text_color(p.text.tertiary)
                 .on_click(cx.listener(|this, _, window, cx| this.create_workspace(window, cx)))
                 .into_any_element(),
         );
@@ -377,7 +377,7 @@ impl Shell {
             .flex_col()
             .gap(px(1.))
             .px(px(EDGE - 8.))
-            .pb(space::S5)
+            .pb(space::S12)
             .children(list);
 
         // 3. The outline of the open workspace, in the canvas's order.
@@ -392,18 +392,18 @@ impl Shell {
             .flex_col()
             .gap(px(1.))
             .px(px(EDGE - 8.))
-            .pt(space::S5)
-            .pb(space::S5)
+            .pt(space::S12)
+            .pb(space::S12)
             .border_t_1()
-            .border_color(p.line)
+            .border_color(p.separator)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .pl(space::S4)
-                    .pr(space::S3)
-                    .pb(space::S2)
+                    .pl(space::S8)
+                    .pr(space::S6)
+                    .pb(space::S4)
                     .child(section_label("On this canvas", &look))
                     .when(count > 0, |el| {
                         el.child(zephium_ui::sidebar::row_count(count, &p))
@@ -413,11 +413,11 @@ impl Shell {
                 if rows.is_empty() {
                     el.child(
                         div()
-                            .px(space::S4)
-                            .pt(space::S1)
-                            .text_step(text::SMALL)
+                            .px(space::S8)
+                            .pt(space::S2)
+                            .text_step(text::CALLOUT)
                             .line_height(px(17.))
-                            .text_color(p.ink_faint)
+                            .text_color(p.text.tertiary)
                             .child("Empty. What you open lands here, in the order of the canvas."),
                     )
                 } else {
@@ -442,10 +442,10 @@ impl Shell {
             .flex_col()
             .gap(px(1.))
             .px(px(EDGE - 8.))
-            .pt(space::S3)
-            .pb(space::S4)
+            .pt(space::S6)
+            .pb(space::S8)
             .border_t_1()
-            .border_color(p.line)
+            .border_color(p.separator)
             .when(waiting > 0, |el| {
                 el.child(
                     SideRow::new("needs-you", "Needs you")
@@ -476,7 +476,7 @@ impl Shell {
                     .tooltip(Tooltip::view("What Zephium and your agents know", None))
                     .child(
                         SideRow::new("known", "System")
-                            .glyph(IconName::AiBrain)
+                            .glyph(IconName::Folder)
                             .mark(panel_mark(super::places::Panel::Knows))
                             .build(&look)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -533,7 +533,7 @@ impl Shell {
             Some(editor) => div()
                 .flex_1()
                 .h(px(26.))
-                .px(space::S4)
+                .px(space::S8)
                 .flex()
                 .items_center()
                 .child(editor)
@@ -545,22 +545,26 @@ impl Shell {
                     .relative()
                     .min_w_0()
                     .h(px(26.))
-                    .px(space::S4)
+                    .px(space::S8)
                     .flex()
                     .items_center()
-                    .gap(space::S2)
-                    .rounded(radius::SM)
+                    .gap(space::S4)
+                    .rounded(radius::CONTROL)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(p.hover))
+                    .hover(move |s| s.bg(p.control.fill))
                     .child(
                         div()
-                            .text_step(text::SMALL)
+                            .text_step(text::CALLOUT)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(p.ink_soft)
+                            .text_color(p.text.secondary)
                             .one_line()
                             .child(space_name),
                     )
-                    .child(Icon::new(IconName::Unfold).size(px(11.)).color(p.ink_faint))
+                    .child(
+                        Icon::new(IconName::Unfold)
+                            .size(px(11.))
+                            .color(p.text.tertiary),
+                    )
                     .child(super::menu::spot(&spot))
                     .on_click(cx.listener(|this, _, window, cx| this.space_menu(window, cx)))
                     .into_any_element()
@@ -591,17 +595,19 @@ impl Shell {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(radius::FULL)
-                        .text_step(text::MICRO)
+                        .rounded(radius::CAPSULE)
+                        .text_step(text::SUBHEAD)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .map(|el| {
                             if here {
-                                el.bg(p.solid).text_color(p.on_solid)
+                                el.bg(p.accent).text_color(p.text.on_accent)
                             } else {
-                                el.bg(p.hover)
-                                    .text_color(p.ink_soft)
+                                el.bg(p.control.fill)
+                                    .text_color(p.text.secondary)
                                     .cursor_pointer()
-                                    .hover(move |s| s.bg(p.press).text_color(p.ink))
+                                    .hover(move |s| {
+                                        s.bg(p.control.pressed).text_color(p.text.primary)
+                                    })
                             }
                         })
                         .child(letter)
@@ -617,10 +623,10 @@ impl Shell {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::S3)
+            .gap(space::S6)
             .pl(px(EDGE - 8.))
             .pr(px(EDGE - 2.))
-            .pb(space::S2)
+            .pb(space::S4)
             .child(title)
             .children(marks)
             .into_any_element()
@@ -692,33 +698,28 @@ impl Shell {
             .relative()
             .role(gpui::Role::Button)
             .aria_label(SharedString::from(format!("{name}. Profile")))
-            .mt(space::S3)
+            .mt(space::S6)
             .h(px(44.))
-            .pl(space::S3)
-            .pr(space::S3)
+            .pl(space::S6)
+            .pr(space::S6)
             .flex()
             .items_center()
-            .gap(space::S4)
-            .rounded(radius::MD + px(2.))
+            .gap(space::S8)
+            .rounded(radius::BUTTON + px(2.))
             .cursor_pointer()
-            .hover(move |s| s.bg(p.hover))
+            .hover(move |s| s.bg(p.control.fill))
             .child(
                 div()
                     .flex_none()
-                    .size(px(30.))
-                    .rounded(radius::FULL)
-                    .bg(gpui::linear_gradient(
-                        150.,
-                        gpui::linear_color_stop(p.accent, 0.),
-                        gpui::linear_color_stop(p.alive, 1.),
-                    ))
-                    .shadow(look.depth(Elevation::Rest))
+                    .size(px(28.))
+                    .rounded(radius::CAPSULE)
+                    .bg(p.control.pressed)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_step(text::SMALL)
+                    .text_step(text::CALLOUT)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(gpui::white())
+                    .text_color(p.text.secondary)
                     .child(initials),
             )
             .child(
@@ -730,20 +731,24 @@ impl Shell {
                     .child(
                         div()
                             .one_line()
-                            .text_step(text::UI)
+                            .text_step(text::BODY)
                             .medium()
-                            .text_color(p.ink)
+                            .text_color(p.text.primary)
                             .child(name),
                     )
                     .child(
                         div()
                             .one_line()
-                            .text_step(text::MICRO)
-                            .text_color(p.ink_faint)
+                            .text_step(text::SUBHEAD)
+                            .text_color(p.text.tertiary)
                             .child(summary),
                     ),
             )
-            .child(Icon::new(IconName::More).size(px(15.)).color(p.ink_faint))
+            .child(
+                Icon::new(IconName::More)
+                    .size(px(15.))
+                    .color(p.text.tertiary),
+            )
             .child(super::menu::spot(&spot))
             .on_click(cx.listener(move |this, _, window, cx| {
                 use super::menu::{Entry, Place as At};
@@ -781,16 +786,16 @@ impl Shell {
             use super::answer::Now;
             let state = match &run.view.now {
                 Now::Working(_) => AgentState::Working,
-                Now::Stopped(_) => AgentState::Paused,
+                Now::Stopped(_) => AgentState::Stopped,
                 Now::Failed { .. } => AgentState::Failed,
-                Now::NotSetUp => AgentState::NeedsYou,
+                Now::NotSetUp => AgentState::Waiting,
             };
             out.push(
                 SideRow::new("run-row", run.view.asked.clone())
-                    .glyph(IconName::Sparkles)
+                    .glyph(IconName::Task)
                     .mark(Mark::Here)
                     .build(&look)
-                    .child(StateDot::new(state))
+                    .child(StateMark::new(state))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.place != Place::Canvas {
                             this.go_back(window, cx);
@@ -843,7 +848,8 @@ impl Shell {
             let run = board.runs.get(&id).map(|(state, _)| {
                 use super::flow::RunState;
                 match state {
-                    RunState::Waiting | RunState::NeedsYou => AgentState::NeedsYou,
+                    RunState::Waiting => AgentState::Starting,
+                    RunState::NeedsYou => AgentState::Waiting,
                     RunState::Working => AgentState::Working,
                     RunState::Done => AgentState::Done,
                     RunState::Failed => AgentState::Failed,
@@ -864,7 +870,7 @@ impl Shell {
                 Mark::None
             })
             .build(&look)
-            .children(run.map(StateDot::new))
+            .children(run.map(StateMark::new))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 if e.click_count() >= 2 || this.place != Place::Canvas {
                     this.open_card(id, window, cx);
@@ -903,10 +909,10 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(radius::XS + px(1.))
-                .text_step(text::SMALL)
-                .text_color(p.ink_faint)
-                .hover(move |s| s.bg(p.press).text_color(p.ink_soft))
+                .rounded(radius::SMALL + px(1.))
+                .text_step(text::CALLOUT)
+                .text_color(p.text.tertiary)
+                .hover(move |s| s.bg(p.control.pressed).text_color(p.text.secondary))
                 .when(!open, |el| el.child(format!("+{rest}")))
                 .child(
                     Icon::new(if open {
@@ -915,7 +921,7 @@ impl Shell {
                         IconName::ArrowRight
                     })
                     .size(px(12.))
-                    .color(p.ink_faint),
+                    .color(p.text.tertiary),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -935,7 +941,7 @@ impl Shell {
                         .ml(px(15.))
                         .pl(px(5.))
                         .border_l_1()
-                        .border_color(p.line_strong)
+                        .border_color(p.control.border)
                         .children(
                             cards
                                 .iter()
@@ -1014,24 +1020,24 @@ fn quick_look(peek: &Peek, look: &Look) -> gpui::AnyElement {
     div()
         .ml(px(10.))
         .w(px(288.))
-        .p(space::S3)
-        .rounded(radius::LG)
-        .bg(p.raised)
+        .p(space::S6)
+        .rounded(radius::PANEL)
+        .bg(p.surface.overlay)
         .border_1()
         .border_color(if look.is_dark() {
-            p.line_strong
+            p.control.border
         } else {
-            p.line
+            p.separator
         })
-        .shadow(look.depth(Elevation::Float))
+        .shadow(look.depth(Elevation::Popover))
         .flex()
         .flex_col()
-        .gap(space::S3)
+        .gap(space::S6)
         .child(
             div()
                 .h(px(164.))
-                .rounded(radius::MD)
-                .bg(p.ground)
+                .rounded(radius::BUTTON)
+                .bg(p.surface.canvas)
                 .overflow_hidden()
                 .child(
                     canvas(
@@ -1043,23 +1049,23 @@ fn quick_look(peek: &Peek, look: &Look) -> gpui::AnyElement {
         )
         .child(
             div()
-                .px(space::S2)
-                .pb(space::S1)
+                .px(space::S4)
+                .pb(space::S2)
                 .flex()
                 .items_center()
                 .justify_between()
                 .child(
                     div()
-                        .text_step(text::UI)
+                        .text_step(text::BODY)
                         .medium()
-                        .text_color(p.ink)
+                        .text_color(p.text.primary)
                         .one_line()
                         .child(peek.name.clone()),
                 )
                 .child(
                     div()
-                        .text_step(text::SMALL)
-                        .text_color(p.ink_faint)
+                        .text_step(text::CALLOUT)
+                        .text_color(p.text.tertiary)
                         .child(count),
                 ),
         )
@@ -1095,9 +1101,9 @@ pub(super) fn paint_peek(
         window.paint_quad(quad(
             b,
             r,
-            p.surface,
+            p.surface.content,
             px(0.5),
-            p.line_strong,
+            p.control.border,
             Default::default(),
         ));
         if let Some(picture) = &c.picture {
@@ -1147,7 +1153,7 @@ pub(super) fn paint_peek(
                     super::paint::Text {
                         size: t,
                         weight: gpui::FontWeight::MEDIUM,
-                        color: p.ink_soft,
+                        color: p.text.secondary,
                         max: room,
                     },
                 );
@@ -1184,9 +1190,9 @@ pub(super) fn paint_cover(
             window.paint_quad(quad(
                 b,
                 px(7.),
-                p.surface,
+                p.surface.content,
                 px(0.5),
-                p.line_strong,
+                p.control.border,
                 Default::default(),
             ));
             if let Some(pic) = &c.picture {
@@ -1222,9 +1228,9 @@ pub(super) fn paint_cover(
             None => window.paint_quad(quad(
                 bounds(20., y + (row - 12.) / 2., 12., 12.),
                 px(3.),
-                p.line,
+                p.separator,
                 px(0.),
-                p.line,
+                p.separator,
                 Default::default(),
             )),
         }
@@ -1236,7 +1242,11 @@ pub(super) fn paint_cover(
             super::paint::Text {
                 size: 13.,
                 weight: gpui::FontWeight::MEDIUM,
-                color: if i == 0 { p.ink } else { p.ink_soft },
+                color: if i == 0 {
+                    p.text.primary
+                } else {
+                    p.text.secondary
+                },
                 max: w - 62.,
             },
         );
@@ -1251,9 +1261,9 @@ const APP_GAP: f32 = 6.;
 /// A quiet heading over a part of the sidebar.
 fn section_label(label: &'static str, look: &Look) -> gpui::Div {
     div()
-        .text_step(text::SMALL)
+        .text_step(text::CALLOUT)
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(look.palette.ink_soft)
+        .text_color(look.palette.text.secondary)
         .child(label)
 }
 
@@ -1287,13 +1297,16 @@ fn badge(n: usize, look: &Look) -> gpui::Div {
         .min_w(px(18.))
         .px(px(5.))
         .rounded(px(9.))
-        .bg(p.warning.opacity(if look.is_dark() { 0.24 } else { 0.14 }))
+        .bg(p
+            .status
+            .warning
+            .opacity(if look.is_dark() { 0.24 } else { 0.14 }))
         .flex()
         .items_center()
         .justify_center()
-        .text_step(text::MICRO)
+        .text_step(text::SUBHEAD)
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(p.warning)
+        .text_color(p.status.warning)
         .child(n.to_string())
 }
 
@@ -1347,14 +1360,14 @@ fn app_tile(id: u64, name: SharedString, glyph: Glyph, w: f32, look: &Look) -> S
                 },
             ])
         })
-        .when(dark, |el| el.border_1().border_color(p.line))
+        .when(dark, |el| el.border_1().border_color(p.separator))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .active(move |s| s.bg(p.press))
-        .child(glyph.render(px(18.), p.ink))
+        .active(move |s| s.bg(p.control.pressed))
+        .child(glyph.render(px(18.), p.text.primary))
 }
 
 pub(super) fn keys(key: &str) -> SharedString {

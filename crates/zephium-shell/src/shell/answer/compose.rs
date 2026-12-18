@@ -131,7 +131,7 @@ impl AnswerLayer {
                 lines.push((right(r), end));
             }
         }
-        (!lines.is_empty()).then(|| curves(lines, 1., p.line_strong))
+        (!lines.is_empty()).then(|| curves(lines, 1., p.control.border))
     }
 
     /// The answer's size on the canvas, as last drawn, else as expected.
@@ -193,15 +193,15 @@ impl AnswerLayer {
         };
         let card = |el: gpui::Div| {
             el.w_full()
-                .rounded(z.of(radius::PANEL))
-                .bg(p.surface)
+                .rounded(z.of(radius::WINDOW))
+                .bg(p.surface.content)
                 .border_1()
                 .border_color(look.edge())
-                .shadow(look.depth(Elevation::Rest))
+                .shadow(look.depth(Elevation::Flat))
                 .p(z.u(CARD_PAD))
                 .flex()
                 .flex_col()
-                .gap(z.of(space::S6))
+                .gap(z.of(space::S16))
         };
         let l = layout(doc);
         let controls = doc.controls();
@@ -220,8 +220,8 @@ impl AnswerLayer {
             .w_full()
             .flex()
             .flex_col()
-            .gap(z.of(space::S7))
-            .pt(z.of(space::S4))
+            .gap(z.of(space::S20))
+            .pt(z.of(space::S8))
             .child(self.lead_head(doc, ink));
         if let Some(b) = l.lead
             && let Part::Text {
@@ -235,7 +235,7 @@ impl AnswerLayer {
             let body = div()
                 .flex()
                 .flex_col()
-                .gap(z.of(space::S5))
+                .gap(z.of(space::S12))
                 .when(banner, |el| el.child(self.banner(doc, ink, cx)))
                 .child(ink.step(
                     if title.is_empty() {
@@ -243,16 +243,16 @@ impl AnswerLayer {
                     } else {
                         title.clone()
                     },
-                    text::DISPLAY,
+                    text::LARGE_TITLE,
                     3,
-                    p.ink,
+                    p.text.primary,
                     FontWeight::SEMIBOLD,
                 ))
                 .child(ink.step(
                     words.clone(),
-                    text::LEAD,
+                    text::TITLE3,
                     12,
-                    p.ink_soft,
+                    p.text.secondary,
                     FontWeight::NORMAL,
                 ))
                 .child(self.cites(doc, sources, ink, cx));
@@ -260,9 +260,9 @@ impl AnswerLayer {
         } else {
             lead = lead.child(ink.step(
                 doc.asked.clone(),
-                text::DISPLAY,
+                text::LARGE_TITLE,
                 3,
-                p.ink,
+                p.text.primary,
                 FontWeight::SEMIBOLD,
             ));
         }
@@ -295,17 +295,17 @@ impl AnswerLayer {
                     .when(!title.is_empty(), |el| {
                         el.child(ink.step(
                             title.clone(),
-                            text::TITLE,
+                            text::TITLE2,
                             2,
-                            p.ink,
+                            p.text.primary,
                             FontWeight::SEMIBOLD,
                         ))
                     })
                     .child(ink.step(
                         words.clone(),
-                        text::BODY,
+                        text::READING,
                         12,
-                        p.ink_soft,
+                        p.text.secondary,
                         FontWeight::NORMAL,
                     ))
                     .child(self.cites(doc, sources, ink, cx)),
@@ -320,14 +320,14 @@ impl AnswerLayer {
                 Part::Excerpt { quote, source } => card(div())
                     .child(
                         div()
-                            .pl(z.of(space::S6))
+                            .pl(z.of(space::S16))
                             .border_l(z.u(2.))
-                            .border_color(p.line_strong)
+                            .border_color(p.control.border)
                             .child(ink.step(
                                 format!("“{quote}”"),
-                                text::BODY,
+                                text::READING,
                                 10,
-                                p.ink,
+                                p.text.primary,
                                 FontWeight::NORMAL,
                             )),
                     )
@@ -351,9 +351,9 @@ impl AnswerLayer {
                     .when(!title.is_empty(), |el| {
                         el.child(ink.step(
                             title.clone(),
-                            text::TITLE,
+                            text::TITLE2,
                             2,
-                            p.ink,
+                            p.text.primary,
                             FontWeight::SEMIBOLD,
                         ))
                     })
@@ -390,9 +390,9 @@ impl AnswerLayer {
                             } else {
                                 title.to_string()
                             },
-                            text::TITLE,
+                            text::TITLE2,
                             2,
-                            p.ink,
+                            p.text.primary,
                             FontWeight::SEMIBOLD,
                         ))
                         .child(self.chart((unit, points), (&values, &shown), doc, ink, cx))
@@ -403,7 +403,13 @@ impl AnswerLayer {
                     nodes,
                     edges,
                 } => card(div())
-                    .child(ink.step(title.clone(), text::TITLE, 2, p.ink, FontWeight::SEMIBOLD))
+                    .child(ink.step(
+                        title.clone(),
+                        text::TITLE2,
+                        2,
+                        p.text.primary,
+                        FontWeight::SEMIBOLD,
+                    ))
                     .child(self.diagram(b.id, nodes, edges, doc, ink, cx)),
                 Part::Image {
                     picture,
@@ -414,9 +420,9 @@ impl AnswerLayer {
                         div()
                             .w_full()
                             .h(z.u((PARTS_W - CARD_PAD * 2.) * 0.56))
-                            .rounded(z.of(radius::LG))
+                            .rounded(z.of(radius::PANEL))
                             .overflow_hidden()
-                            .bg(p.sunken)
+                            .bg(p.control.fill)
                             .when_some(picture.clone(), |el, img| {
                                 el.child(
                                     gpui::img(img)
@@ -425,7 +431,13 @@ impl AnswerLayer {
                                 )
                             }),
                     )
-                    .child(ink.step(alt.clone(), text::SMALL, 2, p.ink_soft, FontWeight::NORMAL))
+                    .child(ink.step(
+                        alt.clone(),
+                        text::CALLOUT,
+                        2,
+                        p.text.secondary,
+                        FontWeight::NORMAL,
+                    ))
                     .child(self.cites(doc, &[*source], ink, cx)),
                 _ => continue,
             };
@@ -464,7 +476,7 @@ impl AnswerLayer {
             };
             let el = card(div())
                 .when(!title.is_empty(), |el| {
-                    el.child(ink.step(title, text::TITLE, 1, p.ink, FontWeight::SEMIBOLD))
+                    el.child(ink.step(title, text::TITLE2, 1, p.text.primary, FontWeight::SEMIBOLD))
                 })
                 .child(
                     div().flex().gap(z.u(32.)).children(
@@ -544,7 +556,7 @@ impl AnswerLayer {
                 .flex_none()
                 .p(z.u(1.5))
                 .rounded_full()
-                .bg(p.surface)
+                .bg(p.surface.content)
                 .when(i > 0, |el| el.ml(z.u(-5.)))
                 .child(ink.site_mark(icon, site, size::ICON))
         });
@@ -559,22 +571,22 @@ impl AnswerLayer {
             .flex()
             .items_center()
             .justify_between()
-            .gap(z.of(space::S5))
+            .gap(z.of(space::S12))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(z.of(space::S3))
+                    .gap(z.of(space::S6))
                     .child(div().size(z.u(7.)).rounded_full().bg(if working {
                         p.accent
                     } else {
-                        p.positive
+                        p.status.positive
                     }))
                     .child(ink.step(
                         if working { "Working" } else { "Answer" },
-                        text::SMALL,
+                        text::CALLOUT,
                         1,
-                        p.ink_faint,
+                        p.text.tertiary,
                         FontWeight::MEDIUM,
                     )),
             )
@@ -582,9 +594,15 @@ impl AnswerLayer {
                 div()
                     .flex()
                     .items_center()
-                    .gap(z.of(space::S3))
+                    .gap(z.of(space::S6))
                     .child(div().flex().items_center().children(marks))
-                    .child(ink.step(summary, text::SMALL, 1, p.ink_faint, FontWeight::NORMAL)),
+                    .child(ink.step(
+                        summary,
+                        text::CALLOUT,
+                        1,
+                        p.text.tertiary,
+                        FontWeight::NORMAL,
+                    )),
             )
             .into_any_element()
     }
@@ -604,20 +622,20 @@ impl AnswerLayer {
         div()
             .flex()
             .gap(z.u(28.))
-            .py(z.of(space::S2))
+            .py(z.of(space::S4))
             .children(items.iter().enumerate().map(|(i, (label, value, source))| {
                 let card = source.and_then(|n| doc.source(n)).and_then(|s| s.card);
                 let src = *source;
                 let (size, lines) = if numbers {
-                    (text::DISPLAY, 1)
+                    (text::LARGE_TITLE, 1)
                 } else {
-                    (text::TITLE, 3)
+                    (text::TITLE2, 3)
                 };
                 div()
                     .id(("figure", i))
                     .flex()
                     .flex_col()
-                    .gap(z.of(space::S1))
+                    .gap(z.of(space::S2))
                     .flex_1()
                     .min_w_0()
                     .when(card.is_some(), |el| el.cursor_pointer())
@@ -633,12 +651,18 @@ impl AnswerLayer {
                             cx.emit(AnswerIntent::OpenSource(card));
                         }
                     }))
-                    .child(ink.step(value.clone(), size, lines, p.ink, FontWeight::SEMIBOLD))
+                    .child(ink.step(
+                        value.clone(),
+                        size,
+                        lines,
+                        p.text.primary,
+                        FontWeight::SEMIBOLD,
+                    ))
                     .child(ink.step(
                         label.clone(),
-                        text::SMALL,
+                        text::CALLOUT,
                         2,
-                        p.ink_faint,
+                        p.text.tertiary,
                         FontWeight::NORMAL,
                     ))
             }))
@@ -696,22 +720,22 @@ impl AnswerLayer {
             .flex()
             .items_center()
             .justify_between()
-            .gap(z.of(space::S4))
-            .px(z.of(space::S5))
-            .py(z.of(space::S3))
-            .rounded(z.of(radius::MD))
-            .bg(p.warning_soft)
+            .gap(z.of(space::S8))
+            .px(z.of(space::S12))
+            .py(z.of(space::S6))
+            .rounded(z.of(radius::BUTTON))
+            .bg(p.status.warning_tint)
             .child(div().flex_1().min_w_0().child(ink.step(
                 format!("Written for {settings}"),
-                text::SMALL,
+                text::CALLOUT,
                 2,
-                p.ink_soft,
+                p.text.secondary,
                 FontWeight::MEDIUM,
             )))
             .child(
                 Button::new("rewrite-opening", "Rewrite")
                     .kind(ButtonKind::Secondary)
-                    .size(ButtonSize::Small)
+                    .size(ButtonSize::Regular)
                     .on_click({
                         let weak = cx.weak_entity();
                         move |_, cx| {
@@ -760,7 +784,7 @@ impl AnswerLayer {
         let z = ink.z;
         let n = columns.len().max(1);
         let label_w = if n > 4 { 120. } else { 150. };
-        let tint = p.accent_soft;
+        let tint = p.accent_tint;
         let last = rows.len();
         // A column's site: where most of its values come from.
         let site_of = |col: usize| {
@@ -790,25 +814,25 @@ impl AnswerLayer {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .px(z.of(space::S5))
-                    .pt(z.of(space::S5))
-                    .pb(z.of(space::S4))
-                    .when(lit_col(i), |el| el.bg(tint).rounded_t(z.of(radius::LG)))
+                    .px(z.of(space::S12))
+                    .pt(z.of(space::S12))
+                    .pb(z.of(space::S8))
+                    .when(lit_col(i), |el| el.bg(tint).rounded_t(z.of(radius::PANEL)))
                     .flex()
                     .flex_col()
-                    .gap(z.of(space::S3))
+                    .gap(z.of(space::S6))
                     .when(!site.is_empty(), |el| {
-                        el.child(ink.site_mark(icon, &site, size::ICON_LG))
+                        el.child(ink.site_mark(icon, &site, size::ICON_LARGE))
                     })
-                    .child(ink.step(name.clone(), text::LEAD, 2, p.ink, FontWeight::SEMIBOLD))
+                    .child(ink.step(
+                        name.clone(),
+                        text::TITLE3,
+                        2,
+                        p.text.primary,
+                        FontWeight::SEMIBOLD,
+                    ))
                     .when(lit_col(i), |el| {
-                        el.child(ink.step(
-                            "PICK",
-                            text::MICRO,
-                            1,
-                            p.accent_ink,
-                            FontWeight::SEMIBOLD,
-                        ))
+                        el.child(ink.step("PICK", text::SUBHEAD, 1, p.link, FontWeight::SEMIBOLD))
                     })
             }));
         let body = rows.iter().enumerate().map(|(r, row)| {
@@ -831,17 +855,17 @@ impl AnswerLayer {
                     div()
                         .id(("cell", (r * 16 + i) as u64))
                         .min_w_0()
-                        .px(z.of(space::S5))
-                        .py(z.of(space::S4))
+                        .px(z.of(space::S12))
+                        .py(z.of(space::S8))
                         .border_t_1()
-                        .border_color(p.line)
+                        .border_color(p.separator)
                         .when(i == 0, |el| el.w(z.u(label_w)).flex_none().pl_0())
                         .when(i > 0, |el| el.flex_1())
                         .when(lit_col(i), |el| el.bg(tint))
                         .when(lit_col(i) && r + 1 == last, |el| {
-                            el.rounded_b(z.of(radius::LG))
+                            el.rounded_b(z.of(radius::PANEL))
                         })
-                        .when(lit, |el| el.bg(p.hover))
+                        .when(lit, |el| el.bg(p.control.fill))
                         .when(card.is_some(), |el| el.cursor_pointer())
                         .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                             let next = if *on { src } else { None };
@@ -857,9 +881,13 @@ impl AnswerLayer {
                         }))
                         .child(ink.step(
                             words,
-                            if label { text::SMALL } else { text::UI },
+                            if label { text::CALLOUT } else { text::BODY },
                             3,
-                            if label { p.ink_faint } else { p.ink },
+                            if label {
+                                p.text.tertiary
+                            } else {
+                                p.text.primary
+                            },
                             if label || !lit_col(i) {
                                 FontWeight::NORMAL
                             } else {
@@ -904,29 +932,29 @@ impl AnswerLayer {
         div()
             .flex()
             .flex_col()
-            .gap(z.of(space::S4))
+            .gap(z.of(space::S8))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(z.of(space::S1))
+                    .gap(z.of(space::S2))
                     .child(ink.step(
                         if title.is_empty() {
                             capital(unit)
                         } else {
                             title.to_string()
                         },
-                        text::UI,
+                        text::BODY,
                         1,
-                        p.ink,
+                        p.text.primary,
                         FontWeight::SEMIBOLD,
                     ))
                     .when(!title.is_empty() && !unit.is_empty(), |el| {
                         el.child(ink.step(
                             capital(unit),
-                            text::SMALL,
+                            text::CALLOUT,
                             1,
-                            p.ink_faint,
+                            p.text.tertiary,
                             FontWeight::NORMAL,
                         ))
                     }),
@@ -936,7 +964,7 @@ impl AnswerLayer {
                     .h(z.u(tall + 22.))
                     .flex()
                     .items_end()
-                    .gap(z.of(space::S5))
+                    .gap(z.of(space::S12))
                     .children(points.iter().enumerate().zip(values.iter().zip(shown)).map(
                         |((n, (label, src, _)), (v, s))| {
                             let src = *src;
@@ -951,7 +979,7 @@ impl AnswerLayer {
                                 .flex()
                                 .flex_col()
                                 .items_center()
-                                .gap(z.of(space::S2))
+                                .gap(z.of(space::S4))
                                 .when(card.is_some(), |el| el.cursor_pointer())
                                 .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                                     let next = on.then_some(src);
@@ -967,17 +995,21 @@ impl AnswerLayer {
                                 }))
                                 .child(ink.step(
                                     amount(v.round() as i64, unit),
-                                    text::SMALL,
+                                    text::CALLOUT,
                                     1,
-                                    p.ink,
+                                    p.text.primary,
                                     FontWeight::SEMIBOLD,
                                 ))
                                 .child(
                                     div()
                                         .w(z.u(34.))
                                         .h(z.u(h))
-                                        .rounded_t(z.of(radius::SM))
-                                        .bg(if on || lit { p.accent } else { p.line_strong }),
+                                        .rounded_t(z.of(radius::CONTROL))
+                                        .bg(if on || lit {
+                                            p.accent
+                                        } else {
+                                            p.control.border
+                                        }),
                                 )
                         },
                     )),
@@ -985,10 +1017,10 @@ impl AnswerLayer {
             .child(
                 div()
                     .flex()
-                    .gap(z.of(space::S5))
+                    .gap(z.of(space::S12))
                     .border_t_1()
-                    .border_color(p.line)
-                    .pt(z.of(space::S3))
+                    .border_color(p.separator)
+                    .pt(z.of(space::S6))
                     .children(points.iter().map(|(label, _, _)| {
                         div()
                             .flex_1()
@@ -997,9 +1029,13 @@ impl AnswerLayer {
                             .justify_center()
                             .child(ink.step(
                                 label.clone(),
-                                text::MICRO,
+                                text::SUBHEAD,
                                 2,
-                                if chosen(label) { p.ink } else { p.ink_soft },
+                                if chosen(label) {
+                                    p.text.primary
+                                } else {
+                                    p.text.secondary
+                                },
                                 FontWeight::MEDIUM,
                             ))
                     })),
@@ -1021,9 +1057,9 @@ impl AnswerLayer {
             } else {
                 format!("From {}", sites.join(", "))
             },
-            text::SMALL,
+            text::CALLOUT,
             2,
-            p.ink_faint,
+            p.text.tertiary,
             FontWeight::NORMAL,
         )
     }
@@ -1088,7 +1124,7 @@ impl AnswerLayer {
                 )
             })
             .collect();
-        let paint = curves(lines, z.0, p.line_strong);
+        let paint = curves(lines, z.0, p.control.border);
         let labels = edges
             .iter()
             // A word on a link only where it fits between neighbours.
@@ -1109,14 +1145,14 @@ impl AnswerLayer {
                     .justify_center()
                     .child(
                         div()
-                            .px(z.of(space::S2))
-                            .rounded(z.of(radius::XS))
-                            .bg(p.surface)
+                            .px(z.of(space::S4))
+                            .rounded(z.of(radius::SMALL))
+                            .bg(p.surface.content)
                             .child(ink.step(
                                 label.clone(),
-                                text::MICRO,
+                                text::SUBHEAD,
                                 1,
-                                p.ink_faint,
+                                p.text.tertiary,
                                 FontWeight::NORMAL,
                             )),
                     )
@@ -1141,15 +1177,23 @@ impl AnswerLayer {
                 .top(z.u(pt.y))
                 .w(z.u(w))
                 .h(z.u(NODE_H))
-                .px(z.of(space::S4))
-                .rounded(z.of(radius::LG))
-                .bg(if lit { p.accent_soft } else { p.surface })
+                .px(z.of(space::S8))
+                .rounded(z.of(radius::PANEL))
+                .bg(if lit {
+                    p.accent_tint
+                } else {
+                    p.surface.content
+                })
                 .border_1()
-                .border_color(if depth[i] == 0 { p.line_strong } else { p.line })
-                .shadow(look.depth(Elevation::Rest))
+                .border_color(if depth[i] == 0 {
+                    p.control.border
+                } else {
+                    p.separator
+                })
+                .shadow(look.depth(Elevation::Flat))
                 .flex()
                 .items_center()
-                .gap(z.of(space::S3))
+                .gap(z.of(space::S6))
                 .when(card.is_some(), |el| el.cursor_pointer())
                 .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                     let next = if *on { src } else { None };
@@ -1167,7 +1211,7 @@ impl AnswerLayer {
                     el.child(
                         div()
                             .flex_none()
-                            .child(ink.site_mark(icon, &site, size::ICON_SM)),
+                            .child(ink.site_mark(icon, &site, size::ICON_SMALL)),
                     )
                 })
                 .child(
@@ -1178,17 +1222,17 @@ impl AnswerLayer {
                         .flex_col()
                         .child(ink.step(
                             node.label.clone(),
-                            text::SMALL,
+                            text::CALLOUT,
                             2,
-                            p.ink,
+                            p.text.primary,
                             FontWeight::SEMIBOLD,
                         ))
                         .when(!node.note.is_empty(), |el| {
                             el.child(ink.step(
                                 node.note.clone(),
-                                text::MICRO,
+                                text::SUBHEAD,
                                 1,
-                                p.ink_faint,
+                                p.text.tertiary,
                                 FontWeight::NORMAL,
                             ))
                         }),
@@ -1220,16 +1264,16 @@ impl AnswerLayer {
         div()
             .flex()
             .flex_col()
-            .gap(z.of(space::S4))
+            .gap(z.of(space::S8))
             .child(ink.step(
                 if title.is_empty() {
                     if days { "Day by day" } else { "Steps" }.into()
                 } else {
                     title.clone()
                 },
-                text::TITLE,
+                text::TITLE2,
                 2,
-                p.ink,
+                p.text.primary,
                 FontWeight::SEMIBOLD,
             ))
             .child(
@@ -1242,9 +1286,9 @@ impl AnswerLayer {
                             .id(("plan-item", (id as u64) << 8 | i as u64))
                             .flex()
                             .items_baseline()
-                            .gap(z.of(space::S5))
-                            .py(z.of(space::S4))
-                            .when(i > 0, |el| el.border_t_1().border_color(p.line))
+                            .gap(z.of(space::S12))
+                            .py(z.of(space::S8))
+                            .when(i > 0, |el| el.border_t_1().border_color(p.separator))
                             .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                                 let next = on.then_some(src);
                                 if this.hover != next && (*on || this.hover == Some(src)) {
@@ -1262,9 +1306,9 @@ impl AnswerLayer {
                                             .rounded_full()
                                             .border_1()
                                             .border_color(if made {
-                                                p.positive
+                                                p.status.positive
                                             } else {
-                                                p.line_strong
+                                                p.control.border
                                             })
                                             .into_any_element()
                                     } else {
@@ -1274,18 +1318,18 @@ impl AnswerLayer {
                                             } else {
                                                 format!("{}", i + 1)
                                             },
-                                            text::SMALL,
+                                            text::CALLOUT,
                                             1,
-                                            p.ink_faint,
+                                            p.text.tertiary,
                                             FontWeight::MEDIUM,
                                         )
                                     }),
                             )
                             .child(div().flex_1().min_w_0().child(ink.step(
                                 item.clone(),
-                                text::UI,
+                                text::BODY,
                                 4,
-                                p.ink,
+                                p.text.primary,
                                 FontWeight::NORMAL,
                             )))
                     })),
@@ -1295,7 +1339,7 @@ impl AnswerLayer {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(z.of(space::S5))
+                    .gap(z.of(space::S12))
                     .child(self.cites(doc, &cited, ink, cx))
                     .when(tasks, |el| {
                         el.child(
@@ -1308,7 +1352,7 @@ impl AnswerLayer {
                             } else {
                                 ButtonKind::Primary
                             })
-                            .size(ButtonSize::Small)
+                            .size(ButtonSize::Regular)
                             .disabled(made)
                             .on_click({
                                 let weak = cx.weak_entity();
@@ -1350,27 +1394,33 @@ impl AnswerLayer {
         let shown = list.len().min(10);
         div()
             .w_full()
-            .pt(z.of(space::S5))
+            .pt(z.of(space::S12))
             .border_t_1()
-            .border_color(p.line)
+            .border_color(p.separator)
             .flex()
             .flex_col()
-            .gap(z.of(space::S2))
+            .gap(z.of(space::S4))
             .child(
                 div()
                     .flex()
                     .justify_between()
-                    .pb(z.of(space::S3))
-                    .child(ink.step("Sources", text::SMALL, 1, p.ink_faint, FontWeight::MEDIUM))
+                    .pb(z.of(space::S6))
+                    .child(ink.step(
+                        "Sources",
+                        text::CALLOUT,
+                        1,
+                        p.text.tertiary,
+                        FontWeight::MEDIUM,
+                    ))
                     .child(ink.step(
                         match list.len() {
                             0 => "None read yet".to_string(),
                             1 => "1 page".to_string(),
                             n => format!("{n} pages"),
                         },
-                        text::SMALL,
+                        text::CALLOUT,
                         1,
-                        p.ink_faint,
+                        p.text.tertiary,
                         FontWeight::NORMAL,
                     )),
             )
@@ -1387,14 +1437,14 @@ impl AnswerLayer {
                     .id(("source", n as u64))
                     .flex()
                     .items_center()
-                    .gap(z.of(space::S4))
+                    .gap(z.of(space::S8))
                     .h(z.u(30.))
-                    .mx(z.of(-space::S3))
-                    .px(z.of(space::S3))
-                    .rounded(z.of(radius::SM))
+                    .mx(z.of(-space::S6))
+                    .px(z.of(space::S6))
+                    .rounded(z.of(radius::CONTROL))
                     .cursor_pointer()
-                    .when(lit, |el| el.bg(p.hover))
-                    .hover(|el| el.bg(p.hover))
+                    .when(lit, |el| el.bg(p.control.fill))
+                    .hover(|el| el.bg(p.control.fill))
                     .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                         let next = on.then_some(n);
                         if this.hover != next && (*on || this.hover == Some(n)) {
@@ -1412,28 +1462,28 @@ impl AnswerLayer {
                     .child(
                         div()
                             .flex_none()
-                            .child(ink.site_mark(icon, &s.site, size::ICON_SM)),
+                            .child(ink.site_mark(icon, &s.site, size::ICON_SMALL)),
                     )
                     .child(div().w(z.u(112.)).flex_none().child(ink.step(
                         s.site.clone(),
-                        text::SMALL,
+                        text::CALLOUT,
                         1,
-                        p.ink_faint,
+                        p.text.tertiary,
                         FontWeight::NORMAL,
                     )))
                     .child(div().flex_1().min_w_0().child(ink.step(
                         s.title.clone(),
-                        text::UI,
+                        text::BODY,
                         1,
-                        p.ink_soft,
+                        p.text.secondary,
                         FontWeight::NORMAL,
                     )))
                     .when(open, |el| {
                         el.child(ink.step(
                             "On canvas",
-                            text::MICRO,
+                            text::SUBHEAD,
                             1,
-                            p.ink_faint,
+                            p.text.tertiary,
                             FontWeight::NORMAL,
                         ))
                     })

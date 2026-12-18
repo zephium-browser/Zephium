@@ -110,6 +110,7 @@ fn main() -> Result<()> {
             gpui_component::init(cx);
             let appearance = appearance(cx.window_appearance());
             zephium_ui::theme::install(appearance, cx);
+            zephium_shell::system::watch(cx);
             zephium_shell::bind_keys(cx);
             #[cfg(target_os = "macos")]
             zephium_shell::install_menus(cx);
@@ -221,6 +222,7 @@ struct App {
     _pictures: Task<()>,
     _quit: Subscription,
     _appearance: Subscription,
+    _look: Subscription,
 }
 
 impl App {
@@ -311,10 +313,16 @@ impl App {
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |this, cx| this.close(cx)).is_err()
         });
-        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+        let appearance_sub = cx.observe_window_appearance(window, |_, window, cx| {
             zephium_ui::theme::install(appearance(window.appearance()), cx);
+        });
+        // Every change of the look (appearance, system colours, reduced
+        // motion or transparency) reaches the shell from here.
+        let look_sub = cx.observe_global::<zephium_ui::Look>(|this, cx| {
             let look = cx.look();
-            this.shell.update(cx, |s, cx| s.set_look(look, cx));
+            if this.shell.read(cx).look() != look {
+                this.shell.update(cx, |s, cx| s.set_look(look, cx));
+            }
         });
         Ok(Self {
             shell,
@@ -350,6 +358,7 @@ impl App {
                 }
             }),
             _appearance: appearance_sub,
+            _look: look_sub,
         })
     }
 

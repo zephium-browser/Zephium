@@ -512,7 +512,7 @@ impl Shell {
                         .reading
                         .take()
                         .map(|c| (c, RunState::Failed, "Couldn’t read")),
-                    Asked(c, _) => Some((c, RunState::NeedsYou, "Needs you")),
+                    Asked(c, _) => Some((c, RunState::NeedsYou, "Waiting for you")),
                     _ => None,
                 };
                 if let Some((id, status, label)) = mark {

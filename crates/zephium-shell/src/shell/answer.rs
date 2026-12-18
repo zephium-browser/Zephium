@@ -304,8 +304,10 @@ pub const FINDINGS_W: f32 = 480.;
 pub const FINDINGS_H: f32 = 320.;
 /// Results a search card lists; the rest count as read.
 pub const FINDINGS_HITS: usize = 6;
-const MOVE: Duration = Duration::from_millis(420);
-const ARRIVE: Duration = Duration::from_millis(320);
+/// Rows and bars moving to new values settle like a pane.
+const MOVE: Duration = Duration::from_millis(260);
+/// A part of an answer arriving.
+const ARRIVE: Duration = zephium_ui::motion::REVEAL;
 
 pub(super) struct Findings {
     pub card: CardId,
@@ -602,59 +604,59 @@ impl Render for AnswerLayer {
         let viewport = Rect::new(0., 0., view.size.x, view.size.y);
         let surface = |el: gpui::Div, r: Pixels| {
             el.rounded(z.of(r))
-                .bg(p.surface)
+                .bg(p.surface.content)
                 .border_1()
                 .border_color(look.edge())
-                .shadow(look.depth(Elevation::Rest))
+                .shadow(look.depth(Elevation::Flat))
         };
         let mut kids: Vec<AnyElement> = Vec::new();
         if let Some(q) = &self.question {
             let frame = screen(Rect::new(q.at.x, q.at.y, 360., 340.));
             if frame.overlaps(viewport) {
                 kids.push(
-                    surface(div(), radius::XL)
+                    surface(div(), radius::WINDOW)
                         .absolute()
                         .left(px(frame.origin.x))
                         .top(px(frame.origin.y))
                         .w(px(frame.size.x))
-                        .p(z.of(space::S7))
+                        .p(z.of(space::S20))
                         .flex()
                         .flex_col()
-                        .gap(z.of(space::S4))
+                        .gap(z.of(space::S8))
                         .child(ink.step(
                             if q.done { "Answer ready" } else { "Question" },
-                            text::SMALL,
+                            text::CALLOUT,
                             1,
-                            if q.done { p.positive } else { p.accent_ink },
+                            if q.done { p.status.positive } else { p.link },
                             FontWeight::MEDIUM,
                         ))
                         .child(ink.step(
                             q.words.clone(),
-                            text::TITLE,
+                            text::TITLE2,
                             4,
-                            p.ink,
+                            p.text.primary,
                             FontWeight::SEMIBOLD,
                         ))
                         .when(!q.plan.is_empty(), |el| {
-                            el.child(div().my(z.of(space::S2)).h(px(1.)).bg(p.line))
+                            el.child(div().my(z.of(space::S4)).h(px(1.)).bg(p.separator))
                         })
                         .children(q.plan.iter().enumerate().map(|(i, step)| {
                             div()
                                 .flex()
-                                .gap(z.of(space::S4))
+                                .gap(z.of(space::S8))
                                 .items_baseline()
-                                .child(div().w(z.of(space::S6)).child(ink.step(
+                                .child(div().w(z.of(space::S16)).child(ink.step(
                                     format!("{}", i + 1),
-                                    text::SMALL,
+                                    text::CALLOUT,
                                     1,
-                                    p.ink_faint,
+                                    p.text.tertiary,
                                     FontWeight::MEDIUM,
                                 )))
                                 .child(div().flex_1().min_w_0().child(ink.step(
                                     step.clone(),
-                                    text::UI,
+                                    text::BODY,
                                     2,
-                                    p.ink_soft,
+                                    p.text.secondary,
                                     FontWeight::NORMAL,
                                 )))
                         }))
@@ -670,7 +672,7 @@ impl Render for AnswerLayer {
                 let read =
                     search.hits.iter().filter(|h| h.fate == Fate::Read).count() + search.more;
                 kids.push(
-                    surface(div(), radius::XL)
+                    surface(div(), radius::WINDOW)
                         .id(("run-search", card))
                         .absolute()
                         .left(px(frame.origin.x))
@@ -678,31 +680,31 @@ impl Render for AnswerLayer {
                         .w(px(frame.size.x))
                         .h(px(frame.size.y))
                         .overflow_hidden()
-                        .p(z.of(space::S6))
+                        .p(z.of(space::S16))
                         .flex()
                         .flex_col()
-                        .gap(z.of(space::S1))
+                        .gap(z.of(space::S2))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(z.of(space::S3))
+                                .gap(z.of(space::S6))
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(z.of(space::S3))
+                                        .gap(z.of(space::S6))
                                         .child(
                                             Icon::new(IconName::Search)
-                                                .size(z.of(size::ICON_SM))
-                                                .color(p.accent_ink),
+                                                .size(z.of(size::ICON_SMALL))
+                                                .color(p.link),
                                         )
                                         .child(ink.step(
                                             search.status.clone(),
-                                            text::SMALL,
+                                            text::CALLOUT,
                                             1,
-                                            p.accent_ink,
+                                            p.link,
                                             FontWeight::MEDIUM,
                                         )),
                                 )
@@ -713,18 +715,18 @@ impl Render for AnswerLayer {
                                         } else {
                                             format!("Read {read}")
                                         },
-                                        text::SMALL,
+                                        text::CALLOUT,
                                         1,
-                                        p.ink_faint,
+                                        p.text.tertiary,
                                         FontWeight::NORMAL,
                                     ))
                                 }),
                         )
-                        .child(div().pb(z.of(space::S3)).child(ink.step(
+                        .child(div().pb(z.of(space::S6)).child(ink.step(
                             search.query.clone(),
-                            text::LEAD,
+                            text::TITLE3,
                             2,
-                            p.ink,
+                            p.text.primary,
                             FontWeight::SEMIBOLD,
                         )))
                         .children(search.hits.iter().enumerate().map(|(i, hit)| {
@@ -735,10 +737,10 @@ impl Render for AnswerLayer {
                                 .clone()
                                 .map(|icon| self.icons.tune(icon, look.is_dark()));
                             let (mark, color) = match hit.fate {
-                                Fate::Found => (None, p.ink_soft),
-                                Fate::Reading => (Some(p.accent), p.ink),
-                                Fate::Read => (Some(p.positive), p.ink),
-                                Fate::Failed => (Some(p.line_strong), p.ink_faint),
+                                Fate::Found => (None, p.text.secondary),
+                                Fate::Reading => (Some(p.accent), p.text.primary),
+                                Fate::Read => (Some(p.status.positive), p.text.primary),
+                                Fate::Failed => (Some(p.control.border), p.text.tertiary),
                             };
                             div()
                                 .id(("result", i))
@@ -748,21 +750,21 @@ impl Render for AnswerLayer {
                                 .tab_index(0)
                                 .flex()
                                 .items_center()
-                                .gap(z.of(space::S4))
+                                .gap(z.of(space::S8))
                                 .h(z.u(30.))
-                                .mx(z.of(-space::S3))
-                                .px(z.of(space::S3))
-                                .rounded(z.of(radius::SM))
-                                .hover(|el| el.bg(p.hover))
-                                .focus(|el| el.bg(p.hover))
+                                .mx(z.of(-space::S6))
+                                .px(z.of(space::S6))
+                                .rounded(z.of(radius::CONTROL))
+                                .hover(|el| el.bg(p.control.fill))
+                                .focus(|el| el.bg(p.control.fill))
                                 .child(div().flex_none().child(ink.site_mark(
                                     icon,
                                     &hit.site,
-                                    size::ICON_SM,
+                                    size::ICON_SMALL,
                                 )))
                                 .child(div().flex_1().min_w_0().child(ink.step(
                                     hit.title.clone(),
-                                    text::UI,
+                                    text::BODY,
                                     1,
                                     color,
                                     FontWeight::NORMAL,
@@ -836,7 +838,7 @@ impl Render for AnswerLayer {
                     .top(px(cs.origin.y - 4.))
                     .w(px(cs.size.x + 8.))
                     .h(px(cs.size.y + 8.))
-                    .rounded(z.of(radius::XL))
+                    .rounded(z.of(radius::WINDOW))
                     .border_2()
                     .border_color(p.accent)
                     .into_any_element(),
@@ -899,7 +901,7 @@ impl AnswerLayer {
         div()
             .flex()
             .flex_wrap()
-            .gap(z.of(space::S3))
+            .gap(z.of(space::S6))
             .children(self.sites(doc, list).into_iter().enumerate().filter_map(
                 |(i, (site, cites))| {
                     let first = *cites.first()?;
@@ -934,29 +936,29 @@ impl AnswerLayer {
                                         },
                                     ))
                             })
-                            .h(z.of(size::CONTROL_SM))
-                            .pl(z.of(space::S3))
-                            .pr(z.of(space::S4))
-                            .rounded(z.of(radius::SM))
+                            .h(z.of(size::CONTROL))
+                            .pl(z.of(space::S6))
+                            .pr(z.of(space::S8))
+                            .rounded(z.of(radius::CONTROL))
                             .flex()
                             .items_center()
-                            .gap(z.of(space::S3))
-                            .bg(if lit { p.accent_soft } else { p.sunken })
+                            .gap(z.of(space::S6))
+                            .bg(if lit { p.accent_tint } else { p.control.fill })
                             .when(card.is_some(), |el| el.cursor_pointer())
-                            .child(ink.site_mark(icon, &site, size::ICON_SM))
+                            .child(ink.site_mark(icon, &site, size::ICON_SMALL))
                             .child(ink.step(
                                 site.clone(),
-                                text::SMALL,
+                                text::CALLOUT,
                                 1,
-                                if lit { p.accent_ink } else { p.ink_soft },
+                                if lit { p.link } else { p.text.secondary },
                                 FontWeight::MEDIUM,
                             ))
                             .when(cites.len() > 1, |el| {
                                 el.child(ink.step(
                                     cites.len().to_string(),
-                                    text::SMALL,
+                                    text::CALLOUT,
                                     1,
-                                    p.ink_faint,
+                                    p.text.tertiary,
                                     FontWeight::NORMAL,
                                 ))
                             })
@@ -1014,10 +1016,16 @@ impl AnswerLayer {
             .flex()
             .items_baseline()
             .justify_between()
-            .gap(z.of(space::S5))
-            .child(ink.step(name.clone(), text::UI, 1, p.ink_soft, FontWeight::MEDIUM))
+            .gap(z.of(space::S12))
+            .child(ink.step(
+                name.clone(),
+                text::BODY,
+                1,
+                p.text.secondary,
+                FontWeight::MEDIUM,
+            ))
             .when(!choice, |el| {
-                el.child(ink.step(shown, text::TITLE, 1, p.ink, FontWeight::SEMIBOLD))
+                el.child(ink.step(shown, text::TITLE2, 1, p.text.primary, FontWeight::SEMIBOLD))
             });
         let body: AnyElement = match input {
             // Segments drawn at the canvas's zoom, so they stay the
@@ -1032,8 +1040,8 @@ impl AnswerLayer {
                     .flex()
                     .p(z.u(3.))
                     .gap(z.u(3.))
-                    .rounded(z.of(radius::MD))
-                    .bg(p.sunken)
+                    .rounded(z.of(radius::BUTTON))
+                    .bg(p.control.fill)
                     .children(labels.iter().enumerate().map(|(i, label)| {
                         let on = i == chosen;
                         div()
@@ -1043,23 +1051,23 @@ impl AnswerLayer {
                             .tab_index(0)
                             .flex_1()
                             .min_w_0()
-                            .h(z.of(size::CONTROL))
-                            .px(z.of(space::S4))
+                            .h(z.of(size::CONTROL_LARGE))
+                            .px(z.of(space::S8))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(z.of(radius::SM))
+                            .rounded(z.of(radius::CONTROL))
                             .cursor_pointer()
                             .when(on, |el| {
-                                el.bg(p.surface).shadow(look.depth(Elevation::Rest))
+                                el.bg(p.surface.content).shadow(look.depth(Elevation::Flat))
                             })
-                            .when(!on, |el| el.hover(|el| el.bg(p.hover)))
+                            .when(!on, |el| el.hover(|el| el.bg(p.control.fill)))
                             .focus_visible(move |el| el.shadow(look.focus_ring()))
                             .child(ink.step(
                                 label.clone(),
-                                text::UI,
+                                text::BODY,
                                 1,
-                                if on { p.ink } else { p.ink_soft },
+                                if on { p.text.primary } else { p.text.secondary },
                                 FontWeight::MEDIUM,
                             ))
                             .on_click(
@@ -1082,13 +1090,13 @@ impl AnswerLayer {
         div()
             .flex()
             .flex_col()
-            .gap(z.of(space::S4))
-            .p(z.of(space::S6))
-            .rounded(z.of(radius::XL))
-            .bg(p.surface)
+            .gap(z.of(space::S8))
+            .p(z.of(space::S16))
+            .rounded(z.of(radius::WINDOW))
+            .bg(p.surface.content)
             .border_1()
             .border_color(ink.look.edge())
-            .shadow(ink.look.depth(Elevation::Rest))
+            .shadow(ink.look.depth(Elevation::Flat))
             .child(top)
             .child(body)
             .into_any_element()
@@ -1197,7 +1205,7 @@ impl AnswerLayer {
                     .w_full()
                     .h(z.u(4.))
                     .rounded_full()
-                    .bg(p.line_strong),
+                    .bg(p.control.border),
             )
             .child(
                 div()
@@ -1207,7 +1215,7 @@ impl AnswerLayer {
                     .w(gpui::relative(f))
                     .h(z.u(4.))
                     .rounded_full()
-                    .bg(p.solid),
+                    .bg(p.accent),
             )
             .child(
                 div()
@@ -1218,12 +1226,16 @@ impl AnswerLayer {
                     .ml(z.u(-knob / 2.))
                     .size(z.u(knob))
                     .rounded_full()
-                    .bg(if look.is_dark() { p.ink } else { p.surface })
+                    .bg(if look.is_dark() {
+                        p.text.primary
+                    } else {
+                        p.surface.content
+                    })
                     .border_1()
-                    .border_color(p.line)
-                    .shadow(look.depth(Elevation::Lifted)),
+                    .border_color(p.separator)
+                    .shadow(look.depth(Elevation::Popover)),
             )
-            .focus_visible(move |el| el.rounded(z.of(radius::SM)).shadow(look.focus_ring()))
+            .focus_visible(move |el| el.rounded(z.of(radius::CONTROL)).shadow(look.focus_ring()))
             .into_any_element()
     }
 
@@ -1288,17 +1300,17 @@ impl AnswerLayer {
                             }))
                     })
                     .absolute()
-                    .left(z.of(-space::S5))
-                    .right(z.of(-space::S5))
+                    .left(z.of(-space::S12))
+                    .right(z.of(-space::S12))
                     .top(z.u(y))
                     .h(z.u(ROW - 4.))
-                    .px(z.of(space::S5))
-                    .rounded(z.of(radius::LG))
+                    .px(z.of(space::S12))
+                    .rounded(z.of(radius::PANEL))
                     .flex()
                     .items_center()
-                    .gap(z.of(space::S5))
-                    .when(is_best, |el| el.bg(p.accent_soft))
-                    .when(lit && !is_best, |el| el.bg(p.hover))
+                    .gap(z.of(space::S12))
+                    .when(is_best, |el| el.bg(p.accent_tint))
+                    .when(lit && !is_best, |el| el.bg(p.control.fill))
                     .opacity(if fits { 1. } else { 0.55 })
                     .when(card.is_some(), |el| el.cursor_pointer())
                     .on_hover(cx.listener(move |this, on: &bool, _, cx| {
@@ -1313,11 +1325,11 @@ impl AnswerLayer {
                             cx.emit(AnswerIntent::OpenSource(card));
                         }
                     }))
-                    .child(div().w(z.of(space::S6)).child(ink.step(
+                    .child(div().w(z.of(space::S16)).child(ink.step(
                         rank.to_string(),
-                        text::SMALL,
+                        text::CALLOUT,
                         1,
-                        if is_best { p.accent_ink } else { p.ink_faint },
+                        if is_best { p.link } else { p.text.tertiary },
                         FontWeight::SEMIBOLD,
                     )))
                     .child(
@@ -1326,32 +1338,36 @@ impl AnswerLayer {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(z.of(space::S1))
+                            .gap(z.of(space::S2))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(z.of(space::S3))
+                                    .gap(z.of(space::S6))
                                     .child(div().min_w_0().child(ink.step(
                                         o.name.clone(),
-                                        text::LEAD,
+                                        text::TITLE3,
                                         1,
-                                        if fits { p.ink } else { p.ink_soft },
+                                        if fits {
+                                            p.text.primary
+                                        } else {
+                                            p.text.secondary
+                                        },
                                         FontWeight::SEMIBOLD,
                                     )))
                                     .when(is_best, |el| {
                                         el.child(
                                             div()
                                                 .flex_none()
-                                                .px(z.of(space::S3))
+                                                .px(z.of(space::S6))
                                                 .h(z.u(18.))
-                                                .rounded(z.of(radius::XS))
+                                                .rounded(z.of(radius::SMALL))
                                                 .bg(p.accent)
                                                 .flex()
                                                 .items_center()
                                                 .child(ink.step(
                                                     "Best fit",
-                                                    text::MICRO,
+                                                    text::SUBHEAD,
                                                     1,
                                                     gpui::white(),
                                                     FontWeight::SEMIBOLD,
@@ -1363,13 +1379,13 @@ impl AnswerLayer {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(z.of(space::S2))
+                                    .gap(z.of(space::S4))
                                     .child(ink.site_mark(icon, &site, px(12.)))
                                     .child(ink.step(
                                         site.clone(),
-                                        text::SMALL,
+                                        text::CALLOUT,
                                         1,
-                                        p.ink_faint,
+                                        p.text.tertiary,
                                         FontWeight::NORMAL,
                                     )),
                             ),
@@ -1377,9 +1393,13 @@ impl AnswerLayer {
                     .children(o.values.iter().map(|v| {
                         div().w(z.u(col)).flex().justify_end().child(ink.step(
                             v.clone(),
-                            text::UI,
+                            text::BODY,
                             2,
-                            if fits { p.ink } else { p.ink_soft },
+                            if fits {
+                                p.text.primary
+                            } else {
+                                p.text.secondary
+                            },
                             FontWeight::MEDIUM,
                         ))
                     }))
@@ -1389,18 +1409,18 @@ impl AnswerLayer {
         div()
             .flex()
             .flex_col()
-            .gap(z.of(space::S3))
+            .gap(z.of(space::S6))
             .child(
                 div()
                     .flex()
-                    .gap(z.of(space::S5))
+                    .gap(z.of(space::S12))
                     .child(div().flex_1())
                     .children(fields.iter().map(|f| {
                         div().w(z.u(col)).flex().justify_end().child(ink.step(
                             capital(f),
-                            text::SMALL,
+                            text::CALLOUT,
                             1,
-                            p.ink_faint,
+                            p.text.tertiary,
                             FontWeight::MEDIUM,
                         ))
                     })),
@@ -1408,9 +1428,9 @@ impl AnswerLayer {
             .when(!order.iter().any(|o| o.1), |el| {
                 el.child(ink.step(
                     "No options match these settings",
-                    text::UI,
+                    text::BODY,
                     2,
-                    p.ink_soft,
+                    p.text.secondary,
                     FontWeight::MEDIUM,
                 ))
             })
@@ -1428,15 +1448,15 @@ impl AnswerLayer {
                                 .h(z.u(24.))
                                 .flex()
                                 .items_center()
-                                .gap(z.of(space::S4))
+                                .gap(z.of(space::S8))
                                 .child(ink.step(
                                     "Outside what you set",
-                                    text::SMALL,
+                                    text::CALLOUT,
                                     1,
-                                    p.ink_faint,
+                                    p.text.tertiary,
                                     FontWeight::MEDIUM,
                                 ))
-                                .child(div().flex_1().h(px(1.)).bg(p.line)),
+                                .child(div().flex_1().h(px(1.)).bg(p.separator)),
                         )
                     })
                     .children(rows),
@@ -1462,16 +1482,16 @@ impl AnswerLayer {
         div()
             .flex()
             .flex_col()
-            .gap(z.of(space::S2))
-            .child(div().pb(z.of(space::S2)).child(ink.step(
+            .gap(z.of(space::S4))
+            .child(div().pb(z.of(space::S4)).child(ink.step(
                 if unit.as_ref() == "USD left" {
                     "Left from your budget".into()
                 } else {
                     capital(unit)
                 },
-                text::SMALL,
+                text::CALLOUT,
                 1,
-                p.ink_faint,
+                p.text.tertiary,
                 FontWeight::MEDIUM,
             )))
             .children(points.iter().enumerate().zip(values.iter().zip(shown)).map(
@@ -1506,13 +1526,13 @@ impl AnswerLayer {
                                 ))
                         })
                         .h(z.u(36.))
-                        .mx(z.of(-space::S4))
-                        .px(z.of(space::S4))
-                        .rounded(z.of(radius::MD))
+                        .mx(z.of(-space::S8))
+                        .px(z.of(space::S8))
+                        .rounded(z.of(radius::BUTTON))
                         .flex()
                         .items_center()
-                        .gap(z.of(space::S5))
-                        .when(lit, |el| el.bg(p.hover))
+                        .gap(z.of(space::S12))
+                        .when(lit, |el| el.bg(p.control.fill))
                         .when(card.is_some(), |el| el.cursor_pointer())
                         .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                             let next = on.then_some(src);
@@ -1528,9 +1548,9 @@ impl AnswerLayer {
                         }))
                         .child(div().w(z.u(120.)).child(ink.step(
                             label.clone(),
-                            text::UI,
+                            text::BODY,
                             1,
-                            p.ink,
+                            p.text.primary,
                             FontWeight::MEDIUM,
                         )))
                         .child(
@@ -1545,7 +1565,7 @@ impl AnswerLayer {
                                         .bottom(z.u(-4.))
                                         .left(gpui::relative(zero))
                                         .w(px(1.))
-                                        .bg(p.line_strong),
+                                        .bg(p.control.border),
                                 )
                                 .child(
                                     div()
@@ -1554,9 +1574,9 @@ impl AnswerLayer {
                                         .bottom_0()
                                         .left(gpui::relative(from))
                                         .w(gpui::relative((to - from).max(0.004)))
-                                        .rounded(z.of(radius::XS))
+                                        .rounded(z.of(radius::SMALL))
                                         .bg(if *v < 0. {
-                                            p.ink_faint.opacity(0.45)
+                                            p.text.tertiary.opacity(0.45)
                                         } else {
                                             p.accent
                                         }),
@@ -1564,9 +1584,13 @@ impl AnswerLayer {
                         )
                         .child(div().w(z.u(96.)).flex().justify_end().child(ink.step(
                             amount(v.round() as i64, unit),
-                            text::UI,
+                            text::BODY,
                             1,
-                            if *v < 0. { p.ink_soft } else { p.ink },
+                            if *v < 0. {
+                                p.text.secondary
+                            } else {
+                                p.text.primary
+                            },
                             FontWeight::SEMIBOLD,
                         )))
                 },
@@ -1641,12 +1665,6 @@ pub struct Running {
     pub(super) say: Entity<InputState>,
     /// The words last sent, shown until the run takes them in.
     pub(super) said: Option<SharedString>,
-}
-
-impl Running {
-    pub(super) fn working(&self) -> bool {
-        matches!(self.view.now, Now::Working(_))
-    }
 }
 
 impl EventEmitter<RunIntent> for Shell {}

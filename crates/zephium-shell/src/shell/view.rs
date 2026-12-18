@@ -29,17 +29,16 @@ impl Render for Shell {
         let unfold = self.field.focused(window, cx) || self.field.run_open;
         self.unfold
             .set(if unfold { 1. } else { 0. }, self.look.reduce_motion);
+        let now = cx.background_executor().now();
         for spring in [
             &mut self.sidebar,
             &mut self.dock,
             &mut self.top,
             &mut self.unfold,
         ] {
-            moving |= spring.step();
+            moving |= spring.step(now);
         }
-        let working = self.running.as_ref().is_some_and(|r| r.working());
-        let live = window.is_window_active() && !self.look.reduce_motion;
-        if moving || working && live {
+        if moving {
             window.request_animation_frame();
         }
         let look = self.look;
@@ -64,7 +63,7 @@ impl Render for Shell {
         let side_w = SIDEBAR * self.sidebar.value();
         let (cw, ch) = (vw - side_w, vh);
         if let Some(material) = &mut self.material {
-            material.frame(side_w, p.ground);
+            material.frame(side_w, p.surface.canvas);
         }
         {
             let mut b = self.board.borrow_mut();
@@ -161,8 +160,8 @@ impl Render for Shell {
             .flex_1()
             .h_full()
             .overflow_hidden()
-            .bg(p.ground)
-            .when(side_w > 0.5, |el| el.border_l_1().border_color(p.line))
+            .bg(p.surface.canvas)
+            .when(side_w > 0.5, |el| el.border_l_1().border_color(p.separator))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let at = window.mouse_position();
                 this.drop_files(paths.paths().to_vec(), at, window, cx);
@@ -238,8 +237,8 @@ impl Render for Shell {
                         .absolute()
                         .top(px(50.))
                         .left(px(24.))
-                        .bg(p.raised)
-                        .rounded(radius::MD)
+                        .bg(p.surface.overlay)
+                        .rounded(radius::BUTTON)
                         .occlude()
                         .child(Button::new("notice", message).on_click({
                             let weak = cx.weak_entity();
@@ -262,9 +261,9 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .size_full()
             .flex()
-            .when(!look.material, |el| el.bg(p.chrome))
+            .when(!look.material, |el| el.bg(p.surface.chrome))
             .font_family(zephium_ui::look::text::family())
-            .text_color(p.ink)
+            .text_color(p.text.primary)
             .on_action(
                 cx.listener(|this, _: &FocusField, w, cx| this.command(Command::Field, w, cx)),
             )
@@ -367,7 +366,7 @@ impl Shell {
                 .tooltip(Tooltip::view(name, k))
                 .child(
                     Button::icon(id, icon, name)
-                        .size(ButtonSize::Small)
+                        .size(ButtonSize::Regular)
                         .disabled(!enabled)
                         .on_click(move |window, cx| {
                             let _ = shell.update(cx, |this, cx| this.command(command, window, cx));
@@ -451,7 +450,7 @@ impl Shell {
                     .bottom_0()
                     .w(px(cw))
                     .h(px(1.))
-                    .bg(p.line),
+                    .bg(p.separator),
             );
         if page
             && self.store.product().is_some()
@@ -469,7 +468,7 @@ impl Shell {
                     .when(self.flow.recorder.is_none(), |el| {
                         el.child(
                             Button::new("record-page", "Record")
-                                .size(ButtonSize::Small)
+                                .size(ButtonSize::Regular)
                                 .on_click({
                                     let weak = cx.weak_entity();
                                     move |_, cx| {
@@ -482,7 +481,7 @@ impl Shell {
                     })
                     .child(
                         Button::new("grab-page", "Grab")
-                            .size(ButtonSize::Small)
+                            .size(ButtonSize::Regular)
                             .on_click({
                                 let weak = cx.weak_entity();
                                 move |_, cx| {
@@ -495,7 +494,9 @@ impl Shell {
             );
         }
         if loading {
-            let phase = (self.started.elapsed().as_secs_f32() * 0.9).fract();
+            // Loaders share one 30 fps clock and hold still when motion is
+            // reduced or the window is behind.
+            let phase = zephium_ui::motion::lease(window, cx).map_or(0.4, |t| (t * 0.9).fract());
             let seg = cw * 0.22;
             let x = -seg + (cw + seg) * phase;
             bar = bar.child(
@@ -508,9 +509,6 @@ impl Shell {
                     .rounded(px(1.))
                     .bg(p.accent),
             );
-            if !self.reduce() && window.is_window_active() {
-                window.request_animation_frame();
-            }
         }
         Some(bar.into_any_element())
     }
@@ -601,15 +599,19 @@ impl Shell {
                 .max_w(px(room))
                 .h(px(30.))
                 .pl(px(2.))
-                .pr(space::S4)
+                .pr(space::S8)
                 .flex()
                 .items_center()
-                .gap(space::S2)
-                .rounded(radius::MD)
-                .bg(if look.is_dark() { p.surface } else { p.raised })
+                .gap(space::S4)
+                .rounded(radius::BUTTON)
+                .bg(if look.is_dark() {
+                    p.surface.content
+                } else {
+                    p.surface.overlay
+                })
                 .border_1()
-                .border_color(p.line)
-                .shadow(look.depth(Elevation::Rest))
+                .border_color(p.separator)
+                .shadow(look.depth(Elevation::Flat))
                 .occlude()
                 .child(
                     div()
@@ -617,7 +619,7 @@ impl Shell {
                         .tooltip(Tooltip::view("Show sidebar", Some(keys("\\"))))
                         .child(
                             Button::icon("show-sidebar", IconName::Sidebar, "Show sidebar")
-                                .size(ButtonSize::Small)
+                                .size(ButtonSize::Regular)
                                 .on_click({
                                     let shell = cx.entity().downgrade();
                                     move |_, cx| {
@@ -631,9 +633,9 @@ impl Shell {
                     div()
                         .min_w_0()
                         .one_line()
-                        .text_step(text::SMALL)
+                        .text_step(text::CALLOUT)
                         .medium()
-                        .text_color(p.ink)
+                        .text_color(p.text.primary)
                         .child(title),
                 )
                 .into_any_element(),
@@ -690,11 +692,11 @@ impl Shell {
                     div()
                         .w(px(tile.0))
                         .h(px(tile.1 - 22.))
-                        .rounded(radius::MD)
+                        .rounded(radius::BUTTON)
                         .overflow_hidden()
-                        .bg(p.sunken)
+                        .bg(p.control.fill)
                         .border_1()
-                        .border_color(p.line)
+                        .border_color(p.separator)
                         .when(lit, |el| el.shadow(look.focus_ring()))
                         .flex()
                         .items_center()
@@ -705,22 +707,26 @@ impl Shell {
                                     .size_full()
                                     .object_fit(gpui::ObjectFit::Cover),
                             ),
-                            None => el.child(icon.clone().render(px(24.), p.ink_faint)),
+                            None => el.child(icon.clone().render(px(24.), p.text.tertiary)),
                         }),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::S2)
-                        .child(icon.render(px(12.), p.ink_soft))
+                        .gap(space::S4)
+                        .child(icon.render(px(12.), p.text.secondary))
                         .child(
                             div()
                                 .min_w_0()
                                 .one_line()
-                                .text_step(text::SMALL)
+                                .text_step(text::CALLOUT)
                                 .when(lit, |el| el.font_weight(FontWeight::MEDIUM))
-                                .text_color(if lit { p.ink } else { p.ink_soft })
+                                .text_color(if lit {
+                                    p.text.primary
+                                } else {
+                                    p.text.secondary
+                                })
                                 .child(title),
                         ),
                 )
@@ -732,15 +738,15 @@ impl Shell {
             .p(px(12.))
             .flex()
             .gap(px(gap))
-            .rounded(radius::LG + px(2.))
-            .bg(p.raised)
+            .rounded(radius::PANEL + px(2.))
+            .bg(p.surface.overlay)
             .border_1()
             .border_color(if look.is_dark() {
-                p.line_strong
+                p.control.border
             } else {
-                p.line
+                p.separator
             })
-            .shadow(look.depth(Elevation::Modal))
+            .shadow(look.depth(Elevation::Sheet))
             .occlude()
             .children(tiles)
             .into_any_element();
@@ -773,15 +779,15 @@ fn caption_buttons(window: &Window, look: &zephium_ui::Look) -> AnyElement {
                 if close {
                     el.hover(move |s| s.bg(danger))
                 } else {
-                    el.hover(move |s| s.bg(p.hover))
-                        .active(move |s| s.bg(p.press))
+                    el.hover(move |s| s.bg(p.control.fill))
+                        .active(move |s| s.bg(p.control.pressed))
                 }
             })
             .child(
                 gpui::svg()
                     .path(icon.path())
                     .size(px(12.))
-                    .text_color(p.ink)
+                    .text_color(p.text.primary)
                     .when(close, |el| {
                         el.group_hover(id, |s| s.text_color(gpui::white()))
                     }),

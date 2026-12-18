@@ -386,7 +386,8 @@ impl EventEmitter<Reveal> for SearchLayer {}
 
 impl EventEmitter<Chosen> for SearchLayer {}
 
-const FADE: f32 = 0.24;
+/// Results and the about panel arriving.
+const FADE: f32 = 0.14;
 fn progress(at: Instant, look: Look) -> f32 {
     if look.reduce_motion {
         1.
@@ -1130,8 +1131,10 @@ impl Ink {
     ) -> AnyElement {
         let size = self.z.of(size);
         match icon {
-            Some(icon) => zephium_ui::Glyph::Image(icon).render(size, self.look.palette.ink),
-            None => zephium_ui::Glyph::letter(site).render(size, self.look.palette.ink),
+            Some(icon) => {
+                zephium_ui::Glyph::Image(icon).render(size, self.look.palette.text.primary)
+            }
+            None => zephium_ui::Glyph::letter(site).render(size, self.look.palette.text.primary),
         }
     }
 
@@ -1162,7 +1165,8 @@ impl Ink {
                         .max_w_full()
                         .rounded(z.u(size * 0.3))
                         .bg(p
-                            .ink_faint
+                            .text
+                            .tertiary
                             .opacity(if weight.0 >= 600. { 0.55 } else { 0.32 }))
                 }))
                 .into_any_element();
@@ -1198,7 +1202,7 @@ pub(super) fn picture(
             .w(w)
             .h(h)
             .rounded(round)
-            .bg(p.sunken)
+            .bg(p.control.fill)
             .into_any_element(),
     }
 }
@@ -1353,7 +1357,13 @@ impl Render for SearchLayer {
                     .left(x)
                     .top(y)
                     .w(w)
-                    .child(ink.step(message, text::LEAD, 2, p.ink_soft, FontWeight::MEDIUM))
+                    .child(ink.step(
+                        message,
+                        text::TITLE3,
+                        2,
+                        p.text.secondary,
+                        FontWeight::MEDIUM,
+                    ))
                     .into_any_element(),
             );
         }
@@ -1376,44 +1386,44 @@ impl Render for SearchLayer {
                     .w(w)
                     .flex()
                     .flex_col()
-                    .gap(z.of(space::S3))
+                    .gap(z.of(space::S6))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(z.of(space::S4))
+                            .gap(z.of(space::S8))
                             .child(ink.step(
                                 search.mode.name().to_uppercase(),
-                                text::MICRO,
+                                text::SUBHEAD,
                                 1,
-                                p.accent_ink,
+                                p.link,
                                 FontWeight::SEMIBOLD,
                             ))
                             .child(div().size(z.u(4.)).rounded_full().bg(if self.looking {
                                 p.accent
                             } else {
-                                p.ink_faint.opacity(0.5)
+                                p.text.tertiary.opacity(0.5)
                             }))
                             .child(ink.step(
                                 status,
-                                text::MICRO,
+                                text::SUBHEAD,
                                 1,
-                                p.ink_faint,
+                                p.text.tertiary,
                                 FontWeight::MEDIUM,
                             )),
                     )
                     .child(ink.step(
                         search.query.clone(),
-                        text::DISPLAY,
+                        text::LARGE_TITLE,
                         1,
-                        p.ink,
+                        p.text.primary,
                         FontWeight::SEMIBOLD,
                     ))
                     .child(ink.step(
                         "F6  Browse     Enter  Open     K  Keep     C  Compare",
-                        text::SMALL,
+                        text::CALLOUT,
                         1,
-                        p.ink_faint,
+                        p.text.tertiary,
                         FontWeight::NORMAL,
                     ))
                     .into_any_element(),
@@ -1438,19 +1448,19 @@ impl Render for SearchLayer {
                     .w(w)
                     .flex()
                     .flex_col()
-                    .gap(z.of(space::S1))
+                    .gap(z.of(space::S2))
                     .child(ink.step(
                         format!("Over {}", money(cap)),
-                        text::SMALL,
+                        text::CALLOUT,
                         1,
-                        p.ink_soft,
+                        p.text.secondary,
                         FontWeight::SEMIBOLD,
                     ))
                     .child(ink.step(
                         "Kept apart from your limit",
-                        text::MICRO,
+                        text::SUBHEAD,
                         1,
-                        p.ink_faint,
+                        p.text.tertiary,
                         FontWeight::NORMAL,
                     ))
                     .into_any_element(),
@@ -1473,12 +1483,12 @@ impl Render for SearchLayer {
                         .left(x)
                         .top(y)
                         .w(w)
-                        .pl(z.of(space::S5))
+                        .pl(z.of(space::S12))
                         .child(ink.step(
                             format!("{} more over the limit", over - APART_ROWS),
-                            text::SMALL,
+                            text::CALLOUT,
                             1,
-                            p.ink_faint,
+                            p.text.tertiary,
                             FontWeight::NORMAL,
                         ))
                         .into_any_element(),
@@ -1535,20 +1545,24 @@ impl Render for SearchLayer {
                     .opacity(t)
                     .cursor_pointer()
                     .when(apart, |el| {
-                        el.rounded(z.of(radius::LG))
-                            .bg(if lit { p.hover } else { p.ground })
+                        el.rounded(z.of(radius::PANEL))
+                            .bg(if lit {
+                                p.control.fill
+                            } else {
+                                p.surface.canvas
+                            })
                             .border_1()
-                            .border_color(p.line)
+                            .border_color(p.separator)
                     })
                     .when(!plain && !apart, |el| {
-                        el.rounded(z.of(radius::LG))
-                            .bg(p.surface)
+                        el.rounded(z.of(radius::PANEL))
+                            .bg(p.surface.content)
                             .border_1()
-                            .border_color(if lit { p.line_strong } else { p.line })
+                            .border_color(if lit { p.control.border } else { p.separator })
                             .shadow(look.depth(if lit {
-                                Elevation::Lifted
+                                Elevation::Popover
                             } else {
-                                Elevation::Rest
+                                Elevation::Flat
                             }))
                     })
                     .overflow_hidden()
@@ -1779,15 +1793,15 @@ fn apart_face(f: &Found, ink: &Ink) -> AnyElement {
     };
     div()
         .size_full()
-        .px(z.of(space::S5))
+        .px(z.of(space::S12))
         .flex()
         .items_center()
-        .gap(z.of(space::S5))
+        .gap(z.of(space::S12))
         .children(pic.map(|pic| {
             div()
                 .flex_none()
                 .size(z.u(60.))
-                .rounded(z.of(radius::MD))
+                .rounded(z.of(radius::BUTTON))
                 .bg(gpui::white())
                 .flex()
                 .items_center()
@@ -1801,15 +1815,21 @@ fn apart_face(f: &Found, ink: &Ink) -> AnyElement {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(z.of(space::S1))
-                .child(ink.step(title, text::UI, 1, p.ink_soft, FontWeight::MEDIUM))
+                .gap(z.of(space::S2))
+                .child(ink.step(title, text::BODY, 1, p.text.secondary, FontWeight::MEDIUM))
                 .children(
-                    f.breaks
-                        .clone()
-                        .map(|b| ink.step(b, text::SMALL, 1, p.ink_faint, FontWeight::NORMAL)),
+                    f.breaks.clone().map(|b| {
+                        ink.step(b, text::CALLOUT, 1, p.text.tertiary, FontWeight::NORMAL)
+                    }),
                 ),
         )
-        .child(ink.step(price, text::LEAD, 1, p.ink_soft, FontWeight::SEMIBOLD))
+        .child(ink.step(
+            price,
+            text::TITLE3,
+            1,
+            p.text.secondary,
+            FontWeight::SEMIBOLD,
+        ))
         .into_any_element()
 }
 
@@ -1916,13 +1936,23 @@ impl SearchLayer {
                     .w(w)
                     .h(h)
                     .rounded_full()
-                    .bg(if look.is_dark() { p.raised } else { p.surface })
+                    .bg(if look.is_dark() {
+                        p.surface.overlay
+                    } else {
+                        p.surface.content
+                    })
                     .border_1()
-                    .border_color(p.line)
+                    .border_color(p.separator)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(ink.step("versus", text::MICRO, 1, p.ink_faint, FontWeight::MEDIUM))
+                    .child(ink.step(
+                        "versus",
+                        text::SUBHEAD,
+                        1,
+                        p.text.tertiary,
+                        FontWeight::MEDIUM,
+                    ))
                     .into_any_element()
             })
             .collect();
@@ -1947,9 +1977,21 @@ impl SearchLayer {
                     .w(w)
                     .flex()
                     .items_center()
-                    .gap(z.of(space::S4))
-                    .child(ink.step(t.name(), text::BODY, 1, p.ink, FontWeight::SEMIBOLD))
-                    .child(ink.step(n.to_string(), text::UI, 1, p.ink_faint, FontWeight::MEDIUM))
+                    .gap(z.of(space::S8))
+                    .child(ink.step(
+                        t.name(),
+                        text::READING,
+                        1,
+                        p.text.primary,
+                        FontWeight::SEMIBOLD,
+                    ))
+                    .child(ink.step(
+                        n.to_string(),
+                        text::BODY,
+                        1,
+                        p.text.tertiary,
+                        FontWeight::MEDIUM,
+                    ))
                     .child(div().flex_1())
                     .when(*more > 0, |el| {
                         el.child(
@@ -1959,9 +2001,9 @@ impl SearchLayer {
                                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(Reveal(reveal))))
                                 .child(ink.step(
                                     format!("{more} more →"),
-                                    text::SMALL,
+                                    text::CALLOUT,
                                     1,
-                                    p.accent_ink,
+                                    p.link,
                                     FontWeight::MEDIUM,
                                 )),
                         )
@@ -1984,13 +2026,19 @@ impl SearchLayer {
                     .w(w)
                     .flex()
                     .items_center()
-                    .gap(z.of(space::S4))
-                    .child(ink.step("More", text::BODY, 1, p.ink, FontWeight::SEMIBOLD))
+                    .gap(z.of(space::S8))
+                    .child(ink.step(
+                        "More",
+                        text::READING,
+                        1,
+                        p.text.primary,
+                        FontWeight::SEMIBOLD,
+                    ))
                     .child(ink.step(
                         more_total.to_string(),
-                        text::UI,
+                        text::BODY,
                         1,
-                        p.ink_faint,
+                        p.text.tertiary,
                         FontWeight::MEDIUM,
                     ))
                     .into_any_element(),
@@ -2003,7 +2051,7 @@ impl SearchLayer {
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap(z.of(space::S3))
+                    .gap(z.of(space::S6))
                     .children(groups.iter().filter_map(|(topic, _, n, _)| {
                         let rect = placed.iter().find(|s| s.topic == *topic)?.rect;
                         let label = SharedString::from(format!("{}  {n}", topic.name()));
@@ -2014,26 +2062,26 @@ impl SearchLayer {
                                 .aria_label(label.clone())
                                 .tab_index(0)
                                 .cursor_pointer()
-                                .rounded(z.of(radius::MD))
-                                .px(z.of(space::S4))
-                                .py(z.of(space::S2))
-                                .bg(p.sunken)
-                                .hover(move |s| s.bg(p.hover))
+                                .rounded(z.of(radius::BUTTON))
+                                .px(z.of(space::S8))
+                                .py(z.of(space::S4))
+                                .bg(p.control.fill)
+                                .hover(move |s| s.bg(p.control.fill))
                                 .flex()
                                 .items_center()
-                                .gap(z.of(space::S2))
+                                .gap(z.of(space::S4))
                                 .child(ink.step(
                                     topic.name(),
-                                    text::SMALL,
+                                    text::CALLOUT,
                                     1,
-                                    p.ink_soft,
+                                    p.text.secondary,
                                     FontWeight::MEDIUM,
                                 ))
                                 .child(ink.step(
                                     n.to_string(),
-                                    text::SMALL,
+                                    text::CALLOUT,
                                     1,
-                                    p.ink_faint,
+                                    p.text.tertiary,
                                     FontWeight::NORMAL,
                                 ))
                                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(Reveal(rect)))),
@@ -2046,20 +2094,20 @@ impl SearchLayer {
             let eyebrow = div()
                 .flex()
                 .items_center()
-                .gap(z.of(space::S4))
-                .child(ink.step(
-                    "Everything",
-                    text::SMALL,
-                    1,
-                    p.accent_ink,
-                    FontWeight::SEMIBOLD,
-                ))
+                .gap(z.of(space::S8))
+                .child(ink.step("Everything", text::CALLOUT, 1, p.link, FontWeight::SEMIBOLD))
                 .child(div().size(z.u(4.)).rounded_full().bg(if self.looking {
                     p.accent
                 } else {
-                    p.ink_faint.opacity(0.5)
+                    p.text.tertiary.opacity(0.5)
                 }))
-                .child(ink.step(status, text::MICRO, 1, p.ink_faint, FontWeight::MEDIUM));
+                .child(ink.step(
+                    status,
+                    text::SUBHEAD,
+                    1,
+                    p.text.tertiary,
+                    FontWeight::MEDIUM,
+                ));
             let body =
                 match &search.about {
                     Some(a) => div()
@@ -2072,10 +2120,10 @@ impl SearchLayer {
                         .child(
                             div()
                                 .flex_1()
-                                .p(z.of(space::S8))
+                                .p(z.of(space::S24))
                                 .flex()
                                 .flex_col()
-                                .gap(z.of(space::S4))
+                                .gap(z.of(space::S8))
                                 .child(eyebrow)
                                 .child(
                                     div()
@@ -2083,24 +2131,24 @@ impl SearchLayer {
                                         .flex_col()
                                         .child(ink.step(
                                             a.name.clone(),
-                                            text::HEADLINE,
+                                            text::TITLE1,
                                             1,
-                                            p.ink,
+                                            p.text.primary,
                                             FontWeight::SEMIBOLD,
                                         ))
                                         .child(ink.step(
                                             format!("{} · you searched “{}”", a.kind, search.query),
-                                            text::SMALL,
+                                            text::CALLOUT,
                                             1,
-                                            p.ink_faint,
+                                            p.text.tertiary,
                                             FontWeight::NORMAL,
                                         )),
                                 )
                                 .child(ink.step(
                                     a.text.clone(),
-                                    text::UI,
+                                    text::BODY,
                                     3,
-                                    p.ink_soft,
+                                    p.text.secondary,
                                     FontWeight::NORMAL,
                                 ))
                                 .child(div().flex_1())
@@ -2112,24 +2160,24 @@ impl SearchLayer {
                         .into_any_element(),
                     None => div()
                         .size_full()
-                        .p(z.of(space::S8))
+                        .p(z.of(space::S24))
                         .flex()
                         .flex_col()
                         .justify_center()
-                        .gap(z.of(space::S5))
+                        .gap(z.of(space::S12))
                         .child(eyebrow)
                         .child(ink.step(
                             search.query.clone(),
-                            text::DISPLAY,
+                            text::LARGE_TITLE,
                             2,
-                            p.ink,
+                            p.text.primary,
                             FontWeight::SEMIBOLD,
                         ))
                         .child(ink.step(
                             self.guidance(),
-                            text::BODY,
+                            text::READING,
                             2,
-                            p.ink_soft,
+                            p.text.secondary,
                             FontWeight::NORMAL,
                         ))
                         .child(div().flex_1())
@@ -2144,11 +2192,15 @@ impl SearchLayer {
                     .w(w)
                     .h(h)
                     .opacity(t)
-                    .rounded(z.of(radius::PANEL))
-                    .bg(if look.is_dark() { p.raised } else { p.surface })
+                    .rounded(z.of(radius::WINDOW))
+                    .bg(if look.is_dark() {
+                        p.surface.overlay
+                    } else {
+                        p.surface.content
+                    })
                     .border_1()
-                    .border_color(p.line)
-                    .shadow(look.depth(Elevation::Lifted))
+                    .border_color(p.separator)
+                    .shadow(look.depth(Elevation::Popover))
                     .overflow_hidden()
                     .child(body)
                     .into_any_element(),
@@ -2197,22 +2249,26 @@ impl SearchLayer {
                     .opacity(t)
                     .cursor_pointer()
                     .rounded(z.of(if topic == Topic::Pictures {
-                        radius::MD
+                        radius::BUTTON
                     } else {
-                        radius::LG
+                        radius::PANEL
                     }))
                     .when(boxed, |el| {
-                        el.bg(p.surface)
+                        el.bg(p.surface.content)
                             .border_1()
-                            .border_color(if lit { p.line_strong } else { p.line })
+                            .border_color(if lit { p.control.border } else { p.separator })
                             .shadow(look.depth(if lit {
-                                Elevation::Lifted
+                                Elevation::Popover
                             } else {
-                                Elevation::Rest
+                                Elevation::Flat
                             }))
                     })
                     .when(!boxed && topic != Topic::Pictures, |el| {
-                        el.bg(if lit { p.hover } else { p.ground })
+                        el.bg(if lit {
+                            p.control.fill
+                        } else {
+                            p.surface.canvas
+                        })
                     })
                     .when(kept, |el| el.border_1().border_color(p.accent))
                     .on_hover(cx.listener(move |this, on: &bool, _, cx| {
@@ -2252,10 +2308,10 @@ fn row_face(f: &Found, ink: &Ink) -> AnyElement {
     let round = matches!(f.face, Face::Person { .. });
     div()
         .size_full()
-        .p(z.of(space::S4))
+        .p(z.of(space::S8))
         .flex()
         .items_center()
-        .gap(z.of(space::S5))
+        .gap(z.of(space::S12))
         .children(pic.map(|pic| {
             picture(
                 &pic,
@@ -2271,13 +2327,13 @@ fn row_face(f: &Found, ink: &Ink) -> AnyElement {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(z.of(space::S1))
+                .gap(z.of(space::S2))
                 .child(source(f, ink, None))
                 .child(ink.step(
                     title_of(&f.face).to_string(),
-                    text::UI,
+                    text::BODY,
                     2,
-                    p.ink,
+                    p.text.primary,
                     FontWeight::SEMIBOLD,
                 )),
         )
@@ -2290,7 +2346,7 @@ fn map_face(f: &Found, ink: &Ink, topic: Topic, nth: usize, (w, h): (f32, f32)) 
     let p = look.palette;
     let z = ink.z;
     // A result lifts when pointed at; its words stay ink, not link blue.
-    let title_color = p.ink;
+    let title_color = p.text.primary;
     let heavy = f.weight >= 0.7;
     let text_of = |face: &Face| -> SharedString {
         match face {
@@ -2310,22 +2366,22 @@ fn map_face(f: &Found, ink: &Ink, topic: Topic, nth: usize, (w, h): (f32, f32)) 
             };
             div()
                 .size_full()
-                .rounded(z.of(radius::MD))
+                .rounded(z.of(radius::BUTTON))
                 .overflow_hidden()
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(p.sunken)
+                .bg(p.control.fill)
                 .child(if let Some(pic) = pic.filter(|pic| pic.image.is_some()) {
                     picture(&pic, z.u(w), z.u(h), z.u(10.), &look)
                 } else {
                     div()
-                        .p(z.of(space::S4))
+                        .p(z.of(space::S8))
                         .child(ink.step(
                             f.site.clone(),
-                            text::SMALL,
+                            text::CALLOUT,
                             1,
-                            p.ink_soft,
+                            p.text.secondary,
                             FontWeight::MEDIUM,
                         ))
                         .into_any_element()
@@ -2344,16 +2400,16 @@ fn map_face(f: &Found, ink: &Ink, topic: Topic, nth: usize, (w, h): (f32, f32)) 
             let s = if heavy { 64. } else { 40. };
             div()
                 .size_full()
-                .px(z.of(space::S5))
+                .px(z.of(space::S12))
                 .flex()
                 .items_center()
-                .gap(z.of(space::S5))
+                .gap(z.of(space::S12))
                 .child(match pic {
                     Some(pic) => picture(pic, z.u(s), z.u(s), z.u(s / 2.), &look),
                     None => div()
                         .size(z.u(s))
                         .rounded_full()
-                        .bg(p.accent_soft)
+                        .bg(p.accent_tint)
                         .into_any_element(),
                 })
                 .child(
@@ -2373,17 +2429,17 @@ fn map_face(f: &Found, ink: &Ink, topic: Topic, nth: usize, (w, h): (f32, f32)) 
                         ))
                         .child(ink.step(
                             role.clone(),
-                            text::SMALL,
+                            text::CALLOUT,
                             if heavy { 2 } else { 1 },
-                            p.ink_soft,
+                            p.text.secondary,
                             FontWeight::NORMAL,
                         ))
                         .when(heavy, |el| {
                             el.child(ink.step(
                                 place.clone(),
-                                text::MICRO,
+                                text::SUBHEAD,
                                 1,
-                                p.ink_faint,
+                                p.text.tertiary,
                                 FontWeight::NORMAL,
                             ))
                         }),
@@ -2402,11 +2458,11 @@ fn map_face(f: &Found, ink: &Ink, topic: Topic, nth: usize, (w, h): (f32, f32)) 
             .size_full()
             .flex()
             .flex_col()
-            .gap(z.of(space::S4))
+            .gap(z.of(space::S8))
             .child(
                 div()
                     .relative()
-                    .rounded(z.of(radius::MD))
+                    .rounded(z.of(radius::BUTTON))
                     .overflow_hidden()
                     .child(picture(pic, z.u(w), z.u(w * 9. / 16.), z.u(10.), &look))
                     .child(
@@ -2414,12 +2470,12 @@ fn map_face(f: &Found, ink: &Ink, topic: Topic, nth: usize, (w, h): (f32, f32)) 
                             .absolute()
                             .right(z.u(6.))
                             .bottom(z.u(6.))
-                            .px(z.of(space::S2))
-                            .rounded(z.of(radius::XS))
+                            .px(z.of(space::S4))
+                            .rounded(z.of(radius::SMALL))
                             .bg(gpui::black().opacity(0.72))
                             .child(ink.step(
                                 length.clone(),
-                                text::MICRO,
+                                text::SUBHEAD,
                                 1,
                                 gpui::white(),
                                 FontWeight::SEMIBOLD,
@@ -2428,51 +2484,61 @@ fn map_face(f: &Found, ink: &Ink, topic: Topic, nth: usize, (w, h): (f32, f32)) 
             )
             .child(
                 div()
-                    .px(z.of(space::S1))
+                    .px(z.of(space::S2))
                     .flex()
                     .flex_col()
-                    .gap(z.of(space::S1))
-                    .child(ink.step(title.clone(), text::UI, 2, title_color, FontWeight::MEDIUM))
+                    .gap(z.of(space::S2))
+                    .child(ink.step(
+                        title.clone(),
+                        text::BODY,
+                        2,
+                        title_color,
+                        FontWeight::MEDIUM,
+                    ))
                     .child(ink.step(
                         channel.clone(),
-                        text::MICRO,
+                        text::SUBHEAD,
                         1,
-                        p.ink_faint,
+                        p.text.tertiary,
                         FontWeight::NORMAL,
                     )),
             )
             .into_any_element(),
         (Topic::Disagree, face) => {
-            let tone = if nth % 2 == 1 { p.accent } else { p.warning };
+            let tone = if nth % 2 == 1 {
+                p.accent
+            } else {
+                p.status.warning
+            };
             div()
                 .size_full()
-                .p(z.of(space::S6))
+                .p(z.of(space::S16))
                 .flex()
                 .flex_col()
-                .gap(z.of(space::S3))
+                .gap(z.of(space::S6))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(z.of(space::S3))
+                        .gap(z.of(space::S6))
                         .child(div().size(z.u(7.)).rounded_full().bg(tone))
                         .child(
                             ink.step(
                                 f.stance
                                     .clone()
                                     .unwrap_or_else(|| title_of(face).to_string().into()),
-                                text::UI,
+                                text::BODY,
                                 1,
-                                p.ink,
+                                p.text.primary,
                                 FontWeight::SEMIBOLD,
                             ),
                         ),
                 )
                 .child(ink.step(
                     text_of(face),
-                    text::SMALL,
+                    text::CALLOUT,
                     2,
-                    p.ink_soft,
+                    p.text.secondary,
                     FontWeight::NORMAL,
                 ))
                 .child(div().flex_1())
@@ -2486,27 +2552,27 @@ fn map_face(f: &Found, ink: &Ink, topic: Topic, nth: usize, (w, h): (f32, f32)) 
             };
             div()
                 .size_full()
-                .py(z.of(space::S3))
-                .pl(z.of(space::S6))
-                .pr(z.of(space::S4))
+                .py(z.of(space::S6))
+                .pl(z.of(space::S16))
+                .pr(z.of(space::S8))
                 .border_l_2()
-                .border_color(p.line_strong)
+                .border_color(p.control.border)
                 .flex()
                 .flex_col()
-                .gap(z.of(space::S2))
+                .gap(z.of(space::S4))
                 .child(source(f, ink, replies))
                 .child(ink.step(
                     title_of(face).to_string(),
-                    text::UI,
+                    text::BODY,
                     1,
                     title_color,
                     FontWeight::SEMIBOLD,
                 ))
                 .child(ink.step(
                     format!("“{}”", text_of(face)),
-                    text::SMALL,
+                    text::CALLOUT,
                     3,
-                    p.ink_soft,
+                    p.text.secondary,
                     FontWeight::NORMAL,
                 ))
                 .into_any_element()
@@ -2524,23 +2590,23 @@ fn map_face(f: &Found, ink: &Ink, topic: Topic, nth: usize, (w, h): (f32, f32)) 
                     )
                     .child(
                         div()
-                            .p(z.of(space::S6))
+                            .p(z.of(space::S16))
                             .flex()
                             .flex_col()
-                            .gap(z.of(space::S3))
+                            .gap(z.of(space::S6))
                             .child(source(f, ink, None))
                             .child(ink.step(
                                 title_of(face).to_string(),
-                                text::TITLE,
+                                text::TITLE2,
                                 2,
                                 title_color,
                                 FontWeight::SEMIBOLD,
                             ))
                             .child(ink.step(
                                 text_of(face),
-                                text::UI,
+                                text::BODY,
                                 3,
-                                p.ink_soft,
+                                p.text.secondary,
                                 FontWeight::NORMAL,
                             )),
                     )
@@ -2548,23 +2614,23 @@ fn map_face(f: &Found, ink: &Ink, topic: Topic, nth: usize, (w, h): (f32, f32)) 
             } else {
                 div()
                     .size_full()
-                    .p(z.of(space::S5))
+                    .p(z.of(space::S12))
                     .flex()
                     .flex_col()
-                    .gap(z.of(space::S2))
+                    .gap(z.of(space::S4))
                     .child(source(f, ink, None))
                     .child(ink.step(
                         title_of(face).to_string(),
-                        text::LEAD,
+                        text::TITLE3,
                         2,
                         title_color,
                         FontWeight::SEMIBOLD,
                     ))
                     .child(ink.step(
                         text_of(face),
-                        text::SMALL,
+                        text::CALLOUT,
                         1,
-                        p.ink_faint,
+                        p.text.tertiary,
                         FontWeight::NORMAL,
                     ))
                     .into_any_element()
@@ -2593,22 +2659,22 @@ fn source(f: &Found, ink: &Ink, extra: Option<SharedString>) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .gap(z.of(space::S3))
+        .gap(z.of(space::S6))
         .min_w_0()
-        .child(ink.site_mark(f.icon.clone(), &f.site, size::ICON_SM))
+        .child(ink.site_mark(f.icon.clone(), &f.site, size::ICON_SMALL))
         .child(ink.step(
             f.site.clone(),
-            text::SMALL,
+            text::CALLOUT,
             1,
-            p.ink_soft,
+            p.text.secondary,
             FontWeight::MEDIUM,
         ))
         .children(extra.map(|e| {
             ink.step(
                 format!("· {e}"),
-                text::SMALL,
+                text::CALLOUT,
                 1,
-                p.ink_faint,
+                p.text.tertiary,
                 FontWeight::NORMAL,
             )
         }))
@@ -2622,19 +2688,19 @@ fn stars(rating: f32, count: u32, ink: &Ink) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .gap(z.of(space::S2))
+        .gap(z.of(space::S4))
         .child(ink.step(
             format!("{}{}", "★".repeat(full), "☆".repeat(5 - full)),
-            text::MICRO,
+            text::SUBHEAD,
             1,
-            p.warning,
+            p.status.warning,
             FontWeight::NORMAL,
         ))
         .child(ink.step(
             format!("{rating:.1} · {count}"),
-            text::MICRO,
+            text::SUBHEAD,
             1,
-            p.ink_faint,
+            p.text.tertiary,
             FontWeight::NORMAL,
         ))
         .into_any_element()
@@ -2650,13 +2716,13 @@ fn figures(list: &[Figure], ink: &Ink, size: f32) -> AnyElement {
             div()
                 .flex()
                 .flex_col()
-                .gap(z.of(space::S1))
+                .gap(z.of(space::S2))
                 .min_w_0()
                 .child(ink.step(
                     name.clone(),
-                    text::MICRO,
+                    text::SUBHEAD,
                     1,
-                    p.ink_faint,
+                    p.text.tertiary,
                     FontWeight::MEDIUM,
                 ))
                 .child(ink.text(
@@ -2664,7 +2730,7 @@ fn figures(list: &[Figure], ink: &Ink, size: f32) -> AnyElement {
                     size,
                     size * 1.25,
                     1,
-                    p.ink,
+                    p.text.primary,
                     FontWeight::SEMIBOLD,
                 ))
         }))
@@ -2673,7 +2739,11 @@ fn figures(list: &[Figure], ink: &Ink, size: f32) -> AnyElement {
 
 fn change(c: f32, ink: &Ink, size: f32) -> AnyElement {
     let p = ink.look.palette;
-    let color = if c >= 0. { p.positive } else { p.danger };
+    let color = if c >= 0. {
+        p.status.positive
+    } else {
+        p.status.danger
+    };
     ink.text(
         format!("{}{:.2}%", if c >= 0. { "▲ " } else { "▼ " }, c.abs()),
         size,
@@ -2689,11 +2759,11 @@ fn about_face(a: &About, ink: &Ink) -> AnyElement {
     let z = ink.z;
     div()
         .size_full()
-        .rounded(z.of(radius::XL))
-        .bg(p.surface)
+        .rounded(z.of(radius::WINDOW))
+        .bg(p.surface.content)
         .border_1()
-        .border_color(p.line)
-        .shadow(ink.look.depth(Elevation::Rest))
+        .border_color(p.separator)
+        .shadow(ink.look.depth(Elevation::Flat))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -2704,35 +2774,41 @@ fn about_face(a: &About, ink: &Ink) -> AnyElement {
         )
         .child(
             div()
-                .p(z.of(space::S7))
+                .p(z.of(space::S20))
                 .flex()
                 .flex_col()
-                .gap(z.of(space::S4))
+                .gap(z.of(space::S8))
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(z.of(space::S1))
+                        .gap(z.of(space::S2))
                         .child(ink.step(
                             a.name.clone(),
-                            text::HEADLINE,
+                            text::TITLE1,
                             1,
-                            p.ink,
+                            p.text.primary,
                             FontWeight::SEMIBOLD,
                         ))
                         .child(ink.step(
                             a.kind.clone(),
-                            text::SMALL,
+                            text::CALLOUT,
                             1,
-                            p.ink_faint,
+                            p.text.tertiary,
                             FontWeight::MEDIUM,
                         )),
                 )
-                .child(ink.step(a.text.clone(), text::UI, 3, p.ink_soft, FontWeight::NORMAL))
+                .child(ink.step(
+                    a.text.clone(),
+                    text::BODY,
+                    3,
+                    p.text.secondary,
+                    FontWeight::NORMAL,
+                ))
                 .when(!a.figures.is_empty(), |el| {
                     el.child(
                         div()
-                            .pt(z.of(space::S2))
+                            .pt(z.of(space::S4))
                             .child(figures(&a.figures, ink, 14.)),
                     )
                 }),
@@ -2745,23 +2821,29 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
     let p = look.palette;
     let z = ink.z;
     // A result lifts when pointed at; its words stay ink, not link blue.
-    let title_color = p.ink;
+    let title_color = p.text.primary;
     match &f.face {
         Face::Web { title, text } => div()
             .size_full()
-            .p(z.of(space::S6))
+            .p(z.of(space::S16))
             .flex()
             .flex_col()
-            .gap(z.of(space::S3))
+            .gap(z.of(space::S6))
             .child(source(f, ink, None))
             .child(ink.step(
                 title.clone(),
-                text::LEAD,
+                text::TITLE3,
                 1,
                 title_color,
                 FontWeight::SEMIBOLD,
             ))
-            .child(ink.step(text.clone(), text::UI, 2, p.ink_soft, FontWeight::NORMAL))
+            .child(ink.step(
+                text.clone(),
+                text::BODY,
+                2,
+                p.text.secondary,
+                FontWeight::NORMAL,
+            ))
             .into_any_element(),
         Face::Product {
             title,
@@ -2797,20 +2879,20 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                     .child(
                         div()
                             .flex_1()
-                            .p(z.of(space::S9))
+                            .p(z.of(space::S32))
                             .flex()
                             .flex_col()
-                            .gap(z.of(space::S5))
+                            .gap(z.of(space::S12))
                             .child(ink.step(
                                 "BEST MATCH",
-                                text::MICRO,
+                                text::SUBHEAD,
                                 1,
-                                p.accent_ink,
+                                p.link,
                                 FontWeight::SEMIBOLD,
                             ))
                             .child(ink.step(
                                 title.clone(),
-                                text::HEADLINE,
+                                text::TITLE1,
                                 2,
                                 title_color,
                                 FontWeight::SEMIBOLD,
@@ -2820,16 +2902,22 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                                 div()
                                     .flex()
                                     .items_baseline()
-                                    .gap(z.of(space::S5))
+                                    .gap(z.of(space::S12))
                                     .child(ink.step(
                                         price.clone(),
-                                        text::DISPLAY,
+                                        text::LARGE_TITLE,
                                         1,
-                                        p.ink,
+                                        p.text.primary,
                                         FontWeight::BOLD,
                                     ))
                                     .children(was.clone().map(|w| {
-                                        ink.step(w, text::LEAD, 1, p.ink_faint, FontWeight::NORMAL)
+                                        ink.step(
+                                            w,
+                                            text::TITLE3,
+                                            1,
+                                            p.text.tertiary,
+                                            FontWeight::NORMAL,
+                                        )
                                     })),
                             )
                             .child(div().flex_1())
@@ -2838,7 +2926,7 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                                     .flex()
                                     .flex_col()
                                     .border_t_1()
-                                    .border_color(p.line)
+                                    .border_color(p.separator)
                                     .children({
                                         // Shops within the limit first; the
                                         // rest stay, quietly, with why.
@@ -2852,31 +2940,39 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap(z.of(space::S4))
-                                                .py(z.of(space::S3))
+                                                .gap(z.of(space::S8))
+                                                .py(z.of(space::S6))
                                                 .border_b_1()
-                                                .border_color(p.line)
+                                                .border_color(p.separator)
                                                 .child(div().flex_1().child(ink.step(
                                                     store.clone(),
-                                                    text::UI,
+                                                    text::BODY,
                                                     1,
-                                                    if out { p.ink_faint } else { p.ink_soft },
+                                                    if out {
+                                                        p.text.tertiary
+                                                    } else {
+                                                        p.text.secondary
+                                                    },
                                                     FontWeight::NORMAL,
                                                 )))
                                                 .when(out, |el| {
                                                     el.child(ink.step(
                                                         "over your limit",
-                                                        text::MICRO,
+                                                        text::SUBHEAD,
                                                         1,
-                                                        p.ink_faint,
+                                                        p.text.tertiary,
                                                         FontWeight::NORMAL,
                                                     ))
                                                 })
                                                 .child(ink.step(
                                                     price.clone(),
-                                                    text::UI,
+                                                    text::BODY,
                                                     1,
-                                                    if out { p.ink_faint } else { p.ink },
+                                                    if out {
+                                                        p.text.tertiary
+                                                    } else {
+                                                        p.text.primary
+                                                    },
                                                     if out {
                                                         FontWeight::NORMAL
                                                     } else {
@@ -2908,13 +3004,13 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                     .child(
                         div()
                             .flex_1()
-                            .p(z.of(space::S5))
+                            .p(z.of(space::S12))
                             .flex()
                             .flex_col()
-                            .gap(z.of(space::S2))
+                            .gap(z.of(space::S4))
                             .child(ink.step(
                                 title.clone(),
-                                text::UI,
+                                text::BODY,
                                 2,
                                 title_color,
                                 FontWeight::MEDIUM,
@@ -2930,29 +3026,29 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                                         div()
                                             .flex()
                                             .items_baseline()
-                                            .gap(z.of(space::S3))
+                                            .gap(z.of(space::S6))
                                             .child(ink.step(
                                                 price.clone(),
-                                                text::TITLE,
+                                                text::TITLE2,
                                                 1,
-                                                p.ink,
+                                                p.text.primary,
                                                 FontWeight::BOLD,
                                             ))
                                             .children(was.clone().map(|w| {
                                                 ink.step(
                                                     w,
-                                                    text::MICRO,
+                                                    text::SUBHEAD,
                                                     1,
-                                                    p.ink_faint,
+                                                    p.text.tertiary,
                                                     FontWeight::NORMAL,
                                                 )
                                             })),
                                     )
                                     .child(ink.step(
                                         f.site.clone(),
-                                        text::MICRO,
+                                        text::SUBHEAD,
                                         1,
-                                        p.ink_faint,
+                                        p.text.tertiary,
                                         FontWeight::NORMAL,
                                     )),
                             ),
@@ -2967,11 +3063,11 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
             picture: pic,
         } => div()
             .size_full()
-            .p(z.of(space::S7))
+            .p(z.of(space::S20))
             .flex()
             .flex_col()
             .items_center()
-            .gap(z.of(space::S5))
+            .gap(z.of(space::S12))
             .child(match pic {
                 Some(pic) => picture(pic, z.u(104.), z.u(104.), z.u(52.), &look),
                 None => initials(name, z, &look),
@@ -2982,20 +3078,26 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(z.of(space::S1))
+                    .gap(z.of(space::S2))
                     .child(ink.step(
                         name.clone(),
-                        text::LEAD,
+                        text::TITLE3,
                         1,
                         title_color,
                         FontWeight::SEMIBOLD,
                     ))
-                    .child(ink.step(role.clone(), text::SMALL, 2, p.ink_soft, FontWeight::NORMAL))
+                    .child(ink.step(
+                        role.clone(),
+                        text::CALLOUT,
+                        2,
+                        p.text.secondary,
+                        FontWeight::NORMAL,
+                    ))
                     .child(ink.step(
                         place.clone(),
-                        text::MICRO,
+                        text::SUBHEAD,
                         1,
-                        p.ink_faint,
+                        p.text.tertiary,
                         FontWeight::NORMAL,
                     )),
             )
@@ -3012,7 +3114,7 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
             .size_full()
             .p(z.u(if lead { 26. } else { 16. }))
             .flex()
-            .gap(z.of(space::S8))
+            .gap(z.of(space::S24))
             .child(
                 div()
                     .flex_1()
@@ -3024,7 +3126,7 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                         div()
                             .flex()
                             .items_center()
-                            .gap(z.of(space::S5))
+                            .gap(z.of(space::S12))
                             .child(logo(f, name, z.u(if lead { 40. } else { 28. }), &look))
                             .child(
                                 div()
@@ -3040,11 +3142,23 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                                         FontWeight::SEMIBOLD,
                                     ))
                                     .children(ticker.clone().map(|t| {
-                                        ink.step(t, text::MICRO, 1, p.ink_faint, FontWeight::MEDIUM)
+                                        ink.step(
+                                            t,
+                                            text::SUBHEAD,
+                                            1,
+                                            p.text.tertiary,
+                                            FontWeight::MEDIUM,
+                                        )
                                     })),
                             ),
                     )
-                    .child(ink.step(line.clone(), text::UI, 2, p.ink_soft, FontWeight::NORMAL))
+                    .child(ink.step(
+                        line.clone(),
+                        text::BODY,
+                        2,
+                        p.text.secondary,
+                        FontWeight::NORMAL,
+                    ))
                     .child(div().flex_1())
                     .child(figures(
                         &list[..list.len().min(if lead { 4 } else { 2 })],
@@ -3059,12 +3173,12 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                         .h_full()
                         .flex()
                         .flex_col()
-                        .gap(z.of(space::S3))
+                        .gap(z.of(space::S6))
                         .child(ink.step(
                             "One year",
-                            text::MICRO,
+                            text::SUBHEAD,
                             1,
-                            p.ink_faint,
+                            p.text.tertiary,
                             FontWeight::MEDIUM,
                         ))
                         .child(div().flex_1().child(spark(series.clone(), p.accent, true))),
@@ -3079,7 +3193,13 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
             series,
             figures: list,
         } => {
-            let color = c.map_or(p.accent, |v| if v >= 0. { p.positive } else { p.danger });
+            let color = c.map_or(p.accent, |v| {
+                if v >= 0. {
+                    p.status.positive
+                } else {
+                    p.status.danger
+                }
+            });
             div()
                 .size_full()
                 .p(z.u(if lead { 26. } else { 14. }))
@@ -3090,20 +3210,20 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                     div()
                         .flex()
                         .items_baseline()
-                        .gap(z.of(space::S4))
+                        .gap(z.of(space::S8))
                         .child(ink.text(
                             ticker.clone(),
                             if lead { 13. } else { 12. },
                             16.,
                             1,
-                            p.ink,
+                            p.text.primary,
                             FontWeight::BOLD,
                         ))
                         .child(ink.step(
                             name.clone(),
-                            text::SMALL,
+                            text::CALLOUT,
                             1,
-                            p.ink_faint,
+                            p.text.tertiary,
                             FontWeight::NORMAL,
                         )),
                 )
@@ -3111,13 +3231,13 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                     div()
                         .flex()
                         .items_baseline()
-                        .gap(z.of(space::S5))
+                        .gap(z.of(space::S12))
                         .child(ink.text(
                             price.clone(),
                             if lead { 40. } else { 18. },
                             if lead { 46. } else { 22. },
                             1,
-                            p.ink,
+                            p.text.primary,
                             FontWeight::SEMIBOLD,
                         ))
                         .children(c.map(|v| change(v, ink, if lead { 15. } else { 11. }))),
@@ -3131,9 +3251,9 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                 .when(lead, |el| {
                     el.child(
                         div()
-                            .pt(z.of(space::S5))
+                            .pt(z.of(space::S12))
                             .border_t_1()
-                            .border_color(p.line)
+                            .border_color(p.separator)
                             .child(figures(list, ink, 14.)),
                     )
                 })
@@ -3147,9 +3267,9 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
             text,
         } => div()
             .size_full()
-            .p(z.of(space::S7))
+            .p(z.of(space::S20))
             .flex()
-            .gap(z.of(space::S6))
+            .gap(z.of(space::S16))
             .child(
                 div()
                     .w(z.u(3.))
@@ -3163,33 +3283,33 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(z.of(space::S2))
+                    .gap(z.of(space::S4))
                     .child(ink.step(
                         venue.clone(),
-                        text::MICRO,
+                        text::SUBHEAD,
                         1,
-                        p.accent_ink,
+                        p.link,
                         FontWeight::SEMIBOLD,
                     ))
                     .child(ink.step(
                         title.clone(),
-                        text::TITLE,
+                        text::TITLE2,
                         2,
                         title_color,
                         FontWeight::SEMIBOLD,
                     ))
                     .child(ink.step(
                         authors.clone(),
-                        text::SMALL,
+                        text::CALLOUT,
                         1,
-                        p.ink_soft,
+                        p.text.secondary,
                         FontWeight::NORMAL,
                     ))
                     .child(ink.step(
                         text.clone(),
-                        text::SMALL,
+                        text::CALLOUT,
                         2,
-                        p.ink_faint,
+                        p.text.tertiary,
                         FontWeight::NORMAL,
                     )),
             )
@@ -3201,12 +3321,18 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                     .items_end()
                     .child(ink.step(
                         cited.to_string(),
-                        text::TITLE,
+                        text::TITLE2,
                         1,
-                        p.ink,
+                        p.text.primary,
                         FontWeight::SEMIBOLD,
                     ))
-                    .child(ink.step("cited", text::MICRO, 1, p.ink_faint, FontWeight::NORMAL))
+                    .child(ink.step(
+                        "cited",
+                        text::SUBHEAD,
+                        1,
+                        p.text.tertiary,
+                        FontWeight::NORMAL,
+                    ))
             }))
             .into_any_element(),
         Face::Video {
@@ -3227,12 +3353,12 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                             .absolute()
                             .right(z.u(6.))
                             .bottom(z.u(6.))
-                            .px(z.of(space::S2))
-                            .rounded(z.of(radius::XS))
+                            .px(z.of(space::S4))
+                            .rounded(z.of(radius::SMALL))
                             .bg(gpui::black().opacity(0.72))
                             .child(ink.step(
                                 length.clone(),
-                                text::MICRO,
+                                text::SUBHEAD,
                                 1,
                                 gpui::white(),
                                 FontWeight::SEMIBOLD,
@@ -3241,22 +3367,22 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
             )
             .child(
                 div()
-                    .p(z.of(space::S5))
+                    .p(z.of(space::S12))
                     .flex()
                     .flex_col()
-                    .gap(z.of(space::S1))
+                    .gap(z.of(space::S2))
                     .child(ink.step(
                         title.clone(),
-                        text::SMALL,
+                        text::CALLOUT,
                         2,
                         title_color,
                         FontWeight::MEDIUM,
                     ))
                     .child(ink.step(
                         channel.clone(),
-                        text::MICRO,
+                        text::SUBHEAD,
                         1,
-                        p.ink_faint,
+                        p.text.tertiary,
                         FontWeight::NORMAL,
                     )),
             )
@@ -3267,10 +3393,10 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
             quote,
         } => div()
             .size_full()
-            .p(z.of(space::S6))
+            .p(z.of(space::S16))
             .flex()
             .flex_col()
-            .gap(z.of(space::S2))
+            .gap(z.of(space::S4))
             .child(source(
                 f,
                 ink,
@@ -3278,16 +3404,16 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
             ))
             .child(ink.step(
                 title.clone(),
-                text::UI,
+                text::BODY,
                 1,
                 title_color,
                 FontWeight::SEMIBOLD,
             ))
             .child(ink.step(
                 format!("“{quote}”"),
-                text::SMALL,
+                text::CALLOUT,
                 1,
-                p.ink_soft,
+                p.text.secondary,
                 FontWeight::NORMAL,
             ))
             .into_any_element(),
@@ -3297,20 +3423,20 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
             picture: pic,
         } => div()
             .size_full()
-            .p(z.of(space::S6))
+            .p(z.of(space::S16))
             .flex()
-            .gap(z.of(space::S5))
+            .gap(z.of(space::S12))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(z.of(space::S3))
+                    .gap(z.of(space::S6))
                     .child(source(f, ink, Some(age.clone())))
                     .child(ink.step(
                         title.clone(),
-                        text::BODY,
+                        text::READING,
                         3,
                         title_color,
                         FontWeight::SEMIBOLD,
@@ -3330,29 +3456,29 @@ fn face(f: &Found, ink: &Ink, lit: bool, lead: bool) -> AnyElement {
                 .size_full()
                 .flex()
                 .flex_col()
-                .gap(z.of(space::S3))
+                .gap(z.of(space::S6))
                 .child(
                     div()
-                        .rounded(z.of(radius::LG))
+                        .rounded(z.of(radius::PANEL))
                         .overflow_hidden()
                         .border_1()
                         .border_color(if lit {
-                            p.line_strong
+                            p.control.border
                         } else {
-                            p.line.opacity(0.6)
+                            p.separator.opacity(0.6)
                         })
                         .shadow(look.depth(if lit {
-                            Elevation::Lifted
+                            Elevation::Popover
                         } else {
                             Elevation::Flat
                         }))
                         .child(picture(pic, z.u(208.), z.u(h), z.u(12.), &look)),
                 )
-                .child(div().px(z.of(space::S1)).child(ink.step(
+                .child(div().px(z.of(space::S2)).child(ink.step(
                     if lit { title.clone() } else { f.site.clone() },
-                    text::MICRO,
+                    text::SUBHEAD,
                     1,
-                    if lit { p.ink } else { p.ink_faint },
+                    if lit { p.text.primary } else { p.text.tertiary },
                     FontWeight::MEDIUM,
                 )))
                 .into_any_element()
@@ -3382,14 +3508,14 @@ fn initials(name: &str, z: Z, look: &Look) -> AnyElement {
     div()
         .size(z.u(104.))
         .rounded_full()
-        .bg(p.accent_soft)
+        .bg(p.accent_tint)
         .flex()
         .items_center()
         .justify_center()
         .when(z.reads(30.), |el| {
             el.text_size(z.u(34.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.accent_ink)
+                .text_color(p.link)
                 .child(letters)
         })
         .into_any_element()
@@ -3401,7 +3527,7 @@ fn logo(f: &Found, name: &str, size: Pixels, look: &Look) -> AnyElement {
         Some(icon) => div()
             .size(size)
             .rounded(size * 0.24)
-            .bg(p.sunken)
+            .bg(p.control.fill)
             .flex()
             .items_center()
             .justify_center()
@@ -3410,13 +3536,13 @@ fn logo(f: &Found, name: &str, size: Pixels, look: &Look) -> AnyElement {
         None => div()
             .size(size)
             .rounded(size * 0.24)
-            .bg(p.sunken)
+            .bg(p.control.fill)
             .flex()
             .items_center()
             .justify_center()
             .text_size(size * 0.45)
             .font_weight(FontWeight::BOLD)
-            .text_color(p.ink_soft)
+            .text_color(p.text.secondary)
             .child(name.chars().next().map(String::from).unwrap_or_default())
             .into_any_element(),
     }

@@ -155,7 +155,10 @@ impl<H: Capture> Check<'_, H> {
         let path = self.out.join(format!("{file}.png"));
         // Where the system material shows through, the readback is clear;
         // its stand-in is the sidebar colour used without the material.
-        let under: gpui::Rgba = self.cx.update(|_, cx| cx.look().palette.chrome)?.into();
+        let under: gpui::Rgba = self
+            .cx
+            .update(|_, cx| cx.look().palette.surface.chrome)?
+            .into();
         tokio::task::spawn_blocking(move || -> Result<()> {
             let mut image = image;
             let (width, height) = image.dimensions();

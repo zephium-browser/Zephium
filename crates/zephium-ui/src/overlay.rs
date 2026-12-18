@@ -21,15 +21,15 @@ pub fn panel(cx: &App) -> gpui::Div {
     let look = cx.look();
     let p = look.palette;
     div()
-        .bg(p.raised)
+        .bg(p.surface.overlay)
         .border_1()
         .border_color(if look.is_dark() {
-            p.line_strong
+            p.control.border
         } else {
-            p.line
+            p.separator
         })
-        .shadow(look.depth(Elevation::Float))
-        .text_color(p.ink)
+        .shadow(look.depth(Elevation::Popover))
+        .text_color(p.text.primary)
         .ui_font()
 }
 
@@ -149,30 +149,34 @@ impl RenderOnce for Menu {
                 }
             )
         });
+        let row_radius = radius::inset_radius(radius::PANEL, size::MENU_CHROME);
+        let on = p.text.on_accent;
         panel(cx)
             .id(self.id)
             .role(Role::Menu)
             .aria_label(self.label)
             .w(self.width)
-            .rounded(radius::LG)
-            .p(space::S2)
+            .rounded(radius::PANEL)
+            .p(size::MENU_CHROME)
             .flex()
             .flex_col()
             .children(self.items.into_iter().enumerate().map(|(ix, item)| {
                 match item {
                     MenuItem::Separator => div()
-                        .my(space::S2)
-                        .mx(space::S4)
-                        .h(px(1.))
-                        .bg(p.line)
+                        .h(size::MENU_SEPARATOR)
+                        .px(space::S8)
+                        .flex()
+                        .items_center()
+                        .child(div().w_full().h(px(1.)).bg(p.separator))
                         .into_any_element(),
                     MenuItem::Header(label) => div()
-                        .px(space::S4)
-                        .pt(space::S4)
-                        .pb(space::S2)
-                        .text_step(text::MICRO)
-                        .medium()
-                        .text_color(p.ink_faint)
+                        .h(size::MENU_ROW)
+                        .px(space::S8)
+                        .flex()
+                        .items_center()
+                        .text_step(text::SUBHEAD)
+                        .semibold()
+                        .text_color(p.text.tertiary)
                         .child(label)
                         .into_any_element(),
                     MenuItem::Action {
@@ -185,9 +189,39 @@ impl RenderOnce for Menu {
                         highlighted,
                         on_select,
                     } => {
-                        let fg = if danger { p.danger } else { p.ink };
+                        let group: SharedString = format!("menu-row-{ix}").into();
+                        let fg = if danger {
+                            p.status.danger
+                        } else {
+                            p.text.primary
+                        };
+                        let fill = if danger {
+                            p.status.danger
+                        } else {
+                            p.selection.active
+                        };
+                        let lit = highlighted && !disabled;
+                        let (fg, icon_fg, keys_fg) = if lit {
+                            (on, on, on.opacity(0.75))
+                        } else {
+                            (
+                                fg,
+                                if danger {
+                                    p.status.danger
+                                } else {
+                                    p.text.secondary
+                                },
+                                p.text.tertiary,
+                            )
+                        };
+                        let hover_group = (!disabled).then(|| group.clone());
+                        let tint = |icon: Icon| match &hover_group {
+                            Some(g) => icon.group_color(g.clone(), on),
+                            None => icon,
+                        };
                         div()
                             .id(("menu-item", ix))
+                            .group(group.clone())
                             .role(if checked.is_some() {
                                 Role::MenuItemCheckBox
                             } else {
@@ -197,48 +231,40 @@ impl RenderOnce for Menu {
                             .when_some(checked, |el, c| {
                                 el.aria_toggled(if c { Toggled::True } else { Toggled::False })
                             })
-                            .h(px(30.))
-                            .px(space::S4)
-                            .gap(space::S4)
+                            .h(size::MENU_ROW)
+                            .px(space::S8)
+                            .gap(space::S6)
                             .flex()
                             .items_center()
-                            .rounded(radius::MD)
-                            .text_step(text::UI)
+                            .rounded(row_radius)
+                            .text_step(text::BODY)
                             .text_color(fg)
-                            .when(highlighted, |el| {
-                                el.bg(if danger { p.danger_soft } else { p.selected })
+                            .when(lit, |el| el.bg(fill))
+                            .when(disabled, |el| {
+                                el.text_color(p.text.tertiary).aria_disabled(true)
                             })
-                            .when(disabled, |el| el.opacity(0.4).aria_disabled(true))
-                            .when(!disabled, |el| {
-                                el.cursor_pointer().hover(move |s| {
-                                    s.bg(if danger { p.danger_soft } else { p.hover })
-                                })
-                            })
+                            .when(!disabled, |el| el.hover(move |s| s.bg(fill).text_color(on)))
                             .when(any_checked, |el| {
-                                el.child(div().w(px(14.)).flex_none().when(
+                                el.child(div().w(px(12.)).flex_none().when(
                                     checked == Some(true),
                                     |el| {
-                                        el.child(
-                                            Icon::new(IconName::Tick).size(px(14.)).color(p.ink),
-                                        )
+                                        el.child(tint(
+                                            Icon::new(IconName::Tick).size(px(12.)).color(fg),
+                                        ))
                                     },
                                 ))
                             })
                             .when_some(icon, |el, icon| {
-                                el.child(Icon::new(icon).size(size::ICON).color(if danger {
-                                    p.danger
-                                } else {
-                                    p.ink_soft
-                                }))
+                                el.child(tint(Icon::new(icon).size(size::ICON).color(icon_fg)))
                             })
                             .child(div().flex_1().one_line().child(label))
                             .when_some(shortcut, |el, keys| {
-                                el.child(
-                                    div()
-                                        .text_step(text::SMALL)
-                                        .text_color(p.ink_faint)
-                                        .child(keys),
-                                )
+                                let mut keys_el = div().text_color(keys_fg).child(keys);
+                                if let Some(g) = hover_group.clone() {
+                                    keys_el = keys_el
+                                        .group_hover(g, move |s| s.text_color(on.opacity(0.75)));
+                                }
+                                el.child(keys_el)
                             })
                             .when_some(on_select.filter(|_| !disabled), |el, handler| {
                                 el.on_click(move |_, window, cx| handler(window, cx))
@@ -292,17 +318,17 @@ impl RenderOnce for Popover {
             .role(Role::Dialog)
             .when_some(self.title.clone(), |el, t| el.aria_label(t))
             .w(self.width)
-            .rounded(radius::XL)
-            .p(space::S6)
+            .rounded(radius::WINDOW)
+            .p(space::S16)
             .flex()
             .flex_col()
-            .gap(space::S5)
+            .gap(space::S12)
             .when_some(self.title, |el, title| {
                 el.child(
                     div()
-                        .text_step(text::UI)
+                        .text_step(text::BODY)
                         .semibold()
-                        .text_color(p.ink)
+                        .text_color(p.text.primary)
                         .child(title),
                 )
             })
@@ -360,27 +386,25 @@ impl RenderOnce for Tooltip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let p = look.palette;
-        // A small dark whisper in both appearances, never a full panel.
-        let (bg, fg, faint) = if look.is_dark() {
-            (p.raised.blend(p.hover), p.ink, p.ink_soft)
-        } else {
-            (p.solid, p.on_solid, p.on_solid.opacity(0.6))
-        };
+        // A help tag: a small plate on the overlay surface, never a panel.
+        let (bg, fg, faint) = (p.surface.overlay, p.text.primary, p.text.secondary);
         div()
             .flex()
             .items_center()
-            .gap(space::S3)
-            .h(size::CONTROL_SM)
-            .px(space::S4)
-            .rounded(radius::SM)
+            .gap(space::S6)
+            .h(size::CONTROL)
+            .px(space::S8)
+            .rounded(radius::CONTROL)
             .bg(bg)
-            .when(look.is_dark(), |el| {
-                el.border_1().border_color(p.line_strong)
+            .border_1()
+            .border_color(if look.is_dark() {
+                p.control.border
+            } else {
+                p.separator
             })
-            .shadow(look.depth(Elevation::Float))
+            .shadow(look.depth(Elevation::Popover))
             .ui_font()
-            .text_step(text::SMALL)
-            .medium()
+            .text_step(text::CALLOUT)
             .text_color(fg)
             .child(self.label)
             .when_some(self.keys, |el, keys| {
@@ -469,66 +493,70 @@ impl RenderOnce for Dialog {
             .aria_label(self.title.clone())
             .aria_description(self.body.clone())
             .w(self.width)
-            .rounded(px(20.))
-            .bg(p.raised)
+            .rounded(radius::WINDOW)
+            .bg(p.surface.overlay)
             .border_1()
             .border_color(if look.is_dark() {
-                p.line_strong
+                p.control.border
             } else {
-                p.line
+                p.separator
             })
-            .shadow(look.depth(Elevation::Modal))
+            .shadow(look.depth(Elevation::Sheet))
             .ui_font()
-            .p(space::S8)
+            .p(space::S20)
             .flex()
             .flex_col()
             .when_some(self.icon, |el, (icon, warning)| {
                 el.child(
                     div()
                         .size(px(40.))
-                        .mb(space::S6)
-                        .rounded(radius::LG)
+                        .mb(space::S16)
+                        .rounded(radius::PANEL)
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(if warning { p.danger_soft } else { p.sunken })
-                        .child(Icon::new(icon).size(size::ICON_LG).color(if warning {
-                            p.danger
+                        .bg(if warning {
+                            p.status.danger_tint
                         } else {
-                            p.ink_soft
+                            p.control.fill
+                        })
+                        .child(Icon::new(icon).size(size::ICON_LARGE).color(if warning {
+                            p.status.danger
+                        } else {
+                            p.text.secondary
                         })),
                 )
             })
             .child(
                 div()
-                    .text_step(text::LEAD)
+                    .text_step(text::TITLE3)
                     .semibold()
-                    .text_color(p.ink)
+                    .text_color(p.text.primary)
                     .child(self.title),
             )
             .child(
                 div()
-                    .mt(space::S3)
-                    .text_step(text::UI)
-                    .text_color(p.ink_soft)
+                    .mt(space::S6)
+                    .text_step(text::BODY)
+                    .text_color(p.text.secondary)
                     .child(self.body),
             )
             .when(!self.children.is_empty(), |el| {
                 el.child(
                     div()
-                        .mt(space::S6)
+                        .mt(space::S16)
                         .flex()
                         .flex_col()
-                        .gap(space::S4)
+                        .gap(space::S8)
                         .children(self.children),
                 )
             })
             .child(
                 div()
-                    .mt(space::S8)
+                    .mt(space::S20)
                     .flex()
                     .justify_end()
-                    .gap(space::S4)
+                    .gap(space::S8)
                     .children(self.actions.into_iter().enumerate().map(|(i, action)| {
                         let mut b =
                             Button::new(("dialog-action", i), action.label).kind(action.kind);

@@ -43,14 +43,16 @@ impl RenderOnce for Tile {
         let p = cx.look().palette;
         let (bg, fg) = match self.tint {
             Some(t) => (t.opacity(0.14), t),
-            None => (p.sunken, p.ink_soft),
+            None => (p.control.fill, p.text.secondary),
         };
         div()
             .flex_none()
             .size(self.size)
             .rounded(self.size * 0.3)
             .bg(bg)
-            .when(self.tint.is_none(), |el| el.border_1().border_color(p.line))
+            .when(self.tint.is_none(), |el| {
+                el.border_1().border_color(p.separator)
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -121,14 +123,14 @@ impl RenderOnce for ListRow {
             .aria_selected(self.selected)
             .flex()
             .items_center()
-            .gap(space::S5)
+            .gap(space::S12)
             .min_h(px(44.))
-            .px(space::S5)
-            .py(space::S3)
-            .rounded(radius::MD)
-            .when(self.selected, |el| el.bg(p.selected))
+            .px(space::S12)
+            .py(space::S6)
+            .rounded(radius::BUTTON)
+            .when(self.selected, |el| el.bg(p.selection.inactive))
             .when(self.on_click.is_some(), |el| {
-                el.cursor_pointer().hover(move |s| s.bg(p.hover))
+                el.cursor_pointer().hover(move |s| s.bg(p.control.fill))
             })
             .children(self.leading)
             .child(
@@ -139,16 +141,16 @@ impl RenderOnce for ListRow {
                     .flex_col()
                     .child(
                         div()
-                            .text_step(text::UI)
-                            .text_color(p.ink)
+                            .text_step(text::BODY)
+                            .text_color(p.text.primary)
                             .one_line()
                             .child(self.title),
                     )
                     .when_some(self.detail, |el, d| {
                         el.child(
                             div()
-                                .text_step(text::SMALL)
-                                .text_color(p.ink_faint)
+                                .text_step(text::CALLOUT)
+                                .text_color(p.text.tertiary)
                                 .one_line()
                                 .child(d),
                         )
@@ -158,8 +160,8 @@ impl RenderOnce for ListRow {
             .when(self.chevron, |el| {
                 el.child(
                     Icon::new(IconName::ArrowRight)
-                        .size(size::ICON_SM)
-                        .color(p.ink_faint),
+                        .size(size::ICON_SMALL)
+                        .color(p.text.tertiary),
                 )
             })
             .when_some(self.on_click, |el, h| el.on_click(move |_, w, cx| h(w, cx)))
@@ -212,25 +214,25 @@ impl RenderOnce for InsetGroup {
             .role(Role::List)
             .flex()
             .flex_col()
-            .gap(space::S3)
+            .gap(space::S6)
             .when_some(self.title, |el, t| {
                 el.child(
                     div()
-                        .px(space::S5)
-                        .text_step(text::SMALL)
+                        .px(space::S12)
+                        .text_step(text::CALLOUT)
                         .medium()
-                        .text_color(p.ink_soft)
+                        .text_color(p.text.secondary)
                         .child(t),
                 )
             })
             .child(
                 div()
-                    .rounded(radius::LG)
-                    .bg(p.surface)
+                    .rounded(radius::PANEL)
+                    .bg(p.surface.content)
                     .border_1()
-                    .border_color(p.line)
-                    .shadow(look.depth(Elevation::Rest))
-                    .p(space::S2)
+                    .border_color(p.separator)
+                    .shadow(look.depth(Elevation::Flat))
+                    .p(space::S4)
                     .flex()
                     .flex_col()
                     .children(self.rows.into_iter().enumerate().flat_map(|(i, row)| {
@@ -238,8 +240,8 @@ impl RenderOnce for InsetGroup {
                             div()
                                 .h(px(1.))
                                 .ml(px(49.))
-                                .mr(space::S5)
-                                .bg(p.line)
+                                .mr(space::S12)
+                                .bg(p.separator)
                                 .into_any_element()
                         });
                         std::iter::once(row).chain(sep)
@@ -248,9 +250,9 @@ impl RenderOnce for InsetGroup {
             .when_some(self.footnote, |el, t| {
                 el.child(
                     div()
-                        .px(space::S5)
-                        .text_step(text::SMALL)
-                        .text_color(p.ink_faint)
+                        .px(space::S12)
+                        .text_step(text::CALLOUT)
+                        .text_color(p.text.tertiary)
                         .child(t),
                 )
             })

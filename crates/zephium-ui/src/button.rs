@@ -1,133 +1,107 @@
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, point, px, App, BoxShadow, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window,
+    div, px, App, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
-use gpui::prelude::FluentBuilder as _;
-
 use crate::icon::{Icon, IconName};
-use crate::look::{radius, size, space, text, ActiveLook, Look};
-use crate::style::TextStyled;
+use crate::look::{radius, size, space, text, ActiveLook, Look, TextStep};
+use crate::style::{focus_ring, focus_visible, TextStyled};
 
 pub type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type ValueHandler<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
-    /// The one main action in a place.
+    /// The one main action in a place, in the system accent.
     Primary,
-    /// Ordinary actions.
+    /// Ordinary actions on a quiet fill.
     Secondary,
     /// Quiet actions inside rows, bars and cards.
     Ghost,
-    /// Hands work to an agent.
-    Agent,
     /// Cannot be undone.
     Danger,
 }
 
+/// The three AppKit control sizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonSize {
     Small,
-    Medium,
+    Regular,
     Large,
 }
 
 impl ButtonSize {
-    fn height(self) -> Pixels {
+    pub fn height(self) -> Pixels {
         match self {
-            Self::Small => size::CONTROL_SM,
-            Self::Medium => size::CONTROL,
-            Self::Large => size::CONTROL_LG,
+            Self::Small => size::CONTROL_SMALL,
+            Self::Regular => size::CONTROL,
+            Self::Large => size::CONTROL_LARGE,
         }
     }
-    fn radius(self) -> Pixels {
+    pub fn radius(self) -> Pixels {
         match self {
-            Self::Small => radius::SM,
-            Self::Medium => radius::MD,
-            Self::Large => radius::LG - px(2.),
+            Self::Small => radius::CONTROL,
+            Self::Regular | Self::Large => radius::BUTTON,
         }
     }
     fn pad(self) -> Pixels {
         match self {
-            Self::Small => space::S4,
-            Self::Medium => space::S5 - px(2.),
-            Self::Large => space::S6,
+            Self::Small => px(10.),
+            Self::Regular => space::S12,
+            Self::Large => px(14.),
+        }
+    }
+    fn step(self) -> TextStep {
+        match self {
+            Self::Small => text::SUBHEAD,
+            Self::Regular | Self::Large => text::BODY,
+        }
+    }
+    fn icon(self) -> Pixels {
+        match self {
+            Self::Small => size::ICON_SMALL,
+            Self::Regular | Self::Large => size::ICON,
         }
     }
 }
 
-struct Paint {
-    bg: Hsla,
-    fg: Hsla,
-    icon: Hsla,
-    border: Option<Hsla>,
-    hover: Hsla,
-    press: Hsla,
-    depth: Vec<BoxShadow>,
+/// How a kind of button paints at rest, under the pointer and pressed.
+pub struct Paint {
+    pub bg: Hsla,
+    pub fg: Hsla,
+    pub icon: Hsla,
+    pub hover: Hsla,
+    pub press: Hsla,
 }
 
-fn paint(kind: ButtonKind, look: &Look) -> Paint {
+pub fn paint(kind: ButtonKind, look: &Look) -> Paint {
     let p = &look.palette;
-    let dark = look.is_dark();
-    let inner = |a: f32| BoxShadow {
-        color: gpui::white().opacity(a),
-        offset: point(px(0.), px(0.5)),
-        blur_radius: px(0.),
-        spread_radius: px(0.),
-        inset: true,
-    };
-    let lift = |a: f32| BoxShadow {
-        color: p.shadow.opacity(a),
-        offset: point(px(0.), px(0.5)),
-        blur_radius: px(1.5),
-        spread_radius: px(0.),
-        inset: false,
-    };
-    let filled = |bg: Hsla, fg: Hsla| Paint {
+    let filled = |bg: Hsla| Paint {
         bg,
-        fg,
-        icon: fg.opacity(0.82),
-        border: None,
-        hover: bg.blend(fg.opacity(0.08)),
-        press: bg.blend(fg.opacity(0.16)),
-        depth: vec![
-            inner(if dark { 0.16 } else { 0.18 }),
-            lift(if dark { 0.5 } else { 0.16 }),
-        ],
+        fg: p.text.on_accent,
+        icon: p.text.on_accent,
+        hover: bg.blend(gpui::white().opacity(0.1)),
+        press: bg.blend(gpui::black().opacity(0.14)),
     };
     match kind {
-        ButtonKind::Primary => filled(p.solid, p.on_solid),
-        ButtonKind::Agent => filled(p.accent, gpui::white()),
-        ButtonKind::Danger => filled(p.danger, gpui::white()),
+        ButtonKind::Primary => filled(p.accent),
+        ButtonKind::Danger => filled(p.status.danger),
         ButtonKind::Secondary => Paint {
-            bg: if dark { p.raised } else { p.surface },
-            fg: p.ink,
-            icon: p.ink_soft,
-            border: Some(p.line_strong),
-            hover: if dark {
-                p.raised.blend(p.hover)
-            } else {
-                p.sunken
-            },
-            press: if dark {
-                p.raised.blend(p.press)
-            } else {
-                p.surface.blend(p.press)
-            },
-            depth: vec![lift(if dark { 0.35 } else { 0.05 })],
+            bg: p.control.fill,
+            fg: p.text.primary,
+            icon: p.text.secondary,
+            hover: p.control.hover,
+            press: p.control.pressed,
         },
         ButtonKind::Ghost => Paint {
             bg: gpui::transparent_black(),
-            fg: p.ink,
-            icon: p.ink_soft,
-            border: None,
-            hover: p.hover,
-            press: p.press,
-            depth: vec![],
+            fg: p.text.primary,
+            icon: p.text.secondary,
+            hover: p.control.fill,
+            press: p.control.pressed,
         },
     }
 }
@@ -192,7 +166,7 @@ impl Button {
             trailing_icon: None,
             shortcut: None,
             kind: ButtonKind::Secondary,
-            size: ButtonSize::Medium,
+            size: ButtonSize::Regular,
             selected: false,
             disabled: false,
             focused: false,
@@ -221,6 +195,7 @@ impl Button {
         self.shortcut = Some(keys.into());
         self
     }
+    /// On, for a button that toggles.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
@@ -229,7 +204,8 @@ impl Button {
         self.disabled = disabled;
         self
     }
-    /// Draws the keyboard focus ring (the owner knows where focus is).
+    /// Draws the keyboard focus ring whatever the keyboard says, for owners
+    /// that keep focus themselves.
     pub fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
         self
@@ -248,82 +224,66 @@ impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let focus = (!self.disabled).then(|| focus_handle(&self.id, window, cx));
+        let ring = self.focused || focus.as_ref().is_some_and(|f| focus_visible(f, window));
         let p = look.palette;
         let paint = paint(self.kind, &look);
         let icon_only = self.label.is_none();
-        let height = self.size.height();
-        let icon_size = if self.size == ButtonSize::Large {
-            size::ICON_LG
-        } else if self.size == ButtonSize::Small {
-            size::ICON_SM
+        let size = self.size;
+        let height = size.height();
+        let bg = if self.selected {
+            p.selection.inactive
         } else {
-            size::ICON
+            paint.bg
         };
-        let bg = if self.selected { p.selected } else { paint.bg };
-        let mut depth = paint.depth.clone();
-        let mut ringed = depth.clone();
-        ringed.extend(look.focus_ring());
-        if self.focused {
-            depth = ringed.clone();
-        }
         let name = self.accessible.clone().or(self.label.clone());
-        let text_step = if self.size == ButtonSize::Small {
-            text::SMALL
-        } else {
-            text::UI
-        };
 
         let mut el = div()
             .id(self.id)
             .role(Role::Button)
+            .relative()
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .gap(if self.size == ButtonSize::Small {
-                space::S2
+            .gap(if size == ButtonSize::Small {
+                space::S4
             } else {
-                space::S3
+                space::S6
             })
             .h(height)
-            .rounded(self.size.radius())
+            .rounded(size.radius())
             .bg(bg)
             .text_color(paint.fg)
             .ui_font()
-            .medium()
-            .text_step(text_step)
-            .shadow(depth);
+            .text_step(size.step())
+            .when(
+                self.kind == ButtonKind::Primary || self.kind == ButtonKind::Danger,
+                |el| el.medium(),
+            );
         if let Some(name) = name {
             el = el.aria_label(name);
         }
         if icon_only {
             el = el.w(height);
         } else {
-            el = el.px(self.size.pad());
+            el = el.px(size.pad());
             if self.icon.is_some() {
-                el = el.pl(self.size.pad() - px(2.));
+                el = el.pl(size.pad() - space::S2);
             }
         }
         if self.full_width {
             el = el.w_full();
         }
-        if let Some(border) = paint.border {
-            el = el.border_1().border_color(border);
-        }
         if self.disabled {
-            el = el.opacity(0.42).aria_disabled(true);
+            el = el.opacity(0.4).aria_disabled(true);
         } else {
             let (hover, press) = (paint.hover, paint.press);
-            el = el
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .active(move |s| s.bg(press));
+            el = el.hover(move |s| s.bg(hover)).active(move |s| s.bg(press));
             if let Some(focus) = &focus {
                 // A click acts without taking the keyboard from where it was;
                 // Tab still reaches the button.
                 el = el
                     .track_focus(focus)
-                    .focus_visible(move |s| s.shadow(ringed))
                     .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                         window.prevent_default()
                     });
@@ -340,70 +300,56 @@ impl RenderOnce for Button {
                     });
             }
         }
-        let icon_color = if self.selected || icon_only && self.kind == ButtonKind::Ghost {
-            if self.selected {
-                p.ink
-            } else {
-                p.ink_soft
-            }
+        let icon_color = if self.selected {
+            p.text.primary
         } else {
             paint.icon
         };
+        let shortcut_color = if matches!(self.kind, ButtonKind::Primary | ButtonKind::Danger) {
+            paint.fg.opacity(0.7)
+        } else {
+            p.text.tertiary
+        };
         el.when_some(self.icon, |el, icon| {
-            el.child(Icon::new(icon).size(icon_size).color(icon_color))
+            el.child(Icon::new(icon).size(size.icon()).color(icon_color))
         })
         .when_some(self.label, |el, label| el.child(label))
         .when_some(self.shortcut, |el, keys| {
             el.child(
                 div()
-                    .ml(space::S1)
-                    .text_step(text::SMALL)
+                    .ml(space::S2)
                     .font_weight(gpui::FontWeight::NORMAL)
-                    .text_color(paint.fg.opacity(0.55))
+                    .text_color(shortcut_color)
                     .child(keys),
             )
         })
         .when_some(self.trailing_icon, |el, icon| {
-            el.child(Icon::new(icon).size(size::ICON_SM).color(paint.icon))
+            el.child(Icon::new(icon).size(size::ICON_SMALL).color(paint.icon))
         })
+        .when(ring, |el| el.child(focus_ring(size.radius(), &look)))
     }
 }
 
-/// Keyboard keys, as a hint beside an action.
+/// Keyboard keys, as a quiet hint beside an action.
 #[derive(IntoElement)]
 pub struct Keys(pub SharedString);
 
 impl RenderOnce for Keys {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
-        let p = look.palette;
-        // A small key cap: a faint face with a firmer lower edge.
+        let p = cx.look().palette;
         div()
             .flex_none()
-            .px(px(5.))
-            .min_w(px(20.))
-            .h(px(19.))
+            .px(space::S4)
+            .min_w(px(18.))
+            .h(px(18.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(5.))
-            .bg(if look.is_dark() {
-                p.ink.opacity(0.08)
-            } else {
-                p.surface
-            })
-            .border_1()
-            .border_color(p.line)
-            .shadow(vec![gpui::BoxShadow {
-                color: p.line_strong,
-                offset: gpui::point(px(0.), px(1.)),
-                blur_radius: px(0.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
-            .text_step(text::MICRO)
+            .rounded(radius::SMALL)
+            .bg(p.control.fill)
+            .text_step(text::SUBHEAD)
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(p.ink_soft)
+            .text_color(p.text.secondary)
             .child(self.0)
     }
 }

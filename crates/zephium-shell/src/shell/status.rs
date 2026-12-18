@@ -60,8 +60,8 @@ impl RunLine {
     }
 }
 
-const NOT_SET_UP: &str = "Answers are not set up";
-const NOT_SET_UP_LONG: &str = "Connect a model in Settings to ask Zephium. Nothing went wrong.";
+const NOT_SET_UP: &str = "The agent is not set up";
+const NOT_SET_UP_LONG: &str = "Connect a model in Settings to use the agent. Nothing went wrong.";
 
 /// Height of the run opened from the field, at this width.
 fn lines(chars: usize, per_line: f32, width: f32, max: usize) -> f32 {
@@ -125,12 +125,7 @@ impl Shell {
 
     /// The field at rest while a run is here: its mark, what it does, and
     /// the one action that fits now.
-    pub(super) fn run_bar(
-        &self,
-        line: &RunLine,
-        beat: Option<f32>,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    pub(super) fn run_bar(&self, line: &RunLine, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = self.look;
         let p = look.palette;
         let open = self.field.run_open;
@@ -141,18 +136,24 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Icon::new(icon).size(size::ICON_SM).color(color))
+                .child(Icon::new(icon).size(size::ICON_SMALL).color(color))
                 .into_any_element()
         };
         let (mark, what, tone) = match line {
-            RunLine::Working { what, .. } => (working_mark(&look, beat, false), what, p.ink),
-            RunLine::Asking { what, .. } => (working_mark(&look, None, true), what, p.ink),
-            RunLine::Paused { what, .. } => (mark(IconName::Stop, p.ink_soft), what, p.ink),
-            RunLine::Failed { what, .. } => (mark(IconName::Alert, p.warning), what, p.ink),
+            RunLine::Working { what, .. } => (working_mark(false), what, p.text.primary),
+            RunLine::Asking { what, .. } => (working_mark(true), what, p.text.primary),
+            RunLine::Paused { what, .. } => {
+                (mark(IconName::Stop, p.text.secondary), what, p.text.primary)
+            }
+            RunLine::Failed { what, .. } => (
+                mark(IconName::Alert, p.status.warning),
+                what,
+                p.text.primary,
+            ),
             RunLine::NotSetUp { .. } => (
-                mark(IconName::Sparkles, p.ink_soft),
+                mark(IconName::Settings, p.text.secondary),
                 &SharedString::new_static(NOT_SET_UP),
-                p.ink,
+                p.text.primary,
             ),
         };
         let summary = div()
@@ -165,14 +166,14 @@ impl Shell {
             .h_full()
             .flex()
             .items_center()
-            .gap(space::S4)
+            .gap(space::S8)
             .child(mark)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .one_line()
-                    .text_step(text::UI)
+                    .text_step(text::BODY)
                     .medium()
                     .text_color(tone)
                     .child(what.clone()),
@@ -185,8 +186,8 @@ impl Shell {
                         } else {
                             IconName::ArrowDown
                         })
-                        .size(size::ICON_SM)
-                        .color(p.ink_faint),
+                        .size(size::ICON_SMALL)
+                        .color(p.text.tertiary),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
@@ -195,11 +196,11 @@ impl Shell {
                     }))
             });
         let small = |id: &'static str, label: &'static str, kind| {
-            Button::new(id, label).kind(kind).size(ButtonSize::Small)
+            Button::new(id, label).kind(kind).size(ButtonSize::Regular)
         };
         let close = |id: &'static str, name: &'static str, i: RunIntent, cx: &mut Context<Self>| {
             Button::icon(id, IconName::Cancel, name)
-                .size(ButtonSize::Small)
+                .size(ButtonSize::Regular)
                 .on_click(self.run_click(i, cx))
                 .into_any_element()
         };
@@ -213,7 +214,7 @@ impl Shell {
                     IconName::Stop,
                     if *id == 0 { "Stop" } else { "Pause" },
                 )
-                .size(ButtonSize::Small)
+                .size(ButtonSize::Regular)
                 .on_click(self.run_click(RunIntent::Stop(*id), cx))
                 .into_any_element(),
             ),
@@ -254,7 +255,7 @@ impl Shell {
                             } else {
                                 ButtonKind::Secondary
                             })
-                            .size(ButtonSize::Small)
+                            .size(ButtonSize::Regular)
                             .on_click(self.run_click(i, cx))
                             .into_any_element(),
                     );
@@ -317,28 +318,28 @@ impl Shell {
             .flex()
             .flex_none()
             .flex_col()
-            .gap(space::S3)
+            .gap(space::S6)
             .h(px(h))
-            .px(space::S6)
-            .pt(space::S5)
+            .px(space::S16)
+            .pt(space::S12)
             .child(
                 div()
-                    .text_step(text::SMALL)
+                    .text_step(text::CALLOUT)
                     .medium()
-                    .text_color(p.ink_faint)
+                    .text_color(p.text.tertiary)
                     .child("You asked"),
             )
             .child(
                 div()
-                    .text_step(text::BODY)
-                    .text_color(p.ink)
+                    .text_step(text::READING)
+                    .text_color(p.text.primary)
                     .clamp_lines(3)
                     .child(asked),
             )
             .children(detail.map(|d| {
                 div()
-                    .text_step(text::UI)
-                    .text_color(p.ink_soft)
+                    .text_step(text::BODY)
+                    .text_color(p.text.secondary)
                     .clamp_lines(3)
                     .child(d)
             }));
@@ -363,17 +364,17 @@ impl Shell {
                     el.child(
                         div()
                             .h(px(32.))
-                            .pl(space::S4)
-                            .pr(space::S2)
-                            .rounded(radius::MD)
+                            .pl(space::S8)
+                            .pr(space::S4)
+                            .rounded(radius::BUTTON)
                             .bg(if look.is_dark() {
-                                p.sunken
+                                p.control.fill
                             } else {
-                                p.press.opacity(0.6)
+                                p.control.pressed.opacity(0.6)
                             })
                             .flex()
                             .items_center()
-                            .gap(space::S2)
+                            .gap(space::S4)
                             .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
                                 if e.keystroke.key == "enter" {
                                     cx.stop_propagation();
@@ -386,12 +387,12 @@ impl Shell {
                                         .appearance(false)
                                         .px_0()
                                         .py_0()
-                                        .text_size(text::UI.size),
+                                        .text_size(text::BODY.size),
                                 ),
                             )
                             .child(
                                 Button::icon("run-say", IconName::Forward, "Send to the run")
-                                    .size(ButtonSize::Small)
+                                    .size(ButtonSize::Regular)
                                     .on_click(send),
                             ),
                     )
@@ -401,12 +402,12 @@ impl Shell {
                         .flex()
                         .items_center()
                         .justify_end()
-                        .gap(space::S2)
+                        .gap(space::S4)
                         .when(id != 0, |el| {
                             el.child(
                                 Button::new("run-cancel", "Cancel")
                                     .kind(ButtonKind::Ghost)
-                                    .size(ButtonSize::Small)
+                                    .size(ButtonSize::Regular)
                                     .on_click(self.run_click(RunIntent::Cancel(id), cx)),
                             )
                         })
@@ -414,7 +415,7 @@ impl Shell {
                             Button::new("field-stop", if id == 0 { "Stop" } else { "Pause" })
                                 .leading(IconName::Stop)
                                 .kind(ButtonKind::Secondary)
-                                .size(ButtonSize::Small)
+                                .size(ButtonSize::Regular)
                                 .on_click(self.run_click(RunIntent::Stop(id), cx)),
                         ),
                 );

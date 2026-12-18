@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, px, svg, App, Hsla, IntoElement, ParentElement, Pixels, RenderImage, RenderOnce,
-    SharedString, Styled, Window,
+    div, img, px, svg, App, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderImage, RenderOnce, SharedString, Styled, Window,
 };
 
 use crate::look::{size, ActiveLook};
@@ -33,7 +34,6 @@ macro_rules! icon_names {
 
 icon_names! {
     Add => "add-01",
-    AiBrain => "ai-brain-01",
     Alert => "alert-02",
     AlertCircle => "alert-circle",
     ArrowDown => "arrow-down-01",
@@ -47,7 +47,6 @@ icon_names! {
     Square => "square",
     Today => "sun-03",
     ArrowRight => "arrow-right-01",
-    Bot => "bot",
     Calendar => "calendar-03",
     Cancel => "cancel-01",
     Cards => "cards-01",
@@ -78,7 +77,6 @@ icon_names! {
     Settings => "settings-01",
     Share => "share-08",
     Sidebar => "sidebar-left",
-    Sparkles => "sparkles",
     Split => "split",
     Stop => "stop",
     Table => "table-01",
@@ -103,6 +101,7 @@ pub struct Icon {
     name: IconName,
     size: Pixels,
     color: Option<Hsla>,
+    group_color: Option<(SharedString, Hsla)>,
 }
 
 impl Icon {
@@ -111,6 +110,7 @@ impl Icon {
             name,
             size: size::ICON,
             color: None,
+            group_color: None,
         }
     }
 
@@ -123,26 +123,36 @@ impl Icon {
         self.color = Some(color);
         self
     }
+
+    /// Takes `color` while the pointer is over the element named `group`,
+    /// as icons in a highlighted menu row turn white with its text.
+    pub fn group_color(mut self, group: impl Into<SharedString>, color: Hsla) -> Self {
+        self.group_color = Some((group.into(), color));
+        self
+    }
 }
 
 impl RenderOnce for Icon {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let color = self.color.unwrap_or(cx.look().palette.ink_soft);
+        let color = self.color.unwrap_or(cx.look().palette.text.secondary);
         svg()
             .path(self.name.path())
             .size(self.size)
             .flex_none()
             .text_color(color)
+            .when_some(self.group_color, |el, (group, color)| {
+                el.group_hover(group, move |s| s.text_color(color))
+            })
     }
 }
 
 /// What stands for a thing: one of our icons, the site's own picture, or its
-/// first letter on a tint when it has neither yet.
+/// first letter on a quiet tile when it has neither yet.
 #[derive(Clone)]
 pub enum Glyph {
     Icon(IconName),
     Image(Arc<RenderImage>),
-    Letter(SharedString, Hsla),
+    Letter(SharedString),
 }
 
 impl From<IconName> for Glyph {
@@ -152,21 +162,17 @@ impl From<IconName> for Glyph {
 }
 
 impl Glyph {
-    /// A letter for `name` on a tint derived from it, so it stays the same everywhere.
+    /// The first letter of `name`, for a thing without an icon yet.
     pub fn letter(name: &str) -> Self {
         let first: String = name
             .chars()
             .find(|c| c.is_alphanumeric())
             .map(|c| c.to_uppercase().collect())
             .unwrap_or_else(|| "·".into());
-        let hash = name
-            .bytes()
-            .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
-        let hue = (hash % 360) as f32 / 360.;
-        Self::Letter(first.into(), gpui::hsla(hue, 0.45, 0.48, 1.))
+        Self::Letter(first.into())
     }
 
-    /// Draws at `size`. Icons take `color`; pictures keep their own.
+    /// Draws at `size`. Icons and letters take `color`; pictures keep their own.
     pub fn render(self, size: Pixels, color: Hsla) -> gpui::AnyElement {
         match self {
             Self::Icon(name) => Icon::new(name).size(size).color(color).into_any_element(),
@@ -175,18 +181,18 @@ impl Glyph {
                 .flex_none()
                 .rounded(px((f32::from(size) * 0.22).round()))
                 .into_any_element(),
-            Self::Letter(letter, tint) => div()
+            Self::Letter(letter) => div()
                 .size(size)
                 .flex_none()
-                .rounded(px((f32::from(size) * 0.26).round()))
-                .bg(tint)
+                .rounded(px((f32::from(size) * 0.25).round()))
+                .bg(color.opacity(0.12))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(size * 0.62)
+                .text_size(size * 0.6)
                 .line_height(size)
                 .semibold()
-                .text_color(gpui::white())
+                .text_color(color)
                 .child(letter)
                 .into_any_element(),
         }

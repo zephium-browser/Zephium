@@ -8,7 +8,7 @@ use gpui::{
     RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
-use crate::activity::{AgentState, StateDot};
+use crate::activity::{AgentState, StateMark};
 use crate::button::Handler;
 use crate::icon::{Icon, IconName};
 use crate::look::{radius, size, space, text, ActiveLook, Elevation};
@@ -34,8 +34,8 @@ impl CardKind {
             Self::Note => IconName::Note,
             Self::Image => IconName::Image,
             Self::Search => IconName::Search,
-            Self::Answer => IconName::Sparkles,
-            Self::Agent => IconName::Bot,
+            Self::Answer => IconName::Comment,
+            Self::Agent => IconName::Task,
             Self::Video => IconName::Play,
             Self::File => IconName::File,
             Self::Task => IconName::Task,
@@ -173,7 +173,7 @@ impl Card {
     }
 }
 
-const OUTER: Pixels = px(14.);
+const OUTER: Pixels = radius::WINDOW;
 const INSET: Pixels = px(6.);
 
 impl RenderOnce for Card {
@@ -202,30 +202,29 @@ impl RenderOnce for Card {
             let selected = self.selected;
             let frame = |el: gpui::Div| {
                 el.h(self.picture_height)
-                    .rounded(radius::LG)
+                    .rounded(radius::PANEL)
                     .overflow_hidden()
                     .border_1()
-                    .border_color(if selected { p.accent } else { p.line })
-                    .shadow(look.depth(Elevation::Rest))
+                    .border_color(if selected { p.accent } else { p.separator })
+                    .shadow(look.depth(Elevation::Flat))
             };
             let title = div()
-                .text_size(px(18.))
-                .line_height(px(22.))
+                .text_step(text::TITLE2)
                 .semibold()
-                .text_color(p.ink)
+                .text_color(p.text.primary)
                 .clamp_lines(2)
                 .child(self.title.clone());
             return match self.picture {
                 Some(pic) => base
-                    .gap(space::S4)
+                    .gap(space::S8)
                     .child(frame(div()).child(pic))
                     .child(
                         div()
                             .flex()
                             .items_start()
-                            .gap(space::S3)
+                            .gap(space::S6)
                             .when_some(self.state, |el, s| {
-                                el.child(div().pt(px(5.)).child(StateDot::new(s).size(px(8.))))
+                                el.child(div().pt(px(3.)).child(StateMark::new(s)))
                             })
                             .child(div().flex_1().min_w_0().child(title)),
                     )
@@ -234,23 +233,22 @@ impl RenderOnce for Card {
                 None => base
                     .child(
                         frame(div())
-                            .bg(p.surface)
-                            .p(space::S6)
+                            .bg(p.surface.content)
+                            .p(space::S16)
                             .flex()
                             .flex_col()
-                            .gap(space::S3)
+                            .gap(space::S6)
                             .child(
                                 Icon::new(self.kind.icon())
-                                    .size(size::ICON_LG)
-                                    .color(p.ink_faint),
+                                    .size(size::ICON_LARGE)
+                                    .color(p.text.tertiary),
                             )
                             .child(div().flex_1())
                             .child(
                                 div()
-                                    .text_size(px(20.))
-                                    .line_height(px(24.))
+                                    .text_step(text::TITLE1)
                                     .semibold()
-                                    .text_color(p.ink)
+                                    .text_color(p.text.primary)
                                     .clamp_lines(3)
                                     .child(self.title),
                             ),
@@ -261,31 +259,31 @@ impl RenderOnce for Card {
 
         let full = self.size == CardSize::Full;
         let elevation = if self.lifted {
-            Elevation::Lifted
+            Elevation::Popover
         } else {
-            Elevation::Rest
+            Elevation::Flat
         };
         let mut depth = look.depth(elevation);
         if self.selected {
             depth.push(gpui::BoxShadow {
-                color: p.accent.opacity(0.85),
+                color: p.accent,
                 offset: gpui::point(px(0.), px(0.)),
                 blur_radius: px(0.),
-                spread_radius: px(1.5),
+                spread_radius: px(2.),
                 inset: false,
             });
         }
         let source_row = div()
             .flex()
             .items_center()
-            .gap(space::S3)
+            .gap(space::S6)
             .h(px(18.))
-            .text_step(text::SMALL)
-            .text_color(p.ink_faint)
+            .text_step(text::CALLOUT)
+            .text_color(p.text.tertiary)
             .child(
                 Icon::new(self.source_icon.unwrap_or(self.kind.icon()))
-                    .size(size::ICON_SM)
-                    .color(p.ink_faint),
+                    .size(size::ICON_SMALL)
+                    .color(p.text.tertiary),
             )
             .child(
                 div()
@@ -299,10 +297,13 @@ impl RenderOnce for Card {
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::S1)
-                        .text_color(s.color(&p))
-                        .medium()
-                        .child(StateDot::new(s).size(px(6.)))
+                        .gap(space::S4)
+                        .text_color(if matches!(s, AgentState::Waiting | AgentState::Failed) {
+                            s.color(&p)
+                        } else {
+                            p.text.secondary
+                        })
+                        .child(StateMark::new(s).size(px(12.)))
                         .child(s.word()),
                 )
             })
@@ -319,28 +320,28 @@ impl RenderOnce for Card {
                 .h(self.picture_height)
                 .rounded(OUTER - INSET)
                 .overflow_hidden()
-                .bg(p.sunken)
+                .bg(p.control.fill)
                 .border_1()
-                .border_color(p.line)
+                .border_color(p.separator)
                 .child(pic)
                 .when(self.live, |el| {
                     el.child(
                         div()
                             .absolute()
-                            .top(space::S3)
-                            .right(space::S3)
+                            .top(space::S6)
+                            .right(space::S6)
                             .flex()
                             .items_center()
-                            .gap(space::S2)
-                            .px(space::S3)
+                            .gap(space::S4)
+                            .px(space::S6)
                             .h(px(20.))
-                            .rounded(radius::FULL)
-                            .bg(p.raised)
-                            .shadow(look.depth(Elevation::Rest))
-                            .text_step(text::MICRO)
+                            .rounded(radius::CAPSULE)
+                            .bg(p.surface.overlay)
+                            .shadow(look.depth(Elevation::Flat))
+                            .text_step(text::SUBHEAD)
                             .medium()
-                            .text_color(p.ink)
-                            .child(StateDot::new(AgentState::Working).size(px(5.)))
+                            .text_color(p.text.primary)
+                            .child(StateMark::new(AgentState::Working).size(px(10.)))
                             .child("Live"),
                     )
                 })
@@ -348,31 +349,31 @@ impl RenderOnce for Card {
 
         base.p(INSET)
             .rounded(OUTER)
-            .bg(p.surface)
+            .bg(p.surface.content)
             .border_1()
             .border_color(if look.is_dark() {
-                p.line_strong
+                p.control.border
             } else {
-                p.line
+                p.separator
             })
             .shadow(depth)
-            .gap(space::S2)
+            .gap(space::S4)
             .children(picture)
             .child(
                 div()
-                    .px(space::S3)
-                    .pt(space::S2)
-                    .pb(space::S3)
+                    .px(space::S6)
+                    .pt(space::S4)
+                    .pb(space::S6)
                     .flex()
                     .flex_col()
-                    .gap(space::S2)
+                    .gap(space::S4)
                     .child(source_row)
                     .child(
                         div()
-                            .text_step(if full { text::LEAD } else { text::UI })
+                            .text_step(if full { text::TITLE3 } else { text::BODY })
                             .when(full, |el| el.semibold())
                             .when(!full, |el| el.medium())
-                            .text_color(p.ink)
+                            .text_color(p.text.primary)
                             .clamp_lines(2)
                             .child(self.title),
                     )
@@ -380,8 +381,8 @@ impl RenderOnce for Card {
                         el.when_some(self.summary, |el, t| {
                             el.child(
                                 div()
-                                    .text_step(text::SMALL)
-                                    .text_color(p.ink_soft)
+                                    .text_step(text::CALLOUT)
+                                    .text_color(p.text.secondary)
                                     .clamp_lines(2)
                                     .child(t),
                             )
@@ -389,10 +390,10 @@ impl RenderOnce for Card {
                     })
                     .when(full, |el| {
                         el.when_some(self.body, |el, body| {
-                            el.child(div().pt(space::S2).child(body))
+                            el.child(div().pt(space::S4).child(body))
                         })
                         .when_some(self.footer, |el, footer| {
-                            el.child(div().pt(space::S3).child(footer))
+                            el.child(div().pt(space::S6).child(footer))
                         })
                     }),
             )
@@ -434,14 +435,18 @@ impl RenderOnce for GroupLabel {
         div()
             .flex()
             .items_center()
-            .gap(space::S3)
+            .gap(space::S6)
             .ui_font()
-            .text_step(text::UI)
-            .child(Icon::new(self.icon).size(size::ICON).color(p.ink_soft))
-            .child(div().medium().text_color(p.ink).child(self.title))
+            .text_step(text::BODY)
+            .child(
+                Icon::new(self.icon)
+                    .size(size::ICON)
+                    .color(p.text.secondary),
+            )
+            .child(div().medium().text_color(p.text.primary).child(self.title))
             .when_some(self.count, |el, c| {
-                el.child(div().text_color(p.ink_faint).child(c.to_string()))
+                el.child(div().text_color(p.text.tertiary).child(c.to_string()))
             })
-            .when_some(self.state, |el, s| el.child(StateDot::new(s)))
+            .when_some(self.state, |el, s| el.child(StateMark::new(s)))
     }
 }

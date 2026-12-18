@@ -10,14 +10,14 @@ use gpui::{
     Pixels, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
 };
 
-use crate::activity::{AgentState, StateDot};
+use crate::activity::{AgentState, StateMark};
 use crate::button::{Button, ButtonSize, Handler, ValueHandler};
 use crate::icon::{Glyph, Icon, IconName};
 use crate::look::{radius, size, space, text, ActiveLook, Elevation, Look, Palette};
 use crate::style::TextStyled;
 
 /// Height of one sidebar row.
-pub const ROW: Pixels = size::ROW;
+pub const ROW: Pixels = size::SIDEBAR_ROW;
 /// Side of an app tile.
 pub const TILE: Pixels = px(28.);
 
@@ -87,7 +87,11 @@ impl SideRow {
         let p = look.palette;
         let selected = self.mark == Mark::Selected;
         let strong = self.mark != Mark::None;
-        let glyph_color = if selected { p.ink } else { p.ink_soft };
+        let glyph_color = if selected {
+            p.text.primary
+        } else {
+            p.text.secondary
+        };
         let lead = if let Some(expanded) = self.fold {
             Some(
                 div()
@@ -102,8 +106,8 @@ impl SideRow {
                         } else {
                             IconName::ArrowRight
                         })
-                        .size(size::ICON_SM - px(2.))
-                        .color(p.ink_faint),
+                        .size(size::ICON_SMALL - px(2.))
+                        .color(p.text.tertiary),
                     )
                     .into_any_element(),
             )
@@ -115,7 +119,7 @@ impl SideRow {
         let fill = if look.is_dark() {
             gpui::white().opacity(0.1)
         } else {
-            p.ink.opacity(0.075)
+            p.text.primary.opacity(0.075)
         };
         div()
             .id(self.id)
@@ -126,24 +130,24 @@ impl SideRow {
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::S4)
+            .gap(space::S8)
             .h(ROW)
-            .pl(space::S4 + self.indent)
-            .pr(space::S3)
-            .rounded(radius::SM + px(1.))
-            .text_step(text::UI)
-            .text_color(p.ink)
+            .pl(space::S8 + self.indent)
+            .pr(space::S6)
+            .rounded(radius::CONTROL + px(1.))
+            .text_step(text::BODY)
+            .text_color(p.text.primary)
             .cursor_pointer()
             .map(|el| {
                 if selected {
                     el.bg(fill).medium()
                 } else {
-                    let hover = p.hover;
+                    let hover = p.control.fill;
                     el.when(strong, |el| el.medium())
-                        .hover(move |s| s.bg(hover).text_color(p.ink))
+                        .hover(move |s| s.bg(hover).text_color(p.text.primary))
                 }
             })
-            .active(move |s| s.bg(p.press))
+            .active(move |s| s.bg(p.control.pressed))
             .children(lead)
             .child(match self.editor {
                 Some(editor) => div().flex_1().min_w_0().child(editor),
@@ -168,15 +172,19 @@ pub fn app_tile(
         .relative()
         .size(TILE)
         .flex_none()
-        .rounded(radius::MD)
-        .bg(if look.is_dark() { p.surface } else { p.raised })
-        .shadow(look.depth(Elevation::Rest))
+        .rounded(radius::BUTTON)
+        .bg(if look.is_dark() {
+            p.surface.content
+        } else {
+            p.surface.overlay
+        })
+        .shadow(look.depth(Elevation::Flat))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(move |s| s.bg(p.sunken))
-        .child(glyph.render(px(16.), p.ink))
+        .hover(move |s| s.bg(p.control.fill))
+        .child(glyph.render(px(16.), p.text.primary))
 }
 
 /// The name of the current space, with the mark that says it switches.
@@ -187,37 +195,37 @@ pub fn space_title(id: impl Into<ElementId>, name: SharedString, look: &Look) ->
         .role(Role::Button)
         .aria_label(format!("Space: {name}. Switch space"))
         .h(px(28.))
-        .px(space::S4)
+        .px(space::S8)
         .flex()
         .items_center()
-        .gap(space::S2)
-        .rounded(radius::SM + px(1.))
+        .gap(space::S4)
+        .rounded(radius::CONTROL + px(1.))
         .cursor_pointer()
-        .hover(move |s| s.bg(p.hover))
+        .hover(move |s| s.bg(p.control.fill))
         .child(
             div()
-                .text_step(text::SMALL)
+                .text_step(text::CALLOUT)
                 .semibold()
-                .text_color(p.ink)
+                .text_color(p.text.primary)
                 .one_line()
                 .child(name),
         )
         .child(
             Icon::new(IconName::ArrowDown)
                 .size(px(11.))
-                .color(p.ink_faint),
+                .color(p.text.tertiary),
         )
 }
 
 pub fn section_title(title: impl Into<SharedString>, p: &Palette) -> Div {
     div()
-        .px(space::S4)
-        .h(size::ROW - px(2.))
+        .px(space::S8)
+        .h(size::SIDEBAR_ROW - px(2.))
         .flex()
         .items_center()
-        .text_step(text::SMALL)
+        .text_step(text::CALLOUT)
         .medium()
-        .text_color(p.ink_faint)
+        .text_color(p.text.tertiary)
         .child(title.into())
 }
 
@@ -225,8 +233,8 @@ pub fn section_title(title: impl Into<SharedString>, p: &Palette) -> Div {
 pub fn row_count(n: usize, p: &Palette) -> Div {
     div()
         .flex_none()
-        .text_step(text::SMALL)
-        .text_color(p.ink_faint)
+        .text_step(text::CALLOUT)
+        .text_color(p.text.tertiary)
         .child(n.to_string())
 }
 
@@ -324,10 +332,10 @@ impl RenderOnce for Sidebar {
             .id("sidebar-apps")
             .role(Role::Toolbar)
             .aria_label("Apps")
-            .px(space::S5)
+            .px(space::S12)
             .flex()
             .flex_wrap()
-            .gap(space::S3)
+            .gap(space::S6)
             .children(m.apps.into_iter().enumerate().map(|(i, app)| {
                 let h = a.on_app.clone();
                 app_tile(("app", i), app.name, app.icon, &look)
@@ -338,10 +346,10 @@ impl RenderOnce for Sidebar {
                                 .top(px(-2.))
                                 .right(px(-2.))
                                 .size(px(8.))
-                                .rounded(radius::FULL)
+                                .rounded(radius::CAPSULE)
                                 .bg(p.accent)
                                 .border_2()
-                                .border_color(p.chrome),
+                                .border_color(p.surface.chrome),
                         )
                     })
                     .when_some(h, |el, h| el.on_click(move |_, w, cx| h(i, w, cx)))
@@ -351,7 +359,7 @@ impl RenderOnce for Sidebar {
             .id("workspaces")
             .role(Role::Tree)
             .aria_label("Workspaces")
-            .px(space::S3)
+            .px(space::S6)
             .flex()
             .flex_col()
             .gap(px(1.))
@@ -366,7 +374,7 @@ impl RenderOnce for Sidebar {
                     .glyph(ws.icon)
                     .mark(mark)
                     .build(&look)
-                    .when_some(ws.state, |el, s| el.child(StateDot::new(s).size(px(6.))))
+                    .when_some(ws.state, |el, s| el.child(StateMark::new(s).size(px(12.))))
                     .when_some(h, |el, h| el.on_click(move |_, w, cx| h(i, w, cx)))
             }));
 
@@ -385,7 +393,9 @@ impl RenderOnce for Sidebar {
                         .glyph(icon)
                         .mark(if selected { Mark::Selected } else { Mark::None })
                         .build(&look)
-                        .when_some(group.state, |el, s| el.child(StateDot::new(s).size(px(6.))))
+                        .when_some(group.state, |el, s| {
+                            el.child(StateMark::new(s).size(px(12.)))
+                        })
                         .when_some(h, |el, h| el.on_click(move |_, w, cx| h((gi, 0), w, cx)))
                         .into_any_element(),
                 );
@@ -399,7 +409,7 @@ impl RenderOnce for Sidebar {
                     .build(&look)
                     .aria_level(1)
                     .child(match group.state {
-                        Some(s) => StateDot::new(s).size(px(6.)).into_any_element(),
+                        Some(s) => StateMark::new(s).size(px(12.)).into_any_element(),
                         None => row_count(n, &p).into_any_element(),
                     })
                     .when_some(h, |el, h| el.on_click(move |_, w, cx| h(gi, w, cx)))
@@ -419,7 +429,9 @@ impl RenderOnce for Sidebar {
                             })
                             .build(&look)
                             .aria_level(2)
-                            .when_some(item.state, |el, s| el.child(StateDot::new(s).size(px(6.))))
+                            .when_some(item.state, |el, s| {
+                                el.child(StateMark::new(s).size(px(12.)))
+                            })
                             .when_some(h, |el, h| el.on_click(move |_, w, cx| h((gi, ii), w, cx)))
                             .into_any_element(),
                     );
@@ -430,19 +442,19 @@ impl RenderOnce for Sidebar {
             .id("outline")
             .role(Role::Tree)
             .aria_label(m.outline_title.clone())
-            .px(space::S3)
+            .px(space::S6)
             .flex()
             .flex_col()
             .gap(px(1.))
             .children(rows);
 
-        let mut hide =
-            Button::icon("sidebar-hide", IconName::Sidebar, "Hide sidebar").size(ButtonSize::Small);
+        let mut hide = Button::icon("sidebar-hide", IconName::Sidebar, "Hide sidebar")
+            .size(ButtonSize::Regular);
         if let Some(h) = a.on_hide.clone() {
             hide = hide.on_click(move |w, cx| h(w, cx));
         }
         let mut add =
-            Button::icon("workspace-new", IconName::Add, "New workspace").size(ButtonSize::Small);
+            Button::icon("workspace-new", IconName::Add, "New workspace").size(ButtonSize::Regular);
         if let Some(h) = a.on_new_workspace.clone() {
             add = add.on_click(move |w, cx| h(w, cx));
         }
@@ -460,9 +472,9 @@ impl RenderOnce for Sidebar {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(p.chrome)
+            .bg(p.surface.chrome)
             .border_r_1()
-            .border_color(p.line)
+            .border_color(p.separator)
             .ui_font()
             .child(
                 div()
@@ -470,24 +482,24 @@ impl RenderOnce for Sidebar {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .px(space::S4)
+                    .px(space::S8)
                     .child(hide),
             )
             .child(apps)
             .child(
                 div()
-                    .mt(space::S6)
+                    .mt(space::S16)
                     .flex()
                     .items_center()
-                    .px(space::S3)
+                    .px(space::S6)
                     .child(div().flex_1().min_w_0().child(space))
                     .child(add),
             )
-            .child(div().mt(space::S1).child(workspaces))
-            .child(div().mx(space::S6).my(space::S4).h(px(1.)).bg(p.line))
+            .child(div().mt(space::S2).child(workspaces))
+            .child(div().mx(space::S16).my(space::S8).h(px(1.)).bg(p.separator))
             .child(
                 div()
-                    .px(space::S3)
+                    .px(space::S6)
                     .child(section_title(m.outline_title, &p)),
             )
             .child(div().flex_1().min_h_0().overflow_hidden().child(outline))
