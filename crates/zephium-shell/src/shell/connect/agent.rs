@@ -370,6 +370,10 @@ impl Shell {
             let mut session = match start {
                 Ok(s) => s,
                 Err(e) => {
+                    #[cfg(debug_assertions)]
+                    if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
+                        eprintln!("START {e:?}");
+                    }
                     let _ = this.update_in(cx, |s, w, cx| {
                         s.connected.agent.driver = None;
                         s.agent_now(
@@ -591,6 +595,7 @@ impl Shell {
                 match result {
                     Ok(p::TaskState::Done) => {
                         self.set_run(None, w, cx);
+                        self.frame_answer(cx);
                         self.read_answer(true, cx)
                     }
                     Ok(p::TaskState::Waiting) => {
@@ -608,11 +613,53 @@ impl Shell {
                         self.set_run(None, w, cx);
                         self.notice("Run cancelled", cx);
                     }
-                    Err(error) => self.agent_now(failure(error), w, cx),
+                    Err(error) => {
+                        let now = self
+                            .stopped_at_limit(error)
+                            .unwrap_or_else(|| failure(error));
+                        self.agent_now(now, w, cx)
+                    }
                     _ => self.agent_now(failure(runs::Error::Unavailable), w, cx),
                 }
             }
         }
+    }
+    /// A run that stopped at its limit keeps what it read and wrote, and
+    /// says so; continuing goes on from there.
+    fn stopped_at_limit(&self, error: runs::Error) -> Option<Now> {
+        use zephium_core::work::model::WorkModelError as M;
+        if !matches!(
+            error,
+            runs::Error::Capacity | runs::Error::Model(M::ContextTooLong)
+        ) {
+            return None;
+        }
+        let a = &self.connected.agent;
+        let read = a
+            .results
+            .values()
+            .flatten()
+            .filter(|r| r.1 == answer::Fate::Read)
+            .count()
+            + a.marks
+                .values()
+                .filter(|(st, _)| *st == RunState::Done)
+                .count();
+        let parts = a.document.as_ref().map_or(0, |d| d.answer.blocks().len());
+        let pages = match read {
+            0 => "no pages yet".to_string(),
+            1 => "1 page".to_string(),
+            n => format!("{n} pages"),
+        };
+        let kept = match parts {
+            0 => String::new(),
+            1 => ", and the first part of the answer is kept".into(),
+            n => format!(", and {n} parts of the answer are kept"),
+        };
+        Some(Now::Failed {
+            what: format!("Stopped at its limit after reading {pages}{kept}.").into(),
+            remedies: vec![answer::Remedy::Continue],
+        })
     }
     fn clear_waiting(&mut self, cx: &mut Context<Self>) {
         self.connected
@@ -851,12 +898,8 @@ impl Shell {
                 if let Ok(doc) = response {
                     s.connected.agent.document = Some(doc);
                     s.draw_answer(cx);
-                    if frame && let Some(mut rect) = s.answer_bounds(cx) {
-                        rect.size.y = rect
-                            .size
-                            .y
-                            .min((s.area().free.size.y / 0.8 - 80.).max(200.));
-                        s.look_near(rect, 0.8, cx)
+                    if frame {
+                        s.frame_answer(cx)
                     }
                     s.project_pieces(cx)
                 } else {
@@ -866,6 +909,16 @@ impl Shell {
                 }
             });
         }));
+    }
+    /// Brings the whole answer into view, its top first when it is tall.
+    fn frame_answer(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut rect) = self.answer_bounds(cx) {
+            rect.size.y = rect
+                .size
+                .y
+                .min((self.area().free.size.y / 0.8 - 80.).max(200.));
+            self.look_near(rect, 0.8, cx)
+        }
     }
     /// Asks once per site for the icons results and sources are drawn with.
     fn ask_icons(&mut self, urls: Vec<String>) {
@@ -1166,9 +1219,7 @@ fn failure(error: runs::Error) -> Now {
             "The service declined this request. Check your account limits."
         }
         Model(M::Protocol | M::BadRequest) => "The service couldn’t return a usable response.",
-        Capacity | Model(M::ContextTooLong) => {
-            "This run reached its limit. Try a narrower question."
-        }
+        Capacity | Model(M::ContextTooLong) => "This run reached its limit.",
         Stale | Missing => "The workspace changed. Check the source cards.",
         Unknown => {
             return Now::Failed {

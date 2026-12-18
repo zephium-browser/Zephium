@@ -271,7 +271,9 @@ async fn failed_recalculation_and_false_evidence_leave_the_document_intact() {
             },
         },
     };
-    assert_eq!(run.publish(invalid).await, Err(Error::Invalid));
+    // A quote no source holds is left out and named to the lead.
+    assert_eq!(run.publish(invalid).await, Ok(()));
+    assert!(run.answer().blocks().is_empty() && run.dropped.is_some());
     let table = |formula| Block {
         id: 2,
         part: Part::Table {

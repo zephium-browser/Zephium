@@ -258,7 +258,9 @@ impl Runs {
     }
     fn current(&self) -> Result<()> {
         let s = self.visible.0.lock().map_err(|_| Error::Unavailable)?;
-        if !s.active || s.window.scope != Some(self.scope) || *self.jobs.stopping.borrow() {
+        // A run keeps working while the person is in another app; only a
+        // closed or changed canvas ends it.
+        if s.window.scope != Some(self.scope) || *self.jobs.stopping.borrow() {
             return Err(Error::Stale);
         }
         Ok(())

@@ -243,6 +243,7 @@ impl Shell {
                 for (n, m) in remedies.iter().enumerate() {
                     let (label, i): (SharedString, RunIntent) = match m {
                         Remedy::TryAgain => ("Try again".into(), RunIntent::TryAgain(*id)),
+                        Remedy::Continue => ("Continue".into(), RunIntent::Continue(*id)),
                         Remedy::Open(card, label) => (label.clone(), RunIntent::Open(*card)),
                         Remedy::SetUp => ("Choose a model".into(), RunIntent::SetUp),
                     };

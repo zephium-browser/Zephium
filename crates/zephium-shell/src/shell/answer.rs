@@ -361,7 +361,6 @@ pub struct AnswerLayer {
     bars: HashMap<u16, (Vec<f32>, Instant)>,
     hover: Option<Cite>,
     track: HashMap<u16, Arc<std::sync::Mutex<gpui::Bounds<gpui::Pixels>>>>,
-    started: Instant,
     /// Site icons tuned to the appearance they are drawn on.
     icons: super::icons::Icons,
     /// The composition's size in canvas units, as last laid out.
@@ -388,7 +387,6 @@ impl AnswerLayer {
             bars: HashMap::new(),
             hover: None,
             track: HashMap::new(),
-            started: Instant::now(),
             icons: Default::default(),
             extent: Default::default(),
             made: Default::default(),
@@ -1606,6 +1604,8 @@ pub enum Now {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Remedy {
     TryAgain,
+    /// Go on from what the run has read and kept.
+    Continue,
     /// Open the page it needs, to sign in or look.
     Open(CardId, SharedString),
     /// Change what it uses to answer.

@@ -217,7 +217,23 @@ impl<H: Capture> Check<'_, H> {
     /// A real question through the local service, pictured at every stage.
     /// `n` numbers the pictures; the second question follows the first.
     pub(super) async fn live_agent(&mut self, words: &str, n: u8) -> Result<()> {
+        // The last run closes its journal after its answer is shown.
+        for _ in 0..250 {
+            if self.update(|s, _, _| s.connected.agent.driver.is_none())? {
+                break;
+            }
+            self.pause(80).await;
+        }
         self.fresh().await?;
+        // Questions are asked in the window in front; a new canvas gets its
+        // run host a moment after it opens.
+        for _ in 0..250 {
+            self.host()?.borrow_mut().hold_active();
+            if self.update(|s, _, _| s.runs().is_some())? {
+                break;
+            }
+            self.pause(80).await;
+        }
         let name = |i: u8, what: &str| format!("{}-{what}", n + i);
         self.update(|s, w, cx| {
             s.connected.agent.script = None;
@@ -249,6 +265,7 @@ impl<H: Capture> Check<'_, H> {
         let mut read = false;
         let mut found = false;
         loop {
+            self.host()?.borrow_mut().hold_active();
             let (planned, reading, finished, partial, done, ended) = self.update(|s, _, _| {
                 let a = &s.connected.agent;
                 let board = s.board.borrow();
@@ -308,6 +325,8 @@ impl<H: Capture> Check<'_, H> {
             }
             self.pause(80).await;
         }
+        // The view glides to the finished answer.
+        self.pause(900).await;
         self.picture(&name(4, "answer"), None).await?;
         // The whole run at once: question, what was read, the answer.
         self.update(|s, _, cx| {
@@ -332,29 +351,31 @@ impl<H: Capture> Check<'_, H> {
         })?;
         self.pause(900).await;
         self.picture(&name(4, "whole"), None).await?;
-        let (block, value, before) = self
-            .update(|s, _, _| {
-                let d = s.connected.agent.document.as_ref()?;
-                let control = d.answer.blocks().iter().find_map(|b| match &b.part {
-                    crate::pages::runs::Part::Control { input, .. } => {
-                        let Output::Control(now) = d.outputs.get(&b.id)? else {
-                            return None;
-                        };
-                        let next = match input {
-                            core::Input::Choice(labels) => (now + 1) % labels.len().max(1) as i64,
-                            core::Input::Number { min, max }
-                            | core::Input::Range { min, max, .. } => {
-                                (now - (now - min) * 2 / 5).clamp(*min, *max)
-                            }
-                        };
-                        (next != *now).then_some((b.id, next))
-                    }
-                    _ => None,
-                })?;
-                Some((control.0, control.1, d.outputs.clone()))
-            })?
-            .context("missing control")?;
+        let control = self.update(|s, _, _| {
+            let d = s.connected.agent.document.as_ref()?;
+            let control = d.answer.blocks().iter().find_map(|b| match &b.part {
+                crate::pages::runs::Part::Control { input, .. } => {
+                    let Output::Control(now) = d.outputs.get(&b.id)? else {
+                        return None;
+                    };
+                    let next = match input {
+                        core::Input::Choice(labels) => (now + 1) % labels.len().max(1) as i64,
+                        core::Input::Number { min, max } | core::Input::Range { min, max, .. } => {
+                            (now - (now - min) * 2 / 5).clamp(*min, *max)
+                        }
+                    };
+                    (next != *now).then_some((b.id, next))
+                }
+                _ => None,
+            })?;
+            Some((control.0, control.1, d.outputs.clone()))
+        })?;
         ensure!(record("live agent", plan && (page || read) && found));
+        // An answer without a choice to make has nothing to adjust.
+        let Some((block, value, before)) = control else {
+            println!("STEP {n} no control");
+            return Ok(());
+        };
         self.update(|s, _, cx| {
             s.answer_layer
                 .update(cx, |l, cx| l.set_control(block, value, cx))

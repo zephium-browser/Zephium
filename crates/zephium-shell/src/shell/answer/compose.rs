@@ -29,6 +29,8 @@ fn layout(doc: &AnswerView) -> Layout<'_> {
             Part::Text { .. } if l.lead.is_none() => l.lead = Some(b),
             Part::Figures { .. } => l.figures.push(b),
             Part::Control { .. } => l.controls.push(b),
+            // One bar compares nothing; the table already holds it.
+            Part::Chart { points, .. } if points.len() < 2 => {}
             Part::Chart { points, .. } if points.len() <= 6 => l.charts.push(b),
             Part::Text { .. } | Part::Plan { .. } | Part::Excerpt { .. } => l.side.push(b),
             _ => l.parts.push(b),
@@ -117,8 +119,7 @@ impl AnswerLayer {
             // From the search beside or above it, else from the question.
             let start = searches
                 .iter()
-                .filter(|s| s.origin.y <= page.origin.y + 1.)
-                .last()
+                .rfind(|s| s.origin.y <= page.origin.y + 1.)
                 .or(searches.first())
                 .map_or(from, right);
             lines.push((start, left(page)));
@@ -134,7 +135,6 @@ impl AnswerLayer {
     }
 
     /// The answer's size on the canvas, as last drawn, else as expected.
-
     pub(super) fn extent(&self) -> Point {
         if let Ok(Some(size)) = self.extent.lock().map(|e| *e) {
             return size;
@@ -598,6 +598,9 @@ impl AnswerLayer {
     ) -> AnyElement {
         let p = ink.look.palette;
         let z = ink.z;
+        // A figure is a short number; words keep the size of a heading.
+        let short = |v: &SharedString| v.chars().any(|c| c.is_ascii_digit()) && v.len() <= 14;
+        let numbers = items.iter().all(|(_, v, _)| short(v));
         div()
             .flex()
             .gap(z.u(28.))
@@ -605,11 +608,17 @@ impl AnswerLayer {
             .children(items.iter().enumerate().map(|(i, (label, value, source))| {
                 let card = source.and_then(|n| doc.source(n)).and_then(|s| s.card);
                 let src = *source;
+                let (size, lines) = if numbers {
+                    (text::DISPLAY, 1)
+                } else {
+                    (text::TITLE, 3)
+                };
                 div()
                     .id(("figure", i))
                     .flex()
                     .flex_col()
                     .gap(z.of(space::S1))
+                    .flex_1()
                     .min_w_0()
                     .when(card.is_some(), |el| el.cursor_pointer())
                     .on_hover(cx.listener(move |this, on: &bool, _, cx| {
@@ -624,7 +633,7 @@ impl AnswerLayer {
                             cx.emit(AnswerIntent::OpenSource(card));
                         }
                     }))
-                    .child(ink.step(value.clone(), text::DISPLAY, 1, p.ink, FontWeight::SEMIBOLD))
+                    .child(ink.step(value.clone(), size, lines, p.ink, FontWeight::SEMIBOLD))
                     .child(ink.step(
                         label.clone(),
                         text::SMALL,
@@ -819,7 +828,7 @@ impl AnswerLayer {
                     };
                     let card = src.and_then(|n| doc.source(n)).and_then(|s| s.card);
                     let lit = src.is_some() && self.hover == src;
-                    let el = div()
+                    div()
                         .id(("cell", (r * 16 + i) as u64))
                         .min_w_0()
                         .px(z.of(space::S5))
@@ -856,8 +865,7 @@ impl AnswerLayer {
                             } else {
                                 FontWeight::MEDIUM
                             },
-                        ));
-                    el
+                        ))
                 }))
         });
         div()

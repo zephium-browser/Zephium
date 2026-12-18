@@ -2,7 +2,7 @@
 //! integers (use minor currency units), without jumps, recursion or calls.
 use super::super::{comparison, task, value_sources::contains_value};
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use zephium_core::work::{artifact::*, comparison::*, context::truncate};
 
 pub type Citation = u16;
@@ -70,9 +70,47 @@ pub struct Fact {
 #[serde(rename_all = "snake_case")]
 pub enum Cell {
     Observed(Fact),
-    Calculated(Formula),
+    Calculated(#[serde(deserialize_with = "formula")] Formula),
     /// A row heading: what the row compares, not a fact.
-    Label(String),
+    Label(#[serde(deserialize_with = "words")] String),
+}
+
+/// Words, given plainly or as {"text": ...}.
+fn words<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        Words(String),
+        Text { text: String },
+    }
+    Ok(match Given::deserialize(d)? {
+        Given::Words(w) | Given::Text { text: w } => w,
+    })
+}
+
+fn facts_or_words<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<Fact>, D::Error> {
+    #[derive(Deserialize)]
+    struct One(#[serde(deserialize_with = "fact_or_words")] Fact);
+    Ok(Vec::<One>::deserialize(d)?
+        .into_iter()
+        .map(|o| o.0)
+        .collect())
+}
+
+/// A fact, or bare words to be found in the run's sources.
+fn fact_or_words<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Fact, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        Words(String),
+        Fact(Fact),
+    }
+    Ok(match Given::deserialize(d)? {
+        Given::Words(text) => Fact { source: 0, text },
+        Given::Fact(f) => f,
+    })
 }
 
 /// A formula, or a plain number standing for one.
@@ -83,16 +121,24 @@ fn formula<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Formul
         Number(i64),
         Ops(Formula),
     }
-    Ok(match Given::deserialize(d)? {
-        Given::Number(n) => vec![Op::Constant(n)],
-        Given::Ops(ops) => ops,
-    })
+    match Given::deserialize(d) {
+        Ok(Given::Number(n)) => Ok(vec![Op::Constant(n)]),
+        Ok(Given::Ops(ops)) => Ok(ops),
+        Err(_) => Err(serde::de::Error::custom(
+            "a formula is a list of {\"constant\":n}, {\"control\":id}, {\"value\":{..}}, {\"money\":{..}} and \"add\", \"sub\", \"mul\", \"div\", \"le\", \"eq\", \"if\"; nothing else",
+        )),
+    }
 }
 
+/// A formula, a plain number, or none (null).
 fn some_formula<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<Formula>, D::Error> {
-    formula(d).map(Some)
+    let value = serde_json::Value::deserialize(d)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    formula(value).map(Some).map_err(serde::de::Error::custom)
 }
 
 /// Citations as a list, or a single one.
@@ -162,6 +208,7 @@ pub struct Edge {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Point {
+    #[serde(deserialize_with = "fact_or_words")]
     pub label: Fact,
     #[serde(deserialize_with = "formula")]
     pub value: Formula,
@@ -246,7 +293,9 @@ pub enum Part {
     Plan {
         #[serde(default)]
         title: String,
+        #[serde(default)]
         days: bool,
+        #[serde(deserialize_with = "facts_or_words")]
         items: Vec<Fact>,
         /// The items are things to do, offered as tasks.
         #[serde(default)]
@@ -326,6 +375,55 @@ impl Answer {
     }
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
+    }
+
+    /// Takes out controls that change nothing; nothing else reads them.
+    pub(super) fn drop_idle_controls(&mut self) -> bool {
+        let idle = self.idle_controls();
+        self.blocks.retain(|b| !idle.contains(&b.id));
+        for id in &idle {
+            self.written_for.remove(id);
+        }
+        !idle.is_empty()
+    }
+
+    /// Controls no formula reads: moving them would change nothing.
+    pub(super) fn idle_controls(&self) -> Vec<u16> {
+        let mut used = HashSet::new();
+        let mut read = |ops: &Formula| {
+            used.extend(ops.iter().filter_map(|op| match op {
+                Op::Control(id) => Some(*id),
+                _ => None,
+            }))
+        };
+        for b in &self.blocks {
+            match &b.part {
+                Part::Text { cases, values, .. } => {
+                    cases.iter().for_each(|c| read(&c.when));
+                    values.iter().for_each(|v| read(&v.value));
+                }
+                Part::Figures { items } => items
+                    .iter()
+                    .filter_map(|f| f.amount.as_ref())
+                    .for_each(|a| read(&a.value)),
+                Part::Table { rows, pick, .. } => {
+                    for cell in rows.iter().flatten() {
+                        if let Cell::Calculated(ops) = cell {
+                            read(ops);
+                        }
+                    }
+                    pick.iter().for_each(&mut read);
+                }
+                Part::Chart { points, .. } => points.iter().for_each(|p| read(&p.value)),
+                Part::Shortlist { control, .. } => read(&vec![Op::Control(*control)]),
+                _ => {}
+            }
+        }
+        self.blocks
+            .iter()
+            .filter(|b| matches!(b.part, Part::Control { .. }) && !used.contains(&b.id))
+            .map(|b| b.id)
+            .collect()
     }
 
     pub(super) fn put(&mut self, block: Block) -> Result<()> {
@@ -465,7 +563,12 @@ impl<'a> Context<'a> {
         for op in expr {
             let n = match op {
                 Constant(n) => *n,
-                Control(id) => self.controls.get(id).ok_or(Error::Invalid)?.1,
+                Control(id) => {
+                    self.controls
+                        .get(id)
+                        .ok_or_else(|| why(format!("control {id} is not published")))?
+                        .1
+                }
                 Value { source, number } => {
                     self.check(
                         &Fact {
@@ -534,15 +637,18 @@ impl<'a> Context<'a> {
                 cases,
                 values,
             } => {
+                if sources.is_empty() || sources.len() > 16 {
+                    return Err(why(
+                        "text needs \"sources\": the numbers of 1 to 16 pages it rests on".into(),
+                    ));
+                }
                 require(
-                    maybe(title, 160)
-                        && safe(text, 4096)
-                        && (1..=16).contains(&sources.len())
-                        && cases.len() <= 8
-                        && values.len() <= 8,
+                    maybe(title, 160) && safe(text, 4096) && cases.len() <= 8 && values.len() <= 8,
                 )?;
                 for id in sources {
-                    self.source(*id)?;
+                    if self.source(*id).is_err() {
+                        return Err(why(format!("text cites source {id}, which was not read")));
+                    }
                 }
                 let placeholders = |words: &str| {
                     (1..=9).all(|n| !words.contains(&format!("{{{n}}}")) || n <= values.len())
@@ -626,12 +732,10 @@ impl<'a> Context<'a> {
                 require(matches!(self.source(*source)?.kind, CardKind::Image(_)) && safe(alt, 512))?
             }
             Part::Excerpt { quote } => {
+                // A quote is from a page read, open or not; never a result list.
                 let src = self.source(quote.source)?;
-                require(
-                    matches!(src.kind, CardKind::Page(_))
-                        && safe(&quote.text, 2048)
-                        && src.text.contains(&quote.text),
-                )?;
+                require(matches!(src.kind, CardKind::Page(_)) || src.page.is_some())?;
+                self.check(quote, true)?;
             }
             Part::Plan { items, title, .. } => {
                 require(maybe(title, 80) && (1..=64).contains(&items.len()))?;
@@ -905,10 +1009,34 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
             .get(usize::from(n).wrapping_sub(1))
             .is_some_and(|s| safe(words, 2048) && contains_value(&s.text, words))
     };
+    // Words copied from one read page but numbered as another are cited to
+    // the page that says them. Numbers are not: the same price on another
+    // page may be another thing's.
+    let cite = |f: &mut Fact| {
+        if !holds(f.source, &f.text)
+            && let Some(at) = (1..=sources.len()).find(|&i| holds(i as Citation, &f.text))
+        {
+            f.source = at as Citation;
+        }
+    };
+    match part {
+        Part::Table { rows, .. } => {
+            for cell in rows.iter_mut().flatten() {
+                if let Cell::Observed(f) = cell {
+                    cite(f);
+                }
+            }
+        }
+        Part::Figures { items } => items
+            .iter_mut()
+            .filter_map(|f| f.fact.as_mut())
+            .for_each(cite),
+        Part::Chart { points, .. } => points.iter_mut().for_each(|p| cite(&mut p.label)),
+        Part::Plan { items, .. } => items.iter_mut().for_each(cite),
+        Part::Excerpt { quote } => cite(quote),
+        _ => {}
+    }
     let fact = |f: &Fact| holds(f.source, &f.text);
-    // A name may be read on any page of the run; the number beside it is
-    // what its own source must say.
-    let name = |f: &Fact| fact(f) || (1..=sources.len()).any(|n| holds(n as Citation, &f.text));
     let formula = |ops: &Formula| {
         ops.iter().all(|op| match op {
             Op::Value { source, number } => holds(*source, &number.to_string()),
@@ -953,7 +1081,7 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                 *pick = None;
                 note("the pick");
             }
-            if blank * 3 > cells {
+            if blank * 2 > cells {
                 return Err(why(format!(
                     "{blank} of {cells} cells are not in their sources ({}); read the pages that hold them, then copy exact words",
                     out.join("; ")
@@ -969,7 +1097,7 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
             ok
         }),
         Part::Chart { points, .. } => points.retain(|p| {
-            let ok = name(&p.label) && formula(&p.value);
+            let ok = fact(&p.label) && formula(&p.value);
             if !ok {
                 note(&p.label.text);
             }
@@ -1070,5 +1198,29 @@ mod tests {
         assert_eq!(money("from €45."), Some(45));
         assert_eq!(money("2 nights for €160"), None);
         assert_eq!(money("free"), None);
+    }
+
+    #[test]
+    fn saved_parts_read_back_and_loose_shapes_are_read_strictly() {
+        use super::{Op, Part};
+        let table: Part = serde_json::from_value(serde_json::json!({
+            "kind": "table", "columns": ["", "A"], "rows": [[{"label": "Price"}, {"label": "—"}]]
+        }))
+        .unwrap();
+        let saved = serde_json::to_value(&table).unwrap();
+        assert!(serde_json::from_value::<Part>(saved).unwrap() == table);
+        let chart: Part = serde_json::from_value(serde_json::json!({
+            "kind": "chart", "unit": "USD", "points": [{"label": "WH-1000XM5", "value": 349}]
+        }))
+        .unwrap();
+        let Part::Chart { points, .. } = &chart else {
+            panic!("not a chart")
+        };
+        assert_eq!(points[0].label.source, 0);
+        assert!(points[0].value == vec![Op::Constant(349)]);
+        assert!(serde_json::from_value::<Part>(serde_json::json!({
+            "kind": "chart", "unit": "USD", "points": [{"label": "A", "value": ["units"]}]
+        }))
+        .is_err());
     }
 }

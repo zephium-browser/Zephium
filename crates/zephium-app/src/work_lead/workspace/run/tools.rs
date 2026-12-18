@@ -63,6 +63,9 @@ impl<H: Host + Checkpoints> Run<H> {
         let reading = match result {
             Err(Error::Missing | Error::Invalid | Error::Unavailable) => {
                 self.log(Activity::Refused);
+                if mode == ReadMode::Public {
+                    self.close_unread(s.card).await;
+                }
                 return Ok(());
             }
             other => other?,
@@ -103,9 +106,15 @@ impl<H: Host + Checkpoints> Run<H> {
             .filter(|d| page.is_some() && d.valid(&self.state.request.words));
         let source = match self.evidence(item, reading.text, page, detail) {
             // A full evidence budget ends reading, not the run: the model
-            // sees no room left and answers from what it has.
+            // is told and answers from what it has.
             Err(Error::Capacity) => {
-                self.log(Activity::Refused);
+                self.dropped = Some("no room to keep more pages: answer from what was read".into());
+                return Ok(());
+            }
+            // A page that turned out missing leaves no blank card behind.
+            Err(Error::Invalid) if mode == ReadMode::Public => {
+                self.dropped = take_why();
+                self.close_unread(s.card).await;
                 return Ok(());
             }
             other => other?,
@@ -118,14 +127,38 @@ impl<H: Host + Checkpoints> Run<H> {
         Ok(())
     }
 
+    /// Takes away a page this run opened but could not read, so a failed
+    /// read leaves no blank card. The lead hears of it next turn.
+    async fn close_unread(&mut self, card: CardId) {
+        if self.state.sources.iter().any(|s| s.card == card) {
+            return;
+        }
+        if self.submit(Intent::Remove(card)).await.is_ok() {
+            let note = "a page could not be read and was closed; read another";
+            self.dropped = Some(match self.dropped.take() {
+                Some(d) => format!("{d}; {note}"),
+                None => note.into(),
+            });
+        }
+    }
+
     pub(super) fn evidence(
         &mut self,
         item: Card,
-        text: String,
+        mut text: String,
         page: Option<(String, String)>,
         detail: Option<Detail>,
     ) -> Result<Citation> {
         require(safe(&text, MAX_CONTEXT_ITEM_BYTES))?;
+        // A missing page is not a source.
+        if page.as_ref().is_some_and(|(_, title)| {
+            let t = title.to_lowercase();
+            ["not found", "404", "page unavailable", "access denied"]
+                .iter()
+                .any(|w| t.contains(w))
+        }) {
+            return Err(why("that page was not found; choose another".into()));
+        }
         let bytes = self
             .state
             .sources
@@ -133,6 +166,15 @@ impl<H: Host + Checkpoints> Run<H> {
             .map(|s| s.text.len())
             .sum::<usize>();
         let selected = |id| self.state.request.selected.iter().any(|s| s.card == id);
+        // One long page keeps its beginning and leaves room for the others.
+        let room = MAX_PAGE_EVIDENCE.min(MAX_EVIDENCE.saturating_sub(bytes));
+        if !selected(item.id) && text.len() > room && room >= 2048 {
+            let mut end = text[..room].rfind('\n').unwrap_or(room);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+        }
         let selected_bytes = self
             .state
             .sources
@@ -572,6 +614,12 @@ impl<H: Host + Checkpoints> Run<H> {
                     .iter()
                     .any(|b| !matches!(b.part, Part::Control { .. } | Part::Text { .. }));
                 require(pages < 2 || built)?;
+                // A control that moves nothing is not offered to the person.
+                let mut answer = self.answer().clone();
+                if answer.drop_idle_controls() {
+                    answer.render(&self.state.sources, &self.state.request.words)?;
+                    self.state.answer = answer;
+                }
                 // A search list is where reading starts, not an answer.
                 let searched = self
                     .state
@@ -783,16 +831,26 @@ impl<H: Host + Checkpoints> Run<H> {
             }
             other => other?,
         };
-        if !left_out.is_empty() {
+        if !left_out.is_empty() && self.noted.insert(block.id) {
             self.dropped = Some(format!(
-                "block {} left out what its sources do not say: {}",
+                "block {} is published with a dash where no source says: {}. Fill one only with words copied from a source; otherwise go on",
                 block.id,
                 left_out.join("; ")
             ));
         }
         let mut answer = self.answer().clone();
         answer.put(block.clone())?;
-        let mut values = answer.render(&self.state.sources, &self.state.request.words)?;
+        let mut values = match answer.render(&self.state.sources, &self.state.request.words) {
+            // A quote is a garnish: one that cannot stand is left out.
+            Err(Error::Invalid) if matches!(block.part, Part::Excerpt { .. }) => {
+                self.dropped = Some(
+                    take_why()
+                        .unwrap_or_else(|| "excerpt left out: quote a page that was read".into()),
+                );
+                return Ok(());
+            }
+            other => other?,
+        };
         if self.state.card.is_none() {
             let title = truncate(&self.state.request.words, 160).0;
             let draft = ResourceDraft {

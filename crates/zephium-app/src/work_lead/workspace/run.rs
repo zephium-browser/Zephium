@@ -38,6 +38,8 @@ pub(super) const MAX_FETCHES: usize = 8;
 /// Searches one run may make.
 pub(super) const MAX_SEARCHES: usize = 3;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
+/// What one page may keep, so the run can read several.
+const MAX_PAGE_EVIDENCE: usize = 20 * 1024;
 
 impl State {
     /// Sources and bytes of evidence the run can still take in.
@@ -338,6 +340,8 @@ impl<H: Host + Checkpoints> RunService<H> {
             events: vec![],
             failed: false,
             dropped: None,
+            noted: std::collections::HashSet::new(),
+            stalls: 0,
         }
     }
 
@@ -501,6 +505,11 @@ pub struct Run<H> {
     failed: bool,
     /// What the last publish left out, told to the lead next turn.
     dropped: Option<String>,
+    /// Blocks already told what was left out of them; telling twice only
+    /// starts a loop of republishing.
+    noted: std::collections::HashSet<u16>,
+    /// Turns in a row whose calls were all refused.
+    stalls: u8,
 }
 
 impl<H: Host + Checkpoints> Run<H> {
@@ -721,15 +730,9 @@ impl<H: Host + Checkpoints> Run<H> {
             return self.read(s).await;
         }
         self.budget()?;
-        let refusals = self
-            .state
-            .record
-            .iter()
-            .rev()
-            .filter(|a| !matches!(a, Activity::Model(_)))
-            .take_while(|a| matches!(a, Activity::Refused))
-            .count();
-        if refusals >= 3 {
+        // Three turns in a row that changed nothing: a page that would not
+        // load is not the lead's stall, a refused call is.
+        if self.stalls >= 3 {
             // What was already checked and published stands as the answer.
             if self.execute(Tool::Finish {}).await.is_ok() {
                 return Ok(());
@@ -830,7 +833,12 @@ impl<H: Host + Checkpoints> Run<H> {
         let mut reasons = Vec::new();
         let mut done = false;
         let result = match tools {
-            Ok(tools) => {
+            Ok(mut tools) => {
+                // Controls first, so parts that read them in the same turn
+                // find them.
+                tools.sort_by_key(|t| {
+                    !matches!(t, Tool::Publish { block } if matches!(block.part, Part::Control { .. }))
+                });
                 let mut result = Ok(());
                 for tool in tools {
                     if self.state.status.closed() || self.pending.is_some() {
@@ -869,6 +877,9 @@ impl<H: Host + Checkpoints> Run<H> {
         }
         if !reasons.is_empty() && !done {
             self.log(Activity::Refused);
+            self.stalls += 1;
+        } else if done {
+            self.stalls = 0;
         }
         result
     }

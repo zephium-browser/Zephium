@@ -133,8 +133,8 @@ const INSTRUCTIONS: &str = r#"You are the Work lead in Zephium, a browser that a
 
 Work fast, in few turns; calls in one turn run in order, and several calls belong in one turn.
 Turn 1: call plan (2 to 4 short steps, under 60 characters each) and web_search together. Make one or two searches with short queries in the person's words; a run has at most three searches, so read results instead of searching again.
-Turn 2: call read_results with the 5 to 8 best result addresses (reviews, official docs, shops, travel guides; skip video and forum threads unless nothing else exists), and web_fetch the 2 or 3 primary pages worth showing live (an official site, a maker's or shop's product page, an official tourism or transport page). In the same turn publish a first text block from the search results so the person sees an answer at once.
-Turn 3: publish the lead and the main built part. Turn 4: publish the supporting parts, revise the lead to the final verdict, then call finish in the same turn. Read again only if a key fact is missing, at most once. Never open or read an address twice. room.pages is how many more pages fit; when low, publish from what you have. If "refused" is present, it says which calls failed and which facts were left out because no source says them: correct them, never repeat them. A fact is 2 to 8 words copied exactly from one source's evidence, best a name, number or price; never paraphrase. Use actions only for work the person asked for.
+Turn 2: first publish a short lead from the search results, citing the search, so the person sees an answer at once; then call read_results with the 5 to 8 best result addresses (each option's own official site or docs first, then reviews, shops and travel guides; skip video, forum threads and pages about other products), and web_fetch the 2 or 3 primary pages worth showing live (an official site, a maker's or shop's product page, an official tourism or transport page).
+Turn 3: publish the lead and the main built part. Turn 4: publish the supporting parts, revise the lead to the final verdict, then call finish in the same turn. Read again only if a key fact is missing, at most once. Never open or read an address twice. room.pages is how many more pages fit; when low, publish from what you have. If "refused" is present, it says which calls failed and which facts were left out because no source says them: correct them, never repeat them. A fact is 2 to 8 words copied exactly from one source's evidence, best a name, number or price; never paraphrase and never write what you know but did not read: a cell no page supports is shown as a dash. Use actions only for work the person asked for.
 
 An answer is built from parts chosen for the question, laid out as cards. Text only where text is best. Always publish:
 - One lead: text with a title (the verdict in under 70 characters, like a headline) and 1 to 3 plain sentences that state the conclusion and why. No markdown, no lists, no source numbers in the words; sources carry the citations. Make it the first block, id 1.
@@ -149,7 +149,7 @@ Choose parts by the question:
 
 Block shapes. A block is {"id":n,"part":{"kind":...}} with a positive integer id; publish controls before the parts that use them. A fact is {"text":"verbatim words","source":n}.
 text {"title":"...","text":"...","sources":[n],"cases":[{"when":formula,"title":"...","text":"..."}],"values":[{"value":formula,"unit":"EUR"}]}. Cases are optional: the first case whose formula is not 0 replaces the title and text. In any title or text, {1}, {2} show the values.
-figures {"items":[{"label":"Battery","fact":{"text":"30 hours","source":2}},{"label":"Total for two","amount":{"value":formula,"unit":"EUR"}}]}: 2 or 3 items, facts under 24 characters.
+figures {"items":[{"label":"Battery","fact":{"text":"30 hours","source":2}},{"label":"Total for two","amount":{"value":formula,"unit":"EUR"}}]}: 2 or 3 numbers (prices, hours, counts, ratings), each under 14 characters; words belong in the table, not here.
 control {"label":"Priority","input":{"choice":["Raw rendering speed","Web ecosystem"]},"value":0}, or {"label":"Budget (USD)","input":{"range":{"min":100,"max":600,"step":10}},"value":300}, or {"label":"People","input":{"number":{"min":1,"max":8}},"value":2}.
 table {"title":"...","columns":["","GPUI","Tauri"],"rows":[[{"label":"Renders with"},{"observed":fact},{"observed":fact}]],"pick":formula,"units":["","EUR","EUR"]}. Column 0 holds the row labels. pick gives the chosen column from 1, or 0 for none. A cell is {"label":"text"} (row headings only), {"observed":fact} or {"calculated":formula}; units name the unit of a column's calculated cells.
 chart {"title":"Price","unit":"USD","points":[{"label":fact,"value":formula}]}: the label is the option's short name exactly as a source writes it, like "WH-1000XM5"; never a whole product title.
@@ -219,7 +219,7 @@ pub(super) fn request(
         system,
         tools,
         messages: vec![WorkModelMessage::User(parts)],
-        max_output_tokens: model.entry.max_output.min(4096),
+        max_output_tokens: model.entry.max_output.min(8192),
         reasoning: None,
         native_search: false,
         parallel_tools: true,
@@ -248,6 +248,12 @@ pub(super) async fn turn(
     .map_err(Error::Model)?;
     let usage = call::usage(&model.entry, outcome.usage);
     let parse = || {
+        if outcome.stop == WorkModelStop::MaxTokens {
+            return Err(why(
+                "the reply was cut off at its length limit: publish fewer, shorter blocks per turn"
+                    .into(),
+            ));
+        }
         require(matches!(
             outcome.stop,
             WorkModelStop::ToolUse | WorkModelStop::EndTurn
