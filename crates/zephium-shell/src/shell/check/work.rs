@@ -177,9 +177,11 @@ impl<H: Capture> Check<'_, H> {
         );
         Ok(())
     }
-    pub(super) async fn live_agent(&mut self) -> Result<()> {
+    /// A real question through the local service, pictured at every stage.
+    /// `n` numbers the pictures; the second question follows the first.
+    pub(super) async fn live_agent(&mut self, words: &str, n: u8) -> Result<()> {
         self.fresh().await?;
-        let words = "How does GPUI compare with Tauri for a canvas application?";
+        let name = |i: u8, what: &str| format!("{}-{what}", n + i);
         self.update(|s, w, cx| {
             s.connected.agent.script = None;
             s.new_field(w, cx);
@@ -192,7 +194,7 @@ impl<H: Capture> Check<'_, H> {
                 .context("missing agent choice")?;
             Ok::<_, anyhow::Error>(())
         })??;
-        self.picture("22-question", None).await?;
+        self.picture(&name(0, "question"), None).await?;
         self.update(Shell::accept_field)?;
         let started = Instant::now();
         let mut plan = false;
@@ -228,29 +230,45 @@ impl<H: Capture> Check<'_, H> {
                     a.driver.is_none() && !a.done,
                 )
             })?;
-            ensure!(!ended && started.elapsed() < Duration::from_secs(280));
             if planned && !plan {
-                self.picture("23-plan", None).await?;
+                println!("STEP {n} plan {}", started.elapsed().as_millis());
+                self.picture(&name(1, "plan"), None).await?;
                 plan = true;
             } else if reading && !page {
-                self.picture("24-reading", None).await?;
+                println!("STEP {n} reading {}", started.elapsed().as_millis());
+                self.picture(&name(2, "reading"), None).await?;
                 page = true;
             } else if finished && !read {
-                self.picture("24-read", None).await?;
+                println!("STEP {n} read {}", started.elapsed().as_millis());
+                self.picture(&name(2, "read"), None).await?;
                 read = true;
             } else if partial && !found && !done {
-                self.picture("25-finding", None).await?;
+                println!("STEP {n} finding {}", started.elapsed().as_millis());
+                self.picture(&name(3, "finding"), None).await?;
                 found = true;
             } else if done {
+                println!("STEP {n} answer {}", started.elapsed().as_millis());
                 break;
+            }
+            if ended || started.elapsed() > Duration::from_secs(280) {
+                self.picture(&name(5, "interrupted"), None).await?;
+                let history = self.update(|s, _, _| Some((s.runs()?, s.connected.agent.key?)))?;
+                if let Some((runs, key)) = history
+                    && let Ok(log) = runs.history(key).await
+                {
+                    for step in log {
+                        println!("HISTORY {}", step.words());
+                    }
+                }
+                anyhow::bail!("run ended");
             }
             self.pause(80).await;
         }
-        self.picture("26-comparison", None).await?;
+        self.picture(&name(4, "answer"), None).await?;
         let (block, value, first) = self
             .update(|s, _, _| {
                 let d = s.connected.agent.document.as_ref()?;
-                let first = d.outputs.values().find_map(|v| match v {
+                let (first, price) = d.outputs.values().find_map(|v| match v {
                     Output::Comparison {
                         recommended: Some(id),
                         rows,
@@ -264,12 +282,30 @@ impl<H: Capture> Check<'_, H> {
                                 })
                         }) =>
                     {
-                        Some(*id)
+                        let price = rows
+                            .iter()
+                            .find(|r| r.name.source == *id)
+                            .and_then(|r| r.values.get(1))
+                            .and_then(|v| {
+                                v.text
+                                    .trim_start_matches('$')
+                                    .split('.')
+                                    .next()?
+                                    .replace(',', "")
+                                    .parse::<i64>()
+                                    .ok()
+                            });
+                        Some((*id, price))
                     }
                     _ => None,
                 })?;
                 d.outputs.iter().find_map(|(&id, v)| match v {
-                    Output::Control(n) => Some((id, if *n == 0 { 1 } else { 0 }, first)),
+                    // A lower budget than the top pick, or the other priority.
+                    Output::Control(n) => Some((
+                        id,
+                        price.map_or(if *n == 0 { 1 } else { 0 }, |p| p - 1),
+                        first,
+                    )),
                     _ => None,
                 })
             })?
@@ -286,13 +322,13 @@ impl<H: Capture> Check<'_, H> {
                     && a.load.is_none()
                     && a.document.as_ref().is_some_and(|d| {
                         d.outputs.values().any(|v| {
-                            matches!(v, Output::Comparison { recommended: Some(id), .. } if *id != first)
+                            matches!(v, Output::Comparison { recommended, .. } if *recommended != Some(first))
                         })
                     })
             })
             .await?
         );
-        self.picture("27-priority", None).await
+        self.picture(&name(5, "adjusted"), None).await
     }
     pub(super) async fn workflow(&mut self) -> Result<()> {
         self.fresh().await?;
