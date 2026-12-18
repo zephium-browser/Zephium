@@ -3062,58 +3062,70 @@ pub(crate) fn product_prefix(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 }
 
 pub(crate) fn verify_product(db: &Connection) -> rusqlite::Result<()> {
-    static V56: OnceLock<Vec<SchemaObject>> = OnceLock::new();
-    static V57: OnceLock<Vec<SchemaObject>> = OnceLock::new();
-    static V58: OnceLock<Vec<SchemaObject>> = OnceLock::new();
-    static V59: OnceLock<Vec<SchemaObject>> = OnceLock::new();
-    static V60: OnceLock<Vec<SchemaObject>> = OnceLock::new();
-    static V61: OnceLock<Vec<SchemaObject>> = OnceLock::new();
     let version = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-    let manifest = match version {
-        56 => &V56,
-        57 => &V57,
-        58 => &V58,
-        59 => &V59,
-        60 => &V60,
-        61 => &V61,
-        _ => return Err(rusqlite::Error::InvalidQuery),
-    };
-    if manifest.get().is_none() {
+    verify_schema(db, product_manifest(version)?)
+}
+
+/// The expected product schema at each version, built in one pass. Opening a
+/// new profile asks for every version in turn, and each would otherwise
+/// rebuild the whole schema in memory. The older ones are dropped once the
+/// newest is asked for, since nothing asks for them after an upgrade.
+fn product_manifest(version: i64) -> rusqlite::Result<Vec<SchemaObject>> {
+    const STEPS: [(i64, &str); 5] = [
+        (57, include_str!("hub/product/edits.sql")),
+        (58, include_str!("hub/product/window.sql")),
+        (59, include_str!("hub/product/workflow_spaces.sql")),
+        (60, include_str!("hub/product/checkpoints.sql")),
+        (61, include_str!("hub/product/records.sql")),
+    ];
+    const LATEST: i64 = STEPS[STEPS.len() - 1].0;
+    static MANIFESTS: Mutex<Vec<(i64, Vec<SchemaObject>)>> = Mutex::new(Vec::new());
+    if !(56..=LATEST).contains(&version) {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let mut manifests = MANIFESTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !manifests.iter().any(|(step, _)| *step == version) {
+        manifests.clear();
         let mut reference = Connection::open_in_memory()?;
         let tx = reference.transaction()?;
         product_prefix(&tx)?;
         tx.execute_batch(include_str!("hub/product/schema.sql"))?;
         tx.execute_batch(include_str!("hub/product/retire.sql"))?;
         tx.pragma_update(None, "user_version", 56)?;
-        if version >= 57 {
-            tx.execute_batch(include_str!("hub/product/edits.sql"))?;
+        manifests.push((56, schema_manifest(&tx)?));
+        for (step, sql) in STEPS {
+            tx.execute_batch(sql)?;
+            manifests.push((step, schema_manifest(&tx)?));
         }
-        if version >= 58 {
-            tx.execute_batch(include_str!("hub/product/window.sql"))?;
-        }
-        if version >= 59 {
-            tx.execute_batch(include_str!("hub/product/workflow_spaces.sql"))?;
-        }
-        if version >= 60 {
-            tx.execute_batch(include_str!("hub/product/checkpoints.sql"))?;
-        }
-        if version >= 61 {
-            tx.execute_batch(include_str!("hub/product/records.sql"))?;
-        }
-        let _ = manifest.set(schema_manifest(&tx)?);
     }
-    verify_schema(
-        db,
-        manifest
-            .get()
-            .cloned()
-            .ok_or(rusqlite::Error::InvalidQuery)?,
-    )
+    let manifest = manifests
+        .iter()
+        .find(|(step, _)| *step == version)
+        .map(|(_, manifest)| manifest.clone())
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    if version == LATEST {
+        manifests.retain(|(step, _)| *step == LATEST);
+    }
+    Ok(manifest)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn product_schemas_answer_in_any_order_and_refuse_unknown_versions() {
+        let newest = product_manifest(61).unwrap();
+        let first = product_manifest(56).unwrap();
+        assert_ne!(first, newest);
+        assert_eq!(product_manifest(61).unwrap(), newest);
+        assert_eq!(product_manifest(56).unwrap(), first);
+        for version in [55, 62, -1] {
+            assert!(product_manifest(version).is_err());
+        }
+    }
 
     /// Beta authority bytes as the previous extension stack derived them, so
     /// its shipped v19/v20 constraints stay exercised.
