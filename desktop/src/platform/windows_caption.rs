@@ -465,6 +465,12 @@ unsafe fn render(p: *mut State) -> bool {
     }
     ok
 }
+/// CSS pixels to physical pixels for the chrome document, which WebView2
+/// scales by the monitor DPI and the Windows text scale together.
+fn chrome_scale(dpi: u32) -> f64 {
+    (dpi.max(96) as f64 / 96.0) * zephium_engine::chrome_text_scale()
+}
+
 unsafe fn layout(p: *mut State) {
     if (*p).laying_out {
         return;
@@ -472,7 +478,7 @@ unsafe fn layout(p: *mut State) {
     (*p).laying_out = true;
     let owner = (*p).owner;
     let dpi = GetDpiForWindow(owner).max(96);
-    let scale = dpi as f64 / 96.0;
+    let scale = chrome_scale(dpi);
     let (controls_width, height, button_width, padding) = paint::dimensions(dpi);
     let button_height = height - padding * 2;
     let mut rect = RECT::default();
@@ -900,7 +906,7 @@ unsafe fn near_top(p: *mut State) -> bool {
     let Some(page_left) = (*p).page_left else {
         return false;
     };
-    let scale = GetDpiForWindow(owner).max(96) as f64 / 96.0;
+    let scale = chrome_scale(GetDpiForWindow(owner));
     let reach = (TOP_REACH * scale).round() as i32;
     at.y >= 0 && at.y < reach && at.x >= (page_left * scale).round() as i32 && at.x < client.right
 }
@@ -1669,7 +1675,7 @@ unsafe extern "system" fn strip_proc(
             let mut edge = RECT::default();
             let _ = GetWindowRect((*p).edge, &mut edge);
             edge.bottom =
-                edge.top + (8.0 * GetDpiForWindow((*p).owner).max(96) as f64 / 96.0).round() as i32;
+                edge.top + (8.0 * chrome_scale(GetDpiForWindow((*p).owner).max(96))).round() as i32;
             // Moving along the reveal strip must not dismiss the controls.
             let hovered = WindowFromPoint(cursor);
             let on_caption = hovered == (*p).edge || (*p).buttons.contains(&hovered);
