@@ -48,6 +48,11 @@ pub(super) fn paint_groove(
     window: &mut Window,
 ) {
     window.paint_quad(fill(bounds, floor).corner_radii(corner));
+    window.paint_inset_shadows(
+        bounds,
+        gpui::Corners::all(corner),
+        &look.shadow(Depth::Sunken),
+    );
     Outline::rounded(bounds, corner).paint(&look.edge(Relief::Sunken, Reach::Control), window);
 }
 
@@ -88,7 +93,7 @@ pub(super) fn paint_slab(piece: &Piece, look: &Look, window: &mut Window) {
     };
     Outline::rounded(bounds, corner).paint(
         &look
-            .edge(Relief::Raised, Reach::Control)
+            .edge(Relief::Slab, Reach::Control)
             .gain(gain)
             .turned(lean),
         window,

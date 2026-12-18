@@ -120,7 +120,7 @@ impl RenderOnce for Sidebar {
         }
         list.extend([
             TabRow::new("tokyo", "Tokyo in January").sign(Sign::Trip),
-            TabRow::new("zephium", "Zephium 2.0").sign(Sign::Canvas),
+            TabRow::new("zephium", "Zephium 2.0").sign(Sign::Workspace),
             TabRow::new("video", "GPUI video").sign(Sign::Film),
         ]);
         let foot = div()

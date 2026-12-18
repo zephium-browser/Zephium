@@ -3,8 +3,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, App, Bounds, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, Window,
+    canvas, div, App, Background, Bounds, ElementId, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
+    Toggled, Window,
 };
 
 use super::slide::{paint_groove, paint_slab, slide, Piece};
@@ -398,22 +399,25 @@ impl RenderOnce for Chip {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
         let pointer = touch.pointer(cx);
-        let (tone, edge) = match pointer {
+        let (tone, edge): (Background, _) = match pointer {
             Pointer::Away if self.on => (
-                look.fill.hover,
+                look.fill.hover.into(),
                 look.edge(Relief::Raised, Reach::Control)
                     .gain(look.edge.hover_gain),
             ),
             Pointer::Away => (
-                gpui::transparent_black(),
+                gpui::transparent_black().into(),
                 look.edge(Relief::Level, Reach::Control),
             ),
             Pointer::Over => (
-                look.fill.rest,
+                look.fill.rest.into(),
                 look.edge(Relief::Level, Reach::Control)
                     .gain(look.edge.hover_gain),
             ),
-            Pointer::Down => (look.fill.pressed, look.edge(Relief::Sunken, Reach::Control)),
+            Pointer::Down => (
+                look.fill.pressed.into(),
+                look.edge(Relief::Sunken, Reach::Control),
+            ),
         };
         let words = if self.on || pointer != Pointer::Away {
             look.ink.primary

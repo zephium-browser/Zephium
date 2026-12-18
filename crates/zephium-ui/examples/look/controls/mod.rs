@@ -22,8 +22,8 @@ pub use slide::{Slider, Switch};
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, KeyDownEvent, MouseButton,
-    StatefulInteractiveElement, Styled, Window,
+    App, ElementId, Entity, FocusHandle, FontFeatureTag, FontFeatures, FontWeight,
+    InteractiveElement, KeyDownEvent, MouseButton, StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::tokens::{text, Step};
@@ -159,6 +159,12 @@ impl Touch {
     }
 }
 
+/// Letters stay apart, as joined ones look like a slip at small sizes.
+fn features(figures: bool) -> FontFeatures {
+    let tag = FontFeatureTag::expect_valid;
+    FontFeatures::new([(tag(*b"liga"), 0), (tag(*b"tnum"), u32::from(figures))])
+}
+
 /// Type steps on any element.
 pub trait Typed: Styled + Sized {
     fn step(self, step: Step) -> Self {
@@ -166,6 +172,12 @@ pub trait Typed: Styled + Sized {
             .text_size(step.size)
             .line_height(step.line)
             .font_weight(FontWeight(step.weight))
+            .font_features(features(false))
+    }
+
+    /// Figures of one width, for tables and prices.
+    fn figures(self) -> Self {
+        self.font_features(features(true))
     }
 
     /// One line that ends in an ellipsis.

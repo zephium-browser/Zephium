@@ -431,7 +431,12 @@ impl RenderOnce for AnswerCard {
         let look = cx.look();
         let pad = space::S24;
         let cell = |words: &'static str, width: Pixels, ink| {
-            div().flex_none().w(width).text_color(ink).child(words)
+            div()
+                .flex_none()
+                .w(width)
+                .figures()
+                .text_color(ink)
+                .child(words)
         };
         let head = div()
             .flex()
@@ -504,7 +509,7 @@ impl RenderOnce for AnswerCard {
             if pair.best {
                 row.bg(look.fill.slip)
                     .shadow(look.shadow(look.slip_depth()))
-                    .lit(radius::GROOVE, look.edge(Relief::Raised, Reach::Panel))
+                    .lit(radius::GROOVE, look.edge(Relief::Raised, Reach::Control))
             } else {
                 row
             }

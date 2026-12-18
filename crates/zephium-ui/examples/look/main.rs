@@ -40,7 +40,7 @@ fn main() -> anyhow::Result<()> {
             let apps = studio.apps();
             studio.picture(
                 &format!("controls-{name}"),
-                size(px(1440.), px(1550.)),
+                size(px(1440.), px(1830.)),
                 move |window, cx| cx.new(|cx| sheet::Sheet::new(apps, window, cx)),
             )?;
         }

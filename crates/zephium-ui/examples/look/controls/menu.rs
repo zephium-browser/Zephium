@@ -82,11 +82,8 @@ impl RenderOnce for MenuItem {
             (_, true) => look.ink.primary,
             _ => look.ink.secondary,
         };
-        let tone = match (here, self.danger) {
-            (true, true) => look.status.bad.wash,
-            (true, false) => look.fill.hover,
-            _ => gpui::transparent_black(),
-        };
+        let corner = radius::inner(radius::CARD, size::MENU_PAD);
+        let slip = here && !self.danger;
         let el = div()
             .id(self.id)
             .role(Role::MenuItem)
@@ -96,11 +93,12 @@ impl RenderOnce for MenuItem {
             .gap(space::S8)
             .h(size::MENU_ROW)
             .px(space::S8)
-            .rounded(radius::inner(radius::CARD, space::S4 + space::S2 / 2.))
-            .bg(if look.is_dark() || !here || self.danger {
-                tone
-            } else {
-                look.fill.chosen
+            .rounded(corner)
+            .when(here && self.danger, |el| el.bg(look.status.bad.wash))
+            .when(slip, |el| {
+                el.bg(look.menu_slip()).when(look.is_dark(), |el| {
+                    el.lit(corner, look.edge(Relief::Raised, Reach::Panel))
+                })
             })
             .step(text::BODY)
             .text_color(words)
@@ -165,7 +163,7 @@ impl RenderOnce for Menu {
             .flex_col()
             .flex_none()
             .w(self.width)
-            .p(space::S4 + space::S2 / 2.)
+            .p(size::MENU_PAD)
             .bg(look.tone.overlay)
             .shadow(look.shadow(Depth::Overlay))
             .lit(radius::CARD, look.edge(Relief::Raised, Reach::Panel))

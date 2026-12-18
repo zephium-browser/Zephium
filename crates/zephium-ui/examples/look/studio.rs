@@ -40,7 +40,11 @@ impl Studio {
             Arc::new(Assets),
             gpui_platform::current_headless_renderer,
         );
-        cx.update(gpui_component::init);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.text_system()
+                .add_fonts(text::FILES.iter().map(|file| (*file).into()).collect())
+        })?;
         let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/kept-sites");
         let apps = APPS
             .iter()

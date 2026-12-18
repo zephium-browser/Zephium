@@ -141,6 +141,7 @@ impl RenderOnce for Field {
         let end = |words: &'static str| {
             div()
                 .step(text::BODY)
+                .figures()
                 .text_color(look.ink.secondary)
                 .child(words)
         };

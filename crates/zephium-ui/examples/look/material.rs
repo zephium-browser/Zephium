@@ -19,6 +19,8 @@ pub enum Relief {
     Raised,
     Level,
     Sunken,
+    /// A piece that slides, standing highest.
+    Slab,
 }
 
 /// How long the edge is. Long edges are quieter.
@@ -51,6 +53,7 @@ impl Look {
             Relief::Raised => e.raised,
             Relief::Level => e.level,
             Relief::Sunken => e.sunken,
+            Relief::Slab => e.slab,
         };
         self.edge_of(strength).gain(gain)
     }

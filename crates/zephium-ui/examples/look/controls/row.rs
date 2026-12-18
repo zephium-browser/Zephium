@@ -2,14 +2,14 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, Background, ElementId, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
 use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{focus_ring, Lit, Reach, Relief};
-use crate::tokens::{radius, size, space, text, ActiveLook, DISABLED};
+use crate::tokens::{radius, size, space, text, ActiveLook, Look, DISABLED};
 
 /// The thin line that ties a group's rows together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +107,16 @@ impl TabRow {
     }
 }
 
+/// What a row lies on: nothing, a breath of tone under the pointer, or a slip.
+fn ground(chosen: bool, pointer: Pointer, look: &Look) -> Background {
+    match (chosen, pointer) {
+        (_, Pointer::Down) => look.fill.pressed.into(),
+        (true, _) => look.fill.slip.into(),
+        (false, Pointer::Over) => look.fill.chosen.opacity(0.6).into(),
+        _ => gpui::transparent_black().into(),
+    }
+}
+
 impl RenderOnce for TabRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
@@ -118,12 +128,7 @@ impl RenderOnce for TabRow {
         } else {
             look.ink.secondary
         };
-        let tone = match (self.chosen, pointer) {
-            (_, Pointer::Down) => look.fill.pressed,
-            (true, _) => look.fill.slip,
-            (false, Pointer::Over) => look.fill.chosen.opacity(0.6),
-            _ => gpui::transparent_black(),
-        };
+        let tone = ground(self.chosen, pointer, &look);
         let indent = size::INDENT * self.depth as f32;
         let guide = self.guide == Guide::Through && self.depth > 0;
         let el = div()
@@ -145,7 +150,7 @@ impl RenderOnce for TabRow {
             .text_color(words)
             .when(self.chosen, |el| {
                 el.shadow(look.shadow(look.slip_depth()))
-                    .lit(radius::GROOVE, look.edge(Relief::Raised, Reach::Panel))
+                    .lit(radius::GROOVE, look.edge(Relief::Raised, Reach::Control))
             })
             .when(self.held.disabled, |el| el.opacity(DISABLED))
             .when(guide, |el| {
@@ -165,6 +170,7 @@ impl RenderOnce for TabRow {
                 el.child(
                     Glyph::new(sign)
                         .size(size::ICON_M)
+                        .filled(self.chosen)
                         .color(if self.chosen || here {
                             look.ink.primary
                         } else {
@@ -281,12 +287,7 @@ impl RenderOnce for ListRow {
         let touch = Touch::new(&self.id, self.held, window, cx);
         let pointer = touch.pointer(cx);
         let here = pointer != Pointer::Away || self.chosen || touch.shows_focus(window);
-        let tone = match (self.chosen, pointer) {
-            (_, Pointer::Down) => look.fill.pressed,
-            (true, _) => look.fill.slip,
-            (false, Pointer::Over) => look.fill.chosen.opacity(0.6),
-            _ => gpui::transparent_black(),
-        };
+        let tone = ground(self.chosen, pointer, &look);
         let el = div()
             .id(self.id)
             .role(Role::ListItem)
@@ -305,7 +306,7 @@ impl RenderOnce for ListRow {
             .text_color(look.ink.primary)
             .when(self.chosen, |el| {
                 el.shadow(look.shadow(look.slip_depth()))
-                    .lit(radius::GROOVE, look.edge(Relief::Raised, Reach::Panel))
+                    .lit(radius::GROOVE, look.edge(Relief::Raised, Reach::Control))
             })
             .when(self.held.disabled, |el| el.opacity(DISABLED))
             .children(self.lead)
