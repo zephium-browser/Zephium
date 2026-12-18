@@ -232,7 +232,17 @@ impl<H: Capture> Check<'_, H> {
             Ok::<_, anyhow::Error>(())
         })??;
         self.picture(&name(0, "question"), None).await?;
-        self.update(Shell::accept_field)?;
+        // The rows may have settled while the picture was taken.
+        self.update(|s, w, cx| {
+            s.field.highlight = s
+                .field
+                .rows
+                .iter()
+                .position(|r| matches!(&r.pick,Pick::Agent(q) if q==words))
+                .context("missing agent choice")?;
+            s.accept_field(w, cx);
+            Ok::<_, anyhow::Error>(())
+        })??;
         let started = Instant::now();
         let mut plan = false;
         let mut page = false;
@@ -344,7 +354,7 @@ impl<H: Capture> Check<'_, H> {
                 Some((control.0, control.1, d.outputs.clone()))
             })?
             .context("missing control")?;
-        ensure!(record("live agent", plan && page && found));
+        ensure!(record("live agent", plan && (page || read) && found));
         self.update(|s, _, cx| {
             s.answer_layer
                 .update(cx, |l, cx| l.set_control(block, value, cx))

@@ -337,6 +337,7 @@ impl<H: Host + Checkpoints> RunService<H> {
             pending: None,
             events: vec![],
             failed: false,
+            dropped: None,
         }
     }
 
@@ -498,6 +499,8 @@ pub struct Run<H> {
     send: mpsc::Sender<Command>,
     recv: mpsc::Receiver<Command>,
     failed: bool,
+    /// What the last publish left out, told to the lead next turn.
+    dropped: Option<String>,
 }
 
 impl<H: Host + Checkpoints> Run<H> {
@@ -856,6 +859,7 @@ impl<H: Host + Checkpoints> Run<H> {
             }
             Err(e) => Err(e),
         };
+        reasons.extend(self.dropped.take());
         self.state.refusal = (!reasons.is_empty()).then(|| truncate(&reasons.join("; "), 1024).0);
         #[cfg(debug_assertions)]
         if let Some(r) = &self.state.refusal

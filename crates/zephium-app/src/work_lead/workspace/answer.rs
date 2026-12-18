@@ -75,10 +75,46 @@ pub enum Cell {
     Label(String),
 }
 
+/// A formula, or a plain number standing for one.
+fn formula<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Formula, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        Number(i64),
+        Ops(Formula),
+    }
+    Ok(match Given::deserialize(d)? {
+        Given::Number(n) => vec![Op::Constant(n)],
+        Given::Ops(ops) => ops,
+    })
+}
+
+fn some_formula<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Formula>, D::Error> {
+    formula(d).map(Some)
+}
+
+/// Citations as a list, or a single one.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<Citation>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Cited {
+        One(Citation),
+        Many(Vec<Citation>),
+    }
+    Ok(match Cited::deserialize(d)? {
+        Cited::One(n) => vec![n],
+        Cited::Many(list) => list,
+    })
+}
+
 /// A lead that follows the controls: the first case whose condition holds.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Case {
+    #[serde(deserialize_with = "formula")]
     pub when: Formula,
     #[serde(default)]
     pub title: String,
@@ -89,6 +125,7 @@ pub struct Case {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Amount {
+    #[serde(deserialize_with = "formula")]
     pub value: Formula,
     #[serde(default)]
     pub unit: String,
@@ -96,7 +133,6 @@ pub struct Amount {
 
 /// A key number: observed on a page, or calculated.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Figure {
     pub label: String,
     #[serde(default)]
@@ -106,7 +142,6 @@ pub struct Figure {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Node {
     pub id: String,
     pub label: String,
@@ -117,7 +152,6 @@ pub struct Node {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Edge {
     pub from: String,
     pub to: String,
@@ -129,6 +163,7 @@ pub struct Edge {
 #[serde(deny_unknown_fields)]
 pub struct Point {
     pub label: Fact,
+    #[serde(deserialize_with = "formula")]
     pub value: Formula,
 }
 
@@ -158,6 +193,7 @@ pub enum Part {
         #[serde(default)]
         title: String,
         text: String,
+        #[serde(deserialize_with = "one_or_many")]
         sources: Vec<Citation>,
         #[serde(default)]
         cases: Vec<Case>,
@@ -173,7 +209,7 @@ pub enum Part {
         columns: Vec<String>,
         rows: Vec<Vec<Cell>>,
         /// The chosen column, from 1; 0 chooses none.
-        #[serde(default)]
+        #[serde(default, deserialize_with = "some_formula")]
         pick: Option<Formula>,
         /// The unit of each column's calculated cells.
         #[serde(default)]
@@ -858,6 +894,114 @@ fn listed_price(text: &str, name: &str, price: &str) -> bool {
                 .iter()
                 .any(|word| suffix.starts_with(word))
     })
+}
+
+/// Takes out what the sources do not say, so one unsupported fact costs
+/// only itself: a cell shows a dash, an item or point is left out. Returns
+/// what was taken out, for the lead to correct.
+pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> {
+    let holds = |n: Citation, words: &str| {
+        sources
+            .get(usize::from(n).wrapping_sub(1))
+            .is_some_and(|s| safe(words, 2048) && contains_value(&s.text, words))
+    };
+    let fact = |f: &Fact| holds(f.source, &f.text);
+    // A name may be read on any page of the run; the number beside it is
+    // what its own source must say.
+    let name = |f: &Fact| fact(f) || (1..=sources.len()).any(|n| holds(n as Citation, &f.text));
+    let formula = |ops: &Formula| {
+        ops.iter().all(|op| match op {
+            Op::Value { source, number } => holds(*source, &number.to_string()),
+            Op::Money { source, text } => holds(*source, text),
+            _ => true,
+        })
+    };
+    let mut out = Vec::new();
+    let mut note = |what: &str| {
+        if out.len() < 6 {
+            out.push(truncate(what, 60).0);
+        }
+    };
+    match part {
+        Part::Table { rows, pick, .. } => {
+            let mut cells = 0;
+            let mut blank = 0;
+            for row in rows.iter_mut() {
+                for (i, cell) in row.iter_mut().enumerate() {
+                    // A row heading is the lead's own word, not a claim.
+                    let heading = i == 0 && matches!(cell, Cell::Observed(_));
+                    let bad = match &*cell {
+                        Cell::Observed(f) if !fact(f) => Some(f.text.clone()),
+                        Cell::Calculated(ops) if !formula(ops) => Some("a calculation".into()),
+                        _ => None,
+                    };
+                    if !heading && !matches!(cell, Cell::Label(_)) {
+                        cells += 1;
+                        blank += usize::from(bad.is_some());
+                    }
+                    if let Some(words) = bad {
+                        if heading {
+                            *cell = Cell::Label(words);
+                        } else {
+                            note(&words);
+                            *cell = Cell::Label("—".into());
+                        }
+                    }
+                }
+            }
+            if pick.as_ref().is_some_and(|p| !formula(p)) {
+                *pick = None;
+                note("the pick");
+            }
+            if blank * 3 > cells {
+                return Err(why(format!(
+                    "{blank} of {cells} cells are not in their sources ({}); read the pages that hold them, then copy exact words",
+                    out.join("; ")
+                )));
+            }
+        }
+        Part::Figures { items } => items.retain(|f| {
+            let ok = f.fact.as_ref().is_none_or(fact)
+                && f.amount.as_ref().is_none_or(|a| formula(&a.value));
+            if !ok {
+                note(&f.label);
+            }
+            ok
+        }),
+        Part::Chart { points, .. } => points.retain(|p| {
+            let ok = name(&p.label) && formula(&p.value);
+            if !ok {
+                note(&p.label.text);
+            }
+            ok
+        }),
+        Part::Plan { items, .. } => items.retain(|f| {
+            let ok = fact(f);
+            if !ok {
+                note(&f.text);
+            }
+            ok
+        }),
+        Part::Text { cases, .. } => cases.retain(|c| formula(&c.when)),
+        Part::Excerpt { quote } if !fact(quote) => {
+            return Err(why(format!(
+                "excerpt left out: no source {} says \"{}\"",
+                quote.source,
+                truncate(&quote.text, 60).0
+            )));
+        }
+        Part::Diagram { nodes, .. } => {
+            for n in nodes {
+                if n.source
+                    .is_some_and(|c| usize::from(c).wrapping_sub(1) >= sources.len())
+                {
+                    n.source = None;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(out)
 }
 
 /// Words that may be left out, and are safe when given.

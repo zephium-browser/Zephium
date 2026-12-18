@@ -675,7 +675,10 @@ async fn live<H: Capture>(check: &mut Check<'_, H>) {
         if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| !words.contains(only.as_str())) {
             continue;
         }
-        if check.live_agent(words, n).await.is_err() {
+        if let Err(e) = check.live_agent(words, n).await {
+            if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
+                eprintln!("CHECK {e:#}");
+            }
             record(&format!("live agent {n} interrupted"), false);
         }
     }

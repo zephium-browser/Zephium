@@ -380,7 +380,7 @@ impl<H: Host + Checkpoints> Run<H> {
                         parent.or(found),
                     )
                     .await?;
-                let item = self.lay_out(item).await?;
+                let item = self.lay_out(item).await;
                 self.log(Activity::Opened(item.id));
                 self.queue(item);
             }
@@ -436,7 +436,7 @@ impl<H: Host + Checkpoints> Run<H> {
                         ),
                 )?;
                 let item = self.open(Open::Search(query), None).await?;
-                let item = self.lay_out(item).await?;
+                let item = self.lay_out(item).await;
                 self.log(Activity::Search(item.id));
                 self.queue(item);
             }
@@ -572,6 +572,17 @@ impl<H: Host + Checkpoints> Run<H> {
                     .iter()
                     .any(|b| !matches!(b.part, Part::Control { .. } | Part::Text { .. }));
                 require(pages < 2 || built)?;
+                // A search list is where reading starts, not an answer.
+                let searched = self
+                    .state
+                    .record
+                    .iter()
+                    .any(|a| matches!(a, Activity::Search(_)));
+                if searched && pages < 3 && self.host.reads_results() {
+                    return Err(why(format!(
+                        "only {pages} pages read; read_results from the search results before finishing"
+                    )));
+                }
                 require(
                     self.answer()
                         .blocks()
@@ -682,7 +693,15 @@ impl<H: Host + Checkpoints> Run<H> {
     /// searches and opens, then the answer.
     /// The run reads left to right: the question, its searches, the pages
     /// it opened, then the answer.
-    async fn lay_out(&mut self, item: Card) -> Result<Card> {
+    async fn lay_out(&mut self, item: Card) -> Card {
+        // A card someone else moved meanwhile keeps its place.
+        match self.place_run_card(&item).await {
+            Ok(Some(placed)) => placed,
+            _ => item,
+        }
+    }
+
+    async fn place_run_card(&mut self, item: &Card) -> Result<Option<Card>> {
         const GAP: i32 = 120;
         const COLUMN: u16 = 480;
         let scope = self.key().scope();
@@ -730,7 +749,7 @@ impl<H: Host + Checkpoints> Run<H> {
             },
         };
         if !bounds.valid() || item.placed_by != PlacedBy::System {
-            return Ok(item);
+            return Ok(None);
         }
         self.submit(Intent::Place {
             card: item.id,
@@ -738,7 +757,7 @@ impl<H: Host + Checkpoints> Run<H> {
             by: PlacedBy::System,
         })
         .await?;
-        card(&self.product, scope, item.id).await
+        card(&self.product, scope, item.id).await.map(Some)
     }
 
     fn private(&self) -> bool {
@@ -755,7 +774,22 @@ impl<H: Host + Checkpoints> Run<H> {
         });
     }
 
-    pub(super) async fn publish(&mut self, block: Block) -> Result<()> {
+    pub(super) async fn publish(&mut self, mut block: Block) -> Result<()> {
+        let left_out = match answer::prune(&mut block.part, &self.state.sources) {
+            // A quote nobody wrote is left out; the rest of the answer stands.
+            Err(Error::Invalid) if matches!(block.part, Part::Excerpt { .. }) => {
+                self.dropped = take_why();
+                return Ok(());
+            }
+            other => other?,
+        };
+        if !left_out.is_empty() {
+            self.dropped = Some(format!(
+                "block {} left out what its sources do not say: {}",
+                block.id,
+                left_out.join("; ")
+            ));
+        }
         let mut answer = self.answer().clone();
         answer.put(block.clone())?;
         let mut values = answer.render(&self.state.sources, &self.state.request.words)?;
@@ -797,7 +831,7 @@ impl<H: Host + Checkpoints> Run<H> {
                     None,
                 )
                 .await?;
-            let item = self.lay_out(item).await?;
+            let item = self.lay_out(item).await;
             self.state.card = Some((item.id, resource));
             self.log(Activity::Answer(item.id));
         }
