@@ -6,6 +6,7 @@ use gpui::{
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
+use super::slip::Place;
 use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{focus_ring, Lit, Reach, Relief};
@@ -35,6 +36,8 @@ pub struct TabRow {
     guide: Guide,
     strong: bool,
     actions: Vec<AnyElement>,
+    /// The list slides one slip under its rows, and this is where to tell it.
+    place: Option<Place>,
     held: Held,
     press: Option<Handler>,
 }
@@ -56,6 +59,7 @@ impl TabRow {
             guide: Guide::None,
             strong: false,
             actions: Vec::new(),
+            place: None,
             held: Held::default(),
             press: None,
         }
@@ -101,6 +105,10 @@ impl TabRow {
         self.actions.push(action.into_any_element());
         self
     }
+    pub fn place(mut self, place: &Place) -> Self {
+        self.place = Some(place.clone());
+        self
+    }
     pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.press = Some(Rc::new(press));
         self
@@ -108,10 +116,10 @@ impl TabRow {
 }
 
 /// What a row lies on: nothing, a breath of tone under the pointer, or a slip.
-fn ground(chosen: bool, pointer: Pointer, look: &Look) -> Background {
+fn ground(slip: bool, chosen: bool, pointer: Pointer, look: &Look) -> Background {
     match (chosen, pointer) {
-        (_, Pointer::Down) => look.fill.pressed.into(),
-        (true, _) => look.fill.slip.into(),
+        (false, Pointer::Down) => look.fill.pressed.into(),
+        (true, _) if slip => look.fill.slip.into(),
         (false, Pointer::Over) => look.fill.chosen.opacity(0.6).into(),
         _ => gpui::transparent_black().into(),
     }
@@ -128,7 +136,9 @@ impl RenderOnce for TabRow {
         } else {
             look.ink.secondary
         };
-        let tone = ground(self.chosen, pointer, &look);
+        // A slip that slides is drawn by the list.
+        let slip = self.chosen && self.place.is_none();
+        let tone = ground(slip, self.chosen, pointer, &look);
         let indent = size::INDENT * self.depth as f32;
         let guide = self.guide == Guide::Through && self.depth > 0;
         let el = div()
@@ -148,9 +158,12 @@ impl RenderOnce for TabRow {
             .bg(tone)
             .step(if self.chosen { text::LABEL } else { text::BODY })
             .text_color(words)
-            .when(self.chosen, |el| {
+            .when(slip, |el| {
                 el.shadow(look.shadow(look.slip_depth()))
                     .lit(radius::GROOVE, look.edge(Relief::Raised, Reach::Control))
+            })
+            .when_some(self.place.filter(|_| self.chosen), |el, place| {
+                el.child(place.here())
             })
             .when(self.held.disabled, |el| el.opacity(DISABLED))
             .when(guide, |el| {
@@ -233,6 +246,8 @@ pub struct ListRow {
     end: Vec<AnyElement>,
     actions: Vec<AnyElement>,
     chosen: bool,
+    /// The list slides one slip under its rows, and this is where to tell it.
+    place: Option<Place>,
     held: Held,
     press: Option<Handler>,
 }
@@ -249,6 +264,7 @@ impl ListRow {
             end: Vec::new(),
             actions: Vec::new(),
             chosen: false,
+            place: None,
             held: Held::default(),
             press: None,
         }
@@ -275,6 +291,10 @@ impl ListRow {
         self.chosen = chosen;
         self
     }
+    pub fn place(mut self, place: &Place) -> Self {
+        self.place = Some(place.clone());
+        self
+    }
     pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.press = Some(Rc::new(press));
         self
@@ -287,7 +307,9 @@ impl RenderOnce for ListRow {
         let touch = Touch::new(&self.id, self.held, window, cx);
         let pointer = touch.pointer(cx);
         let here = pointer != Pointer::Away || self.chosen || touch.shows_focus(window);
-        let tone = ground(self.chosen, pointer, &look);
+        // A slip that slides is drawn by the list.
+        let slip = self.chosen && self.place.is_none();
+        let tone = ground(slip, self.chosen, pointer, &look);
         let el = div()
             .id(self.id)
             .role(Role::ListItem)
@@ -304,9 +326,12 @@ impl RenderOnce for ListRow {
             .bg(tone)
             .step(text::BODY)
             .text_color(look.ink.primary)
-            .when(self.chosen, |el| {
+            .when(slip, |el| {
                 el.shadow(look.shadow(look.slip_depth()))
                     .lit(radius::GROOVE, look.edge(Relief::Raised, Reach::Control))
+            })
+            .when_some(self.place.filter(|_| self.chosen), |el, place| {
+                el.child(place.here())
             })
             .when(self.held.disabled, |el| el.opacity(DISABLED))
             .children(self.lead)

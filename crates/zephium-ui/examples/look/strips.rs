@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, img, px, size as area, AnyElement, App, AppContext as _, Bounds, Context, Entity,
     IntoElement, ParentElement, Pixels, Render, RenderImage, SharedString, Size, Styled, Window,
@@ -11,13 +12,17 @@ use gpui::{
 use image::imageops::{self, FilterType};
 use image::RgbaImage;
 
-use crate::controls::{to_render, RunMark, RunState, Segment, Segmented, Switch, Typed as _};
+use crate::controls::{
+    to_render, Menu, MenuButton, MenuItem, Place, RunMark, RunState, Segment, Segmented, Slip,
+    Switch, TabRow, Typed as _,
+};
 use crate::glyph::Sign;
 use crate::material::{edge_layer, Edge};
-use crate::motion;
+use crate::motion::{self, Opening};
 use crate::studio::Studio;
 use crate::tokens::{light, line, radius, size, space, text, ActiveLook as _};
-use crate::window::field::{self, Opening};
+use crate::window::cards::NoteCard;
+use crate::window::field;
 use crate::window::pictures::Pictures;
 use crate::window::{self, Scene, Workspace};
 
@@ -305,8 +310,158 @@ pub fn write(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Res
             },
         },
     )?;
+    control(
+        studio,
+        &format!("motion-selection-{tag}"),
+        Take {
+            canvas: area(px(252.), px(150.)),
+            zoom: 1,
+            columns: 4,
+            words: ["Zephium 2.0", "Today"],
+            titles: [
+                "Selection, from Today to Zephium 2.0",
+                "Back to Today on the way",
+            ],
+            show: |on| places(if on { 3 } else { 0 }),
+        },
+    )?;
+    parting(
+        studio,
+        &format!("motion-menu-{tag}"),
+        area(px(268.), px(212.)),
+        Opening::menu(),
+        ["Menu, opened from its button", "Closed again on the way"],
+        ["opened", "closed"],
+        |part| {
+            let modes = [
+                ("Shopping", Sign::Shopping),
+                ("Pages", Sign::Pdf),
+                ("Videos", Sign::Film),
+            ];
+            div()
+                .size_full()
+                .p(space::S24)
+                .flex()
+                .flex_col()
+                .gap(space::S4)
+                .child(
+                    div().flex().child(
+                        MenuButton::new("mode", "Shopping")
+                            .sign(Sign::Shopping)
+                            .open(part > 0.),
+                    ),
+                )
+                .when(part > 0., |el| {
+                    el.child(
+                        Menu::new("modes", px(200.)).open(part).group(
+                            modes
+                                .into_iter()
+                                .map(|(name, sign)| MenuItem::new(name, name).sign(sign))
+                                .collect(),
+                        ),
+                    )
+                })
+                .into_any_element()
+        },
+    )?;
+    parting(
+        studio,
+        &format!("motion-card-{tag}"),
+        area(px(290.), px(190.)),
+        Opening::lift(),
+        ["Card, taken in the hand", "Put down again on the way"],
+        ["taken", "put down"],
+        |lift| {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(NoteCard {
+                    title: "What matters".into(),
+                    lines: vec!["Has to sit over my glasses and fold into a small bag.".into()],
+                    width: window::pictures::CARD,
+                    chosen: false,
+                    lift,
+                })
+                .into_any_element()
+        },
+    )?;
     opening(studio, pictures, tag)?;
     working(studio, pictures, tag)
+}
+
+/// The places of a sidebar, with one slip under the chosen one.
+fn places(chosen: usize) -> AnyElement {
+    let place = Place::default();
+    let names = [
+        ("Today", Sign::Today),
+        ("Headphones", Sign::Headphones),
+        ("Tokyo in January", Sign::Trip),
+        ("Zephium 2.0", Sign::Workspace),
+    ];
+    div()
+        .relative()
+        .w(px(220.))
+        .flex()
+        .flex_col()
+        .child(Slip::new("places", &place, radius::GROOVE))
+        .children(names.into_iter().enumerate().map(|(i, (name, sign))| {
+            TabRow::new(name, name)
+                .sign(sign)
+                .chosen(i == chosen)
+                .place(&place)
+        }))
+        .into_any_element()
+}
+
+/// Something that comes and goes, drawn from how far it has come.
+struct Parting {
+    opening: Opening,
+    show: fn(f32) -> AnyElement,
+}
+
+impl Render for Parting {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.opening.step(cx.background_executor().now()) {
+            window.request_animation_frame();
+        }
+        div()
+            .size_full()
+            .bg(cx.look().tone.well)
+            .child((self.show)(self.opening.part()))
+    }
+}
+
+fn parting(
+    studio: &mut Studio,
+    name: &str,
+    canvas: Size<Pixels>,
+    opening: Opening,
+    titles: [&'static str; 2],
+    words: [&'static str; 2],
+    show: fn(f32) -> AnyElement,
+) -> anyhow::Result<()> {
+    let mut strips = Vec::new();
+    for (title, moments) in titles.into_iter().zip([
+        run(&TIMES, &[(0, true)]),
+        run(&BACK, &[(0, true), (TURNED, false)]),
+    ]) {
+        let frames = film(
+            studio,
+            canvas,
+            move |_, cx| cx.new(|_| Parting { opening, show }),
+            |parting, on, cx| {
+                parting.opening.turn(on, cx.look().reduce_motion);
+                cx.notify();
+            },
+            &moments,
+            |image| image,
+            words,
+        )?;
+        strips.push(Strip { title, frames });
+    }
+    save(studio, name, strips, canvas, 4)
 }
 
 /// The field, opened and turned back.
@@ -342,7 +497,7 @@ fn opening(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Resul
             move |_, cx| {
                 cx.new(|_| Workspace {
                     scene: Scene::Quiet,
-                    opening: Opening::at(false),
+                    opening: Opening::field(),
                     pictures,
                 })
             },

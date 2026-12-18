@@ -1,6 +1,6 @@
 //! One whole window, from these tokens and controls only.
 
-mod cards;
+pub mod cards;
 pub mod field;
 pub mod pages;
 pub mod pictures;
@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use cards::{AgentCard, AnswerCard, FileCard, Group, NoteCard, PageCard, Place};
-use field::{Field, Opening};
+use field::Field;
 use pages::Page;
 use pictures::{Pictures, CARD, LARGE};
 use sidebar::Sidebar;
@@ -21,6 +21,7 @@ use sidebar::Sidebar;
 use crate::controls::{Button, ButtonKind, ButtonSize, MenuButton, Typed as _};
 use crate::glyph::Sign;
 use crate::material::{Lit, Reach, Relief};
+use crate::motion::Opening;
 use crate::tokens::{line, radius, size, space, text, ActiveLook as _};
 
 pub const SIZE: Size<Pixels> = Size {
@@ -177,6 +178,7 @@ impl Workspace {
                 put(
                     page(i),
                     PageCard {
+                        lift: 0.,
                         page: shop,
                         width: CARD,
                         pictures: self.pictures.clone(),
@@ -189,6 +191,7 @@ impl Workspace {
             put(
                 answer,
                 AnswerCard {
+                    lift: 0.,
                     pictures: self.pictures.clone(),
                     width: answer.w,
                 },
@@ -199,6 +202,7 @@ impl Workspace {
             put(
                 agent,
                 AgentCard {
+                    lift: 0.,
                     pictures: self.pictures.clone(),
                     seconds: CAUGHT,
                 },
@@ -209,6 +213,7 @@ impl Workspace {
             put(
                 note,
                 NoteCard {
+                    lift: 0.,
                     title: "What matters".into(),
                     lines: vec![
                         "Twelve hours to Tokyo on 7 January, then ten days there.".into(),
@@ -224,6 +229,7 @@ impl Workspace {
             put(
                 file,
                 FileCard {
+                    lift: 0.,
                     pictures: self.pictures.clone(),
                 },
             )
@@ -268,6 +274,7 @@ impl Workspace {
             put(
                 guide,
                 PageCard {
+                    lift: 0.,
                     page: Page::Guide,
                     width: LARGE,
                     pictures: self.pictures.clone(),
@@ -277,6 +284,7 @@ impl Workspace {
             put(
                 note,
                 NoteCard {
+                    lift: 0.,
                     title: "Saturday".into(),
                     lines: vec![
                         "Return the old pair before noon.".into(),

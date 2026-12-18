@@ -8,6 +8,7 @@ mod marks;
 mod menu;
 mod row;
 mod slide;
+mod slip;
 
 pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
 pub use choice::{Check, Checked, Chip, Segment, Segmented};
@@ -18,11 +19,12 @@ pub use marks::{
 pub use menu::{Menu, MenuItem, Tooltip};
 pub use row::{ListRow, TabRow};
 pub use slide::{Slider, Switch};
+pub use slip::{Place, Slip};
 
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, Entity, FocusHandle, FontFeatureTag, FontFeatures, FontWeight,
+    App, ElementId, Entity, FocusHandle, Font, FontFeatureTag, FontFeatures, FontWeight,
     InteractiveElement, KeyDownEvent, MouseButton, StatefulInteractiveElement, Styled, Window,
 };
 
@@ -163,6 +165,17 @@ impl Touch {
 fn features(figures: bool) -> FontFeatures {
     let tag = FontFeatureTag::expect_valid;
     FontFeatures::new([(tag(*b"liga"), 0), (tag(*b"tnum"), u32::from(figures))])
+}
+
+impl Step {
+    /// The face at this step's weight, for words painted by hand.
+    pub fn font(&self) -> Font {
+        Font {
+            weight: FontWeight(self.weight),
+            features: features(false),
+            ..gpui::font(text::FAMILY)
+        }
+    }
 }
 
 /// Type steps on any element.

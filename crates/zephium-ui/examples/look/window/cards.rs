@@ -16,25 +16,32 @@ use crate::controls::{
 use crate::glyph::{Glyph, Sign};
 use crate::material::{edge_layer, Edge, Lit, Reach, Relief};
 use crate::motion;
-use crate::tokens::{light, line, radius, size, space, text, ActiveLook as _, Depth, Look};
+use crate::tokens::{
+    light, line, motion as time, radius, size, space, text, ActiveLook as _, Depth, Look,
+};
 
 /// The room between a page's picture and its card's edge.
 const FRAME: Pixels = space::S4;
 const HEAD: Pixels = size::CONTROL_M;
 
-fn piece(width: Pixels, look: &Look) -> Div {
+/// A card's body. `lift` is 0 while it lies on the canvas and 1 in the hand.
+fn piece(width: Pixels, lift: f32, look: &Look) -> Div {
     div()
         .flex()
         .flex_col()
         .flex_none()
         .w(width)
-        .bg(look.tone.raised)
-        .shadow(look.shadow(Depth::Card))
+        .relative()
+        .top(px(-time::LIFT_BY * lift))
+        .bg(look.held_tone(lift))
+        .shadow(look.lifted(lift))
         .rounded(radius::CARD)
 }
 
-fn close(card: Div, look: &Look) -> Div {
-    card.lit(radius::CARD, look.edge(Relief::Raised, Reach::Panel))
+fn close(card: Div, lift: f32, look: &Look) -> Div {
+    let nearer = 1. + (look.edge.held_gain - 1.) * lift;
+    let edge = look.edge(Relief::Raised, Reach::Panel).gain(nearer);
+    card.lit(radius::CARD, edge)
 }
 
 /// A picture that keeps a thin inner line, so a white page ends somewhere on
@@ -56,6 +63,7 @@ pub struct PageCard {
     pub page: Page,
     pub width: Pixels,
     pub pictures: Pictures,
+    pub lift: f32,
 }
 
 impl PageCard {
@@ -70,7 +78,7 @@ impl RenderOnce for PageCard {
         let inner = radius::inner(radius::CARD, FRAME);
         let width = self.width - FRAME * 2.;
         close(
-            piece(self.width, &look)
+            piece(self.width, self.lift, &look)
                 .child(
                     div()
                         .flex()
@@ -100,6 +108,7 @@ impl RenderOnce for PageCard {
                     inner,
                     &look,
                 ))),
+            self.lift,
             &look,
         )
     }
@@ -148,6 +157,7 @@ impl RenderOnce for Group {
                         page,
                         width: SMALL,
                         pictures: self.pictures.clone(),
+                        lift: 0.,
                     })),
             )
     }
@@ -160,12 +170,13 @@ pub struct NoteCard {
     pub lines: Vec<SharedString>,
     pub width: Pixels,
     pub chosen: bool,
+    pub lift: f32,
 }
 
 impl RenderOnce for NoteCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        let card = piece(self.width, &look)
+        let card = piece(self.width, self.lift, &look)
             .px(space::S16)
             .pt(space::S12 + space::S2)
             .pb(space::S16)
@@ -182,7 +193,7 @@ impl RenderOnce for NoteCard {
                     .text_color(look.ink.secondary)
                     .child(line)
             }));
-        close(card, &look).when(self.chosen, |el| {
+        close(card, self.lift, &look).when(self.chosen, |el| {
             el.child(crate::material::focus_ring(radius::CARD, &look))
         })
     }
@@ -192,6 +203,7 @@ impl RenderOnce for NoteCard {
 #[derive(IntoElement)]
 pub struct FileCard {
     pub pictures: Pictures,
+    pub lift: f32,
 }
 
 impl RenderOnce for FileCard {
@@ -199,7 +211,7 @@ impl RenderOnce for FileCard {
         let look = cx.look();
         let w = FILE;
         close(
-            piece(CARD, &look)
+            piece(CARD, self.lift, &look)
                 .flex_row()
                 .items_center()
                 .gap(space::S12)
@@ -228,6 +240,7 @@ impl RenderOnce for FileCard {
                                 .child("PDF, 2 pages"),
                         ),
                 ),
+            self.lift,
             &look,
         )
     }
@@ -239,6 +252,7 @@ impl RenderOnce for FileCard {
 pub struct AgentCard {
     pub pictures: Pictures,
     pub seconds: f32,
+    pub lift: f32,
 }
 
 impl RenderOnce for AgentCard {
@@ -310,7 +324,7 @@ impl RenderOnce for AgentCard {
                     ),
             );
         close(
-            piece(CARD, &look)
+            piece(CARD, self.lift, &look)
                 .pt(space::S12)
                 .pb(space::S8)
                 .child(
@@ -356,6 +370,7 @@ impl RenderOnce for AgentCard {
                                 .kind(ButtonKind::Normal),
                         ),
                 ),
+            self.lift,
             &look,
         )
     }
@@ -424,6 +439,7 @@ const COLUMNS: [(&str, Pixels); 4] = [
 pub struct AnswerCard {
     pub pictures: Pictures,
     pub width: Pixels,
+    pub lift: f32,
 }
 
 impl RenderOnce for AnswerCard {
@@ -522,7 +538,7 @@ impl RenderOnce for AnswerCard {
             )
         };
         close(
-            piece(self.width, &look)
+            piece(self.width, self.lift, &look)
                 .pt(space::S24 - space::S4)
                 .pb(space::S16)
                 .child(
@@ -567,6 +583,7 @@ impl RenderOnce for AnswerCard {
                         .child(Button::icon("answer-share", Sign::Share, "Share"))
                         .child(Button::icon("answer-more", Sign::More, "More")),
                 ),
+            self.lift,
             &look,
         )
     }

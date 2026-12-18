@@ -21,6 +21,8 @@ pub struct Tones {
     pub well: Hsla,
     pub material: Hsla,
     pub raised: Hsla,
+    /// A card in the hand, nearer to the light.
+    pub held: Hsla,
     /// Menus, tooltips and the open field, nearest to the eye.
     pub overlay: Hsla,
 }
@@ -44,6 +46,29 @@ pub struct Ink {
 pub struct Sheen {
     pub top: Hsla,
     pub bottom: Hsla,
+}
+
+impl Sheen {
+    /// This one at 0, `other` at 1.
+    pub fn mix(self, other: Self, part: f32) -> Self {
+        Self {
+            top: mix(self.top, other.top, part),
+            bottom: mix(self.bottom, other.bottom, part),
+        }
+    }
+}
+
+/// `a` at 0, `b` at 1.
+fn mix(a: Hsla, b: Hsla, part: f32) -> Hsla {
+    let (a, b) = (gpui::Rgba::from(a), gpui::Rgba::from(b));
+    let between = |a: f32, b: f32| a + (b - a) * part.clamp(0., 1.);
+    gpui::Rgba {
+        r: between(a.r, b.r),
+        g: between(a.g, b.g),
+        b: between(a.b, b.b),
+        a: between(a.a, b.a),
+    }
+    .into()
 }
 
 impl From<Sheen> for Background {
@@ -78,7 +103,12 @@ pub struct Fills {
     pub paper: Hsla,
     /// The floor of a groove: a switch, a slider, a choice.
     pub groove: Hsla,
-    /// The piece that slides in a groove.
+    /// The part of a slider's line that has no value yet.
+    pub channel: Hsla,
+    /// The piece that carries a value, and the same one switched on.
+    pub knob: Sheen,
+    pub knob_on: Sheen,
+    /// The chosen part of a choice.
     pub slab: Sheen,
     pub slab_hover: Sheen,
 }
@@ -128,8 +158,9 @@ pub struct Edges {
     pub sunken: EdgeStrength,
     /// The piece that slides in a groove: it stands highest.
     pub slab: EdgeStrength,
-    /// What the pointer adds.
+    /// What the pointer adds, and what the hand adds to a card.
     pub hover_gain: f32,
+    pub held_gain: f32,
     /// A panel's edge against a control's: long edges need less.
     pub panel_gain: f32,
     pub window_gain: f32,
@@ -217,6 +248,7 @@ impl Look {
                 well: grey(12),
                 material: grey(22),
                 raised: grey(24),
+                held: grey(33),
                 overlay: grey(30),
             },
             ink: Ink {
@@ -234,6 +266,9 @@ impl Look {
                 slip: sheen(white(0.115), white(0.055)),
                 paper: black(0.28),
                 groove: black(0.42),
+                channel: white(0.15),
+                knob: sheen(grey(122), grey(92)),
+                knob_on: sheen(grey(255), grey(226)),
                 slab: sheen(grey(68), grey(47)),
                 slab_hover: sheen(grey(80), grey(57)),
             },
@@ -262,6 +297,7 @@ impl Look {
                     base: 0.05,
                 },
                 hover_gain: 1.45,
+                held_gain: 1.9,
                 panel_gain: 0.72,
                 window_gain: 0.9,
             },
@@ -302,6 +338,7 @@ impl Look {
                 well: grey(236),
                 material: grey(246),
                 raised: grey(253),
+                held: grey(255),
                 overlay: grey(254),
             },
             ink: Ink {
@@ -319,6 +356,9 @@ impl Look {
                 slip: sheen(white(1.), white(0.82)),
                 paper: white(1.),
                 groove: black(0.085),
+                channel: black(0.13),
+                knob: sheen(grey(255), grey(244)),
+                knob_on: sheen(grey(255), grey(244)),
                 slab: sheen(grey(255), grey(247)),
                 slab_hover: sheen(grey(255), grey(255)),
             },
@@ -347,6 +387,7 @@ impl Look {
                     base: 0.07,
                 },
                 hover_gain: 1.35,
+                held_gain: 1.2,
                 panel_gain: 0.75,
                 window_gain: 0.8,
             },
@@ -388,6 +429,15 @@ impl Look {
         self.mode == Mode::Dark
     }
 
+    /// The line on a knob that is off, or that carries a value.
+    pub fn knob_index(&self) -> Hsla {
+        if self.is_dark() {
+            self.ink.primary
+        } else {
+            self.ink.tertiary
+        }
+    }
+
     /// An empty check has only its edge to be seen by.
     pub fn check_line(&self) -> Hsla {
         self.ink.primary.opacity(self.check_line)
@@ -415,6 +465,28 @@ impl Look {
         } else {
             Depth::Control
         }
+    }
+
+    /// The tone of a card on its way from lying on the canvas, at 0, to being
+    /// held, at 1.
+    pub fn held_tone(&self, part: f32) -> Hsla {
+        mix(self.tone.raised, self.tone.held, part)
+    }
+
+    /// And the shadow under it.
+    pub fn lifted(&self, part: f32) -> Vec<BoxShadow> {
+        let faded = |depth: Depth, by: f32| {
+            self.shadow(depth).into_iter().map(move |mut shadow| {
+                shadow.color = shadow.color.opacity(by);
+                shadow
+            })
+        };
+        if part <= 0. {
+            return self.shadow(Depth::Card);
+        }
+        faded(Depth::Card, 1. - part)
+            .chain(faded(Depth::Overlay, part))
+            .collect()
     }
 
     /// The shadow a thing casts. It falls away from the light, so every
@@ -662,11 +734,24 @@ pub mod motion {
     /// The field and panes.
     pub const OPEN: Duration = Duration::from_millis(260);
     pub const CLOSE: Duration = Duration::from_millis(200);
+    /// A menu, which opens and closes many times an hour.
+    pub const MENU_OPEN: Duration = Duration::from_millis(170);
+    pub const MENU_CLOSE: Duration = Duration::from_millis(120);
+    /// How large a menu is when it leaves its button, as a part of itself.
+    pub const MENU_FROM: (f32, f32) = (0.88, 0.5);
+    /// The part of its opening by which a menu is whole to the eye.
+    pub const SEEN_BY: f32 = 0.4;
+    /// A card, lifted and put down.
+    pub const LIFT: Duration = Duration::from_millis(170);
+    /// How far it rises, in points.
+    pub const LIFT_BY: f32 = 2.;
     /// The field's width runs ahead of its height by this much.
     pub const WIDTH_AHEAD: f32 = 0.8;
     /// The part of the opening by which the typed words have taken the place
     /// of the hint.
     pub const WORDS_BY: f32 = 0.4;
+    /// How far the hint and the typed words roll past each other, in points.
+    pub const ROLL: f32 = 17.;
     /// The part of the opening after which rows begin to show.
     pub const ROWS_FROM: f32 = 0.35;
     /// How far apart neighbouring rows arrive, as a part of the opening.

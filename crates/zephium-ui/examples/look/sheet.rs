@@ -671,7 +671,8 @@ impl Sheet {
             .gap(space::S12)
             .child(Tooltip::new("Add to the question").keys("⌘U"))
             .child(Tooltip::new("Read 6 pages"));
-        let menu = Menu::new(px(264.))
+        let menu = Menu::new("menu", px(264.))
+            .guided(Some(3), true, |_, _, _| ())
             .group(vec![
                 MenuItem::new("m1", "Open").sign(Sign::Open).keys("↩"),
                 MenuItem::new("m2", "Open beside")
@@ -684,10 +685,7 @@ impl Sheet {
                     MenuItem::new("m3", "Ask about this")
                         .sign(Sign::Comment)
                         .keys("⌘J"),
-                    MenuItem::new("m4", "Move to")
-                        .sign(Sign::Folder)
-                        .submenu()
-                        .pointer(Pointer::Over),
+                    MenuItem::new("m4", "Move to").sign(Sign::Folder).submenu(),
                     MenuItem::new("m5", "Keep watching the price")
                         .sign(Sign::NeedsYou)
                         .ticked()
@@ -701,17 +699,16 @@ impl Sheet {
                 .sign(Sign::Delete)
                 .keys("⌫")
                 .danger()]);
-        let sub = Menu::new(px(226.)).group(vec![
-            MenuItem::new("s1", "Today").sign(Sign::Today),
-            MenuItem::new("s2", "Tokyo in January")
-                .sign(Sign::Trip)
-                .pointer(Pointer::Over)
-                .focused(true),
-            MenuItem::new("s3", "GPUI video").sign(Sign::Film),
-            MenuItem::new("s4", "New workspace")
-                .sign(Sign::Add)
-                .keys("⌘N"),
-        ]);
+        let sub = Menu::new("submenu", px(226.))
+            .guided(Some(1), true, |_, _, _| ())
+            .group(vec![
+                MenuItem::new("s1", "Today").sign(Sign::Today),
+                MenuItem::new("s2", "Tokyo in January").sign(Sign::Trip),
+                MenuItem::new("s3", "GPUI video").sign(Sign::Film),
+                MenuItem::new("s4", "New workspace")
+                    .sign(Sign::Add)
+                    .keys("⌘N"),
+            ]);
         let part = |name: &'static str, body: AnyElement| {
             div()
                 .flex()
