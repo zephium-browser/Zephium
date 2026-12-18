@@ -13,7 +13,7 @@ zephium-core.workspace = true
 raw-window-handle.workspace = true
 anyhow = "1"
 gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
-zephium-page-surface.workspace = true
+zephium-page-surface = { workspace = true, features = ["reveal"] }
 tokio.workspace = true
 tempfile.workspace = true
 async-channel = "2"

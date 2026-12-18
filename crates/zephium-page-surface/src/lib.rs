@@ -17,8 +17,10 @@ mod platform;
 #[path = "windows/mod.rs"]
 mod platform;
 
+#[cfg(feature = "reveal")]
 mod reveal;
 pub use platform::configure_frame;
+#[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
 
 gpui::actions!(pages, [FocusAddress, TogglePanel]);
