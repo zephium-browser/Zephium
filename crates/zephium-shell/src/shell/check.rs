@@ -1,6 +1,7 @@
 //! A foreground journey through the real window. Only the local pages and
 //! questions with system side effects are supplied by the harness.
 use super::*;
+mod look;
 mod work;
 use anyhow::{ensure, Context as _, Result};
 use ask::{Access, Answer, Question};
@@ -146,9 +147,23 @@ impl<H: Capture> Check<'_, H> {
             image
         })??;
         let path = self.out.join(format!("{file}.png"));
+        // Where the system material shows through, the readback is clear;
+        // its stand-in is the sidebar colour used without the material.
+        let under: gpui::Rgba = self.cx.update(|_, cx| cx.look().palette.chrome)?.into();
         tokio::task::spawn_blocking(move || -> Result<()> {
+            let mut image = image;
             let (width, height) = image.dimensions();
             ensure!(width > 0 && height > 0);
+            let under = [under.r, under.g, under.b].map(|c| c * 255.);
+            for px in image.pixels_mut() {
+                let a = f32::from(px[3]) / 255.;
+                if a < 1. {
+                    for i in 0..3 {
+                        px[i] = (f32::from(px[i]) + under[i] * (1. - a)).round().min(255.) as u8;
+                    }
+                    px[3] = 255;
+                }
+            }
             let frame = image::imageops::resize(
                 &image,
                 1500,
@@ -698,6 +713,9 @@ pub async fn run<H: Capture>(
         println!("PASS journey complete");
         return Ok(());
     }
+    if check.needs_you().await.is_err() {
+        record("needs you interrupted", false);
+    }
     if check.browse().await.is_err() {
         record("browsing interrupted", false);
     }
@@ -729,6 +747,9 @@ pub async fn run<H: Capture>(
     }
     if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some() {
         live(&mut check).await;
+    }
+    if check.look().await.is_err() {
+        record("look interrupted", false);
     }
     if let Some(remaining) = Duration::from_secs(61).checked_sub(start.elapsed()) {
         check.cx.background_executor().timer(remaining).await;

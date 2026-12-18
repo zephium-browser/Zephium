@@ -105,7 +105,7 @@ fn main() -> Result<()> {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Zephium".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.), px(15.))),
+                    traffic_light_position: Some(point(px(14.), px(12.))),
                 }),
                 ..Default::default()
             };
@@ -228,6 +228,13 @@ impl App {
                 window,
                 cx,
             )
+        });
+        let material = zephium_shell::material::Material::install(window);
+        zephium_ui::theme::set_material(material.active(), cx);
+        let look = cx.look();
+        shell.update(cx, |s, cx| {
+            s.set_material(material);
+            s.set_look(look, cx);
         });
         if let Some(outside) = core.outside() {
             shell.update(cx, |s, cx| s.connect_outside(outside, cx));

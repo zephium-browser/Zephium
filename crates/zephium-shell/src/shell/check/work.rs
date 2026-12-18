@@ -45,6 +45,41 @@ impl<H: Capture> Check<'_, H> {
             Ok(())
         })?
     }
+    /// The field while the agent works, at rest and opened into the run.
+    async fn working_field(&mut self) -> Result<()> {
+        let back = self.update(|s, w, cx| {
+            if s.place != Place::Canvas {
+                s.go_back(w, cx);
+            }
+            s.focus_canvas(w, cx);
+            let run = s.running.as_mut()?;
+            let was = std::mem::replace(
+                &mut run.view.now,
+                Now::Working("Comparing the A7C II and A7 III on price and resolution".into()),
+            );
+            Some(was)
+        })?;
+        let Some(was) = back else {
+            record("working field", false);
+            return Ok(());
+        };
+        self.wait("canvas for the field", |s| s.place == Place::Canvas)
+            .await?;
+        self.picture("23-field-working", None).await?;
+        self.update(|s, _, cx| {
+            s.field.run_open = true;
+            cx.notify();
+        })?;
+        self.picture("23-field-run", None).await?;
+        self.update(|s, _, cx| {
+            s.field.run_open = false;
+            if let Some(run) = s.running.as_mut() {
+                run.view.now = was;
+            }
+            cx.notify();
+        })
+    }
+
     pub(super) async fn agent(&mut self, port: u16) -> Result<()> {
         self.fresh().await?;
         let words = "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?";
@@ -86,6 +121,7 @@ impl<H: Capture> Check<'_, H> {
                 && s.flow.stop.is_none())
                 .await?
         );
+        self.working_field().await?;
         self.run_button(RunIntent::Stop)?;
         ensure!(
             self.wait("agent paused", |s| matches!(

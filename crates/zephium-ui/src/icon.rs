@@ -90,6 +90,11 @@ icon_names! {
     WifiOff => "wifi-disconnected-01",
     X => "new-twitter",
     Youtube => "youtube",
+    Bell => "notification-01",
+    Unfold => "unfold-more",
+    Plus => "plus-sign",
+    Fit => "fit-to-screen",
+    Grid => "layout-grid",
 }
 
 /// A tinted icon. Decorative by default; the control that holds it carries the name.

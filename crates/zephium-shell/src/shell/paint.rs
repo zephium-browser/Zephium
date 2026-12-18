@@ -34,7 +34,7 @@ pub fn line(
     if text.is_empty() || max < size_px || size_px < 3. {
         return 0.;
     }
-    let mut f = font(text::FAMILY);
+    let mut f = font(text::family());
     f.weight = weight;
     let run = |len| TextRun {
         len,

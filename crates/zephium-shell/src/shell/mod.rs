@@ -12,6 +12,7 @@ pub mod downloads;
 mod field;
 pub mod flow;
 mod icons;
+mod menu;
 mod note;
 mod paint;
 pub mod places;
@@ -269,6 +270,16 @@ pub struct Shell {
     side: SideState,
     sidebar: Spring,
     dock: Spring,
+    /// The field opening downward.
+    unfold: Spring,
+    /// The field's height as it opens into what it shows.
+    field_h: Spring,
+    menu: Option<menu::OpenMenu>,
+    /// The window is too narrow for the sidebar beside the canvas.
+    narrow: bool,
+    /// The sidebar stepped aside for a narrow window, not by the person.
+    side_aside: bool,
+    material: Option<crate::material::Material>,
     top: Spring,
     place: Place,
     waiting: Option<(Move, CardId, Task<()>)>,
@@ -325,7 +336,7 @@ fn join(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, e.x - x, e.y - y)
 }
 
-const SIDEBAR: f32 = 232.;
+const SIDEBAR: f32 = 240.;
 const UNDO_LIMIT: usize = 100;
 
 impl Shell {
@@ -364,11 +375,17 @@ impl Shell {
         // keep a fresh picture of each so they come back as themselves.
         subs.push(
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-                if !window.is_window_active() {
+                let active = window.is_window_active();
+                zephium_ui::theme::set_caret_live(active, cx);
+                if !active {
                     this.picture_live(cx);
                 }
+                // Live marks hold still behind other windows and pick up
+                // again in front.
+                cx.notify();
             }),
         );
+        zephium_ui::theme::set_caret_live(window.is_window_active(), cx);
         let search = {
             let canvas = canvas.clone();
             cx.new(|cx| search::SearchLayer::new(canvas, look, cx))
@@ -431,6 +448,12 @@ impl Shell {
             side,
             sidebar: Spring::new(1.),
             dock: Spring::new(if empty { 0. } else { 1. }),
+            unfold: Spring::new(0.),
+            field_h: Spring::new(field::FIELD_H),
+            menu: None,
+            narrow: false,
+            side_aside: false,
+            material: None,
             top: Spring::new(0.),
             place: Place::Canvas,
             waiting: None,
@@ -467,12 +490,24 @@ impl Shell {
         shell.listen(window, cx);
         shell.connect(window, cx);
         for app in &shell.snap.apps {
+            if let Some(site) = media::site(&app.url)
+                && let Some(mark) = media::bundled_mark(&site)
+            {
+                let mark = std::sync::Arc::new(mark);
+                shell.board.borrow_mut().media.set_site_icon(site, mark);
+            }
             shell.pages.borrow_mut().fetch_icon(&app.url);
         }
         if empty {
             shell.field.focus(window, cx);
         }
         shell
+    }
+
+    /// Lays the window's material under the sidebar. The look must already
+    /// say whether it is active.
+    pub fn set_material(&mut self, material: crate::material::Material) {
+        self.material = Some(material);
     }
 
     /// The look changed: light, dark or reduced motion.
@@ -910,23 +945,18 @@ impl Shell {
         let tray = paint::mix(
             p.ground,
             p.ink,
-            if self.look.is_dark() { 0.07 } else { 0.06 },
+            if self.look.is_dark() { 0.035 } else { 0.055 },
         );
         let mut shapes = Vec::new();
         for (g, cards) in canvas.outline() {
             if cards.len() < 2 {
                 continue;
             }
-            // Only a shared site can stand in for an unnamed group.
-            let name: gpui::SharedString = if g.name.trim().is_empty() {
-                let board = self.board.borrow();
-                let site = |id| board.faces.get(&id).and_then(|f| f.site.as_ref());
-                match site(cards[0].id) {
-                    Some(first) if cards.iter().all(|c| site(c.id) == Some(first)) => {
-                        first.clone().into()
-                    }
-                    _ => "".into(),
-                }
+            // A group is named after what started it: the card that
+            // opened the others, or the site they share. Never an address.
+            let unnamed = g.name.trim().is_empty() || g.name == "Group";
+            let name: gpui::SharedString = if unnamed {
+                group_name(g.id, &cards, &self.board.borrow()).into()
             } else {
                 g.name.clone().into()
             };
@@ -1004,12 +1034,9 @@ impl Shell {
         let (vw, vh) = self.size;
         let x = SIDEBAR * self.sidebar.target();
         let view = Rect::new(x, 0., (vw - x).max(1.), vh.max(1.));
-        let top = if self.sidebar.target() < 0.5 || self.chrome == Chrome::Windows {
-            56.
-        } else {
-            28.
-        };
-        let bottom = if self.dock.target() > 0.5 { 92. } else { 28. };
+        // Clear of the field hanging from the top edge.
+        let top = field::FIELD_H + 24.;
+        let bottom = if self.running.is_some() { 92. } else { 28. };
         let free = Rect::new(
             x + 32.,
             top,
@@ -1964,6 +1991,7 @@ impl Shell {
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         let shown = self.sidebar.target() < 0.5;
+        self.side_aside = false;
         self.sidebar.set(if shown { 1. } else { 0. }, self.reduce());
         cx.notify();
     }
@@ -2212,8 +2240,38 @@ fn canvas_style(look: &Look) -> Style {
         selection: p.accent,
         radius: board::RADIUS,
         text_size: 14.,
-        travel: look.duration(Duration::from_millis(460)),
+        travel: look.duration(zephium_ui::motion::TRAVEL),
     }
+}
+
+/// What to call a group nobody named.
+fn group_name(lead: CardId, cards: &[&m::Card], board: &Board) -> String {
+    let title = |id: CardId| {
+        board
+            .faces
+            .get(&id)
+            .map(|f| f.title.trim().to_owned())
+            .filter(|t| !t.is_empty() && !t.contains("://"))
+    };
+    let lead = cards
+        .iter()
+        .find(|c| c.id == lead)
+        .or(cards.first())
+        .map(|c| c.id);
+    if let Some(t) = lead.and_then(title) {
+        return t;
+    }
+    let site = |id: CardId| board.faces.get(&id).and_then(|f| f.site.clone());
+    if let Some(first) = cards.first().and_then(|c| site(c.id))
+        && cards
+            .iter()
+            .all(|c| site(c.id).as_deref() == Some(first.as_str()))
+        && first.chars().any(char::is_alphabetic)
+        && first != "localhost"
+    {
+        return first;
+    }
+    format!("{} cards", cards.len())
 }
 
 fn note_title(text: &str) -> String {

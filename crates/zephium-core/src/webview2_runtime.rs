@@ -10,6 +10,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use winreg::enums::{
     HKEY_CURRENT_USER, KEY_CREATE_SUB_KEY, KEY_READ, KEY_SET_VALUE, REG_CREATED_NEW_KEY,
@@ -70,8 +71,10 @@ pub struct RuntimeGeneration {
     report: GenerationReport,
     // Deny all sharing modes. This independently prevents two Zephium parent
     // processes from classifying/removing one root concurrently while the
-    // outer single-instance plugin is still settling.
-    _lease: File,
+    // outer single-instance plugin is still settling. Exact cleanup releases
+    // it: Windows cannot delete an open file, so a held lease would keep a
+    // temporary profile from being removed at quit.
+    lease: Arc<Mutex<Option<File>>>,
 }
 
 /// One browser process a generation started: its id and its creation time
@@ -124,6 +127,8 @@ pub struct RuntimeCleanupTicket {
     root: PathBuf,
     generation: String,
     kind: RuntimeGenerationKind,
+    // Weak: a ticket never keeps a dropped generation's root locked.
+    lease: Weak<Mutex<Option<File>>>,
 }
 
 #[derive(Default)]
@@ -841,7 +846,7 @@ impl RuntimeGeneration {
             generation,
             kind,
             report,
-            _lease: lease,
+            lease: Arc::new(Mutex::new(Some(lease))),
         })
     }
 
@@ -961,6 +966,7 @@ impl RuntimeGeneration {
             root: self.root.clone(),
             generation: self.generation.clone(),
             kind: self.kind,
+            lease: Arc::downgrade(&self.lease),
         }
     }
 }
@@ -973,15 +979,20 @@ impl RuntimeCleanupTicket {
     /// Remove a current generation only after the caller has established the
     /// relevant exact native process-group exit proof. Successful filesystem
     /// removal is followed by volatile-key removal so clean launches do not
-    /// grow HKCU for the rest of the boot.
+    /// grow HKCU for the rest of the boot. Once both are gone this run owns
+    /// nothing under the root, so its lease is released.
     pub fn cleanup_after_proven_exit(&self) -> io::Result<()> {
         reclaim_generation(&self.root, self.kind, &self.generation)?;
         let boot = open_boot_registry(self.kind)?;
         match boot.delete_subkey(&self.generation) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
+        if let Some(lease) = self.lease.upgrade() {
+            drop(lease.lock().unwrap_or_else(PoisonError::into_inner).take());
+        }
+        Ok(())
     }
 }
 
@@ -1596,6 +1607,26 @@ mod tests {
         cleanup.cleanup_after_proven_exit().unwrap();
         let boot = open_boot_registry(RuntimeGenerationKind::RawPrivate).unwrap();
         assert!(!current_boot_contains(&boot, &generation).unwrap());
+    }
+
+    #[test]
+    fn exact_cleanup_releases_the_root_while_the_generation_lives() {
+        // The engine keeps its generation until the process ends, and a
+        // temporary profile is removed before that.
+        let temp = tempfile::tempdir().unwrap();
+        let generations = temp.path().join("private-runtime");
+        let kind = RuntimeGenerationKind::RawPrivate;
+        let runtime = RuntimeGeneration::prepare(&generations, kind, &NoLeftovers).unwrap();
+        assert!(fs::remove_file(generations.join(LEASE_FILE)).is_err());
+        runtime
+            .cleanup_ticket()
+            .cleanup_after_proven_exit()
+            .unwrap();
+
+        let next = RuntimeGeneration::prepare(&generations, kind, &NoLeftovers).unwrap();
+        next.cleanup_ticket().cleanup_after_proven_exit().unwrap();
+        fs::remove_dir_all(&generations).unwrap();
+        drop((runtime, next));
     }
 
     #[test]

@@ -23,7 +23,7 @@ use crate::pages::{Live, Pages};
 /// Corner radius of a card at unit zoom.
 pub const RADIUS: f32 = 12.;
 /// Height of the open card's top bar.
-pub const TOP: f32 = 40.;
+pub const TOP: f32 = 44.;
 /// The smallest scale at which a page on the canvas is worth reading live.
 pub const READABLE: f32 = 0.42;
 
@@ -405,10 +405,13 @@ impl Cards for Painter {
                         x += glyph + 8. * z.max(0.7);
                     }
                     let room = f32::from(head.origin.x + head.size.width) - x - inset;
+                    // A bare address says nothing a person can use.
                     let site = if board.loading.contains(&frame.id) {
                         Some("Loading…".to_string())
                     } else {
-                        face.site.clone()
+                        face.site
+                            .clone()
+                            .filter(|s| s.chars().any(char::is_alphabetic))
                     };
                     let site_w = site.as_ref().map_or(0., |s| {
                         (s.chars().count() as f32 * ui * 0.55).min(room * 0.4)
@@ -428,7 +431,7 @@ impl Cards for Painter {
                     );
                     // The site, unless the name is still only the site.
                     if let Some(site) = site.filter(|s| face.title.as_ref() != s.as_str())
-                        && frame.detail == Detail::Full
+                        && site_w > 24.
                     {
                         let right = f32::from(head.origin.x + head.size.width) - inset - site_w;
                         paint::line(
