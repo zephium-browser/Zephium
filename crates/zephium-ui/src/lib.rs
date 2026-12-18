@@ -11,7 +11,7 @@ pub mod theme;
 pub use assets::Assets;
 pub use button::{Button, ButtonKind, ButtonSize, Handler, Keys, ValueHandler};
 pub use icon::{Glyph, Icon, IconName};
-pub use look::{ActiveLook, Appearance, Elevation, Look, Palette};
+pub use look::{motion, ActiveLook, Appearance, Elevation, Look, Palette};
 pub mod activity;
 pub mod canvas;
 pub mod card;

@@ -10821,6 +10821,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "windows-version",
  "wry",
  "zephium-app",
  "zephium-canvas",

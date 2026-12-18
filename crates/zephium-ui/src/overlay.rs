@@ -360,20 +360,23 @@ impl RenderOnce for Tooltip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let p = look.palette;
-        // Inverted tone: a tooltip is a whisper from the system, not a panel.
+        // A small dark whisper in both appearances, never a full panel.
         let (bg, fg, faint) = if look.is_dark() {
-            (p.ink, p.on_solid, p.on_solid.opacity(0.55))
+            (p.raised.blend(p.hover), p.ink, p.ink_soft)
         } else {
-            (p.solid, p.on_solid, p.on_solid.opacity(0.55))
+            (p.solid, p.on_solid, p.on_solid.opacity(0.6))
         };
         div()
             .flex()
             .items_center()
             .gap(space::S3)
-            .h(px(26.))
+            .h(size::CONTROL_SM)
             .px(space::S4)
-            .rounded(radius::SM + px(1.))
+            .rounded(radius::SM)
             .bg(bg)
+            .when(look.is_dark(), |el| {
+                el.border_1().border_color(p.line_strong)
+            })
             .shadow(look.depth(Elevation::Float))
             .ui_font()
             .text_step(text::SMALL)

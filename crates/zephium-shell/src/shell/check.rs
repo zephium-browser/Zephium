@@ -143,9 +143,23 @@ impl<H: Capture> Check<'_, H> {
             image
         })??;
         let path = self.out.join(format!("{file}.png"));
+        // Where the system material shows through, the readback is clear;
+        // its stand-in is the sidebar colour used without the material.
+        let under: gpui::Rgba = self.cx.update(|_, cx| cx.look().palette.chrome)?.into();
         tokio::task::spawn_blocking(move || -> Result<()> {
+            let mut image = image;
             let (width, height) = image.dimensions();
             ensure!(width > 0 && height > 0);
+            let under = [under.r, under.g, under.b].map(|c| c * 255.);
+            for px in image.pixels_mut() {
+                let a = f32::from(px[3]) / 255.;
+                if a < 1. {
+                    for i in 0..3 {
+                        px[i] = (f32::from(px[i]) + under[i] * (1. - a)).round().min(255.) as u8;
+                    }
+                    px[3] = 255;
+                }
+            }
             let frame = image::imageops::resize(
                 &image,
                 1500,

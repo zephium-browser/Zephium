@@ -123,6 +123,11 @@ impl Shell {
             .count()
     }
 
+    /// How many tasks there are, for the sidebar.
+    pub(super) fn task_count(&self) -> usize {
+        self.places.tasks.tasks.len()
+    }
+
     pub(super) fn has_places(&self) -> (bool, bool) {
         (
             !self.places.tasks.tasks.is_empty() || !self.places.tasks.outside.is_empty(),
