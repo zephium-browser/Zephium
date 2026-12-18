@@ -11,11 +11,13 @@ type Job = Box<dyn FnOnce() + Send>;
 pub struct Dispatcher {
     queue: Sender<Job>,
     drain: Task<()>,
+    receiver: async_channel::Receiver<Job>,
 }
 
 impl Dispatcher {
     pub fn new(cx: &App) -> (Self, MainThreadDispatch) {
         let (queue, rx) = async_channel::bounded::<Job>(1024);
+        let receiver = rx.clone();
         let tx = queue.clone();
         let dispatch: MainThreadDispatch = Arc::new(move |job| tx.try_send(job).is_ok());
         // Run outside App::update. A nested COM message pump cannot poll this
@@ -37,10 +39,30 @@ impl Dispatcher {
                 }
             }
         });
-        (Self { queue, drain }, dispatch)
+        (
+            Self {
+                queue,
+                drain,
+                receiver,
+            },
+            dispatch,
+        )
     }
-    pub async fn shutdown(self) {
+    // GPUI no longer schedules its normal drain during Windows end-session.
+    // Keep serving engine work in the shutdown future itself.
+    pub async fn during_shutdown(self, work: impl Future<Output = bool>) -> bool {
+        drop(self.drain);
+        tokio::pin!(work);
+        let clean = loop {
+            tokio::select! {
+                clean=&mut work=>break clean,
+                Ok(job)=self.receiver.recv()=>job(),
+            }
+        };
         self.queue.close();
-        self.drain.await;
+        while let Ok(job) = self.receiver.try_recv() {
+            job()
+        }
+        clean
     }
 }

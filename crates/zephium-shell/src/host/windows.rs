@@ -14,3 +14,21 @@ pub fn enforce_runtime_security_floor() -> Result<RuntimeSecurityAdvisories, Str
         .map(|(_, status)| status)
         .map_err(|_| "WebView2 runtime not supported".into())
 }
+
+pub fn hide_on_close(window: &gpui::Window) -> anyhow::Result<impl Fn() + use<>> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)?.as_raw() else {
+        anyhow::bail!("missing window")
+    };
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn ShowWindowAsync(hwnd: isize, command: i32) -> i32;
+    }
+    Ok(move || {
+        // SAFETY: the close handler belongs to this live HWND. Posting
+        // SW_HIDE avoids re-entering GPUI during the close callback.
+        unsafe {
+            ShowWindowAsync(handle.hwnd.get(), 0);
+        }
+    })
+}

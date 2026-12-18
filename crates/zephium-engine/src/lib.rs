@@ -2490,6 +2490,19 @@ impl WebviewEngine {
         self.run_for_active_item(id, move |host| host.surface_scale(id, scale))
     }
 
+    /// Read the committed document only, in page coordinates.
+    pub fn read_position(
+        &self,
+        target: TabPreviewTarget,
+        done: Box<dyn FnOnce(Option<zephium_core::product::PagePosition>) + Send>,
+    ) {
+        self.answer_on_host(
+            done,
+            |done| done(None),
+            move |host, done| host.read_position(target, done),
+        );
+    }
+
     fn run(&self, f: impl FnOnce() + Send + 'static) -> bool {
         (self.dispatch)(Box::new(f))
     }

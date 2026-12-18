@@ -223,6 +223,55 @@ impl Render for Shell {
             .children(review)
             .children(panel)
             .children(downloads)
+            .when(
+                self.place
+                    .card()
+                    .is_some_and(|id| self.board.borrow().crashed.contains(&id)),
+                |el| {
+                    let weak = cx.weak_entity();
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::S12)
+                                    .bg(p.surface.overlay)
+                                    .rounded(radius::BUTTON)
+                                    .p(space::S12)
+                                    .occlude()
+                                    .child("This page stopped working.")
+                                    .child(Button::new("reload-stopped", "Reload").on_click(
+                                        move |w, cx| {
+                                            let _ = weak.update(cx, |s, cx| {
+                                                s.command(Command::Reload, w, cx)
+                                            });
+                                        },
+                                    )),
+                            ),
+                    )
+                },
+            )
+            .when_some(
+                self.store.product().and_then(|v| v.saves().warning()),
+                |el, message| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .bottom(space::S16)
+                            .left(space::S16)
+                            .bg(p.surface.overlay)
+                            .rounded(radius::BUTTON)
+                            .p(space::S12)
+                            .child(message),
+                    )
+                },
+            )
             .when_some(self.connected.message, |el, message| {
                 el.child(
                     div()

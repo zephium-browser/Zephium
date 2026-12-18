@@ -2,7 +2,7 @@
 #[path = "host/product.rs"]
 mod product;
 pub(crate) use product::{After, Job, Update};
-pub use product::{Product, Writer};
+pub use product::{Product, Saves, Writer};
 pub use zephium_app::product::Error;
 
 use std::collections::BTreeMap;

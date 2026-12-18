@@ -96,8 +96,6 @@ fn undo_survives_reopen_and_retains_origin_and_personal_geometry() {
             card: id,
             url: "https://example.org/later".into(),
             title: "Later".into(),
-            scroll: 500,
-            zoom_percent: 110,
         },
     );
     let View::Card(Some(updated)) = store.read(s, day(), Query::Card(id)).unwrap() else {

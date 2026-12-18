@@ -184,36 +184,40 @@ impl Shell {
     }
 
     fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((what, input, _)) = self.side.renaming.take() else {
-            return;
-        };
+        if let Some(intent) = self.take_rename(cx) {
+            let _ = self.submit(intent, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn take_rename(&mut self, cx: &gpui::App) -> Option<Intent> {
+        let (what, input, _) = self.side.renaming.take()?;
         let name = input.read(cx).value().trim().to_string();
-        // Left empty, a name stays as it was: an unnamed workspace keeps
-        // taking its name from what is in it.
         if name.is_empty() {
-            cx.notify();
-            return;
+            return None;
         }
         match what {
             Renaming::Workspace(w) => {
-                if Some(w) == self.workspace() {
-                    let _ = self.submit(Intent::RenameWorkspace(name), window, cx);
-                }
+                (Some(w) == self.workspace()).then_some(Intent::RenameWorkspace(name))
             }
             Renaming::Space => {
-                if let Some(mut space) = self
+                let mut space = self
                     .snap
                     .spaces
                     .iter()
-                    .find(|s| s.id == self.scope.space)
-                    .cloned()
-                {
-                    space.name = name;
-                    let _ = self.submit(Intent::SaveSpace(space), window, cx);
-                }
+                    .find(|s| s.id == self.scope.space)?
+                    .clone();
+                space.name = name;
+                Some(Intent::SaveSpace(space))
             }
         }
-        cx.notify();
+    }
+
+    pub fn save_before_quit(&mut self, cx: &gpui::App) {
+        if let Some(intent) = self.take_rename(cx) {
+            self.enqueue(self.scope, m::Job::Edit(intent), m::After::Sync);
+        }
+        self.save_camera(cx);
     }
 
     fn rename_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -423,7 +427,11 @@ impl Shell {
                 });
                 OutlineRow {
                     key: id,
-                    title: title.into(),
+                    title: if self.store.product().is_some_and(|p| p.unsaved(card)) {
+                        format!("Unsaved · {title}").into()
+                    } else {
+                        title.into()
+                    },
                     described,
                     kind: match card.kind {
                         CardKind::Page(_) => "page",

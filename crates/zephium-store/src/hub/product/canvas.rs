@@ -587,14 +587,8 @@ impl Edit<'_> {
                 card: id,
                 url,
                 title,
-                scroll,
-                zoom_percent,
             } => {
-                require(
-                    valid_url(&url)
-                        && text(&title, 4096)
-                        && zephium_core::zoom::valid_percent(zoom_percent),
-                )?;
+                require(valid_url(&url) && text(&title, 4096))?;
                 let Some(Card {
                     kind: CardKind::Page(page),
                     ..
@@ -604,14 +598,8 @@ impl Edit<'_> {
                 };
                 found(
                     db.execute(
-                        "UPDATE pages SET url=?2,title=?3,scroll=?4,zoom=?5 WHERE id=?1",
-                        params![
-                            page.to_string(),
-                            url,
-                            title,
-                            scroll,
-                            f64::from(zoom_percent) / 100.
-                        ],
+                        "UPDATE pages SET url=?2,title=?3 WHERE id=?1",
+                        params![page.to_string(), url, title,],
                     )? == 1,
                 )?;
                 db.execute(
