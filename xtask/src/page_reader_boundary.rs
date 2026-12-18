@@ -6,6 +6,8 @@
 use std::path::Path;
 
 const BOOTSTRAP: &str = "crates/zephium-engine/src/platform/page_reader_bootstrap.js";
+const WORKFLOW: &str = "crates/zephium-engine/src/platform/workflow.js";
+const ENGINE: &str = "crates/zephium-engine/src/lib.rs";
 const RECIPES: &str = "crates/zephium-engine/src/platform/page_reader_recipes.js";
 const KIT: &str = "crates/zephium-engine/src/host/picker_kit.js";
 const SERVE: &str = "crates/zephium-engine/src/platform/macos/page_reader_serve.js";
@@ -77,6 +79,7 @@ const PAGE_FORBIDDEN: [&str; 22] = [
 
 pub(crate) fn check(repository: &Path) -> Result<(), String> {
     check_bootstrap(&read(repository, BOOTSTRAP)?)?;
+    check_workflow(&read(repository, WORKFLOW)?)?;
     check_recipes(&read(repository, RECIPES)?)?;
     check_kit(&read(repository, KIT)?)?;
     check_serve(&read(repository, SERVE)?)?;
@@ -86,7 +89,11 @@ pub(crate) fn check(repository: &Path) -> Result<(), String> {
         &read(repository, WINDOWS_READER)?,
         &read(repository, PROTOCOL)?,
     )?;
-    check_host(&read(repository, HOST)?, &read(repository, CONSTRUCTION)?)?;
+    check_host(
+        &read(repository, HOST)?,
+        &read(repository, CONSTRUCTION)?,
+        &read(repository, ENGINE)?,
+    )?;
     check_public(&read(repository, PUBLIC)?)?;
     check_runtime_recipe(&read(repository, RUNTIME)?)?;
     check_probe_gate(&read(repository, ENGINE_MANIFEST)?)?;
@@ -139,11 +146,37 @@ fn check_bootstrap(source: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn check_workflow(source: &str) -> Result<(), String> {
+    let compact = compact(source);
+    for required in [
+        r#"if(location.href!==url)refuse("document_changed");"#,
+        r#"if(bytes(raw)>24576)refuse("too_large");"#,
+        r#"default:refuse("invalid_request");"#,
+        "if(!event.isTrusted||picker)return;",
+        "if(!ev.isTrusted)return;",
+        "if(!root||root.closest(excluded))return",
+    ] {
+        if !compact.contains(required) {
+            return Err(format!("the workflow reader lost {required}"));
+        }
+    }
+    // Unlike the other recipes this reads location and records interactions.
+    // Review any change to the whole script before it enters either world.
+    use sha2::{Digest, Sha256};
+    if format!("{:x}", Sha256::digest(source))
+        != "c9c40c9e581764276aa3b64d49e8bc9dd5cb44eff2b580109720c3f5e3d91685"
+    {
+        return Err("review workflow.js for page actions, navigation, field reads and recording before updating its digest".to_owned());
+    }
+    Ok(())
+}
+
 fn check_recipes(source: &str) -> Result<(), String> {
     let compact = compact(source);
     for required in [
         "constNAME=\"__zephiumPageAssistV1\";if(Object.hasOwn(globalThis,NAME))return;",
         "writable:false,configurable:false,enumerable:false",
+        r#"if(encoded.startsWith("Q1:workflow:"))returnworkflowRecipe(parse(encoded.slice(12)));"#,
         "if(encoded===\"Q1:selection\")returnselection();",
         "if(encoded===\"Q1:outline\")returnoutline();",
         "encoded.startsWith(\"Q1:mark:\"))returnmarkQuote(encoded.slice(8));",
@@ -171,7 +204,7 @@ fn check_recipes(source: &str) -> Result<(), String> {
             return Err(format!("the recipes lost {required}"));
         }
     }
-    if compact.matches("\"Q1:").count() != 13 {
+    if compact.matches("\"Q1:").count() != 14 {
         return Err("the recipes gained an invocation".to_owned());
     }
     for forbidden in PAGE_FORBIDDEN
@@ -251,7 +284,8 @@ fn check_recipe_grammar(source: &str) -> Result<(), String> {
         "letjson=serde_json::to_string(quote).ok()?;",
         "encoded:format!(\"{MARK_PREFIX}{json}\"),",
         "Kind::Selection=>MAX_SELECTION_WIRE_BYTES,",
-        "Kind::Outline=>MAX_OUTLINE_WIRE_BYTES,",
+        r#"letdata=serde_json::to_string(&(url,request)).ok()?;(data.len()<=8192).then(||Self{kind:Kind::Workflow,encoded:format!("Q1:workflow:{data}"),})"#,
+        "Kind::Outline|Kind::Workflow=>MAX_OUTLINE_WIRE_BYTES,",
         "Kind::Mark|Kind::Touched|Kind::Short=>1,",
         "Kind::Pick=>MAX_PICK_WIRE_BYTES,",
         // Marks carry only facts Rust serialised from its own read.
@@ -265,7 +299,7 @@ fn check_recipe_grammar(source: &str) -> Result<(), String> {
     if !compact.contains("constTOUCHED:&str=\"Q1:touched\";") {
         return Err("the recipe grammar lost the person's-input recipe".to_owned());
     }
-    if compact.matches("Self{kind:Kind::").count() != 13 {
+    if compact.matches("Self{kind:Kind::").count() != 14 {
         return Err("the recipe grammar gained an invocation".to_owned());
     }
     Ok(())
@@ -293,6 +327,7 @@ fn check_macos_reader(source: &str) -> Result<(), String> {
         "iftoken.is_some()&&self.pull.is_some(){let_=answer(reply,STOP);return;}",
         "program.push_str(installation);",
         "program.push_str(KIT);",
+        r#"constRECIPES:&str=concat!(include_str!("../workflow.js"),"\n",include_str!("../page_reader_recipes.js"));"#,
         "program.push_str(RECIPES);",
         "program.push_str(SERVE);",
         "letinstallation=zephium_agentic::SEMANTIC_RUNTIME_PROGRAM.installation_source();",
@@ -319,7 +354,7 @@ fn check_macos_reader(source: &str) -> Result<(), String> {
         // A step is prepared only against the read it was planned on.
         "letstored=crate::page_reader::planned_read(tab,read)",
         "super::semantic_action::dispatch_closed(",
-        "Some(Box::new(move||still()==Some(epoch))),",
+        "Some(Box::new(move||{still()==Some(epoch)&&crate::page_reader::planned_read(tab,read).is_some_and(|p|p.admitted())})),",
         "crate::host::page_reader::report_human_input(tab);",
     ] {
         if !production.contains(required) {
@@ -355,7 +390,7 @@ fn check_macos_reader(source: &str) -> Result<(), String> {
             return Err(format!("the macOS reader lost {answer}"));
         }
     }
-    if production.matches("include_str!(").count() != 4 {
+    if production.matches("include_str!(").count() != 5 {
         return Err("the macOS reader gained a program source".to_owned());
     }
     for forbidden in EVALUATION
@@ -426,7 +461,7 @@ fn check_windows_reader(source: &str, protocol: &str) -> Result<(), String> {
     }
     let protocol = compact(protocol);
     for required in [
-        "constPAGE_RECIPES_SOURCE:&str=concat!(include_str!(\"../host/picker_kit.js\"),\"\\n\",include_str!(\"page_reader_recipes.js\"));",
+        r#"constPAGE_RECIPES_SOURCE:&str=concat!(include_str!("../host/picker_kit.js"),"\n",include_str!("workflow.js"),"\n",include_str!("page_reader_recipes.js"));"#,
         "constPAGE_RECIPE_FUNCTION:&str=\"function(encoded){returnglobalThis.__zephiumPageAssistV1.recipe(encoded);}\";",
         "\"arguments\":[{\"value\":recipe.as_str()}],",
         ".and_then(|value|recipe.decode(value.as_bytes()))",
@@ -442,7 +477,7 @@ fn check_windows_reader(source: &str, protocol: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn check_host(host: &str, construction: &str) -> Result<(), String> {
+fn check_host(host: &str, construction: &str, engine: &str) -> Result<(), String> {
     let host = compact(production(host));
     for required in [
         "policy().is_some_and(|policy|!(policy.sensitive)(target))",
@@ -454,9 +489,18 @@ fn check_host(host: &str, construction: &str) -> Result<(), String> {
         }
     }
     let construction = compact(construction);
-    // Both platforms build the reader only right inside the private-window
-    // gate.
-    const GATE: &str = "if!matches!(partition,Partition::Ephemeral(_)){";
+    // Only the engine's fresh, anonymous card partition may bypass the
+    // ephemeral partition exclusion. Private windows still cannot.
+    let engine = compact(engine);
+    if !engine.contains("pubfnpublic_card_partition(&self)->Option<Partition>{letid=ProfileId::generate();self.run(move||{host::try_with(move|host|{host.public_cards.get_or_insert(id);")
+        || !construction.contains("letpublic_card=matches!(partition,Partition::Ephemeral(id)ifself.public_cards==Some(id));")
+        || construction.matches("letpublic_card=").count() != 2
+        || !construction.contains("letpublic_card=false;")
+        || !construction.contains("if!public_target(url){")
+    {
+        return Err("the anonymous card reader lost its dedicated partition or URL guard".to_owned());
+    }
+    const GATE: &str = "ifpublic_card||!matches!(partition,Partition::Ephemeral(_)){";
     let gated = construction
         .match_indices("BrowseReader::new(")
         .all(|(at, _)| {
@@ -478,6 +522,7 @@ fn check_public(source: &str) -> Result<(), String> {
     for required in [
         "SemanticReadSensitivityLimit::PublicOnly",
         "SemanticReadBudget::EXTRACTION",
+        "if!stored.admitted(){returnErr(PageActFailure::Refused);}",
         "verbatim:fragment.verbatim_text().is_some()",
         "iffield&&!protected=>",
     ] {
@@ -622,6 +667,28 @@ mod tests {
     fn repository_passes() {
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         check(&repository).expect("page reader boundary");
+    }
+
+    #[test]
+    fn private_partitions_and_unreviewed_workflow_actions_are_refused() {
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let host = read(&repository, HOST).unwrap();
+        let construction = read(&repository, CONSTRUCTION).unwrap();
+        let engine = read(&repository, ENGINE).unwrap();
+        assert!(check_host(
+            &host,
+            &construction.replace("self.public_cards==Some(id)", "true"),
+            &engine
+        )
+        .is_err());
+        assert!(check_host(
+            &host,
+            &construction.replacen("if public_card ||", "if true ||", 1),
+            &engine
+        )
+        .is_err());
+        let workflow = read(&repository, WORKFLOW).unwrap();
+        assert!(check_workflow(&format!("{workflow}\nfetch('x')")).is_err());
     }
 
     #[test]
