@@ -59,14 +59,14 @@ impl SpatialIndex {
     pub fn query(&self, area: Rect) -> Vec<Id> {
         let mut found: Vec<_> = self
             .tree
-            .locate_in_envelope_intersecting(&envelope(area))
+            .locate_in_envelope_intersecting(envelope(area))
             .collect();
         found.sort_unstable_by_key(|e| e.order);
         found.into_iter().map(|e| e.id).collect()
     }
     pub fn hit(&self, p: Point) -> Option<Id> {
         self.tree
-            .locate_in_envelope_intersecting(&AABB::from_point([p.x, p.y]))
+            .locate_in_envelope_intersecting(AABB::from_point([p.x, p.y]))
             .max_by_key(|e| e.order)
             .map(|e| e.id)
     }

@@ -9,14 +9,106 @@ permissions:
   contents: read
 
 concurrency:
-  group: nightly
+  group: nightly-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Schedules start from the default branch. Resolve next once so every
+  # platform and artifact belongs to the same commit, even during a push.
+  revision:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/next" --jq .sha)"
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Checking $sha" >> "$GITHUB_STEP_SUMMARY"
+
+  full:
+    needs: revision
+    name: Shell ${{ matrix.check }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+        check: [tests, pictures, performance]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      ZEPHIUM_CHECK_ROOT: ${{ github.workspace }}/evidence/checks
+      ZEPHIUM_PERF_ROOT: ${{ github.workspace }}/evidence
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.revision.outputs.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: shell-${{ matrix.check }}
+      - name: Report Rust lines and growth by crate
+        if: matrix.check == 'tests' && runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          cargo run --locked -p xtask -- sizes > "$RUNNER_TEMP/sizes.txt"
+          {
+            echo '### Workspace sizes'
+            echo '```'
+            cat "$RUNNER_TEMP/sizes.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run every workspace test including doctests
+        if: matrix.check == 'tests'
+        run: |
+          cargo run --locked -p xtask -- bundle-cli
+          cargo test --workspace --locked --no-fail-fast
+      - name: Windows log tests
+        if: ${{ !cancelled() && matrix.check == 'tests' && runner.os == 'Windows' }}
+        run: cargo test --locked --manifest-path crates/zephium-host/windows-log-tests/Cargo.toml
+      - name: Enforce review deadlines
+        if: ${{ !cancelled() && matrix.check == 'tests' }}
+        run: |
+          failed=0
+          cargo run --locked -p xtask -- check-engine-floors --strict || failed=1
+          cargo run --locked -p xtask -- check-advisory-exceptions --strict || failed=1
+          exit "$failed"
+      - name: Check temporary app and require light and dark pairs
+        if: matrix.check == 'pictures'
+        run: scripts/check-app.sh
+      - name: Measure release shell and require zero idle redraws
+        if: matrix.check == 'performance'
+        run: scripts/perf-report.sh
+      - name: Preserve reports and pictures even after failure
+        if: ${{ !cancelled() && matrix.check != 'tests' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.check }}-${{ matrix.os }}-${{ needs.revision.outputs.sha }}
+          path: |
+            evidence/checks/*/*.png
+            evidence/checks/*/result.md
+            evidence/perf/*.md
+          if-no-files-found: error
+          retention-days: 14
+
   blocker-fuzz:
+    needs: revision
     name: Blocker fuzz smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -27,6 +119,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.revision.outputs.sha }}
           persist-credentials: false
       - run: rustup toolchain install nightly-2026-07-20 --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -68,12 +161,14 @@ jobs:
           retention-days: 7
 
   blocker-security-fork:
+    needs: revision
     name: Blocker security fork
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.revision.outputs.sha }}
           persist-credentials: false
       - run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -91,6 +186,7 @@ jobs:
       - run: cargo xtask check-blocker-security-fork
 
   extended:
+    needs: revision
     name: Extended (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -101,6 +197,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.revision.outputs.sha }}
           persist-credentials: false
       - run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -199,12 +296,14 @@ jobs:
             --bin windows-agentic-semantic-probe
 
   coverage:
+    needs: revision
     name: Coverage
     runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.revision.outputs.sha }}
           persist-credentials: false
       - run: rustup toolchain install --profile minimal --component llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

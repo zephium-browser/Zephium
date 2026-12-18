@@ -248,7 +248,7 @@ knowledge_base:
       - CONTRIBUTING.md
       - docs/architecture.md
       - docs/security-model.md
-      - docs/frontend.md
+      - docs/design.md
       - docs/product-system.md
 
 issue_enrichment:

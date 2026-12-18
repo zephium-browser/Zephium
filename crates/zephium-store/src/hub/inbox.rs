@@ -45,10 +45,14 @@ pub(super) fn run(db: &Connection, call: Call) -> rusqlite::Result<Reply> {
             if draft.expires_at.is_some_and(|at| at <= now_ms()) {
                 return Ok(Reply::Error(ResourceError::Invalid));
             }
-            if let Some(task) = draft.task {
-                if !db.query_row("SELECT EXISTS(SELECT 1 FROM user_resources WHERE kind='task' AND id=?1)", [task.to_string()], |r| r.get(0))? {
-                    return Ok(Reply::Error(ResourceError::NotFound));
-                }
+            if let Some(task) = draft.task
+                && !db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM user_resources WHERE kind='task' AND id=?1)",
+                    [task.to_string()],
+                    |r| r.get(0),
+                )?
+            {
+                return Ok(Reply::Error(ResourceError::NotFound));
             }
             let body = json(&draft)?;
             let group = draft.group.as_ref().map(json).transpose()?;

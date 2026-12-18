@@ -55,12 +55,11 @@ fn memories(
                      ORDER BY coalesce(m.used_ms, m.created_ms) DESC, m.id DESC LIMIT ?3"
                 ))
                 .map_err(|_| WorkError::Unavailable)?;
-            let rows = stmt
-                .query_map(params![terms, work, limit], memory)
+
+            stmt.query_map(params![terms, work, limit], memory)
                 .map_err(|_| WorkError::Unavailable)?
                 .filter_map(|row| row.ok().flatten())
-                .collect();
-            rows
+                .collect()
         }
         None => {
             let mut stmt = conn
@@ -69,12 +68,11 @@ fn memories(
                      ORDER BY coalesce(m.used_ms, m.created_ms) DESC, m.id DESC LIMIT ?2"
                 ))
                 .map_err(|_| WorkError::Unavailable)?;
-            let rows = stmt
-                .query_map(params![work, limit], memory)
+
+            stmt.query_map(params![work, limit], memory)
                 .map_err(|_| WorkError::Unavailable)?
                 .filter_map(|row| row.ok().flatten())
-                .collect();
-            rows
+                .collect()
         }
     };
     Ok(rows)

@@ -137,18 +137,19 @@ impl Results {
             }
             if let (Some(was), Some(is)) =
                 (before.resources.footprint_mb, record.resources.footprint_mb)
+                && is > was * MAX_GROWTH
+                && is - was > MIN_GROWTH_MB
             {
-                if is > was * MAX_GROWTH && is - was > MIN_GROWTH_MB {
-                    found.push(format!(
-                        "{name}: memory {was:.0} MB -> {is:.0} MB (+{:.0}%)",
-                        (is / was - 1.0) * 100.0
-                    ));
-                }
+                found.push(format!(
+                    "{name}: memory {was:.0} MB -> {is:.0} MB (+{:.0}%)",
+                    (is / was - 1.0) * 100.0
+                ));
             }
-            if let (Some(was), Some(is)) = (before.resources.busy_ms, record.resources.busy_ms) {
-                if is > was * MAX_GROWTH && is - was > MIN_BUSY_GROWTH_MS {
-                    found.push(format!("{name}: page busy {was:.0} ms -> {is:.0} ms"));
-                }
+            if let (Some(was), Some(is)) = (before.resources.busy_ms, record.resources.busy_ms)
+                && is > was * MAX_GROWTH
+                && is - was > MIN_BUSY_GROWTH_MS
+            {
+                found.push(format!("{name}: page busy {was:.0} ms -> {is:.0} ms"));
             }
             if let (Some(was), Some(is)) = (before.resources.frames_ms, record.resources.frames_ms)
             {

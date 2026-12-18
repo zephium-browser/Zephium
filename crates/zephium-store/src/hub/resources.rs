@@ -525,10 +525,9 @@ pub(super) fn mutate_before_commit(
     // one-time move and never written again.
     if let ResourceIntent::Create { draft } | ResourceIntent::Replace { draft, .. } =
         &command.intent
+        && draft.kind() == ResourceKind::Note
     {
-        if draft.kind() == ResourceKind::Note {
-            return Ok(error(ResourceError::Invalid));
-        }
+        return Ok(error(ResourceError::Invalid));
     }
     let retained_receipt = matches!(&command.intent, ResourceIntent::Create { .. });
     let encoded = serde_json::to_vec(&command).map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -921,14 +920,14 @@ pub(super) fn save_record(
         ..
     } = &mut draft.content
     {
-        if let Some(project) = project {
-            if !tx.query_row(
+        if let Some(project) = project
+            && !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND area=?2 AND deleted=0)",
                 params![project.to_string(), area.map(|a| a.to_string())],
                 |r| r.get::<_, bool>(0),
-            )? {
-                return Ok(Err(ResourceError::NotFound));
-            }
+            )?
+        {
+            return Ok(Err(ResourceError::NotFound));
         }
         details.completed_at = if *status == TaskState::Done {
             match get(tx, &id)?.map(|record| record.draft.content) {
@@ -975,19 +974,17 @@ pub(super) fn save_record(
     if retained + body.len() as i64 > RESOURCE_BYTE_BUDGET {
         return Ok(Err(ResourceError::Capacity));
     }
-    if revision > 1 {
-        if let ResourceContent::Object { object } = &draft.content {
-            let record = get(tx, &id)?.ok_or(rusqlite::Error::InvalidQuery)?;
-            let ResourceContent::Object { object: previous } = record.draft.content else {
-                return Ok(Err(ResourceError::Conflict));
-            };
-            let retained = object.data.record_media_references();
-            for media in previous.data.record_media_references() {
-                if media.profile == profile && !retained.contains(&media) {
-                    super::work_document::desk_store::record_media_cleanup(
-                        tx, media.work, protected,
-                    )?;
-                }
+    if revision > 1
+        && let ResourceContent::Object { object } = &draft.content
+    {
+        let record = get(tx, &id)?.ok_or(rusqlite::Error::InvalidQuery)?;
+        let ResourceContent::Object { object: previous } = record.draft.content else {
+            return Ok(Err(ResourceError::Conflict));
+        };
+        let retained = object.data.record_media_references();
+        for media in previous.data.record_media_references() {
+            if media.profile == profile && !retained.contains(&media) {
+                super::work_document::desk_store::record_media_cleanup(tx, media.work, protected)?;
             }
         }
     }

@@ -201,7 +201,7 @@ const AGENTIC_DIAGNOSTIC_MODULES: [&str; 11] = [
     "windows_agentic_semantic_evidence_review.rs",
 ];
 const SHIPPING_ROOTS: [&str; 3] = [
-    "crates/zephium-native",
+    "crates/zephium-shell",
     "crates/zephium-host",
     "crates/zephium-app",
 ];
@@ -3841,9 +3841,8 @@ fn validate_windows_probe_resource_sampler(module: &str, source: &str) -> Result
     validate_agentic_no_invariant_panic_attribute(ENGINE_WINDOWS_PROBE_RESOURCES, source)?;
     validate_agentic_no_direct_logging_calls(ENGINE_WINDOWS_PROBE_RESOURCES, source)?;
     let module = compact(module);
-    for required in [
-        "#[cfg(any(feature=\"native-agentic-input-probe\",feature=\"native-agentic-semantic-probe\"))]modagentic_probe_resources;",
-    ] {
+    {
+        let required = "#[cfg(any(feature=\"native-agentic-input-probe\",feature=\"native-agentic-semantic-probe\"))]modagentic_probe_resources;";
         if !module.contains(required) {
             return Err(format!(
                 "Windows probe resource sampler escaped its diagnostic feature gate {required}"
@@ -5806,9 +5805,8 @@ fn validate_provider_billing_contract(
     }
 
     let anthropic = compact(anthropic);
-    for required in [
-        "AgentProviderResponseIdentity::try_attested(&self.config,event.message.model,event.message.usage.service_tier,Some(event.message.usage.inference_geo),)",
-    ] {
+    {
+        let required = "AgentProviderResponseIdentity::try_attested(&self.config,event.message.model,event.message.usage.service_tier,Some(event.message.usage.inference_geo),)";
         if !anthropic.contains(required) {
             return Err(format!(
                 "Anthropic decoder lost catalog-bound response attestation {required}"
@@ -8187,7 +8185,8 @@ fn validate_provider_input_evidence_contract(
             ));
         }
     }
-    for forbidden in ["ZDIFF1"] {
+    {
+        let forbidden = "ZDIFF1";
         if request.contains(forbidden) {
             return Err(format!(
                 "provider diff request regained standalone or remote-count authority {forbidden}"
@@ -9496,8 +9495,8 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
         .map(|package| (package.name.as_str(), package.id.as_str()))
         .collect::<BTreeMap<_, _>>();
     let desktop = package_names
-        .get("zephium-native")
-        .ok_or_else(|| "cargo metadata is missing zephium-native".to_owned())?;
+        .get("zephium-shell")
+        .ok_or_else(|| "cargo metadata is missing zephium-shell".to_owned())?;
     let agentic = package_names
         .get("zephium-agentic")
         .ok_or_else(|| "cargo metadata is missing zephium-agentic".to_owned())?;
@@ -9559,7 +9558,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
                     .any(|feature| !admitted.contains(&feature.as_str()))
             {
                 return Err(
-                    "ordinary zephium-native Work product graph activates an unreviewed agentic feature"
+                    "ordinary zephium-shell Work product graph activates an unreviewed agentic feature"
                         .to_owned(),
                 );
             }
@@ -9574,7 +9573,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
                 })
             {
                 return Err(
-                    "ordinary zephium-native Work product graph activates a native agentic probe"
+                    "ordinary zephium-shell Work product graph activates a native agentic probe"
                         .to_owned(),
                 );
             }
@@ -9583,7 +9582,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
         }
         if package == *provider_transport {
             return Err(
-                "ordinary zephium-native release graph links the dormant agent provider transport"
+                "ordinary zephium-shell release graph links the dormant agent provider transport"
                     .to_owned(),
             );
         }
@@ -9595,7 +9594,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
                     .any(|feature| feature == "agentic-browser")
             {
                 return Err(
-                    "ordinary zephium-native release graph activates the dormant agent lifecycle"
+                    "ordinary zephium-shell release graph activates the dormant agent lifecycle"
                         .to_owned(),
                 );
             }
@@ -9605,7 +9604,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
                 })
             {
                 return Err(
-                    "ordinary zephium-native release graph activates an opt-in agentic runtime"
+                    "ordinary zephium-shell release graph activates an opt-in agentic runtime"
                         .to_owned(),
                 );
             }
@@ -9616,7 +9615,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
                     .any(|feature| feature == "native-agentic-input-probe")
             {
                 return Err(
-                    "ordinary zephium-native release graph activates native agentic input probe"
+                    "ordinary zephium-shell release graph activates native agentic input probe"
                         .to_owned(),
                 );
             }
@@ -9627,7 +9626,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
                     .any(|feature| feature == "native-agentic-semantic-probe")
             {
                 return Err(
-                    "ordinary zephium-native release graph activates native agentic semantic probe"
+                    "ordinary zephium-shell release graph activates native agentic semantic probe"
                         .to_owned(),
                 );
             }
@@ -9638,7 +9637,7 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
                     .any(|feature| feature == "agentic-browser")
             {
                 return Err(
-                    "ordinary zephium-native release graph activates the unwired native agent-context adapter"
+                    "ordinary zephium-shell release graph activates the unwired native agent-context adapter"
                         .to_owned(),
                 );
             }
@@ -10521,7 +10520,7 @@ mod tests {
             packages: vec![
                 CargoPackage {
                     id: "desktop".to_owned(),
-                    name: "zephium-native".to_owned(),
+                    name: "zephium-shell".to_owned(),
                 },
                 CargoPackage {
                     id: "engine".to_owned(),

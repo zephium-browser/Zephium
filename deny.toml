@@ -32,6 +32,23 @@ allow = [
     "CDLA-Permissive-2.0",
 ]
 
+# gpui-component enumerates highlighter languages with this required dependency.
+# 0BSD permits redistribution without conditions. Keep the text in the notices.
+[[licenses.exceptions]]
+crate = "enum-iterator@2.3.0"
+allow = ["0BSD"]
+
+[[licenses.exceptions]]
+crate = "enum-iterator-derive@1.5.0"
+allow = ["0BSD"]
+
+# gpui-component requires notify, whose polling backend hashes file content.
+# Boost permits object-code distribution. Retain copyright and licence in
+# source copies and include the crate's LICENSE in our binary notices too.
+[[licenses.exceptions]]
+crate = "xxhash-rust@0.8.21"
+allow = ["BSL-1.0"]
+
 [[licenses.clarify]]
 crate = "ring"
 expression = "MIT AND ISC AND OpenSSL"

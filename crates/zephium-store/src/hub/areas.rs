@@ -95,10 +95,10 @@ impl Hub {
             .profile_conn(profile)
             .and_then(|db| run(db, call))
             .unwrap_or_else(|e| Reply::Error(sql_error(e)));
-        if let Reply::Automation(response) = &mut reply {
-            if let zephium_core::automations::port::Response::Clocks(clocks) = response.as_mut() {
-                clocks.retain(|c| self.session_scopes.contains(&(profile, c.area)));
-            }
+        if let Reply::Automation(response) = &mut reply
+            && let zephium_core::automations::port::Response::Clocks(clocks) = response.as_mut()
+        {
+            clocks.retain(|c| self.session_scopes.contains(&(profile, c.area)));
         }
         reply
     }

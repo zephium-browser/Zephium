@@ -547,10 +547,10 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
                 Ok(id) => id,
                 Err(refused) => return Ok(Err(refused)),
             };
-            if let Some(index) = index {
-                if let Err(refused) = relocate(&tx, id, parent, index, false)? {
-                    return Ok(Err(refused));
-                }
+            if let Some(index) = index
+                && let Err(refused) = relocate(&tx, id, parent, index, false)?
+            {
+                return Ok(Err(refused));
             }
             let created = entry(&tx, id)?;
             tx.commit()?;
