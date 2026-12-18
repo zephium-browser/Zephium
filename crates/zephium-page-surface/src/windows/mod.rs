@@ -64,25 +64,28 @@ struct Binding {
     exited: Option<i64>,
 }
 
+// The page's visual lives on the portal's own device: DirectComposition only
+// parents visuals of one device. Its geometry is committed with GPUI's frame,
+// which moves the page's cutout in the same commit.
 struct Target {
     parent: IDCompositionVisual,
-    device: IDCompositionDevice2,
-    child: IDCompositionVisual2,
+    device: IDCompositionDevice,
+    child: IDCompositionVisual,
     clip: IDCompositionRectangleClip,
 }
 
 impl Target {
     fn new(handle: Box<dyn std::any::Any>) -> Result<Self> {
-        let handle = handle
-            .downcast::<gpui_windows_core::IUnknown>()
+        let [visual, device] = *handle
+            .downcast::<[gpui_windows_core::IUnknown; 2]>()
             .map_err(|_| anyhow::anyhow!("missing DirectComposition portal"))?;
         // GPUI uses windows-core 0.62, Wry 0.61. Transfer exactly one owned
-        // COM reference at the IUnknown ABI boundary.
-        let ptr = gpui_windows_core::Interface::into_raw(*handle);
+        // COM reference each at the IUnknown ABI boundary.
         unsafe {
-            let parent: IUnknown = IUnknown::from_raw(ptr);
-            let parent = parent.cast::<IDCompositionVisual>()?;
-            let device: IDCompositionDevice2 = DCompositionCreateDevice2(None)?;
+            let parent = IUnknown::from_raw(gpui_windows_core::Interface::into_raw(visual))
+                .cast::<IDCompositionVisual>()?;
+            let device = IUnknown::from_raw(gpui_windows_core::Interface::into_raw(device))
+                .cast::<IDCompositionDevice>()?;
             let child = device.CreateVisual()?;
             let clip = device.CreateRectangleClip()?;
             child.SetClip(&clip)?;
@@ -119,7 +122,6 @@ impl Target {
             self.clip.SetBottomLeftRadiusY2(radius)?;
             self.clip.SetBottomRightRadiusX2(radius)?;
             self.clip.SetBottomRightRadiusY2(radius)?;
-            self.device.Commit()?;
         }
         Ok(())
     }
@@ -182,10 +184,17 @@ impl Page {
         environment: &ICoreWebView2Environment,
         controller: &ICoreWebView2Controller,
     ) -> Result<()> {
-        let visual = controller.cast::<ICoreWebView2CompositionController>()?;
-        let environment = environment.cast::<ICoreWebView2Environment3>()?;
-        let controller = controller.cast::<ICoreWebView2Controller3>()?;
-        let target = Target::new(self.portal.platform_surface()?.platform_handle()?)?;
+        let visual = controller
+            .cast::<ICoreWebView2CompositionController>()
+            .context("composition controller")?;
+        let environment = environment
+            .cast::<ICoreWebView2Environment3>()
+            .context("environment")?;
+        let controller = controller
+            .cast::<ICoreWebView2Controller3>()
+            .context("controller")?;
+        let target = Target::new(self.portal.platform_surface()?.platform_handle()?)
+            .context("composition target")?;
         let provider = unsafe {
             let mut parent = HWND::default();
             controller.ParentWindow(&mut parent)?;
@@ -193,16 +202,19 @@ impl Page {
             controller.SetShouldDetectMonitorScaleChanges(false)?;
             controller.SetBoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS)?;
             visual
-                .cast::<ICoreWebView2CompositionController2>()?
-                .AutomationProvider()?
-                .cast()?
+                .cast::<ICoreWebView2CompositionController2>()
+                .context("automation controller")?
+                .AutomationProvider()
+                .context("automation provider")?
+                .cast()
+                .context("automation element")?
         };
         let mut binding = Binding {
             controller,
             environment,
             visual,
             provider,
-            accessibility: accessibility::Bridge::new(self.hwnd)?,
+            accessibility: accessibility::Bridge::new(self.hwnd).context("accessibility")?,
             target: RefCell::new(target),
             cursor: None,
             focus: None,
@@ -273,6 +285,9 @@ impl Page {
         self.binding.replace(Some(Rc::new(binding)));
         if let Some((placement, dpi)) = self.geometry.get() {
             self.configure(placement, dpi)?;
+            if let Some(binding) = self.binding() {
+                unsafe { binding.target.try_borrow()?.device.Commit()? };
+            }
         }
         Ok(())
     }
@@ -587,7 +602,8 @@ impl zephium_engine::WebView2CompositionHost for Page {
         if self.binding().is_some() {
             return Err(windows::Win32::Foundation::E_UNEXPECTED.into());
         }
-        if self.bind(env, controller).is_err() {
+        if let Err(error) = self.bind(env, controller) {
+            eprintln!("page-surface: cannot bind the page: {error:#}");
             self.detach();
             return Err(windows::Win32::Foundation::E_FAIL.into());
         }

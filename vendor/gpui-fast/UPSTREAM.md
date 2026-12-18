@@ -40,6 +40,11 @@ paint order decides what covers a page on both platforms.
 - Native surface geometry is committed after the frame's presents instead of
   from `set_bounds` during prepaint, so a page and its cutout move together.
 
+- A portal's `platform_handle` returns `[IUnknown; 2]`, its visual and the
+  `IDCompositionDevice` that owns it, instead of the visual alone.
+  DirectComposition only parents visuals of one device, so a page's visual has
+  to be made on the portal's.
+
 macOS and the Metal renderer are untouched; nothing on macOS calls the new
 hook.
 

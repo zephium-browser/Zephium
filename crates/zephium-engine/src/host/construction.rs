@@ -2262,6 +2262,9 @@ impl EngineHost {
         };
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         let built = builder.build_as_child(&self.parent);
+        if let Err(error) = &built {
+            eprintln!("engine: native view build failed: {error}");
+        }
 
         #[cfg(target_os = "windows")]
         let captured_process = {

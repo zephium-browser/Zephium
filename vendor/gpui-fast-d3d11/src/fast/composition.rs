@@ -620,8 +620,15 @@ impl PlatformSurfaceAttachment for Portal {
         Ok(())
     }
 
+    /// `[IUnknown; 2]`: the portal's `IDCompositionVisual` and the
+    /// `IDCompositionDevice` that owns it. DirectComposition only parents
+    /// visuals of one device, so content placed in the portal is made on it.
     fn platform_handle(&self) -> Result<Box<dyn Any>> {
-        Ok(Box::new(self.state.borrow().visual.cast::<IUnknown>()?))
+        let state = self.state.borrow();
+        Ok(Box::new([
+            state.visual.cast::<IUnknown>()?,
+            state.comp_device.cast::<IUnknown>()?,
+        ]))
     }
 }
 
