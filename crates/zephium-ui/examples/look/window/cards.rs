@@ -11,30 +11,51 @@ use gpui::{
 use super::pages::Page;
 use super::pictures::{page_height, Pictures, CARD, FILE, PRODUCT, SMALL, THUMB};
 use crate::controls::{
-    Badge, Button, ButtonKind, ButtonSize, Chip, RunMark, RunState, Tone, Typed as _,
+    Badge, Button, ButtonKind, ButtonSize, Chip, Handler, RunMark, RunState, Tone, Typed as _,
 };
 use crate::glyph::{Glyph, Sign};
 use crate::material::{edge_layer, Edge, Lit, Reach, Relief};
 use crate::motion;
-use crate::tokens::{light, line, radius, size, space, text, ActiveLook as _, Depth, Look};
+use crate::tokens::{
+    light, line, motion as time, radius, size, space, text, ActiveLook as _, Depth, Look,
+};
 
 /// The room between a page's picture and its card's edge.
 const FRAME: Pixels = space::S4;
 const HEAD: Pixels = size::CONTROL_M;
 
-fn piece(width: Pixels, look: &Look) -> Div {
+/// What the hand does with a card.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hold {
+    /// 0 while it lies on the canvas, 1 in the hand.
+    pub lift: f32,
+    /// The pointer is on it.
+    pub over: bool,
+    pub chosen: bool,
+}
+
+/// A card's body.
+fn piece(width: Pixels, hold: Hold, look: &Look) -> Div {
+    let lift = hold.lift;
     div()
         .flex()
         .flex_col()
         .flex_none()
         .w(width)
+        .relative()
+        .top(px(-time::LIFT_BY * lift))
         .bg(look.tone.raised)
-        .shadow(look.shadow(Depth::Card))
+        .shadow(look.lifted(lift))
         .rounded(radius::CARD)
 }
 
-fn close(card: Div, look: &Look) -> Div {
-    card.lit(radius::CARD, look.edge(Relief::Raised, Reach::Panel))
+fn close(card: Div, hold: Hold, look: &Look) -> Div {
+    let held = 1. + (look.edge.hover_gain - 1.) * hold.lift;
+    let over = if hold.over { look.edge.hover_gain } else { 1. };
+    let edge = look.edge(Relief::Raised, Reach::Panel).gain(held.max(over));
+    card.lit(radius::CARD, edge).when(hold.chosen, |el| {
+        el.child(crate::material::focus_ring(radius::CARD, look))
+    })
 }
 
 /// A picture that keeps a thin inner line, so a white page ends somewhere on
@@ -56,6 +77,7 @@ pub struct PageCard {
     pub page: Page,
     pub width: Pixels,
     pub pictures: Pictures,
+    pub hold: Hold,
 }
 
 impl PageCard {
@@ -70,7 +92,7 @@ impl RenderOnce for PageCard {
         let inner = radius::inner(radius::CARD, FRAME);
         let width = self.width - FRAME * 2.;
         close(
-            piece(self.width, &look)
+            piece(self.width, self.hold, &look)
                 .child(
                     div()
                         .flex()
@@ -100,6 +122,7 @@ impl RenderOnce for PageCard {
                     inner,
                     &look,
                 ))),
+            self.hold,
             &look,
         )
     }
@@ -111,6 +134,7 @@ pub struct Group {
     pub name: SharedString,
     pub pages: Vec<Page>,
     pub pictures: Pictures,
+    pub hold: Hold,
 }
 
 impl Group {
@@ -148,6 +172,7 @@ impl RenderOnce for Group {
                         page,
                         width: SMALL,
                         pictures: self.pictures.clone(),
+                        hold: self.hold,
                     })),
             )
     }
@@ -159,13 +184,13 @@ pub struct NoteCard {
     pub title: SharedString,
     pub lines: Vec<SharedString>,
     pub width: Pixels,
-    pub chosen: bool,
+    pub hold: Hold,
 }
 
 impl RenderOnce for NoteCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        let card = piece(self.width, &look)
+        let card = piece(self.width, self.hold, &look)
             .px(space::S16)
             .pt(space::S12 + space::S2)
             .pb(space::S16)
@@ -182,9 +207,7 @@ impl RenderOnce for NoteCard {
                     .text_color(look.ink.secondary)
                     .child(line)
             }));
-        close(card, &look).when(self.chosen, |el| {
-            el.child(crate::material::focus_ring(radius::CARD, &look))
-        })
+        close(card, self.hold, &look)
     }
 }
 
@@ -192,6 +215,7 @@ impl RenderOnce for NoteCard {
 #[derive(IntoElement)]
 pub struct FileCard {
     pub pictures: Pictures,
+    pub hold: Hold,
 }
 
 impl RenderOnce for FileCard {
@@ -199,7 +223,7 @@ impl RenderOnce for FileCard {
         let look = cx.look();
         let w = FILE;
         close(
-            piece(CARD, &look)
+            piece(CARD, self.hold, &look)
                 .flex_row()
                 .items_center()
                 .gap(space::S12)
@@ -228,6 +252,7 @@ impl RenderOnce for FileCard {
                                 .child("PDF, 2 pages"),
                         ),
                 ),
+            self.hold,
             &look,
         )
     }
@@ -238,7 +263,12 @@ impl RenderOnce for FileCard {
 #[derive(IntoElement)]
 pub struct AgentCard {
     pub pictures: Pictures,
-    pub seconds: f32,
+    pub run: RunState,
+    /// How long it has worked.
+    pub time: SharedString,
+    /// Stops it, or sets it going again.
+    pub turn: Option<Handler>,
+    pub hold: Hold,
 }
 
 impl RenderOnce for AgentCard {
@@ -257,11 +287,7 @@ impl RenderOnce for AgentCard {
                 } else {
                     look.ink.primary
                 })
-                .child(RunMark::new(if done {
-                    RunState::Done
-                } else {
-                    RunState::Working(self.seconds)
-                }))
+                .child(RunMark::new(if done { RunState::Done } else { self.run }))
                 .child(div().flex_1().child(words))
                 .child(div().text_color(look.ink.tertiary).child(site))
         };
@@ -296,21 +322,22 @@ impl RenderOnce for AgentCard {
                     .rounded(inner)
                     .shadow(look.shadow(Depth::Card))
                     .child(
-                        pane(self.pictures.page(Page::Review, front), front, inner, &look).child(
-                            edge_layer(
-                                inner,
-                                Edge::travelling(
-                                    look.accent.solid,
-                                    light::AROUND,
-                                    line::FOCUS,
-                                    motion::turning(self.seconds),
-                                ),
-                            ),
-                        ),
+                        pane(self.pictures.page(Page::Review, front), front, inner, &look)
+                            .when_some(self.run.seconds(), |el, seconds| {
+                                el.child(edge_layer(
+                                    inner,
+                                    Edge::travelling(
+                                        look.accent.solid,
+                                        light::AROUND,
+                                        line::FOCUS,
+                                        motion::turning(seconds),
+                                    ),
+                                ))
+                            }),
                     ),
             );
         close(
-            piece(CARD, &look)
+            piece(CARD, self.hold, &look)
                 .pt(space::S12)
                 .pb(space::S8)
                 .child(
@@ -323,12 +350,13 @@ impl RenderOnce for AgentCard {
                                 .text_color(look.ink.primary)
                                 .child("Checking prices"),
                         )
-                        .child(
-                            div()
-                                .step(text::SMALL)
-                                .text_color(look.ink.tertiary)
-                                .child("Reading 3 of 6 pages"),
-                        ),
+                        .child(div().step(text::SMALL).text_color(look.ink.tertiary).child(
+                            if self.run.seconds().is_some() {
+                                "Reading 3 of 6 pages"
+                            } else {
+                                "Stopped at 3 of 6 pages"
+                            },
+                        )),
                 )
                 .child(pages)
                 .child(
@@ -348,14 +376,27 @@ impl RenderOnce for AgentCard {
                         .pr(space::S8)
                         .step(text::SMALL)
                         .text_color(look.ink.tertiary)
-                        .child("0:42")
+                        .child(self.time)
                         .child(div().flex_1())
                         .child(
-                            Button::new("stop-agent", "Stop")
-                                .size(ButtonSize::Small)
-                                .kind(ButtonKind::Normal),
+                            Button::new(
+                                "turn-agent",
+                                if self.run.seconds().is_some() {
+                                    "Stop"
+                                } else {
+                                    "Go on"
+                                },
+                            )
+                            .size(ButtonSize::Small)
+                            .kind(ButtonKind::Normal)
+                            .on_press(move |window, cx| {
+                                if let Some(turn) = &self.turn {
+                                    turn(window, cx);
+                                }
+                            }),
                         ),
                 ),
+            self.hold,
             &look,
         )
     }
@@ -424,6 +465,7 @@ const COLUMNS: [(&str, Pixels); 4] = [
 pub struct AnswerCard {
     pub pictures: Pictures,
     pub width: Pixels,
+    pub hold: Hold,
 }
 
 impl RenderOnce for AnswerCard {
@@ -517,7 +559,7 @@ impl RenderOnce for AnswerCard {
             )
         };
         close(
-            piece(self.width, &look)
+            piece(self.width, self.hold, &look)
                 .pt(space::S24 - space::S4)
                 .pb(space::S16)
                 .child(
@@ -562,6 +604,7 @@ impl RenderOnce for AnswerCard {
                         .child(Button::icon("answer-share", Sign::Share, "Share"))
                         .child(Button::icon("answer-more", Sign::More, "More")),
                 ),
+            self.hold,
             &look,
         )
     }

@@ -370,6 +370,23 @@ impl Look {
         }
     }
 
+    /// The shadow under a card on its way from lying on the canvas, at 0, to
+    /// being held, at 1.
+    pub fn lifted(&self, part: f32) -> Vec<BoxShadow> {
+        let faded = |depth: Depth, by: f32| {
+            self.shadow(depth).into_iter().map(move |mut shadow| {
+                shadow.color = shadow.color.opacity(by);
+                shadow
+            })
+        };
+        if part <= 0. {
+            return self.shadow(Depth::Card);
+        }
+        faded(Depth::Card, 1. - part)
+            .chain(faded(Depth::Overlay, part))
+            .collect()
+    }
+
     /// The shadow a thing casts. It falls away from the light, so every
     /// shadow leans to the same side as every lit edge.
     pub fn shadow(&self, depth: Depth) -> Vec<BoxShadow> {
@@ -528,6 +545,8 @@ pub mod size {
     /// A row of a table, which carries a picture.
     pub const TABLE_ROW: Pixels = px(44.);
     pub const MENU_ROW: Pixels = px(30.);
+    /// Between a menu's edge and its rows.
+    pub const MENU_PAD: Pixels = px(5.);
     pub const INDENT: Pixels = px(18.);
 
     /// The room at a button's end: beside an icon, then beside words, which
@@ -557,12 +576,18 @@ pub mod size {
     /// the same line as the middle of the closed field.
     pub const SIDEBAR_TOP: Pixels = px(56.);
     pub const WINDOW_BUTTON: Pixels = px(12.);
+    /// The room all three take, with the space after them.
+    pub const WINDOW_BUTTONS: Pixels = px(68.);
     /// The rim of material around the canvas.
     pub const RIM: Pixels = px(8.);
     pub const FIELD_CLOSED: Pixels = px(440.);
     pub const FIELD_OPEN: Pixels = px(640.);
     pub const FIELD_BAR: Pixels = px(40.);
     pub const GRID: Pixels = px(24.);
+    /// How far the pointer goes before it carries a card.
+    pub const DRAG: Pixels = px(3.);
+    /// How much of the cards stays in sight however far the canvas is moved.
+    pub const KEPT: Pixels = px(120.);
 }
 
 /// Lines.
@@ -595,11 +620,26 @@ pub mod motion {
     /// The field and panes.
     pub const OPEN: Duration = Duration::from_millis(260);
     pub const CLOSE: Duration = Duration::from_millis(200);
+    /// A menu, which opens and closes many times an hour.
+    pub const MENU_OPEN: Duration = Duration::from_millis(170);
+    pub const MENU_CLOSE: Duration = Duration::from_millis(120);
+    /// How large a menu is when it leaves its button, as a part of itself.
+    pub const MENU_FROM: (f32, f32) = (0.88, 0.5);
+    /// The part of its opening by which a menu is whole to the eye.
+    pub const SEEN_BY: f32 = 0.4;
+    /// Rows that fold away.
+    pub const FOLD: Duration = Duration::from_millis(220);
+    /// A card, lifted and put down.
+    pub const LIFT: Duration = Duration::from_millis(170);
+    /// How far it rises, in points.
+    pub const LIFT_BY: f32 = 2.;
     /// The field's width runs ahead of its height by this much.
     pub const WIDTH_AHEAD: f32 = 0.8;
     /// The part of the opening by which the typed words have taken the place
     /// of the hint.
     pub const WORDS_BY: f32 = 0.4;
+    /// How far the hint and the typed words roll past each other, in points.
+    pub const ROLL: f32 = 17.;
     /// The part of the opening after which rows begin to show.
     pub const ROWS_FROM: f32 = 0.35;
     /// How far apart neighbouring rows arrive, as a part of the opening.

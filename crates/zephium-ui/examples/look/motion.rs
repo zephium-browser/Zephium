@@ -115,6 +115,15 @@ impl Slab {
         self.right.aim(r, second, reduce);
     }
 
+    pub fn moving(&self) -> bool {
+        self.left.moving() || self.right.moving()
+    }
+
+    /// Is there at once, for a move the pointer has made already.
+    pub fn jump(&mut self, left: Pixels, width: Pixels) {
+        *self = Self::at(left, width);
+    }
+
     pub fn step(&mut self, now: Instant) -> bool {
         let left = self.left.step(now);
         self.right.step(now) || left
@@ -132,6 +141,71 @@ impl Slab {
     pub fn lean(&self) -> f32 {
         let speed = (self.left.velocity() + self.right.velocity()) / 2.;
         (speed * light::LEAN_PER_SPEED).clamp(-light::LEAN_MAX, light::LEAN_MAX)
+    }
+}
+
+/// How far something that opens is open, and where it is going.
+#[derive(Clone, Copy, Debug)]
+pub struct Opening {
+    spring: Spring,
+    open: Duration,
+    close: Duration,
+}
+
+impl Opening {
+    /// The spring counts in steps far finer than can be seen.
+    const WHOLE: f32 = 1000.;
+
+    pub fn new(open: Duration, close: Duration) -> Self {
+        Self {
+            spring: Spring::at(0., open),
+            open,
+            close,
+        }
+    }
+    pub fn field() -> Self {
+        Self::new(motion::OPEN, motion::CLOSE)
+    }
+    pub fn menu() -> Self {
+        Self::new(motion::MENU_OPEN, motion::MENU_CLOSE)
+    }
+    pub fn fold() -> Self {
+        Self::new(motion::FOLD, motion::FOLD)
+    }
+    pub fn sidebar() -> Self {
+        Self::new(motion::OPEN, motion::CLOSE)
+    }
+    /// Something that goes away for good.
+    pub fn leaving() -> Self {
+        Self::new(motion::MENU_CLOSE, motion::MENU_CLOSE)
+    }
+    pub fn lift() -> Self {
+        Self::new(motion::LIFT, motion::LIFT)
+    }
+    /// Already open.
+    pub fn opened(mut self) -> Self {
+        self.spring = Spring::at(Self::WHOLE, self.open);
+        self
+    }
+    pub fn turn(&mut self, open: bool, reduce: bool) {
+        let (target, response) = if open {
+            (Self::WHOLE, self.open)
+        } else {
+            (0., self.close)
+        };
+        self.spring.aim(target, response, reduce);
+    }
+    /// It is open, or on its way there.
+    pub fn heads_open(&self) -> bool {
+        self.spring.target() > 0.
+    }
+    /// Moves on to `now` and says whether another frame is needed.
+    pub fn step(&mut self, now: Instant) -> bool {
+        self.spring.step(now)
+    }
+    /// From 0 to 1.
+    pub fn part(&self) -> f32 {
+        (self.spring.value() / Self::WHOLE).clamp(0., 1.)
     }
 }
 

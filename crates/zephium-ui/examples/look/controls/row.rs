@@ -2,14 +2,16 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
+use super::slip::Place;
 use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{focus_ring, Lit, Reach, Relief};
-use crate::tokens::{radius, size, space, text, ActiveLook, DISABLED};
+use crate::motion::{arrival, Opening};
+use crate::tokens::{radius, size, space, text, ActiveLook, Look, DISABLED};
 
 /// The thin line that ties a group's rows together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +37,8 @@ pub struct TabRow {
     guide: Guide,
     strong: bool,
     actions: Vec<AnyElement>,
+    /// The list slides one slip under its rows, and this is where to tell it.
+    place: Option<(Place, usize)>,
     held: Held,
     press: Option<Handler>,
 }
@@ -56,6 +60,7 @@ impl TabRow {
             guide: Guide::None,
             strong: false,
             actions: Vec::new(),
+            place: None,
             held: Held::default(),
             press: None,
         }
@@ -101,9 +106,23 @@ impl TabRow {
         self.actions.push(action.into_any_element());
         self
     }
+    pub fn place(mut self, place: &Place, row: usize) -> Self {
+        self.place = Some((place.clone(), row));
+        self
+    }
     pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.press = Some(Rc::new(press));
         self
+    }
+}
+
+/// What a row lies on: nothing, a breath of tone under the pointer, or a slip.
+fn ground(slip: bool, chosen: bool, pointer: Pointer, look: &Look) -> Hsla {
+    match (chosen, pointer) {
+        (_, Pointer::Down) => look.fill.pressed,
+        (true, _) if slip => look.fill.slip,
+        (false, Pointer::Over) => look.fill.chosen.opacity(0.6),
+        _ => gpui::transparent_black(),
     }
 }
 
@@ -118,12 +137,9 @@ impl RenderOnce for TabRow {
         } else {
             look.ink.secondary
         };
-        let tone = match (self.chosen, pointer) {
-            (_, Pointer::Down) => look.fill.pressed,
-            (true, _) => look.fill.slip,
-            (false, Pointer::Over) => look.fill.chosen.opacity(0.6),
-            _ => gpui::transparent_black(),
-        };
+        // A slip that slides is drawn by the list.
+        let slip = self.chosen && self.place.is_none();
+        let tone = ground(slip, self.chosen, pointer, &look);
         let indent = size::INDENT * self.depth as f32;
         let guide = self.guide == Guide::Through && self.depth > 0;
         let el = div()
@@ -143,9 +159,12 @@ impl RenderOnce for TabRow {
             .bg(tone)
             .step(if self.chosen { text::LABEL } else { text::BODY })
             .text_color(words)
-            .when(self.chosen, |el| {
+            .when(slip, |el| {
                 el.shadow(look.shadow(look.slip_depth()))
                     .lit(radius::GROOVE, look.edge(Relief::Raised, Reach::Panel))
+            })
+            .when_some(self.place.filter(|_| self.chosen), |el, (place, row)| {
+                el.child(place.here(row))
             })
             .when(self.held.disabled, |el| el.opacity(DISABLED))
             .when(guide, |el| {
@@ -217,6 +236,65 @@ impl RenderOnce for TabRow {
     }
 }
 
+/// Rows that fold away under the row that holds them.
+#[derive(IntoElement)]
+pub struct Fold {
+    id: ElementId,
+    open: bool,
+    /// The height of everything in it.
+    height: Pixels,
+    rows: Vec<AnyElement>,
+}
+
+impl Fold {
+    pub fn new(
+        id: impl Into<ElementId>,
+        open: bool,
+        height: Pixels,
+        rows: Vec<AnyElement>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            open,
+            height,
+            rows,
+        }
+    }
+}
+
+impl RenderOnce for Fold {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let open = self.open;
+        let reduce = cx.look().reduce_motion;
+        let state = window.use_keyed_state((self.id, "fold"), cx, |_, _| {
+            if open {
+                Opening::fold().opened()
+            } else {
+                Opening::fold()
+            }
+        });
+        let now = cx.background_executor().now();
+        let (part, moving) = state.update(cx, |opening, _| {
+            opening.turn(open, reduce);
+            let moving = opening.step(now);
+            (opening.part(), moving)
+        });
+        if moving {
+            window.request_animation_frame();
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .when(part < 1., |el| {
+                el.h(self.height * part)
+                    .overflow_hidden()
+                    .opacity(arrival(part, 0.))
+            })
+            .when(part > 0., |el| el.children(self.rows))
+    }
+}
+
 /// A row of a list: what it is, a few words about it, and what can be done.
 #[derive(IntoElement)]
 pub struct ListRow {
@@ -227,6 +305,8 @@ pub struct ListRow {
     end: Vec<AnyElement>,
     actions: Vec<AnyElement>,
     chosen: bool,
+    /// The list slides one slip under its rows, and this is where to tell it.
+    place: Option<(Place, usize)>,
     held: Held,
     press: Option<Handler>,
 }
@@ -243,6 +323,7 @@ impl ListRow {
             end: Vec::new(),
             actions: Vec::new(),
             chosen: false,
+            place: None,
             held: Held::default(),
             press: None,
         }
@@ -269,6 +350,10 @@ impl ListRow {
         self.chosen = chosen;
         self
     }
+    pub fn place(mut self, place: &Place, row: usize) -> Self {
+        self.place = Some((place.clone(), row));
+        self
+    }
     pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.press = Some(Rc::new(press));
         self
@@ -281,12 +366,9 @@ impl RenderOnce for ListRow {
         let touch = Touch::new(&self.id, self.held, window, cx);
         let pointer = touch.pointer(cx);
         let here = pointer != Pointer::Away || self.chosen || touch.shows_focus(window);
-        let tone = match (self.chosen, pointer) {
-            (_, Pointer::Down) => look.fill.pressed,
-            (true, _) => look.fill.slip,
-            (false, Pointer::Over) => look.fill.chosen.opacity(0.6),
-            _ => gpui::transparent_black(),
-        };
+        // A slip that slides is drawn by the list.
+        let slip = self.chosen && self.place.is_none();
+        let tone = ground(slip, self.chosen, pointer, &look);
         let el = div()
             .id(self.id)
             .role(Role::ListItem)
@@ -303,9 +385,12 @@ impl RenderOnce for ListRow {
             .bg(tone)
             .step(text::BODY)
             .text_color(look.ink.primary)
-            .when(self.chosen, |el| {
+            .when(slip, |el| {
                 el.shadow(look.shadow(look.slip_depth()))
                     .lit(radius::GROOVE, look.edge(Relief::Raised, Reach::Panel))
+            })
+            .when_some(self.place.filter(|_| self.chosen), |el, (place, row)| {
+                el.child(place.here(row))
             })
             .when(self.held.disabled, |el| el.opacity(DISABLED))
             .children(self.lead)

@@ -7,6 +7,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window,
 };
 
+use super::menu::Tooltip;
 use super::{held, Handler, Held, Pointer, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{focus_ring, Edge, Lit, Reach, Relief};
@@ -187,6 +188,8 @@ pub struct Button {
     kind: ButtonKind,
     size: ButtonSize,
     keys: Option<SharedString>,
+    /// The keys shown in its help, for a button without words.
+    help_keys: Option<SharedString>,
     on: bool,
     /// Seconds into its work, while it works.
     busy: Option<f32>,
@@ -206,6 +209,7 @@ impl Button {
             kind: ButtonKind::Normal,
             size: ButtonSize::Medium,
             keys: None,
+            help_keys: None,
             on: false,
             busy: None,
             held: Held::default(),
@@ -238,6 +242,10 @@ impl Button {
     }
     pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
         self.keys = Some(keys.into());
+        self
+    }
+    pub fn help_keys(mut self, keys: impl Into<SharedString>) -> Self {
+        self.help_keys = Some(keys.into());
         self
     }
     /// Held down, for a button that stays on.
@@ -306,7 +314,7 @@ impl RenderOnce for Button {
             .when_some(self.sign, |el, sign| {
                 el.child(Glyph::new(sign).size(self.size.icon()).color(paint.sign))
             })
-            .when(self.words, |el| el.child(self.name))
+            .when(self.words, |el| el.child(self.name.clone()))
             .when_some(self.keys, |el, keys| {
                 el.child(
                     div()
@@ -319,6 +327,13 @@ impl RenderOnce for Button {
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(round, &look))
             });
+        let help = (!self.words && !self.on).then(|| match self.help_keys {
+            Some(keys) => Tooltip::new(self.name).keys(keys),
+            None => Tooltip::new(self.name),
+        });
+        let el = el.when_some(help, |el, help| {
+            el.tooltip(move |_, cx| help.clone().view(cx))
+        });
         touch.wire(el, self.press.filter(|_| self.busy.is_none()))
     }
 }

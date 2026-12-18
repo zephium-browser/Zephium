@@ -4,15 +4,16 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, fill, img, point, px, relative, size as area, App, Bounds, Hsla, IntoElement,
-    ParentElement, Pixels, RenderImage, RenderOnce, SharedString, Styled, Window,
+    canvas, div, fill, img, point, px, relative, size as area, App, Background, Bounds, ElementId,
+    Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderImage, RenderOnce,
+    SharedString, Styled, Window,
 };
 
 use image::{Frame, RgbaImage};
 
-use super::{Pointer, Typed};
+use super::{Held, Pointer, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
-use crate::material::{Edge, Lit, Outline, Reach, Relief};
+use crate::material::{focus_ring, Edge, Lit, Outline, Reach, Relief};
 use crate::motion;
 use crate::tokens::{light, line, radius, size, space, text, ActiveLook, Look};
 
@@ -151,6 +152,13 @@ pub enum RunState {
 }
 
 impl RunState {
+    /// Seconds into its work, while it works.
+    pub fn seconds(self) -> Option<f32> {
+        match self {
+            Self::Working(seconds) => Some(seconds),
+            _ => None,
+        }
+    }
     pub fn word(self) -> &'static str {
         match self {
             Self::Starting => "Starting",
@@ -412,30 +420,32 @@ impl AppIcon {
 /// A site that belongs to you, as its own icon on a piece of the panel.
 #[derive(IntoElement)]
 pub struct AppTile {
+    id: ElementId,
     icon: AppIcon,
     width: Option<Pixels>,
     height: Pixels,
     icon_size: Pixels,
-    pointer: Pointer,
+    held: Held,
     open: bool,
     news: bool,
 }
 
 impl AppTile {
-    pub fn new(icon: AppIcon) -> Self {
+    pub fn pointer(mut self, pointer: Pointer) -> Self {
+        self.held.pointer = Some(pointer);
+        self
+    }
+    pub fn new(id: impl Into<ElementId>, icon: AppIcon) -> Self {
         Self {
+            id: id.into(),
             icon,
             width: None,
             height: size::CONTROL_L,
             icon_size: size::ICON_M,
-            pointer: Pointer::Away,
+            held: Held::default(),
             open: false,
             news: false,
         }
-    }
-    pub fn pointer(mut self, pointer: Pointer) -> Self {
-        self.pointer = pointer;
-        self
     }
     /// Takes the width it is given instead of being square.
     pub fn width(mut self, width: Pixels) -> Self {
@@ -455,16 +465,24 @@ impl AppTile {
 }
 
 impl RenderOnce for AppTile {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
+        let touch = Touch::new(&self.id, self.held, window, cx);
         let raised = look.edge(Relief::Raised, Reach::Control);
-        let (tone, edge) = match self.pointer {
-            Pointer::Away if self.open => (look.fill.hover, raised.gain(look.edge.hover_gain)),
-            Pointer::Away => (look.fill.rest, raised.gain(look.edge.panel_gain)),
-            Pointer::Over => (look.fill.hover, raised.gain(look.edge.hover_gain)),
-            Pointer::Down => (look.fill.pressed, look.edge(Relief::Sunken, Reach::Control)),
+        let (tone, edge): (Background, _) = match touch.pointer(cx) {
+            Pointer::Away if self.open => {
+                (look.fill.hover.into(), raised.gain(look.edge.hover_gain))
+            }
+            Pointer::Away => (look.fill.rest.into(), raised.gain(look.edge.panel_gain)),
+            Pointer::Over => (look.fill.hover.into(), raised.gain(look.edge.hover_gain)),
+            Pointer::Down => (
+                look.fill.pressed.into(),
+                look.edge(Relief::Sunken, Reach::Control),
+            ),
         };
-        div()
+        let el = div()
+            .id(self.id)
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -491,5 +509,9 @@ impl RenderOnce for AppTile {
                         .child(Dot(Tone::Accent)),
                 )
             })
+            .when(touch.shows_focus(window), |el| {
+                el.child(focus_ring(radius::GROOVE, &look))
+            });
+        touch.wire(el, None)
     }
 }

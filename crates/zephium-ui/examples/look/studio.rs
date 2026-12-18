@@ -41,17 +41,7 @@ impl Studio {
             gpui_platform::current_headless_renderer,
         );
         cx.update(gpui_component::init);
-        let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/kept-sites");
-        let apps = APPS
-            .iter()
-            .map(|name| {
-                let path = kept.join(format!("{name}.rgba"));
-                let bytes = std::fs::read(&path).with_context(|| path.display().to_string())?;
-                let side = ((bytes.len() / 4) as f32).sqrt() as u32;
-                let image = RgbaImage::from_raw(side, side, bytes).context("a square icon")?;
-                Ok(AppIcon::new(image))
-            })
-            .collect::<anyhow::Result<_>>()?;
+        let apps = kept_sites()?;
         Ok(Self { cx, dir, apps })
     }
 
@@ -61,7 +51,7 @@ impl Studio {
 
     /// Draws in `look` from here on.
     pub fn wear(&mut self, look: Look) {
-        self.cx.update(|cx| install(look, cx));
+        self.cx.update(|cx| wear(look, cx));
     }
 
     /// Draws a view once it has come to rest.
@@ -107,8 +97,22 @@ impl Studio {
     }
 }
 
+/// The icons of the sites kept in the sidebar.
+pub fn kept_sites() -> anyhow::Result<Vec<AppIcon>> {
+    let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/kept-sites");
+    APPS.iter()
+        .map(|name| {
+            let path = kept.join(format!("{name}.rgba"));
+            let bytes = std::fs::read(&path).with_context(|| path.display().to_string())?;
+            let side = ((bytes.len() / 4) as f32).sqrt() as u32;
+            let image = RgbaImage::from_raw(side, side, bytes).context("a square icon")?;
+            Ok(AppIcon::new(image))
+        })
+        .collect()
+}
+
 /// Sets the look and dresses the kit's text editing in it.
-fn install(look: Look, cx: &mut App) {
+pub fn wear(look: Look, cx: &mut App) {
     cx.set_global(look);
     let mode = if look.is_dark() {
         ThemeMode::Dark

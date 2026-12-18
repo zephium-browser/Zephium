@@ -3,8 +3,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, App, Bounds, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, Window,
+    canvas, div, App, Background, Bounds, ContentMask, ElementId, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
+    Styled, TextAlign, TextRun, Toggled, Window,
 };
 
 use super::slide::{paint_groove, paint_slab, slide, Piece};
@@ -30,6 +31,61 @@ impl Segment {
     pub fn sign(mut self, sign: Sign) -> Self {
         self.sign = Some(sign);
         self
+    }
+}
+
+impl Segment {
+    /// The room before the sign, or before words that stand alone.
+    fn pad(&self) -> Pixels {
+        if self.sign.is_some() {
+            space::S8
+        } else {
+            space::S12
+        }
+    }
+
+    /// Paints what shows of it inside `clip`.
+    fn paint(
+        &self,
+        place: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+        ink: Hsla,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if clip.intersect(&place).is_empty() {
+            return;
+        }
+        let step = text::LABEL;
+        let run = TextRun {
+            len: self.name.len(),
+            font: step.font(),
+            color: ink,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let words = window
+            .text_system()
+            .shape_line(self.name.clone(), step.size, &[run], None);
+        let mut x = place.left() + self.pad();
+        let middle = place.center().y;
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            if let Some(sign) = self.sign {
+                sign.paint(x, middle, size::ICON_M, ink, window, cx);
+                x += size::ICON_M + space::S6;
+            }
+            // Words that can't be shaped are left out; the name is still read
+            // aloud.
+            let _ = words.paint(
+                gpui::point(x, middle - step.line / 2.),
+                step.line,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        });
     }
 }
 
@@ -89,6 +145,17 @@ impl RenderOnce for Segmented {
         let seen = places.clone();
         let count = self.segments.len();
         let held_pointer = self.held.pointer;
+        // Words not chosen, in the ink the pointer leaves them in.
+        let inks: Rc<Vec<Cell<Hsla>>> = Rc::new(
+            self.segments
+                .iter()
+                .map(|_| Cell::new(look.ink.secondary))
+                .collect(),
+        );
+        let (shown, names) = (inks.clone(), self.segments.clone());
+        // The pointer is on the chosen one.
+        let over = Rc::new(Cell::new(false));
+        let lit = over.clone();
         let groove = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
@@ -102,20 +169,35 @@ impl RenderOnce for Segmented {
                     bounds.origin + gpui::point(at.left(), inset),
                     gpui::size(at.width(), bounds.size.height - inset * 2.),
                 );
-                let pointer = held_pointer.unwrap_or_default();
-                let corner = radius::inner(corner, inset);
+                let lit = lit.get() || held_pointer.is_some_and(|pointer| pointer != Pointer::Away);
                 paint_slab(
                     &Piece {
                         groove: bounds,
                         bounds: piece,
-                        corner,
-                        pointer,
+                        corner: radius::inner(corner, inset),
+                        pointer: if lit { Pointer::Over } else { Pointer::Away },
                         lean: at.lean(),
                         index: None,
                     },
                     &look,
                     window,
                 );
+                // The slab lights the words it lies under, and only them.
+                let part = |from: Pixels, to: Pixels| {
+                    Bounds::from_corners(
+                        gpui::point(from, bounds.top()),
+                        gpui::point(to.max(from), bounds.bottom()),
+                    )
+                };
+                for ((segment, place), ink) in names.iter().zip(seen.iter()).zip(shown.iter()) {
+                    for (clip, ink) in [
+                        (part(bounds.left(), piece.left()), ink.get()),
+                        (part(piece.left(), piece.right()), look.ink.primary),
+                        (part(piece.right(), bounds.right()), ink.get()),
+                    ] {
+                        segment.paint(place.get(), clip, ink, window, cx);
+                    }
+                }
             },
         )
         .absolute()
@@ -126,7 +208,7 @@ impl RenderOnce for Segmented {
         let id = self.id.clone();
         let parts = self.segments.into_iter().enumerate().map(|(i, segment)| {
             let touch = Touch::new(
-                &ElementId::NamedInteger("segment".into(), i as u64),
+                &(id.clone(), SharedString::from(i.to_string())).into(),
                 Held {
                     pointer: self.over.map(|over| {
                         if over == i {
@@ -139,15 +221,13 @@ impl RenderOnce for Segmented {
                 },
                 window,
                 cx,
-            );
+            )
+            .part();
             let here = i == chosen;
-            let words = if here {
-                look.ink.primary
-            } else if touch.pointer(cx) == Pointer::Away {
-                look.ink.secondary
-            } else {
-                look.ink.primary
-            };
+            if touch.pointer(cx) != Pointer::Away {
+                inks[i].set(look.ink.primary);
+                over.set(over.get() || here);
+            }
             let press = change
                 .clone()
                 .map(|change| -> Handler { Rc::new(move |window, cx| change(i, window, cx)) });
@@ -162,14 +242,9 @@ impl RenderOnce for Segmented {
                 .items_center()
                 .gap(space::S6)
                 .h(size::CONTROL_M - inset * 2.)
-                .pl(if segment.sign.is_some() {
-                    space::S8
-                } else {
-                    space::S12
-                })
+                .pl(segment.pad())
                 .pr(space::S12)
                 .step(text::LABEL)
-                .text_color(words)
                 .whitespace_nowrap()
                 .child(
                     canvas(move |bounds, _, _| places[i].set(bounds), |_, _, _, _| ())
@@ -178,10 +253,11 @@ impl RenderOnce for Segmented {
                         .left_0()
                         .size_full(),
                 )
-                .when_some(segment.sign, |el, sign| {
-                    el.child(Glyph::new(sign).size(size::ICON_M).color(words))
+                // Only takes the room: the groove paints the words.
+                .when(segment.sign.is_some(), |el| {
+                    el.child(div().flex_none().size(size::ICON_M))
                 })
-                .child(segment.name);
+                .child(div().invisible().child(segment.name));
             touch.wire(el, press)
         });
         let parts: Vec<_> = parts.collect();
@@ -398,22 +474,25 @@ impl RenderOnce for Chip {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
         let pointer = touch.pointer(cx);
-        let (tone, edge) = match pointer {
+        let (tone, edge): (Background, _) = match pointer {
             Pointer::Away if self.on => (
-                look.fill.hover,
+                look.fill.hover.into(),
                 look.edge(Relief::Raised, Reach::Control)
                     .gain(look.edge.hover_gain),
             ),
             Pointer::Away => (
-                gpui::transparent_black(),
+                gpui::transparent_black().into(),
                 look.edge(Relief::Level, Reach::Control),
             ),
             Pointer::Over => (
-                look.fill.rest,
+                look.fill.rest.into(),
                 look.edge(Relief::Level, Reach::Control)
                     .gain(look.edge.hover_gain),
             ),
-            Pointer::Down => (look.fill.pressed, look.edge(Relief::Sunken, Reach::Control)),
+            Pointer::Down => (
+                look.fill.pressed.into(),
+                look.edge(Relief::Sunken, Reach::Control),
+            ),
         };
         let words = if self.on || pointer != Pointer::Away {
             look.ink.primary

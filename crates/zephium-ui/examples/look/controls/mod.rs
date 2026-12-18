@@ -4,26 +4,30 @@
 mod button;
 mod choice;
 mod field;
+mod flyout;
 mod marks;
 mod menu;
 mod row;
 mod slide;
+mod slip;
 
 pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
 pub use choice::{Check, Checked, Chip, Segment, Segmented};
 pub use field::{SearchField, TextField};
+pub use flyout::{menu_at, panel_size, Body, Flyout, Opens};
 pub use marks::{
     to_render, AppIcon, AppTile, Avatar, Badge, KeyHint, Progress, RunMark, RunState, Tone,
 };
 pub use menu::{Menu, MenuItem, Tooltip};
-pub use row::{ListRow, TabRow};
+pub use row::{Fold, ListRow, TabRow};
 pub use slide::{Slider, Switch};
+pub use slip::{Place, Slip};
 
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, KeyDownEvent, MouseButton,
-    StatefulInteractiveElement, Styled, Window,
+    App, ElementId, Entity, FocusHandle, Font, FontWeight, InteractiveElement, KeyDownEvent,
+    MouseButton, StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::tokens::{text, Step};
@@ -82,7 +86,9 @@ impl Touch {
     pub fn new(id: &ElementId, held: Held, window: &mut Window, cx: &mut App) -> Self {
         let pointer = window.use_keyed_state((id.clone(), "pointer"), cx, |_, _| Pointer::Away);
         let focus = window
-            .use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
+            .use_keyed_state((id.clone(), "focus"), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
             .read(cx)
             .clone();
         Self {
@@ -90,6 +96,12 @@ impl Touch {
             focus,
             held,
         }
+    }
+
+    /// For a part of a control that takes the keyboard as a whole.
+    pub fn part(mut self) -> Self {
+        self.focus = self.focus.tab_stop(false);
+        self
     }
 
     pub fn pointer(&self, cx: &App) -> Pointer {
@@ -156,6 +168,16 @@ impl Touch {
                     keys(window, cx);
                 }
             })
+    }
+}
+
+impl Step {
+    /// The face at this step's weight, for words painted by hand.
+    pub fn font(&self) -> Font {
+        Font {
+            weight: FontWeight(self.weight),
+            ..gpui::font(text::FAMILY)
+        }
     }
 }
 

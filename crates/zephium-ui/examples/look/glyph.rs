@@ -6,7 +6,8 @@
 use std::borrow::Cow;
 
 use gpui::{
-    svg, App, AssetSource, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Styled, Window,
+    point, size as area, svg, App, AssetSource, Bounds, Hsla, IntoElement, Pixels, RenderOnce,
+    SharedString, Styled, TransformationMatrix, Window,
 };
 
 use crate::tokens::{line, size, ActiveLook};
@@ -84,6 +85,32 @@ impl Sign {
             Self::More | Self::Tick | Self::Send => 1.1,
             _ => 1.,
         }
+    }
+
+    /// Paints the sign straight onto the window, its left side at `x`.
+    pub fn paint(
+        self,
+        x: Pixels,
+        middle: Pixels,
+        size: Pixels,
+        ink: Hsla,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let drawn = size * self.optical();
+        let place = Bounds::new(
+            point(x + (size - drawn) / 2., middle - drawn / 2.),
+            area(drawn, drawn),
+        );
+        // A drawing that can't be read leaves its place empty.
+        let _ = window.paint_svg(
+            place,
+            self.path(drawn),
+            None,
+            TransformationMatrix::default(),
+            ink,
+            cx,
+        );
     }
 
     fn path(self, size: Pixels) -> SharedString {

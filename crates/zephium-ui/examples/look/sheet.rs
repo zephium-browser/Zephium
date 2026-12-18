@@ -398,7 +398,7 @@ impl Sheet {
             ],
             cx,
         ));
-        let tile = |i: usize| AppTile::new(self.apps[i].clone());
+        let tile = |i: usize| AppTile::new(("app", i), self.apps[i].clone());
         out.push(line(
             "App, person",
             NARROW,
@@ -671,7 +671,7 @@ impl Sheet {
             .gap(space::S12)
             .child(Tooltip::new("Add to the question").keys("⌘U"))
             .child(Tooltip::new("Read 6 pages"));
-        let menu = Menu::new(px(264.))
+        let menu = Menu::new("menu", px(264.))
             .group(vec![
                 MenuItem::new("m1", "Open").sign(Sign::Open).keys("↩"),
                 MenuItem::new("m2", "Open beside")
@@ -701,7 +701,7 @@ impl Sheet {
                 .sign(Sign::Delete)
                 .keys("⌫")
                 .danger()]);
-        let sub = Menu::new(px(226.)).group(vec![
+        let sub = Menu::new("submenu", px(226.)).group(vec![
             MenuItem::new("s1", "Today").sign(Sign::Today),
             MenuItem::new("s2", "Tokyo in January")
                 .sign(Sign::Trip)
