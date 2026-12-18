@@ -310,6 +310,32 @@ impl ProductService {
         self.edit(scope, expected, CanvasEdit::Intent(intent)).await
     }
 
+    pub async fn field_drafts(
+        &self,
+        profile: ProfileId,
+    ) -> Result<Vec<(FieldPlace, String)>, Error> {
+        self.on_worker(move |w| w.store.field_drafts(profile)).await
+    }
+    pub async fn save_draft(
+        &self,
+        profile: ProfileId,
+        place: FieldPlace,
+        body: String,
+    ) -> Result<(), Error> {
+        self.on_worker(move |w| w.store.save_draft(profile, place, &body))
+            .await
+    }
+    pub async fn save_position(
+        &self,
+        profile: ProfileId,
+        page: ItemId,
+        url: String,
+        position: PagePosition,
+    ) -> Result<bool, Error> {
+        self.on_worker(move |w| w.store.save_position(profile, page, &url, position))
+            .await
+    }
+
     pub async fn resume(&self) -> Result<Option<(SpaceId, WorkspaceId)>, Error> {
         let (send, recv) = oneshot::channel();
         self.send(Request::Resume(send))?;

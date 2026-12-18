@@ -420,7 +420,12 @@ impl Shell {
                 self.downloads
                     .retain(|d| !removed.iter().any(|id| id == d.id.as_ref()));
                 for id in removed {
-                    self.connected.transfers.insert(id.clone(), u64::MAX);
+                    // Only the initial list can still contain a removed row.
+                    if self.connected.replies.contains_key("") {
+                        self.connected.transfers.insert(id.clone(), u64::MAX);
+                    } else {
+                        self.connected.transfers.remove(id);
+                    }
                 }
                 entries
             }
@@ -502,6 +507,9 @@ impl Shell {
                         }
                         Ok(value) => s.receive_downloads(&value, cx),
                         _ => {}
+                    }
+                    if id.is_empty() {
+                        s.connected.transfers.retain(|_, rev| *rev != u64::MAX);
                     }
                 });
             }),

@@ -158,6 +158,17 @@ impl ProductStore {
             crate::migrations::verify_product(&tx).map_err(error)?;
             tx.commit().map_err(error)?;
         }
+        if db
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .map_err(error)?
+            == 61
+        {
+            let tx = db.transaction().map_err(error)?;
+            tx.execute_batch(include_str!("drafts.sql"))
+                .map_err(error)?;
+            crate::migrations::verify_product(&tx).map_err(error)?;
+            tx.commit().map_err(error)?;
+        }
         Ok(Self {
             db,
             profile,

@@ -286,7 +286,7 @@ pub struct Shell {
     waiting: Option<(Move, CardId, Task<()>)>,
     remove_after: Option<CardId>,
     info: HashMap<CardId, PageInfo>,
-    notes: HashMap<CardId, Entity<NoteView>>,
+    notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
     recent: Vec<CardId>,
     switcher: Option<usize>,
     undo: Vec<(WorkspaceId, Undo)>,
@@ -491,7 +491,7 @@ impl Shell {
                 && let Some(mark) = media::bundled_mark(&site)
             {
                 let mark = std::sync::Arc::new(mark);
-                shell.board.borrow_mut().media.set_site_icon(site, mark);
+                shell.board.borrow_mut().media.set_site_icon(site, mark, cx);
             }
             shell.pages.borrow_mut().fetch_icon(&app.url);
         }
@@ -529,6 +529,13 @@ impl Shell {
         self.flow_layer.update(cx, |s, cx| s.set_look(look, cx));
         self.answer_layer.update(cx, |s, cx| s.set_look(look, cx));
         cx.notify();
+    }
+
+    pub fn interrupted(&mut self, cx: &mut Context<Self>) {
+        self.notice(
+            "Zephium closed before it could confirm that all changes were saved",
+            cx,
+        );
     }
 
     /// The search drawn on the canvas, to be filled as results arrive.
@@ -788,6 +795,7 @@ impl Shell {
     ) -> Option<Operation> {
         if self.store.product().is_some() {
             self.enqueue(self.scope, m::Job::Edit(intent), m::After::Sync);
+            cx.notify();
             return None;
         }
         let op = self
@@ -888,18 +896,18 @@ impl Shell {
                         );
                     },
                 );
-                self._subs.push(sub);
-                self.notes.insert(c.id, view);
+                self.notes.insert(c.id, (view, sub));
             }
         }
         self.notes.retain(|id, _| faces.contains_key(id));
         {
             let mut b = self.board.borrow_mut();
+            b.crashed.retain(|id| faces.contains_key(id));
             b.faces = faces;
             b.notes = self
                 .notes
                 .iter()
-                .map(|(id, v)| (*id, v.clone().into()))
+                .map(|(id, (v, _))| (*id, v.clone().into()))
                 .collect();
         }
         let shapes = self.shapes();
@@ -1225,6 +1233,7 @@ impl Shell {
     // Workspaces --------------------------------------------------------------
 
     fn leave_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pages.borrow_mut().save_positions();
         if let Some(id) = self.place.card() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
@@ -1451,7 +1460,7 @@ impl Shell {
         if let Some(id) = Self::opened_card(&op) {
             self.push_undo(Undo::Opened(id));
             self.bring_into_view(id, cx);
-            if let Some(note) = self.notes.get(&id).cloned() {
+            if let Some(note) = self.notes.get(&id).map(|v| v.0.clone()) {
                 note.update(cx, |n, cx| n.focus(window, cx));
             }
         }
@@ -1478,7 +1487,7 @@ impl Shell {
         match card.kind {
             CardKind::Note(_) => {
                 self.go_to(id, cx);
-                if let Some(note) = self.notes.get(&id).cloned() {
+                if let Some(note) = self.notes.get(&id).map(|v| v.0.clone()) {
                     note.update(cx, |n, cx| n.focus(window, cx));
                 }
             }
@@ -1593,7 +1602,8 @@ impl Shell {
     fn remove(&mut self, ids: Vec<CardId>, window: &mut Window, cx: &mut Context<Self>) {
         if self.store.product().is_some() {
             if !ids.is_empty() {
-                self.enqueue(self.scope, m::Job::Remove(ids), m::After::Sync)
+                self.enqueue(self.scope, m::Job::Remove(ids), m::After::Sync);
+                cx.notify();
             }
             return;
         }
@@ -1711,6 +1721,7 @@ impl Shell {
                         .map(|(id, rect)| (*id, Bounds::from_rect(*rect)))
                         .collect();
                     self.enqueue(self.scope, m::Job::Place(moves), m::After::Sync);
+                    cx.notify();
                     return;
                 }
                 let before: Vec<_> = edits
@@ -1811,7 +1822,7 @@ impl Shell {
             PageEvent::Icon { id, icon } => {
                 let mut b = self.board.borrow_mut();
                 let site = b.faces.get(&id).and_then(|f| f.site.clone());
-                b.media.set_icon(id, site, icon);
+                b.media.set_icon(id, site, icon, cx);
             }
             PageEvent::Picture { id, bytes } => {
                 let decode = cx
@@ -1863,8 +1874,17 @@ impl Shell {
             }
             PageEvent::SiteIcon { url, icon } => {
                 if let Some(site) = media::site(&url) {
-                    self.board.borrow_mut().media.set_site_icon(site, icon);
+                    self.board.borrow_mut().media.set_site_icon(site, icon, cx);
                 }
+            }
+            PageEvent::Crashed { id } => {
+                let mut board = self.board.borrow_mut();
+                board.crashed.insert(id);
+                board.loading.remove(&id);
+                board.reveals.remove(&id);
+                self.info.entry(id).or_default().loading = false;
+                drop(board);
+                self.canvas.update(cx, |_, cx| cx.notify());
             }
             PageEvent::Gone { id } => {
                 self.info.entry(id).or_default().loading = false;
@@ -1949,7 +1969,10 @@ impl Shell {
             Command::Recent => self.cycle_recent(1, window, cx),
             Command::Reload => {
                 if let Some(id) = self.open_page_id() {
+                    self.board.borrow_mut().crashed.remove(&id);
                     self.pages.borrow_mut().reload(id);
+                    self.canvas.update(cx, |_, cx| cx.notify());
+                    cx.notify();
                 }
             }
             Command::Back => {

@@ -1,7 +1,8 @@
 //! The field: type an address or words, or find a card, workspace or app.
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::ops::Range;
+use zephium_core::product::{FieldPlace, MAX_FIELD_DRAFTS};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::Focusable as _;
@@ -56,7 +57,11 @@ pub struct Row {
 }
 
 /// Where a draft was typed: the workspace, and a new card or an open page.
-type Place2 = (Option<WorkspaceId>, Target);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place2 {
+    Stored(FieldPlace),
+    Preview(Option<WorkspaceId>, Target),
+}
 
 /// What was typed and not sent, with where the caret and selection were.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,7 +96,7 @@ pub struct FieldState {
     /// Where the words in the input were typed.
     at: Place2,
     /// Words typed elsewhere and not sent, by where they were typed.
-    drafts: HashMap<Place2, Draft>,
+    drafts: VecDeque<(Place2, Draft)>,
     /// Words sent to the agent, cleared once the run is accepted.
     pending: Option<(Place2, String)>,
     /// The open page's address as the field was given it: not a draft.
@@ -115,11 +120,30 @@ impl FieldState {
             folded: false,
             motion: ui::Motion::default(),
             hosts_stop: false,
-            at: (None, Target::New),
-            drafts: HashMap::new(),
+            at: Place2::Preview(None, Target::New),
+            drafts: VecDeque::new(),
             pending: None,
             address: None,
         }
+    }
+
+    pub(super) fn restore(&mut self, drafts: Vec<(FieldPlace, String)>) {
+        for (place, text) in drafts {
+            let end = text.len();
+            self.drafts.push_back((
+                Place2::Stored(place),
+                Draft {
+                    text,
+                    selection: end..end,
+                    reversed: false,
+                },
+            ));
+        }
+    }
+
+    fn take(&mut self, at: Place2) -> Option<Draft> {
+        let i = self.drafts.iter().position(|v| v.0 == at)?;
+        self.drafts.remove(i).map(|v| v.1)
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
@@ -148,7 +172,7 @@ impl FieldState {
 
     /// Empties the field: the words were sent, or the person cleared them.
     pub fn clear(&mut self, window: &mut Window, cx: &mut gpui::App) {
-        self.drafts.remove(&self.at);
+        self.take(self.at);
         if !self.text(cx).is_empty() {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
         }
@@ -157,7 +181,7 @@ impl FieldState {
     fn draft(&self, cx: &gpui::App) -> Option<Draft> {
         let s = self.input.read(cx);
         let text = s.value().to_string();
-        (!text.trim().is_empty()).then(|| Draft {
+        (!text.is_empty()).then(|| Draft {
             text,
             selection: s.selected_range(),
             reversed: s.is_selection_reversed(),
@@ -181,14 +205,15 @@ impl FieldState {
         self.address = None;
         match kept {
             Some(d) => {
-                self.drafts.insert(self.at, d);
+                self.drafts.push_front((self.at, d));
+                self.drafts.truncate(MAX_FIELD_DRAFTS);
             }
             None => {
-                self.drafts.remove(&self.at);
+                self.take(self.at);
             }
         }
         self.at = at;
-        let next = self.drafts.remove(&at);
+        let next = self.take(at);
         self.rows.clear();
         self.highlight = 0;
         self.folded = false;
@@ -207,18 +232,21 @@ impl FieldState {
 
     /// The words were accepted where they were typed: they are no longer a
     /// draft there.
-    fn forget(&mut self, at: Place2, words: &str, window: &mut Window, cx: &mut gpui::App) {
+    fn forget(&mut self, at: Place2, words: &str, window: &mut Window, cx: &mut gpui::App) -> bool {
         if self.at == at {
-            if self.text(cx).trim() == words.trim() {
+            if self.text(cx) == words {
                 self.clear(window, cx);
+                return true;
             }
         } else if self
             .drafts
-            .get(&at)
-            .is_some_and(|d| d.text.trim() == words.trim())
+            .iter()
+            .any(|(place, d)| *place == at && d.text == words)
         {
-            self.drafts.remove(&at);
+            self.take(at);
+            return true;
         }
+        false
     }
 }
 
@@ -244,6 +272,7 @@ impl Shell {
     ) {
         match event {
             InputEvent::Change => {
+                self.save_field(cx);
                 self.field.folded = false;
                 self.suggest(cx)
             }
@@ -278,13 +307,63 @@ impl Shell {
         }
     }
 
+    fn save_field(&self, cx: &gpui::App) {
+        if let Place2::Stored(place) = self.field.at {
+            let text = self.field.text(cx);
+            let body = if Some(&text) == self.field.address.as_ref() {
+                String::new()
+            } else {
+                text
+            };
+            self.enqueue(
+                self.scope,
+                crate::model::Job::Draft(place, body),
+                crate::model::After::Sync,
+            );
+        }
+    }
+
+    pub(super) fn accepted_creation(
+        &mut self,
+        place: FieldPlace,
+        text: &str,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        self.field.forget(Place2::Stored(place), text, window, cx);
+    }
+
+    fn sent_field(&mut self, at: Place2, words: &str, window: &mut Window, cx: &mut gpui::App) {
+        if self.field.forget(at, words, window, cx)
+            && let Place2::Stored(place) = at
+        {
+            self.enqueue(
+                self.scope,
+                crate::model::Job::Draft(place, String::new()),
+                crate::model::After::Sync,
+            );
+        }
+    }
+
     /// Where words typed in the field now belong.
     fn field_place(&self) -> Place2 {
         let target = match (self.place, self.field.target) {
             (Place::Canvas, _) => Target::New,
             (_, t) => t,
         };
-        (self.workspace(), target)
+        if let Some(product) = self.store.product()
+            && let Some(workspace) = product.state.native.workspace
+        {
+            let page = match target {
+                Target::New => None,
+                Target::Page(id) => match product.state.bindings.cards.get(&id) {
+                    Some((id, _)) => Some(*id),
+                    None => return Place2::Preview(self.workspace(), target),
+                },
+            };
+            return Place2::Stored(FieldPlace { workspace, page });
+        }
+        Place2::Preview(self.workspace(), target)
     }
 
     /// Keeps the field's words with the place they were typed in: leaving a
@@ -356,7 +435,10 @@ impl Shell {
             return false;
         }
         let chosen = self.canvas.read(cx).selection.focus;
-        if let Some(note) = chosen.and_then(|id| self.notes.get(&id)).cloned() {
+        if let Some(note) = chosen
+            .and_then(|id| self.notes.get(&id))
+            .map(|v| v.0.clone())
+        {
             note.update(cx, |n, cx| n.write(text, window, cx));
             return true;
         }
@@ -365,6 +447,7 @@ impl Shell {
         self.field.input.update(cx, |s, cx| {
             s.set_value(text, window, cx);
         });
+        self.save_field(cx);
         self.suggest(cx);
         true
     }
@@ -588,7 +671,7 @@ impl Shell {
             let mode = self.field_mode(cx);
             let query = words.clone();
             self.field.close(window, cx);
-            self.field.forget(at, &query, window, cx);
+            self.sent_field(at, &self.field.text(cx), window, cx);
             if self.place != Place::Canvas {
                 self.go_back(window, cx);
             }
@@ -607,12 +690,48 @@ impl Shell {
         }
         let typed = self.field.text(cx);
         self.field.close(window, cx);
+        if let Place2::Stored(place) = at
+            && let Some(product) = self.store.product()
+        {
+            use crate::model::{After, Draft, Intent, Job, Open};
+            let creation = match (&pick, target) {
+                (Pick::Go(url) | Pick::Search { url, .. }, Target::New) => Some((
+                    Intent::Open {
+                        content: Open::Page {
+                            url: url.clone(),
+                            title: String::new(),
+                        },
+                        origin: Origin::Field,
+                    },
+                    After::Page(Origin::Field, None),
+                )),
+                (Pick::Note(text), _) => Some((
+                    Intent::CreateObject(Draft::Note { text: text.clone() }),
+                    After::Note,
+                )),
+                _ => None,
+            };
+            if let Some((intent, after)) = creation {
+                if product
+                    .send(
+                        self.scope,
+                        Job::Edit(intent),
+                        After::Sent(place, typed, Box::new(after)),
+                    )
+                    .is_err()
+                {
+                    self.notice("Couldn’t save. Your words are still in the field", cx);
+                }
+                cx.notify();
+                return;
+            }
+        }
         // Sent words stop being a draft once what they asked for is under way;
         // the agent's only once its run is accepted.
         let mut sent = true;
         match (pick, target) {
             (Pick::Go(url) | Pick::Search { url, .. }, Target::Page(id)) => {
-                self.pages.borrow_mut().navigate(id, &url);
+                sent = self.pages.borrow_mut().navigate(id, &url);
                 self.return_focus(window, cx);
             }
             (Pick::Go(url) | Pick::Search { url, .. }, Target::New) => {
@@ -630,7 +749,7 @@ impl Shell {
             }
             (Pick::Agent(words), _) => {
                 sent = false;
-                self.field.pending = Some((at, words.clone()));
+                self.field.pending = Some((at, typed.clone()));
                 self.start_agent(words, None, window, cx)
             }
             (Pick::Result, _) => {
@@ -656,7 +775,7 @@ impl Shell {
             }
         }
         if sent {
-            self.field.forget(at, &typed, window, cx);
+            self.sent_field(at, &typed, window, cx);
         }
         cx.notify();
     }
@@ -672,7 +791,7 @@ impl Shell {
         if let Some((at, words)) = self.field.pending.take()
             && accepted
         {
-            self.field.forget(at, &words, window, cx);
+            self.sent_field(at, &words, window, cx);
             cx.notify();
         }
     }
@@ -858,6 +977,7 @@ impl Shell {
                             let _ = shell.update(cx, |this, cx| {
                                 this.field.close(window, cx);
                                 this.field.clear(window, cx);
+                                this.save_field(cx);
                                 cx.notify();
                             });
                         })

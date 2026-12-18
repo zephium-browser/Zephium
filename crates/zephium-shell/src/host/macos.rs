@@ -104,3 +104,65 @@ fn bundle_string(bundle: &NSBundle, key: &NSString) -> Result<String, String> {
         .map_err(|_| format!("bundle information dictionary {key} is not a string"))?;
     Ok(value.to_string())
 }
+
+thread_local! {
+    static QUIT: std::cell::RefCell<Option<async_channel::Sender<()>>> = const { std::cell::RefCell::new(None) };
+    static DEFERRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// GPUI only observes applicationWillTerminate. Ask AppKit to keep the
+/// event loop alive for the writer, including Dock quit and log out.
+pub fn defer_quit(tx: async_channel::Sender<()>) -> anyhow::Result<()> {
+    use objc2::{
+        class, ffi, msg_send,
+        runtime::{AnyObject, MethodImplementation, Sel},
+        sel,
+    };
+    extern "C-unwind" fn should_terminate(_: *mut AnyObject, _: Sel, _: *mut AnyObject) -> usize {
+        QUIT.with(|slot| {
+            if let Some(tx) = slot.borrow().as_ref()
+                && !tx.is_closed()
+            {
+                DEFERRED.set(true);
+                let _ = tx.try_send(());
+                2 // NSTerminateLater
+            } else {
+                1
+            }
+        })
+    }
+    // SAFETY: installed once on GPUI's main-thread application delegate.
+    // The delegate method takes NSApplication* and returns NSUInteger.
+    unsafe {
+        let app: &AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let delegate: &AnyObject = msg_send![app, delegate];
+        let handler =
+            should_terminate as extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> usize;
+        anyhow::ensure!(
+            ffi::class_addMethod(
+                std::ptr::from_ref(delegate.class()).cast_mut(),
+                sel!(applicationShouldTerminate:),
+                handler.__imp(),
+                c"Q@:@".as_ptr()
+            )
+            .as_bool(),
+            "quit delegate"
+        );
+    }
+    QUIT.with(|slot| slot.replace(Some(tx)));
+    Ok(())
+}
+
+pub fn finish_quit(cx: &mut gpui::AsyncApp) {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    QUIT.with(|slot| slot.take());
+    if DEFERRED.replace(false) {
+        // SAFETY: main-thread reply to the outstanding NSTerminateLater.
+        unsafe {
+            let app: &AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let _: () = msg_send![app,replyToApplicationShouldTerminate:true];
+        }
+    } else {
+        cx.update(|cx| cx.quit())
+    }
+}

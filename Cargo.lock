@@ -10814,6 +10814,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
  "raw-window-handle",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

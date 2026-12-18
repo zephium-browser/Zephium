@@ -58,6 +58,7 @@ pub struct Board {
     /// Live pages fading in over their picture.
     pub reveals: HashMap<Id, Fade>,
     pub loading: HashSet<Id>,
+    pub crashed: HashSet<Id>,
     pub notes: HashMap<Id, AnyView>,
     /// Pages kept as pictures for now, such as one about to travel.
     pub hold: HashSet<Id>,
@@ -78,6 +79,7 @@ impl Board {
             open: None,
             reveals: HashMap::new(),
             loading: HashSet::new(),
+            crashed: HashSet::new(),
             notes: HashMap::new(),
             hold: HashSet::new(),
             reduce_motion: false,
@@ -407,7 +409,9 @@ impl Cards for Painter {
                     }
                     let room = f32::from(head.origin.x + head.size.width) - x - inset;
                     // A bare address says nothing a person can use.
-                    let site = if board.loading.contains(&frame.id) {
+                    let site = if board.crashed.contains(&frame.id) {
+                        Some("Page stopped".to_owned())
+                    } else if board.loading.contains(&frame.id) {
                         Some("Loading…".to_string())
                     } else {
                         face.site

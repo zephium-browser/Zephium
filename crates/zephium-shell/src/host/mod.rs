@@ -9,6 +9,7 @@ pub mod platform;
 #[cfg(target_os = "windows")]
 #[path = "windows.rs"]
 pub mod platform;
+mod position;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -43,6 +44,7 @@ struct Page {
     pending: Option<NavigationPresentationId>,
     /// The navigation last revealed on screen.
     presented: Option<NavigationPresentationId>,
+    restore: Option<(String, zephium_core::product::PagePosition)>,
     shown: bool,
     /// Frames drawn since it was last shown.
     frames: u8,
@@ -70,6 +72,7 @@ pub struct Host {
     /// The check acts as the person in front of the window, whether or not
     /// the system brought it forward.
     held: bool,
+    positions: position::Positions,
     crashed: HashSet<PageId>,
     me: Weak<RefCell<Host>>,
     pages: HashMap<PageId, Page>,
@@ -97,6 +100,7 @@ impl Host {
             search,
             covered: false,
             held: false,
+            positions: Default::default(),
             crashed: Default::default(),
             me: Weak::new(),
             pages: HashMap::new(),
@@ -159,6 +163,9 @@ impl Host {
     }
 
     pub fn visibility(&mut self, visible: bool) {
+        if !visible && !self.covered {
+            self.save_positions();
+        }
         self.covered = !visible;
         // A cover changes native visibility only. Keep the last placed set,
         // frame count and exact presentation acknowledgement through it.
@@ -198,6 +205,7 @@ impl Host {
             else {
                 return;
             };
+            self.sample(oldest);
             self.core.discard(oldest);
         }
     }
@@ -412,14 +420,15 @@ impl Host {
                 if let Some(page) = self.page_of(id) {
                     self.forget(page);
                     self.crashed.insert(page);
-                    out.push(PageEvent::Gone { id: page });
+                    out.push(PageEvent::Crashed { id: page });
                 }
             }
             ProfileProcessExited { ids, .. } => {
                 for id in ids {
                     if let Some(page) = self.page_of(id) {
                         self.forget(page);
-                        out.push(PageEvent::Gone { id: page });
+                        self.crashed.insert(page);
+                        out.push(PageEvent::Crashed { id: page });
                     }
                 }
             }
@@ -461,6 +470,23 @@ impl Host {
         {
             p.pending = None;
             p.presented = Some(navigation);
+            if let Some((expected, position)) = p.restore.take()
+                && expected == url
+            {
+                let _ = self.engine.zoom(
+                    p.item,
+                    zephium_core::zoom::scale(position.zoom_percent),
+                    zephium_core::ports::engine::ZoomRequestId(navigation.into_raw()),
+                );
+                if position.scroll > 0 {
+                    self.engine.restore_map_scroll(
+                        p.item,
+                        url.to_owned(),
+                        navigation,
+                        position.scroll,
+                    );
+                }
+            }
         }
     }
 
@@ -493,6 +519,14 @@ fn rect(b: Bounds<Pixels>) -> Rect {
 }
 
 impl Pages for Host {
+    fn bind_positions(&mut self, product: &zephium_shell::model::Product) {
+        self.positions.bind(product);
+    }
+    fn save_positions(&mut self) {
+        for id in self.pages.keys().copied().collect::<Vec<_>>() {
+            self.sample(id);
+        }
+    }
     fn bind_cards(&self, window: zephium_host::cards::runs::Window) {
         self.core.bind_cards(window)
     }
@@ -581,6 +615,7 @@ impl Pages for Host {
                 },
                 pending: None,
                 presented: None,
+                restore: self.positions.restore(id, url),
                 shown: false,
                 frames: 0,
                 foreground: false,
@@ -618,6 +653,7 @@ impl Pages for Host {
                 url: String::new(),
                 pending: None,
                 presented: None,
+                restore: None,
                 shown: false,
                 frames: 0,
                 foreground,
@@ -800,6 +836,7 @@ impl Pages for Host {
         }
         for (id, p) in &mut self.pages {
             if p.shown && !self.frame.contains(id) {
+                self.positions.sample(&self.engine, *id, p);
                 p.shown = false;
                 p.frames = 0;
                 if let Some(s) = p.surface.as_mut() {

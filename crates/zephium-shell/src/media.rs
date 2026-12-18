@@ -1,6 +1,6 @@
 //! Pictures and icons, decoded once and kept while their card lives.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -15,6 +15,7 @@ pub struct Media {
     icons: HashMap<CardId, Arc<RenderImage>>,
     /// The last icon seen for each site, so a new page there has one at once.
     sites: HashMap<String, Arc<RenderImage>>,
+    recent: VecDeque<String>,
 }
 
 impl Media {
@@ -35,11 +36,19 @@ impl Media {
         }
     }
 
-    pub fn set_icon(&mut self, id: CardId, site: Option<String>, icon: Arc<RenderImage>) {
+    pub fn set_icon(
+        &mut self,
+        id: CardId,
+        site: Option<String>,
+        icon: Arc<RenderImage>,
+        cx: &mut App,
+    ) {
         if let Some(site) = site {
-            self.sites.insert(site, icon.clone());
+            self.set_site_icon(site, icon.clone(), cx);
         }
-        self.icons.insert(id, icon);
+        if let Some(old) = self.icons.insert(id, icon) {
+            cx.drop_image(old, None);
+        }
     }
 
     /// A site's icon, from any page seen there.
@@ -47,15 +56,27 @@ impl Media {
         self.sites.get(site).cloned()
     }
 
-    pub fn set_site_icon(&mut self, site: String, icon: Arc<RenderImage>) {
-        self.sites.insert(site, icon);
+    pub fn set_site_icon(&mut self, site: String, icon: Arc<RenderImage>, cx: &mut App) {
+        self.recent.retain(|s| s != &site);
+        self.recent.push_back(site.clone());
+        if let Some(old) = self.sites.insert(site, icon) {
+            cx.drop_image(old, None);
+        }
+        if self.recent.len() > 256
+            && let Some(site) = self.recent.pop_front()
+            && let Some(old) = self.sites.remove(&site)
+        {
+            cx.drop_image(old, None);
+        }
     }
 
     pub fn forget(&mut self, id: CardId, cx: &mut App) {
         if let Some(old) = self.pictures.remove(&id) {
             cx.drop_image(old, None);
         }
-        self.icons.remove(&id);
+        if let Some(old) = self.icons.remove(&id) {
+            cx.drop_image(old, None);
+        }
     }
 }
 
