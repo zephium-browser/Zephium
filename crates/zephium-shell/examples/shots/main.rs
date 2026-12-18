@@ -2185,6 +2185,8 @@ fn espresso_answer(
         Block {
             id: 1,
             part: Part::Text {
+                title: s(if stage == 0 { "" } else { "Get the Bambino" }),
+                live: false,
                 text: s(if stage == 0 {
                     "The Bambino steams milk on its own and heats in three seconds for $279. Checking what else fits your budget."
                 } else {
@@ -2223,6 +2225,7 @@ fn espresso_answer(
         blocks.push(Block {
             id: 4,
             part: Part::Chart {
+                title: s("Left from your budget"),
                 unit: s("USD left"),
                 points: vec![
                     left("Bambino", 1, 279),
@@ -2254,11 +2257,17 @@ fn espresso_answer(
                 card: product,
                 site: s("shop.example · Bambino"),
                 icon: icon(),
+                title: s("Bambino"),
+                url: None,
+                live: true,
             },
             answer::Source {
                 card: shop,
                 site: s("shop.example · Espresso machines"),
                 icon: icon(),
+                title: s("Espresso machines"),
+                url: None,
+                live: true,
             },
         ],
         next: (stage == 0).then(|| s("Comparing price and rating of 5 machines")),

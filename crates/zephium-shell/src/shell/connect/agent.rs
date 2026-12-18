@@ -22,6 +22,8 @@ pub(in crate::shell) struct Agent {
     history: Option<Task<()>>,
     pub(in crate::shell) plan: Vec<String>,
     reading: Option<p::CardId>,
+    /// Results read without opening them, by search: address and what became of it.
+    pub(in crate::shell) results: HashMap<p::CardId, Vec<(String, answer::Fate)>>,
     pub(in crate::shell) done: bool,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
@@ -31,9 +33,78 @@ fn project(block: &runs::Block, output: &runs::Output) -> Option<answer::Block> 
     use answer::{InputKind, Op, Part};
     use core::{Input, Output as O, Part as P};
     let part = match (&block.part, output) {
-        (P::Text { text, sources }, _) => Part::Text {
-            text: plain(text).into(),
-            sources: sources.clone(),
+        (
+            P::Text {
+                title,
+                text,
+                sources,
+                cases,
+                values,
+            },
+            out,
+        ) => {
+            let (case, numbers) = match out {
+                O::Lead { case, values } => (*case, values.as_slice()),
+                _ => (0, &[][..]),
+            };
+            let (title, text) = case
+                .checked_sub(1)
+                .and_then(|i| cases.get(i))
+                .map_or((title, text), |c| {
+                    (if c.title.is_empty() { title } else { &c.title }, &c.text)
+                });
+            let fill = |words: &str| {
+                let mut words = plain(words);
+                for (i, (n, v)) in numbers.iter().zip(values).enumerate() {
+                    words = words.replace(&format!("{{{}}}", i + 1), &answer::amount(*n, &v.unit));
+                }
+                words
+            };
+            Part::Text {
+                title: fill(title).into(),
+                text: fill(text).into(),
+                sources: sources.clone(),
+                live: !cases.is_empty() || !values.is_empty(),
+            }
+        }
+        (P::Figures { items }, O::Figures(values)) => Part::Figures {
+            items: items
+                .iter()
+                .zip(values)
+                .map(|(f, v)| {
+                    let (shown, source) = match (&f.fact, &f.amount, v) {
+                        (Some(fact), _, _) => (fact.text.clone(), Some(fact.source)),
+                        (None, Some(a), Some(n)) => (answer::amount(*n, &a.unit), None),
+                        _ => (String::new(), None),
+                    };
+                    (f.label.clone().into(), shown.into(), source)
+                })
+                .collect(),
+        },
+        (
+            P::Diagram {
+                title,
+                nodes,
+                edges,
+            },
+            _,
+        ) => Part::Diagram {
+            title: title.clone().into(),
+            nodes: nodes
+                .iter()
+                .map(|n| answer::Node {
+                    label: n.label.clone().into(),
+                    note: n.note.clone().into(),
+                    source: n.source,
+                })
+                .collect(),
+            edges: edges
+                .iter()
+                .filter_map(|e| {
+                    let at = |id: &str| nodes.iter().position(|n| n.id == id);
+                    Some((at(&e.from)?, at(&e.to)?, e.label.clone().into()))
+                })
+                .collect(),
         },
         (P::Excerpt { quote }, _) => Part::Excerpt {
             source: quote.source,
@@ -44,12 +115,22 @@ fn project(block: &runs::Block, output: &runs::Output) -> Option<answer::Block> 
             alt: alt.clone().into(),
             picture: None,
         },
-        (P::Plan { days, items }, _) => Part::Plan {
+        (
+            P::Plan {
+                title,
+                days,
+                items,
+                tasks,
+            },
+            _,
+        ) => Part::Plan {
+            title: title.clone().into(),
             days: *days,
             items: items
                 .iter()
-                .map(|f| (f.text.clone().into(), f.source))
+                .map(|f| (plain(&f.text).into(), f.source))
                 .collect(),
+            tasks: *tasks,
         },
         (P::Control { label, input, .. }, O::Control(value)) => Part::Control {
             label: label.clone().into(),
@@ -67,23 +148,35 @@ fn project(block: &runs::Block, output: &runs::Output) -> Option<answer::Block> 
                 },
             },
         },
-        (P::Table { columns, rows }, O::Table(values)) => {
+        (
+            P::Table {
+                title,
+                columns,
+                rows,
+                units,
+                ..
+            },
+            O::Table(values, pick),
+        ) => {
             let mut sources = Vec::new();
             for cell in rows.iter().flatten() {
                 match cell {
                     core::Cell::Observed(f) => sources.push(f.source),
-                    core::Cell::Calculated(ops) => sources.extend(ops.iter().filter_map(|op| {
-                        if let core::Op::Value { source, .. } = op {
-                            Some(*source)
-                        } else {
-                            None
-                        }
-                    })),
+                    core::Cell::Calculated(ops) => {
+                        sources.extend(ops.iter().filter_map(|op| match op {
+                            core::Op::Value { source, .. } | core::Op::Money { source, .. } => {
+                                Some(*source)
+                            }
+                            _ => None,
+                        }))
+                    }
+                    core::Cell::Label(_) => {}
                 }
             }
             sources.sort_unstable();
             sources.dedup();
             Part::Table {
+                title: title.clone().into(),
                 columns: columns.iter().cloned().map(Into::into).collect(),
                 rows: values
                     .iter()
@@ -91,19 +184,40 @@ fn project(block: &runs::Block, output: &runs::Output) -> Option<answer::Block> 
                     .map(|(row, cells)| {
                         row.iter()
                             .zip(cells)
-                            .map(|(s, cell)| match cell {
+                            .enumerate()
+                            .map(|(i, (s, cell))| match cell {
                                 core::Cell::Observed(f) => {
                                     answer::Cell::Observed(s.clone().into(), f.source)
                                 }
-                                core::Cell::Calculated(_) => answer::Cell::Text(s.clone().into()),
+                                core::Cell::Calculated(_) => answer::Cell::Text(
+                                    s.parse::<i64>()
+                                        .map(|n| {
+                                            answer::amount(
+                                                n,
+                                                units.get(i).map_or("", String::as_str),
+                                            )
+                                        })
+                                        .unwrap_or_else(|_| s.clone())
+                                        .into(),
+                                ),
+                                core::Cell::Label(_) => answer::Cell::Label(s.clone().into()),
                             })
                             .collect()
                     })
                     .collect(),
                 sources,
+                pick: *pick,
             }
         }
-        (P::Chart { points, unit }, O::Chart(values)) => Part::Chart {
+        (
+            P::Chart {
+                points,
+                unit,
+                title,
+            },
+            O::Chart(values),
+        ) => Part::Chart {
+            title: title.clone().into(),
             unit: unit.clone().into(),
             points: points
                 .iter()
@@ -222,6 +336,7 @@ impl Shell {
         if resume.is_none() {
             agent.plan.clear();
             agent.marks.clear();
+            agent.results.clear();
             agent.answer = None;
             agent.document = None;
             self.board.borrow_mut().runs.clear();
@@ -427,6 +542,29 @@ impl Shell {
             Update::Agent(Event::Part(..)) => {
                 self.read_answer(self.connected.agent.document.is_none(), cx)
             }
+            Update::Agent(Event::Result(search, url, fetch)) => {
+                let fate = match fetch {
+                    core::Fetch::Reading => answer::Fate::Reading,
+                    core::Fetch::Read(_) => answer::Fate::Read,
+                    core::Fetch::Failed => answer::Fate::Failed,
+                };
+                let list = self.connected.agent.results.entry(search).or_default();
+                match list.iter().position(|(u, _)| *u == url) {
+                    Some(i) => list[i].1 = fate,
+                    None if list.len() < 64 => list.push((url, fate)),
+                    None => {}
+                }
+                let n = list.iter().filter(|r| r.1 == answer::Fate::Read).count();
+                let reading = list.iter().filter(|r| r.1 == answer::Fate::Reading).count();
+                self.restore_agent(w, cx);
+                if reading > 0 {
+                    self.agent_now(
+                        Now::Working(format!("Reading {reading} pages, {n} read").into()),
+                        w,
+                        cx,
+                    )
+                }
+            }
             Update::Agent(Event::Learned(_)) => {
                 self.notice("A suggestion is waiting for review", cx)
             }
@@ -498,6 +636,7 @@ impl Shell {
         a.edit = None;
         a.queue.clear();
         a.marks.clear();
+        a.results.clear();
         self.board.borrow_mut().runs.clear();
         a.words = task.title.clone();
         a.plan.clear();
@@ -590,17 +729,39 @@ impl Shell {
                     return None;
                 }
                 let (_, subject) = self.store.product()?.search_results(id)?;
-                let hits = subject
+                let fates = agent.results.get(&c.id);
+                let fate = |url: &str| {
+                    fates
+                        .and_then(|l| l.iter().find(|(u, _)| u == url))
+                        .map_or(answer::Fate::Found, |r| r.1)
+                };
+                let all: Vec<_> = subject.into_iter().flat_map(|s| s.hits()).collect();
+                // Results being read come first, so the card shows the work.
+                let mut order: Vec<_> = all.iter().collect();
+                order.sort_by_key(|h| fate(h.first.item.url.as_str()) == answer::Fate::Found);
+                let media = &self.board.borrow().media;
+                let hits: Vec<answer::Hit> = order
                     .into_iter()
-                    .flat_map(|s| s.hits())
-                    .take(4)
+                    .take(8)
                     .map(|hit| {
-                        (
-                            hit.first.item.id.clone(),
-                            hit.first.item.title.clone().into(),
-                        )
+                        let item = &hit.first.item;
+                        let url = item.url.as_str();
+                        let host = media::site(url);
+                        answer::Hit {
+                            key: item.id.clone(),
+                            title: item.title.clone().into(),
+                            site: media::site_name(url).unwrap_or_default().into(),
+                            icon: host.as_deref().and_then(|h| media.site_icon(h)),
+                            fate: fate(url),
+                        }
                     })
                     .collect();
+                let shown_read = hits.iter().filter(|h| h.fate == answer::Fate::Read).count();
+                let more = fates
+                    .map_or(0, |l| {
+                        l.iter().filter(|r| r.1 == answer::Fate::Read).count()
+                    })
+                    .saturating_sub(shown_read);
                 let status = match subject.map(|s| s.hits().len()) {
                     Some(0) => "No results".into(),
                     Some(1) => "1 result".into(),
@@ -614,6 +775,7 @@ impl Shell {
                     query: c.title.clone().into(),
                     status,
                     hits,
+                    more,
                 })
             })
             .collect();
@@ -701,11 +863,25 @@ impl Shell {
                     .and_then(media::site_name)
                     .unwrap_or_else(|| s.summary());
                 // The layer tunes the icon to the appearance it draws on.
-                let icon = card.and_then(|id| self.board.borrow().media.icon(id, host.as_deref()));
+                let media = &self.board.borrow().media;
+                let live = matches!(s.kind, p::CardKind::Page(_));
+                let icon = if live {
+                    card.and_then(|id| media.icon(id, host.as_deref()))
+                } else {
+                    host.as_deref().and_then(|h| media.site_icon(h))
+                };
                 answer::Source {
                     card,
                     site: site.into(),
                     icon,
+                    title: s
+                        .page
+                        .as_ref()
+                        .map(|(_, t)| t.clone())
+                        .unwrap_or_else(|| s.summary())
+                        .into(),
+                    url: s.page.as_ref().map(|(u, _)| u.clone().into()),
+                    live,
                 }
             })
             .collect();
@@ -802,6 +978,23 @@ impl Shell {
                 }
                 return;
             }
+            AnswerIntent::OpenRead(id, url) => {
+                let hit = self
+                    .store
+                    .product()
+                    .and_then(|p| p.search_results(*id))
+                    .and_then(|(_, s)| {
+                        s?.hits()
+                            .iter()
+                            .find(|h| h.first.item.url.as_str() == url)
+                            .map(|h| h.first.item.id.clone())
+                    });
+                if let Some(hit) = hit {
+                    self.handle_answer(&AnswerIntent::Result(*id, hit), w, cx)
+                }
+                return;
+            }
+            AnswerIntent::Tasks(card, block) => return self.make_tasks(*card, *block, cx),
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),
             AnswerIntent::Set { card, .. } | AnswerIntent::Rewrite(card) => *card,
         };
@@ -828,6 +1021,61 @@ impl Shell {
         }
         self.draw_answer(cx);
         self.send_adjustment(cx)
+    }
+    /// A plan's steps, saved as the person's own tasks in this workspace.
+    fn make_tasks(&mut self, card: CardId, block: u16, cx: &mut Context<Self>) {
+        if self.connected.agent.answer.and_then(|id| self.local(id)) != Some(card) {
+            return;
+        }
+        let Some(doc) = self.connected.agent.document.as_ref() else {
+            return;
+        };
+        let Some(core::Part::Plan { items, .. }) = doc
+            .answer
+            .blocks()
+            .iter()
+            .find(|b| b.id == block)
+            .map(|b| &b.part)
+        else {
+            return;
+        };
+        let workspace = self.store.product().and_then(|p| p.state.native.workspace);
+        let answer = self.connected.agent.answer;
+        let tasks: Vec<_> = items
+            .iter()
+            .take(16)
+            .map(|item| p::Task {
+                id: p::ResourceId::generate(),
+                title: item.text.chars().take(200).collect(),
+                notes: String::new(),
+                due: None,
+                due_time: None,
+                deadline: None,
+                repeat: None,
+                project: None,
+                state: p::TaskState::Ready,
+                run: false,
+                review: false,
+                context: p::TaskContext {
+                    owner: p::Owner::Person,
+                    workspace,
+                    cards: answer.into_iter().collect(),
+                    source: None,
+                    watch: None,
+                },
+            })
+            .collect();
+        let count = tasks.len();
+        for task in tasks {
+            self.enqueue(
+                self.scope,
+                m::Job::Native(p::Intent::SaveTask(Box::new(task))),
+                m::After::Sync,
+            );
+        }
+        if count > 0 {
+            self.notice("Added to Tasks", cx)
+        }
     }
     fn send_adjustment(&mut self, cx: &mut Context<Self>) {
         let Some(runs) = self.runs() else { return };

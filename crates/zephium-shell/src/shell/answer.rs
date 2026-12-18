@@ -26,6 +26,8 @@ use super::search::{lines_element, source_line, Ink, Z};
 use super::Shell;
 use crate::model::CardId;
 
+mod compose;
+
 /// A citation: the place of a source in [`AnswerView::sources`], from 1.
 pub type Cite = u16;
 
@@ -37,6 +39,11 @@ pub struct Source {
     pub site: SharedString,
     /// The site's own icon, as the page gave it.
     pub icon: Option<Arc<RenderImage>>,
+    /// The page's own title, when it was a page.
+    pub title: SharedString,
+    pub url: Option<SharedString>,
+    /// The page is open on the canvas, not only read.
+    pub live: bool,
 }
 
 /// One step of a calculation, read left to right on a stack.
@@ -99,6 +106,8 @@ pub enum Cell {
     Text(SharedString),
     Observed(SharedString, Cite),
     Calc(Calc),
+    /// A row heading.
+    Label(SharedString),
 }
 
 #[derive(Clone)]
@@ -121,21 +130,46 @@ pub struct Candidate {
     pub score: Calc,
 }
 
+/// A box of a diagram.
+#[derive(Clone)]
+pub struct Node {
+    pub label: SharedString,
+    pub note: SharedString,
+    pub source: Option<Cite>,
+}
+
 #[derive(Clone)]
 pub enum Part {
     Text {
+        /// The verdict, as a headline; empty for a plain paragraph.
+        title: SharedString,
         text: SharedString,
         sources: Vec<Cite>,
+        /// The words follow the controls by themselves.
+        live: bool,
+    },
+    /// Key numbers: what, how much, and from where.
+    Figures {
+        items: Vec<(SharedString, SharedString, Option<Cite>)>,
     },
     Table {
+        title: SharedString,
         columns: Vec<SharedString>,
         rows: Vec<Vec<Cell>>,
         sources: Vec<Cite>,
+        /// The chosen column.
+        pick: Option<usize>,
     },
     Chart {
+        title: SharedString,
         /// What the numbers are, as "USD left" or "MP".
         unit: SharedString,
         points: Vec<(SharedString, Cite, Calc)>,
+    },
+    Diagram {
+        title: SharedString,
+        nodes: Vec<Node>,
+        edges: Vec<(usize, usize, SharedString)>,
     },
     Image {
         picture: Option<Arc<RenderImage>>,
@@ -151,8 +185,10 @@ pub enum Part {
         options: Vec<Candidate>,
     },
     Plan {
+        title: SharedString,
         days: bool,
         items: Vec<(SharedString, Cite)>,
+        tasks: bool,
     },
     Control {
         label: SharedString,
@@ -223,10 +259,17 @@ pub fn amount(n: i64, unit: &str) -> String {
     }
     let sign = if n < 0 { "−" } else { "" };
     let unit = unit.trim();
+    let symbol = |code: &str| match code {
+        "USD" => Some("$"),
+        "EUR" => Some("€"),
+        "GBP" => Some("£"),
+        "JPY" => Some("¥"),
+        _ => None,
+    };
     if unit == "USD left" && n < 0 {
         format!("${grouped} over")
-    } else if let Some(rest) = unit.strip_prefix("USD") {
-        format!("{sign}${grouped}{rest}")
+    } else if let Some(mark) = unit.get(..3).and_then(symbol) {
+        format!("{sign}{mark}{grouped}{}", &unit[3..])
     } else if unit.contains("USD") {
         format!("{sign}${grouped}")
     } else if unit.is_empty() {
@@ -248,12 +291,16 @@ pub enum AnswerIntent {
     /// Show the card a figure came from.
     OpenSource(CardId),
     Result(CardId, String),
+    /// Open a page that was read without being shown: the search, the address.
+    OpenRead(CardId, String),
     Rewrite(CardId),
+    /// Turn a plan's steps into tasks: the answer, the plan block.
+    Tasks(CardId, u16),
 }
 
-pub const ANSWER_W: f32 = 600.;
-const PAD: f32 = 32.;
 const ROW: f32 = 58.;
+/// A search the run made, as drawn beside its question.
+pub const FINDINGS_W: f32 = 480.;
 const MOVE: Duration = Duration::from_millis(420);
 const ARRIVE: Duration = Duration::from_millis(320);
 
@@ -262,7 +309,26 @@ pub(super) struct Findings {
     pub at: Point,
     pub query: SharedString,
     pub status: SharedString,
-    pub hits: Vec<(String, SharedString)>,
+    pub hits: Vec<Hit>,
+    /// Results read beyond the ones shown.
+    pub more: usize,
+}
+
+/// What became of a search result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    Found,
+    Reading,
+    Read,
+    Failed,
+}
+
+pub(super) struct Hit {
+    pub key: String,
+    pub title: SharedString,
+    pub site: SharedString,
+    pub icon: Option<Arc<RenderImage>>,
+    pub fate: Fate,
 }
 
 pub(super) struct QuestionCard {
@@ -292,6 +358,10 @@ pub struct AnswerLayer {
     started: Instant,
     /// Site icons tuned to the appearance they are drawn on.
     icons: super::icons::Icons,
+    /// The composition's size in canvas units, as last laid out.
+    extent: Arc<std::sync::Mutex<Option<Point>>>,
+    /// Plans already turned into tasks.
+    made: std::collections::HashSet<u16>,
 }
 
 impl EventEmitter<AnswerIntent> for AnswerLayer {}
@@ -314,6 +384,8 @@ impl AnswerLayer {
             track: HashMap::new(),
             started: Instant::now(),
             icons: Default::default(),
+            extent: Default::default(),
+            made: Default::default(),
         }
     }
 
@@ -358,6 +430,10 @@ impl AnswerLayer {
                 self.arrived.clear();
                 self.moving.clear();
                 self.bars.clear();
+                self.made.clear();
+                if let Ok(mut e) = self.extent.lock() {
+                    *e = None;
+                }
             }
         }
         if let (Some((old, _)), Some((new, _))) = (self.doc.take(), &doc) {
@@ -369,16 +445,9 @@ impl AnswerLayer {
 
     /// The answer's extent on the canvas, for the camera.
     pub fn bounds(&self) -> Option<Rect> {
-        let (view, at) = self.doc.as_ref()?;
-        let h = PAD * 2.
-            + 96.
-            + view
-                .blocks
-                .iter()
-                .map(|b| part_height(&b.part) + 24.)
-                .sum::<f32>()
-            + if view.next.is_some() { 32. } else { 0. };
-        Some(Rect::new(at.x, at.y, ANSWER_W, h))
+        let (_, at) = self.doc.as_ref()?;
+        let size = self.extent();
+        Some(Rect::new(at.x, at.y, size.x, size.y))
     }
 
     /// Remembers where rows and bars were, so they travel to where they go.
@@ -493,7 +562,9 @@ pub fn part_height(part: &Part) -> f32 {
         Part::Text { text, .. } => (text.len() as f32 / 72.).ceil().max(1.) * 21. + cites,
         Part::Table { rows, .. } => 28. + rows.len() as f32 * 40. + 12. + 24.,
         Part::Chart { points, .. } => 24. + points.len() as f32 * 40.,
-        Part::Image { .. } => (ANSWER_W - PAD * 2.) * 0.56 + 8. + 32.,
+        Part::Image { .. } => (compose::PARTS_W - 56.) * 0.56 + 8. + 32.,
+        Part::Figures { .. } => 64.,
+        Part::Diagram { nodes, .. } => 40. + (nodes.len() as f32 / 3.).ceil() * 74.,
         Part::Excerpt { quote, .. } => (quote.len() as f32 / 66.).ceil().max(1.) * 21. + cites,
         Part::Comparison { options, .. } => 22. + 6. + options.len() as f32 * ROW + 36.,
         Part::Plan { items, .. } => items.len() as f32 * 34. + 6. + 24.,
@@ -587,11 +658,19 @@ impl Render for AnswerLayer {
                 );
             }
             for search in &q.searches {
-                let frame = screen(Rect::new(search.at.x, search.at.y, 376., 216.));
+                let tall = 112. + search.hits.len() as f32 * 34.;
+                let frame = screen(Rect::new(search.at.x, search.at.y, FINDINGS_W, tall));
                 if !frame.overlaps(viewport) {
                     continue;
                 }
                 let card = search.card;
+                let read =
+                    search.hits.iter().filter(|h| h.fate == Fate::Read).count() + search.more;
+                let reading = search.hits.iter().any(|h| h.fate == Fate::Reading);
+                let beat = (self.started.elapsed().as_secs_f32() * 3.).sin() * 0.5 + 0.5;
+                if reading && !look.reduce_motion && window.is_window_active() {
+                    window.request_animation_frame();
+                }
                 kids.push(
                     surface(div(), radius::XL)
                         .id(("run-search", card))
@@ -602,24 +681,44 @@ impl Render for AnswerLayer {
                         .p(z.of(space::S6))
                         .flex()
                         .flex_col()
-                        .gap(z.of(space::S2))
+                        .gap(z.of(space::S1))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
+                                .justify_between()
                                 .gap(z.of(space::S3))
                                 .child(
-                                    Icon::new(IconName::Search)
-                                        .size(z.of(size::ICON_SM))
-                                        .color(p.accent_ink),
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(z.of(space::S3))
+                                        .child(
+                                            Icon::new(IconName::Search)
+                                                .size(z.of(size::ICON_SM))
+                                                .color(p.accent_ink),
+                                        )
+                                        .child(ink.step(
+                                            search.status.clone(),
+                                            text::SMALL,
+                                            1,
+                                            p.accent_ink,
+                                            FontWeight::MEDIUM,
+                                        )),
                                 )
-                                .child(ink.step(
-                                    search.status.clone(),
-                                    text::SMALL,
-                                    1,
-                                    p.accent_ink,
-                                    FontWeight::MEDIUM,
-                                )),
+                                .when(read > 0, |el| {
+                                    el.child(ink.step(
+                                        if read == 1 {
+                                            "Read 1".to_string()
+                                        } else {
+                                            format!("Read {read}")
+                                        },
+                                        text::SMALL,
+                                        1,
+                                        p.ink_faint,
+                                        FontWeight::NORMAL,
+                                    ))
+                                }),
                         )
                         .child(div().pb(z.of(space::S3)).child(ink.step(
                             search.query.clone(),
@@ -628,28 +727,60 @@ impl Render for AnswerLayer {
                             p.ink,
                             FontWeight::SEMIBOLD,
                         )))
-                        .children(search.hits.iter().enumerate().map(|(i, (key, title))| {
-                            let key = key.clone();
+                        .children(search.hits.iter().enumerate().map(|(i, hit)| {
+                            let key = hit.key.clone();
                             let other = key.clone();
+                            let icon = hit
+                                .icon
+                                .clone()
+                                .map(|icon| self.icons.tune(icon, look.is_dark()));
+                            let (mark, color) = match hit.fate {
+                                Fate::Found => (None, p.ink_soft),
+                                Fate::Reading => (
+                                    Some(p.alive.opacity(if look.reduce_motion {
+                                        0.8
+                                    } else {
+                                        0.3 + 0.6 * beat
+                                    })),
+                                    p.ink,
+                                ),
+                                Fate::Read => (Some(p.positive), p.ink),
+                                Fate::Failed => (Some(p.line_strong), p.ink_faint),
+                            };
                             div()
                                 .id(("result", i))
                                 .cursor_pointer()
                                 .role(gpui::Role::Link)
-                                .aria_label(title.clone())
+                                .aria_label(hit.title.clone())
                                 .tab_index(0)
+                                .flex()
+                                .items_center()
+                                .gap(z.of(space::S4))
+                                .h(z.u(30.))
                                 .mx(z.of(-space::S3))
                                 .px(z.of(space::S3))
-                                .py(z.of(space::S2))
                                 .rounded(z.of(radius::SM))
                                 .hover(|el| el.bg(p.hover))
                                 .focus(|el| el.bg(p.hover))
-                                .child(ink.step(
-                                    title.clone(),
+                                .child(div().flex_none().child(ink.site_mark(
+                                    icon,
+                                    &hit.site,
+                                    size::ICON_SM,
+                                )))
+                                .child(div().flex_1().min_w_0().child(ink.step(
+                                    hit.title.clone(),
                                     text::UI,
                                     1,
-                                    p.ink_soft,
+                                    color,
                                     FontWeight::NORMAL,
-                                ))
+                                )))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .size(z.u(7.))
+                                        .rounded_full()
+                                        .when_some(mark, |el, c| el.bg(c)),
+                                )
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(AnswerIntent::Result(card, key.clone()))
                                 }))
@@ -677,8 +808,6 @@ impl Render for AnswerLayer {
         };
         let doc = doc.clone();
         let ps = screen(paper);
-        let controls = doc.controls();
-        let mut busy = false;
 
         // The figure being pointed at leads to its card.
         if let Some(target) = self.hover.and_then(|n| doc.source(n)).and_then(|s| s.card)
@@ -718,399 +847,11 @@ impl Render for AnswerLayer {
             );
         }
 
-        let mut parts: Vec<AnyElement> = Vec::new();
-        let card = doc.card;
-        let mut opening = true;
-        let settings = doc
-            .blocks
-            .iter()
-            .filter_map(|b| {
-                let Part::Control {
-                    label,
-                    input,
-                    value,
-                } = &b.part
-                else {
-                    return None;
-                };
-                let before = *self.written.get(&b.id)?;
-                if *value == before {
-                    return None;
-                }
-                Some(match input {
-                    InputKind::Choice(choices) => {
-                        format!("{label} {}", choices.get(before as usize)?)
-                    }
-                    _ if label.contains("USD") => format!(
-                        "{} {}",
-                        label.trim_end_matches(" (USD)"),
-                        amount(before, "USD")
-                    ),
-                    _ => format!("{label} {before}"),
-                })
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        for b in &doc.blocks {
-            let t = self
-                .arrived
-                .get(&b.id)
-                .map_or(1., |a| a.elapsed().as_secs_f32() / ARRIVE.as_secs_f32())
-                .min(1.);
-            busy |= t < 1.;
-            let el = match &b.part {
-                Part::Text {
-                    text: words,
-                    sources,
-                } => {
-                    let changed = opening
-                        && !settings.is_empty()
-                        && doc.next.is_none()
-                        && doc
-                            .blocks
-                            .iter()
-                            .any(|b| matches!(b.part, Part::Comparison { .. }));
-                    opening = false;
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(z.of(space::S4))
-                        .when(changed, |el| {
-                            el.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(z.of(space::S4))
-                                    .px(z.of(space::S5))
-                                    .py(z.of(space::S3))
-                                    .rounded(z.of(radius::MD))
-                                    .bg(p.warning_soft)
-                                    .child(div().flex_1().min_w_0().child(ink.step(
-                                        format!("Written for {settings}"),
-                                        text::SMALL,
-                                        2,
-                                        p.ink_soft,
-                                        FontWeight::MEDIUM,
-                                    )))
-                                    .child(
-                                        Button::new("rewrite-opening", "Rewrite")
-                                            .kind(ButtonKind::Secondary)
-                                            .size(ButtonSize::Small)
-                                            .on_click({
-                                                let weak = cx.weak_entity();
-                                                move |_, cx| {
-                                                    let _ = weak.update(cx, |_, cx| {
-                                                        cx.emit(AnswerIntent::Rewrite(card))
-                                                    });
-                                                }
-                                            }),
-                                    ),
-                            )
-                        })
-                        .child(ink.step(words.clone(), text::BODY, 16, p.ink, FontWeight::NORMAL))
-                        .child(self.cites(&doc, sources, &ink, cx))
-                        .into_any_element()
-                }
-                Part::Control {
-                    label,
-                    input,
-                    value,
-                } => self.control(b.id, label, input, *value, &ink, cx),
-                Part::Comparison { fields, options } => {
-                    let order = ranked(options, &controls);
-                    busy |= order.iter().any(|(i, _)| {
-                        self.moving
-                            .get(&(b.id, *i))
-                            .is_some_and(|m| m.1.elapsed() < MOVE)
-                    });
-                    self.comparison(b.id, (fields, options, &order), &doc, &ink, cx)
-                }
-                Part::Chart { unit, points } => {
-                    let values: Vec<f32> = points
-                        .iter()
-                        .map(|(_, _, c)| eval(c, &controls, &[]).unwrap_or(0) as f32)
-                        .collect();
-                    let shown = match self.bars.get(&b.id) {
-                        Some((from, at)) if at.elapsed() < MOVE && from.len() == values.len() => {
-                            busy = true;
-                            let k = ease(at.elapsed().as_secs_f32() / MOVE.as_secs_f32());
-                            from.iter()
-                                .zip(&values)
-                                .map(|(a, v)| a + (v - a) * k)
-                                .collect()
-                        }
-                        _ => values.clone(),
-                    };
-                    self.chart((unit, points), (&values, &shown), &doc, &ink, cx)
-                }
-                Part::Table {
-                    columns,
-                    rows,
-                    sources,
-                } => {
-                    let line = |cells: Vec<AnyElement>, head: bool| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(z.of(space::S5))
-                            .h(z.u(if head { 28. } else { 40. }))
-                            .when(!head, |el| el.border_t_1().border_color(p.line))
-                            .children(cells.into_iter().enumerate().map(|(i, c)| {
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .when(i > 0, |el| el.flex().justify_end())
-                                    .child(c)
-                            }))
-                    };
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(line(
-                            columns
-                                .iter()
-                                .map(|c| {
-                                    ink.step(
-                                        c.clone(),
-                                        text::SMALL,
-                                        1,
-                                        p.ink_faint,
-                                        FontWeight::MEDIUM,
-                                    )
-                                })
-                                .collect(),
-                            true,
-                        ))
-                        .children(rows.iter().map(|row| {
-                            line(
-                                row.iter()
-                                    .enumerate()
-                                    .map(|(i, c)| {
-                                        let s: SharedString = match c {
-                                            Cell::Text(s) | Cell::Observed(s, _) => s.clone(),
-                                            Cell::Calc(f) => eval(f, &controls, &[])
-                                                .map_or("—".into(), |n| amount(n, "").into()),
-                                        };
-                                        ink.step(
-                                            s,
-                                            text::UI,
-                                            2,
-                                            if i == 0 { p.ink } else { p.ink_soft },
-                                            if i == 0 {
-                                                FontWeight::MEDIUM
-                                            } else {
-                                                FontWeight::NORMAL
-                                            },
-                                        )
-                                    })
-                                    .collect(),
-                                false,
-                            )
-                        }))
-                        .child(
-                            div()
-                                .pt(z.of(space::S4))
-                                .child(self.cites(&doc, sources, &ink, cx)),
-                        )
-                        .into_any_element()
-                }
-                Part::Image {
-                    picture,
-                    alt,
-                    source,
-                } => div()
-                    .flex()
-                    .flex_col()
-                    .gap(z.of(space::S4))
-                    .child(
-                        div()
-                            .w_full()
-                            .h(z.u((ANSWER_W - PAD * 2.) * 0.56))
-                            .rounded(z.of(radius::LG))
-                            .overflow_hidden()
-                            .bg(p.sunken)
-                            .border_1()
-                            .border_color(p.line)
-                            .when_some(picture.clone(), |el, img| {
-                                el.child(
-                                    gpui::img(img)
-                                        .size_full()
-                                        .object_fit(gpui::ObjectFit::Cover),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(z.of(space::S5))
-                            .child(div().flex_1().min_w_0().child(ink.step(
-                                alt.clone(),
-                                text::SMALL,
-                                2,
-                                p.ink_soft,
-                                FontWeight::NORMAL,
-                            )))
-                            .child(self.cites(&doc, &[*source], &ink, cx)),
-                    )
-                    .into_any_element(),
-                Part::Excerpt { quote, source } => div()
-                    .pl(z.of(space::S6))
-                    .border_l(z.u(2.))
-                    .border_color(p.line_strong)
-                    .flex()
-                    .flex_col()
-                    .gap(z.of(space::S4))
-                    .child(ink.step(
-                        format!("“{quote}”"),
-                        text::BODY,
-                        8,
-                        p.ink_soft,
-                        FontWeight::NORMAL,
-                    ))
-                    .child(self.cites(&doc, &[*source], &ink, cx))
-                    .into_any_element(),
-                Part::Plan { days, items } => {
-                    let cited: Vec<Cite> = items.iter().map(|i| i.1).collect();
-                    div()
-                        .flex()
-                        .flex_col()
-                        .children(items.iter().enumerate().map(|(i, (item, _))| {
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap(z.of(space::S5))
-                                .py(z.of(space::S3))
-                                .when(i > 0, |el| el.border_t_1().border_color(p.line))
-                                .child(div().w(z.u(if *days { 48. } else { 20. })).child(ink.step(
-                                    if *days {
-                                        format!("Day {}", i + 1)
-                                    } else {
-                                        format!("{}", i + 1)
-                                    },
-                                    text::SMALL,
-                                    1,
-                                    p.ink_faint,
-                                    FontWeight::MEDIUM,
-                                )))
-                                .child(div().flex_1().min_w_0().child(ink.step(
-                                    item.clone(),
-                                    text::BODY,
-                                    3,
-                                    p.ink,
-                                    FontWeight::NORMAL,
-                                )))
-                        }))
-                        .child(
-                            div()
-                                .pt(z.of(space::S3))
-                                .child(self.cites(&doc, &cited, &ink, cx)),
-                        )
-                        .into_any_element()
-                }
-            };
-            parts.push(
-                div()
-                    .id(("answer-block", b.id as u64))
-                    .opacity(t)
-                    .mt(z.u(6. * (1. - t)))
-                    .child(el)
-                    .into_any_element(),
-            );
-        }
-        if let Some(next) = &doc.next {
-            let beat = (self.started.elapsed().as_secs_f32() * 2.4).sin() * 0.5 + 0.5;
+        let (answer, mut busy) = self.compose(&doc, ps, &ink, cx);
+        kids.push(answer);
+        if doc.next.is_some() {
             busy |= !look.reduce_motion && window.is_window_active();
-            parts.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(z.of(space::S4))
-                    .child(div().size(z.u(8.)).rounded_full().bg(p.alive.opacity(
-                        if look.reduce_motion {
-                            0.8
-                        } else {
-                            0.35 + 0.55 * beat
-                        },
-                    )))
-                    .child(ink.step(next.clone(), text::UI, 1, p.ink_faint, FontWeight::NORMAL))
-                    .into_any_element(),
-            );
         }
-
-        let mut seen: Vec<Cite> = Vec::new();
-        for b in &doc.blocks {
-            seen.extend(cited(&b.part));
-        }
-        seen.sort_unstable();
-        seen.dedup();
-        let pages = seen.len();
-        let sites = self.sites(&doc, &seen);
-        let marks = sites.iter().take(4).enumerate().map(|(i, (site, cites))| {
-            let icon = cites
-                .first()
-                .and_then(|n| doc.source(*n))
-                .and_then(|s| s.icon.clone())
-                .map(|icon| self.icons.tune(icon, look.is_dark()));
-            div()
-                .flex_none()
-                .p(z.u(1.5))
-                .rounded(z.of(radius::SM))
-                .bg(p.surface)
-                .when(i > 0, |el| el.ml(z.u(-5.)))
-                .child(ink.site_mark(icon, site, size::ICON))
-        });
-        let summary = match (pages, sites.len(), doc.next.is_some()) {
-            (0, _, true) => "Looking for sources".to_string(),
-            (0, _, false) => "No sources".to_string(),
-            (1, _, w) => format!("From 1 page{}", if w { " so far" } else { "" }),
-            (n, 1, w) => format!(
-                "From {n} pages on {}{}",
-                sites[0].0,
-                if w { " so far" } else { "" }
-            ),
-            (n, s, w) => format!(
-                "From {n} pages on {s} sites{}",
-                if w { " so far" } else { "" }
-            ),
-        };
-        let head = div()
-            .flex()
-            .flex_col()
-            .gap(z.of(space::S4))
-            .child(ink.step(
-                doc.asked.clone(),
-                text::HEADLINE,
-                3,
-                p.ink,
-                FontWeight::SEMIBOLD,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(z.of(space::S3))
-                    .child(div().flex().items_center().children(marks))
-                    .child(ink.step(summary, text::SMALL, 1, p.ink_faint, FontWeight::NORMAL)),
-            );
-
-        kids.push(
-            surface(div(), radius::PANEL)
-                .id("answer")
-                .absolute()
-                .left(px(ps.origin.x))
-                .top(px(ps.origin.y))
-                .w(px(ps.size.x))
-                .p(z.u(PAD))
-                .flex()
-                .flex_col()
-                .gap(z.of(space::S8))
-                .child(head)
-                .children(parts)
-                .into_any_element(),
-        );
         if busy {
             window.request_animation_frame();
         }
@@ -1120,6 +861,8 @@ impl Render for AnswerLayer {
 
 fn cited(part: &Part) -> Vec<Cite> {
     match part {
+        Part::Figures { items } => items.iter().filter_map(|i| i.2).collect(),
+        Part::Diagram { nodes, .. } => nodes.iter().filter_map(|n| n.source).collect(),
         Part::Text { sources, .. } | Part::Table { sources, .. } => sources.clone(),
         Part::Chart { points, .. } => points.iter().map(|p| p.1).collect(),
         Part::Image { source, .. } | Part::Excerpt { source, .. } => vec![*source],
@@ -1253,14 +996,25 @@ impl AnswerLayer {
     ) -> AnyElement {
         let p = ink.look.palette;
         let z = ink.z;
-        let money = label.contains("USD") || label.contains('$');
-        let name: SharedString = label.replace("(USD)", "").trim().to_string().into();
+        let currency = ["USD", "EUR", "GBP"]
+            .into_iter()
+            .find(|c| label.contains(c))
+            .or_else(|| label.contains('$').then_some("USD"))
+            .or_else(|| label.contains('€').then_some("EUR"))
+            .or_else(|| label.contains('£').then_some("GBP"));
+        let name: SharedString = label
+            .replace(['(', ')'], " ")
+            .replace(currency.unwrap_or("\u{0}"), "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into();
         let shown = match input {
             InputKind::Choice(labels) => labels
                 .get(value.max(0) as usize)
                 .cloned()
                 .unwrap_or_default(),
-            _ => amount(value, if money { "USD" } else { "" }).into(),
+            _ => amount(value, currency.unwrap_or("")).into(),
         };
         let choice = matches!(input, InputKind::Choice(_));
         let top = div()

@@ -5,6 +5,7 @@ use field::Pick;
 use flow::FlowIntent;
 use places::{Panel, PlaceIntent};
 use zephium_app::product as p;
+use zephium_app::work_lead::workspace as core;
 
 impl<H: Capture> Check<'_, H> {
     async fn fresh(&mut self) -> Result<()> {
@@ -252,16 +253,14 @@ impl<H: Capture> Check<'_, H> {
                                 || s.pages.borrow().presented(c.id))
                     })
                 };
+                let fates = |fate| a.results.values().flatten().any(|r| r.1 == fate);
                 (
                     !a.plan.is_empty(),
-                    marked(flow::RunState::Working),
-                    marked(flow::RunState::Done),
-                    a.document.as_ref().is_some_and(|d| {
-                        d.answer
-                            .blocks()
-                            .iter()
-                            .any(|b| matches!(b.part, crate::pages::runs::Part::Text { .. }))
-                    }),
+                    marked(flow::RunState::Working) || fates(answer::Fate::Reading),
+                    marked(flow::RunState::Done) || fates(answer::Fate::Read),
+                    a.document
+                        .as_ref()
+                        .is_some_and(|d| !d.answer.blocks().is_empty()),
                     a.done && a.load.is_none() && a.document.is_some(),
                     a.driver.is_none() && !a.done,
                 )
@@ -276,10 +275,9 @@ impl<H: Capture> Check<'_, H> {
                 page = true;
             } else if finished && !read {
                 println!("STEP {n} read {}", started.elapsed().as_millis());
-                self.picture(&name(2, "read"), None).await?;
                 read = true;
             } else if partial && !found && !done {
-                println!("STEP {n} finding {}", started.elapsed().as_millis());
+                println!("STEP {n} first part {}", started.elapsed().as_millis());
                 self.picture(&name(3, "finding"), None).await?;
                 found = true;
             } else if done {
@@ -301,52 +299,52 @@ impl<H: Capture> Check<'_, H> {
             self.pause(80).await;
         }
         self.picture(&name(4, "answer"), None).await?;
-        let (block, value, first) = self
+        // The whole run at once: question, what was read, the answer.
+        self.update(|s, _, cx| {
+            let answer = s.answer_bounds(cx);
+            let run = s
+                .run_cards()
+                .and_then(|r| {
+                    r.values()
+                        .filter(|c| !matches!(c.kind, p::CardKind::Answer(_)))
+                        .map(|c| {
+                            let b = c.bounds;
+                            Rect::new(b.x as f32, b.y as f32, b.width.into(), b.height.into())
+                        })
+                        .reduce(join)
+                })
+                .into_iter()
+                .chain(answer)
+                .reduce(join);
+            if let Some(all) = run {
+                s.look_near(all, 0.1, cx)
+            }
+        })?;
+        self.pause(900).await;
+        self.picture(&name(4, "whole"), None).await?;
+        let (block, value, before) = self
             .update(|s, _, _| {
                 let d = s.connected.agent.document.as_ref()?;
-                let (first, price) = d.outputs.values().find_map(|v| match v {
-                    Output::Comparison {
-                        recommended: Some(id),
-                        rows,
-                    } if rows.len() >= 2
-                        && rows.iter().all(|r| {
-                            usize::from(r.name.source)
-                                .checked_sub(1)
-                                .and_then(|index| d.sources.get(index))
-                                .is_some_and(|src| {
-                                    src.page.is_some() && s.local(src.card).is_some()
-                                })
-                        }) =>
-                    {
-                        let price = rows
-                            .iter()
-                            .find(|r| r.name.source == *id)
-                            .and_then(|r| r.values.get(1))
-                            .and_then(|v| {
-                                v.text
-                                    .trim_start_matches('$')
-                                    .split('.')
-                                    .next()?
-                                    .replace(',', "")
-                                    .parse::<i64>()
-                                    .ok()
-                            });
-                        Some((*id, price))
+                let control = d.answer.blocks().iter().find_map(|b| match &b.part {
+                    crate::pages::runs::Part::Control { input, .. } => {
+                        let Output::Control(now) = d.outputs.get(&b.id)? else {
+                            return None;
+                        };
+                        let next = match input {
+                            core::Input::Choice(labels) => (now + 1) % labels.len().max(1) as i64,
+                            core::Input::Number { min, max }
+                            | core::Input::Range { min, max, .. } => {
+                                (now - (now - min) * 2 / 5).clamp(*min, *max)
+                            }
+                        };
+                        (next != *now).then_some((b.id, next))
                     }
                     _ => None,
                 })?;
-                d.outputs.iter().find_map(|(&id, v)| match v {
-                    // A lower budget than the top pick, or the other priority.
-                    Output::Control(n) => Some((
-                        id,
-                        price.map_or(if *n == 0 { 1 } else { 0 }, |p| p - 1),
-                        first,
-                    )),
-                    _ => None,
-                })
+                Some((control.0, control.1, d.outputs.clone()))
             })?
-            .context("missing comparison")?;
-        ensure!(record("live agent", plan && page && read && found));
+            .context("missing control")?;
+        ensure!(record("live agent", plan && page && found));
         self.update(|s, _, cx| {
             s.answer_layer
                 .update(cx, |l, cx| l.set_control(block, value, cx))
@@ -356,14 +354,16 @@ impl<H: Capture> Check<'_, H> {
                 let a = &s.connected.agent;
                 a.edit.is_none()
                     && a.load.is_none()
-                    && a.document.as_ref().is_some_and(|d| {
-                        d.outputs.values().any(|v| {
-                            matches!(v, Output::Comparison { recommended, .. } if *recommended != Some(first))
-                        })
-                    })
+                    && a.document.as_ref().is_some_and(|d| d.outputs != before)
             })
             .await?
         );
+        self.update(|s, _, cx| {
+            if let Some(rect) = s.answer_bounds(cx) {
+                s.look_near(rect, 0.3, cx)
+            }
+        })?;
+        self.pause(900).await;
         self.picture(&name(5, "adjusted"), None).await
     }
     pub(super) async fn workflow(&mut self) -> Result<()> {

@@ -670,7 +670,11 @@ async fn live<H: Capture>(check: &mut Check<'_, H>) {
             22,
         ),
         ("Find me noise-cancelling headphones under $300", 30),
+        ("Plan a weekend in Lisbon in March for two, under €800", 40),
     ] {
+        if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| !words.contains(only.as_str())) {
+            continue;
+        }
         if check.live_agent(words, n).await.is_err() {
             record(&format!("live agent {n} interrupted"), false);
         }
