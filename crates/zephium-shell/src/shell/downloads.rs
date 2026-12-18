@@ -135,7 +135,7 @@ impl Shell {
             let (glyph, tint) = match &d.got {
                 Got::Done => (IconName::Tick, p.positive),
                 Got::Held | Got::Failed(_) => (IconName::Alert, p.warning),
-                Got::Stopped => (IconName::Cancel, p.ink_faint),
+                Got::Stopped => (IconName::Download, p.ink_faint),
                 _ => (IconName::Download, p.accent),
             };
             let frac = match (&d.got, d.total) {

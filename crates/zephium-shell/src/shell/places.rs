@@ -144,6 +144,7 @@ impl Shell {
         self.places.tasks.tasks.len()
     }
 
+    #[cfg(feature = "check-app")]
     pub(super) fn has_places(&self) -> (bool, bool) {
         (
             !self.places.tasks.tasks.is_empty() || !self.places.tasks.outside.is_empty(),
