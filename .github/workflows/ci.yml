@@ -80,6 +80,7 @@ jobs:
         run: |
           set -euo pipefail
           scope="$(printf 'rust=true\nfrontend=true\nworkflows=true')"
+          shape=$'^rust=(true|false)\nfrontend=(true|false)\nworkflows=(true|false)$'
           if [[ "${EVENT}" == "pull_request" ]]; then
             files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" \
               --jq '.[] | .filename, (.previous_filename // empty)')"
@@ -91,7 +92,7 @@ jobs:
           count="$(grep -c . <<< "${files}" || true)"
           if (( count > 0 && count < 3000 )); then
             if classified="$(scripts/ci/scope.sh <<< "${files}")" &&
-                [[ "${classified}" =~ ^rust=(true|false)$'\n'frontend=(true|false)$'\n'workflows=(true|false)$ ]]; then
+                [[ "${classified}" =~ ${shape} ]]; then
               scope="${classified}"
               # Only directory names travel to native runners, never shell arguments.
               dirs="$(jq -Rsc 'split("\n") | map(
