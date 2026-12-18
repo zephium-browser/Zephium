@@ -103,8 +103,9 @@ def accessibility(picture):
         lines = data.decode("ascii").splitlines()
     except (OSError, UnicodeError):
         return None
-    if all(re.fullmatch(r"Unnamed [A-Za-z]+ [a-z]+|No selected tab in [a-z]+|"
-                        r"Duplicate name on [a-z]+ and [a-z]+ under [a-z]+", line) for line in lines):
+    role = r"[A-Za-z?]+ [a-z]+"
+    if all(re.fullmatch(rf"Unnamed {role}|No selected tab in {role}|"
+                        rf"Duplicate name on {role} and {role} under {role}", line) for line in lines):
         return lines
     return None
 
