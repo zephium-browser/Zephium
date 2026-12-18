@@ -29,6 +29,7 @@ pub fn install(appearance: Appearance, cx: &mut App) {
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark => ThemeMode::Dark,
     };
+    let caret = Theme::global(cx).cursor_blink;
     Theme::change(mode, None, cx);
     let p = look.palette;
     Theme::update(cx, |theme| {
@@ -93,7 +94,23 @@ pub fn install(appearance: Appearance, cx: &mut App) {
         c.title_bar = p.chrome;
         c.title_bar_border = p.line;
         c.window_border = p.line_strong;
+        theme.cursor_blink = caret;
     });
+}
+
+/// The caret blinks only while the window is in front, and rests, shown,
+/// a while after the last key, so a focused field costs nothing at rest.
+pub fn set_caret_live(live: bool, cx: &mut App) {
+    use gpui_base::input::CursorBlink;
+    use std::time::Duration;
+    let policy = if live {
+        CursorBlink::blinking(Duration::from_millis(530)).with_idle_timeout(Duration::from_secs(12))
+    } else {
+        CursorBlink::steady()
+    };
+    if Theme::global(cx).cursor_blink != policy {
+        Theme::update(cx, |theme| theme.cursor_blink = policy);
+    }
 }
 
 /// Turns reduced motion on or off. Live indicators hold still and transitions

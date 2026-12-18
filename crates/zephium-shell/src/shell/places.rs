@@ -123,11 +123,28 @@ impl Shell {
             .count()
     }
 
+    /// What waits for the person, newest first, for an empty Today.
+    pub(super) fn places_waiting(&self) -> Vec<u64> {
+        self.places
+            .tasks
+            .tasks
+            .iter()
+            .rev()
+            .filter(|t| matches!(t.state, TaskState::Waiting | TaskState::Failed))
+            .map(|t| t.id)
+            .collect()
+    }
+
+    pub(super) fn places_task(&self, id: u64) -> Option<TaskRow> {
+        self.places.tasks.tasks.iter().find(|t| t.id == id).cloned()
+    }
+
     /// How many tasks there are, for the sidebar.
     pub(super) fn task_count(&self) -> usize {
         self.places.tasks.tasks.len()
     }
 
+    #[cfg(feature = "check-app")]
     pub(super) fn has_places(&self) -> (bool, bool) {
         (
             !self.places.tasks.tasks.is_empty() || !self.places.tasks.outside.is_empty(),

@@ -1,6 +1,7 @@
 //! A foreground journey through the real window. Only the local pages and
 //! questions with system side effects are supplied by the harness.
 use super::*;
+mod look;
 mod work;
 use anyhow::{ensure, Context as _, Result};
 use ask::{Access, Answer, Question};
@@ -680,6 +681,9 @@ pub async fn run<H: Capture>(
         .read_with(check.cx, |s, _| s.workspace())?
         .context("no workspace")?;
     check.picture("01-start", None).await?;
+    if check.needs_you().await.is_err() {
+        record("needs you interrupted", false);
+    }
     if check.browse().await.is_err() {
         record("browsing interrupted", false);
     }
@@ -706,6 +710,9 @@ pub async fn run<H: Capture>(
     }
     if check.map().await.is_err() {
         record("map interrupted", false);
+    }
+    if check.look().await.is_err() {
+        record("look interrupted", false);
     }
     if let Some(remaining) = Duration::from_secs(61).checked_sub(start.elapsed()) {
         check.cx.background_executor().timer(remaining).await;

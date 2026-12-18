@@ -7,7 +7,6 @@ use gpui::{
     InteractiveElement, IntoElement, ModifiersChangedEvent, MouseButton, ParentElement, Render,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea,
 };
-use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use zephium_ui::button::{Button, ButtonSize};
 use zephium_ui::look::{radius, space, text, Elevation};
 use zephium_ui::overlay::Tooltip;
@@ -20,6 +19,9 @@ use super::field::card_icon;
 use super::side::{drag_area, keys};
 use super::{Chrome, Command, Place, Shell, SIDEBAR};
 use crate::model::CardKind;
+
+/// Below this width the sidebar steps aside for the canvas.
+const NARROW: f32 = 880.;
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -36,7 +38,8 @@ impl Render for Shell {
             moving |= spring.step();
         }
         let working = self.running.as_ref().is_some_and(|r| r.working());
-        if moving || working && !self.look.reduce_motion {
+        let live = window.is_window_active() && !self.look.reduce_motion;
+        if moving || working && live {
             window.request_animation_frame();
         }
         let look = self.look;
@@ -44,6 +47,20 @@ impl Render for Shell {
         let viewport = window.viewport_size();
         let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
         self.size = (vw, vh);
+        // A narrow window gives the canvas the room; the sidebar comes back
+        // when the window widens, unless the person moved it themselves.
+        let narrow = vw < NARROW;
+        if narrow != self.narrow {
+            self.narrow = narrow;
+            if narrow && self.sidebar.target() > 0.5 {
+                self.sidebar.set(0., self.reduce());
+                self.side_aside = true;
+            } else if !narrow && self.side_aside {
+                self.sidebar.set(1., self.reduce());
+                self.side_aside = false;
+            }
+            window.request_animation_frame();
+        }
         let side_w = SIDEBAR * self.sidebar.value();
         let (cw, ch) = (vw - side_w, vh);
         if let Some(material) = &mut self.material {
@@ -111,6 +128,13 @@ impl Render for Shell {
             overlays.push(b);
             el
         });
+        // The menu is placed in the window; the page holes are counted from
+        // the content's edge.
+        let menu = self.render_menu(cx).map(|(el, mut b)| {
+            b.origin.x -= px(side_w);
+            overlays.push(b);
+            el
+        });
         if self.connected.message.is_some() {
             overlays.push(gpui::Bounds::new(
                 point(px(24.), px(50.)),
@@ -138,7 +162,6 @@ impl Render for Shell {
         .left_0()
         .size_full();
 
-        let shell = cx.entity().downgrade();
         let content = div()
             .id("content")
             .relative()
@@ -197,43 +220,12 @@ impl Render for Shell {
                         self.place == Place::Canvas && !self.answer_layer.read(cx).is_empty(),
                         |el| el.child(self.answer_layer.clone()),
                     )
-                    .context_menu(move |menu, _, cx| {
-                        let Some(this) = shell.upgrade() else {
-                            return menu;
-                        };
-                        let (selected, on_canvas) = {
-                            let s = this.read(cx);
-                            let sel = s.canvas.read(cx).selection.ids.clone();
-                            (sel, s.place == Place::Canvas)
-                        };
-                        if !on_canvas {
-                            return menu;
-                        }
-                        let (a, b, c) = (shell.clone(), shell.clone(), shell.clone());
-                        let mut menu = menu.item(PopupMenuItem::new("New note").on_click(
-                            move |_, window, cx| {
-                                let _ = a.update(cx, |this, cx| {
-                                    this.new_note(String::new(), window, cx)
-                                });
-                            },
-                        ));
-                        if selected.len() == 1 {
-                            let id = selected.iter().next().copied().unwrap_or_default();
-                            menu = menu.separator().item(PopupMenuItem::new("Open").on_click(
-                                move |_, window, cx| {
-                                    let _ = b.update(cx, |this, cx| this.open_card(id, window, cx));
-                                },
-                            ));
-                        }
-                        if !selected.is_empty() {
-                            menu = menu.item(PopupMenuItem::new("Remove").on_click(
-                                move |_, window, cx| {
-                                    let _ = c.update(cx, |this, cx| this.close_card(window, cx));
-                                },
-                            ));
-                        }
-                        menu
-                    }),
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
+                            this.canvas_menu(e.position, window, cx);
+                        }),
+                    ),
             )
             .children(top)
             .children(corner)
@@ -269,6 +261,7 @@ impl Render for Shell {
                 )
             })
             .children(permission)
+            .children(menu)
             .child(frame_end);
 
         div()
@@ -315,6 +308,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ShowAll, _, cx| this.show_all(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(1.25, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(0.8, cx)))
+            .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                if this.menu.is_some() && this.menu_key(e.keystroke.key.as_str(), window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 let key = e.keystroke.key.as_str();
                 if !this.outside.is_empty()
@@ -518,11 +516,71 @@ impl Shell {
                     .rounded(px(1.))
                     .bg(p.accent),
             );
-            if !self.reduce() {
+            if !self.reduce() && window.is_window_active() {
                 window.request_animation_frame();
             }
         }
         Some(bar.into_any_element())
+    }
+
+    /// Right-click on the canvas: what can be done there, or with what is chosen.
+    pub(super) fn canvas_menu(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use super::menu::{Entry, Place as At};
+        if self.place != Place::Canvas {
+            return;
+        }
+        let selected = self.canvas.read(cx).selection.ids.clone();
+        let mut entries = Vec::new();
+        if selected.len() == 1 {
+            let id = selected.iter().next().copied().unwrap_or_default();
+            entries.push(
+                Entry::action("Open", move |this, window, cx| {
+                    this.open_card(id, window, cx)
+                })
+                .icon(IconName::Maximize),
+            );
+        }
+        if selected.len() > 1 {
+            entries.push(
+                Entry::action("Group", |this, _, cx| {
+                    let selection: Vec<_> =
+                        this.canvas.read(cx).selection.ids.iter().copied().collect();
+                    this.enqueue(
+                        this.scope,
+                        crate::model::Job::Group(selection),
+                        crate::model::After::Sync,
+                    );
+                })
+                .icon(IconName::Cards)
+                .keys(keys("G")),
+            );
+        }
+        entries.push(
+            Entry::action("New note", |this, window, cx| {
+                this.new_note(String::new(), window, cx)
+            })
+            .icon(IconName::Note),
+        );
+        entries.push(
+            Entry::action("Show everything", |this, _, cx| this.show_all(cx))
+                .icon(IconName::Fit)
+                .keys(keys("0")),
+        );
+        if !selected.is_empty() {
+            entries.push(Entry::Separator);
+            entries.push(
+                Entry::action("Remove", |this, window, cx| this.close_card(window, cx))
+                    .icon(IconName::Delete)
+                    .keys("⌫")
+                    .danger(),
+            );
+        }
+        self.open_menu("Canvas", At::At(at), entries, window, cx);
     }
 
     /// When the sidebar is hidden on the canvas: a way back to it, and where you are.
@@ -540,11 +598,15 @@ impl Shell {
             .map(|c| c.workspace.title().to_owned())
             .unwrap_or_default()
             .into();
+        // It ends before the field begins, however long the name.
+        let rest = (self.size.0 - 440.).clamp(280., 520.);
+        let room = ((self.size.0 - rest) / 2. - 16. - lead - 12.).max(96.);
         Some(
             div()
                 .absolute()
                 .left(px(lead))
                 .top(px(4.))
+                .max_w(px(room))
                 .h(px(30.))
                 .pl(px(2.))
                 .pr(space::S4)
@@ -575,6 +637,8 @@ impl Shell {
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .one_line()
                         .text_step(text::SMALL)
                         .medium()
                         .text_color(p.ink)

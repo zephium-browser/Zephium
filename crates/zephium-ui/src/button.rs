@@ -375,19 +375,35 @@ pub struct Keys(pub SharedString);
 
 impl RenderOnce for Keys {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let p = cx.look().palette;
+        let look = cx.look();
+        let p = look.palette;
+        // A small key cap: a faint face with a firmer lower edge.
         div()
             .flex_none()
-            .px(space::S2)
-            .min_w(px(18.))
-            .h(px(18.))
+            .px(px(5.))
+            .min_w(px(20.))
+            .h(px(19.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(radius::XS)
-            .bg(p.hover)
+            .rounded(px(5.))
+            .bg(if look.is_dark() {
+                p.ink.opacity(0.08)
+            } else {
+                p.surface
+            })
+            .border_1()
+            .border_color(p.line)
+            .shadow(vec![gpui::BoxShadow {
+                color: p.line_strong,
+                offset: gpui::point(px(0.), px(1.)),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
             .text_step(text::MICRO)
-            .text_color(p.ink_faint)
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(p.ink_soft)
             .child(self.0)
     }
 }
