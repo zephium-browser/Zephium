@@ -101,17 +101,44 @@ pub(super) fn ground_sheet(
 }
 
 pub(super) fn contains_value(text: &str, value: &str) -> bool {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Typographic quotes and dashes read the same as typed ones, and
+    // emphasis or code marks are not words.
+    let plain = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .filter(|c| !matches!(c, '*' | '`'))
+            .map(|c| match c {
+                '\u{2018}' | '\u{2019}' | '\u{2032}' => '\'',
+                '\u{201C}' | '\u{201D}' | '\u{2033}' => '"',
+                '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+                c => c,
+            })
+            .collect::<String>()
+    };
+    let text = plain(text);
+    let value = plain(value);
     if value.is_empty() {
         return false;
     }
-    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | ',');
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    // A point or comma joins digits only: "5" is not in "5.5" or "1,200",
+    // while words may end a sentence.
+    let joins = |edge: Option<char>, mark: Option<char>, beyond: Option<char>| match mark {
+        Some('.' | ',') => digit(edge) && digit(beyond),
+        Some(c) => word(c) && edge.is_some_and(word),
+        None => false,
+    };
+    let first = value.chars().next();
+    let last = value.chars().next_back();
     text.match_indices(&value).any(|(at, _)| {
-        let before = text[..at].chars().next_back();
-        let after = text[at + value.len()..].chars().next();
-        !(value.chars().next().is_some_and(word) && before.is_some_and(word)
-            || value.chars().next_back().is_some_and(word) && after.is_some_and(word))
+        let mut before = text[..at].chars().rev();
+        let mut after = text[at + value.len()..].chars();
+        let (b0, b1) = (before.next(), before.next());
+        let (a0, a1) = (after.next(), after.next());
+        !(joins(first, b0, b1) || joins(last, a0, a1))
     })
 }
 
@@ -250,8 +277,12 @@ mod tests {
     fn exact_boundaries_preserve_case_numbers_and_unicode() {
         assert!(contains_value("Price: 129,99 zł / sztuka", "129,99 zł"));
         assert!(contains_value("Żółć 東京", "Żółć 東京"));
+        assert!(contains_value("It runs on Linux. Then", "runs on Linux"));
+        assert!(contains_value("It costs 5, or less", "costs 5"));
+        assert!(contains_value("an *HTML* page’s view", "HTML page's view"));
         for (text, value) in [
             ("118", "18"),
+            ("1,200 EUR", "200 EUR"),
             ("6.5 m", "5 m"),
             ("January", "Jan"),
             ("RFC Title", "RFC title"),

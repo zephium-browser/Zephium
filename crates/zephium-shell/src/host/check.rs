@@ -3,6 +3,10 @@ use anyhow::{ensure, Context, Result};
 use zephium_shell::check::{Frame, PixelsReady};
 
 impl zephium_shell::check::Capture for Host {
+    fn hold_active(&mut self) {
+        Host::hold_active(self)
+    }
+
     fn click(&self, id: PageId, url: &str, y: f64) -> Result<()> {
         let p = self.pages.get(&id).context("missing card")?;
         ensure!(self.presented(id) && p.url == url && !self.covered);

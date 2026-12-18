@@ -26,7 +26,7 @@ impl Server<'_> {
         if !Arc::ptr_eq(&active, token) {
             return Err(Error::Refused);
         }
-        post(&origin, path, body, Some(token), stream).await
+        post(&origin, path, body, Some(token.expose()), stream).await
     }
 
     fn active(&self, token: &Arc<AccountToken>) -> Result<()> {
@@ -133,7 +133,7 @@ async fn post(
     origin: &zephium_account::Origin,
     path: &str,
     body: &impl serde::Serialize,
-    token: Option<&AccountToken>,
+    token: Option<&str>,
     stream: bool,
 ) -> Result<reqwest::Response> {
     let client = reqwest::Client::builder()
@@ -149,7 +149,7 @@ async fn post(
     };
     let request = client.post(format!("{}{path}", origin.as_str()));
     let response = match token {
-        Some(token) => request.bearer_auth(token.expose()),
+        Some(token) => request.bearer_auth(token),
         None => request,
     }
     .header("Accept", mime)
@@ -193,6 +193,68 @@ impl ConfiguredServer {
             .map_err(|_| Error::Invalid)
     }
 }
+/// Reads the results of one search on a configured endpoint, under the
+/// anonymous session that endpoint gave it.
+#[derive(Clone)]
+pub struct ResultReader {
+    origin: zephium_account::Origin,
+    session: String,
+}
+
+impl ResultReader {
+    /// The page behind a result, as the endpoint read it.
+    pub async fn read(&self, kind: Kind, url: &url::Url) -> Result<Item> {
+        let mut reply = post(
+            &self.origin,
+            "/v1/search/item",
+            &serde_json::json!({"kind":kind,"url":url}),
+            Some(&self.session),
+            false,
+        )
+        .await?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = reply.chunk().await.map_err(|_| Error::Unavailable)? {
+            if bytes.len() + chunk.len() > 512 * 1024 {
+                return Err(Error::Limit);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let item: Item = json(&bytes)?;
+        if !item.valid() || item.kind != kind || item.url != *url {
+            return Err(Error::Protocol);
+        }
+        Ok(item)
+    }
+}
+
+impl ConfiguredServer {
+    /// Search, keeping what is needed to read the results later.
+    pub async fn search_reading(
+        &self,
+        request: Request,
+        mut publish: impl FnMut(&Subject) + Send,
+    ) -> Result<(Subject, Option<ResultReader>)> {
+        request.check()?;
+        let mut response = post(&self.0, "/v1/search", &request, None, true).await?;
+        let session = response
+            .headers()
+            .get("x-zephium-search-session")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| v.len() == 36 && v.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+            .map(|session| ResultReader {
+                origin: self.0.clone(),
+                session: session.to_owned(),
+            });
+        let mut stream = Stream::new(request)?;
+        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
+            if stream.push(&chunk, &mut publish)? {
+                break;
+            }
+        }
+        Ok((stream.finish()?.0, session))
+    }
+}
+
 impl Source for &ConfiguredServer {
     async fn search(
         self,

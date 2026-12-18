@@ -22,13 +22,24 @@ pub(super) struct State {
     pub record: Vec<Activity>,
     pub learned: Vec<Learned>,
     queue: Vec<Selection>,
+    /// Search results to read without opening them: search card, address.
+    #[serde(default)]
+    fetches: Vec<(CardId, String)>,
     status: TaskState,
     dispatching: bool,
     revision: Revision,
+    /// Why the last call was refused, for the next turn only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
 }
 
 pub(super) const MAX_SOURCES: usize = 32;
+pub(super) const MAX_FETCHES: usize = 8;
+/// Searches one run may make.
+pub(super) const MAX_SEARCHES: usize = 3;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
+/// What one page may keep, so the run can read several.
+const MAX_PAGE_EVIDENCE: usize = 20 * 1024;
 
 impl State {
     /// Sources and bytes of evidence the run can still take in.
@@ -72,6 +83,7 @@ impl State {
                 && self.corrections.len() <= 16
                 && self.sources.len() <= MAX_SOURCES
                 && self.queue.len() <= MAX_CONTEXT_ITEMS
+                && self.fetches.len() <= MAX_FETCHES
                 && self.learned.len() <= 16
                 && self.corrections.iter().all(|c| safe(c, 2048)),
         )?;
@@ -83,7 +95,9 @@ impl State {
                     && s.detail
                         .as_ref()
                         .is_none_or(|d| d.valid(&self.request.words))
-                    && s.page.is_some() == matches!(s.kind, CardKind::Page(_)),
+                    // A result read through the service keeps its search card.
+                    && (s.page.is_some() == matches!(s.kind, CardKind::Page(_))
+                        || (s.page.is_some() && matches!(s.kind, CardKind::Search(_)))),
             )?;
         }
         for item in &self.learned {
@@ -274,6 +288,7 @@ impl<H: Host + Checkpoints> RunService<H> {
                 key,
                 generation: 0,
                 queue: request.selected.clone(),
+                fetches: vec![],
                 request,
                 agent,
                 record: vec![Activity::Started(agent)],
@@ -286,6 +301,7 @@ impl<H: Host + Checkpoints> RunService<H> {
                 status: TaskState::Running,
                 dispatching: false,
                 revision: op.revision,
+                refusal: None,
             };
             let mut active = self.attach(state);
             active.save().await?;
@@ -323,6 +339,9 @@ impl<H: Host + Checkpoints> RunService<H> {
             pending: None,
             events: vec![],
             failed: false,
+            dropped: None,
+            noted: std::collections::HashSet::new(),
+            stalls: 0,
         }
     }
 
@@ -484,6 +503,13 @@ pub struct Run<H> {
     send: mpsc::Sender<Command>,
     recv: mpsc::Receiver<Command>,
     failed: bool,
+    /// What the last publish left out, told to the lead next turn.
+    dropped: Option<String>,
+    /// Blocks already told what was left out of them; telling twice only
+    /// starts a loop of republishing.
+    noted: std::collections::HashSet<u16>,
+    /// Turns in a row whose calls were all refused.
+    stalls: u8,
 }
 
 impl<H: Host + Checkpoints> Run<H> {
@@ -584,16 +610,24 @@ impl<H: Host + Checkpoints> Run<H> {
                 Some((text, rows.iter().take(16).map(|r| r.name.source).collect()))
             })
             .ok_or(Error::Missing)?;
-        let id = self
+        let (id, title) = self
             .answer()
             .blocks()
             .iter()
-            .find(|b| matches!(b.part, Part::Text { .. }))
-            .ok_or(Error::Missing)?
-            .id;
+            .find_map(|b| match &b.part {
+                Part::Text { title, .. } => Some((b.id, title.clone())),
+                _ => None,
+            })
+            .ok_or(Error::Missing)?;
         self.publish(Block {
             id,
-            part: Part::Text { text, sources },
+            part: Part::Text {
+                title,
+                text,
+                sources,
+                cases: vec![],
+                values: vec![],
+            },
         })
         .await?;
         self.save().await
@@ -687,20 +721,22 @@ impl<H: Host + Checkpoints> Run<H> {
             return Err(Error::Stale);
         }
         self.state.revision = snapshot.revision;
+        if !self.state.fetches.is_empty() {
+            self.save().await?;
+            return self.fetch().await;
+        }
         if let Some(s) = self.state.queue.first().cloned() {
             self.save().await?;
             return self.read(s).await;
         }
         self.budget()?;
-        let refusals = self
-            .state
-            .record
-            .iter()
-            .rev()
-            .filter(|a| !matches!(a, Activity::Model(_)))
-            .take_while(|a| matches!(a, Activity::Refused))
-            .count();
-        if refusals >= 3 {
+        // Three turns in a row that changed nothing: a page that would not
+        // load is not the lead's stall, a refused call is.
+        if self.stalls >= 3 {
+            // What was already checked and published stands as the answer.
+            if self.execute(Tool::Finish {}).await.is_ok() {
+                return Ok(());
+            }
             return Err(Error::Capacity);
         }
         let outline = canvas
@@ -772,7 +808,13 @@ impl<H: Host + Checkpoints> Run<H> {
                 .retain(|w| self.state.request.workflows.contains(&w.id));
             outline["library"] = library.context();
         }
-        let request = model::request(&self.state, model, outline, Value::Array(actions))?;
+        let request = model::request(
+            &self.state,
+            model,
+            outline,
+            Value::Array(actions),
+            self.host.reads_results(),
+        )?;
         self.save().await?;
         let responding = || self.host.responding();
         let (usage, tools) = tokio::select! {
@@ -786,26 +828,60 @@ impl<H: Host + Checkpoints> Run<H> {
             return self.command(cmd).await;
         }
         self.budget()?;
+        // Each call stands on its own: a refused part does not cost the
+        // pages opened beside it, and the model learns why next turn.
+        let mut reasons = Vec::new();
+        let mut done = false;
         let result = match tools {
-            Ok(tools) => {
+            Ok(mut tools) => {
+                // Controls first, so parts that read them in the same turn
+                // find them.
+                tools.sort_by_key(|t| {
+                    !matches!(t, Tool::Publish { block } if matches!(block.part, Part::Control { .. }))
+                });
                 let mut result = Ok(());
                 for tool in tools {
-                    if self.state.status.closed() || self.pending.is_some() || result.is_err() {
+                    if self.state.status.closed() || self.pending.is_some() {
                         break;
                     }
-                    result = self.execute(tool).await;
+                    let name = tool.name();
+                    take_why();
+                    match self.execute(tool).await {
+                        Err(Error::Invalid) if !self.state.dispatching => reasons.push(format!(
+                            "{name}: {}",
+                            take_why().unwrap_or_else(|| "the shape or its evidence".into())
+                        )),
+                        Err(e) => {
+                            result = Err(e);
+                            break;
+                        }
+                        Ok(()) => done = true,
+                    }
                 }
                 result
             }
-            Err(e) => Err(e),
-        };
-        match result {
-            Err(Error::Invalid) if !self.state.dispatching => {
-                self.log(Activity::Refused);
+            Err(Error::Invalid) => {
+                reasons
+                    .push(take_why().unwrap_or_else(|| "the calls did not match the tools".into()));
                 Ok(())
             }
-            other => other,
+            Err(e) => Err(e),
+        };
+        reasons.extend(self.dropped.take());
+        self.state.refusal = (!reasons.is_empty()).then(|| truncate(&reasons.join("; "), 1024).0);
+        #[cfg(debug_assertions)]
+        if let Some(r) = &self.state.refusal
+            && std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some()
+        {
+            eprintln!("REFUSED {r}");
         }
+        if !reasons.is_empty() && !done {
+            self.log(Activity::Refused);
+            self.stalls += 1;
+        } else if done {
+            self.stalls = 0;
+        }
+        result
     }
 
     fn budget(&self) -> Result<()> {

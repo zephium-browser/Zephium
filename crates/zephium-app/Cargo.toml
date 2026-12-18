@@ -23,6 +23,7 @@ macos-page-permission-prompts = []
 
 [dependencies]
 async-trait = "=0.1.89"
+futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
 zephium-agents.workspace = true
 zephium-github.workspace = true
 rusqlite.workspace = true

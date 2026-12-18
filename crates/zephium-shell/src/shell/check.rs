@@ -45,6 +45,9 @@ pub trait Capture {
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
+    /// Acts as if the person were looking at the window, which the check
+    /// cannot rely on while it runs beside other apps.
+    fn hold_active(&mut self);
 }
 
 struct Check<'a, H> {
@@ -123,9 +126,12 @@ impl<H: Capture> Check<'_, H> {
                 ensure!(live != Some(p.id), "no preview");
                 continue;
             };
-            let pixels = tokio::task::spawn_blocking(move || media::decode(&bytes, 1800))
-                .await?
-                .context("bad preview")?;
+            let Some(pixels) =
+                tokio::task::spawn_blocking(move || media::decode(&bytes, 1800)).await?
+            else {
+                ensure!(live != Some(p.id), "bad preview");
+                continue;
+            };
             frames.push(Frame {
                 id: p.id,
                 navigation: p.navigation,
@@ -670,8 +676,15 @@ async fn live<H: Capture>(check: &mut Check<'_, H>) {
             22,
         ),
         ("Find me noise-cancelling headphones under $300", 30),
+        ("Plan a weekend in Lisbon in March for two, under €800", 40),
     ] {
-        if check.live_agent(words, n).await.is_err() {
+        if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| !words.contains(only.as_str())) {
+            continue;
+        }
+        if let Err(e) = check.live_agent(words, n).await {
+            if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
+                eprintln!("CHECK {e:#}");
+            }
             record(&format!("live agent {n} interrupted"), false);
         }
     }

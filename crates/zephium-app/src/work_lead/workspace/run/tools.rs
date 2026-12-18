@@ -8,7 +8,6 @@ use zephium_core::{
     },
 };
 
-const MAX_SEARCHES: usize = 3;
 const MAX_PAGES_PER_SITE: usize = 3;
 
 /// The same document, whatever the scheme, a leading www, a closing slash
@@ -64,6 +63,9 @@ impl<H: Host + Checkpoints> Run<H> {
         let reading = match result {
             Err(Error::Missing | Error::Invalid | Error::Unavailable) => {
                 self.log(Activity::Refused);
+                if mode == ReadMode::Public {
+                    self.close_unread(s.card).await;
+                }
                 return Ok(());
             }
             other => other?,
@@ -104,9 +106,15 @@ impl<H: Host + Checkpoints> Run<H> {
             .filter(|d| page.is_some() && d.valid(&self.state.request.words));
         let source = match self.evidence(item, reading.text, page, detail) {
             // A full evidence budget ends reading, not the run: the model
-            // sees no room left and answers from what it has.
+            // is told and answers from what it has.
             Err(Error::Capacity) => {
-                self.log(Activity::Refused);
+                self.dropped = Some("no room to keep more pages: answer from what was read".into());
+                return Ok(());
+            }
+            // A page that turned out missing leaves no blank card behind.
+            Err(Error::Invalid) if mode == ReadMode::Public => {
+                self.dropped = take_why();
+                self.close_unread(s.card).await;
                 return Ok(());
             }
             other => other?,
@@ -119,14 +127,38 @@ impl<H: Host + Checkpoints> Run<H> {
         Ok(())
     }
 
+    /// Takes away a page this run opened but could not read, so a failed
+    /// read leaves no blank card. The lead hears of it next turn.
+    async fn close_unread(&mut self, card: CardId) {
+        if self.state.sources.iter().any(|s| s.card == card) {
+            return;
+        }
+        if self.submit(Intent::Remove(card)).await.is_ok() {
+            let note = "a page could not be read and was closed; read another";
+            self.dropped = Some(match self.dropped.take() {
+                Some(d) => format!("{d}; {note}"),
+                None => note.into(),
+            });
+        }
+    }
+
     pub(super) fn evidence(
         &mut self,
         item: Card,
-        text: String,
+        mut text: String,
         page: Option<(String, String)>,
         detail: Option<Detail>,
     ) -> Result<Citation> {
         require(safe(&text, MAX_CONTEXT_ITEM_BYTES))?;
+        // A missing page is not a source.
+        if page.as_ref().is_some_and(|(_, title)| {
+            let t = title.to_lowercase();
+            ["not found", "404", "page unavailable", "access denied"]
+                .iter()
+                .any(|w| t.contains(w))
+        }) {
+            return Err(why("that page was not found; choose another".into()));
+        }
         let bytes = self
             .state
             .sources
@@ -134,6 +166,15 @@ impl<H: Host + Checkpoints> Run<H> {
             .map(|s| s.text.len())
             .sum::<usize>();
         let selected = |id| self.state.request.selected.iter().any(|s| s.card == id);
+        // One long page keeps its beginning and leaves room for the others.
+        let room = MAX_PAGE_EVIDENCE.min(MAX_EVIDENCE.saturating_sub(bytes));
+        if !selected(item.id) && text.len() > room && room >= 2048 {
+            let mut end = text[..room].rfind('\n').unwrap_or(room);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+        }
         let selected_bytes = self
             .state
             .sources
@@ -381,8 +422,39 @@ impl<H: Host + Checkpoints> Run<H> {
                         parent.or(found),
                     )
                     .await?;
+                let item = self.lay_out(item).await;
                 self.log(Activity::Opened(item.id));
                 self.queue(item);
+            }
+            Tool::ReadResults { urls } => {
+                require(self.host.reads_results() && self.state.fetches.is_empty())?;
+                if urls.len() > MAX_FETCHES {
+                    return Err(why(format!("read at most {MAX_FETCHES} results at once")));
+                }
+                let mut fresh = 0;
+                for url in urls {
+                    let Ok(parsed) = url::Url::parse(&url) else {
+                        continue;
+                    };
+                    let Some(search) = self.result_of(&url) else {
+                        continue;
+                    };
+                    if self.read_already(&parsed)
+                        || self.state.fetches.iter().any(|(_, u)| *u == url)
+                    {
+                        continue;
+                    }
+                    fresh += 1;
+                    self.events
+                        .push(Event::Result(search, url.clone(), Fetch::Reading));
+                    self.state.fetches.push((search, url));
+                }
+                if fresh == 0 {
+                    return Err(why(
+                        "read_results takes result addresses of this run's searches that were not read yet"
+                            .into(),
+                    ));
+                }
             }
             Tool::WebSearch { query } => {
                 // Searching again and again is a loop, not research.
@@ -392,9 +464,13 @@ impl<H: Host + Checkpoints> Run<H> {
                     .iter()
                     .filter(|a| matches!(a, Activity::Search(_)))
                     .count();
+                if searches >= MAX_SEARCHES {
+                    return Err(why(format!(
+                        "no searches left after {MAX_SEARCHES}: read_results from the results you have"
+                    )));
+                }
                 require(
-                    searches < MAX_SEARCHES
-                        && validate_public_search_query(&query).is_ok()
+                    validate_public_search_query(&query).is_ok()
                         && crate::work_agent::public_query_allowed(
                             &query,
                             &self.state.words(),
@@ -402,6 +478,7 @@ impl<H: Host + Checkpoints> Run<H> {
                         ),
                 )?;
                 let item = self.open(Open::Search(query), None).await?;
+                let item = self.lay_out(item).await;
                 self.log(Activity::Search(item.id));
                 self.queue(item);
             }
@@ -537,6 +614,23 @@ impl<H: Host + Checkpoints> Run<H> {
                     .iter()
                     .any(|b| !matches!(b.part, Part::Control { .. } | Part::Text { .. }));
                 require(pages < 2 || built)?;
+                // A control that moves nothing is not offered to the person.
+                let mut answer = self.answer().clone();
+                if answer.drop_idle_controls() {
+                    answer.render(&self.state.sources, &self.state.request.words)?;
+                    self.state.answer = answer;
+                }
+                // A search list is where reading starts, not an answer.
+                let searched = self
+                    .state
+                    .record
+                    .iter()
+                    .any(|a| matches!(a, Activity::Search(_)));
+                if searched && pages < 3 && self.host.reads_results() {
+                    return Err(why(format!(
+                        "only {pages} pages read; read_results from the search results before finishing"
+                    )));
+                }
                 require(
                     self.answer()
                         .blocks()
@@ -579,6 +673,141 @@ impl<H: Host + Checkpoints> Run<H> {
         Ok(pages)
     }
 
+    /// The search of this run that listed `url`.
+    fn result_of(&self, url: &str) -> Option<CardId> {
+        self.state
+            .sources
+            .iter()
+            .find(|s| {
+                matches!(s.kind, CardKind::Search(_))
+                    && s.page.is_none()
+                    && self.state.record.contains(&Activity::Search(s.card))
+                    && s.text.split_whitespace().any(|w| w == url)
+            })
+            .map(|s| s.card)
+    }
+
+    fn read_already(&self, url: &url::Url) -> bool {
+        self.state.sources.iter().any(|s| {
+            s.page
+                .as_ref()
+                .and_then(|(u, _)| url::Url::parse(u).ok())
+                .is_some_and(|u| same_page(&u, url))
+        })
+    }
+
+    /// Read the waiting results side by side. What fails is shown as such
+    /// and costs the run nothing.
+    pub(super) async fn fetch(&mut self) -> Result<()> {
+        let key = self.key();
+        let jobs = self.state.fetches.clone();
+        let host = self.host.clone();
+        let reads = futures_util::future::join_all(jobs.iter().map(|(card, url)| {
+            let host = host.clone();
+            let (card, url) = (*card, url.clone());
+            async move {
+                tokio::time::timeout(Duration::from_secs(30), host.read_result(key, card, url))
+                    .await
+                    .unwrap_or(Err(Error::Unavailable))
+            }
+        }));
+        let results = tokio::select! {
+            biased;
+            cmd=self.recv.recv()=>return self.command(cmd.ok_or(Error::Stale)?).await,
+            results=reads=>results,
+        };
+        self.state.fetches.clear();
+        for ((search, url), result) in jobs.into_iter().zip(results) {
+            let fetched = match result {
+                Ok((title, text))
+                    if safe(&title, MAX_CONTEXT_TAB_TITLE_BYTES)
+                        && url::Url::parse(&url).is_ok_and(|u| !self.read_already(&u)) =>
+                {
+                    let item = card(&self.product, key.scope(), search).await?;
+                    match self.evidence(item, text, Some((url.clone(), title)), None) {
+                        Ok(n) => Fetch::Read(n),
+                        Err(Error::Capacity | Error::Invalid) => Fetch::Failed,
+                        Err(e) => return Err(e),
+                    }
+                }
+                _ => Fetch::Failed,
+            };
+            self.events.push(Event::Result(search, url, fetched));
+        }
+        Ok(())
+    }
+
+    /// Lay the run out left to right: the question, a column of what it
+    /// searches and opens, then the answer.
+    /// The run reads left to right: the question, its searches, the pages
+    /// it opened, then the answer.
+    async fn lay_out(&mut self, item: Card) -> Card {
+        // A card someone else moved meanwhile keeps its place.
+        match self.place_run_card(&item).await {
+            Ok(Some(placed)) => placed,
+            _ => item,
+        }
+    }
+
+    async fn place_run_card(&mut self, item: &Card) -> Result<Option<Card>> {
+        const GAP: i32 = 120;
+        const COLUMN: u16 = 480;
+        let scope = self.key().scope();
+        let agent = card(&self.product, scope, self.state.agent).await?.bounds;
+        let searches = agent.x + i32::from(agent.width) + GAP;
+        let pages = searches + i32::from(COLUMN) + 80;
+        let column = match item.kind {
+            CardKind::Search(_) => searches,
+            _ => pages,
+        };
+        let mut bottom = None::<i32>;
+        for a in &self.state.record {
+            let (Activity::Opened(id) | Activity::Search(id)) = *a else {
+                continue;
+            };
+            if id == item.id {
+                continue;
+            }
+            if let Ok(c) = card(&self.product, scope, id).await
+                && c.bounds.x == column
+            {
+                let end = c.bounds.y + i32::from(c.bounds.height);
+                bottom = Some(bottom.map_or(end, |b| b.max(end)));
+            }
+        }
+        let y = bottom.map_or(agent.y, |b| b + 40);
+        let bounds = match item.kind {
+            CardKind::Answer(_) => Bounds {
+                x: pages + i32::from(COLUMN) + GAP,
+                y: agent.y,
+                width: 1200,
+                height: 960,
+            },
+            CardKind::Search(_) => Bounds {
+                x: column,
+                y,
+                width: COLUMN,
+                height: 320,
+            },
+            _ => Bounds {
+                x: column,
+                y,
+                width: COLUMN,
+                height: 360,
+            },
+        };
+        if !bounds.valid() || item.placed_by != PlacedBy::System {
+            return Ok(None);
+        }
+        self.submit(Intent::Place {
+            card: item.id,
+            bounds,
+            by: PlacedBy::System,
+        })
+        .await?;
+        card(&self.product, scope, item.id).await.map(Some)
+    }
+
     fn private(&self) -> bool {
         self.state.request.workspace
             || !self.state.request.selected.is_empty()
@@ -593,10 +822,35 @@ impl<H: Host + Checkpoints> Run<H> {
         });
     }
 
-    pub(super) async fn publish(&mut self, block: Block) -> Result<()> {
+    pub(super) async fn publish(&mut self, mut block: Block) -> Result<()> {
+        let left_out = match answer::prune(&mut block.part, &self.state.sources) {
+            // A quote nobody wrote is left out; the rest of the answer stands.
+            Err(Error::Invalid) if matches!(block.part, Part::Excerpt { .. }) => {
+                self.dropped = take_why();
+                return Ok(());
+            }
+            other => other?,
+        };
+        if !left_out.is_empty() && self.noted.insert(block.id) {
+            self.dropped = Some(format!(
+                "block {} is published with a dash where no source says: {}. Fill one only with words copied from a source; otherwise go on",
+                block.id,
+                left_out.join("; ")
+            ));
+        }
         let mut answer = self.answer().clone();
         answer.put(block.clone())?;
-        let mut values = answer.render(&self.state.sources, &self.state.request.words)?;
+        let mut values = match answer.render(&self.state.sources, &self.state.request.words) {
+            // A quote is a garnish: one that cannot stand is left out.
+            Err(Error::Invalid) if matches!(block.part, Part::Excerpt { .. }) => {
+                self.dropped = Some(
+                    take_why()
+                        .unwrap_or_else(|| "excerpt left out: quote a page that was read".into()),
+                );
+                return Ok(());
+            }
+            other => other?,
+        };
         if self.state.card.is_none() {
             let title = truncate(&self.state.request.words, 160).0;
             let draft = ResourceDraft {
@@ -635,6 +889,7 @@ impl<H: Host + Checkpoints> Run<H> {
                     None,
                 )
                 .await?;
+            let item = self.lay_out(item).await;
             self.state.card = Some((item.id, resource));
             self.log(Activity::Answer(item.id));
         }

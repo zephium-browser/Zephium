@@ -950,9 +950,16 @@ impl Shell {
             p.ink,
             if self.look.is_dark() { 0.035 } else { 0.055 },
         );
+        let runs = self.run_cards();
+        let run = |c: &&m::Card| {
+            runs.is_some_and(|r| {
+                r.contains_key(&c.id) || c.origin.parent().is_some_and(|p| r.contains_key(&p))
+            })
+        };
         let mut shapes = Vec::new();
         for (g, cards) in canvas.outline() {
-            if cards.len() < 2 {
+            // A run's cards are laid out by the run, beside its answer.
+            if cards.len() < 2 || cards.iter().any(run) {
                 continue;
             }
             // A group is named after what started it: the card that
@@ -981,15 +988,47 @@ impl Shell {
     fn arrange_cards(&mut self) {
         let mut cards = self.cards().to_vec();
         cards.sort_by_key(|c| c.id);
-        let items: Vec<arrange::Item> = cards
+        // A run lays out its own cards; the rest of the canvas keeps clear of them.
+        let runs: Vec<(CardId, Rect)> = self
+            .run_cards()
+            .map(|r| {
+                r.iter()
+                    .map(|(id, c)| {
+                        let b = c.bounds;
+                        let rect = Rect::new(
+                            b.x as f32,
+                            b.y as f32,
+                            f32::from(b.width),
+                            f32::from(b.height),
+                        );
+                        (*id, rect)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let run = |c: &m::Card| {
+            runs.iter()
+                .any(|(id, _)| *id == c.id || c.origin.parent() == Some(*id))
+        };
+        let mut items: Vec<arrange::Item> = cards
             .iter()
             .map(|c| arrange::Item {
                 id: c.id,
                 group: c.group,
                 rect: c.bounds.rect(),
-                fixed: c.placed_by == PlacedBy::Person,
+                fixed: c.placed_by == PlacedBy::Person || run(c),
             })
             .collect();
+        items.extend(
+            runs.iter()
+                .filter(|(id, _)| cards.iter().all(|c| c.id != *id))
+                .map(|(id, rect)| arrange::Item {
+                    id: *id,
+                    group: u64::MAX - id,
+                    rect: *rect,
+                    fixed: true,
+                }),
+        );
         let mut moved = false;
         for (id, rect) in arrange::arrange(&items) {
             let bounds = Bounds::from_rect(rect);

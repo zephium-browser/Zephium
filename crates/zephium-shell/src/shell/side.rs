@@ -826,7 +826,12 @@ impl Shell {
         let board = self.board.borrow();
         let row_for = |id: CardId, cx: &mut Context<Self>| {
             let face = board.faces.get(&id);
-            let title = face.map(|f| f.title.clone()).unwrap_or_default();
+            // A card without a face yet, like a search, goes by its own title.
+            let title = face
+                .map(|f| f.title.clone())
+                .filter(|t| !t.is_empty())
+                .or_else(|| canvas.card(id).map(|c| c.title.clone().into()))
+                .unwrap_or_default();
             let kind = canvas.card(id).map(|c| c.kind);
             let glyph = match (face, kind) {
                 (Some(f), Some(k)) => board
