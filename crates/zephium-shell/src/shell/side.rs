@@ -56,6 +56,8 @@ pub struct SideState {
     space_at: Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
     /// Workspaces removed from here, newest last, for undo.
     removed: Vec<WorkspaceId>,
+    /// A workspace to rename once the window has moved into it.
+    rename_on_arrival: Option<WorkspaceId>,
     /// A name from content already asked of the store.
     named: Option<(WorkspaceId, String)>,
 }
@@ -76,6 +78,7 @@ impl SideState {
             menu: None,
             space_at: Rc::default(),
             removed: Vec::new(),
+            rename_on_arrival: None,
             named: None,
         }
     }
@@ -117,6 +120,14 @@ impl Shell {
         if ws.day.is_some() {
             return;
         }
+        // A workspace is renamed from inside it: the store names the one
+        // you are in. Elsewhere, go there first and rename on arrival.
+        if Some(w) != self.workspace() {
+            self.side.rename_on_arrival = Some(w);
+            self.switch_workspace(w, window, cx);
+            return;
+        }
+        self.side.rename_on_arrival = None;
         let name = chosen(&ws.name)
             .map(str::to_owned)
             .or_else(|| {
@@ -185,10 +196,9 @@ impl Shell {
         }
         match what {
             Renaming::Workspace(w) => {
-                if Some(w) != self.workspace() {
-                    self.switch_workspace(w, window, cx);
+                if Some(w) == self.workspace() {
+                    let _ = self.submit(Intent::RenameWorkspace(name), window, cx);
                 }
-                let _ = self.submit(Intent::RenameWorkspace(name), window, cx);
             }
             Renaming::Space => {
                 if let Some(mut space) = self
@@ -493,6 +503,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.name_from_content();
+        if let Some(w) = self.side.rename_on_arrival
+            && Some(w) == self.workspace()
+        {
+            self.rename_workspace(w, window, cx);
+        }
         let model = self.sidebar_model(window, cx);
         let (_, vh) = self.size;
         let reduce = self.reduce();
@@ -662,6 +677,7 @@ impl Shell {
     ) {
         self.side.cursor = Some(key);
         self.side.pointer = true;
+        self.side.rename_on_arrival = None;
         match key {
             RowKey::Workspace(id) if clicks >= 2 => self.rename_workspace(id, window, cx),
             RowKey::Workspace(id) => {

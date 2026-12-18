@@ -295,13 +295,10 @@ impl Shell {
             After::Switch | After::Space | After::Workspace => {
                 self.frame_cards(window, cx);
                 self.restore_open(window, cx);
+                // A new space is named at once; a new workspace takes its
+                // name from what is put in it.
                 if matches!(after, After::Space) {
                     self.rename_space(window, cx)
-                }
-                if matches!(after, After::Workspace)
-                    && let Some(id) = self.workspace()
-                {
-                    self.rename_workspace(id, window, cx)
                 }
             }
             After::Result(search, found, keep) => {

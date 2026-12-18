@@ -1297,10 +1297,9 @@ impl Shell {
             return;
         }
         if let Some(op) = self.submit(Intent::CreateWorkspace(name), window, cx)
-            && let Some(w) = op.workspace
+            && op.workspace.is_some()
         {
             self.frame_cards(window, cx);
-            self.rename_workspace(w, window, cx);
         }
     }
 
