@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use crate::corners::{self, Turn};
-use crate::tokens::{light, line, EdgeStrength, Look};
+use crate::tokens::{glint, line, EdgeStrength, Look};
 
 /// Whether a thing stands out of its panel, lies in it, or is pushed into it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,8 +73,8 @@ impl Look {
             near: self.edge.near_ink.opacity(strength.near),
             far: self.edge.far_ink.opacity(strength.far),
             base: self.edge.base_ink.opacity(strength.base),
-            width: line::EDGE,
-            light: light::REST,
+            width: line::edge(),
+            light: glint::REST,
         }
     }
 }
@@ -99,7 +99,7 @@ impl Edge {
             far: gpui::transparent_black(),
             base: color,
             width,
-            light: light::REST,
+            light: glint::REST,
         }
     }
 
@@ -138,8 +138,8 @@ impl Edge {
 
     /// The edge with its light on one of the steps corners are kept for.
     fn steady(mut self) -> Self {
-        let step = std::f32::consts::TAU / light::STEPS;
-        self.light = ((self.light - light::REST) / step).round() * step + light::REST;
+        let step = std::f32::consts::TAU / glint::STEPS;
+        self.light = ((self.light - glint::REST) / step).round() * step + glint::REST;
         self
     }
 
@@ -443,7 +443,7 @@ impl<T: ParentElement + Styled> Lit for T {
 /// The closed edge of keyboard focus, just outside a shape, sharing the
 /// centres of its corners. The parent must be `relative` and must not clip.
 pub fn focus_ring(radius: Pixels, look: &Look) -> Div {
-    let out = line::FOCUS + line::EDGE;
+    let out = line::focus() + line::edge();
     gpui::div()
         .absolute()
         .top(-out)
@@ -452,6 +452,6 @@ pub fn focus_ring(radius: Pixels, look: &Look) -> Div {
         .bottom(-out)
         .child(edge_layer(
             radius + out,
-            Edge::closed(look.accent.solid, line::FOCUS),
+            Edge::closed(look.accent.solid, line::focus()),
         ))
 }

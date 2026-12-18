@@ -110,20 +110,20 @@ impl Render for Wall {
                 |_, _, _| (),
                 move |_, _, window, _| {
                     let edge = look.edge(Relief::Raised, Reach::Control);
-                    let body = area(px(56.), size::CONTROL_M);
+                    let body = area(px(56.), size::control_m());
                     for i in 0..ACROSS * DOWN {
                         let at = gpui::point(
                             px(8.) + (body.width + px(8.)) * (i % ACROSS) as f32,
                             px(8.) + (body.height + px(8.)) * (i / ACROSS) as f32,
                         );
                         let bounds = Bounds::new(at, body);
-                        let mut quad = fill(bounds, look.fill.rest).corner_radii(radius::GROOVE);
+                        let mut quad = fill(bounds, look.fill.rest).corner_radii(radius::groove());
                         if kind == Kind::Border {
                             quad = quad.border_widths(px(1.)).border_color(look.ink.faint);
                         }
                         window.paint_quad(quad);
                         if kind == Kind::Lit {
-                            Outline::rounded(bounds, radius::GROOVE).paint(&edge, window);
+                            Outline::rounded(bounds, radius::groove()).paint(&edge, window);
                         }
                     }
                 },

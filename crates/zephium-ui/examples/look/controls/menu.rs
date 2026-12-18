@@ -12,7 +12,7 @@ use super::slip::{Ground, Place, Slip};
 use super::{held, Changed, Handler, Held, KeyHint, Pointer, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{Lit, Reach, Relief};
-use crate::tokens::{radius, size, space, text, ActiveLook, Depth, DISABLED};
+use crate::tokens::{opacity, radius, size, space, text, ActiveLook, Depth};
 
 /// One line of a menu.
 #[derive(IntoElement)]
@@ -101,7 +101,7 @@ impl RenderOnce for MenuItem {
             (_, true) => look.ink.primary,
             _ => look.ink.secondary,
         };
-        let corner = radius::inner(radius::CARD, size::MENU_PAD);
+        let corner = radius::inner(radius::card(), size::menu_pad());
         let slides = self.place.is_some();
         let el = div()
             .id(self.id)
@@ -110,9 +110,9 @@ impl RenderOnce for MenuItem {
             .relative()
             .flex()
             .items_center()
-            .gap(space::S8)
-            .h(size::MENU_ROW)
-            .px(space::S8)
+            .gap(space::s8())
+            .h(size::menu_row())
+            .px(space::s8())
             .rounded(corner)
             .when(here && !slides, |el| {
                 el.bg(match (self.danger, look.is_dark()) {
@@ -124,19 +124,19 @@ impl RenderOnce for MenuItem {
             .when_some(self.place.filter(|_| here), |el, (place, row)| {
                 el.child(place.here(row))
             })
-            .step(text::BODY)
+            .step(text::body())
             .text_color(words)
             .whitespace_nowrap()
-            .when(self.held.disabled, |el| el.opacity(DISABLED))
+            .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .when_some(self.sign, |el, sign| {
-                el.child(Glyph::new(sign).size(size::ICON_M).color(sign_ink))
+                el.child(Glyph::new(sign).size(size::icon_m()).color(sign_ink))
             })
             .child(self.name)
-            .child(div().flex_1().min_w(space::S16))
+            .child(div().flex_1().min_w(space::s16()))
             .when(self.ticked, |el| {
                 el.child(
                     Glyph::new(Sign::Tick)
-                        .size(size::ICON_M)
+                        .size(size::icon_m())
                         .color(look.ink.primary),
                 )
             })
@@ -144,7 +144,7 @@ impl RenderOnce for MenuItem {
             .when(self.submenu, |el| {
                 el.child(
                     Glyph::new(Sign::Next)
-                        .size(size::ICON_S)
+                        .size(size::icon_s())
                         .color(look.ink.tertiary),
                 )
             });
@@ -258,18 +258,20 @@ impl Menu {
             .map(|menu| *menu)
     }
 
-    const TITLE: Pixels = text::CAPTION.line;
+    fn title() -> Pixels {
+        text::caption().line
+    }
 
     fn height(&self) -> Pixels {
-        let mut height = size::MENU_PAD * 2.;
+        let mut height = size::menu_pad() * 2.;
         for (i, (title, items)) in self.groups.iter().enumerate() {
             if i > 0 {
-                height += space::S8;
+                height += space::s8();
             }
             if title.is_some() {
-                height += space::S6 + Self::TITLE + space::S2;
+                height += space::s6() + Self::title() + space::s2();
             }
-            height += size::MENU_ROW * items.len() as f32;
+            height += size::menu_row() * items.len() as f32;
         }
         height
     }
@@ -291,7 +293,7 @@ impl RenderOnce for Menu {
             Slip::new(
                 (self.id.clone(), "slip"),
                 &place,
-                radius::inner(radius::CARD, size::MENU_PAD),
+                radius::inner(radius::card(), size::menu_pad()),
             )
             .ground(if danger { Ground::Danger } else { Ground::Menu })
             .at_once(guide.at_once)
@@ -354,14 +356,14 @@ impl RenderOnce for Menu {
                 div()
                     .flex()
                     .flex_col()
-                    .when(i > 0, |el| el.pt(space::S8))
+                    .when(i > 0, |el| el.pt(space::s8()))
                     .when_some(title, |el, title| {
                         el.child(
                             div()
-                                .px(space::S8)
-                                .pt(space::S6)
-                                .pb(space::S2)
-                                .step(text::CAPTION)
+                                .px(space::s8())
+                                .pt(space::s6())
+                                .pb(space::s2())
+                                .step(text::caption())
                                 .text_color(look.ink.tertiary)
                                 .child(title),
                         )
@@ -374,7 +376,7 @@ impl RenderOnce for Menu {
             .flex()
             .flex_col()
             .size_full()
-            .p(size::MENU_PAD)
+            .p(size::menu_pad())
             .children(slip)
             .children(groups);
         panel(whole, self.open, self.corner, lines, cx)
@@ -425,20 +427,20 @@ impl RenderOnce for Tooltip {
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::S8)
-            .h(size::CONTROL_M)
-            .pl(space::S12)
+            .gap(space::s8())
+            .h(size::control_m())
+            .pl(space::s12())
             .pr(if self.keys.is_some() {
-                space::S6
+                space::s6()
             } else {
-                space::S12
+                space::s12()
             })
             .bg(look.tone.overlay)
             .shadow(look.shadow(Depth::Card))
-            .step(text::SMALL)
+            .step(text::small())
             .text_color(look.ink.primary)
             .whitespace_nowrap()
-            .lit(radius::GROOVE, look.edge(Relief::Raised, Reach::Control))
+            .lit(radius::groove(), look.edge(Relief::Raised, Reach::Control))
             .child(self.words)
             .when_some(self.keys, |el, keys| el.child(KeyHint(keys)))
     }

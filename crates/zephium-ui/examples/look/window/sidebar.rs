@@ -12,8 +12,8 @@ use super::pages::Page;
 use super::pictures::Pictures;
 use super::{act, press, Workspace};
 use crate::controls::{
-    AppTile, Avatar, Badge, Body, Button, ButtonSize, Fold, Menu, MenuItem, Opens, Place, RunState,
-    Slip, TabRow, Tone, Typed as _,
+    AppTile, Avatar, Badge, Body, Button, ButtonSize, Fold, Ground, Menu, MenuItem, Opens, Place,
+    RunState, Slip, TabRow, Tone, Typed as _,
 };
 use crate::glyph::Sign;
 use crate::tokens::{radius, size, space, text, ActiveLook as _};
@@ -186,15 +186,15 @@ impl Sidebar {
                 .flex()
                 .flex_none()
                 .justify_center()
-                .w(size::ICON_M)
+                .w(size::icon_m())
                 .child(
                     img(self.pictures.icon(page))
-                        .size(size::MARK)
-                        .rounded(radius::MARK * 0.7),
+                        .size(size::mark())
+                        .rounded(radius::mark() * 0.7),
                 )
         };
         let (number, leads, depth) = (row.number, row.leads, row.depth);
-        let height = size::ROW * (row.count() - 1) as f32;
+        let height = size::row() * (row.count() - 1) as f32;
         let mut el = TabRow::new(("row", number), row.name)
             .chosen(row.chosen)
             .place(place, number)
@@ -244,16 +244,16 @@ impl RenderOnce for Sidebar {
         let look = cx.look();
         let view = self.view.clone();
         let place = Place::default();
-        let lights = div().flex().items_center().gap(space::S8).children(
+        let lights = div().flex().items_center().gap(space::s8()).children(
             look.window_buttons
-                .map(|color| div().size(size::WINDOW_BUTTON).rounded_full().bg(color)),
+                .map(|color| div().size(size::window_button()).rounded_full().bg(color)),
         );
         let top = div()
             .flex()
             .flex_none()
             .items_center()
-            .h(size::SIDEBAR_TOP)
-            .pl(space::S6 + space::S2)
+            .h(size::sidebar_top())
+            .pl(space::s6() + space::s2())
             .when(!self.live, |el| el.child(lights))
             .child(
                 div()
@@ -266,8 +266,8 @@ impl RenderOnce for Sidebar {
                     .help_keys("⌘B")
                     .on_press(press(act(&view, |this, _, cx| this.turn_sidebar(cx)))),
             );
-        let wide = (size::SIDEBAR - space::S8 * 2. - space::S6 * 4.) / 5.;
-        let tiles = div().flex().flex_none().gap(space::S6).children(
+        let wide = (size::sidebar() - space::s8() * 2. - space::s6() * 4.) / 5.;
+        let tiles = div().flex().flex_none().gap(space::s6()).children(
             self.pictures
                 .apps
                 .iter()
@@ -283,10 +283,10 @@ impl RenderOnce for Sidebar {
             .flex()
             .flex_none()
             .items_center()
-            .h(size::ROW)
-            .pl(space::S8)
-            .pr((size::CONTROL_M - size::CONTROL_S) / 2.)
-            .step(text::SMALL)
+            .h(size::row())
+            .pl(space::s8())
+            .pr((size::control_m() - size::control_s()) / 2.)
+            .step(text::small())
             .text_color(look.ink.tertiary)
             .child("Personal")
             .child(div().flex_1())
@@ -307,8 +307,8 @@ impl RenderOnce for Sidebar {
             } else if needs_you {
                 let badge = div()
                     .absolute()
-                    .right(space::S8)
-                    .top((size::ROW - size::BADGE) / 2.)
+                    .right(space::s8())
+                    .top((size::row() - size::badge()) / 2.)
                     .child(Badge::new("1", Tone::Wait));
                 foot.push(
                     div()
@@ -330,15 +330,15 @@ impl RenderOnce for Sidebar {
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::S8)
-            .mt(space::S8)
-            .h(size::CONTROL_L)
-            .pl(space::S6)
+            .gap(space::s8())
+            .mt(space::s8())
+            .h(size::control_l())
+            .pl(space::s6())
             .child(Avatar::new("Crynta"))
             .child(
                 div()
                     .flex_1()
-                    .step(text::BODY)
+                    .step(text::body())
                     .text_color(look.ink.primary)
                     .child("Crynta"),
             )
@@ -358,15 +358,15 @@ impl RenderOnce for Sidebar {
             .flex()
             .flex_col()
             .flex_none()
-            .w(size::SIDEBAR)
+            .w(size::sidebar())
             .h_full()
-            .px(space::S8)
-            .pb(space::S8)
+            .px(space::s8())
+            .pb(space::s8())
             .relative()
-            .child(Slip::new("places", &place, radius::GROOVE))
+            .child(Slip::new("places", &place, radius::groove()).ground(Ground::Sidebar))
             .child(top)
             .child(tiles)
-            .child(div().flex_none().h(space::S12))
+            .child(div().flex_none().h(space::s12()))
             .child(space_row)
             .child(
                 div()

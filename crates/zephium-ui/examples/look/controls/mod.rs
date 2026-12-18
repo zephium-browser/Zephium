@@ -21,7 +21,7 @@ pub use marks::{
 pub use menu::{Menu, MenuItem, Tooltip};
 pub use row::{Fold, ListRow, TabRow};
 pub use slide::{Slider, Switch};
-pub use slip::{Place, Slip};
+pub use slip::{Ground, Place, Slip};
 
 use std::rc::Rc;
 
@@ -176,7 +176,7 @@ impl Step {
     pub fn font(&self) -> Font {
         Font {
             weight: FontWeight(self.weight),
-            ..gpui::font(text::FAMILY)
+            ..gpui::font(text::family())
         }
     }
 }
@@ -184,7 +184,7 @@ impl Step {
 /// Type steps on any element.
 pub trait Typed: Styled + Sized {
     fn step(self, step: Step) -> Self {
-        self.font_family(text::FAMILY)
+        self.font_family(text::family())
             .text_size(step.size)
             .line_height(step.line)
             .font_weight(FontWeight(step.weight))

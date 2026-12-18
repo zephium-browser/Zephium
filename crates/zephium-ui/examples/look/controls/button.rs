@@ -11,7 +11,7 @@ use super::menu::Tooltip;
 use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{focus_ring, Edge, Lit, Reach, Relief};
-use crate::tokens::{size, space, text, ActiveLook, Depth, Look, Step, BUSY_WORDS, DISABLED};
+use crate::tokens::{opacity, size, space, text, ActiveLook, Depth, Look, Step};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -37,33 +37,33 @@ pub enum ButtonSize {
 impl ButtonSize {
     pub fn height(self) -> Pixels {
         match self {
-            Self::Small => size::CONTROL_S,
-            Self::Medium => size::CONTROL_M,
-            Self::Large => size::CONTROL_L,
+            Self::Small => size::control_s(),
+            Self::Medium => size::control_m(),
+            Self::Large => size::control_l(),
         }
     }
     pub fn icon(self) -> Pixels {
         match self {
-            Self::Small => size::ICON_S,
-            Self::Medium => size::ICON_M,
-            Self::Large => size::ICON_L,
+            Self::Small => size::icon_s(),
+            Self::Medium => size::icon_m(),
+            Self::Large => size::icon_l(),
         }
     }
     fn step(self) -> Step {
         match self {
             Self::Small => Step {
-                weight: text::LABEL.weight,
-                ..text::SMALL
+                weight: text::label().weight,
+                ..text::small()
             },
-            Self::Medium | Self::Large => text::LABEL,
+            Self::Medium | Self::Large => text::label(),
         }
     }
     /// Words need more room at a round end than an icon does.
     fn pad(self, icon: bool) -> Pixels {
         let (by_icon, by_words) = match self {
-            Self::Small => size::PAD_S,
-            Self::Medium => size::PAD_M,
-            Self::Large => size::PAD_L,
+            Self::Small => size::pad_s(),
+            Self::Medium => size::pad_m(),
+            Self::Large => size::pad_l(),
         };
         if icon {
             by_icon
@@ -74,14 +74,14 @@ impl ButtonSize {
     /// The ring that turns in it while it works.
     fn ring(self) -> Pixels {
         match self {
-            Self::Small => size::RING_S,
-            Self::Medium | Self::Large => size::RING_M,
+            Self::Small => size::ring_s(),
+            Self::Medium | Self::Large => size::ring_m(),
         }
     }
     fn gap(self) -> Pixels {
         match self {
-            Self::Small => size::GAP_S,
-            Self::Medium | Self::Large => space::S6,
+            Self::Small => size::gap_s(),
+            Self::Medium | Self::Large => space::s6(),
         }
     }
 }
@@ -303,7 +303,7 @@ impl RenderOnce for Button {
                 .ink(paint.words)
         });
         if ring.is_some() {
-            let left = if has_sign { BUSY_WORDS } else { 0. };
+            let left = if has_sign { opacity::busy_words() } else { 0. };
             paint.words = paint.words.opacity(left);
         }
         let el = div()
@@ -329,7 +329,7 @@ impl RenderOnce for Button {
             .text_color(paint.words)
             .whitespace_nowrap()
             .when_some(paint.edge, |el, edge| el.lit(round, edge))
-            .when(self.held.disabled, |el| el.opacity(DISABLED))
+            .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .map(|el| match (ring, self.sign) {
                 (Some(ring), None) => el.child(
                     div()
@@ -358,8 +358,8 @@ impl RenderOnce for Button {
             .when_some(self.keys, |el, keys| {
                 el.child(
                     div()
-                        .ml(space::S2)
-                        .step(text::CAPTION)
+                        .ml(space::s2())
+                        .step(text::caption())
                         .text_color(paint.words.opacity(0.6))
                         .child(keys),
                 )
@@ -452,7 +452,7 @@ impl RenderOnce for MenuButton {
             .gap(self.size.gap())
             .h(h)
             .pl(self.size.pad(has_sign))
-            .pr(space::S8)
+            .pr(space::s8())
             .rounded(h / 2.)
             .bg(paint.fill)
             .shadow(look.shadow(paint.depth))
@@ -460,14 +460,14 @@ impl RenderOnce for MenuButton {
             .text_color(paint.words)
             .whitespace_nowrap()
             .when_some(paint.edge, |el, edge| el.lit(h / 2., edge))
-            .when(self.held.disabled, |el| el.opacity(DISABLED))
+            .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .when_some(self.sign, |el, sign| {
                 el.child(Glyph::new(sign).size(self.size.icon()).color(paint.sign))
             })
             .child(self.value)
             .child(
                 Glyph::new(Sign::Down)
-                    .size(size::ICON_S)
+                    .size(size::icon_s())
                     .color(look.ink.tertiary),
             )
             .when(touch.shows_focus(window), |el| {
@@ -592,16 +592,16 @@ impl RenderOnce for SplitButton {
             .rounded(round)
             .bg(whole.fill)
             .shadow(look.shadow(whole.depth))
-            .step(text::LABEL)
+            .step(text::label())
             .whitespace_nowrap()
             .when_some(whole.edge, |el, edge| el.lit(round, edge))
-            .when(self.held.disabled, |el| el.opacity(DISABLED))
+            .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .child(
                 first.wire(
                     part(div())
                         .gap(size.gap())
                         .pl(size.pad(false))
-                        .pr(space::S8)
+                        .pr(space::s8())
                         .rounded_l(round)
                         .bg(wash_a)
                         .child(name.clone())
@@ -618,19 +618,19 @@ impl RenderOnce for SplitButton {
                 div()
                     .flex_none()
                     .w(px(1.))
-                    .my(space::S8)
+                    .my(space::s8())
                     .bg(words.opacity(0.16)),
             )
             .child(
                 second.wire(
                     part(div())
-                        .pl(space::S6)
-                        .pr(space::S8)
+                        .pl(space::s6())
+                        .pr(space::s8())
                         .rounded_r(round)
                         .bg(wash_b)
                         .child(
                             Glyph::new(Sign::Down)
-                                .size(size::ICON_S)
+                                .size(size::icon_s())
                                 .color(words.opacity(0.7)),
                         )
                         .id((self.id, "second-part"))

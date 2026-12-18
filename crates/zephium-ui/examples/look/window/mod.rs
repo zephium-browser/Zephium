@@ -170,10 +170,10 @@ pub struct Workspace {
 
 /// The canvas inside a window, beside as much of the sidebar as shows.
 pub fn well(window: Size<Pixels>, sidebar: f32) -> Bounds<Pixels> {
-    let left = size::RIM + (size::SIDEBAR - size::RIM) * sidebar;
+    let left = size::rim() + (size::sidebar() - size::rim()) * sidebar;
     Bounds::from_corners(
-        point(left.round(), size::RIM),
-        point(window.width - size::RIM, window.height - size::RIM),
+        point(left.round(), size::rim()),
+        point(window.width - size::rim(), window.height - size::rim()),
     )
 }
 
@@ -183,8 +183,8 @@ fn grid(well: Bounds<Pixels>, pan: Point<Pixels>) -> impl IntoElement {
         |_, _, _| (),
         move |_, _, window, cx: &mut App| {
             let ink = cx.look().grid;
-            let dot = area(line::FOCUS * 0.75, line::FOCUS * 0.75);
-            let first = |pan: Pixels| px(f32::from(pan).rem_euclid(f32::from(size::GRID)));
+            let dot = area(line::focus() * 0.75, line::focus() * 0.75);
+            let first = |pan: Pixels| px(f32::from(pan).rem_euclid(f32::from(size::grid())));
             let mut y = well.top() + first(pan.y);
             while y < well.bottom() {
                 let mut x = well.left() + first(pan.x);
@@ -196,9 +196,9 @@ fn grid(well: Bounds<Pixels>, pan: Point<Pixels>) -> impl IntoElement {
                             fill(Bounds::new(point(x, y), dot), ink).corner_radii(dot.width / 2.),
                         );
                     }
-                    x += size::GRID;
+                    x += size::grid();
                 }
-                y += size::GRID;
+                y += size::grid();
             }
         },
     )
@@ -214,10 +214,10 @@ fn connector(from: Point<Pixels>, to: Point<Pixels>, window: &mut Window, cx: &A
     let middle = (from.x + to.x) / 2.;
     let down = if to.y > from.y { 1. } else { -1. };
     let right = if to.x > from.x { 1. } else { -1. };
-    let r = radius::GROOVE
+    let r = radius::groove()
         .min((to.y - from.y).abs() / 2.)
         .min((to.x - from.x).abs() / 2.);
-    let mut path = PathBuilder::stroke(line::LINK);
+    let mut path = PathBuilder::stroke(line::link());
     path.move_to(from);
     path.line_to(point(middle - r * right, from.y));
     path.curve_to(point(middle, from.y + r * down), point(middle, from.y));
@@ -231,7 +231,7 @@ fn connector(from: Point<Pixels>, to: Point<Pixels>, window: &mut Window, cx: &A
 
 /// Where a line meets a card.
 fn line_end(at: Point<Pixels>, cx: &App) -> AnyElement {
-    let side = size::DOT;
+    let side = size::dot();
     div()
         .absolute()
         .left(at.x - side / 2.)
@@ -300,7 +300,7 @@ impl Workspace {
             watching: HashSet::new(),
             opening: Opening::field(),
             input,
-            tall: Spring::at(f32::from(field::open_height()), time::CLOSE),
+            tall: Spring::at(f32::from(field::open_height()), time::close()),
             row: 0,
             row_by_keys: false,
             agent: false,
@@ -342,7 +342,7 @@ impl Workspace {
         this.input
             .update(cx, |input, cx| input.set_value(field::ASKED, window, cx));
         this.measure(cx);
-        this.tall = Spring::at(this.tall.target(), time::CLOSE);
+        this.tall = Spring::at(this.tall.target(), time::close());
         if open {
             this.opening = this.opening.opened();
             this.input.update(cx, |input, cx| input.focus(window, cx));
@@ -390,7 +390,7 @@ impl Workspace {
         let tall = field::height(self.found(cx).len());
         let open = self.opening.part() > 0.;
         let reduce = cx.look().reduce_motion || !open;
-        self.tall.aim(f32::from(tall), time::CLOSE, reduce);
+        self.tall.aim(f32::from(tall), time::close(), reduce);
     }
 
     fn take_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -424,7 +424,7 @@ impl Workspace {
             return;
         };
         let place = Self::place(shown, desk.pan, well);
-        let gap = space::S24;
+        let gap = space::s24();
         let fit = |low: Pixels, high: Pixels, from: Pixels, to: Pixels| {
             if low < from {
                 from - low
@@ -443,7 +443,7 @@ impl Workspace {
         desk.pan.y += fit(
             place.y,
             place.y + place.h,
-            well.top() + size::FIELD_BAR + gap,
+            well.top() + size::field_bar() + gap,
             well.bottom() - gap,
         );
         cx.notify();
@@ -625,7 +625,7 @@ impl Workspace {
             return;
         }
         let way = event.position - hand.from;
-        let far = way.x.abs().max(way.y.abs()) >= size::DRAG;
+        let far = way.x.abs().max(way.y.abs()) >= size::drag();
         if !hand.carries && !far {
             return;
         }
@@ -672,7 +672,7 @@ impl Workspace {
         else {
             return;
         };
-        let kept = size::KEPT;
+        let kept = size::kept();
         // Some of the cards always stays in sight.
         if all.right() > well.left() + kept && all.left() < well.right() - kept {
             desk.pan.x += by.x;
@@ -838,10 +838,10 @@ impl Workspace {
     /// Arrows move a card from dot to dot, and Delete takes it away.
     fn card_keys(&mut self, id: usize, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let way = match event.keystroke.key.as_str() {
-            "left" => point(-size::GRID, px(0.)),
-            "right" => point(size::GRID, px(0.)),
-            "up" => point(px(0.), -size::GRID),
-            "down" => point(px(0.), size::GRID),
+            "left" => point(-size::grid(), px(0.)),
+            "right" => point(size::grid(), px(0.)),
+            "up" => point(px(0.), -size::grid()),
+            "down" => point(px(0.), size::grid()),
             "backspace" | "delete" => {
                 cx.stop_propagation();
                 self.remove(id, cx);
@@ -919,7 +919,7 @@ impl Workspace {
                 .flex_none()
                 .items_center()
                 .justify_between()
-                .h(size::CONTROL_L)
+                .h(size::control_l())
                 .child(name)
                 .child(control)
         };
@@ -928,9 +928,9 @@ impl Workspace {
         let content = div()
             .flex()
             .flex_col()
-            .px(space::S16)
-            .py(space::S8)
-            .step(text::BODY)
+            .px(space::s16())
+            .py(space::s8())
+            .step(text::body())
             .text_color(look.ink.primary)
             .child(row(
                 "Light",
@@ -1001,15 +1001,15 @@ impl Workspace {
         let away = 1. - side;
         div()
             .absolute()
-            .left(well.left() + space::S12 + size::WINDOW_BUTTONS * away)
-            .right(size::RIM + space::S12)
+            .left(well.left() + space::s12() + size::window_buttons() * away)
+            .right(size::rim() + space::s12())
             .top(well.top())
-            .h(size::FIELD_BAR)
+            .h(size::field_bar())
             .flex()
             .items_center()
             .when(away > 0., |el| {
                 el.child(
-                    div().mr(-size::CONTROL_M * side).opacity(away).child(
+                    div().mr(-size::control_m() * side).opacity(away).child(
                         Button::icon("show-sidebar", Sign::Sidebar, "Show the sidebar")
                             .help_keys("⌘B")
                             .on_press(press(act(&view, |this, _, cx| this.turn_sidebar(cx)))),
@@ -1018,8 +1018,8 @@ impl Workspace {
             })
             .child(
                 div()
-                    .px(space::S8)
-                    .step(text::TITLE)
+                    .px(space::s8())
+                    .step(text::title())
                     .text_color(look.ink.primary)
                     .child(self.desks.all[self.here].name.clone()),
             )
@@ -1062,8 +1062,8 @@ impl Workspace {
         ]);
         div()
             .absolute()
-            .right(size::RIM + space::S16)
-            .bottom(size::RIM + space::S16)
+            .right(size::rim() + space::s16())
+            .bottom(size::rim() + space::s16())
             .child(
                 Opens::new(
                     "zoom-opens",
@@ -1105,10 +1105,10 @@ impl Workspace {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(space::S8)
+            .gap(space::s8())
             .child(
                 div()
-                    .step(text::TITLE)
+                    .step(text::title())
                     .text_color(look.ink.secondary)
                     .child(desk.empty),
             )
@@ -1116,8 +1116,8 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::S8)
-                    .step(text::BODY)
+                    .gap(space::s8())
+                    .step(text::body())
                     .text_color(look.ink.tertiary)
                     .child("Find or ask for something")
                     .child(KeyHint("⌘L".into())),
@@ -1169,7 +1169,7 @@ impl Render for Workspace {
             .size_full()
             .relative()
             .overflow_hidden()
-            .when(!self.live, |el| el.rounded(radius::WINDOW))
+            .when(!self.live, |el| el.rounded(radius::window()))
             .when(carries, |el| el.cursor(CursorStyle::ClosedHand))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
@@ -1202,7 +1202,7 @@ impl Render for Workspace {
                         img(self.pictures.desktop(look.mode))
                             .w(SIZE.width)
                             .h(SIZE.height)
-                            .rounded(radius::WINDOW),
+                            .rounded(radius::window()),
                     ),
                 )
             })
@@ -1215,7 +1215,7 @@ impl Render for Workspace {
                     .left_0()
                     .w(well.left())
                     .h_full()
-                    .when(!self.live, |el| el.rounded_l(radius::WINDOW))
+                    .when(!self.live, |el| el.rounded_l(radius::window()))
                     .bg(material.opacity(look.sidebar_cover)),
             )
             .child(
@@ -1225,11 +1225,11 @@ impl Render for Workspace {
                     .left(well.left())
                     .right_0()
                     .h_full()
-                    .when(!self.live, |el| el.rounded_r(radius::WINDOW))
+                    .when(!self.live, |el| el.rounded_r(radius::window()))
                     .bg(linear_gradient(
                         90.,
                         linear_color_stop(material.opacity(look.sidebar_cover), 0.),
-                        linear_color_stop(material, size::SIDEBAR / SIZE.width),
+                        linear_color_stop(material, size::sidebar() / SIZE.width),
                     )),
             )
             .child(
@@ -1240,7 +1240,7 @@ impl Render for Workspace {
                     .top(well.top())
                     .w(well.size.width)
                     .h(well.size.height)
-                    .rounded(radius::WELL)
+                    .rounded(radius::well())
                     .bg(look.tone.well)
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1306,7 +1306,7 @@ impl Render for Workspace {
                             div()
                                 .absolute()
                                 .top_0()
-                                .left(well.left() - size::SIDEBAR)
+                                .left(well.left() - size::sidebar())
                                 .h_full()
                                 .opacity(arrival(side, 0.))
                                 .child(Sidebar {
@@ -1320,7 +1320,7 @@ impl Render for Workspace {
                 )
             })
             .when(!self.live, |el| {
-                el.child(layer().lit(radius::WINDOW, look.edge(Relief::Raised, Reach::Window)))
+                el.child(layer().lit(radius::window(), look.edge(Relief::Raised, Reach::Window)))
             })
             .children(menu)
             .when(self.live, |el| {
@@ -1331,7 +1331,7 @@ impl Render for Workspace {
                         .top_0()
                         .left_0()
                         .right_0()
-                        .h(size::RIM)
+                        .h(size::rim())
                         .window_control_area(WindowControlArea::Drag),
                 )
             })

@@ -10,8 +10,9 @@ use gpui::{
 };
 
 use super::slide::slide;
+use crate::material::{Outline, Reach, Relief};
 use crate::motion::Slab;
-use crate::tokens::{ActiveLook, Look};
+use crate::tokens::{ActiveLook, Look, Pieces};
 
 /// Where the chosen row lies. The row says so as it is laid out.
 #[derive(Clone, Default)]
@@ -38,6 +39,7 @@ impl Place {
 /// What the list lies on, and what kind of row is chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ground {
+    Sidebar,
     Window,
     Menu,
     /// A line of a menu that takes something away.
@@ -45,9 +47,14 @@ pub enum Ground {
 }
 
 impl Ground {
+    /// Lies on its list and is not only a tone.
+    fn raised(self, look: &Look) -> bool {
+        self == Self::Sidebar && look.sidebar_pieces == Pieces::Raised
+    }
     fn tone(self, look: &Look) -> Hsla {
         match self {
-            Self::Window => look.fill.slip,
+            Self::Sidebar if self.raised(look) => look.raised.slip,
+            Self::Sidebar | Self::Window => look.fill.slip,
             Self::Menu => look.fill.quiet_hover,
             Self::Danger => look.status.bad.wash,
         }
@@ -116,7 +123,15 @@ impl RenderOnce for Slip {
                     area(row.size.width, at.width()),
                 );
                 let look = cx.look();
+                if ground.raised(&look) {
+                    let corners = gpui::Corners::all(corner);
+                    window.paint_drop_shadows(slip, corners, &look.shadow(look.slip_depth()));
+                }
                 window.paint_quad(fill(slip, ground.tone(&look)).corner_radii(corner));
+                if ground.raised(&look) {
+                    let edge = look.edge(Relief::Raised, Reach::Panel).turned(at.lean());
+                    Outline::rounded(slip, corner).paint(&edge, window);
+                }
             },
         )
         .absolute()

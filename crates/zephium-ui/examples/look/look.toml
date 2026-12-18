@@ -1,0 +1,382 @@
+# How Zephium looks: every colour, size, corner and movement, once.
+#
+# While the live window is open, saving this file changes it on screen. If
+# something in here can't be read, the window keeps the look it has and the
+# terminal says which line is wrong.
+#
+# Sizes are in points and times in thousandths of a second. A colour is
+# "grey 12" (0 black, 255 white), "white 0.5" or "black 0.5" (how much of it
+# covers what is below), or "#4d9ff5", also with a part: "#4d9ff5 0.5".
+
+# Dark is the first design. In the dark, edges catch light.
+[dark]
+# How much of the sidebar is material and not the desktop behind it. At 1
+# the window needs nothing from the system; a system that can show a
+# blurred desktop may go lower.
+sidebar_cover = 0.8
+# How the app tiles and the chosen row of the sidebar look:
+# "quiet" is one soft grey tone, "raised" lies on the sidebar with a lit edge.
+sidebar_pieces = "quiet"
+# The line that ties the rows of a group together.
+guide = "white 0.07"
+# The canvas's dots.
+grid = "white 0.1"
+# The line between two cards, and the dot it ends in.
+link = "white 0.2"
+link_end = "grey 120"
+# How strong the line of an empty check is.
+check_line = 0.4
+# How strong the thin line around a picture is.
+picture_line = 0.08
+# Focus, links, the typing caret and progress, and nothing else.
+accent = { solid = "#4d9ff5", text = "#78b7fa", wash = 0.16 }
+# The light on the main button.
+main_edge = { near = 1, far = 0, base = 0 }
+
+[dark.tone]
+well = "grey 12"
+material = "grey 22"
+raised = "grey 24"
+# Menus, tooltips and the open field, nearest to the eye.
+overlay = "grey 30"
+
+[dark.ink]
+primary = "white 0.93"
+secondary = "white 0.64"
+# Placeholders, counts and times: the weakest text that still reads.
+tertiary = "white 0.47"
+# Marks that carry no words: grid dots, guides, disabled glyphs.
+faint = "white 0.16"
+# Words on the main button and on a filled mark.
+on_ink = "grey 14"
+# The line on a switch's slab.
+index_off = "black 0.5"
+index_on = "white 0.9"
+
+[dark.fill]
+# The quiet ground: a button in a bar, a chip, a badge.
+quiet = "white 0.07"
+quiet_hover = "white 0.115"
+quiet_pressed = "white 0.04"
+# Something quiet that is on.
+quiet_on = "white 0.15"
+# The chosen row of a list.
+slip = "white 0.085"
+# What is lit, at rest. Solid, for it lies over other things.
+rest = "grey 32"
+hover = "grey 42"
+# Pushed below its panel.
+pressed = "grey 18"
+# The ground of an empty check and of a field being typed in.
+paper = "black 0.28"
+# The floor of a groove: a switch, a slider, a choice.
+groove = "white 0.1"
+# The piece that slides in a groove.
+slab = "grey 62"
+slab_hover = "grey 72"
+# The same in a switch, whose groove turns from empty to ink.
+slab_off = "grey 142"
+slab_on = "grey 26"
+
+[dark.main]
+top = "grey 250"
+bottom = "grey 226"
+hover_top = "grey 255"
+hover_bottom = "grey 242"
+pressed = "grey 204"
+
+[dark.raised]
+# Used while sidebar_pieces is "raised".
+tile = "white 0.045"
+tile_hover = "white 0.085"
+tile_pressed = "black 0.28"
+# The chosen row.
+slip = "white 0.075"
+
+[dark.status]
+good = { solid = "#45b37a", text = "#62c894", wash = 0.15 }
+wait = { solid = "#e0a13e", text = "#ebb45c", wash = 0.15 }
+bad = { solid = "#e5625a", text = "#f2837b", wash = 0.15 }
+
+[dark.edge]
+near_ink = "white 1"
+far_ink = "white 1"
+base_ink = "white 1"
+raised = { near = 0.23, far = 0.13, base = 0 }
+level = { near = 0.17, far = 0.17, base = 0 }
+sunken = { near = 0.05, far = 0.2, base = 0 }
+# What the pointer adds.
+hover_gain = 1.55
+# A panel's edge against a control's: long edges need less.
+panel_gain = 0.72
+window_gain = 0.9
+
+[dark.shadow]
+# A slab or a button.
+control = [{ y = 1, blur = 2, spread = 0, dark = 0.35 }]
+# A card on the canvas.
+card = [{ y = 2, blur = 6, spread = 0, dark = 0.28 }, { y = 10, blur = 24, spread = -4, dark = 0.3 }]
+# A menu, the open field, a card in the hand.
+overlay = [{ y = 4, blur = 10, spread = 0, dark = 0.3 }, { y = 20, blur = 44, spread = -10, dark = 0.5 }]
+
+# Light is its own answer, not an inversion: the near edge is the paper itself
+# at full white, and the far edge falls into shade.
+[light]
+sidebar_cover = 0.74
+sidebar_pieces = "quiet"
+guide = "black 0.08"
+grid = "black 0.1"
+link = "black 0.2"
+link_end = "grey 150"
+check_line = 0.52
+picture_line = 0.08
+accent = { solid = "#1670d6", text = "#0f5fb8", wash = 0.1 }
+main_edge = { near = 0.4, far = 0, base = 0 }
+
+[light.tone]
+well = "grey 236"
+material = "grey 246"
+raised = "grey 253"
+overlay = "grey 254"
+
+[light.ink]
+primary = "black 0.88"
+secondary = "black 0.62"
+tertiary = "black 0.56"
+faint = "black 0.16"
+on_ink = "grey 255"
+index_off = "black 0.35"
+index_on = "black 0.8"
+
+[light.fill]
+quiet = "black 0.055"
+quiet_hover = "black 0.09"
+quiet_pressed = "black 0.13"
+quiet_on = "black 0.12"
+slip = "black 0.065"
+rest = "grey 253"
+hover = "grey 255"
+pressed = "grey 238"
+paper = "white 1"
+groove = "black 0.15"
+slab = "grey 255"
+slab_hover = "grey 255"
+slab_off = "grey 255"
+slab_on = "grey 255"
+
+[light.main]
+top = "grey 58"
+bottom = "grey 30"
+hover_top = "grey 76"
+hover_bottom = "grey 44"
+pressed = "grey 18"
+
+[light.raised]
+tile = "grey 253"
+tile_hover = "white 1"
+tile_pressed = "black 0.07"
+slip = "white 0.92"
+
+[light.status]
+good = { solid = "#2c8f5b", text = "#1f7549", wash = 0.11 }
+wait = { solid = "#b9741a", text = "#8a5208", wash = 0.12 }
+bad = { solid = "#d0433a", text = "#b3312a", wash = 0.1 }
+
+[light.edge]
+near_ink = "white 1"
+far_ink = "black 1"
+base_ink = "black 1"
+raised = { near = 0.9, far = 0.2, base = 0.07 }
+level = { near = 0, far = 0.12, base = 0.09 }
+sunken = { near = 0, far = 0, base = 0.07 }
+hover_gain = 1.35
+panel_gain = 0.75
+window_gain = 0.8
+
+[light.shadow]
+control = [{ y = 1, blur = 2, spread = 0, dark = 0.09 }]
+card = [{ y = 1, blur = 2, spread = 0, dark = 0.05 }, { y = 8, blur = 22, spread = -6, dark = 0.1 }]
+overlay = [{ y = 2, blur = 6, spread = 0, dark = 0.05 }, { y = 20, blur = 44, spread = -12, dark = 0.17 }]
+
+# Seven steps of one face. No step is told apart by size alone.
+[text]
+# Counts, times, key hints.
+caption = { size = 11, line = 14, weight = 500 }
+# Supporting lines and small controls.
+small = { size = 12, line = 16, weight = 450 }
+# All interface text.
+body = { size = 13, line = 18, weight = 450 }
+# Names of things: buttons, rows that are chosen, table heads.
+label = { size = 13, line = 18, weight = 530 }
+# What you type in the field, and prose in an answer.
+reading = { size = 15, line = 22, weight = 430 }
+# Card titles.
+title = { size = 15, line = 20, weight = 600 }
+# The heading of an answer or a workspace.
+heading = { size = 22, line = 28, weight = 620 }
+# The one name of the typeface. The system's face stands in here until
+# the bundled one is chosen, so the look is the same on every platform.
+family = ".SystemUIFont"
+
+# Distances. 2 and 6 live inside controls; 24 and 32 between regions.
+[space]
+s2 = 2
+s4 = 4
+s6 = 6
+s8 = 8
+s12 = 12
+s16 = 16
+s24 = 24
+s32 = 32
+
+# Corners. What you press or slide is round to its ends; what holds a line of
+# content or a page has soft corners. A shape inside another shares its
+# centre.
+[radius]
+# Checks and key hints.
+mark = 5
+badge = 7
+# Rows, and the slab inside a groove.
+row = 8
+# Grooves, text fields, menus' rows.
+groove = 10
+# Cards and menus.
+card = 14
+# The canvas, sharing its centre with the window's corner.
+well = 10
+# The window and the field.
+window = 18
+
+# Sizes of things that are pressed, and of the icons in them.
+[size]
+control_s = 24
+control_m = 30
+control_l = 36
+icon_s = 15
+icon_m = 17
+icon_l = 20
+# The mark of a state: an agent's ring, a check's tick.
+mark = 14
+dot = 6
+# The ring of a button that works.
+ring_s = 9
+ring_m = 11
+row = 30
+# A row of a table, which carries a picture.
+table_row = 44
+menu_row = 30
+# Between a menu's edge and its rows.
+menu_pad = 5
+indent = 18
+# The room at a button's end: beside an icon, then beside words, which
+# need more of it in a round end.
+pad_s = [7, 10]
+pad_m = [9, 14]
+pad_l = [12, 18]
+# Between an icon and its word in the smallest things.
+gap_s = 5
+badge = 20
+badge_pad = 7
+key = 18
+switch_w = 40
+switch_slab = 22
+switch_h = 22
+# How far a slab stands in from its groove.
+groove_inset = 2
+# The bright line every slab carries: "this is where it stands".
+index_w = 2
+index_h = 8
+channel = 6
+slider_slab_w = 22
+slider_slab_h = 18
+sidebar = 252
+# The room the window's own buttons take at the top. Its middle lies on
+# the same line as the middle of the closed field.
+sidebar_top = 56
+window_button = 12
+# The room all three take, with the space after them.
+window_buttons = 68
+# The rim of material around the canvas.
+rim = 8
+field_closed = 440
+field_open = 640
+field_bar = 40
+grid = 24
+# How far the pointer goes before it carries a card.
+drag = 3
+# How much of the cards stays in sight however far the canvas is moved.
+kept = 120
+
+# Lines.
+[line]
+# A lit edge.
+edge = 1
+# The closed edge of keyboard focus, and of what is chosen on the canvas.
+focus = 2
+# The line between two cards.
+link = 1.25
+# The ring of a working mark.
+mark = 1.75
+# The drawn weight of every icon, whatever its size: the weight of the
+# words beside it.
+icon = 1.2
+
+# How long things take. A response is the time a critically damped spring
+# needs to cover most of its way.
+[motion]
+# The side of a slab that leads.
+lead = 170
+# The side that follows, so a slab stretches as it goes.
+trail = 270
+# The field and panes.
+open = 260
+close = 200
+# A menu, which opens and closes many times an hour.
+menu_open = 170
+menu_close = 120
+# How large a menu is when it leaves its button, as a part of itself.
+menu_from = [0.88, 0.5]
+# The part of its opening by which a menu is whole to the eye.
+seen_by = 0.4
+# Rows that fold away.
+fold = 220
+# A card, lifted and put down.
+lift = 170
+# How far it rises, in points.
+lift_by = 2
+# The field's width runs ahead of its height by this much.
+width_ahead = 0.8
+# The part of the opening by which the typed words have taken the place
+# of the hint.
+words_by = 0.4
+# How far the hint and the typed words roll past each other, in points.
+roll = 17
+# The part of the opening after which rows begin to show.
+rows_from = 0.35
+# How far apart neighbouring rows arrive, as a part of the opening.
+row_stagger = 0.05
+# How far a row rises as it arrives, in points.
+row_rise = 6
+# How early on its way a switch's slab has the full ink behind it.
+ink_comes = 4
+
+# Where the light stands.
+[moving_light]
+# The furthest a moving piece turns its light.
+lean_max = 1.2566371
+# Radians the light turns for each point a second of travel.
+lean_per_speed = 0.0022
+# One turn of the light around something that works.
+turn = 1600
+# What is left of the light on the sides it is not on.
+around = 0.2
+
+[depth]
+# How far a shadow leans sideways for each point it falls.
+lean = 0.35
+
+[opacity]
+# A control that can't be used.
+disabled = 0.38
+# A button's words while it works.
+busy_words = 0.6

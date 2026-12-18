@@ -12,7 +12,7 @@ use super::slide::{paint_slab, slide, Piece};
 use super::{held, Changed, Handler, Held, Pointer, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{focus_ring, Edge, Lit};
-use crate::tokens::{line, radius, size, space, text, ActiveLook, DISABLED};
+use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook};
 
 /// One of a few options.
 #[derive(Clone)]
@@ -38,9 +38,9 @@ impl Segment {
     /// The room before the sign, or before words that stand alone.
     fn pad(&self) -> Pixels {
         if self.sign.is_some() {
-            size::PAD_M.0
+            size::pad_m().0
         } else {
-            size::PAD_M.1
+            size::pad_m().1
         }
     }
 
@@ -56,7 +56,7 @@ impl Segment {
         if clip.intersect(&place).is_empty() {
             return;
         }
-        let step = text::LABEL;
+        let step = text::label();
         let run = TextRun {
             len: self.name.len(),
             font: step.font(),
@@ -72,8 +72,8 @@ impl Segment {
         let middle = place.center().y;
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
             if let Some(sign) = self.sign {
-                sign.paint(x, middle, size::ICON_M, ink, window, cx);
-                x += size::ICON_M + space::S6;
+                sign.paint(x, middle, size::icon_m(), ink, window, cx);
+                x += size::icon_m() + space::s6();
             }
             // Words that can't be shaped are left out; the name is still read
             // aloud.
@@ -140,7 +140,7 @@ impl RenderOnce for Segmented {
         let places: Rc<Vec<Cell<Bounds<Pixels>>>> =
             Rc::new(self.segments.iter().map(|_| Cell::default()).collect());
         let chosen = self.chosen;
-        let corner = size::CONTROL_M / 2.;
+        let corner = size::control_m() / 2.;
         let seen = places.clone();
         let count = self.segments.len();
         let held_pointer = self.held.pointer;
@@ -251,11 +251,11 @@ impl RenderOnce for Segmented {
                 .relative()
                 .flex()
                 .items_center()
-                .gap(space::S6)
-                .h(size::CONTROL_M)
+                .gap(space::s6())
+                .h(size::control_m())
                 .pl(segment.pad())
-                .pr(size::PAD_M.1)
-                .step(text::LABEL)
+                .pr(size::pad_m().1)
+                .step(text::label())
                 .whitespace_nowrap()
                 .child(
                     canvas(move |bounds, _, _| places[i].set(bounds), |_, _, _, _| ())
@@ -266,7 +266,7 @@ impl RenderOnce for Segmented {
                 )
                 // Only takes the room: the groove paints the words.
                 .when(segment.sign.is_some(), |el| {
-                    el.child(div().flex_none().size(size::ICON_M))
+                    el.child(div().flex_none().size(size::icon_m()))
                 })
                 .child(div().invisible().child(segment.name));
             touch.wire(el, press)
@@ -281,8 +281,8 @@ impl RenderOnce for Segmented {
             .relative()
             .flex()
             .flex_none()
-            .h(size::CONTROL_M)
-            .when(self.held.disabled, |el| el.opacity(DISABLED))
+            .h(size::control_m())
+            .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .child(groove)
             .children(parts)
             .when(focus, |el| el.child(focus_ring(corner, &look)));
@@ -359,7 +359,7 @@ impl RenderOnce for Check {
         } else {
             look.edge.hover_gain
         };
-        let side = size::CONTROL_S - space::S8;
+        let side = size::control_s() - space::s8();
         let el = div()
             .id(self.id)
             .role(Role::CheckBox)
@@ -372,8 +372,8 @@ impl RenderOnce for Check {
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::S8)
-            .when(self.held.disabled, |el| el.opacity(DISABLED))
+            .gap(space::s8())
+            .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .child(
                 div()
                     .flex()
@@ -387,11 +387,11 @@ impl RenderOnce for Check {
                         (false, _) => look.fill.paper,
                     })
                     .lit(
-                        radius::MARK,
+                        radius::mark(),
                         if on {
                             look.main_edge()
                         } else {
-                            Edge::closed(look.check_line(), line::EDGE).gain(gain)
+                            Edge::closed(look.check_line(), line::edge()).gain(gain)
                         },
                     )
                     .when(on, |el| {
@@ -401,18 +401,18 @@ impl RenderOnce for Check {
                             } else {
                                 Sign::Tick
                             })
-                            .size(size::MARK)
+                            .size(size::mark())
                             .color(look.ink.on_ink),
                         )
                     })
                     .when(touch.shows_focus(window), |el| {
-                        el.child(focus_ring(radius::MARK, &look))
+                        el.child(focus_ring(radius::mark(), &look))
                     }),
             )
             .when(self.words, |el| {
                 el.child(
                     div()
-                        .step(text::BODY)
+                        .step(text::body())
                         .text_color(look.ink.primary)
                         .child(self.name),
                 )
@@ -495,7 +495,7 @@ impl RenderOnce for Chip {
         } else {
             look.ink.secondary
         };
-        let round = size::CONTROL_S / 2.;
+        let round = size::control_s() / 2.;
         let lead = self.sign.is_some() || self.picture.is_some();
         let el = div()
             .id(self.id)
@@ -505,19 +505,23 @@ impl RenderOnce for Chip {
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::S6)
-            .h(size::CONTROL_S)
-            .pl(if lead { space::S6 } else { px_pad() })
-            .pr(if self.removable { space::S6 } else { px_pad() })
+            .gap(space::s6())
+            .h(size::control_s())
+            .pl(if lead { space::s6() } else { px_pad() })
+            .pr(if self.removable {
+                space::s6()
+            } else {
+                px_pad()
+            })
             .bg(tone)
-            .step(text::SMALL)
+            .step(text::small())
             .text_color(words)
             .whitespace_nowrap()
             .relative()
             .rounded(round)
-            .when(self.held.disabled, |el| el.opacity(DISABLED))
+            .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .when_some(self.sign, |el, sign| {
-                el.child(Glyph::new(sign).size(size::ICON_S).color(words))
+                el.child(Glyph::new(sign).size(size::icon_s()).color(words))
             })
             .children(self.picture)
             .child(self.name)
@@ -527,7 +531,7 @@ impl RenderOnce for Chip {
             .when(self.removable, |el| {
                 el.child(
                     Glyph::new(Sign::Close)
-                        .size(size::DOT * 2.)
+                        .size(size::dot() * 2.)
                         .color(look.ink.tertiary),
                 )
             })
@@ -539,5 +543,5 @@ impl RenderOnce for Chip {
 }
 
 fn px_pad() -> Pixels {
-    space::S8 + space::S2
+    space::s8() + space::s2()
 }

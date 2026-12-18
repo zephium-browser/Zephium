@@ -20,7 +20,7 @@ use crate::glyph::Sign;
 use crate::material::{edge_layer, Edge};
 use crate::motion::{self, Opening};
 use crate::studio::Studio;
-use crate::tokens::{light, line, radius, size, space, text, ActiveLook as _};
+use crate::tokens::{glint, line, radius, size, space, text, ActiveLook as _};
 use crate::window::cards::{Hold, NoteCard};
 use crate::window::field;
 use crate::window::pictures::Pictures;
@@ -74,13 +74,13 @@ impl Strips {
             .map(|s| s.frames.len().div_ceil(self.columns))
             .sum();
         area(
-            space::S32 * 2.
+            space::s32() * 2.
                 + self.frame.width * self.columns as f32
-                + space::S12 * (self.columns - 1) as f32,
-            space::S24
+                + space::s12() * (self.columns - 1) as f32,
+            space::s24()
                 + TITLE * self.strips.len() as f32
                 + (self.frame.height + CAPTION) * rows as f32
-                + space::S16,
+                + space::s16(),
         )
     }
 }
@@ -93,8 +93,8 @@ impl Render for Strips {
             .size_full()
             .flex()
             .flex_col()
-            .px(space::S32)
-            .pt(space::S24)
+            .px(space::s32())
+            .pt(space::s24())
             .bg(look.tone.material)
             .children(self.strips.iter().map(|strip| {
                 div()
@@ -105,11 +105,11 @@ impl Render for Strips {
                             .h(TITLE)
                             .flex()
                             .items_center()
-                            .step(text::LABEL)
+                            .step(text::label())
                             .text_color(look.ink.primary)
                             .child(strip.title),
                     )
-                    .child(div().flex().flex_wrap().gap_x(space::S12).children(
+                    .child(div().flex().flex_wrap().gap_x(space::s12()).children(
                         strip.frames.iter().map(|f| {
                             div()
                                 .w(frame.width)
@@ -118,14 +118,14 @@ impl Render for Strips {
                                     img(f.picture.clone())
                                         .w(frame.width)
                                         .h(frame.height)
-                                        .rounded(radius::ROW),
+                                        .rounded(radius::row()),
                                 )
                                 .child(
                                     div()
-                                        .pt(space::S6)
+                                        .pt(space::s6())
                                         .flex()
                                         .justify_between()
-                                        .step(text::CAPTION)
+                                        .step(text::caption())
                                         .text_color(look.ink.tertiary)
                                         .child(f.time.clone())
                                         .children(f.said.clone().map(|said| {
@@ -340,10 +340,10 @@ pub fn write(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Res
             ];
             div()
                 .size_full()
-                .p(space::S24)
+                .p(space::s24())
                 .flex()
                 .flex_col()
-                .gap(space::S4)
+                .gap(space::s4())
                 .child(
                     div().flex().child(
                         MenuButton::new("mode", "Shopping")
@@ -407,7 +407,7 @@ fn places(chosen: usize) -> AnyElement {
         .w(px(220.))
         .flex()
         .flex_col()
-        .child(Slip::new("places", &place, radius::GROOVE))
+        .child(Slip::new("places", &place, radius::groove()))
         .children(names.into_iter().enumerate().map(|(i, (name, sign))| {
             TabRow::new(name, name)
                 .sign(sign)
@@ -471,10 +471,10 @@ fn opening(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Resul
     const SCALE: f32 = 0.5;
     let well = window::well(window::SIZE, 1.);
     let part = Bounds::centered_at(
-        gpui::point(well.center().x, (field::open_height() + space::S32) / 2.),
+        gpui::point(well.center().x, (field::open_height() + space::s32()) / 2.),
         area(
-            size::FIELD_OPEN + space::S32 * 2.,
-            field::open_height() + space::S32,
+            size::field_open() + space::s32() * 2.,
+            field::open_height() + space::s32(),
         ),
     );
     let shown = part.size.map(|v| (v * SCALE).round());
@@ -540,7 +540,7 @@ impl Render for Work {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(space::S12)
+            .gap(space::s12())
             .bg(look.tone.raised)
             .child(
                 div()
@@ -549,14 +549,14 @@ impl Render for Work {
                         img(self.page.clone())
                             .w(window::pictures::THUMB)
                             .h(window::pictures::page_height(window::pictures::THUMB))
-                            .rounded(radius::GROOVE),
+                            .rounded(radius::groove()),
                     )
                     .child(edge_layer(
-                        radius::GROOVE,
+                        radius::groove(),
                         Edge::travelling(
                             look.accent.solid,
-                            light::AROUND,
-                            line::FOCUS,
+                            glint::around(),
+                            line::focus(),
                             motion::turning(self.seconds),
                         ),
                     )),
@@ -565,8 +565,8 @@ impl Render for Work {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::S8)
-                    .step(text::SMALL)
+                    .gap(space::s8())
+                    .step(text::small())
                     .text_color(look.ink.primary)
                     .child(RunMark::new(RunState::Working(self.seconds)))
                     .child("Fit with glasses"),
@@ -580,7 +580,7 @@ fn working(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Resul
     let page = pictures.page(window::pages::Page::Review, window::pictures::THUMB);
     let mut frames = Vec::new();
     for i in 0..FRAMES {
-        let seconds = light::TURN * i as f32 / FRAMES as f32;
+        let seconds = glint::turn().as_secs_f32() * i as f32 / FRAMES as f32;
         let page = page.clone();
         let image = studio.draw(canvas, move |_, cx| cx.new(|_| Work { seconds, page }))?;
         frames.push(Frame {

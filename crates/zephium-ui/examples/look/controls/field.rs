@@ -8,7 +8,7 @@ use gpui_component::input::{Input, InputState};
 use super::{held, Held, KeyHint, Pointer, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{Edge, Lit, Reach, Relief};
-use crate::tokens::{line, radius, size, space, text, ActiveLook, DISABLED};
+use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook};
 
 /// One line to type in. The kit edits the text; this draws what holds it.
 #[derive(IntoElement)]
@@ -53,18 +53,18 @@ impl RenderOnce for TextField {
         // A text field shows the keyboard however it was reached.
         let typing = !self.held.disabled
             && (self.held.focused || self.state.focus_handle(cx).is_focused(window));
-        let h = size::CONTROL_M + space::S2;
-        let corner = if self.round { h / 2. } else { radius::GROOVE };
+        let h = size::control_m() + space::s2();
+        let corner = if self.round { h / 2. } else { radius::groove() };
         let level = look.edge(Relief::Level, Reach::Control);
         let (tone, edge) = if let Some(_error) = &self.error {
             (
                 look.status.bad.wash,
-                Edge::closed(look.status.bad.solid, line::EDGE),
+                Edge::closed(look.status.bad.solid, line::edge()),
             )
         } else if typing {
             (
                 look.fill.paper,
-                Edge::closed(look.accent.solid, line::EDGE * 1.5),
+                Edge::closed(look.accent.solid, line::edge() * 1.5),
             )
         } else if touch.pointer(cx) == Pointer::Away {
             (gpui::transparent_black(), level)
@@ -75,25 +75,25 @@ impl RenderOnce for TextField {
             .flex()
             .flex_col()
             .flex_none()
-            .gap(space::S6)
+            .gap(space::s6())
             .w(self.width)
             .child(
                 div()
                     .id(id)
                     .flex()
                     .items_center()
-                    .gap(space::S8)
+                    .gap(space::s8())
                     .h(h)
                     .px(if self.round {
-                        space::S12
+                        space::s12()
                     } else {
-                        space::S8 + space::S2
+                        space::s8() + space::s2()
                     })
                     .bg(tone)
                     .lit(corner, edge)
-                    .when(self.held.disabled, |el| el.opacity(DISABLED))
+                    .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
                     .when_some(self.sign, |el, sign| {
-                        el.child(Glyph::new(sign).size(size::ICON_M).color(if typing {
+                        el.child(Glyph::new(sign).size(size::icon_m()).color(if typing {
                             look.ink.primary
                         } else {
                             look.ink.secondary
@@ -105,8 +105,8 @@ impl RenderOnce for TextField {
                                 .appearance(false)
                                 .px_0()
                                 .py_0()
-                                .h(text::BODY.line)
-                                .text_size(text::BODY.size)
+                                .h(text::body().line)
+                                .text_size(text::body().size)
                                 .disabled(self.held.disabled)
                                 .aria_label(self.name),
                         ),
@@ -120,12 +120,12 @@ impl RenderOnce for TextField {
                 el.child(
                     div()
                         .flex()
-                        .gap(space::S6)
-                        .step(text::SMALL)
+                        .gap(space::s6())
+                        .step(text::small())
                         .text_color(look.status.bad.text)
                         .child(
                             Glyph::new(Sign::Wrong)
-                                .size(size::ICON_S)
+                                .size(size::icon_s())
                                 .color(look.status.bad.text),
                         )
                         .child(error),

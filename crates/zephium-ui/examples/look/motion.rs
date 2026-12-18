@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{px, Pixels};
 
-use crate::tokens::{light, motion};
+use crate::tokens::{glint, motion};
 
 /// A critically damped spring: quick to leave, never past its target.
 #[derive(Clone, Copy, Debug)]
@@ -95,8 +95,8 @@ impl Slab {
     pub fn at(left: Pixels, width: Pixels) -> Self {
         let left = f32::from(left);
         Self {
-            left: Spring::at(left, motion::LEAD),
-            right: Spring::at(left + f32::from(width), motion::LEAD),
+            left: Spring::at(left, motion::lead()),
+            right: Spring::at(left + f32::from(width), motion::lead()),
         }
     }
 
@@ -107,9 +107,9 @@ impl Slab {
         }
         let forward = l + r > self.left.value() + self.right.value();
         let (first, second) = if forward {
-            (motion::TRAIL, motion::LEAD)
+            (motion::trail(), motion::lead())
         } else {
-            (motion::LEAD, motion::TRAIL)
+            (motion::lead(), motion::trail())
         };
         self.left.aim(l, first, reduce);
         self.right.aim(r, second, reduce);
@@ -140,7 +140,7 @@ impl Slab {
     /// How far the light on the edge has turned.
     pub fn lean(&self) -> f32 {
         let speed = (self.left.velocity() + self.right.velocity()) / 2.;
-        (speed * light::LEAN_PER_SPEED).clamp(-light::LEAN_MAX, light::LEAN_MAX)
+        (speed * glint::lean_per_speed()).clamp(-glint::lean_max(), glint::lean_max())
     }
 }
 
@@ -164,23 +164,23 @@ impl Opening {
         }
     }
     pub fn field() -> Self {
-        Self::new(motion::OPEN, motion::CLOSE)
+        Self::new(motion::open(), motion::close())
     }
     pub fn menu() -> Self {
-        Self::new(motion::MENU_OPEN, motion::MENU_CLOSE)
+        Self::new(motion::menu_open(), motion::menu_close())
     }
     pub fn fold() -> Self {
-        Self::new(motion::FOLD, motion::FOLD)
+        Self::new(motion::fold(), motion::fold())
     }
     pub fn sidebar() -> Self {
-        Self::new(motion::OPEN, motion::CLOSE)
+        Self::new(motion::open(), motion::close())
     }
     /// Something that goes away for good.
     pub fn leaving() -> Self {
-        Self::new(motion::MENU_CLOSE, motion::MENU_CLOSE)
+        Self::new(motion::menu_close(), motion::menu_close())
     }
     pub fn lift() -> Self {
-        Self::new(motion::LIFT, motion::LIFT)
+        Self::new(motion::lift(), motion::lift())
     }
     /// Already open.
     pub fn opened(mut self) -> Self {
@@ -218,5 +218,5 @@ pub fn arrival(progress: f32, from: f32) -> f32 {
 
 /// Where the light stands around something that works.
 pub fn turning(seconds: f32) -> f32 {
-    light::REST + seconds / light::TURN * std::f32::consts::TAU
+    glint::REST + seconds / glint::turn().as_secs_f32() * std::f32::consts::TAU
 }

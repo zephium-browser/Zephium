@@ -13,9 +13,9 @@ use image::{Frame, RgbaImage};
 
 use super::{Held, Pointer, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
-use crate::material::{focus_ring, Edge, Outline};
+use crate::material::{focus_ring, Edge, Lit, Outline, Reach, Relief};
 use crate::motion;
-use crate::tokens::{light, line, radius, size, space, text, ActiveLook, Look};
+use crate::tokens::{glint, line, radius, size, space, text, ActiveLook, Look, Pieces};
 
 /// What a colour says. Neutral unless there is something to say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,16 +70,16 @@ impl RenderOnce for Badge {
             .flex()
             .flex_none()
             .items_center()
-            .gap(size::GAP_S)
-            .h(size::BADGE)
-            .px(size::BADGE_PAD)
-            .rounded(radius::BADGE)
+            .gap(size::gap_s())
+            .h(size::badge())
+            .px(size::badge_pad())
+            .rounded(radius::badge())
             .bg(wash)
-            .step(text::CAPTION)
+            .step(text::caption())
             .text_color(words)
             .whitespace_nowrap()
             .when(self.dot, |el| {
-                el.child(div().size(size::DOT).rounded_full().bg(dot))
+                el.child(div().size(size::dot()).rounded_full().bg(dot))
             })
             .child(self.words)
     }
@@ -92,7 +92,7 @@ pub struct Dot(pub Tone);
 impl RenderOnce for Dot {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (_, _, dot) = self.0.inks(&cx.look());
-        div().flex_none().size(size::DOT).rounded_full().bg(dot)
+        div().flex_none().size(size::dot()).rounded_full().bg(dot)
     }
 }
 
@@ -117,18 +117,18 @@ impl RenderOnce for KeyHint {
         div()
             .flex()
             .flex_none()
-            .gap(space::S2)
+            .gap(space::s2())
             .children(caps.into_iter().map(move |cap| {
                 div()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .h(size::KEY)
-                    .min_w(size::KEY)
-                    .px(space::S4)
-                    .rounded(radius::MARK)
+                    .h(size::key())
+                    .min_w(size::key())
+                    .px(space::s4())
+                    .rounded(radius::mark())
                     .bg(look.fill.quiet)
-                    .step(text::CAPTION)
+                    .step(text::caption())
                     .text_color(look.ink.secondary)
                     .child(cap)
             }))
@@ -189,7 +189,7 @@ impl RunMark {
     pub fn new(state: RunState) -> Self {
         Self {
             state,
-            size: size::MARK,
+            size: size::mark(),
             ink: None,
         }
     }
@@ -235,24 +235,24 @@ impl RenderOnce for RunMark {
                         };
                         match state {
                             RunState::Starting => {
-                                ring.paint(&Edge::closed(look.ink.faint, line::MARK), window)
+                                ring.paint(&Edge::closed(look.ink.faint, line::mark()), window)
                             }
                             RunState::Working(seconds) => ring.paint(
                                 &Edge::travelling(
                                     ink,
-                                    light::AROUND,
-                                    line::MARK,
+                                    glint::around(),
+                                    line::mark(),
                                     motion::turning(seconds),
                                 ),
                                 window,
                             ),
                             RunState::Waiting => {
-                                ring.paint(&Edge::closed(solid, line::MARK), window);
+                                ring.paint(&Edge::closed(solid, line::mark()), window);
                                 let dot = middle(round);
                                 window.paint_quad(fill(dot, solid).corner_radii(round));
                             }
                             RunState::Stopped => {
-                                ring.paint(&Edge::closed(look.ink.tertiary, line::MARK), window);
+                                ring.paint(&Edge::closed(look.ink.tertiary, line::mark()), window);
                                 let square = middle(round * 0.7);
                                 window.paint_quad(
                                     fill(square, look.ink.tertiary).corner_radii(px(1.)),
@@ -312,7 +312,7 @@ impl RenderOnce for Progress {
         let (left, width) = match self.part {
             Ok(part) => (0., part),
             Err(seconds) => {
-                let t = (seconds / light::TURN).fract();
+                let t = (seconds / glint::turn().as_secs_f32()).fract();
                 (
                     (t * 1.3 - 0.3).max(0.),
                     (t * 1.3).min(1.) - (t * 1.3 - 0.3).max(0.),
@@ -322,7 +322,7 @@ impl RenderOnce for Progress {
         div()
             .relative()
             .w_full()
-            .h(space::S4)
+            .h(space::s4())
             .rounded_full()
             .overflow_hidden()
             .bg(look.track())
@@ -350,7 +350,7 @@ impl Avatar {
     pub fn new(name: impl Into<SharedString>) -> Self {
         Self {
             name: name.into(),
-            size: size::CONTROL_S,
+            size: size::control_s(),
         }
     }
     pub fn size(mut self, size: Pixels) -> Self {
@@ -376,7 +376,7 @@ impl RenderOnce for Avatar {
             .size(self.size)
             .rounded(self.size / 2.)
             .bg(look.fill.quiet_on)
-            .step(text::CAPTION)
+            .step(text::caption())
             .text_color(look.ink.primary)
             .child(first)
     }
@@ -444,8 +444,8 @@ impl AppTile {
             id: id.into(),
             icon,
             width: None,
-            height: size::CONTROL_L,
-            icon_size: size::ICON_M,
+            height: size::control_l(),
+            icon_size: size::icon_m(),
             held: Held::default(),
             open: false,
             news: false,
@@ -472,12 +472,27 @@ impl RenderOnce for AppTile {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
-        let tone = match touch.pointer(cx) {
+        let pointer = touch.pointer(cx);
+        let raised = look.sidebar_pieces == Pieces::Raised;
+        let tone = match pointer {
+            Pointer::Away if self.open && raised => look.raised.tile_hover,
+            Pointer::Away if raised => look.raised.tile,
+            Pointer::Over if raised => look.raised.tile_hover,
+            Pointer::Down if raised => look.raised.tile_pressed,
             Pointer::Away if self.open => look.fill.quiet_on,
             Pointer::Away => look.fill.quiet,
             Pointer::Over => look.fill.quiet_hover,
             Pointer::Down => look.fill.quiet_pressed,
         };
+        let edge = raised.then(|| match pointer {
+            Pointer::Down => look.edge(Relief::Sunken, Reach::Control),
+            Pointer::Away if !self.open => look
+                .edge(Relief::Raised, Reach::Control)
+                .gain(look.edge.panel_gain),
+            Pointer::Away | Pointer::Over => look
+                .edge(Relief::Raised, Reach::Control)
+                .gain(look.edge.hover_gain),
+        });
         let el = div()
             .id(self.id)
             .relative()
@@ -487,8 +502,9 @@ impl RenderOnce for AppTile {
             .justify_center()
             .w(self.width.unwrap_or(self.height))
             .h(self.height)
-            .rounded(radius::GROOVE)
+            .rounded(radius::groove())
             .bg(tone)
+            .when_some(edge, |el, edge| el.lit(radius::groove(), edge))
             .child(
                 img(if look.is_dark() {
                     self.icon.dark
@@ -502,13 +518,13 @@ impl RenderOnce for AppTile {
                 el.child(
                     div()
                         .absolute()
-                        .top(space::S4)
-                        .right(space::S4)
+                        .top(space::s4())
+                        .right(space::s4())
                         .child(Dot(Tone::Plain)),
                 )
             })
             .when(touch.shows_focus(window), |el| {
-                el.child(focus_ring(radius::GROOVE, &look))
+                el.child(focus_ring(radius::groove(), &look))
             });
         touch.wire(el, None)
     }

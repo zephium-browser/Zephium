@@ -75,7 +75,7 @@ fn smooth(picture: Arc<RenderImage>) -> Arc<RenderImage> {
 impl Pictures {
     pub fn new(apps: Vec<AppIcon>, window: Size<Pixels>, cx: &App) -> anyhow::Result<Self> {
         let mut sizes = HashMap::new();
-        let frame = space::S4 * 2.;
+        let frame = space::s4() * 2.;
         let shown = [
             (Page::Guide, vec![LARGE - frame]),
             (Page::Ticket, vec![FILE]),
@@ -120,7 +120,7 @@ impl Pictures {
         for page in Page::ALL {
             pictures
                 .icons
-                .insert(page, draw(&page.icon(), size::MARK, size::MARK, cx)?);
+                .insert(page, draw(&page.icon(), size::mark(), size::mark(), cx)?);
             if let Some(product) = page.product() {
                 pictures
                     .products

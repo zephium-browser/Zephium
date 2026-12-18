@@ -149,20 +149,20 @@ pub(super) fn panel(
                 .flex_none()
                 .when(corner.foot, |el| el.justify_end())
                 .when(corner.right, |el| el.items_end())
-                .w(grown(whole.width, motion::MENU_FROM.0))
-                .h(grown(whole.height, motion::MENU_FROM.1))
+                .w(grown(whole.width, motion::menu_from().0))
+                .h(grown(whole.height, motion::menu_from().1))
                 .overflow_hidden()
-                .opacity((open / motion::SEEN_BY).min(1.))
+                .opacity((open / motion::seen_by()).min(1.))
                 .bg(look.tone.overlay)
                 .shadow(look.shadow(Depth::Overlay))
-                .lit(radius::CARD, look.edge(Relief::Raised, Reach::Panel))
+                .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
                 .child(
                     div()
                         .relative()
                         .flex_none()
                         .w(whole.width)
                         .h(whole.height)
-                        .opacity(arrival(open, motion::ROWS_FROM))
+                        .opacity(arrival(open, motion::rows_from()))
                         .child(content),
                 ),
         )
@@ -441,14 +441,14 @@ fn surface(
             .child(content)
             .when_some(inner, |el, (menu, row)| {
                 // Its first line stands beside the line it belongs to.
-                let beside = Bounds::new(row.origin - point(px(0.), size::MENU_PAD), row.size);
+                let beside = Bounds::new(row.origin - point(px(0.), size::menu_pad()), row.size);
                 el.child(
                     deferred(
                         Positioner::side(beside)
                             .placement(Placement::Right)
                             .align(Align::Start)
-                            .offset(size::MENU_PAD - space::S4)
-                            .margin(space::S8)
+                            .offset(size::menu_pad() - space::s4())
+                            .margin(space::s8())
                             .occlude()
                             .on_position(move |at| submenu.set(at.bounds))
                             .child(menu),
@@ -528,7 +528,7 @@ impl RenderOnce for Opens {
         let content = surface(&flyout, self.body, Corner::of(self.anchor), window, cx);
         let popup = Popup::new(self.id, trigger)
             .anchor(self.anchor)
-            .offset(space::S4)
+            .offset(space::s4())
             .on_position(move |_, trigger| place.set(trigger));
         match content {
             Some(content) => popup.content(content),
@@ -549,7 +549,7 @@ pub fn menu_at(
     Some(
         deferred(
             Positioner::corner(Anchor::TopLeft, from)
-                .margin(space::S8)
+                .margin(space::s8())
                 .occlude()
                 .child(content),
         )
@@ -560,5 +560,5 @@ pub fn menu_at(
 
 /// The size of a panel with `rows` controls in it.
 pub fn panel_size(width: Pixels, rows: usize) -> Size<Pixels> {
-    area(width, space::S8 * 2. + size::CONTROL_L * rows as f32)
+    area(width, space::s8() * 2. + size::control_l() * rows as f32)
 }

@@ -3,7 +3,8 @@
 //! `cargo run -p zephium-ui --example look -- <directory> [part …]`
 //!
 //! Writes the pictures without opening a window. With `--live` in place of the
-//! directory it opens the same window, to be used by hand.
+//! directory it opens the same window, to be used by hand, and draws it again
+//! each time `look.toml` is saved. `--look <file>` first tries another file.
 
 mod controls;
 mod corners;
@@ -19,18 +20,29 @@ mod tokens;
 mod walk;
 mod window;
 
+use std::path::PathBuf;
+
+use anyhow::Context as _;
 use gpui::{px, size, AppContext as _};
 
 use crate::studio::Studio;
-use crate::tokens::{Look, Mode};
+use crate::tokens::{File, Look, Mode};
 use crate::window::pictures::Pictures;
 use crate::window::{Scene, Workspace};
 
 fn main() -> anyhow::Result<()> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    let file = match args.next_if(|arg| arg == "--look") {
+        Some(_) => Some(PathBuf::from(args.next().context("--look needs a file")?)),
+        None => None,
+    };
+    if let Some(file) = &file {
+        let words = std::fs::read_to_string(file).with_context(|| file.display().to_string())?;
+        File::read(&words)?.take_effect();
+    }
     let dir = args.next().unwrap_or_else(|| ".".into());
     if dir == "--live" {
-        return live::run();
+        return live::run(file);
     }
     let parts: Vec<String> = args.collect();
     let wants = |part: &str| parts.is_empty() || parts.iter().any(|p| p == part);

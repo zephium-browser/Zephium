@@ -17,12 +17,16 @@ use crate::glyph::{Glyph, Sign};
 use crate::material::{edge_layer, Edge, Lit, Reach, Relief};
 use crate::motion;
 use crate::tokens::{
-    light, line, motion as time, radius, size, space, text, ActiveLook as _, Depth, Look,
+    glint, line, motion as time, radius, size, space, text, ActiveLook as _, Depth, Look,
 };
 
 /// The room between a page's picture and its card's edge.
-const FRAME: Pixels = space::S4;
-const HEAD: Pixels = size::CONTROL_M;
+fn frame() -> Pixels {
+    space::s4()
+}
+fn head() -> Pixels {
+    size::control_m()
+}
 
 /// What the hand does with a card.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -43,18 +47,18 @@ fn piece(width: Pixels, hold: Hold, look: &Look) -> Div {
         .flex_none()
         .w(width)
         .relative()
-        .top(px(-time::LIFT_BY * lift))
+        .top(px(-time::lift_by() * lift))
         .bg(look.tone.raised)
         .shadow(look.lifted(lift))
-        .rounded(radius::CARD)
+        .rounded(radius::card())
 }
 
 fn close(card: Div, hold: Hold, look: &Look) -> Div {
     let held = 1. + (look.edge.hover_gain - 1.) * hold.lift;
     let over = if hold.over { look.edge.hover_gain } else { 1. };
     let edge = look.edge(Relief::Raised, Reach::Panel).gain(held.max(over));
-    card.lit(radius::CARD, edge).when(hold.chosen, |el| {
-        el.child(crate::material::focus_ring(radius::CARD, look))
+    card.lit(radius::card(), edge).when(hold.chosen, |el| {
+        el.child(crate::material::focus_ring(radius::card(), look))
     })
 }
 
@@ -67,7 +71,7 @@ fn pane(picture: Arc<RenderImage>, width: Pixels, corner: Pixels, look: &Look) -
         .child(img(picture).w(width).h(page_height(width)).rounded(corner))
         .child(edge_layer(
             corner,
-            Edge::closed(look.ink.primary.opacity(look.picture_line), line::EDGE),
+            Edge::closed(look.ink.primary.opacity(look.picture_line), line::edge()),
         ))
 }
 
@@ -82,15 +86,15 @@ pub struct PageCard {
 
 impl PageCard {
     pub fn height(width: Pixels) -> Pixels {
-        HEAD + page_height(width - FRAME * 2.) + FRAME
+        head() + page_height(width - frame() * 2.) + frame()
     }
 }
 
 impl RenderOnce for PageCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        let inner = radius::inner(radius::CARD, FRAME);
-        let width = self.width - FRAME * 2.;
+        let inner = radius::inner(radius::card(), frame());
+        let width = self.width - frame() * 2.;
         close(
             piece(self.width, self.hold, &look)
                 .child(
@@ -98,25 +102,25 @@ impl RenderOnce for PageCard {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(space::S8)
-                        .h(HEAD)
-                        .px(space::S8 + space::S2)
+                        .gap(space::s8())
+                        .h(head())
+                        .px(space::s8() + space::s2())
                         .child(
                             img(self.pictures.icon(self.page))
-                                .size(size::MARK)
-                                .rounded(radius::MARK * 0.7),
+                                .size(size::mark())
+                                .rounded(radius::mark() * 0.7),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .one_line()
-                                .step(text::SMALL)
+                                .step(text::small())
                                 .text_color(look.ink.primary)
                                 .child(self.page.title()),
                         ),
                 )
-                .child(div().px(FRAME).pb(FRAME).child(pane(
+                .child(div().px(frame()).pb(frame()).child(pane(
                     self.pictures.page(self.page, width),
                     width,
                     inner,
@@ -138,7 +142,9 @@ pub struct Group {
 }
 
 impl Group {
-    pub const GAP: Pixels = space::S16;
+    pub fn gap() -> Pixels {
+        space::s16()
+    }
 }
 
 impl RenderOnce for Group {
@@ -147,14 +153,14 @@ impl RenderOnce for Group {
         div()
             .flex()
             .flex_col()
-            .gap(space::S8)
+            .gap(space::s8())
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::S6)
-                    .pl(space::S4)
-                    .step(text::LABEL)
+                    .gap(space::s6())
+                    .pl(space::s4())
+                    .step(text::label())
                     .text_color(look.ink.secondary)
                     .child(Glyph::new(Sign::Folder))
                     .child(self.name)
@@ -167,7 +173,7 @@ impl RenderOnce for Group {
             .child(
                 div()
                     .flex()
-                    .gap(Self::GAP)
+                    .gap(Self::gap())
                     .children(self.pages.into_iter().map(|page| PageCard {
                         page,
                         width: SMALL,
@@ -191,19 +197,19 @@ impl RenderOnce for NoteCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let card = piece(self.width, self.hold, &look)
-            .px(space::S16)
-            .pt(space::S12 + space::S2)
-            .pb(space::S16)
-            .gap(space::S6)
+            .px(space::s16())
+            .pt(space::s12() + space::s2())
+            .pb(space::s16())
+            .gap(space::s6())
             .child(
                 div()
-                    .step(text::TITLE)
+                    .step(text::title())
                     .text_color(look.ink.primary)
                     .child(self.title),
             )
             .children(self.lines.into_iter().map(|line| {
                 div()
-                    .step(text::BODY)
+                    .step(text::body())
                     .text_color(look.ink.secondary)
                     .child(line)
             }));
@@ -226,12 +232,12 @@ impl RenderOnce for FileCard {
             piece(CARD, self.hold, &look)
                 .flex_row()
                 .items_center()
-                .gap(space::S12)
-                .p(space::S8)
+                .gap(space::s12())
+                .p(space::s8())
                 .child(pane(
                     self.pictures.page(Page::Ticket, w),
                     w,
-                    radius::inner(radius::CARD, space::S8),
+                    radius::inner(radius::card(), space::s8()),
                     &look,
                 ))
                 .child(
@@ -241,13 +247,13 @@ impl RenderOnce for FileCard {
                         .child(
                             div()
                                 .one_line()
-                                .step(text::LABEL)
+                                .step(text::label())
                                 .text_color(look.ink.primary)
                                 .child("Flight to Tokyo"),
                         )
                         .child(
                             div()
-                                .step(text::SMALL)
+                                .step(text::small())
                                 .text_color(look.ink.tertiary)
                                 .child("PDF, 2 pages"),
                         ),
@@ -274,14 +280,14 @@ pub struct AgentCard {
 impl RenderOnce for AgentCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        let inner = radius::inner(radius::CARD, space::S4);
+        let inner = radius::inner(radius::card(), space::s4());
         let step = |done: bool, words: &'static str, site: &'static str| {
             div()
                 .flex()
                 .items_center()
-                .gap(space::S8)
-                .h(space::S24)
-                .step(text::SMALL)
+                .gap(space::s8())
+                .h(space::s24())
+                .step(text::small())
                 .text_color(if done {
                     look.ink.secondary
                 } else {
@@ -311,14 +317,14 @@ impl RenderOnce for AgentCard {
             .relative()
             .flex_none()
             .w(CARD)
-            .h(page_height(front) + space::S24 + space::S4)
+            .h(page_height(front) + space::s24() + space::s4())
             .child(back(Page::Video, px(0.), 0.8))
-            .child(back(Page::Thread, space::S8 + space::S2, 0.9))
+            .child(back(Page::Thread, space::s8() + space::s2(), 0.9))
             .child(
                 div()
                     .absolute()
                     .left((CARD - front) / 2.)
-                    .top(space::S24)
+                    .top(space::s24())
                     .rounded(inner)
                     .shadow(look.shadow(Depth::Card))
                     .child(
@@ -328,8 +334,8 @@ impl RenderOnce for AgentCard {
                                     inner,
                                     Edge::travelling(
                                         look.accent.solid,
-                                        light::AROUND,
-                                        line::FOCUS,
+                                        glint::around(),
+                                        line::focus(),
                                         motion::turning(seconds),
                                     ),
                                 ))
@@ -338,31 +344,34 @@ impl RenderOnce for AgentCard {
             );
         close(
             piece(CARD, self.hold, &look)
-                .pt(space::S12)
-                .pb(space::S8)
+                .pt(space::s12())
+                .pb(space::s8())
                 .child(
                     div()
-                        .px(space::S12 + space::S2)
-                        .pb(space::S12)
+                        .px(space::s12() + space::s2())
+                        .pb(space::s12())
                         .child(
                             div()
-                                .step(text::LABEL)
+                                .step(text::label())
                                 .text_color(look.ink.primary)
                                 .child("Checking prices"),
                         )
-                        .child(div().step(text::SMALL).text_color(look.ink.tertiary).child(
-                            if self.run.seconds().is_some() {
-                                "Reading 3 of 6 pages"
-                            } else {
-                                "Stopped at 3 of 6 pages"
-                            },
-                        )),
+                        .child(
+                            div()
+                                .step(text::small())
+                                .text_color(look.ink.tertiary)
+                                .child(if self.run.seconds().is_some() {
+                                    "Reading 3 of 6 pages"
+                                } else {
+                                    "Stopped at 3 of 6 pages"
+                                }),
+                        ),
                 )
                 .child(pages)
                 .child(
                     div()
-                        .px(space::S12 + space::S2)
-                        .pt(space::S12)
+                        .px(space::s12() + space::s2())
+                        .pt(space::s12())
                         .child(step(true, "Price and stock", "sony.com"))
                         .child(step(true, "Price and returns", "bose.com"))
                         .child(step(false, "Fit with glasses", "rtings.com")),
@@ -371,10 +380,10 @@ impl RenderOnce for AgentCard {
                     div()
                         .flex()
                         .items_center()
-                        .pt(space::S8)
-                        .pl(space::S12 + space::S2)
-                        .pr(space::S8)
-                        .step(text::SMALL)
+                        .pt(space::s8())
+                        .pl(space::s12() + space::s2())
+                        .pr(space::s8())
+                        .step(text::small())
                         .text_color(look.ink.tertiary)
                         .child(self.time)
                         .child(div().flex_1())
@@ -470,16 +479,16 @@ pub struct AnswerCard {
 impl RenderOnce for AnswerCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        let pad = space::S24;
+        let pad = space::s24();
         let cell = |words: &'static str, width: Pixels, ink| {
             div().flex_none().w(width).text_color(ink).child(words)
         };
         let head = div()
             .flex()
             .items_center()
-            .h(space::S24)
+            .h(space::s24())
             .px(pad)
-            .step(text::SMALL)
+            .step(text::small())
             .child(
                 div()
                     .flex_1()
@@ -491,7 +500,7 @@ impl RenderOnce for AnswerCard {
             let picture: AnyElement = match pair.page.and_then(|p| self.pictures.product(p)) {
                 Some(picture) => img(picture)
                     .size(PRODUCT)
-                    .rounded(radius::ROW)
+                    .rounded(radius::row())
                     .into_any_element(),
                 None => div()
                     .flex()
@@ -499,7 +508,7 @@ impl RenderOnce for AnswerCard {
                     .items_center()
                     .justify_center()
                     .size(PRODUCT)
-                    .rounded(radius::ROW)
+                    .rounded(radius::row())
                     .bg(look.fill.quiet)
                     .child(Glyph::new(Sign::Headphones))
                     .into_any_element(),
@@ -511,21 +520,21 @@ impl RenderOnce for AnswerCard {
                 .flex()
                 .flex_none()
                 .items_center()
-                .mx(space::S12)
-                .px(pad - space::S12)
-                .h(size::TABLE_ROW)
-                .step(text::BODY)
+                .mx(space::s12())
+                .px(pad - space::s12())
+                .h(size::table_row())
+                .step(text::body())
                 .child(
                     div()
                         .flex()
                         .flex_1()
                         .min_w_0()
                         .items_center()
-                        .gap(space::S12)
+                        .gap(space::s12())
                         .child(picture)
                         .child(
                             div()
-                                .step(text::LABEL)
+                                .step(text::label())
                                 .text_color(ink)
                                 .whitespace_nowrap()
                                 .child(pair.name),
@@ -543,7 +552,7 @@ impl RenderOnce for AnswerCard {
                 .child(cell(pair.lasts, COLUMNS[2].1, quiet))
                 .child(cell(pair.glasses, COLUMNS[3].1, quiet));
             if pair.best {
-                row.rounded(radius::GROOVE).bg(look.fill.slip)
+                row.rounded(radius::groove()).bg(look.fill.slip)
             } else {
                 row
             }
@@ -551,29 +560,29 @@ impl RenderOnce for AnswerCard {
         let source = |page: Page| {
             Chip::new(page.site(), page.site()).picture(
                 img(self.pictures.icon(page))
-                    .size(size::MARK)
-                    .rounded(radius::MARK),
+                    .size(size::mark())
+                    .rounded(radius::mark()),
             )
         };
         close(
             piece(self.width, self.hold, &look)
-                .pt(space::S24 - space::S4)
-                .pb(space::S16)
+                .pt(space::s24() - space::s4())
+                .pb(space::s16())
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .px(pad)
-                        .gap(space::S6)
+                        .gap(space::s6())
                         .child(
                             div()
-                                .step(text::HEADING)
+                                .step(text::heading())
                                 .text_color(look.ink.primary)
                                 .child("Take the Sony WH-1000XM6"),
                         )
                         .child(
                             div()
-                                .step(text::READING)
+                                .step(text::reading())
                                 .text_color(look.ink.secondary)
                                 .child(
                                     "It quiets a cabin as well as the Bose, and its softer pads \
@@ -583,15 +592,15 @@ impl RenderOnce for AnswerCard {
                                 ),
                         ),
                 )
-                .child(div().flex_none().h(space::S16))
+                .child(div().flex_none().h(space::s16()))
                 .child(head)
                 .children(rows)
-                .child(div().flex_none().h(space::S16))
+                .child(div().flex_none().h(space::s16()))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::S6)
+                        .gap(space::s6())
                         .px(pad)
                         .child(source(Page::Review))
                         .child(source(Page::Thread))

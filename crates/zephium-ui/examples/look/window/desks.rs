@@ -184,7 +184,7 @@ impl Maker {
                     "Return the old pair before noon.",
                     "Call Maya about the flat, then nothing.",
                 ],
-                point(guide.x + LARGE + space::S32, guide.y),
+                point(guide.x + LARGE + space::s32(), guide.y),
                 area(px(240.), px(102.)),
             ),
         ];
@@ -192,11 +192,14 @@ impl Maker {
     }
 
     fn headphones(&mut self) -> Desk {
-        let gap = space::S24;
+        let gap = space::s24();
         let top = px(68.);
         let right = LAID_OUT - gap - CARD;
         let agent = self.card(Kind::Agent, point(right, top), area(CARD, px(318.)));
-        let answer_at = point(LAID_OUT / 2. - px(310.), field::open_height() + space::S32);
+        let answer_at = point(
+            LAID_OUT / 2. - px(310.),
+            field::open_height() + space::s32(),
+        );
         let answer = self.card(Kind::Answer, answer_at, area(px(620.), px(398.)));
         let shops: Vec<Card> = [Page::Sony, Page::Bose, Page::Sennheiser]
             .into_iter()
@@ -255,13 +258,13 @@ impl Maker {
             self.page(Page::Guide, LARGE, at),
             self.card(
                 Kind::File,
-                point(at.x + LARGE + space::S32, at.y),
+                point(at.x + LARGE + space::s32(), at.y),
                 area(CARD, px(57.)),
             ),
             self.note(
                 "To book",
                 &["Seats 14A and 14B.", "A table for two on the first night."],
-                point(at.x + LARGE + space::S32, at.y + px(57.) + space::S24),
+                point(at.x + LARGE + space::s32(), at.y + px(57.) + space::s24()),
                 area(CARD, px(102.)),
             ),
         ];

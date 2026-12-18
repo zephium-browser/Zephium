@@ -114,7 +114,7 @@ impl Sign {
     }
 
     fn path(self, size: Pixels) -> SharedString {
-        let stroke = line::ICON * SET.grid / f32::from(size);
+        let stroke = line::icon() * SET.grid / f32::from(size);
         format!("drawn/{}@{stroke:.2}.svg", self.name()).into()
     }
 }
@@ -131,7 +131,7 @@ impl Glyph {
     pub fn new(sign: Sign) -> Self {
         Self {
             sign,
-            size: size::ICON_M,
+            size: size::icon_m(),
             color: None,
         }
     }

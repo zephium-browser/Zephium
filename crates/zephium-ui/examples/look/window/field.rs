@@ -27,16 +27,18 @@ use crate::tokens::{motion as time, radius, size, space, text, ActiveLook as _, 
 pub const ASKED: &str = "quiet headphones for long flights with glasses under $450";
 /// The most rows under the field.
 const ROWS: usize = 5;
-const PAD: Pixels = space::S12;
+fn pad() -> Pixels {
+    space::s12()
+}
 
 /// The height of the field when it is open over `rows` rows.
 pub fn height(rows: usize) -> Pixels {
-    size::FIELD_BAR
-        + space::S4
-        + size::CONTROL_M
-        + space::S12
-        + size::CONTROL_L * rows as f32
-        + space::S8
+    size::field_bar()
+        + space::s4()
+        + size::control_m()
+        + space::s12()
+        + size::control_l() * rows as f32
+        + space::s8()
 }
 
 /// Its height with every row there can be.
@@ -166,11 +168,11 @@ impl Hang {
     fn cut(&self) -> CanvasCut {
         let Self { well, open, tall } = *self;
         let mix = |a: Pixels, b: Pixels, t: f32| a + (b - a) * t;
-        let wide = (open / time::WIDTH_AHEAD).min(1.);
-        let room = well.size.width - space::S32 * 2.;
+        let wide = (open / time::width_ahead()).min(1.);
+        let room = well.size.width - space::s32() * 2.;
         let width = mix(
-            size::FIELD_CLOSED.min(room),
-            size::FIELD_OPEN.min(room),
+            size::field_closed().min(room),
+            size::field_open().min(room),
             wide,
         );
         // Both sides stay on whole points, so the edge stays sharp.
@@ -178,12 +180,12 @@ impl Hang {
         let middle = well.center().x.round();
         CanvasCut {
             well,
-            radius: radius::WELL,
+            radius: radius::well(),
             field_left: middle - half,
             field_right: middle + half,
-            field_bottom: well.top() + mix(size::FIELD_BAR, tall, open),
-            field_radius: radius::WINDOW,
-            shoulder: radius::WELL,
+            field_bottom: well.top() + mix(size::field_bar(), tall, open),
+            field_radius: radius::window(),
+            shoulder: radius::well(),
         }
     }
 }
@@ -253,17 +255,19 @@ impl Field {
                 .flex()
                 .flex_none()
                 .justify_center()
-                .w(PRODUCT - space::S4)
+                .w(PRODUCT - space::s4())
         };
         let mut rows = Vec::new();
         for (i, found) in self.found.drain(..).enumerate() {
             let lead = match (found.sign, found.page) {
                 (Some(sign), _) => slot().child(Glyph::new(sign)),
                 (None, Some(page)) => slot().child(match self.pictures.product(page) {
-                    Some(product) => img(product).size(PRODUCT - space::S4).rounded(radius::MARK),
+                    Some(product) => img(product)
+                        .size(PRODUCT - space::s4())
+                        .rounded(radius::mark()),
                     None => img(self.pictures.icon(page))
-                        .size(size::MARK)
-                        .rounded(radius::MARK * 0.7),
+                        .size(size::mark())
+                        .rounded(radius::mark() * 0.7),
                 }),
                 (None, None) => slot(),
             };
@@ -278,7 +282,7 @@ impl Field {
             let row = match found.end {
                 Some(end) => row.end(
                     div()
-                        .step(text::BODY)
+                        .step(text::body())
                         .text_color(look.ink.secondary)
                         .child(end),
                 ),
@@ -319,8 +323,8 @@ impl Field {
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::S8)
-            .h(size::CONTROL_M)
+            .gap(space::s8())
+            .h(size::control_m())
             .child(
                 Segmented::new(
                     "ask-who",
@@ -391,12 +395,12 @@ impl RenderOnce for Field {
         let well = self.hang.well;
         let bar = Touch::new(&"field".into(), Held::default(), window, cx);
         let near = open == 0. && bar.pointer(cx) != Pointer::Away;
-        let shown = motion::arrival(open, time::ROWS_FROM);
+        let shown = motion::arrival(open, time::rows_from());
         // The hint rolls up and out while the words roll in under it, so the
         // line is never empty and the two never lie over each other. With
         // nothing typed the hint stays.
         let typed = if self.typed {
-            motion::arrival((open / time::WORDS_BY).min(1.), 0.)
+            motion::arrival((open / time::words_by()).min(1.), 0.)
         } else {
             0.
         };
@@ -420,7 +424,7 @@ impl RenderOnce for Field {
             .when(hint > 0., |el| {
                 el.child(
                     line_of()
-                        .top(px(-time::ROLL * typed))
+                        .top(px(-time::roll() * typed))
                         .opacity(hint)
                         .text_color(if near {
                             look.ink.secondary
@@ -434,7 +438,7 @@ impl RenderOnce for Field {
                 el.child(
                     line_of()
                         .when(self.typed, |el| {
-                            el.top(px(time::ROLL * hint)).opacity(typed)
+                            el.top(px(time::roll() * hint)).opacity(typed)
                         })
                         .text_color(look.ink.primary)
                         .child(
@@ -442,8 +446,8 @@ impl RenderOnce for Field {
                                 .appearance(false)
                                 .px_0()
                                 .py_0()
-                                .h(text::READING.line)
-                                .text_size(text::READING.size)
+                                .h(text::reading().line)
+                                .text_size(text::reading().size)
                                 .aria_label("Search, ask or open"),
                         ),
                 )
@@ -465,16 +469,16 @@ impl RenderOnce for Field {
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::S8)
-            .px(PAD + space::S6)
-            .pr(PAD)
-            .h(size::FIELD_BAR)
-            .step(text::READING)
+            .gap(space::s8())
+            .px(pad() + space::s6())
+            .pr(pad())
+            .h(size::field_bar())
+            .step(text::reading())
             .when(closed > 0., |el| {
                 el.child(
                     div()
                         .flex_none()
-                        .w((size::ICON_M + space::S2) * closed)
+                        .w((size::icon_m() + space::s2()) * closed)
                         .opacity(hint.min(closed))
                         .child(Glyph::new(Sign::Search).color(if near {
                             look.ink.primary
@@ -496,9 +500,9 @@ impl RenderOnce for Field {
                 el.child(
                     div()
                         .absolute()
-                        .inset(space::S6)
-                        .h(size::FIELD_BAR - space::S12)
-                        .child(focus_ring(radius::GROOVE, &look)),
+                        .inset(space::s6())
+                        .h(size::field_bar() - space::s12())
+                        .child(focus_ring(radius::groove(), &look)),
                 )
             });
         // Open, the line belongs to the words in it.
@@ -529,16 +533,16 @@ impl RenderOnce for Field {
                     div()
                         .flex()
                         .flex_col()
-                        .px(PAD)
-                        .child(div().flex_none().h(space::S4))
+                        .px(pad())
+                        .child(div().flex_none().h(space::s4()))
                         .child(controls.opacity(shown))
-                        .child(div().flex_none().h(space::S12))
+                        .child(div().flex_none().h(space::s12()))
                         .child(
                             div()
                                 .relative()
                                 .flex()
                                 .flex_col()
-                                .mx(-space::S4)
+                                .mx(-space::s4())
                                 .child(
                                     div()
                                         .absolute()
@@ -547,18 +551,18 @@ impl RenderOnce for Field {
                                         .size_full()
                                         .opacity(shown)
                                         .child(
-                                            Slip::new("found", &place, radius::GROOVE)
+                                            Slip::new("found", &place, radius::groove())
                                                 .at_once(at_once),
                                         ),
                                 )
                                 .children(rows.into_iter().enumerate().map(|(i, found)| {
-                                    let from = time::ROWS_FROM + time::ROW_STAGGER * i as f32;
+                                    let from = time::rows_from() + time::row_stagger() * i as f32;
                                     let here = motion::arrival(open, from);
                                     let hover = hover.clone();
                                     div()
                                         .id(("row", i))
                                         .opacity(here)
-                                        .pt(px(time::ROW_RISE * (1. - here)))
+                                        .pt(px(time::row_rise() * (1. - here)))
                                         .on_mouse_move(move |_, _, cx| {
                                             if i != row {
                                                 hover.update(cx, |this, cx| {

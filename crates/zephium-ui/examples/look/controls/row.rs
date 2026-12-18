@@ -11,7 +11,7 @@ use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
 use crate::material::focus_ring;
 use crate::motion::{arrival, Opening};
-use crate::tokens::{radius, size, space, text, ActiveLook, Look, DISABLED};
+use crate::tokens::{opacity, radius, size, space, text, ActiveLook, Look};
 
 /// The thin line that ties a group's rows together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,7 +140,7 @@ impl RenderOnce for TabRow {
         // A slip that slides is drawn by the list.
         let slip = self.chosen && self.place.is_none();
         let tone = ground(slip, self.chosen, pointer, &look);
-        let indent = size::INDENT * self.depth as f32;
+        let indent = size::indent() * self.depth as f32;
         let guide = self.guide == Guide::Through && self.depth > 0;
         let el = div()
             .id(self.id)
@@ -151,18 +151,22 @@ impl RenderOnce for TabRow {
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::S8)
-            .h(size::ROW)
-            .pl(space::S8 + indent)
-            .pr(space::S8)
-            .rounded(radius::GROOVE)
+            .gap(space::s8())
+            .h(size::row())
+            .pl(space::s8() + indent)
+            .pr(space::s8())
+            .rounded(radius::groove())
             .bg(tone)
-            .step(if self.chosen { text::LABEL } else { text::BODY })
+            .step(if self.chosen {
+                text::label()
+            } else {
+                text::body()
+            })
             .text_color(words)
             .when_some(self.place.filter(|_| self.chosen), |el, (place, row)| {
                 el.child(place.here(row))
             })
-            .when(self.held.disabled, |el| el.opacity(DISABLED))
+            .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .when(guide, |el| {
                 el.child(
                     div()
@@ -170,7 +174,9 @@ impl RenderOnce for TabRow {
                         .top_0()
                         .bottom_0()
                         .left(
-                            space::S8 + size::ICON_M / 2. + size::INDENT * (self.depth - 1) as f32,
+                            space::s8()
+                                + size::icon_m() / 2.
+                                + size::indent() * (self.depth - 1) as f32,
                         )
                         .w(px(1.))
                         .bg(look.guide),
@@ -179,7 +185,7 @@ impl RenderOnce for TabRow {
             .when_some(self.sign, |el, sign| {
                 el.child(
                     Glyph::new(sign)
-                        .size(size::ICON_M)
+                        .size(size::icon_m())
                         .color(if self.chosen || here {
                             look.ink.primary
                         } else {
@@ -195,7 +201,7 @@ impl RenderOnce for TabRow {
                         .flex_none()
                         .items_center()
                         .justify_center()
-                        .w(size::ICON_M)
+                        .w(size::icon_m())
                         .child(RunMark::new(run)),
                 )
             })
@@ -205,7 +211,7 @@ impl RenderOnce for TabRow {
                     div()
                         .flex()
                         .flex_none()
-                        .mr(-space::S4)
+                        .mr(-space::s4())
                         .children(self.actions),
                 )
             })
@@ -213,7 +219,7 @@ impl RenderOnce for TabRow {
                 el.child(
                     div()
                         .flex_none()
-                        .step(text::CAPTION)
+                        .step(text::caption())
                         .text_color(look.ink.tertiary)
                         .child(end),
                 )
@@ -221,12 +227,12 @@ impl RenderOnce for TabRow {
             .when_some(self.open, |el, open| {
                 el.child(
                     Glyph::new(if open { Sign::Down } else { Sign::Next })
-                        .size(size::ICON_S)
+                        .size(size::icon_s())
                         .color(look.ink.tertiary),
                 )
             })
             .when(touch.shows_focus(window), |el| {
-                el.child(focus_ring(radius::GROOVE, &look))
+                el.child(focus_ring(radius::groove(), &look))
             });
         touch.wire(el, self.press)
     }
@@ -374,24 +380,24 @@ impl RenderOnce for ListRow {
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::S8 + space::S2)
-            .h(size::CONTROL_L)
-            .px(space::S8 + space::S2)
-            .rounded(radius::GROOVE)
+            .gap(space::s8() + space::s2())
+            .h(size::control_l())
+            .px(space::s8() + space::s2())
+            .rounded(radius::groove())
             .bg(tone)
-            .step(text::BODY)
+            .step(text::body())
             .text_color(look.ink.primary)
             .when_some(self.place.filter(|_| self.chosen), |el, (place, row)| {
                 el.child(place.here(row))
             })
-            .when(self.held.disabled, |el| el.opacity(DISABLED))
+            .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .children(self.lead)
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(space::S8)
+                    .gap(space::s8())
                     .child(div().flex_none().child(self.name))
                     .when_some(self.detail, |el, detail| {
                         el.child(
@@ -409,13 +415,13 @@ impl RenderOnce for ListRow {
                     div()
                         .flex()
                         .flex_none()
-                        .gap(space::S2)
+                        .gap(space::s2())
                         .children(self.actions),
                 )
             })
             .children(self.end)
             .when(touch.shows_focus(window), |el| {
-                el.child(focus_ring(radius::GROOVE, &look))
+                el.child(focus_ring(radius::groove(), &look))
             });
         touch.wire(el, self.press)
     }

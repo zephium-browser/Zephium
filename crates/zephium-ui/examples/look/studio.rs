@@ -122,8 +122,8 @@ pub fn wear(look: Look, cx: &mut App) {
     Theme::change(mode, None, cx);
     let look = cx.look();
     Theme::update(cx, |theme| {
-        theme.font_family = text::FAMILY.into();
-        theme.font_size = text::BODY.size;
+        theme.font_family = text::family().into();
+        theme.font_size = text::body().size;
         let c = &mut theme.colors;
         c.background = gpui::transparent_black();
         c.foreground = look.ink.primary;

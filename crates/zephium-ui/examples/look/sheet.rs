@@ -83,7 +83,11 @@ fn label(words: impl Into<SharedString>, width: Pixels, strong: bool, cx: &App) 
     div()
         .flex_none()
         .w(width)
-        .step(if strong { text::SMALL } else { text::CAPTION })
+        .step(if strong {
+            text::small()
+        } else {
+            text::caption()
+        })
         .text_color(if strong {
             look.ink.secondary
         } else {
@@ -97,7 +101,7 @@ fn heads(names: &[&'static str], width: Pixels, cx: &App) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .h(space::S24)
+        .h(space::s24())
         .child(div().flex_none().w(NAME_W))
         .children(names.iter().map(|n| label(*n, width, false, cx)))
         .into_any_element()
@@ -120,7 +124,7 @@ fn line(
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(space::S8)
+                .gap(space::s8())
                 .w(width)
                 .child(c)
         }))
@@ -131,7 +135,7 @@ fn pair(a: impl IntoElement, b: impl IntoElement) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .gap(space::S8)
+        .gap(space::s8())
         .child(a)
         .child(b)
         .into_any_element()
@@ -413,7 +417,7 @@ impl Sheet {
                 tile(4).open(true).into_any_element(),
                 pair(
                     Avatar::new("Crynta"),
-                    Avatar::new("Maya").size(size::CONTROL_M),
+                    Avatar::new("Maya").size(size::control_m()),
                 ),
                 none(),
             ],
@@ -582,11 +586,11 @@ impl Sheet {
                 .flex_col()
                 .flex_none()
                 .w(width)
-                .gap(space::S2)
-                .p(space::S6)
+                .gap(space::s2())
+                .p(space::s6())
                 .bg(look.tone.raised)
                 .shadow(look.shadow(crate::tokens::Depth::Card))
-                .lit(radius::CARD, look.edge(Relief::Raised, Reach::Panel))
+                .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
         };
         let tasks = panel(px(490.))
             .child(
@@ -608,7 +612,7 @@ impl Sheet {
             )
             .child(
                 row("chosen", "Check prices every morning", "Agent")
-                    .lead(RunMark::new(RunState::Working(CAUGHT)).size(size::ICON_M))
+                    .lead(RunMark::new(RunState::Working(CAUGHT)).size(size::icon_m()))
                     .chosen(true)
                     .end(KeyHint("↩".into())),
             )
@@ -626,13 +630,13 @@ impl Sheet {
         let badges = div()
             .flex()
             .flex_wrap()
-            .gap(space::S8)
+            .gap(space::s8())
             .child(Badge::new("Best fit", Tone::Plain))
             .child(Badge::new("Done", Tone::Good).dot())
             .child(Badge::new("Needs you", Tone::Wait).dot())
             .child(Badge::new("Failed", Tone::Bad).dot())
             .child(Badge::new("Draft", Tone::Plain));
-        let marks = div().flex().flex_wrap().gap(space::S16).children(
+        let marks = div().flex().flex_wrap().gap(space::s16()).children(
             [
                 RunState::Starting,
                 RunState::Working(CAUGHT),
@@ -645,16 +649,16 @@ impl Sheet {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::S8)
-                    .step(text::SMALL)
+                    .gap(space::s8())
+                    .step(text::small())
                     .text_color(look.ink.secondary)
-                    .child(RunMark::new(state).size(size::ICON_M))
+                    .child(RunMark::new(state).size(size::icon_m()))
                     .child(state.word())
             }),
         );
         let keys = div()
             .flex()
-            .gap(space::S12)
+            .gap(space::s12())
             .child(KeyHint("⌘L".into()))
             .child(KeyHint("⌃⇧⌘T".into()))
             .child(KeyHint("Tab".into()))
@@ -662,14 +666,14 @@ impl Sheet {
         let bars = div()
             .flex()
             .flex_col()
-            .gap(space::S12)
+            .gap(space::s12())
             .w(px(220.))
             .child(Progress::new(0.62))
             .child(Progress::new(0.3).tone(Tone::Accent))
             .child(Progress::unknown(0.9));
         let tips = div()
             .flex()
-            .gap(space::S12)
+            .gap(space::s12())
             .child(Tooltip::new("Add to the question").keys("⌘U"))
             .child(Tooltip::new("Read 6 pages"));
         let menu = Menu::new("menu", px(264.))
@@ -717,19 +721,19 @@ impl Sheet {
             div()
                 .flex()
                 .flex_col()
-                .gap(space::S8)
+                .gap(space::s8())
                 .child(label(name, px(200.), false, cx))
                 .child(body)
         };
         div()
             .flex()
-            .gap(space::S32)
+            .gap(space::s32())
             .child(part("List rows", tasks.into_any_element()))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::S24 - space::S4)
+                    .gap(space::s24() - space::s4())
                     .w(px(326.))
                     .child(part("Badges", badges.into_any_element()))
                     .child(part("Runs", marks.into_any_element()))
@@ -756,22 +760,22 @@ impl Render for Sheet {
             div()
                 .flex()
                 .flex_col()
-                .px(space::S24)
-                .py(space::S16)
+                .px(space::s24())
+                .py(space::s16())
                 .bg(look.tone.raised)
-                .lit(radius::WINDOW, look.edge(Relief::Raised, Reach::Panel))
+                .lit(radius::window(), look.edge(Relief::Raised, Reach::Panel))
                 .children(parts)
         };
         div()
             .size_full()
             .flex()
             .flex_col()
-            .gap(space::S16)
-            .p(space::S24)
+            .gap(space::s16())
+            .p(space::s24())
             .bg(look.tone.well)
             .child(panel(self.buttons(cx)))
             .child(panel(self.small(cx)))
             .child(panel(self.wide(cx)))
-            .child(div().px(space::S24).py(space::S8).child(self.rows(cx)))
+            .child(div().px(space::s24()).py(space::s8()).child(self.rows(cx)))
     }
 }

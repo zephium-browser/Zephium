@@ -14,7 +14,7 @@ use gpui::{
 use super::{held, Changed, Handler, Held, Pointer, Touch};
 use crate::material::{focus_ring, Edge, Outline, Reach, Relief};
 use crate::motion::Slab;
-use crate::tokens::{line, size, ActiveLook, Depth, Look, DISABLED};
+use crate::tokens::{line, motion, opacity, size, ActiveLook, Depth, Look};
 
 /// Moves the slab of the control `id` toward `left`, `width` and says where it
 /// is now. Asks for another frame only while it moves.
@@ -99,9 +99,9 @@ fn paint_shadow(
 
 /// The short line in the middle of a slab: "this is where it stands".
 fn paint_index(slab: Bounds<Pixels>, ink: Hsla, window: &mut Window) {
-    let mark = area(size::INDEX_W, size::INDEX_H);
+    let mark = area(size::index_w(), size::index_h());
     let origin = slab.center() - point(mark.width / 2., mark.height / 2.);
-    window.paint_quad(fill(Bounds::new(origin, mark), ink).corner_radii(size::INDEX_W / 2.));
+    window.paint_quad(fill(Bounds::new(origin, mark), ink).corner_radii(size::index_w() / 2.));
 }
 
 /// The colour `part` of the way from one to the other.
@@ -116,9 +116,6 @@ fn mix(from: Hsla, to: Hsla, part: f32) -> Hsla {
     }
     .into()
 }
-
-/// How early on its way a switch's slab has the full ink behind it.
-const INK_COMES: f32 = 4.;
 
 /// On or off. On, its groove is full of ink.
 #[derive(IntoElement)]
@@ -158,10 +155,10 @@ impl RenderOnce for Switch {
         let press = self
             .change
             .map(|change| -> Handler { Rc::new(move |window, cx| change(!on, window, cx)) });
-        let inset = size::GROOVE_INSET;
-        let width = size::SWITCH_SLAB;
-        let run = size::SWITCH_W - inset * 2. - width;
-        let round = size::SWITCH_H / 2.;
+        let inset = size::groove_inset();
+        let width = size::switch_slab();
+        let run = size::switch_w() - inset * 2. - width;
+        let round = size::switch_h() / 2.;
         let el = div()
             .id(self.id)
             .role(Role::Switch)
@@ -170,13 +167,13 @@ impl RenderOnce for Switch {
             .flex()
             .flex_none()
             .items_center()
-            .when(self.held.disabled, |el| el.opacity(DISABLED))
+            .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .child(
                 div()
                     .relative()
                     .flex_none()
-                    .w(size::SWITCH_W)
-                    .h(size::SWITCH_H)
+                    .w(size::switch_w())
+                    .h(size::switch_h())
                     .child(
                         canvas(
                             |_, _, _| (),
@@ -195,7 +192,7 @@ impl RenderOnce for Switch {
                                     .paint_quad(fill(bounds, look.fill.groove).corner_radii(round));
                                 // The ink runs to the far side of the slab and
                                 // shares its corners.
-                                let ink = (part * INK_COMES).min(1.);
+                                let ink = (part * motion::ink_comes()).min(1.);
                                 let filled = Bounds::new(
                                     bounds.origin,
                                     area(at.left() + at.width() + inset, bounds.size.height),
@@ -270,7 +267,7 @@ impl RenderOnce for Slider {
         let pointer = touch.pointer(cx);
         let focus = touch.shows_focus(window);
         let (value, width) = (self.value, self.width);
-        let slab = area(size::SLIDER_SLAB_W, size::SLIDER_SLAB_H);
+        let slab = area(size::slider_slab_w(), size::slider_slab_h());
         let corner = slab.height / 2.;
         let place = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let seen = place.clone();
@@ -290,23 +287,23 @@ impl RenderOnce for Slider {
             .relative()
             .flex_none()
             .w(width)
-            .h(size::CONTROL_S)
-            .when(self.held.disabled, |el| el.opacity(DISABLED))
+            .h(size::control_s())
+            .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
             .child(
                 canvas(
                     move |bounds, _, _| place.set(bounds),
                     move |bounds, _, window, _| {
                         let y = bounds.center().y;
                         let channel = Bounds::new(
-                            point(bounds.left(), y - size::CHANNEL / 2.),
-                            area(bounds.size.width, size::CHANNEL),
+                            point(bounds.left(), y - size::channel() / 2.),
+                            area(bounds.size.width, size::channel()),
                         );
-                        let round = size::CHANNEL / 2.;
+                        let round = size::channel() / 2.;
                         window.paint_quad(fill(channel, look.fill.groove).corner_radii(round));
                         let x = bounds.left() + (bounds.size.width - slab.width) * value;
                         let amount = Bounds::new(
                             channel.origin,
-                            area(x - bounds.left() + corner, size::CHANNEL),
+                            area(x - bounds.left() + corner, size::channel()),
                         );
                         window.paint_quad(fill(amount, look.ink.primary).corner_radii(round));
                         let piece = Bounds::new(point(x, y - slab.height / 2.), slab);
@@ -323,13 +320,13 @@ impl RenderOnce for Slider {
                             window,
                         );
                         if focus {
-                            let out = line::FOCUS + line::EDGE;
+                            let out = line::focus() + line::edge();
                             let ring = Bounds::new(
                                 piece.origin - point(out, out),
                                 area(slab.width + out * 2., slab.height + out * 2.),
                             );
                             Outline::rounded(ring, corner + out)
-                                .paint(&Edge::closed(look.accent.solid, line::FOCUS), window);
+                                .paint(&Edge::closed(look.accent.solid, line::focus()), window);
                         }
                     },
                 )
