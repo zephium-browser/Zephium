@@ -46,8 +46,23 @@ type ManifestCache = HashMap<(u8, i64), Vec<SchemaObject>>;
 
 static EXPECTED_MANIFESTS: OnceLock<Mutex<ManifestCache>> = OnceLock::new();
 
+// Parallel schema builds contend inside SQLite and can exhaust the store's
+// reply budget. Serialize creation and reference builds, never the commits.
+fn lock_schema_build() -> std::sync::MutexGuard<'static, ()> {
+    static BUILD: Mutex<()> = Mutex::new(());
+    BUILD
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub fn apply(conn: &mut Connection, migrations: &[Migration]) -> rusqlite::Result<()> {
-    let current = validate_current(conn, migrations)?;
+    let tx = conn.transaction()?;
+    let current = validate_current(&tx, migrations)?;
+    if current == 0 {
+        create_schema(&tx, migrations)?;
+        return tx.commit();
+    }
+    tx.commit()?;
     if legacy_work_profile(conn, migrations, current)? {
         integrate_legacy_work_profile(conn, current)?;
         return apply(conn, migrations);
@@ -65,8 +80,25 @@ pub fn apply(conn: &mut Connection, migrations: &[Migration]) -> rusqlite::Resul
         (m.up)(&tx)?;
         tx.pragma_update(None, "user_version", m.version)?;
         tx.commit()?;
-        let expected = expected_prefix(migrations, m.version, &mut reference)?;
+        let expected = {
+            let _guard = lock_schema_build();
+            expected_prefix(migrations, m.version, &mut reference)?
+        };
         verify_schema(conn, expected)?;
+    }
+    Ok(())
+}
+
+/// A verified empty database needs only one commit and one reference schema.
+/// Existing databases still get checked at every committed migration boundary.
+fn create_schema(tx: &Transaction<'_>, migrations: &[Migration]) -> rusqlite::Result<()> {
+    let _guard = lock_schema_build();
+    for migration in migrations {
+        (migration.up)(tx)?;
+        tx.pragma_update(None, "user_version", migration.version)?;
+    }
+    if let Some(last) = migrations.last() {
+        validate_manifest(tx, migrations, last.version)?;
     }
     Ok(())
 }
@@ -3043,6 +3075,9 @@ fn desk_agents_v45(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 /// Upgrade the 1.x prefix inside the same transaction as the product conversion.
 pub(crate) fn product_prefix(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     let mut current = validate_current(tx, PROFILE)?;
+    if current == 0 {
+        return create_schema(tx, PROFILE);
+    }
     if legacy_work_profile(tx, PROFILE, current)? {
         for migration in &PROFILE[21..24] {
             (migration.up)(tx)?;
@@ -4057,6 +4092,37 @@ mod tests {
                 phase,
             ],
         )
+    }
+
+    #[test]
+    fn version_zero_with_existing_objects_is_not_a_fresh_database() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE unrelated (id INTEGER)")
+            .unwrap();
+        assert!(apply(&mut conn, META).is_err());
+        let objects = schema_manifest(&conn).unwrap();
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0].name, "unrelated");
+    }
+
+    #[test]
+    fn interrupted_creation_leaves_no_partial_schema_and_can_retry() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        // Enough pages for the first tables, but not the complete schema.
+        conn.execute_batch("PRAGMA max_page_count = 8").unwrap();
+        let error = apply(&mut conn, META).unwrap_err();
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DiskFull)
+        );
+        assert_eq!(validate_current(&conn, META).unwrap(), 0);
+
+        conn.execute_batch("PRAGMA max_page_count = 4096").unwrap();
+        apply(&mut conn, META).unwrap();
+        assert_eq!(
+            validate_current(&conn, META).unwrap(),
+            META.last().unwrap().version
+        );
     }
 
     #[test]
