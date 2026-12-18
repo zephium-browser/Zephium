@@ -1186,3 +1186,163 @@ fn native_windows_store_button_probe() {
     drop(view);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and installed WebView2; disposable scroll physics probe"]
+fn native_windows_scroll_probe() {
+    unsafe {
+        windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        )
+        .ok()
+        .unwrap();
+    }
+    const PAGE: &str = r#"<!doctype html><html><body style="margin:0"><div style="height:20000px;background:repeating-linear-gradient(#fff 0 40px,#eee 40px 80px)"></div></body></html>"#;
+    let call = |view: &WebView, method: &str, params: Value| -> Option<Value> {
+        let (tx, rx) = mpsc::channel();
+        let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+            move |status, response| {
+                let _ = tx.send(
+                    status
+                        .is_ok()
+                        .then(|| serde_json::from_str::<Value>(&response).ok())
+                        .flatten(),
+                );
+                Ok(())
+            },
+        ));
+        unsafe {
+            view.webview()
+                .CallDevToolsProtocolMethod(
+                    &windows::core::HSTRING::from(method),
+                    &windows::core::HSTRING::from(params.to_string()),
+                    &handler,
+                )
+                .unwrap();
+        }
+        let mut out = None;
+        until(
+            || {
+                out = rx.try_recv().ok();
+                out.is_some()
+            },
+            5,
+        );
+        out.flatten()
+    };
+    let probe = |name: &str, args: &str, script: Option<&str>| {
+        let window = Host::new();
+        unsafe {
+            let _ = ShowWindow(window.0, SW_SHOWNOACTIVATE);
+        }
+        let root = std::env::temp_dir().join(format!(
+            "zephium-scroll-probe-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut context = wry::WebContext::new(Some(root.clone()));
+        let mut builder = WebViewBuilder::new_with_web_context(&mut context)
+            .with_html(PAGE)
+            .with_visible(true)
+            .with_additional_browser_args(args);
+        if let Some(script) = script {
+            builder = builder.with_initialization_script_for_main_only(script, true);
+        }
+        let view = builder.build(&window).unwrap();
+        until(|| evaluate(&view, "document.readyState") == "complete", 10);
+        pump();
+        evaluate(
+            &view,
+            r#"(function(){
+              window.__samples = [];
+              window.__sampling = true;
+              const t0 = performance.now();
+              function tick(t) {
+                window.__samples.push([Math.round(t - t0), window.scrollY]);
+                if (window.__sampling) requestAnimationFrame(tick);
+              }
+              requestAnimationFrame(tick);
+              return true;
+            })()"#,
+        );
+        pump();
+        let _ = call(
+            &view,
+            "Input.dispatchMouseEvent",
+            serde_json::json!({"type":"mouseWheel","x":300,"y":300,"deltaX":0,"deltaY":120}),
+        );
+        let deadline = Instant::now() + Duration::from_millis(1200);
+        while Instant::now() < deadline {
+            pump();
+        }
+        let samples = evaluate(
+            &view,
+            "(function(){ window.__sampling = false; return window.__samples; })()",
+        );
+        let mut summary = Value::Null;
+        if let Some(rows) = samples.as_array() {
+            let points: Vec<(f64, f64)> = rows
+                .iter()
+                .filter_map(|r| Some((r.get(0)?.as_f64()?, r.get(1)?.as_f64()?)))
+                .collect();
+            let final_y = points.last().map(|p| p.1).unwrap_or(0.0);
+            let first_move = points
+                .iter()
+                .find(|p| p.1 > 0.0)
+                .map(|p| p.0)
+                .unwrap_or(-1.0);
+            let settled = points
+                .iter()
+                .rev()
+                .find(|p| (p.1 - final_y).abs() > 0.5)
+                .map(|p| p.0)
+                .unwrap_or(0.0);
+            let mut distinct: Vec<i64> = points.iter().map(|p| p.1.round() as i64).collect();
+            distinct.dedup();
+            summary = serde_json::json!({
+                "final_y": final_y,
+                "first_move_ms": first_move,
+                "settled_ms": settled,
+                "distinct_steps": distinct.len(),
+                "frames": points.len(),
+                "sample_count": rows.len(),
+            });
+        }
+        println!("SCROLL_PROBE {name} args={args:?} summary={summary}");
+        drop(view);
+        let _ = std::fs::remove_dir_all(&root);
+        summary
+    };
+    let current = crate::network::browser_arguments();
+    let _ = probe("current", &current, None);
+    let _ = probe(
+        "wsp",
+        &format!("{current} --enable-features=WindowsScrollingPersonality"),
+        None,
+    );
+    let _ = probe(
+        "smooth",
+        &format!("{current} --enable-smooth-scrolling"),
+        None,
+    );
+    let _ = probe(
+        "disabled",
+        &format!("{current} --disable-smooth-scrolling"),
+        None,
+    );
+    let zephium = probe("zephium", &current, Some(include_str!("smooth_scroll.js")));
+    assert!(
+        zephium["distinct_steps"].as_i64().unwrap_or(0) >= 3,
+        "smooth scroll script did not animate the wheel notch: {zephium}"
+    );
+    assert!(
+        zephium["settled_ms"].as_f64().unwrap_or(0.0) >= 100.0,
+        "smooth scroll animation settled too early: {zephium}"
+    );
+    assert!(
+        zephium["final_y"].as_f64().unwrap_or(0.0) > 0.0,
+        "smooth scroll script did not move the page: {zephium}"
+    );
+}
