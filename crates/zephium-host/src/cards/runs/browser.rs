@@ -226,13 +226,8 @@ impl Host {
                 issued: Instant::now(),
             });
         };
-        for passage in read.passages {
-            if matches!(passage.role, PageRole::Field(_)) || !safe(&passage.text) {
-                continue;
-            }
-            if text.len() + passage.text.len() + 1 > MAX_CONTEXT_ITEM_BYTES {
-                break;
-            }
+        let keep = chosen(&read.passages);
+        for (passage, _) in read.passages.into_iter().zip(keep).filter(|(_, k)| *k) {
             if !text.is_empty() {
                 text.push('\n')
             }
@@ -364,6 +359,86 @@ impl Host {
     }
 }
 
+/// Which passages fit the evidence: the page's own content and anything
+/// with a price or figure first, then what is beside it, then links and
+/// controls, and the site's chrome last. They keep their reading order.
+fn chosen(passages: &[page_reader::PagePassage]) -> Vec<bool> {
+    let rank = |p: &page_reader::PagePassage| {
+        let figure = p.text.contains(['$', '€', '£', '¥', '%'])
+            || p.text.split_whitespace().count() <= 12 && p.text.contains(char::is_numeric);
+        let control = matches!(
+            p.role,
+            PageRole::Link { .. } | PageRole::Button | PageRole::Checkbox { .. } | PageRole::Select
+        );
+        match (p.region, control) {
+            (0, false) => 0,
+            _ if figure && p.region < 2 => 0,
+            (1, false) => 1,
+            (0 | 1, true) => 2,
+            _ => 3,
+        }
+    };
+    let mut keep = vec![false; passages.len()];
+    let mut left = MAX_CONTEXT_ITEM_BYTES;
+    for level in 0..4 {
+        for (i, p) in passages.iter().enumerate() {
+            if keep[i]
+                || rank(p) != level
+                || matches!(p.role, PageRole::Field(_))
+                || !safe(&p.text)
+                || p.text.len() + 1 > left
+            {
+                continue;
+            }
+            keep[i] = true;
+            left -= p.text.len() + 1;
+        }
+    }
+    keep
+}
+
+/// Page text from the service's reading, without markup: pictures go,
+/// links keep their words, headings and emphasis lose their marks.
+fn plain(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    for line in markdown.lines() {
+        let mut words = String::new();
+        let mut rest = line.trim().trim_start_matches(['#', '>', ' ']);
+        while let Some(c) = rest.chars().next() {
+            if let Some(after) = rest.strip_prefix("![") {
+                // A picture: drop its words and its address.
+                rest = after
+                    .find("](")
+                    .and_then(|at| after[at..].find(')').map(|end| &after[at + end + 1..]))
+                    .unwrap_or("");
+                continue;
+            }
+            if c == '['
+                && let Some(close) = rest.find("](")
+                && let Some(end) = rest[close..].find(')')
+            {
+                words.push_str(&rest[1..close]);
+                rest = &rest[close + end + 1..];
+                continue;
+            }
+            if let Some(after) = rest.strip_prefix("**").or_else(|| rest.strip_prefix("__")) {
+                rest = after;
+                continue;
+            }
+            if c != '`' {
+                words.push(c);
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        if words.chars().any(char::is_alphanumeric) && !words.contains("://") {
+            out.push_str(&words);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 fn board(b: &p::ResultBoard) -> String {
     let mut text = b.summary.clone();
     for piece in b.pieces.iter().filter(|p| !p.stale && safe(&p.value)) {
@@ -379,6 +454,36 @@ fn board(b: &p::ResultBoard) -> String {
 impl w::Host for Host {
     fn responding(&self) {
         let _ = self.events.try_send(Update::Responding);
+    }
+    fn reads_results(&self) -> bool {
+        model::development(self.runs.partition).is_some()
+    }
+    async fn read_result(&self, key: Key, search: CardId, url: String) -> Result<(String, String)> {
+        self.runs.check(key)?;
+        let reader = self
+            .readers
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .get(&search)
+            .cloned()
+            .ok_or(Error::Missing)?;
+        let address = url::Url::parse(&url).map_err(|_| Error::Invalid)?;
+        if !page_reader::public_target(address.as_str()) {
+            return Err(Error::Invalid);
+        }
+        let item = reader
+            .read(zephium_search::Kind::Web, &address)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        self.runs.check(key)?;
+        let text = plain(item.text.as_deref().unwrap_or_default());
+        if !safe(&item.title) || !safe(&text) {
+            return Err(Error::Invalid);
+        }
+        Ok((
+            truncate(&item.title, 256).0,
+            truncate(&text, MAX_CONTEXT_ITEM_BYTES).0,
+        ))
     }
     async fn read(&self, key: Key, mode: ReadMode, s: Selection) -> Result<Reading> {
         self.offers.lock().map_err(|_| Error::Unavailable)?.clear();
@@ -399,7 +504,7 @@ impl w::Host for Host {
                     Some(body) => zephium_search::Subject::restore(&query, &body)
                         .map_err(|_| Error::Invalid)?,
                     None if mode == ReadMode::Public => {
-                        use zephium_search::{Access, ConfiguredServer, Mode, Request, Source};
+                        use zephium_search::{ConfiguredServer, Mode, Request};
                         let mut request = Request::new(query, Mode::Everything);
                         request.parts = vec![zephium_search::Kind::Web];
                         let mut count = 0;
@@ -412,10 +517,18 @@ impl w::Host for Host {
                         };
                         let subject =
                             if let Some(local) = model::development(self.runs.partition) {
-                                ConfiguredServer::new(local)
+                                let (subject, reader) = ConfiguredServer::new(local)
                                     .map_err(|_| Error::Invalid)?
-                                    .search(request, Access::Ordinary, &mut update)
+                                    .search_reading(request, &mut update)
                                     .await
+                                    .map_err(|_| Error::Unavailable)?;
+                                if let Some(reader) = reader {
+                                    self.readers
+                                        .lock()
+                                        .map_err(|_| Error::Unavailable)?
+                                        .insert(s.card, reader);
+                                }
+                                Ok(subject)
                             } else {
                                 self.runs.search.results(request, &mut update).await
                             }

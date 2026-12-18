@@ -51,6 +51,18 @@ pub type Result<T> = std::result::Result<T, Error>;
 fn require(ok: bool) -> Result<()> {
     ok.then_some(()).ok_or(Error::Invalid)
 }
+thread_local! {
+    static WHY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+/// Refuse with words the model can act on. Read back by [`take_why`] in
+/// the same synchronous step, so it never crosses tasks.
+fn why(reason: String) -> Error {
+    WHY.with(|w| *w.borrow_mut() = Some(reason));
+    Error::Invalid
+}
+fn take_why() -> Option<String> {
+    WHY.with(|w| w.borrow_mut().take())
+}
 fn safe(s: &str, limit: usize) -> bool {
     bounded(s, limit) && !zephium_agentic::contains_recognized_secret(s)
 }
@@ -187,6 +199,21 @@ pub trait Host: Send + Sync {
         job: Job,
         cancel: watch::Receiver<bool>,
     ) -> impl Future<Output = Result<String>> + Send;
+    /// Whether results of the run's own searches can be read without
+    /// opening them.
+    fn reads_results(&self) -> bool {
+        false
+    }
+    /// Read one result of the search on `search`, as public text, with the
+    /// title it was found under.
+    fn read_result(
+        &self,
+        _key: Key,
+        _search: CardId,
+        _url: String,
+    ) -> impl Future<Output = Result<(String, String)>> + Send {
+        async { Err(Error::Unavailable) }
+    }
 }
 
 /// Private profile storage. Replace atomically only if the previous generation
@@ -359,8 +386,17 @@ impl Activity {
     }
 }
 
+/// A search result read without opening it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fetch {
+    Reading,
+    Read(Citation),
+    Failed,
+}
+
 pub enum Event {
     Plan(Vec<String>),
+    Result(CardId, String, Fetch),
     Card(CardId, CardKind),
     Part(Block, Output),
     Learned(Learned),

@@ -22,12 +22,19 @@ pub(super) struct State {
     pub record: Vec<Activity>,
     pub learned: Vec<Learned>,
     queue: Vec<Selection>,
+    /// Search results to read without opening them: search card, address.
+    #[serde(default)]
+    fetches: Vec<(CardId, String)>,
     status: TaskState,
     dispatching: bool,
     revision: Revision,
+    /// Why the last call was refused, for the next turn only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
 }
 
 pub(super) const MAX_SOURCES: usize = 32;
+pub(super) const MAX_FETCHES: usize = 8;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
 
 impl State {
@@ -72,6 +79,7 @@ impl State {
                 && self.corrections.len() <= 16
                 && self.sources.len() <= MAX_SOURCES
                 && self.queue.len() <= MAX_CONTEXT_ITEMS
+                && self.fetches.len() <= MAX_FETCHES
                 && self.learned.len() <= 16
                 && self.corrections.iter().all(|c| safe(c, 2048)),
         )?;
@@ -83,7 +91,9 @@ impl State {
                     && s.detail
                         .as_ref()
                         .is_none_or(|d| d.valid(&self.request.words))
-                    && s.page.is_some() == matches!(s.kind, CardKind::Page(_)),
+                    // A result read through the service keeps its search card.
+                    && (s.page.is_some() == matches!(s.kind, CardKind::Page(_))
+                        || (s.page.is_some() && matches!(s.kind, CardKind::Search(_)))),
             )?;
         }
         for item in &self.learned {
@@ -274,6 +284,7 @@ impl<H: Host + Checkpoints> RunService<H> {
                 key,
                 generation: 0,
                 queue: request.selected.clone(),
+                fetches: vec![],
                 request,
                 agent,
                 record: vec![Activity::Started(agent)],
@@ -286,6 +297,7 @@ impl<H: Host + Checkpoints> RunService<H> {
                 status: TaskState::Running,
                 dispatching: false,
                 revision: op.revision,
+                refusal: None,
             };
             let mut active = self.attach(state);
             active.save().await?;
@@ -584,16 +596,24 @@ impl<H: Host + Checkpoints> Run<H> {
                 Some((text, rows.iter().take(16).map(|r| r.name.source).collect()))
             })
             .ok_or(Error::Missing)?;
-        let id = self
+        let (id, title) = self
             .answer()
             .blocks()
             .iter()
-            .find(|b| matches!(b.part, Part::Text { .. }))
-            .ok_or(Error::Missing)?
-            .id;
+            .find_map(|b| match &b.part {
+                Part::Text { title, .. } => Some((b.id, title.clone())),
+                _ => None,
+            })
+            .ok_or(Error::Missing)?;
         self.publish(Block {
             id,
-            part: Part::Text { text, sources },
+            part: Part::Text {
+                title,
+                text,
+                sources,
+                cases: vec![],
+                values: vec![],
+            },
         })
         .await?;
         self.save().await
@@ -687,6 +707,10 @@ impl<H: Host + Checkpoints> Run<H> {
             return Err(Error::Stale);
         }
         self.state.revision = snapshot.revision;
+        if !self.state.fetches.is_empty() {
+            self.save().await?;
+            return self.fetch().await;
+        }
         if let Some(s) = self.state.queue.first().cloned() {
             self.save().await?;
             return self.read(s).await;
@@ -772,7 +796,13 @@ impl<H: Host + Checkpoints> Run<H> {
                 .retain(|w| self.state.request.workflows.contains(&w.id));
             outline["library"] = library.context();
         }
-        let request = model::request(&self.state, model, outline, Value::Array(actions))?;
+        let request = model::request(
+            &self.state,
+            model,
+            outline,
+            Value::Array(actions),
+            self.host.reads_results(),
+        )?;
         self.save().await?;
         let responding = || self.host.responding();
         let (usage, tools) = tokio::select! {
@@ -786,26 +816,45 @@ impl<H: Host + Checkpoints> Run<H> {
             return self.command(cmd).await;
         }
         self.budget()?;
+        // Each call stands on its own: a refused part does not cost the
+        // pages opened beside it, and the model learns why next turn.
+        let mut reasons = Vec::new();
+        let mut done = false;
         let result = match tools {
             Ok(tools) => {
                 let mut result = Ok(());
                 for tool in tools {
-                    if self.state.status.closed() || self.pending.is_some() || result.is_err() {
+                    if self.state.status.closed() || self.pending.is_some() {
                         break;
                     }
-                    result = self.execute(tool).await;
+                    let name = tool.name();
+                    take_why();
+                    match self.execute(tool).await {
+                        Err(Error::Invalid) if !self.state.dispatching => reasons.push(format!(
+                            "{name}: {}",
+                            take_why().unwrap_or_else(|| "the shape or its evidence".into())
+                        )),
+                        Err(e) => {
+                            result = Err(e);
+                            break;
+                        }
+                        Ok(()) => done = true,
+                    }
                 }
                 result
             }
-            Err(e) => Err(e),
-        };
-        match result {
-            Err(Error::Invalid) if !self.state.dispatching => {
-                self.log(Activity::Refused);
+            Err(Error::Invalid) => {
+                reasons
+                    .push(take_why().unwrap_or_else(|| "the calls did not match the tools".into()));
                 Ok(())
             }
-            other => other,
+            Err(e) => Err(e),
+        };
+        self.state.refusal = (!reasons.is_empty()).then(|| truncate(&reasons.join("; "), 1024).0);
+        if !reasons.is_empty() && !done {
+            self.log(Activity::Refused);
         }
+        result
     }
 
     fn budget(&self) -> Result<()> {

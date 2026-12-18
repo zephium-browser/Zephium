@@ -202,9 +202,9 @@ fn show(events: Vec<Event>, run: &Run<Fixture>) -> Result<()> {
             Event::Part(b, output) => {
                 print!("Part {} · ", b.id);
                 match (b.part, output) {
-                    (Part::Text { text, sources }, _) => println!("{text} {sources:?}"),
+                    (Part::Text { text, sources, .. }, _) => println!("{text} {sources:?}"),
                     (Part::Control { label, value, .. }, _) => println!("{label} {value}"),
-                    (Part::Chart { points, unit }, Output::Chart(values)) => {
+                    (Part::Chart { points, unit, .. }, Output::Chart(values)) => {
                         println!("{unit}");
                         for (p, n) in points.iter().zip(values) {
                             println!("  {} {n:+} [{}]", p.label.text, p.label.source);

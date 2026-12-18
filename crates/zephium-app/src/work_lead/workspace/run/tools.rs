@@ -381,8 +381,39 @@ impl<H: Host + Checkpoints> Run<H> {
                         parent.or(found),
                     )
                     .await?;
+                let item = self.lay_out(item).await?;
                 self.log(Activity::Opened(item.id));
                 self.queue(item);
+            }
+            Tool::ReadResults { urls } => {
+                require(self.host.reads_results() && self.state.fetches.is_empty())?;
+                if urls.len() > MAX_FETCHES {
+                    return Err(why(format!("read at most {MAX_FETCHES} results at once")));
+                }
+                let mut fresh = 0;
+                for url in urls {
+                    let Ok(parsed) = url::Url::parse(&url) else {
+                        continue;
+                    };
+                    let Some(search) = self.result_of(&url) else {
+                        continue;
+                    };
+                    if self.read_already(&parsed)
+                        || self.state.fetches.iter().any(|(_, u)| *u == url)
+                    {
+                        continue;
+                    }
+                    fresh += 1;
+                    self.events
+                        .push(Event::Result(search, url.clone(), Fetch::Reading));
+                    self.state.fetches.push((search, url));
+                }
+                if fresh == 0 {
+                    return Err(why(
+                        "read_results takes result addresses of this run's searches that were not read yet"
+                            .into(),
+                    ));
+                }
             }
             Tool::WebSearch { query } => {
                 // Searching again and again is a loop, not research.
@@ -402,6 +433,7 @@ impl<H: Host + Checkpoints> Run<H> {
                         ),
                 )?;
                 let item = self.open(Open::Search(query), None).await?;
+                let item = self.lay_out(item).await?;
                 self.log(Activity::Search(item.id));
                 self.queue(item);
             }
@@ -579,6 +611,125 @@ impl<H: Host + Checkpoints> Run<H> {
         Ok(pages)
     }
 
+    /// The search of this run that listed `url`.
+    fn result_of(&self, url: &str) -> Option<CardId> {
+        self.state
+            .sources
+            .iter()
+            .find(|s| {
+                matches!(s.kind, CardKind::Search(_))
+                    && s.page.is_none()
+                    && self.state.record.contains(&Activity::Search(s.card))
+                    && s.text.split_whitespace().any(|w| w == url)
+            })
+            .map(|s| s.card)
+    }
+
+    fn read_already(&self, url: &url::Url) -> bool {
+        self.state.sources.iter().any(|s| {
+            s.page
+                .as_ref()
+                .and_then(|(u, _)| url::Url::parse(u).ok())
+                .is_some_and(|u| same_page(&u, url))
+        })
+    }
+
+    /// Read the waiting results side by side. What fails is shown as such
+    /// and costs the run nothing.
+    pub(super) async fn fetch(&mut self) -> Result<()> {
+        let key = self.key();
+        let jobs = self.state.fetches.clone();
+        let host = self.host.clone();
+        let reads = futures_util::future::join_all(jobs.iter().map(|(card, url)| {
+            let host = host.clone();
+            let (card, url) = (*card, url.clone());
+            async move {
+                tokio::time::timeout(Duration::from_secs(30), host.read_result(key, card, url))
+                    .await
+                    .unwrap_or(Err(Error::Unavailable))
+            }
+        }));
+        let results = tokio::select! {
+            biased;
+            cmd=self.recv.recv()=>return self.command(cmd.ok_or(Error::Stale)?).await,
+            results=reads=>results,
+        };
+        self.state.fetches.clear();
+        for ((search, url), result) in jobs.into_iter().zip(results) {
+            let fetched = match result {
+                Ok((title, text))
+                    if safe(&title, MAX_CONTEXT_TAB_TITLE_BYTES)
+                        && url::Url::parse(&url).is_ok_and(|u| !self.read_already(&u)) =>
+                {
+                    let item = card(&self.product, key.scope(), search).await?;
+                    match self.evidence(item, text, Some((url.clone(), title)), None) {
+                        Ok(n) => Fetch::Read(n),
+                        Err(Error::Capacity | Error::Invalid) => Fetch::Failed,
+                        Err(e) => return Err(e),
+                    }
+                }
+                _ => Fetch::Failed,
+            };
+            self.events.push(Event::Result(search, url, fetched));
+        }
+        Ok(())
+    }
+
+    /// Lay the run out left to right: the question, a column of what it
+    /// searches and opens, then the answer.
+    async fn lay_out(&mut self, item: Card) -> Result<Card> {
+        const GAP: i32 = 120;
+        const COLUMN: u16 = 480;
+        let scope = self.key().scope();
+        let agent = card(&self.product, scope, self.state.agent).await?.bounds;
+        let column = agent.x + i32::from(agent.width) + GAP;
+        let mut bottom = None::<i32>;
+        for a in &self.state.record {
+            let (Activity::Opened(id) | Activity::Search(id)) = *a else {
+                continue;
+            };
+            if id == item.id {
+                continue;
+            }
+            if let Ok(c) = card(&self.product, scope, id).await
+                && c.bounds.x == column
+            {
+                let end = c.bounds.y + i32::from(c.bounds.height);
+                bottom = Some(bottom.map_or(end, |b| b.max(end)));
+            }
+        }
+        let bounds = match item.kind {
+            CardKind::Answer(_) => Bounds {
+                x: column + i32::from(COLUMN) + GAP,
+                y: agent.y,
+                width: 1280,
+                height: 960,
+            },
+            CardKind::Search(_) => Bounds {
+                x: column,
+                y: bottom.map_or(agent.y, |b| b + 48),
+                width: COLUMN,
+                height: 400,
+            },
+            _ => Bounds {
+                x: column,
+                y: bottom.map_or(agent.y, |b| b + 48),
+                width: COLUMN,
+                height: 360,
+            },
+        };
+        if !bounds.valid() || item.placed_by != PlacedBy::System {
+            return Ok(item);
+        }
+        self.submit(Intent::Place {
+            card: item.id,
+            bounds,
+            by: PlacedBy::System,
+        })
+        .await?;
+        card(&self.product, scope, item.id).await
+    }
+
     fn private(&self) -> bool {
         self.state.request.workspace
             || !self.state.request.selected.is_empty()
@@ -635,6 +786,7 @@ impl<H: Host + Checkpoints> Run<H> {
                     None,
                 )
                 .await?;
+            let item = self.lay_out(item).await?;
             self.state.card = Some((item.id, resource));
             self.log(Activity::Answer(item.id));
         }

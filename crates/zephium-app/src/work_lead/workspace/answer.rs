@@ -3,7 +3,7 @@
 use super::super::{comparison, task, value_sources::contains_value};
 use super::*;
 use std::collections::BTreeMap;
-use zephium_core::work::{artifact::*, comparison::*};
+use zephium_core::work::{artifact::*, comparison::*, context::truncate};
 
 pub type Citation = u16;
 pub type Formula = Vec<Op>;
@@ -13,7 +13,16 @@ pub type Formula = Vec<Op>;
 pub enum Op {
     Constant(i64),
     Control(u16),
-    Value { source: Citation, number: i64 },
+    Value {
+        source: Citation,
+        number: i64,
+    },
+    /// An amount written on the page, such as "$349.99" or "€1.200",
+    /// counted in whole units, rounded up.
+    Money {
+        source: Citation,
+        text: String,
+    },
     Field(String),
     Add,
     Sub,
@@ -62,6 +71,58 @@ pub struct Fact {
 pub enum Cell {
     Observed(Fact),
     Calculated(Formula),
+    /// A row heading: what the row compares, not a fact.
+    Label(String),
+}
+
+/// A lead that follows the controls: the first case whose condition holds.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Case {
+    pub when: Formula,
+    #[serde(default)]
+    pub title: String,
+    pub text: String,
+}
+
+/// A calculated number, as a figure or inside text as {1}, {2}.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Amount {
+    pub value: Formula,
+    #[serde(default)]
+    pub unit: String,
+}
+
+/// A key number: observed on a page, or calculated.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Figure {
+    pub label: String,
+    #[serde(default)]
+    pub fact: Option<Fact>,
+    #[serde(default)]
+    pub amount: Option<Amount>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub source: Option<Citation>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edge {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub label: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,16 +155,40 @@ pub struct Pick {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Part {
     Text {
+        #[serde(default)]
+        title: String,
         text: String,
         sources: Vec<Citation>,
+        #[serde(default)]
+        cases: Vec<Case>,
+        #[serde(default)]
+        values: Vec<Amount>,
+    },
+    Figures {
+        items: Vec<Figure>,
     },
     Table {
+        #[serde(default)]
+        title: String,
         columns: Vec<String>,
         rows: Vec<Vec<Cell>>,
+        /// The chosen column, from 1; 0 chooses none.
+        #[serde(default)]
+        pick: Option<Formula>,
+        /// The unit of each column's calculated cells.
+        #[serde(default)]
+        units: Vec<String>,
     },
     Chart {
+        #[serde(default)]
+        title: String,
         unit: String,
         points: Vec<Point>,
+    },
+    Diagram {
+        title: String,
+        nodes: Vec<Node>,
+        edges: Vec<Edge>,
     },
     Image {
         source: Citation,
@@ -123,8 +208,13 @@ pub enum Part {
         options: Vec<OptionRow>,
     },
     Plan {
+        #[serde(default)]
+        title: String,
         days: bool,
         items: Vec<Fact>,
+        /// The items are things to do, offered as tasks.
+        #[serde(default)]
+        tasks: bool,
     },
     Control {
         label: String,
@@ -162,7 +252,13 @@ pub struct Ranked {
 pub enum Output {
     Static,
     Control(i64),
-    Table(Vec<Vec<String>>),
+    /// The case shown (0 the text itself) and the numbers it quotes.
+    Lead {
+        case: usize,
+        values: Vec<i64>,
+    },
+    Figures(Vec<Option<i64>>),
+    Table(Vec<Vec<String>>, Option<usize>),
     Chart(Vec<i64>),
     Comparison {
         rows: Vec<Ranked>,
@@ -266,8 +362,18 @@ impl<'a> Context<'a> {
             .ok_or(Error::Invalid)
     }
     fn check(&self, f: &Fact, exact: bool) -> Result<()> {
-        let s = self.source(f.source)?;
-        require(safe(&f.text, 2048) && (!exact || contains_value(&s.text, &f.text)))
+        let s = self
+            .source(f.source)
+            .map_err(|_| why(format!("there is no source {}", f.source)))?;
+        require(safe(&f.text, 2048))?;
+        if exact && !contains_value(&s.text, &f.text) {
+            return Err(why(format!(
+                "source {} does not contain \"{}\" word for word",
+                f.source,
+                truncate(&f.text, 80).0
+            )));
+        }
+        Ok(())
     }
 
     fn eval(&mut self, expr: &Formula, row: Option<&WorkCandidateV1>) -> Result<i64> {
@@ -278,7 +384,7 @@ impl<'a> Context<'a> {
             row.is_some()
                 || expr
                     .iter()
-                    .any(|op| matches!(op, Value { .. } | Control(_))),
+                    .any(|op| matches!(op, Value { .. } | Money { .. } | Control(_))),
         )?;
         self.left = self.left.checked_sub(expr.len()).ok_or(Error::Capacity)?;
         let mut stack = Vec::<i64>::with_capacity(expr.len());
@@ -296,6 +402,16 @@ impl<'a> Context<'a> {
                         true,
                     )?;
                     *number
+                }
+                Money { source, text } => {
+                    self.check(
+                        &Fact {
+                            source: *source,
+                            text: text.clone(),
+                        },
+                        true,
+                    )?;
+                    money(text).ok_or_else(|| why(format!("{text} is not an amount")))?
                 }
                 Field(label) => {
                     let v = row
@@ -338,10 +454,99 @@ impl<'a> Context<'a> {
     fn project(&mut self, part: &Part, request: &str) -> Result<Output> {
         match part {
             Part::Control { value, .. } => return Ok(Output::Control(*value)),
-            Part::Text { text, sources } => {
-                require(safe(text, 4096) && (1..=16).contains(&sources.len()))?;
+            Part::Text {
+                title,
+                text,
+                sources,
+                cases,
+                values,
+            } => {
+                require(
+                    maybe(title, 160)
+                        && safe(text, 4096)
+                        && (1..=16).contains(&sources.len())
+                        && cases.len() <= 8
+                        && values.len() <= 8,
+                )?;
                 for id in sources {
                     self.source(*id)?;
+                }
+                let placeholders = |words: &str| {
+                    (1..=9).all(|n| !words.contains(&format!("{{{n}}}")) || n <= values.len())
+                };
+                if !placeholders(title) || !placeholders(text) {
+                    return Err(why("a placeholder has no value".into()));
+                }
+                if cases.is_empty() && values.is_empty() {
+                    return Ok(Output::Static);
+                }
+                let mut case = 0;
+                for (i, c) in cases.iter().enumerate() {
+                    require(
+                        maybe(&c.title, 160)
+                            && safe(&c.text, 4096)
+                            && placeholders(&c.title)
+                            && placeholders(&c.text),
+                    )?;
+                    if self.eval(&c.when, None)? != 0 && case == 0 {
+                        case = i + 1;
+                    }
+                }
+                let mut numbers = Vec::new();
+                for v in values {
+                    require(maybe(&v.unit, 24))?;
+                    numbers.push(self.eval(&v.value, None)?);
+                }
+                return Ok(Output::Lead {
+                    case,
+                    values: numbers,
+                });
+            }
+            Part::Figures { items } => {
+                require((1..=6).contains(&items.len()))?;
+                let mut out = Vec::new();
+                for f in items {
+                    require(safe(&f.label, 64))?;
+                    out.push(match (&f.fact, &f.amount) {
+                        (Some(fact), None) => {
+                            require(fact.text.len() <= 24)?;
+                            self.check(fact, true)?;
+                            None
+                        }
+                        (None, Some(a)) => {
+                            require(maybe(&a.unit, 24))?;
+                            Some(self.eval(&a.value, None)?)
+                        }
+                        _ => return Err(why("a figure needs a fact or an amount".into())),
+                    });
+                }
+                return Ok(Output::Figures(out));
+            }
+            Part::Diagram {
+                title,
+                nodes,
+                edges,
+            } => {
+                require(maybe(title, 80) && (2..=16).contains(&nodes.len()) && edges.len() <= 32)?;
+                for (i, n) in nodes.iter().enumerate() {
+                    require(
+                        safe(&n.id, 32)
+                            && safe(&n.label, 48)
+                            && maybe(&n.note, 96)
+                            && !nodes[..i].iter().any(|m| m.id == n.id),
+                    )?;
+                    if let Some(id) = n.source {
+                        self.source(id)?;
+                    }
+                }
+                for e in edges {
+                    require(
+                        maybe(&e.label, 32)
+                            && e.from != e.to
+                            && nodes.iter().any(|n| n.id == e.from)
+                            && nodes.iter().any(|n| n.id == e.to),
+                    )
+                    .map_err(|_| why("an edge names a missing node".into()))?;
                 }
             }
             Part::Image { source, alt } => {
@@ -355,21 +560,36 @@ impl<'a> Context<'a> {
                         && src.text.contains(&quote.text),
                 )?;
             }
-            Part::Plan { items, .. } => {
-                require((1..=64).contains(&items.len()))?;
+            Part::Plan { items, title, .. } => {
+                require(maybe(title, 80) && (1..=64).contains(&items.len()))?;
                 for item in items {
                     self.check(item, false)?;
                 }
             }
-            Part::Table { columns, rows } => {
+            Part::Table {
+                title,
+                columns,
+                rows,
+                pick,
+                units,
+            } => {
                 require(
-                    (1..=12).contains(&columns.len())
-                        && columns.iter().all(|c| safe(c, 64))
-                        && (1..=64).contains(&rows.len()),
+                    maybe(title, 80)
+                        && (1..=12).contains(&columns.len())
+                        && columns.iter().all(|c| maybe(c, 64))
+                        && (1..=64).contains(&rows.len())
+                        && units.len() <= columns.len()
+                        && units.iter().all(|u| maybe(u, 24)),
                 )?;
                 let mut out = Vec::new();
                 for row in rows {
-                    require(row.len() == columns.len())?;
+                    if row.len() != columns.len() {
+                        return Err(why(format!(
+                            "a row has {} cells for {} columns",
+                            row.len(),
+                            columns.len()
+                        )));
+                    }
                     let mut cells = Vec::new();
                     for cell in row {
                         cells.push(match cell {
@@ -378,14 +598,33 @@ impl<'a> Context<'a> {
                                 f.text.clone()
                             }
                             Cell::Calculated(expr) => self.eval(expr, None)?.to_string(),
+                            Cell::Label(text) => {
+                                require(safe(text, 64))?;
+                                text.clone()
+                            }
                         });
                     }
                     out.push(cells);
                 }
-                return Ok(Output::Table(out));
+                let pick = match pick {
+                    Some(expr) => {
+                        let n = self.eval(expr, None)?;
+                        let n = usize::try_from(n)
+                            .ok()
+                            .filter(|n| *n < columns.len())
+                            .ok_or_else(|| why(format!("pick {n} is not a column")))?;
+                        (n > 0).then_some(n)
+                    }
+                    None => None,
+                };
+                return Ok(Output::Table(out, pick));
             }
-            Part::Chart { unit, points } => {
-                require(safe(unit, 64) && (1..=128).contains(&points.len()))?;
+            Part::Chart {
+                unit,
+                points,
+                title,
+            } => {
+                require(maybe(title, 80) && maybe(unit, 64) && (1..=128).contains(&points.len()))?;
                 let mut out = Vec::new();
                 for p in points {
                     self.check(&p.label, true)?;
@@ -584,6 +823,38 @@ fn listed_price(text: &str, name: &str, price: &str) -> bool {
     })
 }
 
+/// Words that may be left out, and are safe when given.
+fn maybe(s: &str, limit: usize) -> bool {
+    s.is_empty() || safe(s, limit)
+}
+
+/// An amount as a page writes it, in whole units rounded up: "$349.99"
+/// is 350, "€1.200" and "1,200 EUR" are 1200.
+pub(super) fn money(text: &str) -> Option<i64> {
+    // One number only: "2 nights for €160" is not an amount.
+    let mut runs = text
+        .split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
+        .filter(|run| run.bytes().any(|b| b.is_ascii_digit()));
+    let digits = runs.next()?.trim_matches(['.', ',']).to_string();
+    if runs.next().is_some() {
+        return None;
+    }
+    let (digits, fraction) = match digits.rfind(['.', ',']) {
+        Some(at) if digits.len() - at - 1 <= 2 => (&digits[..at], &digits[at + 1..]),
+        _ => (digits.as_str(), ""),
+    };
+    let whole: String = digits.chars().filter(char::is_ascii_digit).collect();
+    if whole.is_empty()
+        || whole.len() > 12
+        || text.chars().filter(char::is_ascii_digit).count() > 14
+    {
+        return None;
+    }
+    let whole = whole.parse::<i64>().ok()?;
+    let up = fraction.bytes().any(|b| b != b'0');
+    whole.checked_add(i64::from(up))
+}
+
 fn usd_cents(price: &str) -> Option<i64> {
     let amount = price
         .strip_prefix("US$")
@@ -603,4 +874,20 @@ fn usd_cents(price: &str) -> Option<i64> {
     }
     let cents = whole.parse::<i64>().ok()? * 100 + fraction.parse::<i64>().ok()?;
     (cents > 0).then_some(cents)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::money;
+
+    #[test]
+    fn amounts_round_up_and_refuse_two_numbers() {
+        assert_eq!(money("$349.99"), Some(350));
+        assert_eq!(money("€1.200"), Some(1200));
+        assert_eq!(money("1,200 EUR"), Some(1200));
+        assert_eq!(money("$1,234.00"), Some(1234));
+        assert_eq!(money("from €45."), Some(45));
+        assert_eq!(money("2 nights for €160"), None);
+        assert_eq!(money("free"), None);
+    }
 }

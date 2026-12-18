@@ -275,8 +275,11 @@ async fn failed_recalculation_and_false_evidence_leave_the_document_intact() {
     let table = |formula| Block {
         id: 2,
         part: Part::Table {
+            title: String::new(),
             columns: vec!["Each".into()],
             rows: vec![vec![Cell::Calculated(formula)]],
+            pick: None,
+            units: vec![],
         },
     };
     let observed = Value {
@@ -323,7 +326,7 @@ async fn failed_recalculation_and_false_evidence_leave_the_document_intact() {
     assert!(doc.recalculate(1, 0).is_err());
     assert_eq!(doc.recalculate(1, 5).unwrap().len(), 2);
     let mut restored = service.resume(run.key()).await.unwrap();
-    assert!(matches!(&restored.outputs().unwrap()[&2],Output::Table(rows) if rows[0][0]=="25"));
+    assert!(matches!(&restored.outputs().unwrap()[&2],Output::Table(rows, _) if rows[0][0]=="25"));
     assert!(restored.adjust(1, 11).await.is_err());
     restored.adjust(1, 5).await.unwrap();
     let persisted = service
@@ -331,7 +334,7 @@ async fn failed_recalculation_and_false_evidence_leave_the_document_intact() {
         .await
         .unwrap();
     assert_eq!(persisted.answer.written_for().get(&1), Some(&2));
-    assert!(matches!(&restored.outputs().unwrap()[&2],Output::Table(rows) if rows[0][0]=="10"));
+    assert!(matches!(&restored.outputs().unwrap()[&2],Output::Table(rows, _) if rows[0][0]=="10"));
     service.product.close().await.unwrap();
 }
 
