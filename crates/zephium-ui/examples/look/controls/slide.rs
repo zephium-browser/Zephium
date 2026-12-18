@@ -14,7 +14,7 @@ use gpui::{
 use super::{held, Changed, Handler, Held, Pointer, Touch};
 use crate::material::{focus_ring, Edge, Outline, Reach, Relief};
 use crate::motion::Slab;
-use crate::tokens::{line, radius, size, ActiveLook, Depth, Look, Sheen, DISABLED};
+use crate::tokens::{line, radius, size, ActiveLook, Depth, Look, DISABLED};
 
 /// Moves the slab of the control `id` toward `left`, `width` and says where it
 /// is now. Asks for another frame only while it moves.
@@ -48,11 +48,6 @@ pub(super) fn paint_groove(
     window: &mut Window,
 ) {
     window.paint_quad(fill(bounds, floor).corner_radii(corner));
-    window.paint_inset_shadows(
-        bounds,
-        gpui::Corners::all(corner),
-        &look.shadow(Depth::Sunken),
-    );
     Outline::rounded(bounds, corner).paint(&look.edge(Relief::Sunken, Reach::Control), window);
 }
 
@@ -62,9 +57,7 @@ pub(super) struct Piece {
     pub groove: Bounds<Pixels>,
     pub bounds: Bounds<Pixels>,
     pub corner: Pixels,
-    pub tone: Sheen,
-    /// The pointer is on it.
-    pub lit: bool,
+    pub pointer: Pointer,
     /// How far the light on its edge has turned.
     pub lean: f32,
     /// The ink of the line that says where it stands.
@@ -76,8 +69,7 @@ pub(super) fn paint_slab(piece: &Piece, look: &Look, window: &mut Window) {
         groove,
         bounds,
         corner,
-        tone,
-        lit,
+        pointer,
         lean,
         index,
     } = *piece;
@@ -85,11 +77,18 @@ pub(super) fn paint_slab(piece: &Piece, look: &Look, window: &mut Window) {
     window.with_content_mask(Some(ContentMask { bounds: groove }), |window| {
         window.paint_drop_shadows(bounds, corners, &look.shadow(Depth::Control));
     });
+    let tone = match pointer {
+        Pointer::Away => look.fill.slab,
+        Pointer::Over | Pointer::Down => look.fill.slab_hover,
+    };
     window.paint_quad(fill(bounds, tone).corner_radii(corner));
-    let gain = if lit { look.edge.hover_gain } else { 1. };
+    let gain = match pointer {
+        Pointer::Away => 1.,
+        Pointer::Over | Pointer::Down => look.edge.hover_gain,
+    };
     Outline::rounded(bounds, corner).paint(
         &look
-            .edge(Relief::Slab, Reach::Control)
+            .edge(Relief::Raised, Reach::Control)
             .gain(gain)
             .turned(lean),
         window,
@@ -172,7 +171,6 @@ impl RenderOnce for Switch {
                                 let corner = radius::ROW;
                                 paint_groove(bounds, corner, look.fill.groove, &look, window);
                                 let shown = at.left() - inset;
-                                let part = (f32::from(shown) / f32::from(width)).clamp(0., 1.);
                                 if shown > px(0.5) {
                                     // The colour runs to the far side of the
                                     // slab and shares its corners.
@@ -183,8 +181,9 @@ impl RenderOnce for Switch {
                                             bounds.size.height,
                                         ),
                                     );
+                                    let part = f32::from(shown) / f32::from(width);
                                     window.paint_quad(
-                                        fill(lit, look.accent.solid.opacity(part))
+                                        fill(lit, look.accent.solid.opacity(part.min(1.)))
                                             .corner_radii(corner),
                                     );
                                 }
@@ -192,15 +191,17 @@ impl RenderOnce for Switch {
                                     bounds.origin + point(at.left(), inset),
                                     area(at.width(), bounds.size.height - inset * 2.),
                                 );
-                                let index = look.accent.solid;
-                                let index = if on { index } else { look.knob_index() };
+                                let index = if on {
+                                    look.ink.primary
+                                } else {
+                                    look.ink.tertiary
+                                };
                                 paint_slab(
                                     &Piece {
                                         groove: bounds,
                                         bounds: piece,
                                         corner: radius::inner(corner, inset),
-                                        tone: look.fill.knob.mix(look.fill.knob_on, part),
-                                        lit: pointer != Pointer::Away,
+                                        pointer,
                                         lean: at.lean(),
                                         index: Some(index),
                                     },
@@ -295,7 +296,7 @@ impl RenderOnce for Slider {
                             area(bounds.size.width, size::CHANNEL),
                         );
                         let round = size::CHANNEL / 2.;
-                        paint_groove(channel, round, look.fill.channel, &look, window);
+                        paint_groove(channel, round, look.fill.groove, &look, window);
                         let x = bounds.left() + (bounds.size.width - slab.width) * value;
                         let amount = Bounds::new(
                             channel.origin,
@@ -308,10 +309,9 @@ impl RenderOnce for Slider {
                                 groove: bounds,
                                 bounds: piece,
                                 corner,
-                                tone: look.fill.knob,
-                                lit: pointer != Pointer::Away,
+                                pointer,
                                 lean: 0.,
-                                index: Some(look.knob_index()),
+                                index: Some(look.ink.primary),
                             },
                             &look,
                             window,

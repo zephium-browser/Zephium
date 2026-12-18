@@ -18,9 +18,9 @@ mod window;
 
 use gpui::{px, size, AppContext as _};
 
-use crate::motion::Opening;
 use crate::studio::Studio;
 use crate::tokens::{Look, Mode};
+use crate::window::field::Opening;
 use crate::window::pictures::Pictures;
 use crate::window::{Scene, Workspace};
 
@@ -40,7 +40,7 @@ fn main() -> anyhow::Result<()> {
             let apps = studio.apps();
             studio.picture(
                 &format!("controls-{name}"),
-                size(px(1440.), px(1830.)),
+                size(px(1440.), px(1550.)),
                 move |window, cx| cx.new(|cx| sheet::Sheet::new(apps, window, cx)),
             )?;
         }
@@ -53,11 +53,7 @@ fn main() -> anyhow::Result<()> {
                 studio.picture(&format!("{part}-{name}"), window::SIZE, move |_, cx| {
                     cx.new(|_| Workspace {
                         scene,
-                        opening: if open {
-                            Opening::field().opened()
-                        } else {
-                            Opening::field()
-                        },
+                        opening: Opening::at(open),
                         pictures,
                     })
                 })?;
@@ -73,7 +69,7 @@ fn main() -> anyhow::Result<()> {
                 move |_, cx| {
                     cx.new(|_| Workspace {
                         scene: Scene::Busy,
-                        opening: Opening::field(),
+                        opening: Opening::at(false),
                         pictures,
                     })
                 },

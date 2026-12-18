@@ -1,7 +1,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Background, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, App, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::input::{Input, InputState};
 
@@ -56,20 +56,20 @@ impl RenderOnce for TextField {
         let h = size::CONTROL_M + space::S2;
         let corner = if self.round { h / 2. } else { radius::GROOVE };
         let level = look.edge(Relief::Level, Reach::Control);
-        let (tone, edge): (Background, _) = if let Some(_error) = &self.error {
+        let (tone, edge) = if let Some(_error) = &self.error {
             (
-                look.status.bad.wash.into(),
+                look.status.bad.wash,
                 Edge::closed(look.status.bad.solid, line::EDGE),
             )
         } else if typing {
             (
-                look.fill.paper.into(),
+                look.fill.paper,
                 Edge::closed(look.accent.solid, line::EDGE * 1.5),
             )
         } else if touch.pointer(cx) == Pointer::Away {
-            (gpui::transparent_black().into(), level)
+            (gpui::transparent_black(), level)
         } else {
-            (look.fill.rest.into(), level.gain(look.edge.hover_gain))
+            (look.fill.rest, level.gain(look.edge.hover_gain))
         };
         div()
             .flex()

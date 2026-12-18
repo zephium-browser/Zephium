@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, fill, img, point, px, relative, size as area, App, Background, Bounds, Hsla,
-    IntoElement, ParentElement, Pixels, RenderImage, RenderOnce, SharedString, Styled, Window,
+    canvas, div, fill, img, point, px, relative, size as area, App, Bounds, Hsla, IntoElement,
+    ParentElement, Pixels, RenderImage, RenderOnce, SharedString, Styled, Window,
 };
 
 use image::{Frame, RgbaImage};
@@ -95,48 +95,6 @@ impl RenderOnce for Dot {
     }
 }
 
-/// What is written on a key.
-enum Cap {
-    Sign(Sign),
-    Word(String),
-}
-
-/// The caps of `keys`. Signs stand alone; a named key like "Tab" is one word.
-fn caps(keys: &str) -> Vec<Cap> {
-    let mut caps = Vec::new();
-    let mut word = false;
-    for c in keys.chars() {
-        let letter = c.is_ascii_alphanumeric();
-        match (Sign::key(c), caps.last_mut()) {
-            (Some(sign), _) => caps.push(Cap::Sign(sign)),
-            (None, Some(Cap::Word(cap))) if letter && word => cap.push(c),
-            _ => caps.push(Cap::Word(c.into())),
-        }
-        word = letter;
-    }
-    caps
-}
-
-/// Keys as bare signs and words, for use inside a button.
-pub fn bare_keys(keys: &str, ink: Hsla) -> gpui::Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(space::S2)
-        .step(text::CAPTION)
-        .text_color(ink)
-        .children(caps(keys).into_iter().map(move |cap| {
-            match cap {
-                Cap::Sign(sign) => Glyph::new(sign)
-                    .size(size::KEY_SIGN)
-                    .color(ink)
-                    .into_any_element(),
-                Cap::Word(word) => word.into_any_element(),
-            }
-        }))
-}
-
 /// The keys that do the same, one cap for each.
 #[derive(IntoElement)]
 pub struct KeyHint(pub SharedString);
@@ -144,25 +102,29 @@ pub struct KeyHint(pub SharedString);
 impl RenderOnce for KeyHint {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
+        // Signs stand alone; a named key like "Tab" stays one word.
+        let mut caps: Vec<String> = Vec::new();
+        let mut word = false;
+        for c in self.0.chars() {
+            let letter = c.is_ascii_alphanumeric();
+            match caps.last_mut() {
+                Some(cap) if letter && word => cap.push(c),
+                _ => caps.push(c.to_string()),
+            }
+            word = letter;
+        }
         div()
             .flex()
             .flex_none()
             .gap(space::S2)
-            .children(caps(&self.0).into_iter().map(move |cap| {
-                let (pad, cap) = match cap {
-                    Cap::Sign(sign) => (
-                        px(0.),
-                        Glyph::new(sign).size(size::KEY_SIGN).into_any_element(),
-                    ),
-                    Cap::Word(word) => (space::S4, word.into_any_element()),
-                };
+            .children(caps.into_iter().map(move |cap| {
                 div()
                     .flex()
                     .items_center()
                     .justify_center()
                     .h(size::KEY)
                     .min_w(size::KEY)
-                    .px(pad)
+                    .px(space::S4)
                     .bg(look.fill.rest)
                     .step(text::CAPTION)
                     .text_color(look.ink.secondary)
@@ -496,16 +458,11 @@ impl RenderOnce for AppTile {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let raised = look.edge(Relief::Raised, Reach::Control);
-        let (tone, edge): (Background, _) = match self.pointer {
-            Pointer::Away if self.open => {
-                (look.fill.hover.into(), raised.gain(look.edge.hover_gain))
-            }
-            Pointer::Away => (look.fill.rest.into(), raised.gain(look.edge.panel_gain)),
-            Pointer::Over => (look.fill.hover.into(), raised.gain(look.edge.hover_gain)),
-            Pointer::Down => (
-                look.fill.pressed.into(),
-                look.edge(Relief::Sunken, Reach::Control),
-            ),
+        let (tone, edge) = match self.pointer {
+            Pointer::Away if self.open => (look.fill.hover, raised.gain(look.edge.hover_gain)),
+            Pointer::Away => (look.fill.rest, raised.gain(look.edge.panel_gain)),
+            Pointer::Over => (look.fill.hover, raised.gain(look.edge.hover_gain)),
+            Pointer::Down => (look.fill.pressed, look.edge(Relief::Sunken, Reach::Control)),
         };
         div()
             .flex()

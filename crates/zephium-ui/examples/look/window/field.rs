@@ -2,6 +2,8 @@
 //! canvas. Closed it is one line; open it is the line, one row with
 //! everything, and what was found.
 
+use std::time::Instant;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, img, px, size as area, App, Bounds, IntoElement, ParentElement, Pixels,
@@ -11,11 +13,11 @@ use gpui::{
 use super::pages::Page;
 use super::pictures::{Pictures, PRODUCT};
 use crate::controls::{
-    Button, ButtonKind, KeyHint, ListRow, MenuButton, Place, Segment, Segmented, Slip, Typed as _,
+    Button, ButtonKind, KeyHint, ListRow, MenuButton, Segment, Segmented, Typed as _,
 };
 use crate::glyph::{Glyph, Sign};
 use crate::material::{CanvasCut, Outline, Reach, Relief};
-use crate::motion;
+use crate::motion::{self, Spring};
 use crate::tokens::{line, motion as time, radius, size, space, text, ActiveLook as _, Depth};
 
 /// What was typed for the pictures.
@@ -23,6 +25,34 @@ const ASKED: &str = "quiet headphones for long flights with glasses under $450";
 /// Rows under the field when it is open.
 const ROWS: usize = 5;
 const PAD: Pixels = space::S12;
+
+/// How far the field is open, and where it is going.
+#[derive(Clone, Copy, Debug)]
+pub struct Opening(Spring);
+
+impl Opening {
+    /// The spring counts in steps far finer than can be seen.
+    const WHOLE: f32 = 1000.;
+
+    pub fn at(open: bool) -> Self {
+        Self(Spring::at(if open { Self::WHOLE } else { 0. }, time::OPEN))
+    }
+    pub fn turn(&mut self, open: bool, reduce: bool) {
+        let (target, response) = if open {
+            (Self::WHOLE, time::OPEN)
+        } else {
+            (0., time::CLOSE)
+        };
+        self.0.aim(target, response, reduce);
+    }
+    /// Moves on to `now` and says whether another frame is needed.
+    pub fn step(&mut self, now: Instant) -> bool {
+        self.0.step(now)
+    }
+    pub fn part(&self) -> f32 {
+        (self.0.value() / Self::WHOLE).clamp(0., 1.)
+    }
+}
 
 /// The height of the field when it is open.
 pub fn open_height() -> Pixels {
@@ -111,7 +141,6 @@ impl RenderOnce for Field {
         let end = |words: &'static str| {
             div()
                 .step(text::BODY)
-                .figures()
                 .text_color(look.ink.secondary)
                 .child(words)
         };
@@ -123,7 +152,6 @@ impl RenderOnce for Field {
                 .w(PRODUCT - space::S4)
                 .child(Glyph::new(sign))
         };
-        let place = Place::default();
         let found = [
             ListRow::new("f0", "Search the web")
                 .lead(lead(Sign::Search))
@@ -168,10 +196,10 @@ impl RenderOnce for Field {
             .child(Button::icon("add", Sign::Add, "Add"))
             .child(Button::icon("voice", Sign::Speak, "Speak"))
             .child(Button::icon("send", Sign::Send, "Search").kind(ButtonKind::Main));
-        // The hint rolls up and out while the words roll in under it, so the
-        // line is never empty and the two never lie over each other.
-        let typed = motion::arrival((open / time::WORDS_BY).min(1.), 0.);
-        let hint = 1. - typed;
+        // The hint leaves before the words come, so they never lie over each other.
+        let turned = (open / time::WORDS_BY).min(1.);
+        let hint = 1. - motion::arrival(turned * 2., 0.);
+        let typed = motion::arrival(turned, 0.5);
         let line_of = || {
             div()
                 .absolute()
@@ -191,7 +219,6 @@ impl RenderOnce for Field {
             .when(hint > 0., |el| {
                 el.child(
                     line_of()
-                        .top(px(-time::ROLL * typed))
                         .opacity(hint)
                         .text_color(look.ink.tertiary)
                         .child("Search, ask or open"),
@@ -200,7 +227,6 @@ impl RenderOnce for Field {
             .when(typed > 0., |el| {
                 el.child(
                     line_of()
-                        .top(px(time::ROLL * hint))
                         .opacity(typed)
                         .text_color(look.ink.primary)
                         .child(ASKED)
@@ -241,7 +267,8 @@ impl RenderOnce for Field {
                                     div()
                                         .flex_none()
                                         .w((size::ICON_M + space::S2) * closed)
-                                        .opacity(hint)
+                                        .overflow_hidden()
+                                        .opacity(closed)
                                         .child(Glyph::new(Sign::Search).color(look.ink.secondary)),
                                 )
                             })
@@ -259,30 +286,16 @@ impl RenderOnce for Field {
                         el.child(div().flex_none().h(space::S4))
                             .child(controls)
                             .child(div().flex_none().h(space::S12))
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex()
-                                    .flex_col()
-                                    .mx(-space::S4)
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .top_0()
-                                            .left_0()
-                                            .size_full()
-                                            .opacity(shown)
-                                            .child(Slip::new("found", &place, radius::GROOVE)),
-                                    )
-                                    .children(found.into_iter().enumerate().map(|(i, row)| {
-                                        let from = time::ROWS_FROM + time::ROW_STAGGER * i as f32;
-                                        let here = motion::arrival(open, from);
-                                        div()
-                                            .opacity(here)
-                                            .pt(px(time::ROW_RISE * (1. - here)))
-                                            .child(row.place(&place))
-                                    })),
-                            )
+                            .child(div().flex().flex_col().mx(-space::S4).children(
+                                found.into_iter().enumerate().map(|(i, row)| {
+                                    let from = time::ROWS_FROM + time::ROW_STAGGER * i as f32;
+                                    let here = motion::arrival(open, from);
+                                    div()
+                                        .opacity(here)
+                                        .pt(px(time::ROW_RISE * (1. - here)))
+                                        .child(row)
+                                }),
+                            ))
                     }),
             )
     }

@@ -7,9 +7,9 @@ use gpui::{
 use gpui_component::input::InputState;
 
 use crate::controls::*;
-use crate::glyph::{Glyph, Sign};
+use crate::glyph::Sign;
 use crate::material::{Lit, Reach, Relief};
-use crate::tokens::{radius, size, space, text, ActiveLook, Step};
+use crate::tokens::{radius, size, space, text, ActiveLook};
 
 /// Seconds into its work at which the sheet catches everything that moves.
 const CAUGHT: f32 = 0.2;
@@ -671,12 +671,11 @@ impl Sheet {
             .gap(space::S12)
             .child(Tooltip::new("Add to the question").keys("⌘U"))
             .child(Tooltip::new("Read 6 pages"));
-        let menu = Menu::new("menu", px(264.))
-            .guided(Some(3), true, |_, _, _| ())
+        let menu = Menu::new(px(264.))
             .group(vec![
                 MenuItem::new("m1", "Open").sign(Sign::Open).keys("↩"),
                 MenuItem::new("m2", "Open beside")
-                    .sign(Sign::Beside)
+                    .sign(Sign::Split)
                     .keys("⌥↩"),
             ])
             .titled(
@@ -685,7 +684,10 @@ impl Sheet {
                     MenuItem::new("m3", "Ask about this")
                         .sign(Sign::Comment)
                         .keys("⌘J"),
-                    MenuItem::new("m4", "Move to").sign(Sign::Folder).submenu(),
+                    MenuItem::new("m4", "Move to")
+                        .sign(Sign::Folder)
+                        .submenu()
+                        .pointer(Pointer::Over),
                     MenuItem::new("m5", "Keep watching the price")
                         .sign(Sign::NeedsYou)
                         .ticked()
@@ -699,16 +701,17 @@ impl Sheet {
                 .sign(Sign::Delete)
                 .keys("⌫")
                 .danger()]);
-        let sub = Menu::new("submenu", px(226.))
-            .guided(Some(1), true, |_, _, _| ())
-            .group(vec![
-                MenuItem::new("s1", "Today").sign(Sign::Today),
-                MenuItem::new("s2", "Tokyo in January").sign(Sign::Trip),
-                MenuItem::new("s3", "GPUI video").sign(Sign::Film),
-                MenuItem::new("s4", "New workspace")
-                    .sign(Sign::Add)
-                    .keys("⌘N"),
-            ]);
+        let sub = Menu::new(px(226.)).group(vec![
+            MenuItem::new("s1", "Today").sign(Sign::Today),
+            MenuItem::new("s2", "Tokyo in January")
+                .sign(Sign::Trip)
+                .pointer(Pointer::Over)
+                .focused(true),
+            MenuItem::new("s3", "GPUI video").sign(Sign::Film),
+            MenuItem::new("s4", "New workspace")
+                .sign(Sign::Add)
+                .keys("⌘N"),
+        ]);
         let part = |name: &'static str, body: AnyElement| {
             div()
                 .flex()
@@ -745,70 +748,6 @@ impl Sheet {
     }
 }
 
-/// Every icon, with the filled form a place wears while you are in it.
-fn signs(cx: &App) -> AnyElement {
-    let look = cx.look();
-    let cell = |sign: Sign, filled: bool| {
-        div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(size::CONTROL_L)
-            .child(
-                Glyph::new(sign)
-                    .size(size::ICON_L)
-                    .filled(filled)
-                    .color(look.ink.primary),
-            )
-    };
-    let places = Sign::ALL.iter().filter(|sign| sign.has_filled());
-    let things = Sign::ALL.iter().filter(|sign| !sign.has_filled());
-    let line = || div().flex().flex_wrap().gap_x(space::S16);
-    div()
-        .flex()
-        .flex_col()
-        .gap(space::S8)
-        .child(label(
-            "Places, and while you are in them",
-            px(300.),
-            false,
-            cx,
-        ))
-        .child(line().children(places.clone().map(|sign| cell(*sign, false))))
-        .child(line().children(places.map(|sign| cell(*sign, true))))
-        .child(label("Things and actions", px(300.), false, cx))
-        .child(line().children(things.map(|sign| cell(*sign, false))))
-        .into_any_element()
-}
-
-/// The steps of the type ramp, in words that show their shapes.
-fn steps(cx: &App) -> AnyElement {
-    let look = cx.look();
-    let line = |step: Step, words: &'static str| {
-        div()
-            .step(step)
-            .text_color(look.ink.primary)
-            .whitespace_nowrap()
-            .child(words)
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap(space::S8)
-        .child(line(text::HEADING, "Take the Sony WH-1000XM6"))
-        .child(line(text::TITLE, "What matters"))
-        .child(line(
-            text::READING,
-            "It quiets a cabin as well as the Bose.",
-        ))
-        .child(line(text::LABEL, "Keep watching the price"))
-        .child(line(text::BODY, "Twelve hours to Tokyo on 7 January"))
-        .child(line(text::SMALL, "Reading 3 of 6 pages"))
-        .child(line(text::CAPTION, "0:42"))
-        .child(line(text::BODY, "cargo run --example look").font_family(text::CODE))
-        .into_any_element()
-}
-
 impl Render for Sheet {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.look();
@@ -833,12 +772,5 @@ impl Render for Sheet {
             .child(panel(self.small(cx)))
             .child(panel(self.wide(cx)))
             .child(div().px(space::S24).py(space::S8).child(self.rows(cx)))
-            .child(
-                div()
-                    .flex()
-                    .gap(space::S16)
-                    .child(panel(vec![signs(cx)]).w(px(800.)))
-                    .child(panel(vec![steps(cx)]).flex_1()),
-            )
     }
 }

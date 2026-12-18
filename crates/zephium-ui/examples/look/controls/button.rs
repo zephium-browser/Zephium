@@ -2,11 +2,11 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, App, Background, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, linear_color_stop, linear_gradient, px, App, Background, Div, ElementId, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window,
 };
 
-use super::marks::bare_keys;
 use super::{held, Handler, Held, Pointer, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{focus_ring, Edge, Lit, Reach, Relief};
@@ -93,10 +93,17 @@ pub(super) fn paint(kind: ButtonKind, pointer: Pointer, on: bool, look: &Look) -
     match kind {
         ButtonKind::Main => {
             let m = &look.main;
+            let shade = |top: Hsla, bottom: Hsla| {
+                linear_gradient(
+                    180.,
+                    linear_color_stop(top, 0.),
+                    linear_color_stop(bottom, 1.),
+                )
+            };
             Paint {
                 fill: match pointer {
-                    Pointer::Away => m.rest.into(),
-                    Pointer::Over => m.hover.into(),
+                    Pointer::Away => shade(m.top, m.bottom),
+                    Pointer::Over => shade(m.hover_top, m.hover_bottom),
                     Pointer::Down => m.pressed.into(),
                 },
                 edge: (pointer != Pointer::Down).then(|| look.main_edge()),
@@ -115,22 +122,25 @@ pub(super) fn paint(kind: ButtonKind, pointer: Pointer, on: bool, look: &Look) -
             } else {
                 ink.primary
             };
-            let lit = raised.gain(look.edge.hover_gain);
-            let (tone, edge, depth): (Background, _, _) = match pointer {
-                // Stays down: cut into the panel, words at full strength.
-                Pointer::Away if on => (fill.groove.into(), sunken, Depth::Sunken),
-                Pointer::Away => (fill.rest.into(), raised, Depth::Control),
-                // Opaque, so its own shadow does not show through it.
-                Pointer::Over if kind == ButtonKind::Danger => (
-                    look.tone.raised.blend(look.status.bad.wash).into(),
-                    lit,
+            let (tone, edge, depth) = match pointer {
+                Pointer::Away if on => {
+                    (fill.chosen, raised.gain(look.edge.hover_gain), Depth::Level)
+                }
+                Pointer::Away => (fill.rest, raised, Depth::Control),
+                Pointer::Over => (
+                    fill.hover,
+                    raised.gain(look.edge.hover_gain),
                     Depth::Control,
                 ),
-                Pointer::Over => (fill.hover.into(), lit, Depth::Control),
-                Pointer::Down => (fill.pressed.into(), sunken, Depth::Sunken),
+                Pointer::Down => (fill.pressed, sunken, Depth::Level),
+            };
+            let tone = match (kind, pointer) {
+                // Opaque, so its own shadow does not show through it.
+                (ButtonKind::Danger, Pointer::Over) => look.tone.raised.blend(look.status.bad.wash),
+                _ => tone,
             };
             Paint {
-                fill: tone,
+                fill: tone.into(),
                 edge: Some(edge),
                 words,
                 sign: if kind == ButtonKind::Danger {
@@ -140,10 +150,7 @@ pub(super) fn paint(kind: ButtonKind, pointer: Pointer, on: bool, look: &Look) -
                 } else {
                     ink.primary
                 },
-                depth: match depth {
-                    Depth::Control if look.is_dark() => Depth::Level,
-                    depth => depth,
-                },
+                depth: if look.is_dark() { Depth::Level } else { depth },
             }
         }
         ButtonKind::Quiet => Paint {
@@ -165,11 +172,7 @@ pub(super) fn paint(kind: ButtonKind, pointer: Pointer, on: bool, look: &Look) -
             } else {
                 ink.primary
             },
-            depth: if pointer == Pointer::Down {
-                Depth::Sunken
-            } else {
-                Depth::Level
-            },
+            depth: Depth::Level,
         },
     }
 }
@@ -305,7 +308,13 @@ impl RenderOnce for Button {
             })
             .when(self.words, |el| el.child(self.name))
             .when_some(self.keys, |el, keys| {
-                el.child(bare_keys(&keys, paint.words.opacity(0.6)).ml(space::S2))
+                el.child(
+                    div()
+                        .ml(space::S2)
+                        .step(text::CAPTION)
+                        .text_color(paint.words.opacity(0.6))
+                        .child(keys),
+                )
             })
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(round, &look))

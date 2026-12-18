@@ -2,10 +2,7 @@
 //! sizes, corners and movement. Nothing outside this file holds a raw colour,
 //! size or duration.
 
-use gpui::{
-    linear_color_stop, linear_gradient, point, px, App, Background, BoxShadow, Fill, Global, Hsla,
-    Pixels,
-};
+use gpui::{point, px, App, BoxShadow, Global, Hsla, Pixels};
 
 /// Dark is the first design; light is its own answer, not an inversion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,8 +18,6 @@ pub struct Tones {
     pub well: Hsla,
     pub material: Hsla,
     pub raised: Hsla,
-    /// A card in the hand, nearer to the light.
-    pub held: Hsla,
     /// Menus, tooltips and the open field, nearest to the eye.
     pub overlay: Hsla,
 }
@@ -40,77 +35,25 @@ pub struct Ink {
     pub on_ink: Hsla,
 }
 
-/// How a raised piece takes the light: a little more at its top than at its
-/// foot.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sheen {
-    pub top: Hsla,
-    pub bottom: Hsla,
-}
-
-impl Sheen {
-    /// This one at 0, `other` at 1.
-    pub fn mix(self, other: Self, part: f32) -> Self {
-        Self {
-            top: mix(self.top, other.top, part),
-            bottom: mix(self.bottom, other.bottom, part),
-        }
-    }
-}
-
-/// `a` at 0, `b` at 1.
-fn mix(a: Hsla, b: Hsla, part: f32) -> Hsla {
-    let (a, b) = (gpui::Rgba::from(a), gpui::Rgba::from(b));
-    let between = |a: f32, b: f32| a + (b - a) * part.clamp(0., 1.);
-    gpui::Rgba {
-        r: between(a.r, b.r),
-        g: between(a.g, b.g),
-        b: between(a.b, b.b),
-        a: between(a.a, b.a),
-    }
-    .into()
-}
-
-impl From<Sheen> for Background {
-    fn from(sheen: Sheen) -> Self {
-        linear_gradient(
-            180.,
-            linear_color_stop(sheen.top, 0.),
-            linear_color_stop(sheen.bottom, 1.),
-        )
-    }
-}
-
-impl From<Sheen> for Fill {
-    fn from(sheen: Sheen) -> Self {
-        Background::from(sheen).into()
-    }
-}
-
 /// Fills laid over whatever is below, so a control keeps its panel's tone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fills {
     /// A button at rest.
-    pub rest: Sheen,
-    pub hover: Sheen,
+    pub rest: Hsla,
+    pub hover: Hsla,
     /// Pushed below its panel.
     pub pressed: Hsla,
     /// A quiet ground: a row under the pointer, a badge.
     pub chosen: Hsla,
     /// The chosen row: a slip of material lying on the panel.
-    pub slip: Sheen,
+    pub slip: Hsla,
     /// The ground of an empty check and of a field being typed in.
     pub paper: Hsla,
     /// The floor of a groove: a switch, a slider, a choice.
     pub groove: Hsla,
-    /// The part of a slider's line that has no value yet.
-    pub channel: Hsla,
-    /// The piece that carries a value, and the same one switched on.
-    pub knob: Sheen,
-    pub knob_on: Sheen,
-    /// The chosen part of a choice.
-    pub slab: Sheen,
-    pub slab_hover: Sheen,
+    /// The piece that slides in a groove.
+    pub slab: Hsla,
+    pub slab_hover: Hsla,
 }
 
 /// One colour with the wash and the words that belong to it.
@@ -125,8 +68,10 @@ pub struct Tint {
 /// The main button: the strongest thing in its place, in ink.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MainFill {
-    pub rest: Sheen,
-    pub hover: Sheen,
+    pub top: Hsla,
+    pub bottom: Hsla,
+    pub hover_top: Hsla,
+    pub hover_bottom: Hsla,
     pub pressed: Hsla,
 }
 
@@ -156,11 +101,8 @@ pub struct Edges {
     pub raised: EdgeStrength,
     pub level: EdgeStrength,
     pub sunken: EdgeStrength,
-    /// The piece that slides in a groove: it stands highest.
-    pub slab: EdgeStrength,
-    /// What the pointer adds, and what the hand adds to a card.
+    /// What the pointer adds.
     pub hover_gain: f32,
-    pub held_gain: f32,
     /// A panel's edge against a control's: long edges need less.
     pub panel_gain: f32,
     pub window_gain: f32,
@@ -216,10 +158,6 @@ fn black(alpha: f32) -> Hsla {
     gpui::hsla(0., 0., 0., alpha)
 }
 
-fn sheen(top: Hsla, bottom: Hsla) -> Sheen {
-    Sheen { top, bottom }
-}
-
 fn rgb(value: u32) -> Hsla {
     gpui::rgb(value).into()
 }
@@ -248,7 +186,6 @@ impl Look {
                 well: grey(12),
                 material: grey(22),
                 raised: grey(24),
-                held: grey(33),
                 overlay: grey(30),
             },
             ink: Ink {
@@ -259,27 +196,24 @@ impl Look {
                 on_ink: grey(14),
             },
             fill: Fills {
-                rest: sheen(white(0.075), white(0.035)),
-                hover: sheen(white(0.12), white(0.07)),
+                rest: white(0.045),
+                hover: white(0.085),
                 pressed: black(0.28),
                 chosen: white(0.07),
-                slip: sheen(white(0.115), white(0.055)),
+                slip: white(0.075),
                 paper: black(0.28),
                 groove: black(0.42),
-                channel: white(0.15),
-                knob: sheen(grey(122), grey(92)),
-                knob_on: sheen(grey(255), grey(226)),
-                slab: sheen(grey(68), grey(47)),
-                slab_hover: sheen(grey(80), grey(57)),
+                slab: grey(58),
+                slab_hover: grey(68),
             },
             edge: Edges {
                 near_ink: white(1.),
                 far_ink: white(1.),
                 base_ink: white(1.),
                 raised: EdgeStrength {
-                    near: 0.34,
-                    far: 0.11,
-                    base: 0.03,
+                    near: 0.23,
+                    far: 0.13,
+                    base: 0.,
                 },
                 level: EdgeStrength {
                     near: 0.17,
@@ -287,23 +221,19 @@ impl Look {
                     base: 0.,
                 },
                 sunken: EdgeStrength {
-                    near: 0.,
+                    near: 0.05,
                     far: 0.2,
-                    base: 0.03,
+                    base: 0.,
                 },
-                slab: EdgeStrength {
-                    near: 0.46,
-                    far: 0.12,
-                    base: 0.05,
-                },
-                hover_gain: 1.45,
-                held_gain: 1.9,
+                hover_gain: 1.55,
                 panel_gain: 0.72,
                 window_gain: 0.9,
             },
             main: MainFill {
-                rest: sheen(grey(250), grey(222)),
-                hover: sheen(grey(255), grey(240)),
+                top: grey(250),
+                bottom: grey(226),
+                hover_top: grey(255),
+                hover_bottom: grey(242),
                 pressed: grey(204),
             },
             main_edge: EdgeStrength {
@@ -338,7 +268,6 @@ impl Look {
                 well: grey(236),
                 material: grey(246),
                 raised: grey(253),
-                held: grey(255),
                 overlay: grey(254),
             },
             ink: Ink {
@@ -349,18 +278,15 @@ impl Look {
                 on_ink: grey(255),
             },
             fill: Fills {
-                rest: sheen(grey(255), grey(249)),
-                hover: sheen(grey(255), grey(255)),
+                rest: grey(253),
+                hover: white(1.),
                 pressed: black(0.07),
                 chosen: black(0.055),
-                slip: sheen(white(1.), white(0.82)),
+                slip: white(0.92),
                 paper: white(1.),
                 groove: black(0.085),
-                channel: black(0.13),
-                knob: sheen(grey(255), grey(244)),
-                knob_on: sheen(grey(255), grey(244)),
-                slab: sheen(grey(255), grey(247)),
-                slab_hover: sheen(grey(255), grey(255)),
+                slab: grey(255),
+                slab_hover: grey(255),
             },
             edge: Edges {
                 near_ink: white(1.),
@@ -381,19 +307,15 @@ impl Look {
                     far: 0.,
                     base: 0.07,
                 },
-                slab: EdgeStrength {
-                    near: 0.9,
-                    far: 0.2,
-                    base: 0.07,
-                },
                 hover_gain: 1.35,
-                held_gain: 1.2,
                 panel_gain: 0.75,
                 window_gain: 0.8,
             },
             main: MainFill {
-                rest: sheen(grey(64), grey(28)),
-                hover: sheen(grey(82), grey(44)),
+                top: grey(58),
+                bottom: grey(30),
+                hover_top: grey(76),
+                hover_bottom: grey(44),
                 pressed: grey(18),
             },
             main_edge: EdgeStrength {
@@ -429,15 +351,6 @@ impl Look {
         self.mode == Mode::Dark
     }
 
-    /// The line on a knob that is off, or that carries a value.
-    pub fn knob_index(&self) -> Hsla {
-        if self.is_dark() {
-            self.ink.primary
-        } else {
-            self.ink.tertiary
-        }
-    }
-
     /// An empty check has only its edge to be seen by.
     pub fn check_line(&self) -> Hsla {
         self.ink.primary.opacity(self.check_line)
@@ -448,16 +361,6 @@ impl Look {
         self.ink.faint.opacity(0.75)
     }
 
-    /// The row of a menu under the pointer: a slip in the dark; on a white
-    /// menu nothing can be whiter, so there it is a tone.
-    pub fn menu_slip(&self) -> Background {
-        if self.is_dark() {
-            self.fill.slip.into()
-        } else {
-            self.fill.chosen.into()
-        }
-    }
-
     /// In the dark a slip is told by its tone and edge alone.
     pub fn slip_depth(&self) -> Depth {
         if self.is_dark() {
@@ -465,28 +368,6 @@ impl Look {
         } else {
             Depth::Control
         }
-    }
-
-    /// The tone of a card on its way from lying on the canvas, at 0, to being
-    /// held, at 1.
-    pub fn held_tone(&self, part: f32) -> Hsla {
-        mix(self.tone.raised, self.tone.held, part)
-    }
-
-    /// And the shadow under it.
-    pub fn lifted(&self, part: f32) -> Vec<BoxShadow> {
-        let faded = |depth: Depth, by: f32| {
-            self.shadow(depth).into_iter().map(move |mut shadow| {
-                shadow.color = shadow.color.opacity(by);
-                shadow
-            })
-        };
-        if part <= 0. {
-            return self.shadow(Depth::Card);
-        }
-        faded(Depth::Card, 1. - part)
-            .chain(faded(Depth::Overlay, part))
-            .collect()
     }
 
     /// The shadow a thing casts. It falls away from the light, so every
@@ -502,10 +383,6 @@ impl Look {
         let dark = self.is_dark();
         match depth {
             Depth::Level => vec![],
-            Depth::Sunken => vec![BoxShadow {
-                inset: true,
-                ..cast(1., 3., 0., if dark { 0.5 } else { 0.1 })
-            }],
             Depth::Control if dark => vec![cast(1., 2., 0., 0.35)],
             Depth::Control => vec![cast(1., 2., 0., 0.09)],
             Depth::Card if dark => vec![cast(2., 6., 0., 0.28), cast(10., 24., -4., 0.3)],
@@ -519,8 +396,6 @@ impl Look {
 /// How far a thing stands above what is under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Depth {
-    /// Below it: the near wall throws its shade on the floor.
-    Sunken,
     Level,
     Control,
     Card,
@@ -584,32 +459,21 @@ pub mod text {
     /// Counts, times, key hints.
     pub const CAPTION: Step = step(11., 14., 500.);
     /// Supporting lines and small controls.
-    pub const SMALL: Step = step(12., 16., 400.);
+    pub const SMALL: Step = step(12., 16., 450.);
     /// All interface text.
-    pub const BODY: Step = step(13., 18., 400.);
+    pub const BODY: Step = step(13., 18., 450.);
     /// Names of things: buttons, rows that are chosen, table heads.
-    pub const LABEL: Step = step(13., 18., 500.);
+    pub const LABEL: Step = step(13., 18., 530.);
     /// What you type in the field, and prose in an answer.
-    pub const READING: Step = step(15., 22., 400.);
+    pub const READING: Step = step(15., 22., 430.);
     /// Card titles.
     pub const TITLE: Step = step(15., 20., 600.);
     /// The heading of an answer or a workspace.
-    pub const HEADING: Step = step(22., 28., 600.);
+    pub const HEADING: Step = step(22., 28., 620.);
 
-    /// The one name of the typeface, bundled so the look is the same on every
-    /// platform, and of its fixed-width sibling for code.
-    pub const FAMILY: &str = "Geist";
-    pub const CODE: &str = "Geist Mono";
-
-    /// The files of both, at the three weights the steps use.
-    pub const FILES: [&[u8]; 6] = [
-        include_bytes!("../../assets/fonts/Geist_400Regular.ttf"),
-        include_bytes!("../../assets/fonts/Geist_500Medium.ttf"),
-        include_bytes!("../../assets/fonts/Geist_600SemiBold.ttf"),
-        include_bytes!("../../assets/fonts/GeistMono_400Regular.ttf"),
-        include_bytes!("../../assets/fonts/GeistMono_500Medium.ttf"),
-        include_bytes!("../../assets/fonts/GeistMono_600SemiBold.ttf"),
-    ];
+    /// The one name of the typeface. The system's face stands in here until
+    /// the bundled one is chosen, so the look is the same on every platform.
+    pub const FAMILY: &str = ".SystemUIFont";
 }
 
 /// Distances. 2 and 6 live inside controls; 24 and 32 between regions.
@@ -664,8 +528,6 @@ pub mod size {
     /// A row of a table, which carries a picture.
     pub const TABLE_ROW: Pixels = px(44.);
     pub const MENU_ROW: Pixels = px(30.);
-    /// Between a menu's edge and its rows.
-    pub const MENU_PAD: Pixels = px(5.);
     pub const INDENT: Pixels = px(18.);
 
     /// The room at a button's end: beside an icon, then beside words, which
@@ -678,7 +540,6 @@ pub mod size {
     pub const BADGE: Pixels = px(20.);
     pub const BADGE_PAD: Pixels = px(7.);
     pub const KEY: Pixels = px(18.);
-    pub const KEY_SIGN: Pixels = px(12.);
 
     pub const SWITCH_W: Pixels = px(40.);
     pub const SWITCH_H: Pixels = px(22.);
@@ -717,7 +578,7 @@ pub mod line {
     pub const MARK: Pixels = px(1.75);
     /// The drawn weight of every icon, whatever its size: the weight of the
     /// words beside it.
-    pub const ICON: f32 = 1.25;
+    pub const ICON: f32 = 1.2;
 }
 
 /// Opacity of a control that can't be used.
@@ -734,24 +595,11 @@ pub mod motion {
     /// The field and panes.
     pub const OPEN: Duration = Duration::from_millis(260);
     pub const CLOSE: Duration = Duration::from_millis(200);
-    /// A menu, which opens and closes many times an hour.
-    pub const MENU_OPEN: Duration = Duration::from_millis(170);
-    pub const MENU_CLOSE: Duration = Duration::from_millis(120);
-    /// How large a menu is when it leaves its button, as a part of itself.
-    pub const MENU_FROM: (f32, f32) = (0.88, 0.5);
-    /// The part of its opening by which a menu is whole to the eye.
-    pub const SEEN_BY: f32 = 0.4;
-    /// A card, lifted and put down.
-    pub const LIFT: Duration = Duration::from_millis(170);
-    /// How far it rises, in points.
-    pub const LIFT_BY: f32 = 2.;
     /// The field's width runs ahead of its height by this much.
     pub const WIDTH_AHEAD: f32 = 0.8;
     /// The part of the opening by which the typed words have taken the place
     /// of the hint.
     pub const WORDS_BY: f32 = 0.4;
-    /// How far the hint and the typed words roll past each other, in points.
-    pub const ROLL: f32 = 17.;
     /// The part of the opening after which rows begin to show.
     pub const ROWS_FROM: f32 = 0.35;
     /// How far apart neighbouring rows arrive, as a part of the opening.
