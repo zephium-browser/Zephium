@@ -190,6 +190,9 @@ impl CardPages {
     pub fn anonymous(&self, card: u64) -> bool {
         self.visible.anonymous(card)
     }
+    pub fn product(&self) -> ProductService {
+        self.product.clone()
+    }
     pub fn engine(&self) -> Arc<WebviewEngine> {
         self.engine.clone()
     }

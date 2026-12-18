@@ -520,25 +520,129 @@ impl<H: Capture> Check<'_, H> {
         );
         self.picture("18-board", None).await
     }
+    /// A page keeps its place while its workspace is away, and says so when
+    /// it has stopped.
+    pub(super) async fn pages(&mut self) -> Result<()> {
+        self.fresh().await?;
+        let home = self.update(|s, _, _| s.workspace())?.context("workspace")?;
+        let url = format!("{}long", self.url);
+        self.submit(&url, |p| matches!(p,Pick::Go(u) if u==&url))?;
+        let there = |s: &Shell| {
+            s.cards()
+                .iter()
+                .find(|c| {
+                    s.pages.borrow().presented(c.id)
+                        && s.info
+                            .get(&c.id)
+                            .is_some_and(|i| i.url == url && !i.failed && !i.loading)
+                })
+                .map(|c| c.id)
+        };
+        ensure!(self.wait("long page", |s| there(s).is_some()).await?);
+        let page = self.update(|s, _, _| there(s))?.context("missing page")?;
+        ensure!(self.open(page).await?);
+        let at = PagePosition {
+            scroll: 900,
+            zoom_percent: 125,
+        };
+        self.host()?.borrow().move_page(page, at)?;
+        ensure!(record("page moved", self.reaches(page, at).await?));
+        self.picture("28-place-before", Some(page)).await?;
+        self.update(Shell::create_workspace)?;
+        // The view is gone, so only what was saved can bring the place back.
+        ensure!(
+            self.wait("page put away", |s| s.workspace() != Some(home)
+                && !s.pages.borrow().exists(page))
+                .await?
+        );
+        self.update(|s, w, cx| {
+            s.escape(w, cx);
+            s.switch_workspace(home, w, cx);
+        })?;
+        ensure!(
+            self.wait("page back", |s| s.workspace() == Some(home)
+                && there(s) == Some(page))
+                .await?
+        );
+        record("page place kept", self.reaches(page, at).await?);
+        if self
+            .shell
+            .read_with(self.cx, |s, _| s.place != Place::Open(page))?
+        {
+            ensure!(self.open(page).await?);
+        }
+        self.picture("28-place-after", Some(page)).await?;
+
+        self.host()?.borrow().end_page(page)?;
+        let stopped =
+            |s: &Shell| s.board.borrow().crashed.contains(&page) && !s.pages.borrow().exists(page);
+        ensure!(self.wait("page stopped", stopped).await?);
+        self.picture("28-page-stopped", None).await?;
+        // It stays stopped until the person asks for it again.
+        record(
+            "page stays stopped",
+            self.shell.read_with(self.cx, |s, _| stopped(s))?,
+        );
+        self.back().await?;
+        self.picture("28-card-stopped", None).await?;
+        self.update(|s, w, cx| s.open(page, w, cx))?;
+        self.wait("stopped page open", |s| s.place == Place::Open(page))
+            .await?;
+        self.update(|s, w, cx| s.command(Command::Reload, w, cx))?;
+        ensure!(
+            self.wait("page reloaded", |s| there(s) == Some(page)
+                && !s.board.borrow().crashed.contains(&page))
+                .await?
+        );
+        self.picture("28-page-reloaded", Some(page)).await?;
+        self.back().await
+    }
+    /// Waits for a page to stand at `to`, give or take a pixel of rounding.
+    async fn reaches(&mut self, page: CardId, to: PagePosition) -> Result<bool> {
+        for _ in 0..60 {
+            let read = self.host()?.borrow().position(page)?;
+            if let Ok(Ok(Some(at))) = tokio::time::timeout(Duration::from_secs(3), read).await
+                && at.zoom_percent == to.zoom_percent
+                && at.scroll.abs_diff(to.scroll) <= 1
+            {
+                return Ok(true);
+            }
+            self.pause(80).await;
+        }
+        Ok(false)
+    }
     pub(super) async fn places(&mut self) -> Result<()> {
         ensure!(self.wait("tasks", |s| s.has_places().0).await?);
         self.update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
         self.picture("19-tasks", None).await?;
-        self.update(|s, _, _| {
-            let workspace = s.store.product()?.scope().0.workspace?;
-            s.enqueue(
-                s.scope,
-                m::Job::Native(p::Intent::Learn {
+        let scope = self
+            .update(|s, _, _| s.store.product().map(|p| p.scope().0))?
+            .context("product")?;
+        // A fact is proposed first and known only once it is accepted.
+        let product = self.host()?.borrow().product();
+        let proposal = product
+            .propose(
+                scope,
+                p::Proposal::Learn(p::Learning {
                     text: "Prefer coastal walks".into(),
                     source: "Field notes".into(),
-                    learned_by: p::Owner::Person,
-                    applies: p::AppliesTo::Workspace(workspace),
+                    by: p::Owner::Agent,
+                    applies: p::AppliesTo::Workspace(scope.workspace.context("workspace")?),
+                    links: vec![],
                 }),
-                m::After::Sync,
-            );
-            Some(())
-        })?
-        .context("workspace")?;
+            )
+            .await
+            .ok()
+            .context("proposal")?;
+        self.pause(200).await;
+        ensure!(record(
+            "proposal waits",
+            !self.update(|s, _, _| s.has_places().1)?
+        ));
+        ensure!(product
+            .decide(scope, proposal, true)
+            .await
+            .is_ok_and(|op| op.is_some()));
         ensure!(self.wait("knowledge", |s| s.has_places().1).await?);
         let id = self
             .update(|s, _, cx| {
