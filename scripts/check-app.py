@@ -50,7 +50,8 @@ class Site(http.server.BaseHTTPRequestHandler):
         elif self.path in ("/a7c-ii", "/a7-iii") and "Cookie" not in self.headers:
             body = ("A7C II | price: 2199 USD | resolution: 33 MP" if self.path == "/a7c-ii"
                     else "A7 III | price: 1499 USD | resolution: 24 MP")
-            data = (f'<main><p>product: {body} | body only</p><label>'
+            name = body.split(" |")[0]
+            data = (f'<title>{name} body</title><main><p>product: {body} | body only</p><label>'
                     '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
         elif self.path == "/workflow":
             data = SITE.split(b"<h1>")[0] + b"""

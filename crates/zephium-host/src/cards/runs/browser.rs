@@ -164,6 +164,23 @@ impl Host {
         if !valid() {
             return Err(Error::Stale);
         }
+        // A page the run opened may have retitled itself while it loaded;
+        // what it offers belongs to the card as it is now read, which is the
+        // revision the run records for this source.
+        let changed = match mode {
+            ReadMode::Public => {
+                let View::Card(Some(item)) = self
+                    .runs
+                    .product
+                    .read(key.scope(), Query::Card(s.card))
+                    .await?
+                else {
+                    return Err(Error::Missing);
+                };
+                item.changed
+            }
+            ReadMode::Workspace => s.changed,
+        };
         let mut text = String::new();
         let mut offers = vec![];
         let mut actions = vec![];
@@ -199,7 +216,7 @@ impl Host {
             offers.push(Offer {
                 key,
                 card: s.card,
-                changed: s.changed,
+                changed,
                 page,
                 url: url.clone(),
                 token,
