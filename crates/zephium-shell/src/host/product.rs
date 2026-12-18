@@ -1312,7 +1312,7 @@ impl Worker {
             Err(error) => {
                 self.sidebar = previous;
                 if pending.is_none() && !committed {
-                    queue.lock().refused = true;
+                    queue.failed();
                 }
                 if let Some(entry) = pending {
                     if !committed
@@ -1323,9 +1323,19 @@ impl Worker {
                         queue.pause().await;
                         return Update::Saving;
                     }
+                    if !committed
+                        && matches!(error, Error::Conflict)
+                        && entry.1.replaceable()
+                        && queue.again(&entry)
+                        && let Ok(current) = self.load(state.native).await
+                    {
+                        *state = current;
+                        return Update::Committed(Box::new(state.clone()), After::Sync, None);
+                    }
                     if !committed {
-                        queue.rejected(entry);
-                        if matches!(error, Error::Invalid) {
+                        let quiet = entry.1.quiet();
+                        queue.rejected(entry, matches!(error, Error::Missing));
+                        if quiet || matches!(error, Error::Invalid) {
                             return Update::Saving;
                         }
                     } else {
@@ -1498,6 +1508,82 @@ mod tests {
             .content
             .values()
             .any(|c| matches!(c,Content::Note{text} if text=="edited 999")));
+        assert!(writer.finish().await);
+        assert!(profile.close().await);
+    }
+
+    #[tokio::test]
+    async fn a_person_typing_wins_over_an_agent_and_one_failure_is_not_forever() {
+        let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (mut product, writer) = Product::connect(&profile).await.unwrap();
+        let draft = Draft::Note {
+            text: "first".into(),
+        };
+        let card = edit(&mut product, Intent::CreateObject(draft))
+            .await
+            .unwrap();
+        let canvas = product.state.snapshot.canvas.as_ref().unwrap();
+        let CardKind::Note(note) = canvas.card(card).unwrap().kind else {
+            panic!()
+        };
+        let native = product.state.bindings.cards[&card].0;
+        let scope = product.state.scope;
+        let service = profile.product();
+        let View::Card(Some(p::Card {
+            kind: p::CardKind::Note(id),
+            ..
+        })) = service
+            .read(product.state.native, Query::Card(native))
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        // The worker picks its next event at random, so a few rounds meet
+        // both orders: the agent's change seen first, and seen too late.
+        for n in 0..16 {
+            let now = service.snapshot(product.state.native).await.unwrap();
+            let theirs = CanvasEdit::Note {
+                note: Some(id),
+                text: format!("agent {n}"),
+            };
+            service
+                .edit(product.state.native, now.revision, theirs)
+                .await
+                .unwrap();
+            let mine = Intent::EditNote {
+                note,
+                text: format!("person {n}"),
+            };
+            product.send(scope, Job::Edit(mine), After::Sync).unwrap();
+            while !product.queue.lock().edits.is_empty() {
+                let update = product.updates.recv().await.unwrap();
+                assert!(!matches!(update, Update::Failed(..)), "an edit was refused");
+            }
+            let View::Resource(record) = service
+                .read(product.state.native, Query::Resource(id))
+                .await
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert!(format!("{record:?}").contains(&format!("person {n}")));
+        }
+        // A picture that cannot be read and a page that is gone are over once
+        // they are reported.
+        let bad = Job::Media("image/png".into(), b"no".to_vec(), (0, 0));
+        product.send(scope, bad, After::Sync).unwrap();
+        let late = Intent::PageChanged {
+            card: 999_999,
+            url: "https://example.org/".into(),
+            title: "Late".into(),
+        };
+        product.send(scope, Job::Edit(late), After::Sync).unwrap();
+        while !product.queue.lock().edits.is_empty() {
+            product.updates.recv().await.unwrap();
+        }
+        assert_eq!(product.saves().warning(), None);
         assert!(writer.finish().await);
         assert!(profile.close().await);
     }

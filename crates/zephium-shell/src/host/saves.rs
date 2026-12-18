@@ -21,7 +21,7 @@ pub struct Saves {
 }
 
 impl Job {
-    fn replaceable(&self) -> bool {
+    pub(super) fn replaceable(&self) -> bool {
         matches!(
             self,
             Job::Draft(..)
@@ -60,6 +60,28 @@ impl Job {
                             | Intent::SetOpen(..)
                     )
             )
+    }
+
+    /// Words a person typed. These outlive a refusal until they are saved or
+    /// replaced. Anything else is reported once, when it fails.
+    fn written(&self) -> bool {
+        matches!(
+            self,
+            Job::Draft(..)
+                | Job::Edit(
+                    Intent::EditNote { .. } | Intent::RenameWorkspace(_) | Intent::SaveSpace(_)
+                )
+        )
+    }
+
+    /// Kept on the person's behalf. Losing one is not a change they made.
+    pub(super) fn quiet(&self) -> bool {
+        matches!(
+            self,
+            Job::Position(..)
+                | Job::Draft(..)
+                | Job::Edit(Intent::PageChanged { .. } | Intent::Camera(_))
+        )
     }
 
     fn replaces(&self, older: &Self) -> bool {
@@ -165,11 +187,15 @@ impl Saves {
         q.failures = 0;
     }
 
-    pub(super) fn rejected(&self, entry: Arc<Command>) {
+    /// `gone`: what the edit was for no longer exists.
+    pub(super) fn rejected(&self, entry: Arc<Command>, gone: bool) {
         let mut q = self.lock();
         if q.edits.front().is_some_and(|e| Arc::ptr_eq(e, &entry)) {
             q.edits.pop_front();
-            if !q
+            if gone || !entry.1.written() {
+                // With the window closing nobody sees the notice.
+                q.refused |= q.closed && !gone && !entry.1.quiet();
+            } else if !q
                 .edits
                 .iter()
                 .any(|e| entry.0 == e.0 && e.1.replaces(&entry.1))
@@ -178,6 +204,23 @@ impl Saves {
             }
         }
         q.failures = 0;
+    }
+
+    /// A one-time action failed. The window says so, unless it is closing.
+    pub(super) fn failed(&self) {
+        let mut q = self.lock();
+        q.refused |= q.closed;
+    }
+
+    /// Someone else changed the same thing first. The person's edit is tried
+    /// again on top, a few times.
+    pub(super) fn again(&self, entry: &Arc<Command>) -> bool {
+        let mut q = self.lock();
+        if !q.edits.front().is_some_and(|e| Arc::ptr_eq(e, entry)) {
+            return true;
+        }
+        q.failures = q.failures.saturating_add(1);
+        q.failures <= 3
     }
 
     pub(super) fn retry(&self, entry: &Arc<Command>) -> bool {

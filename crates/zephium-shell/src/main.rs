@@ -240,19 +240,18 @@ impl Session {
             .dispatcher
             .during_shutdown(async {
                 let reads = host.borrow_mut().final_positions();
-                let sampled = tokio::time::timeout(Duration::from_secs(1), async move {
-                    let mut ok = true;
+                // A page that cannot answer reopens where it was last seen.
+                // That is not a lost change, so it never makes a quit unclean.
+                let _ = tokio::time::timeout(Duration::from_secs(1), async move {
                     for read in reads {
-                        ok &= read.await.unwrap_or(false)
+                        let _ = read.await;
                     }
-                    ok
                 })
-                .await
-                .unwrap_or(false);
+                .await;
                 host.borrow_mut().close_all();
                 let saved = self.writer.finish().await;
                 let stopped = matches!(self.core.shutdown(deadline).await, ShutdownOutcome::Clean);
-                sampled && saved && stopped
+                saved && stopped
             })
             .await;
         let clean = saved && self.marker.finish().await;
