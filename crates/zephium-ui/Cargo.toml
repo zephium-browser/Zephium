@@ -16,3 +16,11 @@ gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["headless-renderer", "text-system", "font-kit", "runtime_shaders"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 anyhow = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+hashlink = "0.12"
+image = { version = "0.25", default-features = false }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSImage", "NSFontDescriptor", "NSGraphicsContext", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSGeometry"] }
