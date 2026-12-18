@@ -275,10 +275,6 @@ pub struct Shell {
     side: SideState,
     sidebar: Spring,
     dock: Spring,
-    /// The field opening downward.
-    unfold: Spring,
-    /// The field's height as it opens into what it shows.
-    field_h: Spring,
     menu: Option<menu::OpenMenu>,
     /// The window is too narrow for the sidebar beside the canvas.
     narrow: bool,
@@ -452,8 +448,6 @@ impl Shell {
             side,
             sidebar: Spring::new(1.),
             dock: Spring::new(if empty { 0. } else { 1. }),
-            unfold: Spring::new(0.),
-            field_h: Spring::new(field::FIELD_H),
             menu: None,
             narrow: false,
             side_aside: false,
@@ -2010,8 +2004,7 @@ impl Shell {
             return;
         }
         if self.field.focused(window, cx) {
-            self.field.close(window, cx);
-            self.return_focus(window, cx);
+            self.field_escape(window, cx);
             return;
         }
         if self.side.renaming.is_some() {

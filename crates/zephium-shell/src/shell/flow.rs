@@ -1946,19 +1946,13 @@ impl Shell {
 
     /// The stop before a step that changes something, hanging from the
     /// field that says the run waits for it.
-    pub(super) fn render_stop(
-        &mut self,
-        cw: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
+    /// The decision a run waits for: what it is about to do and where, and
+    /// the answers. The same words and buttons under the field or in it.
+    fn stop_parts(&self, cx: &mut Context<Self>) -> Option<(gpui::Div, gpui::Div)> {
         let serial = self.flow.serial;
         let s = self.flow.stop.clone()?;
         let look = self.look;
         let p = look.palette;
-        let w = (cw - 48.).min(520.);
-        let x = (cw - w) / 2.;
-        let h = if s.target.is_some() { 236. } else { 184. };
-        let y = super::field::FIELD_H + 10.;
         let shell = cx.entity().downgrade();
         let intent = move |i: FlowIntent| {
             let shell = shell.clone();
@@ -1977,6 +1971,132 @@ impl Shell {
             Consequence::Pay | Consequence::Delete | Consequence::Irreversible => p.status.warning,
             Consequence::Send | Consequence::Publish => p.accent,
         };
+        let info = div()
+            .flex()
+            .gap(space::S16)
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(36.))
+                    .rounded(radius::PANEL)
+                    .bg(tone.opacity(0.13))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(k.icon()).size(px(18.)).color(tone)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S4)
+                    .child(
+                        div()
+                            .text_step(text::CALLOUT)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text.tertiary)
+                            .child(if s.command.is_empty() {
+                                // The field above already says it waits.
+                                s.site.to_string()
+                            } else {
+                                format!("{} · waits for you on {}", s.command, s.site)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_step(text::READING)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text.primary)
+                            .child(s.step.clone()),
+                    )
+                    .when_some(s.target.clone(), |el, t| {
+                        el.child(
+                            div()
+                                .mt(space::S4)
+                                .px(space::S8)
+                                .py(space::S6)
+                                .rounded(radius::BUTTON)
+                                .bg(p.control.fill.opacity(0.7))
+                                .flex()
+                                .items_baseline()
+                                .gap(space::S4)
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(40.))
+                                        .text_step(text::CALLOUT)
+                                        .text_color(p.text.tertiary)
+                                        .child(k.to()),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_step(text::BODY)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text.primary)
+                                        .child(t),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_step(text::BODY)
+                            .text_color(p.text.secondary)
+                            .child(if manual {
+                                "Complete this step yourself, then continue."
+                            } else {
+                                k.means()
+                            }),
+                    ),
+            );
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(space::S8)
+            .child(
+                Button::new("stop-stop", "Stop the run")
+                    .disabled(pending)
+                    .kind(ButtonKind::Ghost)
+                    .on_click(intent(FlowIntent::Stop)),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new(
+                    "stop-self",
+                    if manual { "I've done it" } else { "I'll do it" },
+                )
+                .disabled(pending)
+                .kind(ButtonKind::Secondary)
+                .on_click(intent(FlowIntent::DoItMyself)),
+            )
+            .when(!manual, |el| {
+                el.child(
+                    Button::new("stop-allow", k.allow())
+                        .disabled(pending)
+                        .kind(ButtonKind::Primary)
+                        .on_click(intent(FlowIntent::AllowOnce)),
+                )
+            });
+        Some((info, buttons))
+    }
+
+    pub(super) fn render_stop(
+        &mut self,
+        cw: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
+        if self.field.hosts_stop {
+            return None;
+        }
+        let s = self.flow.stop.clone()?;
+        let (info, buttons) = self.stop_parts(cx)?;
+        let look = self.look;
+        let w = (cw - 48.).min(520.);
+        let x = (cw - w) / 2.;
+        let h = if s.target.is_some() { 236. } else { 184. };
+        let y = super::field::FIELD_H + 10.;
         let el = sheet(&look)
             .id("stop")
             .absolute()
@@ -1989,123 +2109,53 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(space::S12)
-            .child(
-                div()
-                    .flex()
-                    .gap(space::S16)
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(36.))
-                            .rounded(radius::PANEL)
-                            .bg(tone.opacity(0.13))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::new(k.icon()).size(px(18.)).color(tone)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(space::S4)
-                            .child(
-                                div()
-                                    .text_step(text::CALLOUT)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text.tertiary)
-                                    .child(if s.command.is_empty() {
-                                        // The field above already says it waits.
-                                        s.site.to_string()
-                                    } else {
-                                        format!("{} · waits for you on {}", s.command, s.site)
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_step(text::READING)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text.primary)
-                                    .child(s.step.clone()),
-                            )
-                            .when_some(s.target.clone(), |el, t| {
-                                el.child(
-                                    div()
-                                        .mt(space::S4)
-                                        .px(space::S8)
-                                        .py(space::S6)
-                                        .rounded(radius::BUTTON)
-                                        .bg(p.control.fill.opacity(0.7))
-                                        .flex()
-                                        .items_baseline()
-                                        .gap(space::S4)
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .w(px(40.))
-                                                .text_step(text::CALLOUT)
-                                                .text_color(p.text.tertiary)
-                                                .child(k.to()),
-                                        )
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .text_step(text::BODY)
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(p.text.primary)
-                                                .child(t),
-                                        ),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .text_step(text::BODY)
-                                    .text_color(p.text.secondary)
-                                    .child(if manual {
-                                        "Complete this step yourself, then continue."
-                                    } else {
-                                        k.means()
-                                    }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S8)
-                    .child(
-                        Button::new("stop-stop", "Stop the run")
-                            .disabled(pending)
-                            .kind(ButtonKind::Ghost)
-                            .on_click(intent(FlowIntent::Stop)),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new(
-                            "stop-self",
-                            if manual { "I've done it" } else { "I'll do it" },
-                        )
-                        .disabled(pending)
-                        .kind(ButtonKind::Secondary)
-                        .on_click(intent(FlowIntent::DoItMyself)),
-                    )
-                    .when(!manual, |el| {
-                        el.child(
-                            Button::new("stop-allow", k.allow())
-                                .disabled(pending)
-                                .kind(ButtonKind::Primary)
-                                .on_click(intent(FlowIntent::AllowOnce)),
-                        )
-                    }),
-            )
+            .child(info)
+            .child(buttons)
             .into_any_element();
         Some((
             el,
             gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h))),
         ))
+    }
+
+    /// The decision as the field shows it, and its height at `width`.
+    pub(super) fn stop_panel(
+        &mut self,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, f32)> {
+        let s = self.flow.stop.clone()?;
+        let (info, buttons) = self.stop_parts(cx)?;
+        let lead = zephium_ui::field::measure::LEAD;
+        // The words sit beside the mark; they wrap at about seven and a half
+        // points a letter.
+        let inner = width - lead * 2. - 36. - space::S16.as_f32();
+        let lines = (s.step.chars().count() as f32 * 7.6 / inner.max(1.))
+            .ceil()
+            .clamp(1., 4.);
+        let h = space::S16.as_f32()
+            + text::CALLOUT.line.as_f32()
+            + space::S4.as_f32()
+            + lines * text::READING.line.as_f32()
+            + if s.target.is_some() { 40. } else { 0. }
+            + space::S4.as_f32()
+            + text::BODY.line.as_f32() * 2.
+            + space::S16.as_f32()
+            + zephium_ui::ButtonSize::Regular.height().as_f32()
+            + space::S16.as_f32();
+        let el = div()
+            .id("stop-in-field")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .h(px(h))
+            .px(px(lead))
+            .py(space::S16)
+            .child(info)
+            .child(div().flex_1())
+            .child(buttons)
+            .into_any_element();
+        Some((el, h))
     }
 }
 

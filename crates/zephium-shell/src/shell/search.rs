@@ -333,6 +333,11 @@ pub struct Chosen {
 }
 
 impl SearchLayer {
+    /// Whether the last search could not connect.
+    pub(super) fn offline(&self) -> bool {
+        matches!(self.problem, Some(zephium_search::Error::Offline))
+    }
+
     /// Opens a result, or keeps it on the canvas without opening it.
     pub fn choose(&mut self, id: u64, keep: bool, cx: &mut Context<Self>) {
         self.choose_at(id, keep, None, cx)

@@ -22,6 +22,8 @@ pub(in crate::shell) struct Agent {
     history: Option<Task<()>>,
     pub(in crate::shell) plan: Vec<String>,
     reading: Option<p::CardId>,
+    /// The addresses of the pages it reads right now, newest first.
+    pages: Vec<String>,
     /// Results read without opening them, by search: address and what became of it.
     pub(in crate::shell) results: HashMap<p::CardId, Vec<(String, answer::Fate)>>,
     /// Sites whose icons were asked for.
@@ -312,9 +314,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if self.connected.agent.driver.is_some() || self.connected.workflow.busy() {
+            self.field_accepted(false, window, cx);
             return self.notice("Finish the current run first", cx);
         }
         let Some(runs) = self.runs() else {
+            self.field_accepted(false, window, cx);
             return self.notice("Wait for the workspace to be ready", cx);
         };
         if self.place != Place::Canvas {
@@ -331,6 +335,7 @@ impl Shell {
         agent.cancel_on_start = false;
         agent.history = None;
         agent.reading = None;
+        agent.pages.clear();
         agent.done = false;
         agent.load = None;
         agent.edit = None;
@@ -348,7 +353,8 @@ impl Shell {
             Some(RunView {
                 id: serial,
                 asked: words.clone().into(),
-                now: Now::Working("Starting".into()),
+                now: Now::Starting,
+                pages: Vec::new(),
             }),
             window,
             cx,
@@ -376,6 +382,7 @@ impl Shell {
                     }
                     let _ = this.update_in(cx, |s, w, cx| {
                         s.connected.agent.driver = None;
+                        s.field_accepted(false, w, cx);
                         s.agent_now(
                             match e {
                                 runs::StartError::NotSetUp => Now::NotSetUp,
@@ -390,6 +397,7 @@ impl Shell {
             };
             if this
                 .update_in(cx, |s, w, cx| {
+                    s.field_accepted(true, w, cx);
                     let a = &mut s.connected.agent;
                     a.key = Some(session.key);
                     a.control = Some(session.control.clone());
@@ -431,6 +439,7 @@ impl Shell {
                 id: agent.serial,
                 asked: agent.words.clone().into(),
                 now,
+                pages: agent.pages.clone(),
             }),
             w,
             cx,
@@ -490,6 +499,26 @@ impl Shell {
             }
             Update::Agent(Event::Step(step)) => {
                 let words: SharedString = step.words().into();
+                match step {
+                    Opened(c) => {
+                        if let Some(url) = self.card_url(c) {
+                            self.reading_page(url, Some(true))
+                        }
+                    }
+                    Read(c, _) | Used(c, _) => {
+                        if let Some(url) = self.card_url(c) {
+                            self.reading_page(url, Some(false))
+                        }
+                    }
+                    Refused => {
+                        if let Some(url) =
+                            self.connected.agent.reading.and_then(|c| self.card_url(c))
+                        {
+                            self.reading_page(url, None)
+                        }
+                    }
+                    _ => {}
+                }
                 let a = &mut self.connected.agent;
                 let mark = match step {
                     Opened(c) | Search(c) => {
@@ -554,6 +583,14 @@ impl Shell {
                     core::Fetch::Read(_) => answer::Fate::Read,
                     core::Fetch::Failed => answer::Fate::Failed,
                 };
+                self.reading_page(
+                    url.clone(),
+                    match fate {
+                        answer::Fate::Reading => Some(true),
+                        answer::Fate::Read => Some(false),
+                        answer::Fate::Failed | answer::Fate::Found => None,
+                    },
+                );
                 let list = self.connected.agent.results.entry(search).or_default();
                 match list.iter().position(|(u, _)| *u == url) {
                     Some(i) => list[i].1 = fate,
@@ -569,6 +606,11 @@ impl Shell {
                         w,
                         cx,
                     )
+                } else if let Some(r) = &mut self.running
+                    && r.view.id == self.connected.agent.serial
+                {
+                    r.view.pages = self.connected.agent.pages.clone();
+                    cx.notify();
                 }
             }
             Update::Agent(Event::Learned(_)) => {
@@ -591,15 +633,23 @@ impl Shell {
                 self.stop_before(None, cx);
                 self.clear_waiting(cx);
                 self.connected.agent.reading = None;
+                self.connected.agent.pages.clear();
                 self.restore_agent(w, cx);
                 match result {
                     Ok(p::TaskState::Done) => {
-                        self.set_run(None, w, cx);
+                        let read = self.pages_read();
+                        let what = match read {
+                            0 => "The answer is on the canvas".to_string(),
+                            1 => "An answer from 1 page".to_string(),
+                            n => format!("An answer from {n} pages"),
+                        };
+                        self.agent_now(Now::Done(what.into()), w, cx);
                         self.frame_answer(cx);
                         self.read_answer(true, cx)
                     }
                     Ok(p::TaskState::Waiting) => {
-                        self.agent_now(Now::Stopped("Paused".into()), w, cx)
+                        let what = self.stopped_words();
+                        self.agent_now(Now::Stopped(what.into()), w, cx)
                     }
                     Err(runs::Error::Unknown) => self.agent_now(
                         Now::Failed {
@@ -634,9 +684,15 @@ impl Shell {
         ) {
             return None;
         }
+        Some(Now::Failed {
+            what: format!("Reached its limit. {}.", self.stopped_words()).into(),
+            remedies: vec![answer::Remedy::Continue],
+        })
+    }
+    /// How many pages the run has read.
+    fn pages_read(&self) -> usize {
         let a = &self.connected.agent;
-        let read = a
-            .results
+        a.results
             .values()
             .flatten()
             .filter(|r| r.1 == answer::Fate::Read)
@@ -644,23 +700,57 @@ impl Shell {
             + a.marks
                 .values()
                 .filter(|(st, _)| *st == RunState::Done)
-                .count();
-        let parts = a.document.as_ref().map_or(0, |d| d.answer.blocks().len());
-        let pages = match read {
-            0 => "no pages yet".to_string(),
-            1 => "1 page".to_string(),
-            n => format!("{n} pages"),
+                .count()
+    }
+
+    /// What a stopped run finished and kept, as the field says it after
+    /// its state.
+    fn stopped_words(&self) -> String {
+        let parts = self
+            .connected
+            .agent
+            .document
+            .as_ref()
+            .map_or(0, |d| d.answer.blocks().len());
+        let read = match self.pages_read() {
+            0 => "Nothing read yet".to_string(),
+            1 => "Read 1 page".to_string(),
+            n => format!("Read {n} pages"),
         };
         let kept = match parts {
-            0 => String::new(),
-            1 => ", and the first part of the answer is kept".into(),
-            n => format!(", and {n} parts of the answer are kept"),
+            0 => "nothing written yet".to_string(),
+            1 => "the first part of the answer is kept".to_string(),
+            n => format!("{n} parts of the answer are kept"),
         };
-        Some(Now::Failed {
-            what: format!("Stopped at its limit after reading {pages}{kept}.").into(),
-            remedies: vec![answer::Remedy::Continue],
-        })
+        format!("{read}; {kept}")
     }
+
+    /// The address of a card the run opened.
+    fn card_url(&self, card: p::CardId) -> Option<String> {
+        let local = self.local(card)?;
+        self.board.borrow().faces.get(&local)?.url.clone()
+    }
+
+    /// Notes a page the run opened (`Some(true)`), finished reading
+    /// (`Some(false)`, it keeps its place) or could not read (`None`, it
+    /// leaves the list). The newest page comes first.
+    fn reading_page(&mut self, url: String, reading: Option<bool>) {
+        let pages = &mut self.connected.agent.pages;
+        match reading {
+            Some(true) => {
+                pages.retain(|u| *u != url);
+                pages.insert(0, url);
+                pages.truncate(8);
+            }
+            Some(false) if !pages.contains(&url) => {
+                pages.insert(0, url);
+                pages.truncate(8);
+            }
+            Some(false) => {}
+            None => pages.retain(|u| *u != url),
+        }
+    }
+
     fn clear_waiting(&mut self, cx: &mut Context<Self>) {
         self.connected
             .agent
@@ -1035,12 +1125,12 @@ impl Shell {
             }
             Cancel(id) if *id == a.serial && a.control.is_none() && a.driver.is_some() => {
                 self.connected.agent.cancel_on_start = true;
-                return self.agent_now(Now::Working("Cancelling".into()), w, cx);
+                return self.agent_now(Now::Stopping, w, cx);
             }
             Cancel(id) if *id == a.serial => a.control.as_ref().map(|c| c.stop()),
             Stop(id) if *id == a.serial && a.control.is_none() && a.driver.is_some() => {
                 self.connected.agent.pause_on_start = true;
-                return self.agent_now(Now::Working("Pausing".into()), w, cx);
+                return self.agent_now(Now::Stopping, w, cx);
             }
             Stop(id) if *id == a.serial => a.control.as_ref().map(|c| c.pause()),
             Continue(id) | TryAgain(id) if *id == a.serial => {
@@ -1048,9 +1138,22 @@ impl Shell {
             }
             SetUp => return self.start_agent(a.words.clone(), a.key, w, cx),
             Open(id) => return self.open_card(*id, w, cx),
+            Result => {
+                if self.place != Place::Canvas {
+                    self.go_back(w, cx)
+                }
+                return self.frame_answer(cx);
+            }
             _ => return,
         };
         if !matches!(result, Some(Ok(()))) {
+            // The stop did not reach the run: it still works, and says so.
+            if matches!(i, Stop(_) | Cancel(_))
+                && let Some(r) = &mut self.running
+                && matches!(r.view.now, Now::Stopping)
+            {
+                r.view.now = Now::Working("Still working".into());
+            }
             self.notice("The run could not accept that change", cx)
         }
     }

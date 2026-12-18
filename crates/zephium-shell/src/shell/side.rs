@@ -785,10 +785,13 @@ impl Shell {
         if let Some(run) = &self.running {
             use super::answer::Now;
             let state = match &run.view.now {
+                Now::Starting => AgentState::Starting,
                 Now::Working(_) => AgentState::Working,
+                Now::Stopping => AgentState::Stopping,
                 Now::Stopped(_) => AgentState::Stopped,
                 Now::Failed { .. } => AgentState::Failed,
                 Now::NotSetUp => AgentState::Waiting,
+                Now::Done(_) => AgentState::Done,
             };
             out.push(
                 SideRow::new("run-row", run.view.asked.clone())

@@ -26,16 +26,8 @@ const NARROW: f32 = 880.;
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut moving = false;
-        let unfold = self.field.focused(window, cx) || self.field.run_open;
-        self.unfold
-            .set(if unfold { 1. } else { 0. }, self.look.reduce_motion);
         let now = cx.background_executor().now();
-        for spring in [
-            &mut self.sidebar,
-            &mut self.dock,
-            &mut self.top,
-            &mut self.unfold,
-        ] {
+        for spring in [&mut self.sidebar, &mut self.dock, &mut self.top] {
             moving |= spring.step(now);
         }
         if moving {
@@ -589,8 +581,8 @@ impl Shell {
             .unwrap_or_default()
             .into();
         // It ends before the field begins, however long the name.
-        let rest = (self.size.0 - 440.).clamp(280., 520.);
-        let room = ((self.size.0 - rest) / 2. - 16. - lead - 12.).max(96.);
+        let field = self.field_width(self.size.0);
+        let room = ((self.size.0 - field) / 2. - 16. - lead - 12.).max(96.);
         Some(
             div()
                 .absolute()
