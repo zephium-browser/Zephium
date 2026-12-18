@@ -92,6 +92,8 @@ macro_rules! key {
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub mod check;
+#[cfg(feature = "measure")]
+pub mod measure;
 
 /// The window's keys. Pages on macOS hand these to the shell first.
 pub fn bind_keys(cx: &mut gpui::App) {

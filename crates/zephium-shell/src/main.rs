@@ -44,6 +44,8 @@ fn main() -> Result<()> {
         }
         zephium_engine::use_rule_helper();
     }
+    #[cfg(feature = "measure")]
+    println!("MEASURE main");
     anyhow::ensure!(
         cfg!(debug_assertions) || !std::env::args_os().any(|a| a == "--agent-replay"),
         "debug build required"
@@ -60,7 +62,9 @@ fn main() -> Result<()> {
     let _guard = runtime.enter();
     let advisories =
         host::platform::enforce_runtime_security_floor().map_err(anyhow::Error::msg)?;
+    let measuring = cfg!(feature = "measure") && std::env::args_os().any(|a| a == "--measure");
     let temporary = checking
+        || measuring
         || std::env::args_os()
             .skip(1)
             .any(|arg| arg == "--temporary" || (cfg!(debug_assertions) && arg == "--agent-replay"));
@@ -74,10 +78,16 @@ fn main() -> Result<()> {
             }
         })
         .await??;
+        #[cfg(feature = "measure")]
+        println!("MEASURE directory");
         let profile = Profile::prepare_for_shell(dir).await?;
+        #[cfg(feature = "measure")]
+        println!("MEASURE profile");
         let (product, writer) = Product::connect(&profile)
             .await
             .map_err(|_| anyhow::anyhow!("workspace unavailable"))?;
+        #[cfg(feature = "measure")]
+        println!("MEASURE product");
         Ok::<_, anyhow::Error>(Startup {
             profile,
             temp,
@@ -89,6 +99,8 @@ fn main() -> Result<()> {
     gpui_platform::application()
         .with_assets(zephium_ui::Assets)
         .run(move |cx| {
+            #[cfg(feature = "measure")]
+            println!("MEASURE launched");
             gpui_component::init(cx);
             let appearance = appearance(cx.window_appearance());
             zephium_ui::theme::install(appearance, cx);
@@ -117,6 +129,11 @@ fn main() -> Result<()> {
                 };
                 let open = cx.open_window(options, move |window, cx| {
                     window.set_window_title("Zephium");
+                    #[cfg(feature = "measure")]
+                    window.on_next_frame(|window, _| {
+                        window.on_next_frame(|_, _| println!("MEASURE frame"));
+                        window.refresh();
+                    });
                     let app = cx.new(|cx| match App::new(start, advisories, window, cx) {
                         Ok(app) => app,
                         Err(_) => {
@@ -187,6 +204,8 @@ struct App {
     session: Option<Session>,
     #[cfg(debug_assertions)]
     replay: Option<Task<()>>,
+    #[cfg(feature = "measure")]
+    measure: Option<Task<()>>,
     _visibility: Subscription,
     _activation: Subscription,
     closing: Option<Task<()>>,
@@ -303,6 +322,8 @@ impl App {
             }),
             #[cfg(debug_assertions)]
             replay: None,
+            #[cfg(feature = "measure")]
+            measure: None,
             _visibility: visibility,
             _activation: activation,
             closing: None,
@@ -380,6 +401,20 @@ impl App {
         }));
     }
 
+    #[cfg(feature = "measure")]
+    fn measure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.measure.is_some() || !std::env::args_os().any(|a| a == "--measure") {
+            return;
+        }
+        let shell = self.shell.downgrade();
+        self.measure = Some(cx.spawn_in(window, async move |this, cx| {
+            if zephium_shell::measure::run(shell, cx).await.is_err() {
+                println!("MEASURE failed");
+            }
+            let _ = this.update(cx, |this, cx| this.close(cx));
+        }));
+    }
+
     fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         if self.session.is_none() {
             return;
@@ -436,6 +471,8 @@ impl App {
                 if ready {
                     self.shell.update(cx, |s, cx| s.work_ready(window, cx));
                     window.refresh();
+                    #[cfg(feature = "measure")]
+                    self.measure(window, cx);
                     #[cfg(debug_assertions)]
                     self.try_replay(window, cx);
                 } else {
