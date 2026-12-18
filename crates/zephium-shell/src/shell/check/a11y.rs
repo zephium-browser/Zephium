@@ -71,7 +71,9 @@ impl Tree {
         }
         if role == "TabList" {
             if !selected_tab {
-                audit.problems.push(format!("No selected tab in {role} {id}"));
+                audit
+                    .problems
+                    .push(format!("No selected tab in {role} {id}"));
             }
             selected_tab = false;
         }
