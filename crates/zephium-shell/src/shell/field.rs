@@ -621,15 +621,25 @@ impl Shell {
                 super::answer::Now::Working(what) => Some((r.view.id, what.clone())),
                 _ => None,
             });
+        // A run that stopped to ask the person holds still and turns warm.
+        let waiting = working.is_some() && !self.asking.is_empty();
         // One clock for everything that lives while an agent works.
-        let beat = if working.is_some() && !look.reduce_motion && window.is_window_active() {
-            Some(self.started.elapsed().as_secs_f32())
-        } else {
-            None
-        };
+        let beat =
+            if working.is_some() && !waiting && !look.reduce_motion && window.is_window_active() {
+                Some(self.started.elapsed().as_secs_f32())
+            } else {
+                None
+            };
 
         // Width: compact at rest, wider open, never under the window's buttons.
-        let tools = if over_page { 300. } else { 112. };
+        // Room for the page tools, or for the corner that stands in for a
+        // hidden sidebar.
+        let corner = if self.sidebar.target() < 0.5 {
+            220.
+        } else {
+            112.
+        };
+        let tools = if over_page { 300. } else { corner };
         let rest_w = (w - tools * 2.).clamp(280., if over_page { 560. } else { 520. });
         let open_w = (w - 64.).clamp(280., 680.);
         let width = lerp(rest_w, open_w, u).round();
@@ -684,7 +694,7 @@ impl Shell {
                 } else if let Some((id, what)) = working.clone() {
                     let open = self.field.run_open;
                     el.cursor_pointer()
-                        .child(working_mark(&look, beat))
+                        .child(working_mark(&look, beat, waiting))
                         .child(
                             div()
                                 .flex_1()
@@ -1265,7 +1275,8 @@ impl Shell {
         // An empty workspace says where you are and offers a start, in the
         // middle of the canvas; it fades when the first card arrives, and
         // steps back while the field is open over it.
-        let leaving = (1. - self.dock.value().clamp(0., 1.)) * (1. - 0.75 * u);
+        let open = ((self.field_h.value() - FIELD_H) / 80.).clamp(0., 1.);
+        let leaving = (1. - self.dock.value().clamp(0., 1.)) * (1. - 0.75 * open);
         if leaving > 0.01 && !over_page {
             layer = layer.child(self.welcome(w, h, leaving, empty, cx));
         }
@@ -1819,8 +1830,27 @@ fn row_tile(glyph: Glyph, kind: Tile, look: &zephium_ui::Look) -> AnyElement {
 
 /// An agent at work, as one mark: a point of the living colour inside a
 /// ring that breathes. Still under reduced motion.
-fn working_mark(look: &zephium_ui::Look, beat: Option<f32>) -> AnyElement {
+fn working_mark(look: &zephium_ui::Look, beat: Option<f32>, waiting: bool) -> AnyElement {
     let p = look.palette;
+    if waiting {
+        return div()
+            .flex_none()
+            .size(px(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .size(px(16.))
+                    .rounded_full()
+                    .bg(p.warning_soft)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(8.)).rounded_full().bg(p.warning)),
+            )
+            .into_any_element();
+    }
     let t = beat.map_or(0.5, |t| (t * std::f32::consts::TAU / 1.8).sin() * 0.5 + 0.5);
     div()
         .flex_none()

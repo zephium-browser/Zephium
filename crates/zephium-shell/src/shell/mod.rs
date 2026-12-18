@@ -945,7 +945,7 @@ impl Shell {
         let tray = paint::mix(
             p.ground,
             p.ink,
-            if self.look.is_dark() { 0.07 } else { 0.06 },
+            if self.look.is_dark() { 0.035 } else { 0.055 },
         );
         let mut shapes = Vec::new();
         for (g, cards) in canvas.outline() {
@@ -954,7 +954,8 @@ impl Shell {
             }
             // A group is named after what started it: the card that
             // opened the others, or the site they share. Never an address.
-            let name: gpui::SharedString = if g.name.trim().is_empty() {
+            let unnamed = g.name.trim().is_empty() || g.name == "Group";
+            let name: gpui::SharedString = if unnamed {
                 group_name(g.id, &cards, &self.board.borrow()).into()
             } else {
                 g.name.clone().into()

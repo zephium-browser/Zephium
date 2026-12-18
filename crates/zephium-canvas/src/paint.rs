@@ -221,7 +221,7 @@ impl Canvas {
                     if let Some((text, color)) = &shape.label
                         && r.size.x > 120.
                     {
-                        label(text, color, r, window, cx);
+                        label(text, color, r, self.camera.zoom(), window, cx);
                     }
                 }
             }
@@ -397,12 +397,15 @@ fn label(
     text: &gpui::SharedString,
     color: &Hsla,
     r: Rect,
+    zoom: f32,
     window: &mut Window,
     cx: &mut gpui::App,
 ) {
     let mut f = window.text_style().font();
     f.weight = gpui::FontWeight::SEMIBOLD;
-    let size = px(13.5);
+    // The name keeps to the room between groups as the view draws back.
+    let k = zoom.clamp(0.55, 1.);
+    let size = px(13.5 * k.sqrt());
     let runs = [gpui::TextRun {
         len: text.len(),
         font: f.clone(),
@@ -416,6 +419,6 @@ fn label(
     let (cut, runs) =
         wrapper.truncate_line(text.clone(), room, "…", &runs, gpui::TruncateFrom::End);
     let shaped = window.text_system().shape_line(cut, size, &runs, None);
-    let at = gpui::point(px(r.origin.x + 10.), px(r.origin.y - 27.));
+    let at = gpui::point(px(r.origin.x + 10.), px(r.origin.y - 8. - 19. * k));
     let _ = shaped.paint(at, px(16.), gpui::TextAlign::Left, None, window, cx);
 }
