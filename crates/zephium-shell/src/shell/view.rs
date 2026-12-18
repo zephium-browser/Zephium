@@ -101,14 +101,7 @@ impl Render for Shell {
                 overlays.push(b);
                 el
             });
-        let run = (self.place == Place::Canvas)
-            .then(|| self.render_run(cw, ch, cx))
-            .flatten()
-            .map(|(el, b)| {
-                overlays.push(b);
-                el
-            });
-        let stop = self.render_stop(cw, ch, cx).map(|(el, b)| {
+        let stop = self.render_stop(cw, cx).map(|(el, b)| {
             overlays.push(b);
             el
         });
@@ -229,14 +222,13 @@ impl Render for Shell {
             )
             .children(top)
             .children(corner)
+            .children(stop)
             .children(field)
             .children(caption)
             .children(switcher)
             .children(question)
             .children(grab)
             .children(recorder)
-            .children(run)
-            .children(stop)
             .children(review)
             .children(panel)
             .children(downloads)

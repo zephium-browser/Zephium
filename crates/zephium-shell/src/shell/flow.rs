@@ -1893,21 +1893,21 @@ impl Shell {
         );
     }
 
-    /// The stop before a step that changes something, above the field.
+    /// The stop before a step that changes something, hanging from the
+    /// field that says the run waits for it.
     pub(super) fn render_stop(
         &mut self,
         cw: f32,
-        ch: f32,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
         let serial = self.flow.serial;
         let s = self.flow.stop.clone()?;
         let look = self.look;
         let p = look.palette;
-        let w = (cw - 48.).min(500.);
+        let w = (cw - 48.).min(520.);
         let x = (cw - w) / 2.;
-        let h = if s.target.is_some() { 236. } else { 180. };
-        let y = ch - h - 96.;
+        let h = if s.target.is_some() { 236. } else { 184. };
+        let y = super::field::FIELD_H + 10.;
         let shell = cx.entity().downgrade();
         let intent = move |i: FlowIntent| {
             let shell = shell.clone();
@@ -1932,7 +1932,7 @@ impl Shell {
             .left(px(x))
             .top(px(y))
             .w(px(w))
-            .rounded(px(18.))
+            .rounded(radius::PANEL)
             .occlude()
             .p(space::S7)
             .flex()
@@ -1965,7 +1965,12 @@ impl Shell {
                                     .text_step(text::SMALL)
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.ink_faint)
-                                    .child(format!("{} · waits for you on {}", s.command, s.site)),
+                                    .child(if s.command.is_empty() {
+                                        // The field above already says it waits.
+                                        s.site.to_string()
+                                    } else {
+                                        format!("{} · waits for you on {}", s.command, s.site)
+                                    }),
                             )
                             .child(
                                 div()

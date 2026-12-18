@@ -18,6 +18,7 @@ mod paint;
 pub mod places;
 pub mod search;
 mod side;
+mod status;
 mod view;
 
 use std::cell::RefCell;
@@ -1038,7 +1039,7 @@ impl Shell {
         let view = Rect::new(x, 0., (vw - x).max(1.), vh.max(1.));
         // Clear of the field hanging from the top edge.
         let top = field::FIELD_H + 24.;
-        let bottom = if self.running.is_some() { 92. } else { 28. };
+        let bottom = 28.;
         let free = Rect::new(
             x + 32.,
             top,

@@ -40,7 +40,7 @@ impl<H: Capture> Check<'_, H> {
     }
     fn run_button(&mut self, make: impl FnOnce(u64) -> RunIntent) -> Result<()> {
         self.update(|s, w, cx| {
-            let id = s.running.as_ref().context("missing bar")?.view.id;
+            let id = s.running.as_ref().context("missing run")?.view.id;
             s.run_intent(make(id), w, cx);
             Ok(())
         })?
@@ -84,29 +84,30 @@ impl<H: Capture> Check<'_, H> {
         self.fresh().await?;
         let words = "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?";
         let agent = |p: &Pick| matches!(p, Pick::Agent(_));
-        self.submit(words, agent)?;
-        ensure!(
-            self.wait("not set up", |s| matches!(
-                s.running.as_ref().map(|r| &r.view.now),
-                Some(Now::NotSetUp)
-            ))
-            .await?
-        );
-        self.picture("11-setup", None).await?;
-        self.run_button(RunIntent::Dismiss)?;
+        if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_none() {
+            self.submit(words, agent)?;
+            ensure!(
+                self.wait("not set up", |s| matches!(
+                    s.running.as_ref().map(|r| &r.view.now),
+                    Some(Now::NotSetUp)
+                ))
+                .await?
+            );
+            self.picture("11-setup", None).await?;
+            self.run_button(RunIntent::Dismiss)?;
+        }
         let script = Scripted::local(port).ok().context("local script")?;
         self.update(|s, _, _| s.connected.agent.script = Some(script.clone()))?;
         self.submit(words, agent)?;
-        let target = self.url.trim_end_matches('/').to_owned();
+        // The sheet names the site, never its address.
+        let site = media::site_name(&self.url).context("check site")?;
         for (calls, choice) in [(2, FlowIntent::DoItMyself), (5, FlowIntent::AllowOnce)] {
             ensure!(
                 self.wait("host permission", |s| script.calls() == calls
-                    && s.flow
-                        .stop
-                        .as_ref()
-                        .is_some_and(|q| q.target.as_deref() == Some(target.as_str())
-                            && q.kind == flow::Consequence::Irreversible
-                            && q.step.contains("Compare body")))
+                    && s.flow.stop.as_ref().is_some_and(|q| q.site.as_ref() == site
+                        && q.target.is_none()
+                        && q.kind == flow::Consequence::Irreversible
+                        && q.step.contains("Compare body")))
                     .await?
             );
             if calls == 2 {
@@ -128,6 +129,7 @@ impl<H: Capture> Check<'_, H> {
             ))
             .await?
         );
+        self.picture("23-field-paused", None).await?;
         self.run_button(RunIntent::Continue)?;
         ensure!(
             self.wait("answer complete", |s| {
@@ -210,6 +212,159 @@ impl<H: Capture> Check<'_, H> {
                 && log.contains(&Activity::Adjusted(2)),
         );
         Ok(())
+    }
+    /// A real question through the local service, pictured at every stage.
+    /// `n` numbers the pictures; the second question follows the first.
+    pub(super) async fn live_agent(&mut self, words: &str, n: u8) -> Result<()> {
+        self.fresh().await?;
+        let name = |i: u8, what: &str| format!("{}-{what}", n + i);
+        self.update(|s, w, cx| {
+            s.connected.agent.script = None;
+            s.new_field(w, cx);
+            s.type_in_field(words, w, cx);
+            s.field.highlight = s
+                .field
+                .rows
+                .iter()
+                .position(|r| matches!(&r.pick,Pick::Agent(q) if q==words))
+                .context("missing agent choice")?;
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.picture(&name(0, "question"), None).await?;
+        self.update(Shell::accept_field)?;
+        let started = Instant::now();
+        let mut plan = false;
+        let mut page = false;
+        let mut read = false;
+        let mut found = false;
+        loop {
+            let (planned, reading, finished, partial, done, ended) = self.update(|s, _, _| {
+                let a = &s.connected.agent;
+                let board = s.board.borrow();
+                let marked = |state| {
+                    s.cards().iter().any(|c| {
+                        matches!(c.kind, CardKind::Page(_))
+                            && board
+                                .runs
+                                .get(&c.id)
+                                .is_some_and(|(mark, _)| *mark == state)
+                            && (state == flow::RunState::Working
+                                || s.pages.borrow().presented(c.id))
+                    })
+                };
+                (
+                    !a.plan.is_empty(),
+                    marked(flow::RunState::Working),
+                    marked(flow::RunState::Done),
+                    a.document.as_ref().is_some_and(|d| {
+                        d.answer
+                            .blocks()
+                            .iter()
+                            .any(|b| matches!(b.part, crate::pages::runs::Part::Text { .. }))
+                    }),
+                    a.done && a.load.is_none() && a.document.is_some(),
+                    a.driver.is_none() && !a.done,
+                )
+            })?;
+            if planned && !plan {
+                println!("STEP {n} plan {}", started.elapsed().as_millis());
+                self.picture(&name(1, "plan"), None).await?;
+                plan = true;
+            } else if reading && !page {
+                println!("STEP {n} reading {}", started.elapsed().as_millis());
+                self.picture(&name(2, "reading"), None).await?;
+                page = true;
+            } else if finished && !read {
+                println!("STEP {n} read {}", started.elapsed().as_millis());
+                self.picture(&name(2, "read"), None).await?;
+                read = true;
+            } else if partial && !found && !done {
+                println!("STEP {n} finding {}", started.elapsed().as_millis());
+                self.picture(&name(3, "finding"), None).await?;
+                found = true;
+            } else if done {
+                println!("STEP {n} answer {}", started.elapsed().as_millis());
+                break;
+            }
+            if ended || started.elapsed() > Duration::from_secs(280) {
+                self.picture(&name(5, "interrupted"), None).await?;
+                let history = self.update(|s, _, _| Some((s.runs()?, s.connected.agent.key?)))?;
+                if let Some((runs, key)) = history
+                    && let Ok(log) = runs.history(key).await
+                {
+                    for step in log {
+                        println!("HISTORY {}", step.words());
+                    }
+                }
+                anyhow::bail!("run ended");
+            }
+            self.pause(80).await;
+        }
+        self.picture(&name(4, "answer"), None).await?;
+        let (block, value, first) = self
+            .update(|s, _, _| {
+                let d = s.connected.agent.document.as_ref()?;
+                let (first, price) = d.outputs.values().find_map(|v| match v {
+                    Output::Comparison {
+                        recommended: Some(id),
+                        rows,
+                    } if rows.len() >= 2
+                        && rows.iter().all(|r| {
+                            usize::from(r.name.source)
+                                .checked_sub(1)
+                                .and_then(|index| d.sources.get(index))
+                                .is_some_and(|src| {
+                                    src.page.is_some() && s.local(src.card).is_some()
+                                })
+                        }) =>
+                    {
+                        let price = rows
+                            .iter()
+                            .find(|r| r.name.source == *id)
+                            .and_then(|r| r.values.get(1))
+                            .and_then(|v| {
+                                v.text
+                                    .trim_start_matches('$')
+                                    .split('.')
+                                    .next()?
+                                    .replace(',', "")
+                                    .parse::<i64>()
+                                    .ok()
+                            });
+                        Some((*id, price))
+                    }
+                    _ => None,
+                })?;
+                d.outputs.iter().find_map(|(&id, v)| match v {
+                    // A lower budget than the top pick, or the other priority.
+                    Output::Control(n) => Some((
+                        id,
+                        price.map_or(if *n == 0 { 1 } else { 0 }, |p| p - 1),
+                        first,
+                    )),
+                    _ => None,
+                })
+            })?
+            .context("missing comparison")?;
+        ensure!(record("live agent", plan && page && read && found));
+        self.update(|s, _, cx| {
+            s.answer_layer
+                .update(cx, |l, cx| l.set_control(block, value, cx))
+        })?;
+        ensure!(
+            self.wait("live adjustment", |s| {
+                let a = &s.connected.agent;
+                a.edit.is_none()
+                    && a.load.is_none()
+                    && a.document.as_ref().is_some_and(|d| {
+                        d.outputs.values().any(|v| {
+                            matches!(v, Output::Comparison { recommended, .. } if *recommended != Some(first))
+                        })
+                    })
+            })
+            .await?
+        );
+        self.picture(&name(5, "adjusted"), None).await
     }
     pub(super) async fn workflow(&mut self) -> Result<()> {
         self.fresh().await?;

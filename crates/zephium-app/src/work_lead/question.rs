@@ -122,7 +122,8 @@ mod tests {
         assert!(only_asks(&asks));
         let asks = json!({"headline":"When do you travel?","text":"Which dates, and what budget?"});
         assert!(only_asks(&asks));
-        let answer = json!({"headline":"6 nights in Lisbon?","text":"Flights from €120. Want me to book?"});
+        let answer =
+            json!({"headline":"6 nights in Lisbon?","text":"Flights from €120. Want me to book?"});
         assert!(!only_asks(&answer));
         let with_points = json!({"headline":"Which one?","text":"Which?","points":["A: 8 USD"]});
         assert!(!only_asks(&with_points));

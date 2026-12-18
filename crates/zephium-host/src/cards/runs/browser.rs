@@ -111,8 +111,10 @@ impl Host {
     async fn page(&self, key: Key, mode: ReadMode, s: Selection, url: String) -> Result<Reading> {
         let url = page_url(&url);
         let visible = &self.runs.visible;
-        let current = || visible.page(key.scope(), s.card, s.changed);
+        let revision = (mode == ReadMode::Workspace).then_some(s.changed);
+        let current = || visible.page(key.scope(), s.card, revision);
         let started = Instant::now();
+        let mut asked = None::<Instant>;
         let page = loop {
             self.runs.check(key)?;
             if self
@@ -131,6 +133,11 @@ impl Host {
                 {
                     break page;
                 }
+            }
+            // Ask again if the person looked elsewhere meanwhile.
+            if current().is_none() && asked.is_none_or(|t| t.elapsed() > Duration::from_secs(4)) {
+                let _ = self.events.try_send(Update::Show(s.card));
+                asked = Some(Instant::now());
             }
             if started.elapsed() > Duration::from_secs(25) {
                 return Err(Error::Unavailable);
@@ -157,6 +164,23 @@ impl Host {
         if !valid() {
             return Err(Error::Stale);
         }
+        // A page the run opened may have retitled itself while it loaded;
+        // what it offers belongs to the card as it is now read, which is the
+        // revision the run records for this source.
+        let changed = match mode {
+            ReadMode::Public => {
+                let View::Card(Some(item)) = self
+                    .runs
+                    .product
+                    .read(key.scope(), Query::Card(s.card))
+                    .await?
+                else {
+                    return Err(Error::Missing);
+                };
+                item.changed
+            }
+            ReadMode::Workspace => s.changed,
+        };
         let mut text = String::new();
         let mut offers = vec![];
         let mut actions = vec![];
@@ -192,7 +216,7 @@ impl Host {
             offers.push(Offer {
                 key,
                 card: s.card,
-                changed: s.changed,
+                changed,
                 page,
                 url: url.clone(),
                 token,
@@ -256,7 +280,7 @@ impl Host {
             !*cancel.borrow()
                 && cancel.has_changed().is_ok()
                 && o.issued.elapsed() < Duration::from_secs(120)
-                && visible.page(key.scope(), card, changed) == Some(page)
+                && visible.page(key.scope(), card, Some(changed)) == Some(page)
                 && page_reader::matches_document(page.item, page.epoch, &o.url)
         };
         if !valid() || !self.untouched(page).await || !valid() || !read.guard_action(valid) {
@@ -353,6 +377,9 @@ fn board(b: &p::ResultBoard) -> String {
 }
 
 impl w::Host for Host {
+    fn responding(&self) {
+        let _ = self.events.try_send(Update::Responding);
+    }
     async fn read(&self, key: Key, mode: ReadMode, s: Selection) -> Result<Reading> {
         self.offers.lock().map_err(|_| Error::Unavailable)?.clear();
         let item = self.card(key, s.card, s.changed).await?;
@@ -372,17 +399,26 @@ impl w::Host for Host {
                     Some(body) => zephium_search::Subject::restore(&query, &body)
                         .map_err(|_| Error::Invalid)?,
                     None if mode == ReadMode::Public => {
-                        let subject = self
-                            .runs
-                            .search
-                            .results(
-                                zephium_search::Request::new(
-                                    query,
-                                    zephium_search::Mode::Everything,
-                                ),
-                                |_| {},
-                            )
-                            .await
+                        use zephium_search::{Access, ConfiguredServer, Mode, Request, Source};
+                        let mut request = Request::new(query, Mode::Everything);
+                        request.parts = vec![zephium_search::Kind::Web];
+                        let mut count = 0;
+                        let mut update = |subject: &zephium_search::Subject| {
+                            let hits = subject.hits().len();
+                            if hits > count {
+                                count = hits;
+                                let _ = self.events.try_send(Update::Found(s.card, hits));
+                            }
+                        };
+                        let subject =
+                            if let Some(local) = model::development(self.runs.partition) {
+                                ConfiguredServer::new(local)
+                                    .map_err(|_| Error::Invalid)?
+                                    .search(request, Access::Ordinary, &mut update)
+                                    .await
+                            } else {
+                                self.runs.search.results(request, &mut update).await
+                            }
                             .map_err(|_| Error::Unavailable)?;
                         self.runs.check(key)?;
                         let archive = subject.archive(s.card).map_err(|_| Error::Invalid)?;
@@ -400,7 +436,14 @@ impl w::Host for Host {
                     if !safe(&i.title) || !page_reader::public_target(i.url.as_str()) {
                         continue;
                     }
-                    let line = format!("{} {}\n", i.title, i.url);
+                    let mut line = format!("{} {}", i.title, i.url);
+                    // The snippet lets the model pick pages worth opening.
+                    if let Some(snippet) = i.text.as_deref().filter(|t| safe(t)) {
+                        let snippet = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
+                        line.push_str(" | ");
+                        line.push_str(&truncate(&snippet, 280).0);
+                    }
+                    line.push('\n');
                     if text.len() + line.len() > MAX_CONTEXT_ITEM_BYTES {
                         break;
                     }
@@ -551,7 +594,7 @@ impl p::connected::CardReader for Reader {
                     return Err(Missing);
                 };
                 let url = page_url(&url);
-                let current = || runs.visible.page(scope, card, changed);
+                let current = || runs.visible.page(scope, card, Some(changed));
                 let page = current().ok_or(Conflict)?;
                 let valid = || {
                     current() == Some(page)

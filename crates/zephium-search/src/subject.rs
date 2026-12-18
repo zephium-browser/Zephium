@@ -166,6 +166,35 @@ impl Subject {
     pub fn cost(&self) -> Option<&serde_json::Value> {
         self.cost.as_ref()
     }
+    pub fn charge(&self) -> Option<String> {
+        let cost = self.cost()?;
+        if cost.get("usage")?.as_str()? == "pending" {
+            return Some("Cost pending".into());
+        }
+        let amount = cost.get("charged")?.as_str()?.parse::<u64>().ok()?;
+        if amount == 0 {
+            return Some("No charge".into());
+        }
+        let units = cost.get("credit_units")?.as_str()?.parse::<u64>().ok()?;
+        if units == 0 || 10_u64.pow(units.ilog10()) != units {
+            return None;
+        }
+        let whole = amount / units;
+        let fraction = format!(
+            "{:0width$}",
+            amount % units,
+            width = units.ilog10() as usize
+        );
+        let fraction = fraction.trim_end_matches('0');
+        Some(if amount == units {
+            "1 credit".into()
+        } else if fraction.is_empty() {
+            format!("{whole} credits")
+        } else {
+            format!("{whole}.{fraction} credits")
+        })
+    }
+
     pub fn folded(&self) -> bool {
         self.folded
     }
@@ -215,13 +244,16 @@ impl Subject {
                     .page_match(),
             );
             let story = story(item).map(|s| (family, s));
-            let slot = self
-                .index
-                .pages
-                .get(&key)
-                .or_else(|| story.as_ref().and_then(|s| self.index.stories.get(s)))
-                .copied()
-                .unwrap_or(self.hits.len());
+            let slot = if family == Kind::Person {
+                self.hits.len()
+            } else {
+                self.index
+                    .pages
+                    .get(&key)
+                    .or_else(|| story.as_ref().and_then(|s| self.index.stories.get(s)))
+                    .copied()
+                    .unwrap_or(self.hits.len())
+            };
             self.index.pages.insert(key, slot);
             if let Some(s) = story {
                 self.index.stories.insert(s, slot);
@@ -336,6 +368,26 @@ impl Subject {
         })
     }
 
+    /// Keep a link to the original raster without persisting session pixels.
+    pub fn image_link(&self, search: CardId, id: &str, bounds: Bounds) -> Result<Intent> {
+        let hit = self.find(id).ok_or(Error::Invalid)?;
+        let item = &hit.first.item;
+        if item.kind != Kind::Image || item.id != id {
+            return Err(Error::Invalid);
+        }
+        let picture = item.picture.as_ref().ok_or(Error::Invalid)?;
+        Ok(Intent::Open {
+            content: Open::Batch(vec![(
+                Open::Page {
+                    url: picture.url.to_string(),
+                    title: item.title.clone(),
+                },
+                Some(bounds),
+            )]),
+            origin: Origin::Search(search),
+        })
+    }
+
     pub fn compare<'a>(&'a self, ids: &[&str]) -> Result<Vec<Row<'a>>> {
         if ids.len() < 2 || ids.len() > self.hits.len() {
             return Err(Error::Invalid);
@@ -383,6 +435,7 @@ impl Subject {
         let body = serde_json::to_string(&Archive {
             v: 2,
             mode: self.request.mode,
+            pictures: self.request.parts == [Kind::Image],
             records,
         })
         .map_err(|_| Error::Invalid)?;
@@ -434,6 +487,9 @@ impl Subject {
             });
         }
         subject.append(records)?;
+        if saved.pictures {
+            subject.request.parts = vec![Kind::Image];
+        }
         subject.fold(true);
         Ok(subject)
     }
@@ -453,6 +509,8 @@ pub struct Cell<'a> {
 struct Archive {
     v: u8,
     mode: Mode,
+    #[serde(default)]
+    pictures: bool,
     records: Vec<Saved>,
 }
 #[derive(Serialize, Deserialize)]

@@ -481,10 +481,8 @@ mod tests {
 
     #[test]
     fn stays_open_on_each_sites_own_results_for_the_dates() {
-        let week = search(
-            json!({"place": "Boston, MA", "checkin": "2030-04-09",
-            "checkout": "2030-04-16", "adults": 1}),
-        );
+        let week = search(json!({"place": "Boston, MA", "checkin": "2030-04-09",
+            "checkout": "2030-04-16", "adults": 1}));
         assert_eq!(
             pages(&week, Some("booking.com"))[1],
             (
@@ -493,10 +491,8 @@ mod tests {
             )
         );
         assert_eq!(pages(&week, Some("booking.com"))[0].0, "Booking.com");
-        let month = search(
-            json!({"place": "Boston, MA", "checkin": "2030-04-01",
-            "checkout": "2030-05-01", "adults": 1, "currency": "usd"}),
-        );
+        let month = search(json!({"place": "Boston, MA", "checkin": "2030-04-01",
+            "checkout": "2030-05-01", "adults": 1, "currency": "usd"}));
         assert_eq!(
             pages(&month, Some("www.airbnb.com"))[0].1,
             "https://www.airbnb.com/s/Boston--MA/homes?date_picker_type=monthly_stay&monthly_start_date=2030-04-01&monthly_length=1&monthly_end_date=2030-05-01&adults=1&currency=USD"

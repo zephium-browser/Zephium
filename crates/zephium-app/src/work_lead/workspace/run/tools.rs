@@ -8,20 +8,27 @@ use zephium_core::{
     },
 };
 
+const MAX_SEARCHES: usize = 3;
+const MAX_PAGES_PER_SITE: usize = 3;
+
+/// The same document, whatever the scheme, a leading www, a closing slash
+/// or a fragment say.
+fn same_page(a: &url::Url, b: &url::Url) -> bool {
+    let key = |u: &url::Url| {
+        (
+            u.host_str()
+                .map(|h| h.trim_start_matches("www.").to_owned()),
+            u.path().trim_end_matches('/').to_owned(),
+            u.query().map(str::to_owned),
+        )
+    };
+    key(a) == key(b)
+}
+
 impl<H: Host + Checkpoints> Run<H> {
-    pub(super) async fn read(&mut self, s: Selection) -> Result<()> {
+    pub(super) async fn read(&mut self, mut s: Selection) -> Result<()> {
         let key = self.key();
         let item = card(&self.product, key.scope(), s.card).await?;
-        require(self.state.admits(s.card) && item.changed == s.changed)?;
-        if let Some(selected) = self
-            .state
-            .request
-            .selected
-            .iter()
-            .find(|x| x.card == s.card)
-        {
-            require(selected.quote == s.quote && selected.changed == s.changed)?;
-        }
         let mode = if self
             .state
             .record
@@ -32,6 +39,22 @@ impl<H: Host + Checkpoints> Run<H> {
         } else {
             ReadMode::Workspace
         };
+        // A page this run opened changes as it loads and as its neighbours
+        // are placed; what it is stays the same. The person's own cards are
+        // read only at the revision they chose.
+        if mode == ReadMode::Public {
+            s.changed = item.changed;
+        }
+        require(self.state.admits(s.card) && item.changed == s.changed)?;
+        if let Some(selected) = self
+            .state
+            .request
+            .selected
+            .iter()
+            .find(|x| x.card == s.card)
+        {
+            require(selected.quote == s.quote && selected.changed == s.changed)?;
+        }
         let result = tokio::select! {
             biased;
             cmd=self.recv.recv()=>return self.command(cmd.ok_or(Error::Stale)?).await,
@@ -63,7 +86,14 @@ impl<H: Host + Checkpoints> Run<H> {
         } else {
             None
         };
-        require(card(&self.product, key.scope(), s.card).await?.changed == s.changed)?;
+        let after = card(&self.product, key.scope(), s.card).await?;
+        require(
+            after.kind == item.kind && (after.changed == s.changed || mode == ReadMode::Public),
+        )?;
+        let item = Card {
+            changed: after.changed,
+            ..item
+        };
         require(
             reading.actions.len() <= 16
                 && (reading.actions.is_empty() || page.is_some())
@@ -72,7 +102,15 @@ impl<H: Host + Checkpoints> Run<H> {
         let detail = reading
             .detail
             .filter(|d| page.is_some() && d.valid(&self.state.request.words));
-        let source = self.evidence(item, reading.text, page, detail)?;
+        let source = match self.evidence(item, reading.text, page, detail) {
+            // A full evidence budget ends reading, not the run: the model
+            // sees no room left and answers from what it has.
+            Err(Error::Capacity) => {
+                self.log(Activity::Refused);
+                return Ok(());
+            }
+            other => other?,
+        };
         self.actions = reading
             .actions
             .into_iter()
@@ -81,7 +119,7 @@ impl<H: Host + Checkpoints> Run<H> {
         Ok(())
     }
 
-    fn evidence(
+    pub(super) fn evidence(
         &mut self,
         item: Card,
         text: String,
@@ -103,8 +141,8 @@ impl<H: Host + Checkpoints> Run<H> {
             .filter(|s| selected(s.card))
             .map(|s| s.text.len())
             .sum::<usize>();
-        if self.state.sources.len() >= 32
-            || bytes + text.len() > 96 * 1024
+        if self.state.sources.len() >= MAX_SOURCES
+            || bytes + text.len() > MAX_EVIDENCE
             || (selected(item.id) && selected_bytes + text.len() > MAX_CONTEXT_TOTAL_BYTES)
         {
             return Err(Error::Capacity);
@@ -271,6 +309,15 @@ impl<H: Host + Checkpoints> Run<H> {
     pub(super) async fn execute(&mut self, tool: Tool) -> Result<()> {
         let key = self.key();
         match tool {
+            Tool::Plan { steps } => {
+                require(
+                    (2..=5).contains(&steps.len())
+                        && steps.iter().all(|s| safe(s, 80))
+                        && self.state.plan.is_empty(),
+                )?;
+                self.state.plan = steps.clone();
+                self.events.push(Event::Plan(steps));
+            }
             Tool::WebFetch { url, parent } => {
                 require(
                     safe(&url, 4096)
@@ -308,6 +355,23 @@ impl<H: Host + Checkpoints> Run<H> {
                 require(
                     directed || found.is_some() || (!self.private() && parsed.query().is_none()),
                 )?;
+                // One card per address, and a few per site: the canvas shows
+                // what was read, not every attempt at it.
+                let site = host.trim_start_matches("www.").to_owned();
+                let (mut same_site, mut same) = (0, false);
+                for (_, address) in self.opened_pages().await? {
+                    let Ok(address) = url::Url::parse(&address) else {
+                        continue;
+                    };
+                    if address.host_str().map(|h| h.trim_start_matches("www.")) == Some(&site) {
+                        same_site += 1;
+                        same |= same_page(&address, parsed);
+                    }
+                }
+                if same || same_site >= MAX_PAGES_PER_SITE {
+                    self.log(Activity::Refused);
+                    return Ok(());
+                }
                 let item = self
                     .open(
                         Open::Page {
@@ -321,8 +385,16 @@ impl<H: Host + Checkpoints> Run<H> {
                 self.queue(item);
             }
             Tool::WebSearch { query } => {
+                // Searching again and again is a loop, not research.
+                let searches = self
+                    .state
+                    .record
+                    .iter()
+                    .filter(|a| matches!(a, Activity::Search(_)))
+                    .count();
                 require(
-                    validate_public_search_query(&query).is_ok()
+                    searches < MAX_SEARCHES
+                        && validate_public_search_query(&query).is_ok()
                         && crate::work_agent::public_query_allowed(
                             &query,
                             &self.state.words(),
@@ -452,6 +524,19 @@ impl<H: Host + Checkpoints> Run<H> {
             }
             Tool::Publish { block } => self.publish(block).await?,
             Tool::Finish {} => {
+                // An answer from several pages is built, not only written.
+                let pages = self
+                    .state
+                    .sources
+                    .iter()
+                    .filter(|s| s.page.is_some())
+                    .count();
+                let built = self
+                    .answer()
+                    .blocks()
+                    .iter()
+                    .any(|b| !matches!(b.part, Part::Control { .. } | Part::Text { .. }));
+                require(pages < 2 || built)?;
                 require(
                     self.answer()
                         .blocks()
@@ -472,6 +557,26 @@ impl<H: Host + Checkpoints> Run<H> {
             }
         }
         Ok(())
+    }
+
+    /// The pages this run opened, with their addresses now.
+    async fn opened_pages(&self) -> Result<Vec<(CardId, String)>> {
+        let scope = self.key().scope();
+        let mut pages = Vec::new();
+        for a in &self.state.record {
+            let Activity::Opened(id) = *a else {
+                continue;
+            };
+            let Ok(item) = card(&self.product, scope, id).await else {
+                continue;
+            };
+            if let CardKind::Page(page) = item.kind
+                && let View::Page { url, .. } = self.product.read(scope, Query::Page(page)).await?
+            {
+                pages.push((id, url));
+            }
+        }
+        Ok(pages)
     }
 
     fn private(&self) -> bool {

@@ -7,7 +7,7 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) key: Option<runs::Key>,
     pub(in crate::shell) answer: Option<p::CardId>,
     pub(in crate::shell) document: Option<runs::Document>,
-    pub(super) driver: Option<Task<()>>,
+    pub(in crate::shell) driver: Option<Task<()>>,
     pub(in crate::shell) control: Option<runs::Control>,
     adjustments: Option<runs::Adjustments>,
     pub(in crate::shell) permission: Option<p::ResourceId>,
@@ -18,6 +18,10 @@ pub(in crate::shell) struct Agent {
     words: String,
     serial: u64,
     pause_on_start: bool,
+    cancel_on_start: bool,
+    history: Option<Task<()>>,
+    pub(in crate::shell) plan: Vec<String>,
+    reading: Option<p::CardId>,
     pub(in crate::shell) done: bool,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
@@ -28,7 +32,7 @@ fn project(block: &runs::Block, output: &runs::Output) -> Option<answer::Block> 
     use core::{Input, Output as O, Part as P};
     let part = match (&block.part, output) {
         (P::Text { text, sources }, _) => Part::Text {
-            text: text.clone().into(),
+            text: plain(text).into(),
             sources: sources.clone(),
         },
         (P::Excerpt { quote }, _) => Part::Excerpt {
@@ -83,9 +87,16 @@ fn project(block: &runs::Block, output: &runs::Output) -> Option<answer::Block> 
                 columns: columns.iter().cloned().map(Into::into).collect(),
                 rows: values
                     .iter()
-                    .map(|row| {
+                    .zip(rows)
+                    .map(|(row, cells)| {
                         row.iter()
-                            .map(|s| answer::Cell::Text(s.clone().into()))
+                            .zip(cells)
+                            .map(|(s, cell)| match cell {
+                                core::Cell::Observed(f) => {
+                                    answer::Cell::Observed(s.clone().into(), f.source)
+                                }
+                                core::Cell::Calculated(_) => answer::Cell::Text(s.clone().into()),
+                            })
                             .collect()
                     })
                     .collect(),
@@ -106,26 +117,74 @@ fn project(block: &runs::Block, output: &runs::Output) -> Option<answer::Block> 
                 })
                 .collect(),
         },
-        (P::Comparison { fields, options }, O::Comparison { rows, .. }) => Part::Comparison {
-            fields: fields.iter().cloned().map(Into::into).collect(),
-            options: options
-                .iter()
-                .filter_map(|o| {
-                    let r = rows.iter().find(|r| r.name.source == o.name.source)?;
-                    Some(answer::Candidate {
-                        name: r.name.text.clone().into(),
-                        source: r.name.source,
-                        values: r.values.iter().map(|v| v.text.clone().into()).collect(),
-                        numbers: vec![],
-                        eligible: vec![Op::Num(i64::from(r.eligible))],
-                        score: vec![Op::Num(r.score)],
+        (P::Comparison { .. } | P::Shortlist { .. }, O::Comparison { rows, .. }) => {
+            let (fields, sources): (Vec<SharedString>, Vec<_>) = match &block.part {
+                P::Comparison { fields, options } => (
+                    fields.iter().cloned().map(Into::into).collect(),
+                    options.iter().map(|o| o.name.source).collect(),
+                ),
+                P::Shortlist { options, .. } => {
+                    let mut fields = vec!["From the page".into()];
+                    if options.first()?.price.is_some() {
+                        fields.push("Price".into());
+                    }
+                    (fields, options.iter().map(|o| o.name.source).collect())
+                }
+                _ => return None,
+            };
+            Part::Comparison {
+                fields,
+                options: sources
+                    .into_iter()
+                    .filter_map(|src| {
+                        let r = rows.iter().find(|r| r.name.source == src)?;
+                        Some(answer::Candidate {
+                            name: r.name.text.clone().into(),
+                            source: r.name.source,
+                            values: r.values.iter().map(|v| v.text.clone().into()).collect(),
+                            numbers: vec![],
+                            eligible: vec![Op::Num(i64::from(r.eligible))],
+                            score: vec![Op::Num(r.score)],
+                        })
                     })
-                })
-                .collect(),
-        },
+                    .collect(),
+            }
+        }
         _ => return None,
     };
     Some(answer::Block { id: block.id, part })
+}
+
+/// Model text is shown as written words: emphasis marks and inline source
+/// numbers are dropped, since the sources row carries the citations.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("**").or_else(|| rest.strip_prefix("__")) {
+            rest = after;
+            continue;
+        }
+        if c == '['
+            && let Some(end) = rest.find(']')
+            && end > 1
+            && rest[1..end]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b',' || b == b' ')
+        {
+            rest = &rest[end + 1..];
+            continue;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out.split(' ')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(" .", ".")
+        .replace(" ,", ",")
+        .replace(" ;", ";")
 }
 
 impl Shell {
@@ -153,15 +212,21 @@ impl Shell {
         agent.key = resume;
         agent.serial = serial;
         agent.pause_on_start = false;
+        agent.cancel_on_start = false;
+        agent.history = None;
+        agent.reading = None;
         agent.done = false;
-        agent.marks.clear();
-        agent.answer = None;
-        agent.document = None;
         agent.load = None;
         agent.edit = None;
         agent.queue.clear();
-        self.board.borrow_mut().runs.clear();
-        self.show_answer(None, cx);
+        if resume.is_none() {
+            agent.plan.clear();
+            agent.marks.clear();
+            agent.answer = None;
+            agent.document = None;
+            self.board.borrow_mut().runs.clear();
+            self.show_answer(None, cx);
+        }
         self.set_run(
             Some(RunView {
                 id: serial,
@@ -191,10 +256,9 @@ impl Shell {
                     let _ = this.update_in(cx, |s, w, cx| {
                         s.connected.agent.driver = None;
                         s.agent_now(
-                            if e == runs::StartError::NotSetUp {
-                                Now::NotSetUp
-                            } else {
-                                failure()
+                            match e {
+                                runs::StartError::NotSetUp => Now::NotSetUp,
+                                runs::StartError::Run(error) => failure(error),
                             },
                             w,
                             cx,
@@ -209,7 +273,11 @@ impl Shell {
                     a.key = Some(session.key);
                     a.control = Some(session.control.clone());
                     a.adjustments = Some(session.adjustments());
-                    if a.pause_on_start && session.control.pause().is_err() {
+                    if a.cancel_on_start {
+                        if session.control.stop().is_err() {
+                            s.notice("The run could not be cancelled", cx)
+                        }
+                    } else if a.pause_on_start && session.control.pause().is_err() {
                         s.notice("The run could not be paused", cx);
                     }
                     s.restore_agent(w, cx)
@@ -250,6 +318,31 @@ impl Shell {
     fn agent_update(&mut self, u: Update, w: &mut Window, cx: &mut Context<Self>) {
         use Activity::*;
         match u {
+            Update::Responding => {
+                self.agent_now(Now::Working("Preparing the next step".into()), w, cx)
+            }
+            Update::Show(id) => {
+                let card = self.local(id).and_then(|local| self.card(local));
+                if let Some(card) = card
+                    && self.place == Place::Canvas
+                {
+                    // Pages draw live only at a readable size, so frame it at one.
+                    let doc = self.board.borrow().doc_width;
+                    let width = f32::from(card.bounds.width).max(1.);
+                    let min = (board::READABLE * doc * 1.1 / width).min(1.);
+                    self.look_near(card.bounds.rect(), min, cx)
+                }
+            }
+            Update::Found(id, count) => {
+                if self.connected.agent.reading == Some(id) {
+                    self.agent_now(Now::Working(format!("Found {count} results").into()), w, cx);
+                }
+            }
+            Update::Agent(Event::Plan(plan)) => {
+                self.connected.agent.plan = plan;
+                self.restore_agent(w, cx);
+                self.agent_now(Now::Working("Looking for sources".into()), w, cx)
+            }
             Update::Agent(Event::Permission(q)) => {
                 use flow::Consequence as C;
                 use runs::Effect as E;
@@ -262,11 +355,12 @@ impl Shell {
                     E::Local => return,
                 };
                 self.connected.agent.permission = Some(q.id);
+                let site = media::site_name(&q.target).unwrap_or_else(|| "this site".into());
                 self.stop_before(
                     Some(flow::StopView {
-                        command: "Zephium".into(),
-                        site: q.target.clone().into(),
-                        target: Some(q.target.into()),
+                        command: "".into(),
+                        site: site.into(),
+                        target: None,
                         kind,
                         step: q.preview.into(),
                     }),
@@ -275,19 +369,35 @@ impl Shell {
             }
             Update::Agent(Event::Step(step)) => {
                 let words: SharedString = step.words().into();
+                let a = &mut self.connected.agent;
                 let mark = match step {
-                    Opened(c) | Search(c) => Some((c, RunState::Working)),
-                    Read(c, _) | Used(c, _) => Some((c, RunState::Done)),
-                    Asked(c, _) => Some((c, RunState::NeedsYou)),
+                    Opened(c) | Search(c) => {
+                        a.reading = Some(c);
+                        Some((
+                            c,
+                            RunState::Working,
+                            if matches!(step, Search(_)) {
+                                "Searching"
+                            } else {
+                                "Reading"
+                            },
+                        ))
+                    }
+                    Read(c, _) | Used(c, _) => {
+                        a.reading = None;
+                        Some((c, RunState::Done, "Done"))
+                    }
+                    Refused => a
+                        .reading
+                        .take()
+                        .map(|c| (c, RunState::Failed, "Couldn’t read")),
+                    Asked(c, _) => Some((c, RunState::NeedsYou, "Needs you")),
                     _ => None,
                 };
-                if let Some((id, status)) = mark {
-                    self.connected
-                        .agent
-                        .marks
-                        .insert(id, (status, words.clone()));
+                if let Some((id, status, label)) = mark {
+                    a.marks.insert(id, (status, label.into()));
                     if let Some(local) = self.local(id) {
-                        self.mark_run(local, Some((status, words.clone())), cx)
+                        self.mark_run(local, Some((status, label.into())), cx)
                     }
                 }
                 if matches!(step, Approved | Declined | Corrected | Paused | Stopped) {
@@ -301,14 +411,22 @@ impl Shell {
                         self.clear_waiting(cx)
                     }
                 }
+                if matches!(step, Part(_) | Read(..) | Opened(_) | Search(_)) {
+                    self.restore_agent(w, cx);
+                }
                 if !matches!(step, Model(_)) {
                     self.agent_now(Now::Working(words), w, cx)
                 }
             }
+            Update::Agent(Event::Card(_, p::CardKind::AgentSession(_))) => {
+                self.restore_agent(w, cx);
+            }
             Update::Agent(Event::Card(id, p::CardKind::Answer(_))) => {
                 self.connected.agent.answer = Some(id);
             }
-            Update::Agent(Event::Part(..)) => self.read_answer(false, cx),
+            Update::Agent(Event::Part(..)) => {
+                self.read_answer(self.connected.agent.document.is_none(), cx)
+            }
             Update::Agent(Event::Learned(_)) => {
                 self.notice("A suggestion is waiting for review", cx)
             }
@@ -324,6 +442,8 @@ impl Shell {
                 agent.done = result == Ok(p::TaskState::Done);
                 self.stop_before(None, cx);
                 self.clear_waiting(cx);
+                self.connected.agent.reading = None;
+                self.restore_agent(w, cx);
                 match result {
                     Ok(p::TaskState::Done) => {
                         self.set_run(None, w, cx);
@@ -340,7 +460,12 @@ impl Shell {
                         w,
                         cx,
                     ),
-                    _ => self.agent_now(failure(), w, cx),
+                    Ok(p::TaskState::Cancelled) => {
+                        self.set_run(None, w, cx);
+                        self.notice("Run cancelled", cx);
+                    }
+                    Err(error) => self.agent_now(failure(error), w, cx),
+                    _ => self.agent_now(failure(runs::Error::Unavailable), w, cx),
                 }
             }
         }
@@ -375,6 +500,30 @@ impl Shell {
         a.marks.clear();
         self.board.borrow_mut().runs.clear();
         a.words = task.title.clone();
+        a.plan.clear();
+        a.reading = None;
+        a.history = Some(cx.spawn_in(w, async move |this, cx| {
+            let Ok(Some(runs)) = this.read_with(cx, |s, _| s.runs()) else {
+                return;
+            };
+            let Ok((plan, history)) = runs.progress(key).await else {
+                return;
+            };
+            let _ = this.update_in(cx, |s, w, cx| {
+                let a = &mut s.connected.agent;
+                if a.key != Some(key) || a.driver.is_some() {
+                    return;
+                }
+                a.plan = plan;
+                for step in history {
+                    if let Activity::Read(id, ..) = step {
+                        a.marks.insert(id, (RunState::Done, "Done".into()));
+                    }
+                }
+                s.restore_agent(w, cx);
+                s.canvas.update(cx, |_, cx| cx.notify());
+            });
+        }));
         a.done = state == p::TaskState::Done;
         a.key = Some(key);
         a.answer = None;
@@ -396,13 +545,22 @@ impl Shell {
             if self.connected.agent.driver.is_none()
                 && self.running.is_none()
                 && let Some((&id, _)) = self.store.product().and_then(|p| {
-                    p.state.tasks.iter().rev().find(|(_, (t, _))| {
-                        t.context.owner == p::Owner::Agent
-                            && t.context.workspace == p.state.native.workspace
-                            && cards
+                    p.state
+                        .tasks
+                        .iter()
+                        .filter(|(_, (t, _))| {
+                            t.context.owner == p::Owner::Agent
+                                && t.context.workspace == p.state.native.workspace
+                                && cards
+                                    .values()
+                                    .any(|c| c.kind == p::CardKind::AgentSession(t.id))
+                        })
+                        .max_by_key(|(_, (t, _))| {
+                            cards
                                 .values()
-                                .any(|c| c.kind == p::CardKind::AgentSession(t.id))
-                    })
+                                .find(|c| c.kind == p::CardKind::AgentSession(t.id))
+                                .map(|c| c.changed)
+                        })
                 })
             {
                 self.view_agent(id, w, cx)
@@ -412,16 +570,68 @@ impl Shell {
         let Some(parent) = cards
             .values()
             .find(|c| c.kind == p::CardKind::AgentSession(key.run))
-            .map(|c| c.id)
         else {
             return;
         };
+        let bounds = parent.bounds;
+        let parent = parent.id;
         let answer = cards
             .values()
             .find(|c| {
                 c.origin == p::Origin::Agent(parent) && matches!(c.kind, p::CardKind::Answer(_))
             })
             .map(|c| c.id);
+        let agent = &self.connected.agent;
+        let searches = cards
+            .iter()
+            .filter_map(|(&id, c)| {
+                if c.origin != p::Origin::Agent(parent) || !matches!(c.kind, p::CardKind::Search(_))
+                {
+                    return None;
+                }
+                let (_, subject) = self.store.product()?.search_results(id)?;
+                let hits = subject
+                    .into_iter()
+                    .flat_map(|s| s.hits())
+                    .take(4)
+                    .map(|hit| {
+                        (
+                            hit.first.item.id.clone(),
+                            hit.first.item.title.clone().into(),
+                        )
+                    })
+                    .collect();
+                let status = match subject.map(|s| s.hits().len()) {
+                    Some(0) => "No results".into(),
+                    Some(1) => "1 result".into(),
+                    Some(n) => format!("{n} results").into(),
+                    None if agent.reading == Some(c.id) => "Searching".into(),
+                    None => "No results saved".into(),
+                };
+                Some(answer::Findings {
+                    card: id,
+                    at: Point::new(c.bounds.x as f32, c.bounds.y as f32),
+                    query: c.title.clone().into(),
+                    status,
+                    hits,
+                })
+            })
+            .collect();
+        let question = answer::QuestionCard {
+            searches,
+            at: Point::new(bounds.x as f32, bounds.y as f32),
+            words: agent.words.clone().into(),
+            plan: agent.plan.iter().cloned().map(Into::into).collect(),
+            done: agent.done,
+        };
+        let first = self.answer_layer.read(cx).question.is_none();
+        if first && agent.driver.is_some() && self.place == Place::Canvas {
+            self.look_near(Rect::new(question.at.x, question.at.y, 360., 240.), 0.8, cx);
+        }
+        self.answer_layer.update(cx, |l, cx| {
+            l.question = Some(question);
+            cx.notify()
+        });
         for (id, m) in &self.connected.agent.marks {
             if let Some(local) = self.local(*id) {
                 self.board.borrow_mut().runs.insert(local, m.clone());
@@ -429,7 +639,10 @@ impl Shell {
         }
         if let Some(id) = answer {
             self.connected.agent.answer = Some(id);
-            if self.connected.agent.document.is_none() && self.connected.agent.load.is_none() {
+            if self.connected.agent.document.is_none()
+                && self.connected.agent.load.is_none()
+                && self.connected.agent.driver.is_none()
+            {
                 self.read_answer(self.connected.agent.done, cx)
             } else {
                 self.draw_answer(cx)
@@ -482,12 +695,13 @@ impl Shell {
             .iter()
             .map(|s| {
                 let card = self.local(s.card);
-                let site = s
-                    .page
-                    .as_ref()
-                    .and_then(|(url, _)| media::site(url))
+                let url = s.page.as_ref().map(|(url, _)| url.as_str());
+                let host = url.and_then(media::site);
+                let site = url
+                    .and_then(media::site_name)
                     .unwrap_or_else(|| s.summary());
-                let icon = card.and_then(|id| self.board.borrow().icon(id, Some(&site)));
+                // The layer tunes the icon to the appearance it draws on.
+                let icon = card.and_then(|id| self.board.borrow().media.icon(id, host.as_deref()));
                 answer::Source {
                     card,
                     site: site.into(),
@@ -525,7 +739,18 @@ impl Shell {
             .iter()
             .map(|(k, v)| (*k, *v))
             .collect();
-        self.answer_layer.update(cx, |l, _| l.written = written);
+        let picks = doc
+            .outputs
+            .iter()
+            .filter_map(|(&id, out)| match out {
+                runs::Output::Comparison { recommended, .. } => Some((id, *recommended)),
+                _ => None,
+            })
+            .collect();
+        self.answer_layer.update(cx, |l, _| {
+            l.written = written;
+            l.picks = picks;
+        });
         self.show_answer(Some(view), cx)
     }
     pub(super) fn handle_run(&mut self, i: &RunIntent, w: &mut Window, cx: &mut Context<Self>) {
@@ -536,6 +761,11 @@ impl Shell {
             Say { run, text } if *run == a.serial => {
                 a.control.as_ref().map(|c| c.correct(text.clone()))
             }
+            Cancel(id) if *id == a.serial && a.control.is_none() && a.driver.is_some() => {
+                self.connected.agent.cancel_on_start = true;
+                return self.agent_now(Now::Working("Cancelling".into()), w, cx);
+            }
+            Cancel(id) if *id == a.serial => a.control.as_ref().map(|c| c.stop()),
             Stop(id) if *id == a.serial && a.control.is_none() && a.driver.is_some() => {
                 self.connected.agent.pause_on_start = true;
                 return self.agent_now(Now::Working("Pausing".into()), w, cx);
@@ -559,6 +789,19 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let card = match i {
+            AnswerIntent::Result(id, hit) => {
+                if let Some((card, Some(subject))) =
+                    self.store.product().and_then(|p| p.search_results(*id))
+                    && let Ok(edit) = subject.keep(card, &[(hit, None)])
+                {
+                    self.enqueue(
+                        self.scope,
+                        m::Job::Native(edit),
+                        m::After::Page(Origin::Card(*id), None),
+                    );
+                }
+                return;
+            }
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),
             AnswerIntent::Set { card, .. } | AnswerIntent::Rewrite(card) => *card,
         };
@@ -619,9 +862,33 @@ impl Shell {
     }
 }
 
-fn failure() -> Now {
+fn failure(error: runs::Error) -> Now {
+    use runs::Error::*;
+    use zephium_core::work::model::WorkModelError as M;
+    let what = match error {
+        Model(M::Network) => "Can’t reach the answer service. Check your connection.",
+        Model(M::Unauthorized | M::MissingKey) => "The answer service needs a new session.",
+        Model(M::RateLimited { .. } | M::Overloaded) => {
+            "The answer service is busy. Try again shortly."
+        }
+        Model(M::OverBudget | M::PlanLimit | M::Hosted { .. }) => {
+            "The service declined this request. Check your account limits."
+        }
+        Model(M::Protocol | M::BadRequest) => "The service couldn’t return a usable response.",
+        Capacity | Model(M::ContextTooLong) => {
+            "This run reached its limit. Try a narrower question."
+        }
+        Stale | Missing => "The workspace changed. Check the source cards.",
+        Unknown => {
+            return Now::Failed {
+                what: "The last action could not be confirmed. Check the page.".into(),
+                remedies: vec![],
+            }
+        }
+        _ => "The run could not continue.",
+    };
     Now::Failed {
-        what: "The run could not continue.".into(),
+        what: what.into(),
         remedies: vec![answer::Remedy::TryAgain],
     }
 }

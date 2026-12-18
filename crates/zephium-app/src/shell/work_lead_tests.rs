@@ -628,7 +628,9 @@ async fn page(request: WorkAgentBrowseRequest) -> Result<WorkBrowserOutcome, Wor
     let WorkStepKindV1::Read { goal, .. } = &request.step else {
         panic!("a page step");
     };
-    assert!(goal.as_deref().is_some_and(|g| g.contains("conference center")));
+    assert!(goal
+        .as_deref()
+        .is_some_and(|g| g.contains("conference center")));
     let subject = |name: &str, image: &str| WorkSubject {
         name: name.into(),
         descriptor: Some("Entire home".into()),

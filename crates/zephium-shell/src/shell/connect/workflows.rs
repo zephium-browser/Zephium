@@ -549,14 +549,13 @@ impl Shell {
                     p::Step::Instruction(name) => ("", name.clone(), true),
                     _ => return,
                 };
-                let site = url::Url::parse(url)
-                    .map_or_else(|_| "this step".into(), |u| u.origin().ascii_serialization());
+                let site = media::site_name(url).unwrap_or_else(|| "this step".into());
                 let view = flow::StopView {
                     command: f.command.clone(),
                     step: step.into(),
-                    site: site.clone().into(),
+                    site: site.into(),
                     kind: flow::Consequence::Irreversible,
-                    target: (!manual).then(|| site.into()),
+                    target: None,
                 };
                 f.manual = manual;
                 f.pause = Some(q);

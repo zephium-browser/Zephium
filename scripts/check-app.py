@@ -50,7 +50,8 @@ class Site(http.server.BaseHTTPRequestHandler):
         elif self.path in ("/a7c-ii", "/a7-iii") and "Cookie" not in self.headers:
             body = ("A7C II | price: 2199 USD | resolution: 33 MP" if self.path == "/a7c-ii"
                     else "A7 III | price: 1499 USD | resolution: 24 MP")
-            data = (f'<main><p>product: {body} | body only</p><label>'
+            name = body.split(" |")[0]
+            data = (f'<title>{name} body</title><main><p>product: {body} | body only</p><label>'
                     '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
         elif self.path == "/workflow":
             data = SITE.split(b"<h1>")[0] + b"""
@@ -94,25 +95,29 @@ def memory(process):
 
 
 def report(out, log, status, samples):
-    failures, passes, errors = [], [], []
+    failures, passes, errors, steps = [], [], [], {}
     elapsed = "missing"
     for line in log.splitlines():
         if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}", line):
             (passes if line.startswith("PASS ") else failures).append(line[5:])
         elif line.startswith("PAGE_MS ") and line[8:].isdigit():
             elapsed = line[8:] + " ms"
+        elif re.fullmatch(r"STEP \d{1,3} [a-z]{1,12} \d{1,7}", line):
+            _, run, what, ms = line.split()
+            steps.setdefault(run, []).append(f"{what} {int(ms) / 1000:.1f} s")
         elif any(s in line.lower() for s in ("error", "failed", "refused", "panic", "unavailable", "incomplete", "cannot", "could not", "no longer waits")):
             # Keep diagnostics categorical. Never persist URLs, paths or arbitrary site text.
             errors.append(next((term for term in ("panic", "shutdown", "cleanup", "workspace", "policy", "page", "window", "profile") if term in line.lower()), "other"))
     if status != 0:
         failures.append(f"process exit {status}")
-    for required in ("clean quit", "journey complete", "Today", "not set up", "agent refused",
+    agent = ("live agent", "live adjustment") if os.getenv("ZEPHIUM_MODEL_ORIGIN") else ("not set up",)
+    for required in ("clean quit", "journey complete", "Today", *agent, "agent refused",
                      "agent allowed", "agent paused", "agent replay", "budget changed", "opening rewritten",
                      "recording", "grab preview", "workflow review", "workflow saved", "workflow run",
                      "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map"):
         if required not in passes and required not in failures:
             failures.append(f"missing {required}")
-    if len(samples) != 2 or elapsed == "missing":
+    if not {5, 60} <= set(samples) or elapsed == "missing":
         failures.append("missing measurements")
     if errors:
         failures.append(f"{len(errors)} diagnostics ({', '.join(sorted(set(errors)))})")
@@ -136,8 +141,10 @@ def report(out, log, status, samples):
     if len(failures) > 10:
         lines.append(f"- Plus {len(failures) - 10} more failures")
     lines.extend([f"{len(passes)} passed, {len(failures)} failures, {len(pictures)} pictures",
-                  "Shell RSS " + ", ".join(f"{s}s {samples[s]:.1f} MiB" if s in samples else f"{s}s missing" for s in (5, 60)),
+                  "Shell RSS " + ", ".join(f"{s}s {samples[s]:.1f} MiB" if s in samples else f"{s}s missing" for s in (5, 60))
+                  + (f", at rest after the agent {samples['rest']:.1f} MiB" if "rest" in samples else ""),
                   f"Address to presented page {elapsed}",
+                  *(f"Agent {run}: " + ", ".join(times) for run, times in steps.items()),
                   "## Review"])
     for name, pair in sorted(pairs.items()):
         links = " · ".join(f"[{theme}]({pair[theme]})" for theme in ("light", "dark") if theme in pair)
@@ -149,15 +156,22 @@ def report(out, log, status, samples):
 
 def main():
     common = subprocess.check_output(["git", "rev-parse", "--git-common-dir"], text=True).strip()
-    out = Path(common).resolve().parent / ".claude/plans/zephium-2/build/checks" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    base = Path(common).resolve().parent / ".claude/plans/zephium-2/build/checks"
+    out = Path(os.getenv("ZEPHIUM_CHECK_ROOT", base)).resolve() / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out.mkdir(mode=0o700, parents=True)
     samples = {}
     binary = ROOT / "target/debug" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
         threading.Thread(target=site.serve_forever, daemon=True).start()
         env = dict(os.environ, ZEPHIUM_CHECK_PORT=str(site.server_port), ZEPHIUM_CHECK_OUT=str(out))
-        env.pop("ZEPHIUM_MODEL_ORIGIN", None)
-        env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
+        local = ("http://127.0.0.1:8787", "http://127.0.0.1:8787/")
+        if "ZEPHIUM_MODEL_ORIGIN" in env and env["ZEPHIUM_MODEL_ORIGIN"] not in local:
+            raise SystemExit("The agent check requires the local development service")
+        # A live run searches through the local service; otherwise a recording answers.
+        if not ("ZEPHIUM_MODEL_ORIGIN" in env and env.get("ZEPHIUM_SEARCH_ORIGIN") in local):
+            env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
+        else:
+            env["ZEPHIUM_SEARCH_ORIGIN"] = local[0]
         started = time.monotonic()
         with subprocess.Popen([binary, "--temporary", "--check-app"], env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as app:
@@ -165,7 +179,19 @@ def main():
             def drain():
                 for raw in app.stdout:
                     if len(log) < 4096:
-                        log.append(raw[:512].decode(errors="replace"))
+                        line = raw[:512].decode(errors="replace")
+                        log.append(line)
+                        if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}\n", line):
+                            print(line.rstrip(), flush=True)
+                        elif line == "REST\n":
+                            # After the agent runs, once the app is idle again.
+                            def rest():
+                                time.sleep(10)
+                                try:
+                                    samples["rest"] = memory(app)
+                                except (OSError, ValueError, subprocess.SubprocessError):
+                                    pass
+                            threading.Thread(target=rest, daemon=True).start()
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
             try:
