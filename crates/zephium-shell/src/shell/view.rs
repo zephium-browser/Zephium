@@ -598,11 +598,15 @@ impl Shell {
             .map(|c| c.workspace.title().to_owned())
             .unwrap_or_default()
             .into();
+        // It ends before the field begins, however long the name.
+        let rest = (self.size.0 - 440.).clamp(280., 520.);
+        let room = ((self.size.0 - rest) / 2. - 16. - lead - 12.).max(96.);
         Some(
             div()
                 .absolute()
                 .left(px(lead))
                 .top(px(4.))
+                .max_w(px(room))
                 .h(px(30.))
                 .pl(px(2.))
                 .pr(space::S4)
@@ -633,6 +637,8 @@ impl Shell {
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .one_line()
                         .text_step(text::SMALL)
                         .medium()
                         .text_color(p.ink)

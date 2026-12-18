@@ -622,7 +622,7 @@ impl Shell {
                 _ => None,
             });
         // A run that stopped to ask the person holds still and turns warm.
-        let waiting = working.is_some() && !self.asking.is_empty();
+        let waiting = working.is_some() && (!self.asking.is_empty() || self.flow.stop.is_some());
         // One clock for everything that lives while an agent works.
         let beat =
             if working.is_some() && !waiting && !look.reduce_motion && window.is_window_active() {
