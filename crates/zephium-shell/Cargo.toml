@@ -14,12 +14,18 @@ path = "src/main.rs"
 
 [features]
 # A page sequence driven from standard input, for memory measurement.
-measure = []
-check-app = ["zephium-engine/check-app", "gpui/test-support", "gpui_platform/test-support", "zephium-page-surface/check-app"]
+measure = ["gpui/profiler"]
+check-app = [
+    "dep:serde", "dep:serde_json",
+    "zephium-engine/check-app", "zephium-page-surface/check-app",
+    "gpui/test-support", "gpui_platform/test-support",
+]
 # Every interface part in every state, from fixed data: `--gallery`.
 gallery = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
 gpui-component.workspace = true

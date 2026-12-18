@@ -73,9 +73,9 @@ cargo build -p zephium-shell
 cargo clippy --locked --no-deps -p <changed crates> --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo test -p <changed crates>
-scripts/check-app.sh          # builds with the check feature, runs the app in a
-                              # temporary profile, writes light and dark pictures
-                              # and memory samples
+scripts/lint-ui.sh            # reject new raw colours, sizes and durations
+scripts/check-app.sh          # temporary profile, light/dark pictures, memory and accessibility findings in result.md
+scripts/perf-report.sh        # release launch, footprint and idle report in .claude/plans/zephium-2/build/perf/
 ```
 
 - Run the app only with `--temporary` (a throwaway profile). Never open an
