@@ -2,6 +2,13 @@
 //! model should write for them. They pin how the style prompt renders real
 //! structure, and how the validator and guard treat realistic output.
 use crate::outline::{Outline, OutlineKind as K, OutlineNode, Rgb};
+use zephium_agentic::{
+    decode_semantic_snapshot, ContextCapabilities, ContextCapability, ContextId, ContextIdentity,
+    ContextKind, ContextOperationId, ContextRegistry, ContextRunId, ContextSettlement, FrameId,
+    SemanticDecodeContext, SemanticFrameJoin, SemanticFrameTrust, SemanticInvocationId,
+    SemanticObservation, SemanticObservationAssembler, SemanticObservationBudget,
+    SemanticObservationId, SemanticObservationRequest, SemanticOrigin, SemanticSnapshotGeneration,
+};
 
 pub(crate) struct Fixture {
     pub name: &'static str,
@@ -291,6 +298,63 @@ aside.sidebar{background-color:#1d1d20!important}\n\
 blockquote{border-left:3px solid #6cc2f0;color:#b9b9c0!important}\n\
 footer.site-footer{background-color:#1d1d20!important;color:#a3a3ab!important}\n}",
     }
+}
+
+pub(crate) fn observed(nodes: &str) -> (SemanticObservation, SemanticFrameJoin) {
+    let identity = ContextIdentity::new(
+        ContextId::generate(),
+        ContextRunId::generate(),
+        1_u128.into(),
+        ContextKind::Owned,
+    );
+    let mut registry = ContextRegistry::new();
+    registry
+        .reserve(
+            identity,
+            ContextCapabilities::try_new(ContextKind::Owned, &[ContextCapability::Observe])
+                .expect("capabilities"),
+        )
+        .expect("reserve");
+    let operation = registry
+        .begin_context(
+            identity.id(),
+            ContextOperationId::new(1).expect("operation"),
+        )
+        .expect("begin");
+    registry
+        .settle_construction(identity.id(), operation, ContextSettlement::Applied)
+        .expect("settle");
+    let context = registry.join(identity.id()).expect("join");
+    let frame = SemanticFrameJoin::try_new(
+        context,
+        FrameId::MAIN,
+        context.frame_generation(),
+        SemanticOrigin::parse("https://shop.example.com/cart").expect("origin"),
+        SemanticFrameTrust::SameOrigin,
+    )
+    .expect("frame");
+    let wire = format!(r#"{{"v":1,"i":1,"g":1,"c":"complete","n":[{nodes}]}}"#);
+    let snapshot = decode_semantic_snapshot(
+        SemanticDecodeContext::new(
+            SemanticInvocationId::new(1).expect("invocation"),
+            frame.clone(),
+            SemanticSnapshotGeneration::new(1).expect("generation"),
+        ),
+        wire.as_bytes(),
+    )
+    .expect("snapshot");
+    let observation = SemanticObservationAssembler::new(
+        SemanticObservationRequest::initial(
+            SemanticObservationId::new(1).expect("observation"),
+            context,
+            SemanticObservationBudget::WHOLE_PAGE,
+        ),
+        snapshot,
+    )
+    .expect("assembler")
+    .finish()
+    .expect("observation");
+    (observation, frame)
 }
 
 #[cfg(test)]

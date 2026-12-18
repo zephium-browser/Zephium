@@ -63,31 +63,44 @@ pub(crate) fn exe(path: &std::path::Path) -> bool {
             .file_name()
             .is_some_and(|s| s.eq_ignore_ascii_case("cmd.exe"))
 }
+#[cfg(not(windows))]
+pub(crate) fn local(path: &std::path::Path) -> bool {
+    path.is_absolute()
+}
+
+#[cfg(windows)]
 pub(crate) fn local(path: &std::path::Path) -> bool {
     if !path.is_absolute() {
         return false;
     }
-    #[cfg(windows)]
-    {
-        use ::windows::{core::PCWSTR, Win32::Storage::FileSystem::GetDriveTypeW};
-        use std::path::{Component, Prefix};
-        let Some(Component::Prefix(p)) = path.components().next() else {
-            return false;
-        };
-        let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = p.kind() else {
-            return false;
-        };
-        let root = [u16::from(drive), 58, 92, 0];
-        matches!(
-            unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) },
-            2 | 3 | 5 | 6
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        true
+    use ::windows::{core::PCWSTR, Win32::Storage::FileSystem::GetDriveTypeW};
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(p)) = path.components().next() else {
+        return false;
+    };
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = p.kind() else {
+        return false;
+    };
+    let root = [u16::from(drive), 58, 92, 0];
+    matches!(
+        unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) },
+        2 | 3 | 5 | 6
+    )
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn agent_paths_reject_network_and_device_names() {
+    for name in [
+        r"\\server\share\tool.exe",
+        r"\\?\UNC\server\share\tool.exe",
+        r"\\.\pipe\tool",
+        r"C:tool.exe",
+    ] {
+        assert!(!local(std::path::Path::new(name)));
     }
 }
+
 impl Command {
     pub async fn spawn_bounded(self) -> Result<(Process, Writer, Reader, Reader), Failure> {
         // A blocked system spawn retains its slot even after its caller times out.

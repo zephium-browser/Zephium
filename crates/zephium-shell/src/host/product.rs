@@ -4,9 +4,9 @@ use super::*;
 use crate::pages::Child;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::broadcast;
-use zephium_app::product::{self as p, CanvasEdit, ProductService, Query, View};
 use zephium_core::resources::ResourceContent;
 use zephium_host::cards::Profile;
+use zephium_host::product::{self as p, CanvasEdit, ProductService, Query, View};
 
 type Result<T> = std::result::Result<T, Error>;
 

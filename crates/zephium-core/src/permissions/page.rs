@@ -638,13 +638,13 @@ impl PagePermissionPatch {
             if !ids.insert(change.id()) {
                 return Err(PagePermissionPatchError::DuplicateId(change.id()));
             }
-            if let PagePermissionChange::Create { origin, kind, .. } = change {
-                if !creates.insert((origin.as_str(), *kind)) {
-                    return Err(PagePermissionPatchError::DuplicateCreateAuthority {
-                        origin: origin.clone(),
-                        kind: *kind,
-                    });
-                }
+            if let PagePermissionChange::Create { origin, kind, .. } = change
+                && !creates.insert((origin.as_str(), *kind))
+            {
+                return Err(PagePermissionPatchError::DuplicateCreateAuthority {
+                    origin: origin.clone(),
+                    kind: *kind,
+                });
             }
         }
         Ok(Self { changes })

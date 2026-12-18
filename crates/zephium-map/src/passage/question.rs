@@ -81,10 +81,10 @@ pub(super) fn contrast(
             if b.text.trim_end().ends_with('?') {
                 continue;
             }
-            if sides.iter().all(|s| s.is_subset(&present)) {
-                if let Some(answer) = make(b, doc) {
-                    return vec![answer];
-                }
+            if sides.iter().all(|s| s.is_subset(&present))
+                && let Some(answer) = make(b, doc)
+            {
+                return vec![answer];
             }
             if first && doc.nodes()[b.node].marks.has(Marks::PROSE) {
                 let heading: BTreeSet<_> = b
@@ -98,10 +98,9 @@ pub(super) fn contrast(
                         .iter()
                         .any(|label| side.is_subset(label) && !sides[1 - i].is_subset(label))
                         && side.is_subset(&present)
+                        && let Some(passage) = make(b, doc)
                     {
-                        if let Some(passage) = make(b, doc) {
-                            leads[i].push(passage);
-                        }
+                        leads[i].push(passage);
                     }
                 }
                 first = false;

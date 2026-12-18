@@ -121,7 +121,7 @@ macOS probes. It uses workspace `cargo test`; it does not
 reproduce hosted nextest selection, dependency audits or the shell journeys.
 
 Use the public xtask dispatcher for available gates. For example,
-`check-agentic-probe-boundary` includes Work composition, persistence and
+`check-agentic-probe-boundary` includes agent policy, persistence and
 resource checks; those modules are not separate CLI subcommands.
 For changes to workflow tooling, follow the Workflows job in `ci.yml`, including
 its scope, action-pin, release-policy and actionlint checks. For generated assets

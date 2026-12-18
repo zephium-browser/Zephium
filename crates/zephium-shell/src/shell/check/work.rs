@@ -4,8 +4,8 @@ use answer::{AnswerIntent, Now, RunIntent};
 use field::Pick;
 use flow::FlowIntent;
 use places::{Panel, PlaceIntent};
-use zephium_app::product as p;
-use zephium_app::work_lead::workspace as core;
+use zephium_host::cards::runs as core;
+use zephium_host::product as p;
 
 impl<H: Capture> Check<'_, H> {
     async fn fresh(&mut self) -> Result<()> {

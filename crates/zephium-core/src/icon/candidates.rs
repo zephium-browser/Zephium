@@ -173,10 +173,10 @@ fn declared_sides(sizes: &str) -> (Option<u32>, bool) {
 pub fn rank(page: &Url, candidates: &[IconCandidate]) -> Vec<IconCandidate> {
     let mut ranked: Vec<IconCandidate> = candidates.to_vec();
     ranked.sort_by_key(|candidate| (candidate.kind, candidate.fit()));
-    if let Some(fallback) = default_icon(page) {
-        if !ranked.iter().any(|candidate| candidate.url == fallback.url) {
-            ranked.push(fallback);
-        }
+    if let Some(fallback) = default_icon(page)
+        && !ranked.iter().any(|candidate| candidate.url == fallback.url)
+    {
+        ranked.push(fallback);
     }
     ranked
 }

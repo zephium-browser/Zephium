@@ -5,40 +5,26 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-anyhow = "1"
 async-channel = "2"
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "stream", "system-proxy"] }
+async-trait = "=0.1.89"
+anyhow = "1"
 url.workspace = true
 raw-window-handle.workspace = true
-zephium-credentials.workspace = true
-zephium-work-composition = { workspace = true, features = ["durable-runtime"] }
 zephium-agents.workspace = true
-reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "stream", "system-proxy"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico", "bmp"] }
-tokio = { workspace = true, features = ["time", "fs", "io-util", "signal", "process"] }
-getrandom = "=0.4.3"
-sha2 = "=0.10.9"
-zephium-github.workspace = true
+tokio = { workspace = true, features = ["time", "net", "io-util", "process"] }
 zephium-core.workspace = true
 zephium-search.workspace = true
 zephium-control.workspace = true
-async-trait = "=0.1.89"
-zephium-ipc.workspace = true
-zephium-app = { workspace = true, features = ["work-runtime","macos-page-permission-prompts"] }
 zephium-account.workspace = true
-zephium-updater.workspace = true
-zephium-agent-model-catalog = { workspace = true }
-zephium-agentic = { workspace = true }
-zephium-agent-controller = { workspace = true }
-zephium-agent-runtime = { workspace = true }
-zephium-agent-provider-transport = { workspace = true }
+zephium-agentic = { workspace = true, features = ["provider-transport"] }
+zephium-page-assist.workspace = true
+zephium-product.workspace = true
 zephium-engine.workspace = true
 zephium-workflows.workspace = true
-zephium-map = { version = "=0.1.0", path = "../zephium-map" }
-zephium-map-driver = { version = "=0.1.0", path = "../zephium-map-driver", features = ["ipc-types"] }
 zephium-public-fetch = { version = "=0.1.0", path = "../zephium-public-fetch" }
 zephium-store.workspace = true
-zephium-notes.workspace = true
-zephium-import.workspace = true
 zephium-blocker-service = { workspace = true, features = ["official-https"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -46,11 +32,14 @@ specta.workspace = true
 base64.workspace = true
 tempfile.workspace = true
 zephium-webext = { path = "../zephium-webext", version = "=0.1.0" }
-zephium-voice.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 zephium-blocker = { workspace = true, features = ["runtime", "runtime-exact"] }
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Accessibility", "Win32_UI_Input", "Win32_System_LibraryLoader", "Win32_Media_Audio", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_System_Power", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_Globalization", "Data_Xml_Dom", "UI_Notifications", "Networking_Connectivity"] }
+windows = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
+    "Win32_System_Console", "Win32_System_Memory", "Win32_System_Pipes",
+    "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 zephium-webext-macos = { path = "../zephium-webext-macos", version = "=0.1.0" }

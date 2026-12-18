@@ -7,9 +7,10 @@ license.workspace = true
 [features]
 fixture = []
 record = []
-ipc-types = ["dep:specta"]
+ipc-types = ["dep:specta", "zephium-session-records/ipc-types"]
 
 [dependencies]
+zephium-session-records.workspace = true
 tempfile.workspace = true
 ulid = { workspace = true, features = ["serde"] }
 serde.workspace = true

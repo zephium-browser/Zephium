@@ -40,13 +40,11 @@ impl Doc {
             if let Some(element) = head
                 .children()
                 .find(|n| tag_is(n, "base") && !hidden(n) && n.has_attr("href"))
-            {
-                if let Some(url) = builder
+                && let Some(url) = builder
                     .resolve(&element, "href", page)
                     .filter(|u| u.origin() == page.origin())
-                {
-                    base = url;
-                }
+            {
+                base = url;
             }
             if builder.doc.truncated {
                 return Err(DocError::Url {
@@ -783,17 +781,17 @@ impl DocBuilder {
 
     fn lift_exclusions(&self, parent: Option<usize>, level: usize) -> Marks {
         let mut excluded = Marks::default();
-        if level >= self.limits.depth as usize {
-            if let Some(at) = parent {
-                for mark in [
-                    Marks::ANCILLARY,
-                    Marks::GENERATED,
-                    Marks::SPONSORED,
-                    Marks::BYLINE,
-                ] {
-                    if self.doc.nodes[at].marks.has(mark) {
-                        excluded.insert(mark);
-                    }
+        if level >= self.limits.depth as usize
+            && let Some(at) = parent
+        {
+            for mark in [
+                Marks::ANCILLARY,
+                Marks::GENERATED,
+                Marks::SPONSORED,
+                Marks::BYLINE,
+            ] {
+                if self.doc.nodes[at].marks.has(mark) {
+                    excluded.insert(mark);
                 }
             }
         }
@@ -1153,17 +1151,17 @@ impl DocBuilder {
                             .insert(index, crate::results::ResultBrand { site, icon });
                     }
                 }
-                if self.limits.reading_runs && role == Role::Image {
-                    if let Some(ratio) = n
+                if self.limits.reading_runs
+                    && role == Role::Image
+                    && let Some(ratio) = n
                         .attr("width")
                         .and_then(|s| s.parse::<u32>().ok())
                         .zip(n.attr("height").and_then(|s| s.parse::<u32>().ok()))
                         .and_then(|(w, h)| w.checked_mul(1000)?.checked_div(h))
                         .and_then(|r| u16::try_from(r).ok())
                         .filter(|&r| r > 0)
-                    {
-                        self.doc.image_ratios.insert(index, ratio);
-                    }
+                {
+                    self.doc.image_ratios.insert(index, ratio);
                 }
                 if role == Role::Link {
                     style.link = Some(index);

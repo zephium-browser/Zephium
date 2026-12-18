@@ -17,7 +17,7 @@ impl zephium_shell::check::Capture for Host {
             .replay_click(100., y)
     }
 
-    fn product(&self) -> zephium_app::product::ProductService {
+    fn product(&self) -> zephium_host::product::ProductService {
         self.core.product()
     }
 

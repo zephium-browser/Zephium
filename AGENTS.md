@@ -57,7 +57,7 @@ placeholders, no "polish later".
 - `crates/zephium-engine`, `zephium-page-surface`: web views and how pages
   are composed with the interface on each platform.
 - `crates/zephium-host`: cards, agent runs, workflows, outside agents.
-- `crates/zephium-app`: product services and the agent's work.
+- `crates/zephium-product`: profile writer, workspace runs and answers.
 - `crates/zephium-store`: durable records and migrations.
 - `crates/zephium-search`: search client and the search map's data.
 - `crates/zephium-blocker*`: ad and tracker blocking.

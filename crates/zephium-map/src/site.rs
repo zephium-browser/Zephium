@@ -431,10 +431,10 @@ impl Build<'_> {
                 self.section(e);
             }
         }
-        if let Some(link) = result {
-            if let Some(entry) = self.entry_for(&link.url, &link.title, Source::EngineResult) {
-                self.section(entry);
-            }
+        if let Some(link) = result
+            && let Some(entry) = self.entry_for(&link.url, &link.title, Source::EngineResult)
+        {
+            self.section(entry);
         }
     }
     fn entry_for(&self, url: &Url, label: &str, source: Source) -> Option<Entry> {
@@ -696,10 +696,10 @@ impl Build<'_> {
                 }
             }
             let mut add = |label: Option<&str>, path: Option<&str>| {
-                if let Some((name, url)) = label.zip(path.and_then(|s| doc.page().join(s).ok())) {
-                    if let Some(e) = self.entry_for(&url, name, Source::LinkedData) {
-                        self.section(e);
-                    }
+                if let Some((name, url)) = label.zip(path.and_then(|s| doc.page().join(s).ok()))
+                    && let Some(e) = self.entry_for(&url, name, Source::LinkedData)
+                {
+                    self.section(e);
                 }
             };
             if linked::typed(v, "SiteNavigationElement") {
@@ -709,18 +709,18 @@ impl Build<'_> {
                         add(n.as_str(), u.as_str());
                     }
                 }
-            } else if linked::typed(v, "BreadcrumbList") {
-                if let Some(items) = v["itemListElement"].as_array() {
-                    for item in items {
-                        add(
-                            item.get("name")
-                                .or_else(|| item["item"].get("name"))
-                                .and_then(|i| i.as_str()),
-                            item["item"]
-                                .as_str()
-                                .or_else(|| item["item"]["@id"].as_str()),
-                        );
-                    }
+            } else if linked::typed(v, "BreadcrumbList")
+                && let Some(items) = v["itemListElement"].as_array()
+            {
+                for item in items {
+                    add(
+                        item.get("name")
+                            .or_else(|| item["item"].get("name"))
+                            .and_then(|i| i.as_str()),
+                        item["item"]
+                            .as_str()
+                            .or_else(|| item["item"]["@id"].as_str()),
+                    );
                 }
             }
         });
@@ -730,15 +730,14 @@ impl Build<'_> {
             self.stats.llms_truncated = true;
             return;
         }
-        if self.title == self.site.as_str() {
-            if let Some(title) = text
+        if self.title == self.site.as_str()
+            && let Some(title) = text
                 .lines()
                 .map(str::trim)
                 .find_map(|l| l.strip_prefix("# "))
                 .filter(|s| !s.trim().is_empty())
-            {
-                self.title = clip(&crate::clean_text(title.trim()), TITLE_BYTES);
-            }
+        {
+            self.title = clip(&crate::clean_text(title.trim()), TITLE_BYTES);
         }
         let mut labels = BTreeMap::new();
         for (i, e) in self.sections.iter().enumerate() {
@@ -1034,10 +1033,11 @@ fn decode_fragment(s: &str) -> String {
 pub(crate) fn quote(text: &str) -> Option<Locator> {
     let words = crate::flatten(text);
     let mut opening = clip(&words, crate::key::MAX_LOCATOR_BYTES);
-    if opening.len() < words.len() && !words[opening.len()..].starts_with(' ') {
-        if let Some(end) = opening.rfind(' ') {
-            opening.truncate(end);
-        }
+    if opening.len() < words.len()
+        && !words[opening.len()..].starts_with(' ')
+        && let Some(end) = opening.rfind(' ')
+    {
+        opening.truncate(end);
     }
     let tail = words[opening.len()..].trim();
     let end = if tail.is_empty() {
@@ -1265,10 +1265,10 @@ pub(crate) fn enrich_held(
         }
     });
     section.children = opened_children;
-    if let Some(focused) = focused_child {
-        if !section.children.iter().any(|e| e.id == focused.id) {
-            section.children.push(focused);
-        }
+    if let Some(focused) = focused_child
+        && !section.children.iter().any(|e| e.id == focused.id)
+    {
+        section.children.push(focused);
     }
     while section.children.len() > child_cap {
         let Some(index) = section

@@ -464,12 +464,13 @@ fn expand(text: &str, placeholders: &HashMap<String, String>) -> String {
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
             .unwrap_or(after.len());
         let name = &after[..len];
-        if !name.is_empty() && after[len..].starts_with('$') {
-            if let Some(content) = placeholders.get(&name.to_ascii_lowercase()) {
-                out.push_str(&expand(content, &HashMap::new()));
-                rest = &after[len + 1..];
-                continue;
-            }
+        if !name.is_empty()
+            && after[len..].starts_with('$')
+            && let Some(content) = placeholders.get(&name.to_ascii_lowercase())
+        {
+            out.push_str(&expand(content, &HashMap::new()));
+            rest = &after[len + 1..];
+            continue;
         }
         if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
             rest = &after[len..];

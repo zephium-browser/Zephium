@@ -22,14 +22,7 @@ id!(ModeId);
 
 pub type Provider = ProviderSel;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ProviderSel {
-    Codex,
-    Claude,
-    Acp { preset_or_custom: String },
-}
+pub use zephium_session_records::agent_session::ProviderSel;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]

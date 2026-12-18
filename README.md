@@ -221,31 +221,31 @@ Prerequisites:
   [`rust-toolchain.toml`](rust-toolchain.toml) installs itself on first use.
 - Node.js, at the version in [`.node-version`](.node-version).
 - pnpm, through Corepack: `corepack enable`.
-- The [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your
-  platform: Xcode Command Line Tools on macOS, or the Microsoft C++ Build Tools
+- Xcode Command Line Tools on macOS, or the Microsoft C++ Build Tools
   and WebView2 on Windows.
 
 ```sh
 git clone https://github.com/zephium-browser/Zephium.git
 cd Zephium
 pnpm install --frozen-lockfile
-pnpm dev
+cargo build --locked -p zephium-shell
+cargo run --locked -p zephium-shell -- --temporary
 ```
 
-Development builds use their own `app.zephium.dev` profile, so they do not
-touch the data of an installed Zephium. Linux is not supported yet. See
+The temporary profile is disposable. Linux is not supported yet. See
 [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
 ## Architecture
 
-- Untrusted pages run in raw native WebViews, apart from the privileged Svelte
+- Untrusted pages run in raw native WebViews, apart from the native GPUI
   interface that draws the browser.
-- A Rust core owns tabs, storage, the blocker, extensions and agents.
+- `zephium-product` owns the profile writer. `zephium-host` connects cards,
+  live pages and agent runs.
 - Each profile has its own isolated website data and Zephium-owned history,
   session and favicon data.
 - The network blocker is native and built on Brave's
   [adblock-rust](https://github.com/brave/adblock-rust).
-- Narrow in-tree adapters for Tauri and Wry handle storage policy, WebView
+- Native adapters in the engine handle storage policy, WebView
   construction, callbacks and teardown.
 
 Read more in [docs/architecture.md](docs/architecture.md) and
@@ -277,7 +277,7 @@ The Zephium name and logo are not licensed under the MPL.
 
 ## Acknowledgements
 
-Zephium stands on [Tauri](https://tauri.app), [Wry](https://github.com/tauri-apps/wry),
+Zephium stands on [GPUI](https://www.gpui.rs), [Wry](https://github.com/tauri-apps/wry),
 Brave's [adblock-rust](https://github.com/brave/adblock-rust),
 [EasyList](https://easylist.to) and uBlock Origin's
 [uAssets](https://github.com/uBlockOrigin/uAssets).

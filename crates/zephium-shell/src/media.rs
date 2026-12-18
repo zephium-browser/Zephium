@@ -117,7 +117,7 @@ pub fn site(url: &str) -> Option<String> {
 /// What a person calls the site at `url`: a known name, else its address
 /// without the scheme, port or path. Never the raw address.
 pub fn site_name(url: &str) -> Option<String> {
-    site(url).map(|s| zephium_app::work_sites::site_name(&s))
+    site(url).map(|s| zephium_host::product::site_name(&s))
 }
 
 /// Decodes a picture, at most `side` pixels on its longer edge.

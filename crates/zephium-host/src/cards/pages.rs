@@ -617,15 +617,7 @@ impl CardPages {
                 return None;
             }
             WebExtensionAccessRemoved(removal) if removal.profile == self.partition.profile() => {
-                webext::access_removed(
-                    &self.extensions,
-                    zephium_ipc::WebExtensionAccessRemovalView {
-                        profile_id: removal.profile.to_string(),
-                        extension_id: removal.extension_id.clone(),
-                        permissions: removal.permissions.clone(),
-                        patterns: removal.patterns.clone(),
-                    },
-                );
+                webext::access_removed(&self.extensions, removal.as_ref().clone());
                 return None;
             }
             UrlChanged { id, .. }

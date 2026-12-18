@@ -47,7 +47,7 @@ pub trait Capture {
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
-    fn product(&self) -> zephium_app::product::ProductService;
+    fn product(&self) -> zephium_host::product::ProductService;
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()>;
     fn position(&self, id: CardId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>>;
     /// Ends the page as choosing to end an unresponsive one does.

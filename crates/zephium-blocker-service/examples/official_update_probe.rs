@@ -86,14 +86,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     };
                     let path = root.join("native-network.json");
                     std::fs::write(&path, encoded.as_bytes())?;
-                    if !std::process::Command::new(&verifier)
+                    Ok(std::process::Command::new(&verifier)
                         .arg(&path)
                         .status()?
-                        .success()
-                    {
-                        return Ok(false);
-                    }
-                    Ok(true)
+                        .success())
                 })();
                 completion.finish(if matches!(result, Ok(true)) {
                     ContentRuleValidationOutcome::Valid

@@ -120,13 +120,13 @@ pub fn verify<'a>(
     }
 
     let id = ExtensionId::from_hash_prefix(&crx_id);
-    if let Some(expected) = expected {
-        if *expected != id {
-            return Err(CrxError::IdMismatch {
-                expected: expected.clone(),
-                actual: id,
-            });
-        }
+    if let Some(expected) = expected
+        && *expected != id
+    {
+        return Err(CrxError::IdMismatch {
+            expected: expected.clone(),
+            actual: id,
+        });
     }
     Ok(VerifiedCrx {
         id,

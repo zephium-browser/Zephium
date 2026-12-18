@@ -1,14 +1,18 @@
 //! Mechanical checks for the Ask panel: its pure core stays free of I/O,
-//! runtimes and logging, and its service stays free of logging.
+//! runtimes and logging, including person-directed step planning.
 
 use std::path::{Path, PathBuf};
 
 use toml::Value;
 
 const CORE_ROOT: &str = "crates/zephium-page-assist";
-const SERVICE_ROOT: &str = "crates/zephium-work-composition/src/page_assist";
-const CORE_DEPENDENCIES: [&str; 2] = ["zephium-ipc", "cssparser"];
-const CORE_DEV_DEPENDENCIES: [&str; 1] = ["proptest"];
+const CORE_DEPENDENCIES: [&str; 4] = [
+    "zephium-core",
+    "zephium-agentic",
+    "cssparser",
+    "unicode-normalization",
+];
+const CORE_DEV_DEPENDENCIES: [&str; 2] = ["proptest", "serde_json"];
 const CORE_ATTRIBUTES: [&str; 3] = [
     "#![forbid(unsafe_code)]",
     "#![deny(missing_docs)]",
@@ -22,9 +26,9 @@ const CORE_FORBIDDEN: [&str; 22] = [
     "tauri",
     "wry",
     "zephium_engine",
-    "zephium_app",
+    "zephium_product",
     "zephium_store",
-    "zephium_agentic",
+    "provider_transport",
     "std::fs",
     "std::net",
     "std::process",
@@ -53,7 +57,7 @@ const LOGGING: [&str; 10] = [
     "debug!(",
 ];
 
-/// Checks the pure core's manifest and sources, and the service's sources.
+/// Checks the pure core's manifest and sources.
 pub(crate) fn check(repository: &Path) -> Result<(), String> {
     let core = repository.join(CORE_ROOT);
     for entry in read_directory(&core)? {
@@ -90,27 +94,6 @@ pub(crate) fn check(repository: &Path) -> Result<(), String> {
             }
         }
     }
-    let service = repository.join(SERVICE_ROOT);
-    if service.exists() {
-        for path in rust_sources(&service)? {
-            let source = read(&path)?;
-            let production = production_part(&source);
-            for token in LOGGING {
-                if production.contains(token) {
-                    return Err(format!(
-                        "page-assist service {} acquired logging {token}",
-                        path.display()
-                    ));
-                }
-            }
-            if production.contains("unsafe ") {
-                return Err(format!(
-                    "page-assist service {} acquired unsafe code",
-                    path.display()
-                ));
-            }
-        }
-    }
     Ok(())
 }
 
@@ -133,6 +116,14 @@ fn validate_manifest(source: &str) -> Result<(), String> {
         || package.get("build").and_then(Value::as_bool) != Some(false)
     {
         return Err("page-assist core package metadata drifted".to_owned());
+    }
+    if let Some(dep) = manifest
+        .get("dependencies")
+        .and_then(|deps| deps.get("zephium-agentic"))
+        && (dep.get("workspace").and_then(Value::as_bool) != Some(true)
+            || dep.as_table().is_none_or(|entry| entry.len() != 1))
+    {
+        return Err("step planning requires the feature-free agentic core".to_owned());
     }
     for forbidden in ["lib", "bin", "features", "build-dependencies", "target"] {
         if manifest.get(forbidden).is_some() {
@@ -212,8 +203,13 @@ mod tests {
     #[test]
     fn manifest_rejects_new_dependencies_and_build_inputs() {
         let base = "[package]\nname = \"zephium-page-assist\"\npublish = false\nbuild = false\n";
-        assert!(validate_manifest(&format!("{base}[dependencies]\nzephium-ipc = \"1\"\n")).is_ok());
+        assert!(
+            validate_manifest(&format!("{base}[dependencies]\nzephium-core = \"1\"\n")).is_ok()
+        );
         for extra in [
+            r#"[dependencies]
+zephium-agentic = { workspace = true, features = ["provider-transport"] }
+"#,
             "[dependencies]\ntokio = \"1\"\n",
             "[dev-dependencies]\nreqwest = \"1\"\n",
             "[features]\nx = []\n",

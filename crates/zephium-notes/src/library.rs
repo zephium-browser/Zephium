@@ -586,13 +586,13 @@ impl Library {
         now: i64,
         changes: &mut Changes,
     ) -> Result<NoteResponse> {
-        if let Some(id) = self.index.receipt(request_id)? {
-            if let Some(row) = self.index.get(&id)? {
-                return Ok(NoteResponse::Applied {
-                    request_id: request_id.to_string(),
-                    summary: row.summary(),
-                });
-            }
+        if let Some(id) = self.index.receipt(request_id)?
+            && let Some(row) = self.index.get(&id)?
+        {
+            return Ok(NoteResponse::Applied {
+                request_id: request_id.to_string(),
+                summary: row.summary(),
+            });
         }
         if self.index.count()? >= MAX_NOTES {
             return Ok(error(NoteError::Capacity));

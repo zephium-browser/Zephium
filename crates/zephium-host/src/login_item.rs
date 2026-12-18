@@ -2,7 +2,7 @@
 //! `SMAppService`; Windows keeps a per-user `Run` value. Either way the answer
 //! is read back from the system, so a change made in its own settings shows.
 
-use super::*;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, specta::Type, PartialEq, Eq)]
 pub struct LoginItemStatus {
@@ -239,8 +239,8 @@ fn set(enabled: bool) {
     windows::set(enabled);
 }
 
-pub async fn login_item_status(caller: &Client) -> LoginItemStatus {
-    if !caller.current() {
+pub async fn login_item_status(current: impl Fn() -> bool) -> LoginItemStatus {
+    if !current() {
         return LoginItemStatus::default();
     }
     tokio::task::spawn_blocking(status)
@@ -249,8 +249,8 @@ pub async fn login_item_status(caller: &Client) -> LoginItemStatus {
 }
 
 /// Registers or removes the login item, then reports what the system holds.
-pub async fn login_item_set(caller: &Client, enabled: bool) -> LoginItemStatus {
-    if !caller.current() {
+pub async fn login_item_set(current: impl Fn() -> bool, enabled: bool) -> LoginItemStatus {
+    if !current() {
         return LoginItemStatus::default();
     }
     tokio::task::spawn_blocking(move || {
@@ -262,8 +262,8 @@ pub async fn login_item_set(caller: &Client, enabled: bool) -> LoginItemStatus {
 }
 
 /// Opens Login Items in System Settings, where a pending approval is given.
-pub fn login_item_open_settings(caller: &Client) -> bool {
-    if !caller.current() {
+pub fn login_item_open_settings(current: impl Fn() -> bool) -> bool {
+    if !current() {
         return false;
     }
     #[cfg(target_os = "macos")]

@@ -158,6 +158,7 @@ impl AgentProviderModelClient {
         u64::try_from(numerator.div_ceil(1_000_000)).ok()
     }
 
+    #[cfg(test)]
     /// What `usage` costs at this model's rates: cached and written input at
     /// their own rates, the rest of the input and all output at theirs.
     pub(super) fn usage_cost_micro_usd(&self, usage: &WorkModelUsage) -> Option<u64> {
@@ -172,14 +173,6 @@ impl AgentProviderModelClient {
             .checked_add(part(written, self.rates.cache_write_input())?)?
             .checked_add(part(usage.output_tokens, self.rates.output())?)?;
         u64::try_from(numerator.div_ceil(1_000_000)).ok()
-    }
-
-    pub(super) const fn max_output_tokens(&self) -> u32 {
-        self.max_output_tokens
-    }
-
-    pub(super) fn client(&self) -> &dyn WorkModelClient {
-        self.client.as_ref()
     }
 
     pub(super) fn binds(&self, config: &AgentProviderCallConfig) -> bool {

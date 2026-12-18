@@ -255,11 +255,7 @@ jobs:
         run: |
           cargo clippy --locked -p zephium-engine --lib --features windows-cdp-spike -- -D warnings
           cargo clippy --locked -p zephium-private-fs --all-targets --features windows-namespace-validation -- -D warnings
-          cargo nextest run --locked -p zephium-app --features work-runtime,work-execution
           cargo nextest run --locked -p zephium-agentic --features provider-transport,probe-harness
-          cargo nextest run --locked -p zephium-work-composition --features durable-runtime
-          cargo clippy --locked -p zephium-terra-macos-probe --features durable-runtime --bin windows-work-probe -- -D warnings
-          cargo build --locked -p zephium-terra-macos-probe --features durable-runtime --bin windows-work-probe
 
       # `cargo xtask check-agentic-probe-boundary` requires these two steps.
       - name: Parse the Windows agentic qualification workflow

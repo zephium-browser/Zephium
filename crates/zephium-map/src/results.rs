@@ -627,10 +627,10 @@ impl<'a> Page<'a> {
         let label = |i: usize| {
             !self.context[i].hidden && !self.context[i].paid && ad_label(words(&self.nodes[i]))
         };
-        if let Some(p) = scope {
-            if (p..self.context[p].end).any(label) {
-                return true;
-            }
+        if let Some(p) = scope
+            && (p..self.context[p].end).any(label)
+        {
+            return true;
         }
         let inside_end = self.context[title.at].end;
         if (start..title.at)
@@ -651,9 +651,9 @@ impl<'a> Page<'a> {
             .filter(|&p| prose(self.nodes[p].role))
             .any(|p| {
                 let mut rest = flatten(&self.nodes[p].text).replace(&title.text, " ");
-                for i in p + 1..self.context[p].end {
-                    if self.nodes[i].role == Role::Paragraph && !self.nodes[i].text.is_empty() {
-                        rest = rest.replace(&self.nodes[i].text, " ");
+                for node in &self.nodes[p + 1..self.context[p].end] {
+                    if node.role == Role::Paragraph && !node.text.is_empty() {
+                        rest = rest.replace(&node.text, " ");
                     }
                 }
                 let mut words = rest.split_whitespace();

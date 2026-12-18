@@ -170,6 +170,10 @@ jobs:
       - run: cargo xtask check-security-fork-locks
       - run: cargo xtask check-agentic-probe-boundary
         if: ${{ !cancelled() }}
+      - run: cargo xtask check-page-reader-boundary
+        if: ${{ !cancelled() }}
+      - run: cargo xtask check-page-assist-boundary
+        if: ${{ !cancelled() }}
       - name: Check both shipping graphs and all workspace advisories
         if: ${{ !cancelled() }}
         run: |

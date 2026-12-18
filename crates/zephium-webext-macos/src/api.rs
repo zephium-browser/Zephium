@@ -185,10 +185,8 @@ pub(crate) fn request(
         Vec::new(),
         Box::new(move |allowed| {
             ASKING.with(|asking| asking.borrow_mut().remove(&extension));
-            if allowed {
-                if let Some(shared) = weak.upgrade() {
-                    grant(&shared, &extension, &missing);
-                }
+            if allowed && let Some(shared) = weak.upgrade() {
+                grant(&shared, &extension, &missing);
             }
             done(Ok(Value::Bool(allowed)));
         }),

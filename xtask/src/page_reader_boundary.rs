@@ -28,7 +28,7 @@ const EFFECT: &str = "crates/zephium-agentic/src/agent_policy/effect.rs";
 const PERSON_USERS: [&str; 1] = ["crates/zephium-engine/src/page_reader.rs"];
 const SHIPPING_MANIFESTS: [&str; 2] = [
     "crates/zephium-host/Cargo.toml",
-    "crates/zephium-app/Cargo.toml",
+    "crates/zephium-product/Cargo.toml",
 ];
 const MAX_BOOTSTRAP_BYTES: usize = 1_024;
 

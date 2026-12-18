@@ -3,7 +3,7 @@
 mod product;
 pub(crate) use product::{After, Job, Update};
 pub use product::{Product, Saves, Writer};
-pub use zephium_app::product::Error;
+pub use zephium_host::product::Error;
 
 use std::collections::BTreeMap;
 

@@ -36,7 +36,6 @@ zephium-canvas-model.workspace = true
 zephium-core.workspace = true
 zephium-host.workspace = true
 zephium-search.workspace = true
-zephium-app.workspace = true
 zephium-engine.workspace = true
 zephium-page-surface.workspace = true
 raw-window-handle.workspace = true

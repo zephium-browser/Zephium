@@ -98,10 +98,10 @@ impl Sitemap {
                         if out.count as usize > MAX_SITEMAP_URLS {
                             return Err(XmlError::Limit);
                         }
-                        if let Ok(url) = Url::parse(value.trim()) {
-                            if SiteKey::from_url(&url).as_ref() == Some(&site) {
-                                out.add(url, source, index, entry);
-                            }
+                        if let Ok(url) = Url::parse(value.trim())
+                            && SiteKey::from_url(&url).as_ref() == Some(&site)
+                        {
+                            out.add(url, source, index, entry);
                         }
                         loc = false;
                     }
@@ -166,10 +166,10 @@ impl Sitemap {
             }
             if self.index.len() >= MAX_SITEMAPS {
                 let rank = |u: &Url| (super::sitemap_priority(u, entry), u.as_str().to_owned());
-                if let Some(worst) = self.index.iter_mut().max_by_key(|u| rank(u)) {
-                    if rank(key.as_url()) < rank(worst) {
-                        *worst = key.as_url().clone();
-                    }
+                if let Some(worst) = self.index.iter_mut().max_by_key(|u| rank(u))
+                    && rank(key.as_url()) < rank(worst)
+                {
+                    *worst = key.as_url().clone();
                 }
                 self.truncated = true;
                 return;

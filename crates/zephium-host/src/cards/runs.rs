@@ -23,16 +23,17 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot, watch};
-pub use zephium_app::work_lead::workspace::{
-    Activity, Block, Control, Document, Effect, Error, Event, Fetch, Key, Output, Part, Permission,
-    Request, Result, Selection, Source,
-};
-use zephium_app::{
-    product::{self as p, CardId, ProductService, Query, ResourceId, Scope, View},
-    work_lead::{workspace as w, LeadModel},
-};
 use zephium_core::{ids::ItemId, ports::engine::Partition};
 use zephium_engine::{page_reader, WebviewEngine};
+pub use zephium_product::workspace::{
+    Activity, Block, Cell, Control, Document, Effect, Error, Event, Fetch, Input, Key, Op, Output,
+    Part, Permission, Request, Result, Selection, Source,
+};
+use zephium_product::{
+    self as p,
+    workspace::{self as w, LeadModel},
+    CardId, ProductService, Query, ResourceId, Scope, View,
+};
 use zephium_store::SqliteStore;
 
 #[derive(Clone, Default)]

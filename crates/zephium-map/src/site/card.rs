@@ -25,13 +25,11 @@ pub(super) fn locale(segment: &str) -> bool {
 }
 
 pub(super) fn card_page(key: &PageKey, localized: bool) -> PageMatch {
-    if localized {
-        if let Some((_, rest)) = locale_path(key.as_url()) {
-            let mut url = key.as_url().clone();
-            url.set_path(&format!("/{rest}"));
-            if let Ok(key) = PageKey::from_url(&url) {
-                return key.page_match();
-            }
+    if localized && let Some((_, rest)) = locale_path(key.as_url()) {
+        let mut url = key.as_url().clone();
+        url.set_path(&format!("/{rest}"));
+        if let Ok(key) = PageKey::from_url(&url) {
+            return key.page_match();
         }
     }
     key.page_match()
@@ -295,11 +293,10 @@ impl Build<'_> {
                 if entry.off_site
                     && normal(&entry.label).starts_with("open on ")
                     && entry.role.is_some()
+                    && let Some(name) = path_name(entry.key.as_url())
                 {
-                    if let Some(name) = path_name(entry.key.as_url()) {
-                        entry.path_name = true;
-                        entry.label = name;
-                    }
+                    entry.path_name = true;
+                    entry.label = name;
                 }
             }
             if name.action {
@@ -479,13 +476,13 @@ impl Build<'_> {
                     .any(|c| c.sources.contains(&Source::MenuGroup))
         }) {
             let url = e.key.as_url();
-            if let Some((parent, _)) = url.path().trim_end_matches('/').rsplit_once('/') {
-                if !parent.is_empty() {
-                    children
-                        .entry((url.origin().ascii_serialization(), parent.to_owned()))
-                        .or_default()
-                        .push(i);
-                }
+            if let Some((parent, _)) = url.path().trim_end_matches('/').rsplit_once('/')
+                && !parent.is_empty()
+            {
+                children
+                    .entry((url.origin().ascii_serialization(), parent.to_owned()))
+                    .or_default()
+                    .push(i);
             }
         }
         let parents: BTreeMap<_, _> = self
@@ -516,20 +513,19 @@ impl Build<'_> {
                 parent.role,
                 Some(SectionRole::Changelog | SectionRole::Releases)
             );
-            if release_listing
-                || (path.1.trim_matches('/').contains('/') && indices.len() >= MIN_DIRECTORY_ITEMS)
+            if (release_listing
+                || (path.1.trim_matches('/').contains('/') && indices.len() >= MIN_DIRECTORY_ITEMS))
+                && let Some(name) = path_name(parent.key.as_url())
             {
-                if let Some(name) = path_name(parent.key.as_url()) {
-                    if parent.label.starts_with(char::is_numeric) || sentence(&parent.label) {
-                        parent.path_name = true;
-                        parent.label = name;
-                    }
-                    parent.tier = Tier::Primary;
-                    for i in indices {
-                        let child = &mut self.sections[i];
-                        if !release_listing || !child.sources.contains(&Source::Footer) {
-                            child.tier = Tier::Secondary;
-                        }
+                if parent.label.starts_with(char::is_numeric) || sentence(&parent.label) {
+                    parent.path_name = true;
+                    parent.label = name;
+                }
+                parent.tier = Tier::Primary;
+                for i in indices {
+                    let child = &mut self.sections[i];
+                    if !release_listing || !child.sources.contains(&Source::Footer) {
+                        child.tier = Tier::Secondary;
                     }
                 }
             }

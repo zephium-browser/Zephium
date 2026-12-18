@@ -30,6 +30,6 @@ expect true true false crates/zephium-agentic/assets/semantic-runtime-v1.js
 # Release policy and its regressions must reach the workflows job.
 expect true true true scripts/release/check_tag_ref.sh scripts/release/test_tag_ref.py
 
-# Product skills are compiled into the shell.
-expect true false false crates/zephium-app/skills/research/SKILL.md
+# Markdown under a crate is a build input too.
+expect true false false crates/zephium-ui/assets/icons/LICENSE-hugeicons.md
 expect true false true scripts/perf-report.py

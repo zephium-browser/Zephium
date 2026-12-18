@@ -78,10 +78,10 @@ impl Session {
             };
             self.queue.make_contiguous().sort_by_key(priority_group);
             let group = self.queue.front().map(priority_group);
-            if let Some(next) = group {
-                if jobs.iter().any(|j| priority_group(j) < next) {
-                    break;
-                }
+            if let Some(next) = group
+                && jobs.iter().any(|j| priority_group(j) < next)
+            {
+                break;
             }
             let mut progressed = false;
             for _ in 0..self.queue.len() {
@@ -486,14 +486,14 @@ impl Session {
                     self.resolve_landings(&landing, out);
                 }
             }
-            if let Some(cache) = &self.destination_cache {
-                if matches!(
+            if let Some(cache) = &self.destination_cache
+                && matches!(
                     policy.outcome,
                     RobotsOutcome::Parsed | RobotsOutcome::Missing
-                ) && !policy.truncated
-                {
-                    cache.remember_robots(&host, self.cfg.now, &policy);
-                }
+                )
+                && !policy.truncated
+            {
+                cache.remember_robots(&host, self.cfg.now, &policy);
             }
             self.robots.insert(host.clone(), policy);
             self.resolve_landings(&host, out);
@@ -589,30 +589,29 @@ impl Session {
                     place.sections[open.index].read = Some(ReadState::Read);
                     let mut updated = open.held.clone();
                     updated.payload.place = place;
-                    if let Some(memo) = &mut updated.memo {
-                        if let Some(index) = memo
+                    if let Some(memo) = &mut updated.memo
+                        && let Some(index) = memo
                             .payload
                             .place
                             .sections
                             .iter()
                             .position(|e| e.id == open.held.place().sections[open.index].id)
-                        {
-                            let occupied = memo
-                                .payload
-                                .place
-                                .sections
-                                .iter()
-                                .enumerate()
-                                .filter(|(other, _)| *other != index)
-                                .map(|(_, entry)| entry.children.len())
-                                .sum::<usize>();
-                            let cap = site::MAX_CHILDREN
-                                .min(site::MAX_PLACE_CHILDREN.saturating_sub(occupied));
-                            let (place, _) =
-                                site::enrich_held(memo.payload.place.clone(), index, &doc, cap);
-                            if place.check_ids().is_ok() {
-                                memo.payload.place = place;
-                            }
+                    {
+                        let occupied = memo
+                            .payload
+                            .place
+                            .sections
+                            .iter()
+                            .enumerate()
+                            .filter(|(other, _)| *other != index)
+                            .map(|(_, entry)| entry.children.len())
+                            .sum::<usize>();
+                        let cap = site::MAX_CHILDREN
+                            .min(site::MAX_PLACE_CHILDREN.saturating_sub(occupied));
+                        let (place, _) =
+                            site::enrich_held(memo.payload.place.clone(), index, &doc, cap);
+                        if place.check_ids().is_ok() {
+                            memo.payload.place = place;
                         }
                     }
                     open.held = updated.bounded().ok_or(Failure::Limit)?;

@@ -3,9 +3,9 @@ use crate::pages::{runs, workflows as wf, DownloadProgress};
 use answer::{AnswerIntent, Now, RunIntent, RunView};
 use flow::{FlowIntent, RunState};
 use gpui::SharedString;
-use zephium_app::product as p;
 use zephium_core::downloads::{DownloadCall, DownloadCompletion, DownloadResponse};
 use zephium_host::cards::outside;
+use zephium_host::product as p;
 
 mod agent;
 mod maps;

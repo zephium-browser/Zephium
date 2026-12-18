@@ -280,10 +280,9 @@ impl Menus {
                 if matches!(n.role, Role::Text | Role::Heading { .. } | Role::Button)
                     && !n.text.trim().is_empty()
                     && !ancestors(nodes, i).any(|a| nodes[a].role == Role::Link)
+                    && let Some(p) = parent
                 {
-                    if let Some(p) = parent {
-                        footer.insert(p, normal(&n.text));
-                    }
+                    footer.insert(p, normal(&n.text));
                 }
                 continue;
             }
@@ -414,19 +413,16 @@ impl Menus {
         for (i, n) in nodes.iter().enumerate() {
             let region = regions[i];
             let nav = region == Region::Navigation;
-            if nav {
-                if let Some(p) = n.parent_index() {
-                    if matches!(n.role, Role::Text | Role::ListItem)
-                        && (sibling[p] == Some(i) || flat_headings.contains_key(&p))
-                        && !n.text.is_empty()
-                        && visible(nodes, i)
-                    {
-                        if let Some(&owner) = named.get(&normal(&n.text)) {
-                            flat_headings.insert(p, owner);
-                        }
-                    }
-                    flat_scopes[i] = flat_headings.get(&p).copied().or(flat_scopes[p]);
+            if nav && let Some(p) = n.parent_index() {
+                if matches!(n.role, Role::Text | Role::ListItem)
+                    && (sibling[p] == Some(i) || flat_headings.contains_key(&p))
+                    && !n.text.is_empty()
+                    && visible(nodes, i)
+                    && let Some(&owner) = named.get(&normal(&n.text))
+                {
+                    flat_headings.insert(p, owner);
                 }
+                flat_scopes[i] = flat_headings.get(&p).copied().or(flat_scopes[p]);
             }
         }
         for (_, _, link) in &targets {
@@ -449,11 +445,9 @@ impl Menus {
                     .is_some_and(|route| actions.contains(&route));
             let url = link.url;
             let label = link.label;
-            if !action {
-                if let Some(menu) = owner.and_then(|o| menus.groups.get_mut(&o)) {
-                    menu.editions
-                        .observe(url, &build.localized, doc.page(), &alternates);
-                }
+            if !action && let Some(menu) = owner.and_then(|o| menus.groups.get_mut(&o)) {
+                menu.editions
+                    .observe(url, &build.localized, doc.page(), &alternates);
             }
             let Some(mut entry) = link.entry else {
                 continue;
@@ -491,10 +485,10 @@ impl Menus {
                 menus.order.entry(entry.id.clone()).or_insert(i);
             }
             if let Some(owner) = owner {
-                if seen.insert((owner, entry.id.clone())) {
-                    if let Some(menu) = menus.groups.get_mut(&owner) {
-                        menu.add_item(entry);
-                    }
+                if seen.insert((owner, entry.id.clone()))
+                    && let Some(menu) = menus.groups.get_mut(&owner)
+                {
+                    menu.add_item(entry);
                 }
             } else if let Some(menu) = group_page(&normal(label))
                 .and_then(|g| named.get(g))

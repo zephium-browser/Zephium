@@ -18,7 +18,7 @@ impl Shell {
         zephium_host::cards::SearchView::at(
             card,
             subject?,
-            zephium_app::product::Bounds {
+            zephium_host::product::Bounds {
                 x,
                 y,
                 width,

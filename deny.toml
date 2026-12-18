@@ -13,7 +13,7 @@ ignore = [
     # graph until the planned GTK4 / WebKitGTK 6 port.
     { id = "RUSTSEC-2024-0429", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; unsound glib 0.18 VariantStrIter API is transitive through the Linux-only GTK3 stack and is not used directly; fixed only in glib 0.20, remove with GTK4 migration" },
     { id = "RUSTSEC-2024-0370", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; unmaintained proc-macro-error is transitive through Linux-only GTK3 glib-macros; no patched release exists" },
-    { id = "RUSTSEC-2026-0543", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; unmaintained chrono is required by rmcp and oauth2 with no maintained release; replace zephium-app's local-date and timestamp uses with time or jiff before expiry" },
+    { id = "RUSTSEC-2026-0543", reason = "owner=security; expires=2026-12-31; expires-unix=1798675200; unmaintained chrono is used by zephium-agents and required by rmcp and schemars. Replace direct uses with jiff before expiry" },
 ]
 
 [licenses]

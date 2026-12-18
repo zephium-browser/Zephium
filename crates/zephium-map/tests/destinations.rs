@@ -95,14 +95,36 @@ fn engine_sitelinks_appear_as_native_links() {
 #[test]
 fn recorded_engines_agree_on_destination_ids_and_ranks() {
     for (engine, html) in [
-        (SearchEngine::Google, include_str!("../../zephium-agentic/src/provider_transport/decision/fixtures/search/google.html")),
-        (SearchEngine::Bing, include_str!("../../zephium-agentic/src/provider_transport/decision/fixtures/search/bing.html")),
-        (SearchEngine::Brave, include_str!("../../zephium-agentic/src/provider_transport/decision/fixtures/search/brave.html")),
-        (SearchEngine::DuckDuckGo, include_str!("../../zephium-agentic/src/provider_transport/decision/fixtures/search/duckduckgo.html")),
+        (
+            SearchEngine::Google,
+            include_str!("fixtures/search/google.html"),
+        ),
+        (
+            SearchEngine::Bing,
+            include_str!("fixtures/search/bing.html"),
+        ),
+        (
+            SearchEngine::Brave,
+            include_str!("fixtures/search/brave.html"),
+        ),
+        (
+            SearchEngine::DuckDuckGo,
+            include_str!("fixtures/search/duckduckgo.html"),
+        ),
     ] {
         let items = destinations(&layer(engine, html), None);
-        let ranked: Vec<_> = items.iter().map(|d| (d.rank,d.id.as_str(),d.host.as_str())).collect();
-        assert_eq!(ranked, [(0, "912b585ca550a647", "tokio.rs"), (1, "8993098d6d11161e", "rust-lang.github.io"), (2, "1f40db29501d265d", "async.rs")]);
+        let ranked: Vec<_> = items
+            .iter()
+            .map(|d| (d.rank, d.id.as_str(), d.host.as_str()))
+            .collect();
+        assert_eq!(
+            ranked,
+            [
+                (0, "912b585ca550a647", "tokio.rs"),
+                (1, "8993098d6d11161e", "rust-lang.github.io"),
+                (2, "1f40db29501d265d", "async.rs")
+            ]
+        );
     }
 }
 

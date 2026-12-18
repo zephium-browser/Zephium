@@ -1,7 +1,7 @@
 //! Taking bookmarks or history out of the browser as a file. The shell reads
 //! the focused profile and formats the file; this asks where to put it.
 
-use super::*;
+use serde::{Deserialize, Serialize};
 use zephium_core::export::{ExportKind, ExportRefusal};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, specta::Type, PartialEq, Eq)]
@@ -51,35 +51,24 @@ pub fn target(kind: ExportKindView) -> Target {
 }
 
 pub async fn export_browser_data(
-    caller: &Client,
+    current: impl Fn() -> bool,
     kind: ExportKindView,
     path: std::path::PathBuf,
+    read: impl AsyncFnOnce(ExportKind) -> Result<String, ExportRefusal>,
 ) -> ExportOutcomeView {
-    let app = caller.clone();
-
-    if !caller.current() {
+    if !current() {
         return ExportOutcomeView::Failed;
     }
     let Ok(_permit) = ADMISSION.try_acquire() else {
         return ExportOutcomeView::Failed;
     };
     let target = target(kind);
-    let (send, receive) = tokio::sync::oneshot::channel();
-    let shell = app.services.shell.clone();
-    if !shell.dispatch(Command::Export {
-        kind: target.kind,
-        done: zephium_app::ExportCompletion::new(move |reply| {
-            let _ = send.send(reply);
-        }),
-    }) {
-        return ExportOutcomeView::Failed;
-    }
-    let text = match tokio::time::timeout(READ_DEADLINE, receive).await {
-        Ok(Ok(Ok(text))) => text,
-        Ok(Ok(Err(ExportRefusal::Private))) => return ExportOutcomeView::Private,
+    let text = match tokio::time::timeout(READ_DEADLINE, read(target.kind)).await {
+        Ok(Ok(text)) => text,
+        Ok(Err(ExportRefusal::Private)) => return ExportOutcomeView::Private,
         _ => return ExportOutcomeView::Failed,
     };
-    if !caller.current() {
+    if !current() {
         return ExportOutcomeView::Failed;
     }
     match tokio::task::spawn_blocking(move || write_export(&path, text.as_bytes())).await {

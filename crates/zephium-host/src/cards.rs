@@ -8,7 +8,7 @@ pub mod workflows;
 pub use pages::*;
 pub use search::*;
 
-use crate::{blocker_service, startup, webext, ProfileDirectory, ShutdownOutcome};
+use crate::{blocker_service, profile, webext, ProfileDirectory, ShutdownOutcome};
 use anyhow::{ensure, Context, Result};
 use raw_window_handle::HasWindowHandle;
 use std::{
@@ -17,7 +17,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
-use zephium_app::product::ProductService;
 use zephium_blocker_service::ManagedBlocker;
 use zephium_core::{
     blocker::{BlockerSitePreferences, ContentPolicyGeneration, PreparedBlockerSites},
@@ -29,6 +28,7 @@ use zephium_core::{
     session::{PersistedProfile, SessionState},
 };
 use zephium_engine::{InitialUserContent, MainThreadDispatch, WebviewEngine};
+use zephium_product::ProductService;
 pub use zephium_store::MediaStore;
 use zephium_store::SqliteStore;
 
@@ -473,7 +473,7 @@ impl CardHost {
                     UserContentGeneration::new(1).context("generation")?,
                     UserContent {
                         scripts: vec![],
-                        styles: startup::initial_styles(),
+                        styles: profile::initial_styles(),
                     },
                 ),
                 move |event| {
@@ -524,8 +524,8 @@ impl CardHost {
                     if zephium_engine::page_reader::camera_page(url) {
                         return false;
                     }
-                    zephium_app::work_sites::site_of(url)
-                        .is_none_or(|site| zephium_app::work_sites::is_sensitive(&site))
+                    zephium_product::sites::site_of(url)
+                        .is_none_or(|site| zephium_product::sites::is_sensitive(&site))
                 }),
                 human_input: Arc::new(move |item| touched.touched(item)),
             }

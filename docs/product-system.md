@@ -26,7 +26,7 @@ implementation; see [CONTRIBUTING](../CONTRIBUTING.md).
 
 - [Architecture](architecture.md): process model, crate ownership and native boundaries.
 - [Native interface design](design.md) covers interaction and motion.
-- [Work](work.md): execution composition, persistence and the sidebar assistant.
+- [Work](work.md): workspace runs, persistence and page assistance.
 - [Browser execution](agentic-browsing.md): observation, action and authority.
 - [Security model](security-model.md): security design and review material.
 

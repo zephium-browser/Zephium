@@ -103,13 +103,12 @@ fn verify_peer(
     if !same_user || pid == 0 {
         return Err(untrusted());
     }
-    if let Some(d) = expected {
-        if d.pid != pid
+    if let Some(d) = expected
+        && (d.pid != pid
             || !d.exe.is_absolute()
-            || image.and_then(|p| p.canonicalize().ok()).as_ref() != Some(&d.exe)
-        {
-            return Err(untrusted());
-        }
+            || image.and_then(|p| p.canonicalize().ok()).as_ref() != Some(&d.exe))
+    {
+        return Err(untrusted());
     }
     Ok(pid)
 }

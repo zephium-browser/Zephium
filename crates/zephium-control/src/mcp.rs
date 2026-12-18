@@ -264,10 +264,10 @@ fn render(name: Option<Name>, value: Value) -> Result<CallToolResult, Error> {
         text.push_str(&suffix)
     }
     let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
-    if name == Some(Name::BrowserScreenshot) {
-        if let Some(png) = value["png_base64"].as_str() {
-            result.content.push(ContentBlock::image(png, "image/png"));
-        }
+    if name == Some(Name::BrowserScreenshot)
+        && let Some(png) = value["png_base64"].as_str()
+    {
+        result.content.push(ContentBlock::image(png, "image/png"));
     }
     result.structured_content = Some(value);
     if untrusted {

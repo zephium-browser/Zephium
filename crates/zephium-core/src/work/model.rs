@@ -2,7 +2,7 @@
 //!
 //! One request shape for every provider (OpenAI Responses, Anthropic
 //! Messages, Gemini, OpenAI-compatible chat, Zephium Cloud). Transports live in
-//! `zephium-agentic`; the loop in `zephium-app` sees only these types. Text
+//! `zephium-agentic`; the loop in `zephium-product` sees only these types. Text
 //! fields carry model, page and person text, so `Debug` never prints them.
 
 use std::fmt;

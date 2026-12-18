@@ -154,10 +154,10 @@ where
                     self.admitted.insert(r.id.clone(), permit);
                 }
                 JsonRpcMessage::Notification(n) => {
-                    if let ClientNotification::CancelledNotification(c) = &n.notification {
-                        if let Some(id) = &c.params.request_id {
-                            self.admitted.remove(id);
-                        }
+                    if let ClientNotification::CancelledNotification(c) = &n.notification
+                        && let Some(id) = &c.params.request_id
+                    {
+                        self.admitted.remove(id);
                     }
                 }
                 _ => {}

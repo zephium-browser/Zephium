@@ -616,12 +616,12 @@ impl Driver {
         admitted: Option<TurnId>,
         steer: Option<TurnId>,
     ) -> Result<Vec<SessionEvent>, Failure> {
-        if let Some(turn) = &steer {
-            if self.turn.as_ref() != Some(turn) {
-                let mut item = input.user_item(turn.clone(), ItemStatus::Declined);
-                item.id = ItemId(uuid::Uuid::new_v4().to_string());
-                return Ok(vec![SessionEvent::Item(item)]);
-            }
+        if let Some(turn) = &steer
+            && self.turn.as_ref() != Some(turn)
+        {
+            let mut item = input.user_item(turn.clone(), ItemStatus::Declined);
+            item.id = ItemId(uuid::Uuid::new_v4().to_string());
+            return Ok(vec![SessionEvent::Item(item)]);
         }
         let content =
             crate::attachments::content(spec, input, self.caps.images, self.embedded_context)

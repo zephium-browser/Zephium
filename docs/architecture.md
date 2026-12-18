@@ -2,11 +2,11 @@
 
 Zephium is a native Rust browser and work environment. The interface is drawn with GPUI; pages are system web views (WebKit on macOS, WebView2 on Windows). This document decides who owns what, in which crate, and how that is enforced. It describes the target. Section 7 is the path from `next` at `fef9c669d`; what is not yet true is marked **today**. Read from source only: nothing here was built, run or measured, on either system.
 
-**Verdict on today's code.** The base is right and stays: the product types in `zephium-core::product`; one writer thread per profile (`ProductService`) with scope and revision checked inside the SQLite transaction and conflicts only for overlapping edits; the page engine and `zephium-page-surface`; the canvas and its pure model; the run service with its `Host` and `Checkpoints` ports and effects classified by the host, never by a page or model; outside-agent grants; a component crate with no product dependency. Three things are wrong, and this document exists to fix them.
+**Verdict on today's code.** The base is right and stays: the product types in `zephium-core::product`; one writer thread per profile (`ProductService`) with scope and revision checked inside the SQLite transaction and conflicts only for overlapping edits; the page engine and `zephium-page-surface`; the canvas and its pure model; the run service with its `Host` and `Checkpoints` ports and effects classified by the host, never by a page or model; outside-agent grants; a component crate with no product dependency. These were the three issues at the start of the migration.
 
 1. **The window is a second product.** `zephium-shell/src/model.rs` repeats spaces, workspaces, cards, intents and operations with ids the window invents. A worker in the shell translates both ways, clones its whole state for every commit, and the view rebuilds every card face and the spatial index from it on the main thread. The root cause is small: the canvas and sidebar key by `u64` while real ids are 128-bit, so a translation table (`Keys`) grew into a model. The host then identifies cards by those window-made numbers.
 2. **Work lives only while a window shows it.** A run ends when its window changes workspace (`Runs::current`). Scheduled workflows fire from a window timer, only while that window is in front, idle and on the canvas. Downloads, run events and search results are folded into state inside views.
-3. **The product is a tenant in 1.0's crates.** Roughly ten thousand lines of `zephium-app` (`product`, `work_lead/workspace`, tests included) and five thousand of `zephium-host` (`cards`) are 2.0. The other 265,000 or so lines of those two crates, and the crates only they use, are the 1.0 application: never started, always compiled and linked.
+3. **Product ownership (move 4 complete).** `zephium-product` owns the profile writer and workspace logic. The host retains card services and the parked platform helpers. The former application is available at `before-1.0-removal`.
 
 ## 1. The shape
 
@@ -27,7 +27,7 @@ shell         windows, menus, screens, focus, motion                         GPU
 | `zephium-core` | Ids, product types, validation, navigation and permission rules, the command registry, preferences. Pure. | Any I/O, runtime, toolkit or other Zephium crate |
 | `zephium-store` | SQLite: the product database per profile, the browser database (history, bookmarks, settings, permissions, downloads), every migration and the 1.0 reader | Who is asking, pages, agents, the interface |
 | capabilities | One mechanism each, behind its own types: web views, search client and map data, workflow record and replay, blocking, extensions, account vault, outside sessions, the control wire | The product writer's internals, each other (except the listed edges), the interface |
-| `zephium-product` (new, from `zephium-app`) | The single writer of product truth, its records, run and answer logic, card placement, the pure authority rules | The engine, the network, windows, GPUI |
+| `zephium-product` | The single writer of product truth, its records, run and answer logic, card placement, the pure authority rules | The engine, the network, windows, GPUI |
 | `zephium-host` (cut down to `cards`) | A running profile: live pages, runs, searches, downloads, prompts, settings, schedules; each window's scope and feeds; the door every change passes | GPUI, pixels, layout of screens, the component kit |
 | `zephium-canvas-model`, `zephium-canvas` | Camera, culling, spatial index, the one layout function; the canvas element | What a card is, the product, the host |
 | `zephium-page-surface` | Placing, clipping, scaling and focusing a web view in a GPUI window; the reveal acknowledgement | The product, why a page exists |
@@ -36,11 +36,11 @@ shell         windows, menus, screens, focus, motion                         GPU
 
 Dependencies point down only. Each rule is held by the compiler or a check, not by care:
 
-- **Layers.** `cargo xtask check-layers` reads `cargo metadata` and a table of every workspace crate with its rank and allowed edges. It fails on an upward or sideways edge, on GPUI below the top row, on the kit outside `ui`, on a crate missing from the table, and when the list of known exceptions grows. Today's exceptions go in on day one and only shrink: `store → agents, agentic, ipc, private-fs`; `engine → agentic`; `workflows → app`; `host → ` the 1.0 crates. It runs in the per-change gate, beside the boundary checks `xtask` already has.
-- **The shell cannot reach around the host.** Its manifest lists only `core`, `host`, `ui`, `canvas`, `canvas-model`, `page-surface` and GPUI. A crate that is not in the manifest cannot be named, so the compiler refuses `ProductService`, `SqliteStore` or `WebviewEngine` in a screen. The host re-exports contract types only. **Today** the shell lists `app`, `engine`, `search` and both kit crates, and imports the kit in eleven files.
+- **Layers.** `cargo xtask check-layers` reads `cargo metadata` and a table of every workspace crate with its rank and allowed edges. It fails on an upward or sideways edge, on GPUI below the top row, on the kit outside `ui`, on a crate missing from the table, and when the list of known exceptions grows. See [the remaining exceptions](../xtask/layer-exceptions.txt) for each edge and its removal step.
+- **The shell cannot reach around the host.** Its manifest lists only `core`, `host`, `ui`, `canvas`, `canvas-model`, `page-surface` and GPUI. A crate that is not in the manifest cannot be named, so the compiler refuses `ProductService`, `SqliteStore` or `WebviewEngine` in a screen. Until move 5 the host also exposes the writer to the shell worker. **Today** the shell lists `engine`, `search` and both kit crates, and imports the kit in eleven files.
 - **Main thread.** Calls that must run on it take `&MainThread`, a `!Send` token made once in `main`. The host has no blocking function at all.
 - **Nothing is silently unhandled.** Matches on `CardKind`, `Ask`, `Outcome` and `Change` have no `_` arm; `clippy::wildcard_enum_match_arm` is denied in the modules that hold them. **Today** `Keys::card` filters six card kinds out of the canvas with `_ => return None` and three of them are tracked in a side table.
-- **One product in release.** Cargo features and environment variables never select product behaviour (**today**: `work-runtime`, `ipc-types`, `ZEPHIUM_SEARCH_ORIGIN`). Only `gallery`, `check-app` and `measure` remain, all for tools.
+- **One product in release.** Cargo features and environment variables never select product behaviour (**today**: `ipc-types`, `ZEPHIUM_SEARCH_ORIGIN`). Only `gallery`, `check-app` and `measure` remain, all for tools.
 - **Look.** `scripts/lint-ui.sh` rejects raw colours, sizes and durations outside `ui`.
 
 ## 2. One owner for each truth
@@ -162,7 +162,7 @@ Each move lands alone with the application running. Moves on one line of the lis
 | 1 | `xtask check-layers` with today's exceptions listed. `xtask` only; parallel with everything | — |
 | 2 | Delete the preview store. `examples/shots` runs on a real throwaway profile with stand-in pages | `Memory`, trait `Store`, 21 branches, the shell's own undo stack, `arrange_cards` (it never worked on the real product) |
 | 3 | Real ids everywhere: `canvas-model::Id` and `ui` row keys become 128-bit; host pages and bindings key by `CardId`. Touches `ui` key types: agree it with the look lane | `Keys`, both translations, `Shell::local` |
-| 4 | Extract `zephium-product` from `zephium-app` (`product*`, `work_lead/workspace`, the model call, `work_sites`); cut `zephium-host` down to `cards` and what it uses; move two value types from `ipc` to `core` and step planning from `work-composition` to `page-assist`. Mostly file moves; do it when the other lanes have merged | From the build: the rest of `zephium-app` and `zephium-host`, and `agent-controller`, `agent-runtime`, `agent-provider-transport`, `agent-model-catalog`, `decision`, `mcp`, `github`, `notes`, `import`, `voice`, `updater`, `work-composition`, `ipc` |
+| 4 (done) | Extract `zephium-product`, retain card services in the host, use core values for access removal and confirmation, and move step planning to `page-assist` | 1.0 application, composition, controller, transport facade, diagnostics specific to those crates and IPC |
 | 5 | The `Window` link: the shell's worker moves into the host and publishes feeds; `ask`, `Asked`, `pending` | `shell/host/product.rs`, the rest of `model.rs`, `After`, `Job`, `Update`, the per-commit state clone |
 | 6 | In parallel: (a) pages into the host; (b) runs and answers, with run lifetime moved to the profile; (c) workflow schedule and state; (d) downloads; (e) search geometry | (a) most of `shell/host/mod.rs`, `PageInfo`, the 30-method `Pages` trait; (b) the state machine in `connect/agent.rs`, `answer.rs`'s second calculator; (c) the window timer; (d) the join in `connect.rs`; (e) the second layout in `search.rs`, results found again by address |
 | 7 | The door: `Caller`, `admit`, control server mounted per profile, writer private to the host | Three separate scope checks |
@@ -171,14 +171,14 @@ Each move lands alone with the application running. Moves on one line of the lis
 | 10 | Window records, second window, private window, profile switch. After the engine trial in section 8 | The single fixed window |
 | 11 | Delete what 1.0 left, in the order below | See below |
 
-What happens to the old code. Tag the commit before move 4; 1.0 also remains on `main`. Port from there; do not keep a second application alive in the tree to borrow from.
+The old code is available at `before-1.0-removal`. Use that tag when porting a feature.
 
 | Crate | When and what |
 |---|---|
-| `agent-controller`, `agent-runtime`, `agent-provider-transport`, `agent-model-catalog`, `decision`, `mcp`, `github`, `work-composition`, `ipc`, `terra-macos-probe` | Deleted right after move 4. Nothing in the product document needs them |
-| `import`, `updater`, `update-transport`, `voice`, `notes`, `cli` | Kept. They are capabilities (browser import readers, signed updates, dictation, Markdown files, the command line), out of the build until a host owner reconnects each |
-| `zephium-app` remainder (`actor`, `shell`, `home`, `system`, `work_*`) | Deleted right after move 4. Its history, bookmark and settings logic is ported in move 8 as host owners over the store port |
-| `zephium-host` remainder (`startup`, `browser`, `home`, `work*`, `page_assist`, `desk_agent*`, `control` mount) | Deleted right after move 4. `keymap`, `default_browser`, `login_item`, `diagnostics`, `data_export` are kept and rewired in move 8 |
+| 1.0 controller, runtime, catalog, decision layer, connection brokers, composition, IPC and dedicated probe | Removed in move 4. The 1.0 reader still needs session records. `zephium-session-records` holds the shared types and the project reply size contract. The store uses a dependency alias to preserve its reader unchanged. |
+| `import`, `updater`, `voice`, `notes`, `cli` | Kept outside the shell graph until reconnected. `update-transport` remains in use by blocker updates. |
+| Former application | Removed in move 4. History, bookmarks and settings return as host owners over the store port in move 8. |
+| Former host adapters | Removed in move 4. `keymap`, `default_browser`, `login_item`, `diagnostics` and `data_export` stay for move 8. |
 | `zephium-agentic` | After 6b: keep the model client, secret recognition and semantic page types (the last move into `engine`); delete controller policies and probes. Removes `engine → agentic` |
 | `zephium-engine` | After the expired engine review is redone, not mixed with it: qualification harnesses and probes move to a crate outside the product; unused Work ports and the `agentic-browser` paths go |
 | `zephium-store` | Last, and only after `product/migrate.rs` carries over what a 1.0 profile holds: the desk, agent-work, chat, old task and Work tables' code and the desk maintenance at startup. All migrations and the 1.0 reader stay for good. Removes `store → agents, agentic, private-fs` |
@@ -189,7 +189,6 @@ What happens to the old code. Tag the commit before move 4; 1.0 also remains on 
 
 - **One engine, several windows and profiles.** `zephium_engine::install` takes one parent window and one data root. 1.0 ran several profiles and mini windows on it, but through another host. Settle before move 10: two GPUI windows, each with a live page of one profile, then of two, on both systems.
 - **A run with no window on it.** Runs become the profile's, but the agent deliberately reads signed-in pages only while they are on screen. Whether such a step waits as "needs you" or may proceed under a stated grant is a product and safety decision for the founder; the door makes either a one-place change.
-- **Move 4 is not purely mechanical.** `webext::restore_cards` reuses a 1.0 actor command value, and `account` uses `zephium_app::work_models`. I traced the imports, not the compile. Settle by doing the move on a branch; the compiler lists the seams.
 - **Quitting from the system.** GPUI gives quit callbacks 200 ms. `Host::quit` must run before `cx.quit()`, which the application controls for its own menu and keys; I did not confirm GPUI lets it delay a quit from the Dock or log-out. Settle by reading the platform quit path; it may need a small vendored patch.
 - **Reveal.** That an address is on screen before its page is shown rests on a frame counter, not on a proven presentation. Settle with the hostile probe the migration plan describes.
 - **Back and forward after restart**, and **which note is the truth** (product note records, or Markdown files through `zephium-notes`): both exist; neither is decided here.
@@ -198,8 +197,8 @@ What happens to the old code. Tag the commit before move 4; 1.0 also remains on 
 
 ## 9. The case against this design
 
-In two years the host is the crate that hurts. Everything that is neither drawing nor storage lands in it: history, bookmarks, settings, account, billing, extensions, import, updates. `zephium-app` reached 241,000 lines exactly this way. `Ask` grows with it, and every feature edits one enum in one file. The layer check cannot see inside a crate, so "owners do not reach into each other" is held by review alone: the one rule here that is discipline.
+In two years the host is the crate that hurts. Everything that is neither drawing nor storage lands in it: history, bookmarks, settings, account, billing, extensions, import, updates. The old application reached 241,000 lines exactly this way. `Ask` grows with it, and every feature edits one enum in one file. The layer check cannot see inside a crate, so "owners do not reach into each other" is held by review alone: the one rule here that is discipline.
 
 I keep the design, because splitting now would mean choosing seams for features that do not exist. The guard is the shape of an owner: one file or folder with its own ask type, admission and apply, reached only through `Profile`. When the host passes the size where its build slows the interface loop, an owner becomes a crate by moving a folder, and the layer check gains a rank for owners that may not depend on each other. Watch the host's line count and build time in the nightly report, and split at the first owner that needs a capability no other owner uses.
 
-A second cost is accepted knowingly: reaching 1.0's features is slower than "connect the window to the existing services", because those services (`zephium-host/src/browser.rs`) are about fifty dispatches into the 1.0 tab actor, and starting it would bring back a second owner of tabs and spaces. Each feature gets a small owner over the store port instead.
+A second cost is accepted knowingly: reaching 1.0's features is slower than "connect the window to the existing services", because those services (see `crates/zephium-host/src/browser.rs` at the tag) are about fifty dispatches into the 1.0 tab actor, and starting it would bring back a second owner of tabs and spaces. Each feature gets a small owner over the store port instead.

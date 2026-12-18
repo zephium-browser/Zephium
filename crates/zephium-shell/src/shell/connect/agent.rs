@@ -1,6 +1,6 @@
 use super::*;
 use runs::{Activity, Event, Update};
-use zephium_app::work_lead::workspace as core;
+use zephium_host::cards::runs as core;
 
 #[derive(Default)]
 pub(in crate::shell) struct Agent {

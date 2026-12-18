@@ -3,7 +3,7 @@
 //! opens its Settings, Linux follows the desktop's own setting. The answer is
 //! always read back rather than assumed.
 
-use super::*;
+use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -52,8 +52,8 @@ async fn read_status() -> DefaultBrowserStatus {
         })
 }
 
-pub async fn default_browser_status(caller: &Client) -> Option<DefaultBrowserStatus> {
-    if !caller.current() {
+pub async fn default_browser_status(current: impl Fn() -> bool) -> Option<DefaultBrowserStatus> {
+    if !current() {
         return None;
     }
     Some(read_status().await)
@@ -62,8 +62,8 @@ pub async fn default_browser_status(caller: &Client) -> Option<DefaultBrowserSta
 /// Asks the system to make Zephium the default browser, then reports what is
 /// true afterwards. On Windows the answer arrives later, from Settings; chrome
 /// reads the status again when the window regains focus.
-pub async fn default_browser_request(caller: &Client) -> Option<DefaultBrowserStatus> {
-    if !caller.current() {
+pub async fn default_browser_request(current: impl Fn() -> bool) -> Option<DefaultBrowserStatus> {
+    if !current() {
         return None;
     }
     static ASKING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);

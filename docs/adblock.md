@@ -48,12 +48,8 @@ uBlock/Safari parity. The pinned adblock-rust fork is documented in
   durable activation, the compiler worker and monotonic catalog status.
 - `zephium-blocker` parses bounded sources, prepares immutable platform policies,
   resolves cosmetic exceptions, and persists compiled artifacts.
-- `zephium-app` owns profile preference revisions, site-control revisions,
-  compile/install generations, private-session state and operation settlement.
 - `zephium-engine` owns exact native registrations, view/frame lifetime,
   pause gates, fixed stylesheet delivery and host-initiated picker evaluation.
-- Svelte projects the Rust state and sends typed intent. Admission does not
-  imply durable or native success.
 
 A source-cache hit avoids downloading; a compiled-policy hit avoids parsing;
 a native artifact hit avoids WebKit compilation. Cache formats bind compiler

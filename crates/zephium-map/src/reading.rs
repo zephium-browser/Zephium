@@ -558,10 +558,9 @@ fn article(doc: &Doc, content: Content, meta: &glance::Glance) -> Option<Reading
                             if builder.content.keep[j]
                                 && node.role == Role::Image
                                 && builder.reading.blocks.len() < MAX_BLOCKS
+                                && let Some(image) = builder.block(j, j + 1)
                             {
-                                if let Some(image) = builder.block(j, j + 1) {
-                                    builder.reading.blocks.push(image);
-                                }
+                                builder.reading.blocks.push(image);
                             }
                         }
                     }

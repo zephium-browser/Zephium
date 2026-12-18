@@ -71,20 +71,11 @@ const AGENTIC_SUPERVISOR_PROGRESS: &str =
     "crates/zephium-agentic/src/agent_supervisor/runtime/progress.rs";
 const AGENTIC_SUPERVISOR_CONTEXT_SCHEDULE: &str =
     "crates/zephium-agentic/src/agent_supervisor/runtime/context_schedule.rs";
-const APP_MANIFEST: &str = "crates/zephium-app/Cargo.toml";
-const APP_ROOT: &str = "crates/zephium-app/src/lib.rs";
-const APP_API: &str = "crates/zephium-app/src/api.rs";
-const APP_ACTOR: &str = "crates/zephium-app/src/actor/mod.rs";
-const APP_SHELL: &str = "crates/zephium-app/src/shell/mod.rs";
-const DESKTOP_MANIFEST: &str = "crates/zephium-host/Cargo.toml";
 const STORE_ACTOR: &str = "crates/zephium-store/src/actor.rs";
 const STORE_AGENT_AUDIT_ACTOR: &str = "crates/zephium-store/src/actor/agent_audit.rs";
 const STORE_AGENT_AUDIT_HUB: &str = "crates/zephium-store/src/hub/agent_audit.rs";
 const PROVIDER_TRANSPORT_MANIFEST: &str = "crates/zephium-agentic/Cargo.toml";
 const PROVIDER_TRANSPORT_ROOT: &str = "crates/zephium-agentic/src/provider_transport.rs";
-const PROVIDER_TRANSPORT_FACADE_MANIFEST: &str =
-    "crates/zephium-agent-provider-transport/Cargo.toml";
-const PROVIDER_TRANSPORT_FACADE_ROOT: &str = "crates/zephium-agent-provider-transport/src/lib.rs";
 const ENGINE_MANIFEST: &str = "crates/zephium-engine/Cargo.toml";
 const ENGINE_ROOT: &str = "crates/zephium-engine/src/lib.rs";
 const ENGINE_PLATFORM_MODULE: &str = "crates/zephium-engine/src/platform/mod.rs";
@@ -203,7 +194,7 @@ const AGENTIC_DIAGNOSTIC_MODULES: [&str; 11] = [
 const SHIPPING_ROOTS: [&str; 3] = [
     "crates/zephium-shell",
     "crates/zephium-host",
-    "crates/zephium-app",
+    "crates/zephium-product",
 ];
 const RELEASE_REFUSAL: &str = concat!(
     "#[cfg(all(feature=\"probe-harness\",not(debug_assertions)))]",
@@ -413,24 +404,12 @@ pub(crate) fn check(repository: &Path) -> Result<(), String> {
         &read(repository.join(AGENTIC_ROOT))?,
         &read(repository.join(AGENTIC_NATIVE_SHUTDOWN_DRIVER))?,
     )?;
-    validate_agent_app_lifecycle(
-        &read(repository.join(APP_MANIFEST))?,
-        &read(repository.join(APP_ROOT))?,
-        &read(repository.join(APP_API))?,
-        &read(repository.join(APP_ACTOR))?,
-        &read(repository.join(APP_SHELL))?,
-        &read(repository.join(DESKTOP_MANIFEST))?,
-    )?;
     validate_store_agent_audit_boundary(
         &read(repository.join(STORE_ACTOR))?,
         &read(repository.join(STORE_AGENT_AUDIT_ACTOR))?,
         &read(repository.join(STORE_AGENT_AUDIT_HUB))?,
     )?;
     validate_provider_transport_manifest(&read(repository.join(PROVIDER_TRANSPORT_MANIFEST))?)?;
-    validate_provider_transport_facade(
-        &read(repository.join(PROVIDER_TRANSPORT_FACADE_MANIFEST))?,
-        &read(repository.join(PROVIDER_TRANSPORT_FACADE_ROOT))?,
-    )?;
     let provider_transport_root = read(repository.join(PROVIDER_TRANSPORT_ROOT))?;
     validate_provider_transport_root(&provider_transport_root)?;
     validate_provider_transport_commit_boundary(&provider_transport_root)?;
@@ -4358,12 +4337,7 @@ fn validate_manifest(source: &str) -> Result<(), String> {
         .and_then(|features| features.get("probe-harness"))
         .and_then(toml::Value::as_array)
         .ok_or_else(|| "zephium-agentic probe-harness feature is missing".to_owned())?;
-    // The harness may switch on the decision layer's eval corpus and nothing else.
-    let harness = harness
-        .iter()
-        .map(|entry| entry.as_str().unwrap_or_default())
-        .collect::<Vec<_>>();
-    if harness != ["zephium-decision?/evals"] {
+    if !harness.is_empty() {
         return Err(
             "probe-harness must not activate an implicit dependency or shipping feature".to_owned(),
         );
@@ -4395,7 +4369,6 @@ fn validate_manifest(source: &str) -> Result<(), String> {
         // typed decisions and their Retry-After parsing (77e1dbcf).
         "rig-core",
         "httpdate",
-        "zephium-decision",
         "serde",
         "serde_json",
         "sha2",
@@ -4436,7 +4409,6 @@ fn validate_manifest(source: &str) -> Result<(), String> {
         "dep:security-framework-sys",
         "dep:tokio",
         "dep:zeroize",
-        "dep:zephium-decision",
         "dep:zephium-credentials",
         "dep:zephium-public-fetch",
     ]
@@ -4489,7 +4461,6 @@ fn validate_manifest(source: &str) -> Result<(), String> {
         "zeroize",
         "rig-core",
         "httpdate",
-        "zephium-decision",
         "zephium-public-fetch",
     ] {
         if dependencies
@@ -5646,100 +5617,6 @@ fn validate_provider_transport_manifest(source: &str) -> Result<(), String> {
         {
             return Err(format!(
                 "agent provider transport dependency {name} must remain pinned and optional"
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_provider_transport_facade(manifest: &str, root: &str) -> Result<(), String> {
-    let manifest: toml::Value = toml::from_str(manifest)
-        .map_err(|error| format!("cannot parse {PROVIDER_TRANSPORT_FACADE_MANIFEST}: {error}"))?;
-    if manifest
-        .get("package")
-        .and_then(|package| package.get("publish"))
-        .and_then(toml::Value::as_bool)
-        != Some(false)
-    {
-        return Err("agent provider transport façade must remain unpublished".to_owned());
-    }
-    let features = manifest
-        .get("features")
-        .and_then(toml::Value::as_table)
-        .ok_or_else(|| "agent provider transport façade features are missing".to_owned())?;
-    if features
-        .get("default")
-        .and_then(toml::Value::as_array)
-        .is_none_or(|default| !default.is_empty())
-        || features
-            .get("provider-transport")
-            .and_then(toml::Value::as_array)
-            .is_none_or(|feature| {
-                feature.as_slice()
-                    != [toml::Value::String(
-                        "zephium-agentic/provider-transport".to_owned(),
-                    )]
-            })
-        || features
-            .get("probe-harness")
-            .and_then(toml::Value::as_array)
-            .is_none_or(|feature| {
-                feature.as_slice()
-                    != [
-                        toml::Value::String("provider-transport".to_owned()),
-                        toml::Value::String("zephium-agentic/probe-harness".to_owned()),
-                    ]
-            })
-        || features.len() != 3
-    {
-        return Err(
-            "agent provider transport façade must preserve its opt-in feature graph".to_owned(),
-        );
-    }
-    let dependency = manifest
-        .get("dependencies")
-        .and_then(|dependencies| dependencies.get("zephium-agentic"))
-        .and_then(toml::Value::as_table)
-        .ok_or_else(|| "agent provider transport façade dependency is missing".to_owned())?;
-    if dependency.get("workspace").and_then(toml::Value::as_bool) != Some(true)
-        || dependency.len() != 1
-    {
-        return Err(
-            "agent provider transport façade must not activate runtime authority implicitly"
-                .to_owned(),
-        );
-    }
-
-    let root = compact(root);
-    for required in [
-        "#[cfg(all(feature=\"probe-harness\",not(debug_assertions)))]compile_error!(\"theprovidertransportprobeharnessisforbiddeninoptimizedbuilds\");",
-        "#[cfg(feature=\"provider-transport\")]pubusezephium_agentic::{",
-        "#[cfg(feature=\"probe-harness\")]pubusezephium_agentic::{exact_loopback_url,ProviderEndpoints};",
-        "AgentProviderAbortReason,",
-        "AgentProviderAttemptStateError,",
-        "AgentProviderTransport,",
-        "AgentProviderPolicySettlement,",
-        "AgentProviderImmediateSettlementError,",
-        "AgentProviderSettledTerminal,",
-    ] {
-        if !root.contains(required) {
-            return Err(format!(
-                "agent provider transport façade lost safe re-export {required}"
-            ));
-        }
-    }
-    for forbidden in [
-        "reqwest::",
-        "AgentCommittedProviderRequest",
-        "AgentProviderFinishedStream",
-        "AgentProviderStreamDecoder",
-        "AgentProviderContinuationSeed",
-        "fnfinish(",
-        "fncommit(",
-    ] {
-        if root.contains(forbidden) {
-            return Err(format!(
-                "agent provider transport façade acquired raw authority {forbidden}"
             ));
         }
     }
@@ -8937,178 +8814,6 @@ fn validate_agent_native_shutdown_driver(root: &str, driver: &str) -> Result<(),
     Ok(())
 }
 
-fn validate_agent_app_lifecycle(
-    manifest: &str,
-    root: &str,
-    api: &str,
-    actor: &str,
-    shell: &str,
-    desktop_manifest: &str,
-) -> Result<(), String> {
-    fn compact_without_line_comments(source: &str) -> String {
-        compact(
-            &source
-                .lines()
-                .filter(|line| !line.trim_start().starts_with("//"))
-                .collect::<String>(),
-        )
-    }
-
-    let manifest = compact_without_line_comments(manifest);
-    for required in [
-        "agentic-browser=[\"dep:zephium-agentic\"]",
-        "zephium-agentic={workspace=true,optional=true}",
-    ] {
-        if !manifest.contains(required) {
-            return Err(format!(
-                "application agent lifecycle lost dormant feature boundary {required}"
-            ));
-        }
-    }
-    let desktop_manifest = compact_without_line_comments(desktop_manifest);
-    for forbidden in [
-        "zephium-app/agentic-browser",
-        "zephium-engine/agentic-browser",
-    ] {
-        if desktop_manifest.contains(forbidden) {
-            return Err(format!(
-                "ordinary desktop graph prematurely enabled dormant agent lifecycle {forbidden}"
-            ));
-        }
-    }
-
-    let root = compact_without_line_comments(root);
-    for required in [
-        "#[cfg(feature=\"agentic-browser\")]pubuseactor::{spawn_agentic,spawn_agentic_suspended,AgenticSpawnFailure};",
-        "#[cfg(feature=\"agentic-browser\")]pubuseapi::AgentLifecycle;",
-    ] {
-        if !root.contains(required) {
-            return Err(format!(
-                "application root lost feature-gated agent lifecycle export {required}"
-            ));
-        }
-    }
-
-    let api = compact_without_line_comments(api);
-    if !api.contains(
-        "#[cfg(feature=\"agentic-browser\")]pubtypeAgentLifecycle=Box<dynAgentBrowserLifecycle>;",
-    ) {
-        return Err(
-            "application agent lifecycle must remain a feature-gated move-only trait object"
-                .to_owned(),
-        );
-    }
-
-    let actor = compact_without_line_comments(actor);
-    for required in [
-        "traitPendingAgentLifecycle:Send+'static{typeFailure;",
-        "structPendingAgentBrowserLifecycle(AgentLifecycle);",
-        "typeFailure=AgenticSpawnFailure;",
-        "structShellHandoff<Agent=NoAgentLifecycle>",
-        "agent_lifecycle:Agent,",
-        "profile_cleanup:Option<Arc<dyncrate::profile_cleanup::ProfileCleanup>>,",
-        "drop(profile_cleanup)",
-        "pubstructAgenticSpawnFailure{error:SpawnError,agent_lifecycle:AgentLifecycle,worker_cleanup_proven:bool,}",
-        "pubfninto_parts(self)->(SpawnError,AgentLifecycle)",
-        "pubfnspawn_agentic_suspended(",
-        "agent_lifecycle:PendingAgentBrowserLifecycle(agent_lifecycle),",
-        "#[cfg_attr(not(test),deny(clippy::panic,clippy::unreachable,clippy::unwrap_used))]fnspawn_suspended_with_worker_spawner",
-        "lethandoff=ShellHandoff{engine,store,blocker,agent_lifecycle,profile_cleanup,terminal_failure,chrome,emit,};",
-        "ShellHandoff<Agent>",
-        "ports.with_agent_lifecycle(agent_lifecycle.into_shell_lifecycle())",
-    ] {
-        if !actor.contains(required) {
-            return Err(format!(
-                "application actor lost lossless agent lifecycle ownership rule {required}"
-            ));
-        }
-    }
-    if actor.matches("agent_lifecycle.into_spawn_failure(").count() != 4 {
-        return Err(
-            "every app worker and handoff refusal must return the agent lifecycle owner".to_owned(),
-        );
-    }
-    for forbidden in [
-        "letmutagent_lifecycle=Some(agent_lifecycle)",
-        "expect(\"pendingagentlifecycleownerisunique\")",
-    ] {
-        if actor.contains(forbidden) {
-            return Err(format!(
-                "application actor must carry unique lifecycle ownership structurally, not through {forbidden}"
-            ));
-        }
-    }
-
-    let shell = compact_without_line_comments(shell);
-    for required in [
-        "enumAgentLifecycleOwner{Absent,Owned(AgentLifecycle),Consumed,}",
-        "agent_lifecycle:AgentLifecycleOwner,",
-        "agent_lifecycle:AgentLifecycleOwner::new(agent_lifecycle),",
-        "std::mem::replace(&mutself.agent_lifecycle,AgentLifecycleOwner::Consumed)",
-        "AgentLifecycleOwner::Absent=>returntrue",
-        "AgentLifecycleOwner::Owned(lifecycle)=>lifecycle",
-        "AgentLifecycleOwner::Consumed=>",
-        "lifecycle.shutdown_until(deadline)",
-        "Ok(AgentBrowserShutdownOutcome::Clean(native_zero_proof))=>{drop(native_zero_proof);true}",
-        "Ok(AgentBrowserShutdownOutcome::Unclean)=>",
-        "&&agent_lifecycle_clean",
-    ] {
-        if !shell.contains(required) {
-            return Err(format!(
-                "application Shell lost proof-gated agent shutdown rule {required}"
-            ));
-        }
-    }
-
-    let shutdown_start = shell
-        .find("fnshutdown_until(&mutself,")
-        .ok_or_else(|| "application ordered shutdown function is missing".to_owned())?;
-    let shutdown_end = shell[shutdown_start..]
-        .find("fnshutdown_native_and_blocker_until(")
-        .map(|offset| shutdown_start + offset)
-        .ok_or_else(|| "application native shutdown boundary is missing".to_owned())?;
-    let ordered = &shell[shutdown_start..shutdown_end];
-    let flush = ordered
-        .find("self.store.flush_until(storage_deadline)")
-        .ok_or_else(|| "application Store preflight is missing".to_owned())?;
-    let agent = ordered
-        .find("self.shutdown_agent_lifecycle_until(storage_deadline)")
-        .ok_or_else(|| "application agent lifecycle shutdown is missing".to_owned())?;
-    let store = ordered
-        .find("self.store.shutdown_until(storage_deadline)")
-        .ok_or_else(|| "application terminal Store shutdown is missing".to_owned())?;
-    let engine = ordered
-        .rfind("self.shutdown_native_and_blocker_until(deadline)")
-        .ok_or_else(|| "application terminal engine shutdown is missing".to_owned())?;
-    if !(flush < agent && agent < store && store < engine) {
-        return Err(
-            "agent lifecycle must follow durability preflight and precede Store and engine teardown"
-                .to_owned(),
-        );
-    }
-
-    let unexpected_start = shell
-        .find("pub(super)fncleanup_after_unexpected_exit_until(")
-        .ok_or_else(|| "application unexpected-exit cleanup is missing".to_owned())?;
-    let unexpected_end = shell[unexpected_start..]
-        .find("pub(super)fnreport_terminal_failure(")
-        .map(|offset| unexpected_start + offset)
-        .ok_or_else(|| "application unexpected-exit cleanup boundary is malformed".to_owned())?;
-    let unexpected = &shell[unexpected_start..unexpected_end];
-    for required in [
-        "self.shutdown_agent_lifecycle_until(deadline)",
-        "self.store.shutdown_until(deadline)",
-        "self.shutdown_native_and_blocker_until(deadline)",
-    ] {
-        if !unexpected.contains(required) {
-            return Err(format!(
-                "unexpected Shell exit can skip agent-owned cleanup rule {required}"
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn validate_store_agent_audit_boundary(
     actor_root: &str,
     actor: &str,
@@ -9450,20 +9155,6 @@ fn validate_shipping_sources(repository: &Path) -> Result<(), String> {
     }
     for path in files {
         let source = read(&path)?;
-        // This exact opt-in edge is independently release-refused and checked
-        // by the Work composition boundary. No other shipping diagnostic edge
-        // is exempted from this scan.
-        let source = if path == repository.join(APP_MANIFEST) {
-            source
-                .replace("work-execution-probe = [\"work-execution\", \"zephium-agent-controller/probe-harness\"]", "")
-                // 68d28d51: the synthesis diagnostic lane, refused in optimized builds.
-                .replacen("# Explicit public synthesis diagnostics; agentic refuses probe-harness in optimized builds.\nwork-synthesis-probe = [\"work-runtime\", \"zephium-agentic/probe-harness\"]", "", 1)
-        } else if path == repository.join(DESKTOP_MANIFEST) {
-            // a119435e: the debug Work trace lane; probe-harness refuses optimized builds.
-            source.replacen("work-development-traces = [\"work-product\", \"zephium-work-composition/public-qualification\", \"zephium-work-composition/retained-lifetime-diagnostic\", \"zephium-agentic/probe-harness\"]", "", 1)
-        } else {
-            source
-        };
         if let Some(token) = forbidden.iter().find(|token| source.contains(**token)) {
             return Err(format!(
                 "shipping source {} references agentic diagnostic token {token}",
@@ -9500,18 +9191,12 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
     let agentic = package_names
         .get("zephium-agentic")
         .ok_or_else(|| "cargo metadata is missing zephium-agentic".to_owned())?;
-    let app = package_names
-        .get("zephium-app")
-        .ok_or_else(|| "cargo metadata is missing zephium-app".to_owned())?;
+    let product = package_names
+        .get("zephium-product")
+        .ok_or_else(|| "cargo metadata is missing zephium-product".to_owned())?;
     let engine = package_names
         .get("zephium-engine")
         .ok_or_else(|| "cargo metadata is missing zephium-engine".to_owned())?;
-    let provider_transport = package_names
-        .get("zephium-agent-provider-transport")
-        .ok_or_else(|| "cargo metadata is missing zephium-agent-provider-transport".to_owned())?;
-    let controller = package_names
-        .get("zephium-agent-controller")
-        .ok_or_else(|| "cargo metadata is missing zephium-agent-controller".to_owned())?;
     let resolve = metadata
         .resolve
         .as_ref()
@@ -9521,37 +9206,19 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
         .iter()
         .map(|node| (node.id.as_str(), node))
         .collect::<BTreeMap<_, _>>();
-    // The host enables the application runtime. Only its production feature set
-    // is admitted in the graph rooted at the actual window executable.
-    let work_product = graph
-        .get(*app)
-        .is_some_and(|node| node.features.iter().any(|f| f == "work-runtime"));
     let mut pending = vec![*desktop];
     let mut visited = BTreeSet::new();
     while let Some(package) = pending.pop() {
         if !visited.insert(package) {
             continue;
         }
-        if let Some(node) = graph.get(package).filter(|_| work_product) {
+        if let Some(node) = graph.get(package) {
             let admitted: &[&str] = if package == *agentic {
-                &["default", "provider-transport"]
-            } else if package == *app {
-                &[
-                    "agentic-browser",
-                    "macos-page-permission-prompts",
-                    "work-execution",
-                    "work-planning",
-                    "work-runtime",
-                ]
-            } else if package == *provider_transport || package == *controller {
                 &["default", "provider-transport"]
             } else {
                 &[]
             };
-            if (package == *agentic
-                || package == *app
-                || package == *provider_transport
-                || package == *controller)
+            if (package == *agentic || package == *product)
                 && node
                     .features
                     .iter()
@@ -9564,84 +9231,26 @@ fn validate_release_graph(metadata: &CargoMetadata) -> Result<(), String> {
             }
             if package == *engine
                 && node.features.iter().any(|feature| {
-                    matches!(
-                        feature.as_str(),
-                        "agentic-browser-qa"
-                            | "native-agentic-input-probe"
-                            | "native-agentic-semantic-probe"
-                    )
+                    feature == "agentic-browser-qa" || feature.starts_with("native-agentic-")
                 })
             {
-                return Err(
-                    "ordinary zephium-shell Work product graph activates a native agentic probe"
-                        .to_owned(),
-                );
+                return Err("ordinary zephium-shell graph activates a native agentic probe".into());
             }
             pending.extend(node.dependencies.iter().map(String::as_str));
-            continue;
         }
-        if package == *provider_transport {
-            return Err(
-                "ordinary zephium-shell release graph links the dormant agent provider transport"
-                    .to_owned(),
-            );
-        }
-        if let Some(node) = graph.get(package) {
-            if package == *app
-                && node
-                    .features
-                    .iter()
-                    .any(|feature| feature == "agentic-browser")
+    }
+    if !visited.contains(*product) {
+        for (package, feature) in [
+            (*agentic, "provider-transport"),
+            (*engine, "agentic-browser"),
+        ] {
+            if visited.contains(package)
+                && graph
+                    .get(package)
+                    .is_some_and(|node| node.features.iter().any(|f| f == feature))
             {
-                return Err(
-                    "ordinary zephium-shell release graph activates the dormant agent lifecycle"
-                        .to_owned(),
-                );
+                return Err(format!("{feature} requires the product"));
             }
-            if package == *agentic
-                && node.features.iter().any(|feature| {
-                    matches!(feature.as_str(), "probe-harness" | "provider-transport")
-                })
-            {
-                return Err(
-                    "ordinary zephium-shell release graph activates an opt-in agentic runtime"
-                        .to_owned(),
-                );
-            }
-            if package == *engine
-                && node
-                    .features
-                    .iter()
-                    .any(|feature| feature == "native-agentic-input-probe")
-            {
-                return Err(
-                    "ordinary zephium-shell release graph activates native agentic input probe"
-                        .to_owned(),
-                );
-            }
-            if package == *engine
-                && node
-                    .features
-                    .iter()
-                    .any(|feature| feature == "native-agentic-semantic-probe")
-            {
-                return Err(
-                    "ordinary zephium-shell release graph activates native agentic semantic probe"
-                        .to_owned(),
-                );
-            }
-            if package == *engine
-                && node
-                    .features
-                    .iter()
-                    .any(|feature| feature == "agentic-browser")
-            {
-                return Err(
-                    "ordinary zephium-shell release graph activates the unwired native agent-context adapter"
-                        .to_owned(),
-                );
-            }
-            pending.extend(node.dependencies.iter().map(String::as_str));
         }
     }
     Ok(())
@@ -10173,146 +9782,6 @@ mod tests {
     }
 
     #[test]
-    fn application_agent_lifecycle_is_lossless_proof_gated_and_release_dormant() {
-        let manifest = include_str!("../../crates/zephium-app/Cargo.toml");
-        let root = include_str!("../../crates/zephium-app/src/lib.rs");
-        let api = include_str!("../../crates/zephium-app/src/api.rs");
-        let actor = include_str!("../../crates/zephium-app/src/actor/mod.rs");
-        let shell = include_str!("../../crates/zephium-app/src/shell/mod.rs");
-        let desktop = include_str!("../../crates/zephium-host/Cargo.toml");
-        validate_agent_app_lifecycle(manifest, root, api, actor, shell, desktop)
-            .expect("application agent lifecycle boundary");
-
-        for (index, invalid) in [
-            manifest.replace("agentic-browser = [\"dep:zephium-agentic\"]", ""),
-            manifest.replace(
-                "zephium-agentic = { workspace = true, optional = true }",
-                "zephium-agentic.workspace = true",
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            assert!(
-                validate_agent_app_lifecycle(&invalid, root, api, actor, shell, desktop).is_err(),
-                "application manifest mutation {index} was not rejected"
-            );
-        }
-
-        let invalid_actor = actor.replacen(
-            "agent_lifecycle.into_spawn_failure(",
-            "SpawnFailure::new(",
-            1,
-        );
-        assert!(
-            validate_agent_app_lifecycle(manifest, root, api, &invalid_actor, shell, desktop)
-                .is_err()
-        );
-        let invalid_actor = actor.replace(
-            "pub fn into_parts(self) -> (SpawnError, AgentLifecycle)",
-            "pub fn into_parts(self) -> SpawnError",
-        );
-        assert!(
-            validate_agent_app_lifecycle(manifest, root, api, &invalid_actor, shell, desktop)
-                .is_err()
-        );
-        let invalid_actor = actor.replace(
-            "        blocker,\n        agent_lifecycle,\n        terminal_failure,",
-            "        blocker,\n        agent_lifecycle: Some(agent_lifecycle)\n            .take()\n            .expect(\"pending agent lifecycle owner is unique\"),\n        terminal_failure,",
-        );
-        assert!(
-            validate_agent_app_lifecycle(manifest, root, api, &invalid_actor, shell, desktop)
-                .is_err()
-        );
-
-        let invalid_shell = shell.replace(
-            "Ok(AgentBrowserShutdownOutcome::Clean(native_zero_proof))",
-            "Ok(AgentBrowserShutdownOutcome::Unclean)",
-        );
-        assert!(
-            validate_agent_app_lifecycle(manifest, root, api, actor, &invalid_shell, desktop)
-                .is_err()
-        );
-        let invalid_shell = shell.replacen(
-            "self.shutdown_agent_lifecycle_until(storage_deadline)",
-            "self.shutdown_agent_lifecycle_after_store(storage_deadline)",
-            1,
-        );
-        assert!(
-            validate_agent_app_lifecycle(manifest, root, api, actor, &invalid_shell, desktop)
-                .is_err()
-        );
-
-        for call in [
-            "self.store.flush_until(storage_deadline)",
-            "self.store.shutdown_until(storage_deadline)",
-            "self.shutdown_native_and_blocker_until(deadline)",
-        ] {
-            let invalid_shell = shell.replacen(call, "true", 1);
-            assert_ne!(invalid_shell, shell, "mutation must remove {call}");
-            assert!(
-                validate_agent_app_lifecycle(manifest, root, api, actor, &invalid_shell, desktop)
-                    .is_err(),
-                "application shutdown accepted missing barrier {call}"
-            );
-        }
-        for (first, second) in [
-            (
-                "self.store.flush_until(storage_deadline)",
-                "self.shutdown_agent_lifecycle_until(storage_deadline)",
-            ),
-            (
-                "self.shutdown_agent_lifecycle_until(storage_deadline)",
-                "self.store.shutdown_until(storage_deadline)",
-            ),
-            (
-                "self.store.shutdown_until(storage_deadline)",
-                "self.shutdown_native_and_blocker_until(deadline)",
-            ),
-        ] {
-            let invalid_shell = shell
-                .replacen(first, "SWAPPED_SHUTDOWN_BARRIER", 1)
-                .replacen(second, first, 1)
-                .replacen("SWAPPED_SHUTDOWN_BARRIER", second, 1);
-            assert_ne!(
-                invalid_shell, shell,
-                "mutation must swap {first} and {second}"
-            );
-            assert!(
-                validate_agent_app_lifecycle(manifest, root, api, actor, &invalid_shell, desktop)
-                    .is_err(),
-                "application shutdown accepted {second} before {first}"
-            );
-        }
-
-        let invalid_desktop = desktop.replace(
-            "[dependencies]",
-            "agentic-browser = [\"zephium-app/agentic-browser\"]\n[dependencies]",
-        );
-        assert!(
-            validate_agent_app_lifecycle(manifest, root, api, actor, shell, &invalid_desktop)
-                .is_err()
-        );
-        for invalid_desktop in [
-            desktop.replace(
-                "[dependencies]",
-                "[dependencies]\n    \"zephium-engine/agentic-browser-qa\",",
-            ),
-            desktop.replace("[dependencies]", "\"zephium-engine/agentic-browser\"]"),
-        ] {
-            assert!(validate_agent_app_lifecycle(
-                manifest,
-                root,
-                api,
-                actor,
-                shell,
-                &invalid_desktop
-            )
-            .is_err());
-        }
-    }
-
-    #[test]
     fn durable_agent_audit_actor_is_isolated_bounded_and_abort_free() {
         let actor_root = include_str!("../../crates/zephium-store/src/actor.rs");
         let actor = include_str!("../../crates/zephium-store/src/actor/agent_audit.rs");
@@ -10527,20 +9996,12 @@ mod tests {
                     name: "zephium-engine".to_owned(),
                 },
                 CargoPackage {
-                    id: "app".to_owned(),
-                    name: "zephium-app".to_owned(),
+                    id: "product".to_owned(),
+                    name: "zephium-product".to_owned(),
                 },
                 CargoPackage {
                     id: "agentic".to_owned(),
                     name: "zephium-agentic".to_owned(),
-                },
-                CargoPackage {
-                    id: "transport".to_owned(),
-                    name: "zephium-agent-provider-transport".to_owned(),
-                },
-                CargoPackage {
-                    id: "controller".to_owned(),
-                    name: "zephium-agent-controller".to_owned(),
                 },
             ],
             resolve: Some(CargoResolve {
@@ -10551,28 +10012,18 @@ mod tests {
                         features: Vec::new(),
                     },
                     CargoNode {
-                        id: "transport".to_owned(),
-                        dependencies: vec!["agentic".to_owned()],
-                        features: Vec::new(),
-                    },
-                    CargoNode {
                         id: "engine".to_owned(),
                         dependencies: Vec::new(),
                         features: Vec::new(),
                     },
                     CargoNode {
-                        id: "app".to_owned(),
+                        id: "product".to_owned(),
                         dependencies: Vec::new(),
                         features: Vec::new(),
                     },
                     CargoNode {
                         id: "agentic".to_owned(),
                         dependencies: Vec::new(),
-                        features: Vec::new(),
-                    },
-                    CargoNode {
-                        id: "controller".to_owned(),
-                        dependencies: vec!["transport".to_owned()],
                         features: Vec::new(),
                     },
                 ],
@@ -10637,32 +10088,17 @@ mod tests {
     fn work_product_graph_admits_only_its_reviewed_runtime_features() {
         let product = || {
             let graph = metadata(vec![
-                "app".to_owned(),
+                "product".to_owned(),
                 "engine".to_owned(),
-                "controller".to_owned(),
                 "agentic".to_owned(),
             ]);
             let graph = with_features(graph, "agentic", &["default", "provider-transport"]);
-            let graph = with_features(graph, "transport", &["default", "provider-transport"]);
-            let graph = with_features(graph, "controller", &["default", "provider-transport"]);
-            let graph = with_features(
-                graph,
-                "app",
-                &[
-                    "agentic-browser",
-                    "work-execution",
-                    "work-planning",
-                    "work-runtime",
-                ],
-            );
             with_features(graph, "engine", &["agentic-browser"])
         };
         validate_release_graph(&product()).expect("reviewed Work product graph");
         for (id, feature) in [
             ("agentic", "probe-harness"),
-            ("controller", "probe-harness"),
-            ("transport", "probe-harness"),
-            ("app", "work-execution-probe"),
+            ("product", "probe-harness"),
             ("engine", "agentic-browser-qa"),
             ("engine", "native-agentic-semantic-probe"),
         ] {
@@ -10672,7 +10108,7 @@ mod tests {
 
     #[test]
     fn release_graph_accepts_production_graph_without_diagnostic_features() {
-        validate_release_graph(&metadata(vec!["app".to_owned(), "engine".to_owned()]))
+        validate_release_graph(&metadata(vec!["product".to_owned(), "engine".to_owned()]))
             .expect("isolated graph");
         validate_release_graph(&metadata(vec!["agentic".to_owned()]))
             .expect("production agentic graph");
@@ -10680,54 +10116,30 @@ mod tests {
 
     #[test]
     fn release_graph_rejects_direct_or_transitive_diagnostic_features() {
-        let mut direct = metadata(vec!["agentic".to_owned()]);
-        direct
+        for (id, feature) in [
+            ("agentic", "probe-harness"),
+            ("agentic", "provider-transport"),
+            ("engine", "agentic-browser"),
+            ("engine", "native-agentic-input-probe"),
+            ("product", "agentic-browser"),
+        ] {
+            let graph = with_features(metadata(vec![id.to_owned()]), id, &[feature]);
+            assert!(validate_release_graph(&graph).is_err(), "{id}: {feature}");
+        }
+
+        let mut graph = metadata(vec!["product".to_owned()]);
+        graph
             .resolve
             .as_mut()
-            .expect("resolve")
+            .unwrap()
             .nodes
             .iter_mut()
-            .find(|node| node.id == "agentic")
-            .expect("agentic")
-            .features
-            .push("probe-harness".to_owned());
-        assert!(validate_release_graph(&direct).is_err());
-        let mut provider_runtime = metadata(vec!["agentic".to_owned()]);
-        provider_runtime
-            .resolve
-            .as_mut()
-            .expect("resolve")
-            .nodes
-            .iter_mut()
-            .find(|node| node.id == "agentic")
-            .expect("agentic")
-            .features
-            .push("provider-transport".to_owned());
-        assert!(validate_release_graph(&provider_runtime).is_err());
-        let mut transitive = metadata(vec!["engine".to_owned()]);
-        transitive
-            .resolve
-            .as_mut()
-            .expect("resolve")
-            .nodes
-            .iter_mut()
-            .find(|node| node.id == "engine")
-            .expect("engine")
-            .features
-            .push("native-agentic-input-probe".to_owned());
-        assert!(validate_release_graph(&transitive).is_err());
-        let mut app = metadata(vec!["app".to_owned()]);
-        app.resolve
-            .as_mut()
-            .expect("resolve")
-            .nodes
-            .iter_mut()
-            .find(|node| node.id == "app")
-            .expect("app")
-            .features
-            .push("agentic-browser".to_owned());
-        assert!(validate_release_graph(&app).is_err());
-        assert!(validate_release_graph(&metadata(vec!["transport".to_owned()])).is_err());
+            .find(|node| node.id == "product")
+            .unwrap()
+            .dependencies
+            .push("engine".to_owned());
+        let graph = with_features(graph, "engine", &["native-agentic-work-resource-probe"]);
+        assert!(validate_release_graph(&graph).is_err());
     }
 
     #[test]
@@ -12989,8 +12401,8 @@ mod tests {
             publish = false
             [features]
             default = []
-            provider-transport = ["dep:futures-util", "dep:reqwest", "dep:rig-core", "dep:tokio", "dep:zeroize", "dep:security-framework", "dep:security-framework-sys", "dep:dirs", "dep:zephium-decision", "dep:httpdate", "dep:zephium-credentials", "dep:zephium-public-fetch"]
-            probe-harness = ["zephium-decision?/evals"]
+            provider-transport = ["dep:futures-util", "dep:reqwest", "dep:rig-core", "dep:tokio", "dep:zeroize", "dep:security-framework", "dep:security-framework-sys", "dep:dirs", "dep:httpdate", "dep:zephium-credentials", "dep:zephium-public-fetch"]
+            probe-harness = []
             [[bin]]
             name = "windows-agentic-input-evidence-review"
             path = "src/bin/windows_agentic_input_evidence_review.rs"
@@ -13014,7 +12426,6 @@ mod tests {
             ulid = "1"
             url = "2"
             zeroize = { version = "1", optional = true }
-            zephium-decision = { workspace = true, optional = true }
             httpdate = { version = "1", optional = true }
             zephium-core = "1"
             zephium-public-fetch = { path = "../zephium-public-fetch", optional = true }
@@ -13027,10 +12438,6 @@ mod tests {
         "#;
         validate_manifest(manifest).expect("closed functional-core manifest");
         for (optional, eager) in [
-            (
-                "zephium-decision = { workspace = true, optional = true }",
-                "zephium-decision.workspace = true",
-            ),
             (
                 "rig-core = { version = \"1\", optional = true }",
                 "rig-core = \"1\"",
@@ -13051,15 +12458,10 @@ mod tests {
         ] {
             assert!(validate_manifest(&manifest.replace(optional, eager)).is_err());
         }
-        for harness in [
-            "[\"zephium-decision/evals\"]",
-            "[\"dep:zephium-decision\"]",
-            "[]",
-        ] {
-            assert!(validate_manifest(&manifest.replace(
-                "probe-harness = [\"zephium-decision?/evals\"]",
-                &format!("probe-harness = {harness}")
-            ))
+        for harness in ["[\"provider-transport\"]", "[\"dep:reqwest\"]"] {
+            assert!(validate_manifest(
+                &manifest.replace("probe-harness = []", &format!("probe-harness = {harness}"))
+            )
             .is_err());
         }
         assert!(validate_manifest(&manifest.replace(
@@ -13175,59 +12577,6 @@ mod tests {
         assert!(
             validate_provider_transport_root(&format!("{root}\npub fn into_parts() {{}}")).is_err()
         );
-    }
-
-    #[test]
-    fn provider_transport_facade_is_opt_in_and_authority_free() {
-        let manifest = include_str!("../../crates/zephium-agent-provider-transport/Cargo.toml");
-        let root = include_str!("../../crates/zephium-agent-provider-transport/src/lib.rs");
-        validate_provider_transport_facade(manifest, root).expect("safe provider transport facade");
-
-        for invalid_manifest in [
-            manifest.replacen("publish = false", "publish = true", 1),
-            manifest.replacen("default = []", "default = [\"provider-transport\"]", 1),
-            manifest.replacen(
-                "provider-transport = [\"zephium-agentic/provider-transport\"]",
-                "provider-transport = []",
-                1,
-            ),
-            manifest.replacen(
-                "provider-transport = [\"zephium-agentic/provider-transport\"]",
-                "provider-transport = [\"zephium-agentic/provider-transport\", \"zephium-agentic/probe-harness\"]",
-                1,
-            ),
-            manifest.replacen(
-                "probe-harness = [\"provider-transport\", \"zephium-agentic/probe-harness\"]",
-                "probe-harness = [\"zephium-agentic/probe-harness\"]",
-                1,
-            ),
-            manifest.replacen(
-                "zephium-agentic.workspace = true",
-                "zephium-agentic = { workspace = true, features = [\"provider-transport\"] }",
-                1,
-            ),
-        ] {
-            assert!(validate_provider_transport_facade(&invalid_manifest, root).is_err());
-        }
-
-        for invalid_root in [
-            root.replacen("AgentProviderTransport,", "AgentProviderTransportInput,", 1),
-            root.replacen("AgentProviderAbortReason,", "AgentProviderAbortClass,", 1),
-            root.replacen(
-                "AgentProviderAttemptStateError,",
-                "AgentProviderAttemptState,",
-                1,
-            ),
-            root.replacen(
-                "AgentProviderImmediateSettlementError,",
-                "AgentProviderImmediateSettlementFailure,",
-                1,
-            ),
-            format!("{root}\npub use reqwest::Client;"),
-            format!("{root}\npub fn finish() {{}}"),
-        ] {
-            assert!(validate_provider_transport_facade(manifest, &invalid_root).is_err());
-        }
     }
 
     #[test]

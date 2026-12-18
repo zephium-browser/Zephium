@@ -62,10 +62,10 @@ pub(super) fn register_helper(pid: i32) -> io::Result<()> {
 }
 
 pub(super) fn forget_helper(pid: i32) {
-    if let Some(helpers) = HELPERS.get() {
-        if let Some(groups) = helpers.groups.lock().expect("helper groups").as_mut() {
-            groups.remove(&pid);
-        }
+    if let Some(helpers) = HELPERS.get()
+        && let Some(groups) = helpers.groups.lock().expect("helper groups").as_mut()
+    {
+        groups.remove(&pid);
     }
 }
 
@@ -268,10 +268,10 @@ pub fn recover(root: &Path) -> io::Result<()> {
                 .read(true)
                 .custom_flags(libc::O_NOFOLLOW)
                 .open(entry.path())?;
-            if file.metadata()?.len() <= 128 {
-                if let Ok(group) = serde_json::from_reader(file.take(129)) {
-                    reap(&group)?;
-                }
+            if file.metadata()?.len() <= 128
+                && let Ok(group) = serde_json::from_reader(file.take(129))
+            {
+                reap(&group)?;
             }
             fs::remove_file(entry.path())?;
         }

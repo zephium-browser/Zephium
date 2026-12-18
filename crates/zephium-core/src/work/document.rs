@@ -232,10 +232,10 @@ pub fn document_links(document: &NoteDocument) -> Vec<&str> {
     let mut pending = vec![&document.document];
     while let Some(node) = pending.pop() {
         for mark in &node.marks {
-            if mark.kind == "link" {
-                if let Some(href) = mark.attrs.as_ref().and_then(|a| a.href.as_deref()) {
-                    links.push(href);
-                }
+            if mark.kind == "link"
+                && let Some(href) = mark.attrs.as_ref().and_then(|a| a.href.as_deref())
+            {
+                links.push(href);
             }
         }
         pending.extend(node.content.iter());

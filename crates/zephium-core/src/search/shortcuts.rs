@@ -211,14 +211,13 @@ impl ShortcutRegistry {
                 && !PREFIX_STOPLIST
                     .iter()
                     .any(|word| word.eq_ignore_ascii_case(prefix))
-        }) {
-            if let Some(shortcut) = self.keyword(prefix) {
-                return ParsedSearch {
-                    shortcut: Some(&shortcut.id),
-                    query: Cow::Borrowed(query.trim()),
-                    trigger: ShortcutTrigger::Keyword,
-                };
-            }
+        }) && let Some(shortcut) = self.keyword(prefix)
+        {
+            return ParsedSearch {
+                shortcut: Some(&shortcut.id),
+                query: Cow::Borrowed(query.trim()),
+                trigger: ShortcutTrigger::Keyword,
+            };
         }
         for token in input.split_whitespace() {
             if let Some(shortcut) = token.strip_prefix('!').and_then(|key| self.keyword(key)) {

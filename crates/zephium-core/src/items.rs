@@ -369,10 +369,10 @@ impl Items {
             stack.extend(self.children.remove(&next).unwrap_or_default());
             self.pending_navigations.remove(&next);
             self.opening.remove(&next);
-            if let Some(removed) = self.items.remove(&next) {
-                if removed.tab().is_some_and(TabState::has_view) {
-                    effects.push(Effect::Close { id: next });
-                }
+            if let Some(removed) = self.items.remove(&next)
+                && removed.tab().is_some_and(TabState::has_view)
+            {
+                effects.push(Effect::Close { id: next });
             }
         }
         effects
@@ -567,18 +567,18 @@ impl Items {
     }
 
     pub fn ensure_view(&mut self, id: ItemId) -> Vec<Effect> {
-        if let Some(tab) = self.tab_mut(id) {
-            if tab.content == TabContent::Web && !tab.view {
-                if let Some(url) = tab.url.clone() {
-                    tab.view = true;
-                    let effect = Effect::CreateView {
-                        id,
-                        url: url.to_string(),
-                    };
-                    self.opening.insert(id, url);
-                    return vec![effect];
-                }
-            }
+        if let Some(tab) = self.tab_mut(id)
+            && tab.content == TabContent::Web
+            && !tab.view
+            && let Some(url) = tab.url.clone()
+        {
+            tab.view = true;
+            let effect = Effect::CreateView {
+                id,
+                url: url.to_string(),
+            };
+            self.opening.insert(id, url);
+            return vec![effect];
         }
         Vec::new()
     }
@@ -662,24 +662,24 @@ impl Items {
             tab.audio.silence();
             tab.loading = false;
             tab.lifecycle = Lifecycle::Hibernated;
-            if tab.content == TabContent::Web && tab.failure.is_none() {
-                if let Some(url) = pending.or(opening).or_else(|| tab.url.clone()) {
-                    tab.failure = Some(Box::new(crate::item::NavigationFailure {
-                        url,
-                        reason: crate::ports::engine::NavigationFailureReason::Other,
-                        covers_page: false,
-                        can_continue: false,
-                    }));
-                }
+            if tab.content == TabContent::Web
+                && tab.failure.is_none()
+                && let Some(url) = pending.or(opening).or_else(|| tab.url.clone())
+            {
+                tab.failure = Some(Box::new(crate::item::NavigationFailure {
+                    url,
+                    reason: crate::ports::engine::NavigationFailureReason::Other,
+                    covers_page: false,
+                    can_continue: false,
+                }));
             }
-            if tab.url.is_none() {
-                if let Some(host) = tab
+            if tab.url.is_none()
+                && let Some(host) = tab
                     .failure
                     .as_ref()
                     .and_then(|failure| failure.url.host_str())
-                {
-                    tab.title = host.to_owned();
-                }
+            {
+                tab.title = host.to_owned();
             }
         }
     }
