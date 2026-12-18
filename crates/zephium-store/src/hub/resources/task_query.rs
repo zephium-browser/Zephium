@@ -424,14 +424,14 @@ pub(super) fn list(db: &Connection, q: TaskQuery) -> rusqlite::Result<ResourceRe
             _ => return Ok(error(ResourceError::Invalid)),
         },
     };
-    if let Some(project) = q.project {
-        if !db.query_row(
+    if let Some(project) = q.project
+        && !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
             [project.to_string()],
             |r| r.get(0),
-        )? {
-            return Ok(error(ResourceError::NotFound));
-        }
+        )?
+    {
+        return Ok(error(ResourceError::NotFound));
     }
 
     let mut out = vec![];

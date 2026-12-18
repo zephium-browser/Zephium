@@ -692,10 +692,10 @@ fn collect_site_origins(
         let Ok(text) = row.get_ref(0).and_then(|value| Ok(value.as_str()?)) else {
             continue;
         };
-        if let Some(origin) = site_origin(text, site) {
-            if !origins.contains(&origin) {
-                origins.push(origin);
-            }
+        if let Some(origin) = site_origin(text, site)
+            && !origins.contains(&origin)
+        {
+            origins.push(origin);
         }
     }
     false
@@ -925,13 +925,11 @@ impl Hub {
                 | HistoryRequest::RemoveRange { .. }
                 | HistoryRequest::RemoveAll
         );
-        if removes {
-            if let Err(error) = self.discard_session_backup(profile) {
-                eprintln!(
-                    "store: history removal backup disposal failed for profile {profile}: {error}"
-                );
-                return HistoryReply::Failed;
-            }
+        if removes && let Err(error) = self.discard_session_backup(profile) {
+            eprintln!(
+                "store: history removal backup disposal failed for profile {profile}: {error}"
+            );
+            return HistoryReply::Failed;
         }
         let result = self
             .profile_conn(profile)

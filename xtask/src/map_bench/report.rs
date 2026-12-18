@@ -178,35 +178,35 @@ impl SessionTotals {
             }
         }
         for index in 0..MAX_PLACES {
-            if let Some(&sections) = outcome.stats.get(&format!("place.{index}.sections")) {
-                if site_count > 0 {
-                    self.places_with_three_sections += u64::from(sections >= 3);
-                    if let Some(mode) = ["all", "asked"]
-                        .into_iter()
-                        .find(|m| count(&format!("card.{m}")) > 0)
-                    {
-                        let quality = self.card_quality.entry(mode).or_default();
-                        for class in super::session::quality::CLASSES {
-                            let rows = count(&format!("place.{index}.card.{class}"));
-                            let defects = quality.entry(class).or_default();
-                            defects.rows = defects.rows.saturating_add(rows);
-                            defects.places += u64::from(rows != 0);
-                        }
+            if let Some(&sections) = outcome.stats.get(&format!("place.{index}.sections"))
+                && site_count > 0
+            {
+                self.places_with_three_sections += u64::from(sections >= 3);
+                if let Some(mode) = ["all", "asked"]
+                    .into_iter()
+                    .find(|m| count(&format!("card.{m}")) > 0)
+                {
+                    let quality = self.card_quality.entry(mode).or_default();
+                    for class in super::session::quality::CLASSES {
+                        let rows = count(&format!("place.{index}.card.{class}"));
+                        let defects = quality.entry(class).or_default();
+                        defects.rows = defects.rows.saturating_add(rows);
+                        defects.places += u64::from(rows != 0);
                     }
-                    samples.sections.push(sections);
-                    samples
-                        .primary
-                        .extend(outcome.stats.get(&format!("place.{index}.primary")));
-                    samples
-                        .secondary
-                        .extend(outcome.stats.get(&format!("place.{index}.secondary")));
-                    samples
-                        .children
-                        .push(count(&format!("place.{index}.children")));
-                    for source in PLACE_SOURCES {
-                        let total = self.sources.entry(source).or_default();
-                        *total = total.saturating_add(count(&format!("place.{index}.{source}")));
-                    }
+                }
+                samples.sections.push(sections);
+                samples
+                    .primary
+                    .extend(outcome.stats.get(&format!("place.{index}.primary")));
+                samples
+                    .secondary
+                    .extend(outcome.stats.get(&format!("place.{index}.secondary")));
+                samples
+                    .children
+                    .push(count(&format!("place.{index}.children")));
+                for source in PLACE_SOURCES {
+                    let total = self.sources.entry(source).or_default();
+                    *total = total.saturating_add(count(&format!("place.{index}.{source}")));
                 }
             }
             samples

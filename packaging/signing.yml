@@ -90,13 +90,13 @@ jobs:
             exit 1
           fi
           version="$(cargo metadata --no-deps --format-version 1 --locked |
-            jq -er '.packages[] | select(.name == "zephium-native") | .version')"
+            jq -er '.packages[] | select(.name == "zephium-shell") | .version')"
           if [[ "${TAG}" != "v${version}" ]]; then
-            echo "::error title=Tag does not match the app version::${TAG} was pushed, but crates/zephium-native/Cargo.toml is at ${version}."
+            echo "::error title=Tag does not match the app version::${TAG} was pushed, but crates/zephium-shell/Cargo.toml is at ${version}."
             exit 1
           fi
           if jq -e 'has("version")' packaging/release.json >/dev/null; then
-            echo "::error title=Duplicate version::Remove version from packaging/release.json; crates/zephium-native/Cargo.toml is the only source."
+            echo "::error title=Duplicate version::Remove version from packaging/release.json; crates/zephium-shell/Cargo.toml is the only source."
             exit 1
           fi
           if ! pubkey="$(jq -er '.plugins.updater.pubkey' packaging/release.json)"; then
@@ -204,7 +204,7 @@ jobs:
       - name: Check macOS WebKit imports
         run: >-
           cargo run --locked -p xtask -- check-macos-imports
-          target/aarch64-apple-darwin/release/bundle/macos/Zephium.app/Contents/MacOS/zephium-native
+          target/aarch64-apple-darwin/release/bundle/macos/Zephium.app/Contents/MacOS/zephium-shell
 
       - name: Locate the bundles
         run: |

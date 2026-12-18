@@ -100,10 +100,10 @@ impl Database<'_> {
         desk: Option<&str>,
     ) -> Reply<Option<String>> {
         let tx = self.0.transaction()?;
-        if let Some(id) = desk {
-            if !active(&tx, self.1, space, id)? {
-                return Ok(Err(R::NotFound));
-            }
+        if let Some(id) = desk
+            && !active(&tx, self.1, space, id)?
+        {
+            return Ok(Err(R::NotFound));
         }
         let Some(old) = tx
             .query_row(

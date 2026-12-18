@@ -1095,10 +1095,10 @@ fn parse_source_header(raw: &[u8], spec: &SourceSpec) -> Result<SourceHeader, St
             "Homepage",
             spec.license.terms_header,
         ] {
-            if let Some(value) = line.strip_prefix(&format!("! {name}: ")) {
-                if fields.insert(name, value).is_some() {
-                    return Err(format!("{expected_title} duplicates its {name} header"));
-                }
+            if let Some(value) = line.strip_prefix(&format!("! {name}: "))
+                && fields.insert(name, value).is_some()
+            {
+                return Err(format!("{expected_title} duplicates its {name} header"));
             }
         }
     }

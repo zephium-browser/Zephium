@@ -982,10 +982,10 @@ fn journal_turn(
         .map_err(db)?;
     let complete = pending.len() < MAX_DESKS_PER_ERASURE;
     for key in &pending {
-        if let Some(desk) = canonical_desk_id(key) {
-            if finish_files(Some((pictures, frames)), profile, conn, desk).is_err() {
-                eprintln!("store: desk erasure files deferred");
-            }
+        if let Some(desk) = canonical_desk_id(key)
+            && finish_files(Some((pictures, frames)), profile, conn, desk).is_err()
+        {
+            eprintln!("store: desk erasure files deferred");
         }
     }
     let next = if complete {
@@ -2275,10 +2275,8 @@ fn reconcile_tab_claims(
             continue;
         };
         let duplicate = agreements.contains_key(&tab) && !seen.insert(tab);
-        if duplicate {
-            if let Some(prior) = matched.remove(&tab) {
-                stale.push((tab, prior));
-            }
+        if duplicate && let Some(prior) = matched.remove(&tab) {
+            stale.push((tab, prior));
         }
         let identity = (|| {
             let page = text(1).and_then(DeskPageId::parse)?;
@@ -2543,15 +2541,15 @@ fn save_page(
     page: &DeskPage,
 ) -> Result<(), WorkError> {
     require_desk(tx, environment)?;
-    if let Some(search) = page.search {
-        if !search_on_desk(tx, environment, search)? {
-            return Err(WorkError::NotFound);
-        }
+    if let Some(search) = page.search
+        && !search_on_desk(tx, environment, search)?
+    {
+        return Err(WorkError::NotFound);
     }
-    if let Some(parent) = page.parent {
-        if !page_on_desk(tx, environment, parent)? {
-            return Err(WorkError::NotFound);
-        }
+    if let Some(parent) = page.parent
+        && !page_on_desk(tx, environment, parent)?
+    {
+        return Err(WorkError::NotFound);
     }
     let id = page.id.to_string();
     let tab = page.tab.map(|tab| tab.to_string());
@@ -2613,10 +2611,10 @@ fn save_page(
     } else {
         (false, false)
     };
-    if let Some((work, step)) = page.agent.filter(|_| !same_origin) {
-        if owner_of(tx, work)? != Some(environment) || !runtime_store::has_step(tx, work, step)? {
-            return Err(WorkError::Conflict);
-        }
+    if let Some((work, step)) = page.agent.filter(|_| !same_origin)
+        && (owner_of(tx, work)? != Some(environment) || !runtime_store::has_step(tx, work, step)?)
+    {
+        return Err(WorkError::Conflict);
     }
     let content_changed = !same_content || !same_origin;
     if content_changed {
@@ -4183,13 +4181,11 @@ impl Hub {
                     file.mime,
                     file.version,
                     file.bytes,
-                ) {
-                    if pictures
-                        .write(profile, target, &file.name, file.mime, file.version, &bytes)
-                        .is_ok()
-                    {
-                        let _ = pictures.remove(profile, from, &file.name, file.mime, file.version);
-                    }
+                ) && pictures
+                    .write(profile, target, &file.name, file.mime, file.version, &bytes)
+                    .is_ok()
+                {
+                    let _ = pictures.remove(profile, from, &file.name, file.mime, file.version);
                 }
             }
         }
@@ -4301,10 +4297,10 @@ impl Hub {
             }
         }
         self.resume_desk_works(profile);
-        if !erasure.media.is_empty() {
-            if let Some(media) = &self.media {
-                media.retry_orphan_scan(profile);
-            }
+        if !erasure.media.is_empty()
+            && let Some(media) = &self.media
+        {
+            media.retry_orphan_scan(profile);
         }
         let conn = self.desk_conn(profile)?;
         forget_finished(conn)?;
@@ -4315,10 +4311,10 @@ impl Hub {
                 |r| r.get(0),
             )
             .map_err(db)?;
-        if erasure.files_pending {
-            if let Some(pictures) = &self.desk_pictures {
-                pictures.with_state(profile, |state| state.journal_due = true);
-            }
+        if erasure.files_pending
+            && let Some(pictures) = &self.desk_pictures
+        {
+            pictures.with_state(profile, |state| state.journal_due = true);
         }
         Ok(DeskReply::Erased(erasure))
     }
@@ -4529,13 +4525,13 @@ impl Hub {
             self.desk_record_media_cursor.remove(&profile);
         }
         for (raw, protected) in pending {
-            if let Some(work) = std::str::from_utf8(&raw).ok().and_then(WorkId::parse) {
-                if self.purge_erased_work(profile, work, protected, RecordMediaScope::Work) {
-                    let _ = self.desk_conn(profile).and_then(|conn| conn.execute(
+            if let Some(work) = std::str::from_utf8(&raw).ok().and_then(WorkId::parse)
+                && self.purge_erased_work(profile, work, protected, RecordMediaScope::Work)
+            {
+                let _ = self.desk_conn(profile).and_then(|conn| conn.execute(
                         "DELETE FROM desk_record_media_cleanup WHERE work_id=?1 AND protected_media=?2",
                         params![work.to_string(), protected],
                     ).map_err(db));
-                }
             }
         }
     }
@@ -4584,11 +4580,9 @@ impl Hub {
         if frames_pending || media_pending {
             self.require_complete_desk_inventory()?;
         }
-        if frames_pending {
-            if let Some((_, frames)) = files {
-                remove_frames(self.desk_conn(profile)?, &frames, profile, None, Some(work))
-                    .map_err(unavailable)?;
-            }
+        if frames_pending && let Some((_, frames)) = files {
+            remove_frames(self.desk_conn(profile)?, &frames, profile, None, Some(work))
+                .map_err(unavailable)?;
         }
         if media_pending {
             self.recheck_desk_works(profile);

@@ -161,13 +161,18 @@ fn validate_retention(hub: &str, migrations: &str) -> Result<(), String> {
         "const CLEAN_TERMINAL: &str = \"terminal = 1 AND substr(record, 3, 1) = X'00'\";",
         "DELETE FROM agent_work_runs WHERE run_key = ?1 AND {CLEAN_TERMINAL}",
         "outstanding(&transaction)? >= MAX_DURABLE_AGENT_WORK_RUNS",
-        "if self.work_result_cited(profile, id) {",
     ] {
         if !hub.contains(required) {
             return Err(format!(
                 "Work retention lost its clean-history bound: {required}"
             ));
         }
+    }
+    let compact: String = hub.split_whitespace().collect();
+    if !compact.contains(
+        "ifletSome((profile,id))=run.result&&self.work_result_cited(profile,id){continue;}",
+    ) {
+        return Err("Work retention must skip cited results".into());
     }
     for required in [
         "WHEN OLD.terminal = 0 OR substr(OLD.record, 3, 1) != X'00'",
@@ -366,7 +371,8 @@ mod tests {
         validate_retention(hub, migrations).unwrap();
         for removed in [
             "AND {CLEAN_TERMINAL}",
-            "if self.work_result_cited(profile, id) {",
+            "self.work_result_cited(profile, id)",
+            "continue;",
         ] {
             assert!(validate_retention(&hub.replace(removed, "removed"), migrations).is_err());
         }

@@ -1,6 +1,6 @@
 # Contributing to Zephium
 
-Zephium is a native Rust browser with a Tauri + Svelte interface. Windows and
+Zephium is a native Rust browser with a GPUI interface. Windows and
 macOS are supported with equal priority. Linux is not supported; Linux CI
 runners handle platform-neutral checks, not browser builds.
 
@@ -37,26 +37,14 @@ pnpm install --frozen-lockfile
 
 ## Build and run
 
-The root [package scripts](package.json) delegate native builds to
-[desktop/package.json](desktop/package.json):
+Build the native shell and use a temporary profile for manual checks.
 
 ```sh
-pnpm dev
-pnpm build
+cargo build --locked -p zephium-shell
+cargo run --locked -p zephium-shell -- --temporary
 ```
 
-`dev` launches a development browser using `desktop/tauri.dev.conf.json`
-(`app.zephium.dev`). `build` packages the browser; it is not a frontend check.
-Signing and publication belong to the maintainer's
-[release procedure](.github/RELEASE.md). The macOS Cargo runner can sign selected
-native development executables; inspect [the runner](scripts/dev-sign-run.sh)
-before using it in unattended work.
-
-For interface assets without launching the native browser:
-
-```sh
-pnpm --dir frame run build
-```
+See [native interface design](docs/design.md) for interaction and motion.
 
 Do not test against an installed Zephium application or its personal profile.
 Native tests must identify their own checkout, executable and isolated data.
@@ -65,122 +53,55 @@ as part of routine automated checks.
 
 ## Checks matching CI
 
-[ci.yml](.github/workflows/ci.yml) is the executable source for the commands,
-hosts and exclusions below. PR jobs are selected by changed paths; main runs
-the complete matrix. A skipped job is not evidence that its tests passed.
-Use targeted tests while iterating, then cover the affected host jobs before
-calling a behavior change complete. Never suppress lints to obtain a pass.
+[CI](.github/workflows/ci.yml) classifies pushes to `next` and pull requests
+into it. Documentation-only changes can skip native jobs. Markdown embedded
+in a crate is a build input. Semantic scripts have separate runtime checks.
 
-### Frontend
+### Native checks on macOS and Windows
 
-The frontend CI job runs these commands after dependency installation:
-
-```sh
-node --test scripts/ci/audit-dependencies.test.mjs
-node scripts/ci/audit-dependencies.mjs
-pnpm --dir frame run check
-node scripts/test-semantic-cdp-action.mjs
-pnpm --dir frame run build
-pnpm --dir frame run check:styles
-```
-
-`check` runs i18n generation, Svelte/TypeScript checks, ESLint, Stylelint,
-Prettier, Knip and unit tests. Build precedes emitted-style checks.
-See [frontend ownership and testing](docs/frontend.md).
-
-Browser-component tests are separate. On macOS, the
-[component workflow](.github/workflows/components.yml) installs WebKit and runs
-`pnpm --dir frame run test:component --retry=1 --shard=1/8`, repeated for shards
-2 through 8. Its setup is:
-
-```sh
-pnpm --dir frame run i18n
-pnpm --dir frame exec playwright install webkit
-```
-
-For a local Windows component run, install `chromium` instead of `webkit`, then
-run `pnpm --dir frame run test:component`. The
-[Vitest configuration](frame/vitest.config.ts) selects WebKit on macOS and
-Chromium on Windows; `ZEPHIUM_COMPONENT_BROWSER` can override the choice.
-Hosted component CI currently covers macOS WebKit only and runs for the
-`full-ui-tests` label, manual invocation and releases. Neither browser engine
-in this suite substitutes for native WKWebView/WebView2 qualification.
-
-### Shared Rust policy
-
-CI runs these platform-neutral checks on Ubuntu:
+Run these from the repository root in an isolated desktop session. The last
+command launches the shell once and requires an interactive frame and clean
+shutdown. Use `python` on Windows.
 
 ```sh
 cargo fmt --all -- --check
-node scripts/blocker-scriptlets/library.test.mjs
-cargo xtask check-engine-floors
-cargo xtask check-advisory-exceptions
-cargo fetch --locked
-cargo fetch --locked --manifest-path vendor/adblock/Cargo.toml
-cargo fetch --locked --manifest-path vendor/tauri/Cargo.toml
-cargo fetch --locked --manifest-path vendor/tauri-runtime-wry/Cargo.toml
-cargo fetch --locked --manifest-path vendor/wry/Cargo.toml
-cargo xtask check-security-fork-locks
-cargo xtask check-agentic-probe-boundary
-cargo deny --locked check
+scripts/lint-ui.sh
+cargo run --locked -p xtask -- bundle-cli
+cargo build --locked -p zephium-shell --bin zephium-shell
+python3 scripts/ci/packages.py clippy
+python3 scripts/ci/packages.py test
+cargo build --locked -p zephium-shell --bin zephium-shell --features measure
+python3 scripts/perf-report.py --smoke
 ```
 
-The fetches populate every target graph needed by the offline fork check.
-Engine/advisory review deadlines warn in ordinary CI; the
-[security-review workflow](.github/workflows/security-review.yml) uses strict
-checks. Release gates are separate. Do not weaken policy or change evidence to
-silence a deadline.
+With no `CHANGED_DIRS`, the package checks cover the whole workspace.
+For a scoped run, set it to a JSON array such as `["crates/zephium-store","xtask"]`.
+Clippy checks the shell and changed packages with warnings denied. Tests add
+the shell's native workspace dependencies. CI also runs updater tests,
+Windows logging tests and the macOS WebKit blocker probes.
 
-### Native Rust: both platforms
+### Policy and nightly checks
 
-Run on Windows and on macOS:
+CI checks the shipping dependency graphs for both targets and runs
+`cargo deny --locked check` across the workspace. Fetch the locked workspace
+and standalone vendor graphs before `cargo xtask check-security-fork-locks`.
+Run `cargo xtask check-agentic-probe-boundary` with the pinned Node version.
 
-```sh
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test -p tauri-plugin-updater --lib --locked
-```
-
-macOS additionally runs:
-
-```sh
-cargo clippy --workspace --lib --locked -- -D warnings
-cargo nextest run --workspace --locked --profile ci --retries 2
-git status --porcelain --untracked-files=all -- \
-  frame/src/shared/ipc/bindings.ts \
-  frame/src/shared/ipc/work-constants.ts \
-  frame/src/shared/ipc/theme-presets.json
-```
-
-The generated IPC drift check requires empty status output after nextest runs
-the desktop export test.
-
-Its remaining CI steps compile and exercise the bundled seed through native
-WebKit, run `scripts/blocker-scriptlets/run.sh`, and run
-`scripts/blocker-corpus/test-record.sh`. Use the exact seed materialization and
-Swift compilation recipe in `ci.yml`; a Rust-only pass cannot replace it.
-These steps open native test views, so require an appropriate isolated test host.
-
-Windows uses this test selection, followed by the standalone logging tests:
-
-```powershell
-cargo nextest run --workspace --exclude zephium-desktop --locked --profile ci --retries 2 --no-fail-fast -E 'not (test(/^platform::windows::native_storage::work::tests::/) or (package(zephium-store) and test(/^(hub::agent_work|actor::tests::work_journal_|hub::work_document::runtime_store::tests::approved_deadline_)/)))'
-cargo test --locked --manifest-path desktop/windows-log-tests/Cargo.toml
-```
-
-The workflow excludes the desktop binary because its runner lacks the runtime
-loader, and selected storage/journal tests because of native ownership and
-runner constraints. Those cases require the Windows QA environment. Preserve
-the documented exceptions; do not add exclusions to hide a failure. Native
-behavior changes need checks on both hosts, including affected excluded paths.
-Record any platform not exercised explicitly.
+[Nightly](.github/workflows/nightly.yml) resolves one `next` commit for the
+scheduled run. Manual runs use the selected ref. The workflow must exist on
+the default branch for scheduling and manual dispatch. The full jobs run
+`cargo test --locked --workspace --no-fail-fast`, strict review deadlines,
+`scripts/check-app.sh` and `scripts/perf-report.sh` on both platforms.
+Inspect paired light and dark pictures and the reports in the run artifacts.
+Any settled idle redraw fails the performance check.
 
 ### Local aggregate and specialized gates
 
 `cargo xtask ci` is a larger local aggregate implemented in
 [xtask/src/main.rs](xtask/src/main.rs). It includes boundary checks, fork and
 blocker checks, selected feature/release builds, adapter Clippy/tests, native
-macOS probes and frontend checks. It uses workspace `cargo test`; it does not
-reproduce hosted nextest selection, dependency audits or component CI.
+macOS probes. It uses workspace `cargo test`; it does not
+reproduce hosted nextest selection, dependency audits or the shell journeys.
 
 Use the public xtask dispatcher for available gates. For example,
 `check-agentic-probe-boundary` includes Work composition, persistence and
@@ -192,7 +113,7 @@ the owning runbook rather than copying a partial release procedure.
 
 ## Branches, commits and review
 
-- Work on a task branch from current main, such as `docs/engineering-guide` or
+- Work on a task branch from current next, such as `docs/engineering-guide` or
   `fix/tab-focus`. Preserve other worktrees and unrelated changes. Never commit
   directly to main or use stash/reset to rearrange someone else's work.
 - Use scoped conventional commits and PR titles: `docs(architecture): clarify
@@ -205,7 +126,7 @@ the owning runbook rather than copying a partial release procedure.
 - Draft PRs can collect early feedback. Ready PRs receive automated review and
   maintainer review. Resolve findings or explain why they do not apply. Most
   PRs are squash-merged; a maintainer may merge curated atomic commits.
-- Merge updated main into your branch before opening the PR and recheck affected
+- Merge updated next into your branch before opening the PR and recheck affected
   work. Do not rebase, amend pushed commits or force-push.
 - Report commands, host and outcomes accurately. Separate executed checks from
   commands verified against CI. A known failure still needs reporting; complete

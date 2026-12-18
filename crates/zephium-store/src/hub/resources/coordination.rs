@@ -228,14 +228,14 @@ pub(in crate::hub) fn commit_tasks(
                 sha2::digest::Output::<Sha256>::from(hash)
             )
         });
-        if let Some(key) = &result_key {
-            if tx.query_row(
+        if let Some(key) = &result_key
+            && tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM inbox_items WHERE dedupe=?1)",
                 [key],
                 |r| r.get::<_, bool>(0),
-            )? {
-                return Ok(Reply::Resource(Box::new(ResourceResponse::Acknowledged)));
-            }
+            )?
+        {
+            return Ok(Reply::Resource(Box::new(ResourceResponse::Acknowledged)));
         }
         let row=tx.query_row("SELECT revision,created_at,trashed,pickup_claim,stop_request,kind FROM user_resources WHERE id=?1",[&id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,bool>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,String>(5)?))).optional()?;
         let (rev, created, active_claim, pending) = match (row, w.expected.as_deref()) {

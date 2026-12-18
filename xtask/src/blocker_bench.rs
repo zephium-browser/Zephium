@@ -1559,17 +1559,16 @@ fn measure_steps(
         }
 
         // A wall that came up late still counts against the numbers.
-        if !youtube {
-            if let Some(present) = soft(
+        if !youtube
+            && let Some(present) = soft(
                 &mut visit.errors,
                 "consent check",
                 wall_present(driver, &tab, recipe),
-            )? {
-                if present {
-                    visit.consent_shown = true;
-                    visit.consent_cleared = Some(false);
-                }
-            }
+            )?
+            && present
+        {
+            visit.consent_shown = true;
+            visit.consent_cleared = Some(false);
         }
         let probe = eval(driver, &tab, &sites::probe_script(site), EVAL_TIMEOUT_MS);
         visit.probe = soft(&mut visit.errors, "probe", probe)?.filter(Value::is_object);
@@ -1580,17 +1579,17 @@ fn measure_steps(
                 .zip(visit.blocked_after)
                 .map(|(before, after)| after.saturating_sub(before));
         }
-        if let (Some(traffic), Some(after)) = (traffic, &after) {
-            if let Some(traffic_after) = traffic.finish() {
-                if let Some(before) = &traffic_before {
-                    visit.net_kb = Some(tenths(measure::net_kb(
-                        before,
-                        &traffic_after,
-                        after.pids(),
-                    )));
-                }
-                *last_traffic = Some(traffic_after);
+        if let (Some(traffic), Some(after)) = (traffic, &after)
+            && let Some(traffic_after) = traffic.finish()
+        {
+            if let Some(before) = &traffic_before {
+                visit.net_kb = Some(tenths(measure::net_kb(
+                    before,
+                    &traffic_after,
+                    after.pids(),
+                )));
             }
+            *last_traffic = Some(traffic_after);
         }
         Ok(())
     })();
@@ -2167,23 +2166,23 @@ fn youtube_hidden_next_step(
             &play,
             PLAY_IN_VIEW_SECONDS * 1000 + 30_000,
         );
-        if soft(&mut record.errors, "play", played)?.is_some() {
-            if let Some(front) = soft(
+        if soft(&mut record.errors, "play", played)?.is_some()
+            && let Some(front) = soft(
                 &mut record.errors,
                 "open front",
                 open(driver, "https://www.youtube.com/"),
-            )? {
-                let next = sites::hidden_next_script(HIDDEN_NEXT_SECONDS);
-                let result = eval(
-                    driver,
-                    &watch.tab,
-                    &next,
-                    HIDDEN_NEXT_SECONDS * 1000 + 30_000,
-                );
-                record.result = soft(&mut record.errors, "hidden-next", result)?;
-                let closed = close(driver, &front.tab);
-                soft(&mut record.errors, "close", closed)?;
-            }
+            )?
+        {
+            let next = sites::hidden_next_script(HIDDEN_NEXT_SECONDS);
+            let result = eval(
+                driver,
+                &watch.tab,
+                &next,
+                HIDDEN_NEXT_SECONDS * 1000 + 30_000,
+            );
+            record.result = soft(&mut record.errors, "hidden-next", result)?;
+            let closed = close(driver, &front.tab);
+            soft(&mut record.errors, "close", closed)?;
         }
         let closed = close(driver, &watch.tab);
         soft(&mut record.errors, "close", closed)?;
