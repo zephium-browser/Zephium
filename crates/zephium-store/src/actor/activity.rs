@@ -229,10 +229,10 @@ impl PendingActivityWrites {
     }
 
     pub(super) fn forget_profile(&mut self, profile: ProfileId) {
-        if let Some(lane) = self.lanes.remove(&ActivityScope::Profile(profile)) {
-            if let Some((_, permit)) = lane.queue.front() {
-                permit.quarantine(false);
-            }
+        if let Some(lane) = self.lanes.remove(&ActivityScope::Profile(profile))
+            && let Some((_, permit)) = lane.queue.front()
+        {
+            permit.quarantine(false);
         }
         self.uncertain_profiles.remove(&profile);
     }
@@ -333,35 +333,35 @@ impl PendingActivityWrites {
             return false;
         }
         while let Some((write, permit)) = lane.queue.front() {
-            if let Some(profile) = write.profile() {
-                if !hub.knows(profile) && hub.recovery_reason().is_none() {
-                    let registration = session.as_ref().is_some_and(|save| {
-                        save.state.profiles.iter().any(|owner| owner.id == profile)
-                    });
-                    if registration {
-                        if !explicit_retry {
-                            if let Some(at) = session
-                                .as_ref()
-                                .and_then(|save| save.retry_at)
-                                .filter(|at| Instant::now() < *at)
-                            {
-                                lane.retry.retry_at = Some(at);
-                                return false;
-                            }
-                        }
-                        if !flush(hub, session) {
-                            lane.retry.failed(Instant::now());
-                            return false;
-                        }
+            if let Some(profile) = write.profile()
+                && !hub.knows(profile)
+                && hub.recovery_reason().is_none()
+            {
+                let registration = session.as_ref().is_some_and(|save| {
+                    save.state.profiles.iter().any(|owner| owner.id == profile)
+                });
+                if registration {
+                    if !explicit_retry
+                        && let Some(at) = session
+                            .as_ref()
+                            .and_then(|save| save.retry_at)
+                            .filter(|at| Instant::now() < *at)
+                    {
+                        lane.retry.retry_at = Some(at);
+                        return false;
                     }
-                    if !hub.knows(profile) {
-                        // Never create a database from private/retired/unknown
-                        // activity. Authoritative registration owns that edge.
-                        permit.quarantine(false);
-                        lane.queue.pop_front();
-                        lane.retry.clear();
-                        continue;
+                    if !flush(hub, session) {
+                        lane.retry.failed(Instant::now());
+                        return false;
                     }
+                }
+                if !hub.knows(profile) {
+                    // Never create a database from private/retired/unknown
+                    // activity. Authoritative registration owns that edge.
+                    permit.quarantine(false);
+                    lane.queue.pop_front();
+                    lane.retry.clear();
+                    continue;
                 }
             }
             match write.commit(hub) {

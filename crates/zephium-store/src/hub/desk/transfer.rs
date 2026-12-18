@@ -423,12 +423,12 @@ pub(super) fn transfer(
             area: None,
             ..element.clone()
         });
-        if !spine(&element.reference) {
-            if let Some(mut place) = placed(&source, element.id) {
-                place.x = place.x.saturating_add(shift.0);
-                place.y = place.y.saturating_add(shift.1);
-                target.view.placements.push(place);
-            }
+        if !spine(&element.reference)
+            && let Some(mut place) = placed(&source, element.id)
+        {
+            place.x = place.x.saturating_add(shift.0);
+            place.y = place.y.saturating_add(shift.1);
+            target.view.placements.push(place);
         }
     }
     let present: BTreeSet<_> = target.elements.iter().map(|e| e.id).collect();
@@ -608,7 +608,8 @@ pub(super) fn transfer(
                 "SELECT name,node,mime,bytes,version FROM desk_pictures WHERE environment_id=?1",
             )
             .map_err(db)?;
-        let rows = statement
+
+        statement
             .query_map([&a], |row| {
                 Ok((
                     row.get(0)?,
@@ -620,8 +621,7 @@ pub(super) fn transfer(
             })
             .map_err(db)?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(db)?;
-        rows
+            .map_err(db)?
     };
     let mut files = Vec::new();
     for (name, node, mime, bytes, version) in rows {

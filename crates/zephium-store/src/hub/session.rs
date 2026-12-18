@@ -2647,12 +2647,10 @@ fn restarted_session(registry: &HashSet<ProfileId>, preserved: Option<&[u8]>) ->
         })
         .collect::<Vec<_>>();
     let mut profiles = profiles;
-    if !defaulted {
-        if let Some(first) = profiles.first_mut() {
-            first.kind = ProfileKind::Default;
-            if first.name == "Profile" {
-                first.name = "Personal".into();
-            }
+    if !defaulted && let Some(first) = profiles.first_mut() {
+        first.kind = ProfileKind::Default;
+        if first.name == "Profile" {
+            first.name = "Personal".into();
         }
     }
     let spaces = value
