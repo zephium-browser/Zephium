@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 use zephium_app::product::ProductService;
 use zephium_blocker_service::ManagedBlocker;
 use zephium_core::{
-    blocker::{ContentPolicyGeneration, PreparedBlockerSites},
+    blocker::{BlockerSitePreferences, ContentPolicyGeneration, PreparedBlockerSites},
     ids::ProfileId,
     permissions::PagePermissionCatalog,
     ports::{blocker::*, engine::*, store::*},
@@ -37,8 +37,10 @@ pub struct Profile {
     store: Arc<SqliteStore>,
     partition: Partition,
     validator: Arc<OnceLock<Weak<WebviewEngine>>>,
-    blocker: Arc<ManagedBlocker>,
-    sites: Arc<PreparedBlockerSites>,
+    /// Starts behind the window, once a first launch's cache is compiled.
+    blocker: Arc<OnceLock<Arc<ManagedBlocker>>>,
+    seed: Option<tokio::process::Child>,
+    sites: Arc<BlockerSitePreferences>,
     permissions: Arc<PagePermissionCatalog>,
     product: ProductService,
     jobs: Arc<workflows::Jobs>,
@@ -179,35 +181,73 @@ fn seed_helper() {
 
 impl Profile {
     /// Only call from a binary that dispatches PREPARE_BLOCKER before startup.
+    /// A first launch compiles the blocker cache in a helper process while the
+    /// profile opens, so the window never waits for it and this process only
+    /// reads the result.
     pub async fn prepare_for_shell(dir: ProfileDirectory) -> Result<Self> {
-        let dir = tokio::task::spawn_blocking(move || -> Result<_> {
-            // Cache presence is a hint only. The normal worker still validates
-            // the entire record and falls back to authenticated sources.
-            if !dir
-                .path
-                .join(blocker_service::COMPILED_CACHE_DIRECTORY)
-                .join("current.bin")
-                .is_file()
-            {
-                let mut cmd = std::process::Command::new(std::env::current_exe()?);
-                #[cfg(not(test))]
-                cmd.arg(PREPARE_BLOCKER);
-                #[cfg(test)]
-                cmd.args(["--ignored", "--exact", "cards::seed_helper"]);
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-                }
-                ensure!(
-                    cmd.env("ZEPHIUM_SEED_ROOT", &dir.path).status()?.success(),
-                    "blocker preparation failed"
-                );
-            }
-            Ok(dir)
-        })
-        .await??;
-        Self::prepare(dir).await
+        // Cache presence is a hint only. The normal worker still validates
+        // the entire record and falls back to authenticated sources.
+        let seed = if dir
+            .path
+            .join(blocker_service::COMPILED_CACHE_DIRECTORY)
+            .join("current.bin")
+            .is_file()
+        {
+            None
+        } else {
+            let mut cmd = tokio::process::Command::new(std::env::current_exe()?);
+            #[cfg(not(test))]
+            cmd.arg(PREPARE_BLOCKER);
+            #[cfg(test)]
+            cmd.args(["--ignored", "--exact", "cards::seed_helper"]);
+            #[cfg(windows)]
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            cmd.env("ZEPHIUM_SEED_ROOT", &dir.path)
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true);
+            Some(cmd.spawn()?)
+        };
+        let mut profile = Self::prepare(dir).await?;
+        profile.seed = seed;
+        Ok(profile)
+    }
+
+    /// Waits for a first launch's helper, then starts the blocker. Without a
+    /// cache the worker compiles in this process instead.
+    async fn seeded(seed: Option<tokio::process::Child>) {
+        let Some(mut child) = seed else { return };
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(90), child.wait()).await,
+            Ok(Ok(status)) if status.success()
+        ) {
+            let _ = child.kill().await;
+            eprintln!("Blocker cache preparation did not finish");
+        }
+    }
+
+    fn blocker_start(
+        &self,
+    ) -> impl FnOnce() -> Result<(Arc<ManagedBlocker>, Arc<PreparedBlockerSites>)> + Send + 'static
+    {
+        let root = self.dir.path.clone();
+        let target = self.validator.clone();
+        let started = self.blocker.clone();
+        let sites = self.sites.clone();
+        move || {
+            let blocker = blocker_service::start_with_updates(
+                &root,
+                Arc::new(move |rules, done| {
+                    if let Some(engine) = target.get().and_then(Weak::upgrade) {
+                        engine.validate_content_rules(rules, done)
+                    }
+                }),
+            )?;
+            let _ = started.set(blocker.clone());
+            let sites = blocker
+                .prepare_site_preferences(&sites)
+                .context("site policy")?;
+            Ok((blocker, sites))
+        }
     }
 
     pub async fn prepare(dir: ProfileDirectory) -> Result<Self> {
@@ -254,32 +294,15 @@ impl Profile {
         let product = ProductService::open(dir.path.join("product"), profile, None)
             .await
             .map_err(|_| anyhow::anyhow!("product database"))?;
-        let root = dir.path.clone();
-        let validator = Arc::new(OnceLock::<Weak<WebviewEngine>>::new());
-        let target = validator.clone();
-        let (blocker, sites) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let blocker = blocker_service::start_with_updates(
-                &root,
-                Arc::new(move |rules, done| {
-                    if let Some(engine) = target.get().and_then(Weak::upgrade) {
-                        engine.validate_content_rules(rules, done)
-                    }
-                }),
-            )?;
-            let sites = blocker
-                .prepare_site_preferences(&sites)
-                .context("site policy")?;
-            Ok((blocker, sites))
-        })
-        .await??;
         Ok(Self {
             dir,
             store,
             partition,
             product,
             jobs: Default::default(),
-            validator,
-            blocker,
+            validator: Default::default(),
+            blocker: Default::default(),
+            seed: None,
             permissions,
             sites,
         })
@@ -288,7 +311,10 @@ impl Profile {
         let product = self.product.close().await.is_ok();
         let stopped = tokio::task::spawn_blocking(move || {
             let deadline = Instant::now() + Duration::from_secs(8);
-            let blocker = self.blocker.shutdown_until(deadline);
+            let blocker = self
+                .blocker
+                .get()
+                .map_or(BlockerShutdownOutcome::Clean, |b| b.shutdown_until(deadline));
             let store = self.store.shutdown_until(deadline);
             blocker == BlockerShutdownOutcome::Clean && store == StoreShutdownOutcome::Clean
         })
@@ -319,7 +345,7 @@ pub struct CardHost {
 
 impl CardHost {
     pub fn start(
-        profile: Profile,
+        mut profile: Profile,
         window: &dyn HasWindowHandle,
         dispatch: MainThreadDispatch,
         advisories: RuntimeSecurityAdvisories,
@@ -419,10 +445,9 @@ impl CardHost {
         let (stop, shutdown) = oneshot::channel();
         let startup = tokio::spawn({
             let store = profile.store.clone();
-            let sites = profile.sites.clone();
             let dir = profile.dir.path.clone();
             let engine = engine.clone();
-            let blocker = profile.blocker.clone();
+            let blocker = (profile.seed.take(), profile.blocker_start());
             async move {
                 if protect(
                     [id, public.profile()],
@@ -430,7 +455,6 @@ impl CardHost {
                     dir,
                     engine,
                     blocker,
-                    sites,
                     shutdown,
                 )
                 .await
@@ -495,21 +519,36 @@ async fn protect(
     store: Arc<SqliteStore>,
     dir: PathBuf,
     engine: Arc<WebviewEngine>,
-    blocker: Arc<ManagedBlocker>,
-    sites: Arc<PreparedBlockerSites>,
+    (seed, start): (
+        Option<tokio::process::Child>,
+        impl FnOnce() -> Result<(Arc<ManagedBlocker>, Arc<PreparedBlockerSites>)> + Send + 'static,
+    ),
     mut shutdown: oneshot::Receiver<()>,
 ) -> Result<()> {
     let id = profiles[0];
     tokio::task::spawn_blocking({
         let engine = engine.clone();
+        let dir = dir.clone();
         move || {
-            engine.retain_content_rule_cache_digests(blocker_service::cached_webkit_digests(&dir));
             engine.set_popup_sites(id, store.popup_sites(id).unwrap_or_default());
             engine.set_download_sites(id, store.download_sites(id).unwrap_or_default());
             webext::WebExtensions::new(&dir).restore_cards(id, &engine);
         }
     })
     .await?;
+    // A quit while the helper still compiles drops it, which ends it.
+    tokio::select! {
+        _ = &mut shutdown => return Ok(()),
+        _ = Profile::seeded(seed) => {}
+    }
+    let (blocker, sites) = tokio::task::spawn_blocking({
+        let engine = engine.clone();
+        move || {
+            engine.retain_content_rule_cache_digests(blocker_service::cached_webkit_digests(&dir));
+            start()
+        }
+    })
+    .await??;
     let (send, recv) = oneshot::channel();
     engine.set_blocker_site_preferences(
         id,
@@ -601,9 +640,15 @@ async fn cold_profile_measurement() {
         Profile::prepare_for_shell(dir).await
     }
     .unwrap();
+    let mut profile = profile;
+    Profile::seeded(profile.seed.take()).await;
+    let (blocker, _) = tokio::task::spawn_blocking(profile.blocker_start())
+        .await
+        .unwrap()
+        .unwrap();
     let (tx, rx) = oneshot::channel();
     assert_eq!(
-        profile.blocker.compile(
+        blocker.compile(
             profile.id(),
             ContentPolicyGeneration::new(1).unwrap(),
             zephium_core::blocker::BlockerConfig { enabled: true },
