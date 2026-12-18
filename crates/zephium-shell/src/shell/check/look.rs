@@ -1,0 +1,254 @@
+//! Scenes that exist to be looked at: the states a person meets that the
+//! journey does not pass through on its own.
+use super::*;
+use gpui::{point, px, size};
+use places::{TaskRow, TaskState, TasksView};
+
+fn task(id: u64, title: &str, state: TaskState, detail: &str, ws: Option<WorkspaceId>) -> TaskRow {
+    TaskRow {
+        id,
+        title: title.to_owned().into(),
+        state,
+        detail: detail.to_owned().into(),
+        workspace: ws.map(|w| (w, "Coastal walks".into())),
+        by: None,
+    }
+}
+
+const NOTES: [&str; 40] = [
+    "Frame timing on GPUI",
+    "Metal command buffers",
+    "Why text shaping is cached",
+    "Scene graph versus immediate mode",
+    "Damage regions",
+    "Retina scale factors",
+    "Glyph atlas sizes",
+    "Questions for the interview",
+    "Intro: what makes an interface feel fast",
+    "Shot list",
+    "B-roll: scrolling a long list at 120 Hz",
+    "Thumbnail ideas",
+    "Title options",
+    "A very long note title that keeps going to see how the card and the outline cut it",
+    "Music",
+    "Script, first draft",
+    "Script, second pass",
+    "Outro",
+    "Sponsors",
+    "Chapters",
+    "Zed's renderer",
+    "Blade and wgpu",
+    "Vello",
+    "Skia in Chrome",
+    "Core Animation",
+    "Direct Composition on Windows",
+    "Measurements to take",
+    "Memory at rest",
+    "Battery while scrolling",
+    "Frame drops on open",
+    "Cold start",
+    "Warm start",
+    "Comments to answer",
+    "Ideas from viewers",
+    "Follow-up video",
+    "Things to cut",
+    "Recording setup",
+    "Microphone settings",
+    "Lighting",
+    "Upload checklist",
+];
+
+impl<H: Capture> Check<'_, H> {
+    /// An empty Today with things waiting for the person.
+    pub(super) async fn needs_you(&mut self) -> Result<()> {
+        self.update(|s, _, cx| {
+            s.set_tasks(
+                TasksView {
+                    tasks: vec![
+                        task(
+                            9001,
+                            "Book the Lisbon flat",
+                            TaskState::Waiting,
+                            "Send the booking request to Ana?",
+                            None,
+                        ),
+                        task(
+                            9002,
+                            "Compare espresso machines",
+                            TaskState::Failed,
+                            "The shop asked to sign in again",
+                            None,
+                        ),
+                        task(
+                            9003,
+                            "Summarise the GPUI talk",
+                            TaskState::Running,
+                            "Reading 3 pages",
+                            None,
+                        ),
+                    ],
+                    outside: vec![],
+                },
+                cx,
+            )
+        })?;
+        self.picture("01-today-needs-you", None).await?;
+        self.update(|s, _, cx| s.set_tasks(TasksView::default(), cx))
+    }
+
+    pub(super) async fn look(&mut self) -> Result<()> {
+        // The field opened over the canvas, with words that can go either way.
+        self.update(|s, w, cx| {
+            s.escape(w, cx);
+            s.new_field(w, cx);
+            s.type_in_field("Weekend in Lisbon in March", w, cx);
+        })?;
+        self.picture("22-field-open", None).await?;
+        self.update(|s, w, cx| {
+            s.field.close(w, cx);
+            s.focus_canvas(w, cx);
+        })?;
+
+        // A menu on the canvas.
+        self.update(|s, w, cx| s.canvas_menu(point(px(760.), px(360.)), w, cx))?;
+        self.picture("30-menu", None).await?;
+        self.update(|s, _, cx| s.close_menu(cx))?;
+
+        // An empty workspace, walked with the keyboard alone.
+        let previous = self.update(|s, _, _| s.workspace())?;
+        self.update(Shell::create_workspace)?;
+        ensure!(
+            self.wait("keyboard workspace", |s| s.workspace() != previous
+                && s.cards().is_empty())
+                .await?
+        );
+        self.update(|s, w, cx| {
+            s.escape(w, cx);
+            s.field.focus(w, cx);
+        })?;
+        self.pause(150).await;
+        self.key("down")?;
+        self.key("down")?;
+        let walked = self
+            .shell
+            .read_with(self.cx, |s, _| s.field.tile == Some(1))?;
+        record("keyboard walk", walked);
+        self.picture("29-keyboard", None).await?;
+        self.key("up")?;
+        self.key("up")?;
+
+        // Forty cards in five groups, under a long name.
+        let long =
+            "Research for the GPUI video: rendering, memory and the feel of a fast interface";
+        self.update(|s, w, cx| {
+            s.field.close(w, cx);
+            let _ = s.submit(Intent::RenameWorkspace(long.into()), w, cx);
+            for text in NOTES {
+                s.new_note(text.into(), w, cx);
+            }
+        })?;
+        ensure!(self.wait("forty cards", |s| s.cards().len() >= 40).await?);
+        self.update(|s, w, cx| {
+            if s.place != Place::Canvas {
+                s.go_back(w, cx);
+            }
+        })?;
+        self.wait("back on the canvas", |s| s.place == Place::Canvas)
+            .await?;
+        // Laid out as a person would: a band per subject, a few loose notes.
+        self.update(|s, w, cx| {
+            let mut cards: Vec<_> = s.cards().iter().map(|c| (c.id, c.bounds)).collect();
+            cards.sort_by_key(|(id, _)| *id);
+            let bands = [0..9, 9..20, 20..26, 26..32, 32..40];
+            let mut places = Vec::new();
+            let mut y = 0;
+            for band in bands.clone() {
+                let mut tallest = 0;
+                for (n, (id, b)) in cards[band].iter().enumerate() {
+                    let col = (n % 6) as i32;
+                    let row = (n / 6) as i32;
+                    let at = m::Bounds {
+                        x: col * (i32::from(b.width) + 32),
+                        y: y + row * (i32::from(b.height) + 32),
+                        ..*b
+                    };
+                    tallest = tallest.max(at.y + i32::from(b.height));
+                    places.push((*id, at.rect()));
+                }
+                y = tallest + 120;
+            }
+            s.canvas
+                .update(cx, |_, cx| cx.emit(CanvasIntent::Place(places)));
+            let ids: Vec<_> = cards.iter().map(|(id, _)| *id).collect();
+            for band in &bands[..4] {
+                s.enqueue(
+                    s.scope,
+                    m::Job::Group(ids[band.clone()].to_vec()),
+                    m::After::Sync,
+                );
+            }
+            s.focus_canvas(w, cx);
+        })?;
+        self.wait("five groups", |s| {
+            s.snap.canvas.as_ref().is_some_and(|c| {
+                c.outline()
+                    .iter()
+                    .filter(|(_, cards)| cards.len() > 1)
+                    .count()
+                    >= 4
+            })
+        })
+        .await?;
+        self.update(|s, _, cx| s.show_all(cx))?;
+        self.pause(700).await;
+        self.picture("26-forty-far", None).await?;
+        self.update(|s, _, cx| s.zoom_by(2.2, cx))?;
+        self.pause(700).await;
+        self.picture("26-forty-near", None).await?;
+
+        // A narrow window.
+        self.update(|_, w, _| w.resize(size(px(760.), px(560.))))?;
+        self.pause(500).await;
+        self.update(|s, _, cx| s.show_all(cx))?;
+        self.picture("27-narrow", None).await?;
+        self.update(|_, w, _| w.resize(size(px(1280.), px(820.))))?;
+        self.pause(400).await;
+
+        // More than one space, with the switcher open.
+        let first = self.update(|s, _, _| s.scope.space)?;
+        self.update(|s, w, cx| s.create_space(w, cx))?;
+        ensure!(
+            self.wait("second space", |s| s.snap.spaces.len() >= 2)
+                .await?
+        );
+        self.update(|s, w, cx| {
+            if let Some(space) = s.snap.spaces.iter().find(|x| x.id != first).cloned() {
+                s.enqueue(
+                    m::Scope {
+                        space: space.id,
+                        workspace: None,
+                    },
+                    m::Job::Edit(Intent::SaveSpace(m::Space {
+                        name: "Making videos".into(),
+                        ..space
+                    })),
+                    m::After::Sync,
+                );
+            }
+            s.side.renaming = None;
+            s.escape(w, cx);
+        })?;
+        self.wait("space named", |s| {
+            s.snap.spaces.iter().any(|x| x.name == "Making videos")
+        })
+        .await?;
+        self.update(|s, w, cx| s.space_menu(w, cx))?;
+        self.picture("24-spaces", None).await?;
+        self.update(|s, w, cx| {
+            s.close_menu(cx);
+            s.select_space(first, w, cx);
+        })?;
+        self.wait("first space", |s| s.scope.space == first).await?;
+        Ok(())
+    }
+}

@@ -87,7 +87,7 @@ impl SideRow {
         let p = look.palette;
         let selected = self.mark == Mark::Selected;
         let strong = self.mark != Mark::None;
-        let glyph_color = if strong { p.ink } else { p.ink_soft };
+        let glyph_color = if selected { p.ink } else { p.ink_soft };
         let lead = if let Some(expanded) = self.fold {
             Some(
                 div()
@@ -132,7 +132,7 @@ impl SideRow {
             .pr(space::S3)
             .rounded(radius::SM + px(1.))
             .text_step(text::UI)
-            .text_color(if strong { p.ink } else { p.ink_soft })
+            .text_color(p.ink)
             .cursor_pointer()
             .map(|el| {
                 if selected {

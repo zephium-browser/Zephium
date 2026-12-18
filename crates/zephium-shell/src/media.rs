@@ -59,6 +59,33 @@ impl Media {
     }
 }
 
+/// The marks Zephium carries for well-known sites, so an app has its own
+/// icon from the first start, before its page has ever been opened.
+pub fn bundled_mark(site: &str) -> Option<RenderImage> {
+    macro_rules! mark {
+        ($file:literal) => {
+            include_bytes!(concat!("../../../assets/kept-sites/", $file, ".rgba"))
+        };
+    }
+    let bytes: &[u8; 4096] = match site {
+        "youtube.com" | "m.youtube.com" => mark!("youtube"),
+        "github.com" => mark!("github"),
+        "mail.google.com" => mark!("gmail"),
+        "calendar.google.com" => mark!("google-calendar"),
+        "wikipedia.org" | "en.wikipedia.org" => mark!("wikipedia"),
+        "app.slack.com" | "slack.com" => mark!("slack"),
+        "notion.so" => mark!("notion"),
+        "linear.app" => mark!("linear"),
+        "figma.com" => mark!("figma"),
+        "chatgpt.com" => mark!("chatgpt"),
+        "claude.ai" => mark!("claude"),
+        "open.spotify.com" => mark!("spotify"),
+        "web.whatsapp.com" => mark!("whatsapp"),
+        _ => return None,
+    };
+    Some(render(RgbaImage::from_raw(32, 32, bytes.to_vec())?))
+}
+
 /// The site part of an address, for icons and quiet labels.
 pub fn site(url: &str) -> Option<String> {
     let url = url::Url::parse(url).ok()?;

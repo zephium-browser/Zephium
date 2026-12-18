@@ -248,6 +248,17 @@ impl Canvas {
             if frame.opening == 0. && (frame.selected || self.selection.focus == Some(frame.id)) {
                 let r = self.style.radius * frame.scale;
                 let ring = if frame.selected { 1.5 } else { 1. };
+                if frame.selected {
+                    // A soft halo of the selection colour around the ring.
+                    window.paint_quad(quad(
+                        bounds(frame.bounds.expand(Point::new(ring + 4., ring + 4.))),
+                        px(r + ring + 4.),
+                        gpui::transparent_black(),
+                        px(3.5),
+                        self.style.selection.opacity(0.16),
+                        Default::default(),
+                    ));
+                }
                 window.paint_quad(quad(
                     bounds(frame.bounds.expand(Point::new(ring + 1., ring + 1.))),
                     px(r + ring + 1.),
@@ -391,7 +402,7 @@ fn label(
 ) {
     let mut f = window.text_style().font();
     f.weight = gpui::FontWeight::SEMIBOLD;
-    let size = px(13.);
+    let size = px(13.5);
     let runs = [gpui::TextRun {
         len: text.len(),
         font: f.clone(),
@@ -405,6 +416,6 @@ fn label(
     let (cut, runs) =
         wrapper.truncate_line(text.clone(), room, "…", &runs, gpui::TruncateFrom::End);
     let shaped = window.text_system().shape_line(cut, size, &runs, None);
-    let at = gpui::point(px(r.origin.x + 8.), px(r.origin.y - 26.));
+    let at = gpui::point(px(r.origin.x + 10.), px(r.origin.y - 27.));
     let _ = shaped.paint(at, px(16.), gpui::TextAlign::Left, None, window, cx);
 }
