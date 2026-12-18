@@ -170,14 +170,15 @@ impl Sheet {
         let mut out = vec![heads(&STATES, NARROW, cx)];
         for (name, kind, words, sign) in [
             ("Main", ButtonKind::Main, "Ask", None),
-            ("Normal", ButtonKind::Normal, "Review", None),
+            ("Quiet", ButtonKind::Quiet, "Review", None),
+            ("Lit", ButtonKind::Lit, "Review", None),
             (
                 "With an icon",
-                ButtonKind::Normal,
+                ButtonKind::Quiet,
                 "Share",
                 Some(Sign::Share),
             ),
-            ("Quiet", ButtonKind::Quiet, "Not now", None),
+            ("Bare", ButtonKind::Bare, "Not now", None),
             ("Danger", ButtonKind::Danger, "Delete", Some(Sign::Delete)),
         ] {
             let make = |state: &'static str| {
@@ -194,7 +195,7 @@ impl Sheet {
                 .collect();
             cells.push(make("focus").focused(true).into_any_element());
             cells.push(make("off").disabled(true).into_any_element());
-            cells.push(if kind == ButtonKind::Normal || kind == ButtonKind::Quiet {
+            cells.push(if kind != ButtonKind::Main && kind != ButtonKind::Danger {
                 make("on").on(true).into_any_element()
             } else {
                 none()
@@ -212,8 +213,8 @@ impl Sheet {
             out.push(line(name, NARROW, H, cells, cx));
         }
         for (name, kind, sign) in [
-            ("Icon", ButtonKind::Normal, Sign::Add),
-            ("Icon, quiet", ButtonKind::Quiet, Sign::Speak),
+            ("Icon", ButtonKind::Quiet, Sign::Add),
+            ("Icon, bare", ButtonKind::Bare, Sign::Speak),
         ] {
             let make = |state: &'static str| {
                 Button::icon(format!("{name}-{state}"), sign, "Add").kind(kind)
@@ -626,7 +627,7 @@ impl Sheet {
             .flex()
             .flex_wrap()
             .gap(space::S8)
-            .child(Badge::new("Best fit", Tone::Accent))
+            .child(Badge::new("Best fit", Tone::Plain))
             .child(Badge::new("Done", Tone::Good).dot())
             .child(Badge::new("Needs you", Tone::Wait).dot())
             .child(Badge::new("Failed", Tone::Bad).dot())

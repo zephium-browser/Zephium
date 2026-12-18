@@ -69,7 +69,7 @@ impl RenderOnce for TextField {
         } else if touch.pointer(cx) == Pointer::Away {
             (gpui::transparent_black(), level)
         } else {
-            (look.fill.rest, level.gain(look.edge.hover_gain))
+            (gpui::transparent_black(), level.gain(look.edge.hover_gain))
         };
         div()
             .flex()

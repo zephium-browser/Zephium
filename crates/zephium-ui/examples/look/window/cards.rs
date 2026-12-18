@@ -11,7 +11,7 @@ use gpui::{
 use super::pages::Page;
 use super::pictures::{page_height, Pictures, CARD, FILE, PRODUCT, SMALL, THUMB};
 use crate::controls::{
-    Badge, Button, ButtonKind, ButtonSize, Chip, Handler, RunMark, RunState, Tone, Typed as _,
+    Badge, Button, ButtonSize, Chip, Handler, RunMark, RunState, Tone, Typed as _,
 };
 use crate::glyph::{Glyph, Sign};
 use crate::material::{edge_layer, Edge, Lit, Reach, Relief};
@@ -388,7 +388,6 @@ impl RenderOnce for AgentCard {
                                 },
                             )
                             .size(ButtonSize::Small)
-                            .kind(ButtonKind::Normal)
                             .on_press(move |window, cx| {
                                 if let Some(turn) = &self.turn {
                                     turn(window, cx);
@@ -501,7 +500,7 @@ impl RenderOnce for AnswerCard {
                     .justify_center()
                     .size(PRODUCT)
                     .rounded(radius::ROW)
-                    .bg(look.fill.chosen)
+                    .bg(look.fill.quiet)
                     .child(Glyph::new(Sign::Headphones))
                     .into_any_element(),
             };
@@ -532,7 +531,7 @@ impl RenderOnce for AnswerCard {
                                 .child(pair.name),
                         )
                         .when(pair.best, |el| {
-                            el.child(Badge::new("Best fit", Tone::Accent))
+                            el.child(Badge::new("Best fit", Tone::Plain))
                         }),
                 )
                 .child(cell(
@@ -544,9 +543,7 @@ impl RenderOnce for AnswerCard {
                 .child(cell(pair.lasts, COLUMNS[2].1, quiet))
                 .child(cell(pair.glasses, COLUMNS[3].1, quiet));
             if pair.best {
-                row.bg(look.fill.slip)
-                    .shadow(look.shadow(look.slip_depth()))
-                    .lit(radius::GROOVE, look.edge(Relief::Raised, Reach::Panel))
+                row.rounded(radius::GROOVE).bg(look.fill.slip)
             } else {
                 row
             }

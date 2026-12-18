@@ -33,20 +33,27 @@ pub struct Ink {
     pub faint: Hsla,
     /// Words on the main button and on a filled mark.
     pub on_ink: Hsla,
+    /// The line on a switch's slab.
+    pub index_off: Hsla,
+    pub index_on: Hsla,
 }
 
 /// Fills laid over whatever is below, so a control keeps its panel's tone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fills {
-    /// A button at rest.
+    /// The quiet ground: a button in a bar, a chip, a badge.
+    pub quiet: Hsla,
+    pub quiet_hover: Hsla,
+    pub quiet_pressed: Hsla,
+    /// Something quiet that is on.
+    pub quiet_on: Hsla,
+    /// The chosen row of a list.
+    pub slip: Hsla,
+    /// What is lit, at rest. Solid, for it lies over other things.
     pub rest: Hsla,
     pub hover: Hsla,
     /// Pushed below its panel.
     pub pressed: Hsla,
-    /// A quiet ground: a row under the pointer, a badge.
-    pub chosen: Hsla,
-    /// The chosen row: a slip of material lying on the panel.
-    pub slip: Hsla,
     /// The ground of an empty check and of a field being typed in.
     pub paper: Hsla,
     /// The floor of a groove: a switch, a slider, a choice.
@@ -54,6 +61,9 @@ pub struct Fills {
     /// The piece that slides in a groove.
     pub slab: Hsla,
     pub slab_hover: Hsla,
+    /// The same in a switch, whose groove turns from empty to ink.
+    pub slab_off: Hsla,
+    pub slab_on: Hsla,
 }
 
 /// One colour with the wash and the words that belong to it.
@@ -194,17 +204,24 @@ impl Look {
                 tertiary: white(0.47),
                 faint: white(0.16),
                 on_ink: grey(14),
+                index_off: black(0.5),
+                index_on: white(0.9),
             },
             fill: Fills {
-                rest: white(0.045),
-                hover: white(0.085),
-                pressed: black(0.28),
-                chosen: white(0.07),
-                slip: white(0.075),
+                quiet: white(0.07),
+                quiet_hover: white(0.115),
+                quiet_pressed: white(0.04),
+                quiet_on: white(0.15),
+                slip: white(0.085),
+                rest: grey(32),
+                hover: grey(42),
+                pressed: grey(18),
                 paper: black(0.28),
-                groove: black(0.42),
-                slab: grey(58),
-                slab_hover: grey(68),
+                groove: white(0.1),
+                slab: grey(62),
+                slab_hover: grey(72),
+                slab_off: grey(142),
+                slab_on: grey(26),
             },
             edge: Edges {
                 near_ink: white(1.),
@@ -276,17 +293,24 @@ impl Look {
                 tertiary: black(0.56),
                 faint: black(0.16),
                 on_ink: grey(255),
+                index_off: black(0.35),
+                index_on: black(0.8),
             },
             fill: Fills {
+                quiet: black(0.055),
+                quiet_hover: black(0.09),
+                quiet_pressed: black(0.13),
+                quiet_on: black(0.12),
+                slip: black(0.065),
                 rest: grey(253),
-                hover: white(1.),
-                pressed: black(0.07),
-                chosen: black(0.055),
-                slip: white(0.92),
+                hover: grey(255),
+                pressed: grey(238),
                 paper: white(1.),
-                groove: black(0.085),
+                groove: black(0.15),
                 slab: grey(255),
                 slab_hover: grey(255),
+                slab_off: grey(255),
+                slab_on: grey(255),
             },
             edge: Edges {
                 near_ink: white(1.),
@@ -359,15 +383,6 @@ impl Look {
     /// What a progress bar has still to cover.
     pub fn track(&self) -> Hsla {
         self.ink.faint.opacity(0.75)
-    }
-
-    /// In the dark a slip is told by its tone and edge alone.
-    pub fn slip_depth(&self) -> Depth {
-        if self.is_dark() {
-            Depth::Level
-        } else {
-            Depth::Control
-        }
     }
 
     /// The shadow under a card on its way from lying on the canvas, at 0, to
@@ -506,8 +521,9 @@ pub mod space {
     pub const S32: Pixels = px(32.);
 }
 
-/// Corners. What you press is round; what holds or slides is cut square with
-/// soft corners. A shape inside another shares its centre: [`inner`].
+/// Corners. What you press or slide is round to its ends; what holds a line of
+/// content or a page has soft corners. A shape inside another shares its
+/// centre: [`inner`].
 pub mod radius {
     use gpui::{px, Pixels};
     /// Checks and key hints.
@@ -541,6 +557,9 @@ pub mod size {
     /// The mark of a state: an agent's ring, a check's tick.
     pub const MARK: Pixels = px(14.);
     pub const DOT: Pixels = px(6.);
+    /// The ring of a button that works.
+    pub const RING_S: Pixels = px(9.);
+    pub const RING_M: Pixels = px(11.);
     pub const ROW: Pixels = px(30.);
     /// A row of a table, which carries a picture.
     pub const TABLE_ROW: Pixels = px(44.);
@@ -561,6 +580,7 @@ pub mod size {
     pub const KEY: Pixels = px(18.);
 
     pub const SWITCH_W: Pixels = px(40.);
+    pub const SWITCH_SLAB: Pixels = px(22.);
     pub const SWITCH_H: Pixels = px(22.);
     /// How far a slab stands in from its groove.
     pub const GROOVE_INSET: Pixels = px(2.);
@@ -605,6 +625,9 @@ pub mod line {
     /// words beside it.
     pub const ICON: f32 = 1.2;
 }
+
+/// Opacity of a button's words while it works.
+pub const BUSY_WORDS: f32 = 0.6;
 
 /// Opacity of a control that can't be used.
 pub const DISABLED: f32 = 0.38;

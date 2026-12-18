@@ -9,7 +9,7 @@ use gpui::{
 use super::slip::Place;
 use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
-use crate::material::{focus_ring, Lit, Reach, Relief};
+use crate::material::focus_ring;
 use crate::motion::{arrival, Opening};
 use crate::tokens::{radius, size, space, text, ActiveLook, Look, DISABLED};
 
@@ -119,9 +119,9 @@ impl TabRow {
 /// What a row lies on: nothing, a breath of tone under the pointer, or a slip.
 fn ground(slip: bool, chosen: bool, pointer: Pointer, look: &Look) -> Hsla {
     match (chosen, pointer) {
-        (_, Pointer::Down) => look.fill.pressed,
+        (_, Pointer::Down) => look.fill.quiet_pressed,
         (true, _) if slip => look.fill.slip,
-        (false, Pointer::Over) => look.fill.chosen.opacity(0.6),
+        (false, Pointer::Over) => look.fill.quiet.opacity(0.6),
         _ => gpui::transparent_black(),
     }
 }
@@ -159,10 +159,6 @@ impl RenderOnce for TabRow {
             .bg(tone)
             .step(if self.chosen { text::LABEL } else { text::BODY })
             .text_color(words)
-            .when(slip, |el| {
-                el.shadow(look.shadow(look.slip_depth()))
-                    .lit(radius::GROOVE, look.edge(Relief::Raised, Reach::Panel))
-            })
             .when_some(self.place.filter(|_| self.chosen), |el, (place, row)| {
                 el.child(place.here(row))
             })
@@ -385,10 +381,6 @@ impl RenderOnce for ListRow {
             .bg(tone)
             .step(text::BODY)
             .text_color(look.ink.primary)
-            .when(slip, |el| {
-                el.shadow(look.shadow(look.slip_depth()))
-                    .lit(radius::GROOVE, look.edge(Relief::Raised, Reach::Panel))
-            })
             .when_some(self.place.filter(|_| self.chosen), |el, (place, row)| {
                 el.child(place.here(row))
             })

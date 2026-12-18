@@ -1,16 +1,15 @@
-//! The slip of material that lies under the chosen row of a list. There is one
+//! The quiet slip that lies under the chosen row of a list. There is one
 //! for the whole list, so when the choice moves, the slip slides there.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    canvas, fill, point, size as area, App, Bounds, ElementId, IntoElement, Pixels, RenderOnce,
-    Styled, Window,
+    canvas, fill, point, size as area, App, Bounds, ElementId, Hsla, IntoElement, Pixels,
+    RenderOnce, Styled, Window,
 };
 
 use super::slide::slide;
-use crate::material::{Outline, Reach, Relief};
 use crate::motion::Slab;
 use crate::tokens::{ActiveLook, Look};
 
@@ -45,6 +44,16 @@ pub enum Ground {
     Danger,
 }
 
+impl Ground {
+    fn tone(self, look: &Look) -> Hsla {
+        match self {
+            Self::Window => look.fill.slip,
+            Self::Menu => look.fill.quiet_hover,
+            Self::Danger => look.status.bad.wash,
+        }
+    }
+}
+
 /// The layer under the rows, as large as their list and painted before them.
 #[derive(IntoElement)]
 pub struct Slip {
@@ -73,37 +82,6 @@ impl Slip {
     pub fn at_once(mut self, at_once: bool) -> Self {
         self.at_once = at_once;
         self
-    }
-}
-
-/// Paints a slip of material.
-fn paint_slip(
-    bounds: Bounds<Pixels>,
-    corner: Pixels,
-    ground: Ground,
-    lean: f32,
-    look: &Look,
-    window: &mut Window,
-) {
-    let tone = match ground {
-        Ground::Window => look.fill.slip,
-        Ground::Menu if look.is_dark() => look.fill.hover,
-        Ground::Menu => look.fill.chosen,
-        Ground::Danger => look.status.bad.wash,
-    };
-    // In a menu it is only a tone.
-    let raised = ground == Ground::Window;
-    if raised {
-        window.paint_drop_shadows(
-            bounds,
-            gpui::Corners::all(corner),
-            &look.shadow(look.slip_depth()),
-        );
-    }
-    window.paint_quad(fill(bounds, tone).corner_radii(corner));
-    if raised {
-        let edge = look.edge(Relief::Raised, Reach::Panel).turned(lean);
-        Outline::rounded(bounds, corner).paint(&edge, window);
     }
 }
 
@@ -138,7 +116,7 @@ impl RenderOnce for Slip {
                     area(row.size.width, at.width()),
                 );
                 let look = cx.look();
-                paint_slip(slip, corner, ground, at.lean(), &look, window);
+                window.paint_quad(fill(slip, ground.tone(&look)).corner_radii(corner));
             },
         )
         .absolute()

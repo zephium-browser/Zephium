@@ -14,7 +14,7 @@ use gpui::{
 use super::{held, Changed, Handler, Held, Pointer, Touch};
 use crate::material::{focus_ring, Edge, Outline, Reach, Relief};
 use crate::motion::Slab;
-use crate::tokens::{line, radius, size, ActiveLook, Depth, Look, DISABLED};
+use crate::tokens::{line, size, ActiveLook, Depth, Look, DISABLED};
 
 /// Moves the slab of the control `id` toward `left`, `width` and says where it
 /// is now. Asks for another frame only while it moves.
@@ -39,22 +39,10 @@ pub(super) fn slide(
     slab
 }
 
-/// The floor of a groove, its edge in shade where it faces the light.
-pub(super) fn paint_groove(
-    bounds: Bounds<Pixels>,
-    corner: Pixels,
-    floor: Hsla,
-    look: &Look,
-    window: &mut Window,
-) {
-    window.paint_quad(fill(bounds, floor).corner_radii(corner));
-    Outline::rounded(bounds, corner).paint(&look.edge(Relief::Sunken, Reach::Control), window);
-}
-
 /// A raised piece in a groove.
 pub(super) struct Piece {
-    /// Its shadow stays inside this.
-    pub groove: Bounds<Pixels>,
+    /// Where its shadow may fall.
+    pub shade: Bounds<Pixels>,
     pub bounds: Bounds<Pixels>,
     pub corner: Pixels,
     pub pointer: Pointer,
@@ -66,7 +54,7 @@ pub(super) struct Piece {
 
 pub(super) fn paint_slab(piece: &Piece, look: &Look, window: &mut Window) {
     let Piece {
-        groove,
+        shade,
         bounds,
         corner,
         pointer,
@@ -74,9 +62,7 @@ pub(super) fn paint_slab(piece: &Piece, look: &Look, window: &mut Window) {
         index,
     } = *piece;
     let corners = gpui::Corners::all(corner);
-    window.with_content_mask(Some(ContentMask { bounds: groove }), |window| {
-        window.paint_drop_shadows(bounds, corners, &look.shadow(Depth::Control));
-    });
+    paint_shadow(shade, bounds, corners, look, window);
     let tone = match pointer {
         Pointer::Away => look.fill.slab,
         Pointer::Over | Pointer::Down => look.fill.slab_hover,
@@ -94,13 +80,47 @@ pub(super) fn paint_slab(piece: &Piece, look: &Look, window: &mut Window) {
         window,
     );
     if let Some(ink) = index {
-        let mark = area(size::INDEX_W, size::INDEX_H);
-        let origin = bounds.center() - point(mark.width / 2., mark.height / 2.);
-        window.paint_quad(fill(Bounds::new(origin, mark), ink).corner_radii(size::INDEX_W / 2.));
+        paint_index(bounds, ink, window);
     }
 }
 
-/// On or off. The accent follows the slab across the groove.
+/// The shadow of a slab, inside `shade`.
+fn paint_shadow(
+    shade: Bounds<Pixels>,
+    slab: Bounds<Pixels>,
+    corners: gpui::Corners<Pixels>,
+    look: &Look,
+    window: &mut Window,
+) {
+    window.with_content_mask(Some(ContentMask { bounds: shade }), |window| {
+        window.paint_drop_shadows(slab, corners, &look.shadow(Depth::Control));
+    });
+}
+
+/// The short line in the middle of a slab: "this is where it stands".
+fn paint_index(slab: Bounds<Pixels>, ink: Hsla, window: &mut Window) {
+    let mark = area(size::INDEX_W, size::INDEX_H);
+    let origin = slab.center() - point(mark.width / 2., mark.height / 2.);
+    window.paint_quad(fill(Bounds::new(origin, mark), ink).corner_radii(size::INDEX_W / 2.));
+}
+
+/// The colour `part` of the way from one to the other.
+fn mix(from: Hsla, to: Hsla, part: f32) -> Hsla {
+    let (a, b) = (gpui::Rgba::from(from), gpui::Rgba::from(to));
+    let of = |a: f32, b: f32| a + (b - a) * part;
+    gpui::Rgba {
+        r: of(a.r, b.r),
+        g: of(a.g, b.g),
+        b: of(a.b, b.b),
+        a: of(a.a, b.a),
+    }
+    .into()
+}
+
+/// How early on its way a switch's slab has the full ink behind it.
+const INK_COMES: f32 = 4.;
+
+/// On or off. On, its groove is full of ink.
 #[derive(IntoElement)]
 pub struct Switch {
     id: ElementId,
@@ -139,7 +159,9 @@ impl RenderOnce for Switch {
             .change
             .map(|change| -> Handler { Rc::new(move |window, cx| change(!on, window, cx)) });
         let inset = size::GROOVE_INSET;
-        let width = (size::SWITCH_W - inset * 2.) / 2.;
+        let width = size::SWITCH_SLAB;
+        let run = size::SWITCH_W - inset * 2. - width;
+        let round = size::SWITCH_H / 2.;
         let el = div()
             .id(self.id)
             .role(Role::Switch)
@@ -159,61 +181,45 @@ impl RenderOnce for Switch {
                         canvas(
                             |_, _, _| (),
                             move |bounds, _, window, cx| {
-                                let left = if on { inset + width } else { inset };
-                                // Pushed, the slab leans a little into its way.
+                                // Pushed, the slab stretches into its way.
                                 let squeeze = if pointer == Pointer::Down {
                                     inset
                                 } else {
                                     px(0.)
                                 };
-                                let left = if on { left - squeeze } else { left };
+                                let left = if on { inset + run - squeeze } else { inset };
                                 let at = slide(&slab, left, width + squeeze, window, cx);
-                                let corner = radius::ROW;
-                                paint_groove(bounds, corner, look.fill.groove, &look, window);
-                                let shown = at.left() - inset;
-                                if shown > px(0.5) {
-                                    // The colour runs to the far side of the
-                                    // slab and shares its corners.
-                                    let lit = Bounds::new(
-                                        bounds.origin,
-                                        area(
-                                            (at.left() + at.width() + inset).min(bounds.size.width),
-                                            bounds.size.height,
-                                        ),
-                                    );
-                                    let part = f32::from(shown) / f32::from(width);
-                                    window.paint_quad(
-                                        fill(lit, look.accent.solid.opacity(part.min(1.)))
-                                            .corner_radii(corner),
-                                    );
-                                }
+                                let part = f32::from(at.left() - inset) / f32::from(run);
+                                let part = part.clamp(0., 1.);
+                                window
+                                    .paint_quad(fill(bounds, look.fill.groove).corner_radii(round));
+                                // The ink runs to the far side of the slab and
+                                // shares its corners.
+                                let ink = (part * INK_COMES).min(1.);
+                                let filled = Bounds::new(
+                                    bounds.origin,
+                                    area(at.left() + at.width() + inset, bounds.size.height),
+                                );
+                                window.paint_quad(
+                                    fill(filled, look.ink.primary.opacity(ink)).corner_radii(round),
+                                );
                                 let piece = Bounds::new(
                                     bounds.origin + point(at.left(), inset),
                                     area(at.width(), bounds.size.height - inset * 2.),
                                 );
-                                let index = if on {
-                                    look.ink.primary
-                                } else {
-                                    look.ink.tertiary
-                                };
-                                paint_slab(
-                                    &Piece {
-                                        groove: bounds,
-                                        bounds: piece,
-                                        corner: radius::inner(corner, inset),
-                                        pointer,
-                                        lean: at.lean(),
-                                        index: Some(index),
-                                    },
-                                    &look,
-                                    window,
-                                );
+                                let tone = mix(look.fill.slab_off, look.fill.slab_on, part);
+                                let end = piece.size.height / 2.;
+                                let ends = gpui::Corners::all(end);
+                                paint_shadow(bounds, piece, ends, &look, window);
+                                window.paint_quad(fill(piece, tone).corner_radii(end));
+                                let index = mix(look.ink.index_off, look.ink.index_on, part);
+                                paint_index(piece, index, window);
                             },
                         )
                         .size_full(),
                     )
                     .when(touch.shows_focus(window), |el| {
-                        el.child(focus_ring(radius::ROW, &look))
+                        el.child(focus_ring(round, &look))
                     }),
             );
         touch.wire(el, press)
@@ -265,7 +271,7 @@ impl RenderOnce for Slider {
         let focus = touch.shows_focus(window);
         let (value, width) = (self.value, self.width);
         let slab = area(size::SLIDER_SLAB_W, size::SLIDER_SLAB_H);
-        let corner = radius::inner(radius::ROW, size::GROOVE_INSET);
+        let corner = slab.height / 2.;
         let place = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let seen = place.clone();
         let pick = move |x: Pixels| {
@@ -296,7 +302,7 @@ impl RenderOnce for Slider {
                             area(bounds.size.width, size::CHANNEL),
                         );
                         let round = size::CHANNEL / 2.;
-                        paint_groove(channel, round, look.fill.groove, &look, window);
+                        window.paint_quad(fill(channel, look.fill.groove).corner_radii(round));
                         let x = bounds.left() + (bounds.size.width - slab.width) * value;
                         let amount = Bounds::new(
                             channel.origin,
@@ -306,7 +312,7 @@ impl RenderOnce for Slider {
                         let piece = Bounds::new(point(x, y - slab.height / 2.), slab);
                         paint_slab(
                             &Piece {
-                                groove: bounds,
+                                shade: bounds,
                                 bounds: piece,
                                 corner,
                                 pointer,

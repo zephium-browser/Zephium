@@ -1046,7 +1046,7 @@ impl Workspace {
                     |open, key| {
                         MenuButton::new("zoom", "100%")
                             .size(ButtonSize::Small)
-                            .kind(ButtonKind::Normal)
+                            .kind(ButtonKind::Lit)
                             .open(open)
                             .on_press(press(key))
                     },

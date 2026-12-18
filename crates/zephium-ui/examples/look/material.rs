@@ -1,6 +1,11 @@
 //! The material: one sheet, one light. A shape is seen by its edge, and the
 //! edge is lit by the way it faces.
 //!
+//! Few things are lit. Quiet is the usual case: what sits in a row, a bar or a
+//! card is one flat tone without an edge. Lit is what floats over the rest (a
+//! card, a menu, the field, a button on the canvas) and the piece you slide
+//! along a track. Ink is for the one main action in a place.
+//!
 //! Along a straight side the light is constant, so a side is one thin fill.
 //! Around a corner it follows `normal · light`; a corner is worked out once
 //! for its radius and light, pixel by pixel, and kept as a small picture. An

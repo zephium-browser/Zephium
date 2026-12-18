@@ -117,8 +117,8 @@ impl RenderOnce for MenuItem {
             .when(here && !slides, |el| {
                 el.bg(match (self.danger, look.is_dark()) {
                     (true, _) => look.status.bad.wash,
-                    (false, true) => look.fill.hover,
-                    (false, false) => look.fill.chosen,
+                    (false, true) => look.fill.quiet_hover,
+                    (false, false) => look.fill.quiet,
                 })
             })
             .when_some(self.place.filter(|_| here), |el, (place, row)| {

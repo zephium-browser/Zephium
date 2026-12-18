@@ -4,16 +4,16 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, fill, img, point, px, relative, size as area, App, Background, Bounds, ElementId,
-    Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderImage, RenderOnce,
-    SharedString, Styled, Window,
+    canvas, div, fill, img, point, px, relative, size as area, App, Bounds, ElementId, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, RenderImage, RenderOnce, SharedString,
+    Styled, Window,
 };
 
 use image::{Frame, RgbaImage};
 
 use super::{Held, Pointer, Touch, Typed};
 use crate::glyph::{Glyph, Sign};
-use crate::material::{focus_ring, Edge, Lit, Outline, Reach, Relief};
+use crate::material::{focus_ring, Edge, Outline};
 use crate::motion;
 use crate::tokens::{light, line, radius, size, space, text, ActiveLook, Look};
 
@@ -31,7 +31,7 @@ impl Tone {
     /// The wash, the words and the dot of this tone.
     fn inks(self, look: &Look) -> (Hsla, Hsla, Hsla) {
         let t = match self {
-            Self::Plain => return (look.fill.chosen, look.ink.secondary, look.ink.tertiary),
+            Self::Plain => return (look.fill.quiet, look.ink.secondary, look.ink.primary),
             Self::Accent => look.accent,
             Self::Good => look.status.good,
             Self::Wait => look.status.wait,
@@ -126,14 +126,10 @@ impl RenderOnce for KeyHint {
                     .h(size::KEY)
                     .min_w(size::KEY)
                     .px(space::S4)
-                    .bg(look.fill.rest)
+                    .rounded(radius::MARK)
+                    .bg(look.fill.quiet)
                     .step(text::CAPTION)
                     .text_color(look.ink.secondary)
-                    .lit(
-                        radius::MARK,
-                        look.edge(Relief::Level, Reach::Control)
-                            .gain(look.edge.panel_gain),
-                    )
                     .child(cap)
             }))
     }
@@ -185,6 +181,8 @@ impl RunState {
 pub struct RunMark {
     state: RunState,
     size: Pixels,
+    /// Its ink, on something that is not the panel.
+    ink: Option<Hsla>,
 }
 
 impl RunMark {
@@ -192,10 +190,15 @@ impl RunMark {
         Self {
             state,
             size: size::MARK,
+            ink: None,
         }
     }
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
+        self
+    }
+    pub fn ink(mut self, ink: Hsla) -> Self {
+        self.ink = Some(ink);
         self
     }
 }
@@ -204,6 +207,7 @@ impl RenderOnce for RunMark {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let state = self.state;
+        let ink = self.ink.unwrap_or(look.ink.primary);
         let (wash, words, solid) = state.tone().inks(&look);
         let glyph = match state {
             RunState::Done => Some(Sign::Tick),
@@ -235,7 +239,7 @@ impl RenderOnce for RunMark {
                             }
                             RunState::Working(seconds) => ring.paint(
                                 &Edge::travelling(
-                                    look.ink.primary,
+                                    ink,
                                     light::AROUND,
                                     line::MARK,
                                     motion::turning(seconds),
@@ -370,10 +374,10 @@ impl RenderOnce for Avatar {
             .items_center()
             .justify_center()
             .size(self.size)
-            .bg(look.fill.slab)
+            .rounded(self.size / 2.)
+            .bg(look.fill.quiet_on)
             .step(text::CAPTION)
             .text_color(look.ink.primary)
-            .lit(self.size / 2., look.edge(Relief::Raised, Reach::Control))
             .child(first)
     }
 }
@@ -417,7 +421,7 @@ impl AppIcon {
     }
 }
 
-/// A site that belongs to you, as its own icon on a piece of the panel.
+/// A site that belongs to you, as its own icon on a quiet ground.
 #[derive(IntoElement)]
 pub struct AppTile {
     id: ElementId,
@@ -468,17 +472,11 @@ impl RenderOnce for AppTile {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
-        let raised = look.edge(Relief::Raised, Reach::Control);
-        let (tone, edge): (Background, _) = match touch.pointer(cx) {
-            Pointer::Away if self.open => {
-                (look.fill.hover.into(), raised.gain(look.edge.hover_gain))
-            }
-            Pointer::Away => (look.fill.rest.into(), raised.gain(look.edge.panel_gain)),
-            Pointer::Over => (look.fill.hover.into(), raised.gain(look.edge.hover_gain)),
-            Pointer::Down => (
-                look.fill.pressed.into(),
-                look.edge(Relief::Sunken, Reach::Control),
-            ),
+        let tone = match touch.pointer(cx) {
+            Pointer::Away if self.open => look.fill.quiet_on,
+            Pointer::Away => look.fill.quiet,
+            Pointer::Over => look.fill.quiet_hover,
+            Pointer::Down => look.fill.quiet_pressed,
         };
         let el = div()
             .id(self.id)
@@ -489,8 +487,8 @@ impl RenderOnce for AppTile {
             .justify_center()
             .w(self.width.unwrap_or(self.height))
             .h(self.height)
+            .rounded(radius::GROOVE)
             .bg(tone)
-            .lit(radius::GROOVE, edge)
             .child(
                 img(if look.is_dark() {
                     self.icon.dark
@@ -504,9 +502,9 @@ impl RenderOnce for AppTile {
                 el.child(
                     div()
                         .absolute()
-                        .top(space::S6)
-                        .right(space::S6)
-                        .child(Dot(Tone::Accent)),
+                        .top(space::S4)
+                        .right(space::S4)
+                        .child(Dot(Tone::Plain)),
                 )
             })
             .when(touch.shows_focus(window), |el| {
