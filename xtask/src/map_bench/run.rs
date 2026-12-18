@@ -517,11 +517,11 @@ impl<'a> QueryIo<'a> {
         self.elapsed = self.elapsed.max(completed.transfer.end);
         let root = live.root;
         let mut denied_origin = None;
-        if let (Ok(body), Some(admit)) = (&completed.result, admit) {
-            if !admit(self, &body.final_url) {
-                denied_origin = Url::parse(&body.final_url.origin().ascii_serialization()).ok();
-                completed.result = Err(FetchRefusal::RobotsDenied);
-            }
+        if let (Ok(body), Some(admit)) = (&completed.result, admit)
+            && !admit(self, &body.final_url)
+        {
+            denied_origin = Url::parse(&body.final_url.origin().ascii_serialization()).ok();
+            completed.result = Err(FetchRefusal::RobotsDenied);
         }
         let result = self
             .journal

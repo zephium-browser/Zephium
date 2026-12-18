@@ -83,7 +83,7 @@ impl Connection {
                 .as_ref()
                 == Some(&self.identity)
             {
-                dir.join("zephium-native.exe")
+                dir.join("zephium-shell.exe")
             } else {
                 let discovery = self
                     .identity

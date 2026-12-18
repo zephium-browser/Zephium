@@ -154,18 +154,17 @@ impl Driver {
                 let effect_id = effect.id();
                 let section = capture.then(|| session.section_fetch(effect_id)).flatten();
                 self.effect(effect, query, io);
-                if let Some((slot, id)) = section {
-                    if let Some((&token, _)) = self
+                if let Some((slot, id)) = section
+                    && let Some((&token, _)) = self
                         .in_flight
                         .iter()
                         .find(|(_, (id, _, _))| *id == effect_id)
-                    {
-                        self.sections.push(SectionAttempt {
-                            token,
-                            slot,
-                            id: id.clone(),
-                        });
-                    }
+                {
+                    self.sections.push(SectionAttempt {
+                        token,
+                        slot,
+                        id: id.clone(),
+                    });
                 }
                 if self
                     .outcome

@@ -176,7 +176,7 @@ fn update_blocker_seed(arguments: &[String]) {
     const FLAGS: [&str; 3] = ["--sources", "--license", "--gpl-license"];
     let mut paths = [None; FLAGS.len()];
     let complete = arguments.len() == 2 * FLAGS.len()
-        && arguments.chunks_exact(2).all(|pair| {
+        && arguments.as_chunks::<2>().0.iter().all(|pair| {
             FLAGS
                 .iter()
                 .position(|flag| *flag == pair[0])
@@ -282,7 +282,11 @@ fn check_advisory_exceptions(strict: bool) {
 }
 
 fn check_security_fork_locks() {
-    const ROOT_FORKS: &[(&str, &str)] = &[("adblock", "0.13.2"), ("wry", "0.55.1")];
+    const ROOT_FORKS: &[(&str, &str)] = &[
+        ("adblock", "0.13.2"),
+        ("wry", "0.55.1"),
+        ("gpui-fast-windows", "0.1.23"),
+    ];
     const ADBLOCK_FORK: &[(&str, &str)] = &[("adblock", "0.13.2")];
     const WRY_ADAPTERS: &[(&str, &str)] = &[("wry", "0.55.1")];
 
@@ -291,6 +295,10 @@ fn check_security_fork_locks() {
         ("Cargo.lock", ROOT_FORKS),
         ("vendor/adblock/Cargo.lock", ADBLOCK_FORK),
         ("vendor/wry/Cargo.lock", WRY_ADAPTERS),
+        (
+            "vendor/gpui-fast-windows/Cargo.lock",
+            &[("gpui-fast-windows", "0.1.23")],
+        ),
     ] {
         let path = repository.join(relative);
         let source = std::fs::read_to_string(&path).unwrap_or_else(|error| {
