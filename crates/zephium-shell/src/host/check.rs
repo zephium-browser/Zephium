@@ -4,7 +4,7 @@ use zephium_shell::check::{Frame, PixelsReady};
 
 impl zephium_shell::check::Capture for Host {
     fn hold_active(&mut self) {
-        self.core.active(true);
+        Host::hold_active(self)
     }
 
     fn click(&self, id: PageId, url: &str, y: f64) -> Result<()> {

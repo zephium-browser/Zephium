@@ -187,6 +187,8 @@ struct App {
     session: Option<Session>,
     #[cfg(debug_assertions)]
     replay: Option<Task<()>>,
+    #[cfg(debug_assertions)]
+    check_retry: bool,
     _visibility: Subscription,
     _activation: Subscription,
     closing: Option<Task<()>>,
@@ -215,8 +217,7 @@ impl App {
         let host = Host::new(pages, core.search(), pictures_tx);
         host.borrow().shortcuts();
         host.borrow_mut()
-            .core
-            .active(window.is_window_active() && window.is_visible());
+            .set_active(window.is_window_active() && window.is_visible());
         let pages: Rc<RefCell<dyn zephium_shell::pages::Pages>> = host.clone();
         let space = product.first_space();
         let shell = cx.new(|cx| {
@@ -244,8 +245,7 @@ impl App {
             this.host.borrow_mut().visibility(visible);
             this.host
                 .borrow_mut()
-                .core
-                .active(visible && window.is_window_active());
+                .set_active(visible && window.is_window_active());
             if visible {
                 this.shell.update(cx, |_, cx| cx.notify());
                 window.refresh()
@@ -254,8 +254,7 @@ impl App {
         let activation = cx.observe_window_activation(window, |this, window, _cx| {
             this.host
                 .borrow_mut()
-                .core
-                .active(window.is_window_active() && window.is_visible());
+                .set_active(window.is_window_active() && window.is_visible());
             if window.is_window_active() && window.is_visible() {
                 this.shell.update(_cx, |s, cx| s.work_ready(window, cx));
             }
@@ -303,6 +302,8 @@ impl App {
             }),
             #[cfg(debug_assertions)]
             replay: None,
+            #[cfg(debug_assertions)]
+            check_retry: false,
             _visibility: visibility,
             _activation: activation,
             closing: None,
@@ -350,7 +351,24 @@ impl App {
         }
         #[cfg(feature = "check-app")]
         if std::env::args_os().any(|a| a == "--check-app") {
+            // The check acts in its own window whether or not the system
+            // brought it to the front; waiting for focus can wait forever.
+            self.host.borrow_mut().hold_active();
             if self.shell.read(cx).runs().is_none() {
+                // The canvas binds its run host a moment later; look again.
+                if !self.check_retry {
+                    self.check_retry = true;
+                    cx.spawn_in(_window, async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(250))
+                            .await;
+                        let _ = this.update_in(cx, |this, w, cx| {
+                            this.check_retry = false;
+                            this.try_replay(w, cx)
+                        });
+                    })
+                    .detach();
+                }
                 return;
             }
             let shell = self.shell.downgrade();

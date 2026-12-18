@@ -67,6 +67,9 @@ pub struct Host {
     pub core: CardPages,
     search: Search,
     covered: bool,
+    /// The check acts as the person in front of the window, whether or not
+    /// the system brought it forward.
+    held: bool,
     crashed: HashSet<PageId>,
     me: Weak<RefCell<Host>>,
     pages: HashMap<PageId, Page>,
@@ -93,6 +96,7 @@ impl Host {
             core,
             search,
             covered: false,
+            held: false,
             crashed: Default::default(),
             me: Weak::new(),
             pages: HashMap::new(),
@@ -140,6 +144,17 @@ impl Host {
             "reload" => Command::Reload,
             _ => return None,
         })
+    }
+
+    /// Whether the person is in this window, as the system reports it.
+    pub fn set_active(&mut self, active: bool) {
+        self.core.active(active || self.held);
+    }
+
+    /// Keeps the window counted as in use from now on; only the check does.
+    pub fn hold_active(&mut self) {
+        self.held = true;
+        self.core.active(true);
     }
 
     pub fn visibility(&mut self, visible: bool) {
