@@ -12,7 +12,7 @@ use crate::motion::Opening;
 use crate::tokens::space;
 
 /// The width of the canvas the cards were laid out on.
-const LAID_OUT: Pixels = px(1180.);
+pub const LAID_OUT: Pixels = px(1180.);
 
 #[derive(Clone, Debug)]
 pub enum Kind {

@@ -295,21 +295,16 @@ impl RenderOnce for Button {
         let h = self.size.height();
         let round = h / 2.;
         let has_sign = self.sign.is_some();
-        // A small ring takes the place of the icon. Words alone make room for
-        // it out of the room at their two ends, so the button stays as it is.
+        // A small ring takes the place of the icon, or of the words where they
+        // stand alone. The button stays as wide as it is.
         let ring = self.busy.map(|seconds| {
             RunMark::new(RunState::Working(seconds))
                 .size(self.size.ring())
                 .ink(paint.words)
         });
-        let (mut lead, mut tail) = (self.size.pad(has_sign), self.size.pad(self.keys.is_some()));
-        let beside = ring.is_some() && !has_sign;
-        if beside {
-            let room = (self.size.ring() + size::GAP_S) / 2.;
-            (lead, tail) = (lead - room, tail - room);
-            paint.words = paint.words.opacity(BUSY_WORDS);
-        } else if ring.is_some() {
-            paint.words = paint.words.opacity(BUSY_WORDS);
+        if ring.is_some() {
+            let left = if has_sign { BUSY_WORDS } else { 0. };
+            paint.words = paint.words.opacity(left);
         }
         let el = div()
             .id(self.id)
@@ -320,10 +315,13 @@ impl RenderOnce for Button {
             .flex_none()
             .items_center()
             .justify_center()
-            .gap(if beside { size::GAP_S } else { self.size.gap() })
+            .gap(self.size.gap())
             .h(h)
             .when(!self.words, |el| el.w(h))
-            .when(self.words, |el| el.pl(lead).pr(tail))
+            .when(self.words, |el| {
+                el.pl(self.size.pad(has_sign))
+                    .pr(self.size.pad(self.keys.is_some()))
+            })
             .rounded(round)
             .bg(paint.fill)
             .shadow(look.shadow(paint.depth))
@@ -333,7 +331,15 @@ impl RenderOnce for Button {
             .when_some(paint.edge, |el, edge| el.lit(round, edge))
             .when(self.held.disabled, |el| el.opacity(DISABLED))
             .map(|el| match (ring, self.sign) {
-                (Some(ring), None) => el.child(ring),
+                (Some(ring), None) => el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(ring),
+                ),
                 (Some(ring), Some(_)) => el.child(
                     div()
                         .flex()

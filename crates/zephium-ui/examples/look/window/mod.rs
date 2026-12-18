@@ -49,7 +49,7 @@ pub const CAUGHT: f32 = 0.2;
 /// How long the agent had worked when the window opened.
 const WORKED: f32 = 42.;
 /// How often the light around something that works moves on.
-const BEAT: Duration = Duration::from_millis(16);
+const BEAT: Duration = Duration::from_millis(33);
 /// And how often its clock does, when nothing is to move.
 const SLOW_BEAT: Duration = Duration::from_secs(1);
 
@@ -121,6 +121,8 @@ struct Hand {
 struct Work {
     before: f32,
     since: Option<Instant>,
+    /// Something draws it as it goes on.
+    beats: bool,
 }
 
 impl Work {
@@ -312,6 +314,7 @@ impl Workspace {
             work: Work {
                 before: CAUGHT,
                 since: None,
+                beats: false,
             },
             dots: true,
             undo: Vec::new(),
@@ -447,8 +450,10 @@ impl Workspace {
     }
 
     fn place(card: &Card, pan: Point<Pixels>, well: Bounds<Pixels>) -> Place {
+        // A canvas too narrow for all of it starts with its left side.
+        let middle = well.center().x.max(well.left() + desks::LAID_OUT / 2.);
         Place {
-            x: (well.center().x + card.at.x + pan.x).round(),
+            x: (middle + card.at.x + pan.x).round(),
             y: (well.top() + card.at.y + pan.y).round(),
             w: card.size.width,
             h: card.size.height,
@@ -519,9 +524,28 @@ impl Workspace {
 
     fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.work.since = Some(cx.background_executor().now());
+        self.beat(window, cx);
+    }
+
+    /// An agent at work is in sight, as a card and as a row.
+    fn shows_work(&self) -> bool {
+        let cards = &self.desks.all[self.here].cards;
+        let agent = cards.iter().any(|card| matches!(card.kind, Kind::Agent));
+        self.live && self.work.since.is_some() && agent
+    }
+
+    /// Draws the work as it goes on, for as long as it is in sight.
+    fn beat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.work.beats || !self.shows_work() {
+            return;
+        }
+        self.work.beats = true;
         cx.spawn_in(window, async move |this, cx| loop {
             let Ok(beat) = this.update_in(cx, |this, window, cx| {
-                this.work.since?;
+                if !this.shows_work() {
+                    this.work.beats = false;
+                    return None;
+                }
                 // Nothing moves in a window nobody looks at.
                 let seen = window.is_window_active() && !cx.look().reduce_motion;
                 cx.notify();
@@ -1110,6 +1134,7 @@ fn press(handler: Handler) -> impl Fn(&mut Window, &mut App) + 'static {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.look();
+        self.beat(window, cx);
         let now = cx.background_executor().now();
         let moving = [
             self.opening.step(now),
