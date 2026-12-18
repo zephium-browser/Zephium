@@ -40,6 +40,8 @@ pub struct Profile {
     /// Starts behind the window, once a first launch's cache is compiled.
     blocker: Arc<OnceLock<Arc<ManagedBlocker>>>,
     seed: Option<tokio::process::Child>,
+    /// The binary dispatches the blocker helpers, see [`Profile::prepare_for_shell`].
+    helper: bool,
     sites: Arc<BlockerSitePreferences>,
     permissions: Arc<PagePermissionCatalog>,
     product: ProductService,
@@ -170,6 +172,70 @@ pub fn prepare_blocker_cache() -> Result<()> {
     Ok(())
 }
 
+pub const COMPILE_BLOCKER: &str = "--compile-blocker-catalog";
+
+/// Early entry point: compiles a list update read from standard input into the
+/// profile's blocker cache, so the browser never holds the compiler's memory.
+pub fn compile_blocker_catalog() -> Result<()> {
+    use std::io::Read;
+    let path = std::env::var_os("ZEPHIUM_SEED_ROOT").context("missing blocker destination")?;
+    let dir = ProfileDirectory::open(path.into())?;
+    let mut input = Vec::new();
+    std::io::stdin().take(64 << 20).read_to_end(&mut input)?;
+    let cache = zephium_blocker::CompiledArtifactCacheConfig::new(
+        dir.path.join(blocker_service::COMPILED_CACHE_DIRECTORY),
+    )?;
+    let rules = zephium_blocker::compile_into_cache(&input, cache).context("blocker compile")?;
+    drop(input);
+    ensure!(rules.enabled() && rules.coverage().has_blocking_entries());
+    #[cfg(target_os = "macos")]
+    ensure!(zephium_engine::prepare_rule_list(
+        &dir.path.join("web-content"),
+        &rules
+    ));
+    Ok(())
+}
+
+/// Runs [`compile_blocker_catalog`] in a child process of this binary.
+fn compile_elsewhere(root: PathBuf) -> zephium_blocker::CompileElsewhere {
+    Arc::new(move |input: &[u8]| {
+        use std::io::Write;
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg(COMPILE_BLOCKER)
+            .env("ZEPHIUM_SEED_ROOT", &root)
+            .stdin(std::process::Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        let Ok(mut child) = cmd.spawn() else {
+            return false;
+        };
+        let written = child
+            .stdin
+            .take()
+            .is_some_and(|mut stdin| stdin.write_all(input).is_ok());
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return written && status.success(),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50))
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 #[test]
 #[ignore = "entry point for the windowless cold-start measurement"]
@@ -209,6 +275,7 @@ impl Profile {
         };
         let mut profile = Self::prepare(dir).await?;
         profile.seed = seed;
+        profile.helper = true;
         Ok(profile)
     }
 
@@ -233,6 +300,7 @@ impl Profile {
         let target = self.validator.clone();
         let started = self.blocker.clone();
         let sites = self.sites.clone();
+        let elsewhere = self.helper.then(|| compile_elsewhere(root.clone()));
         move || {
             let blocker = blocker_service::start_with_updates(
                 &root,
@@ -241,6 +309,7 @@ impl Profile {
                         engine.validate_content_rules(rules, done)
                     }
                 }),
+                elsewhere,
             )?;
             let _ = started.set(blocker.clone());
             let sites = blocker
@@ -303,6 +372,7 @@ impl Profile {
             validator: Default::default(),
             blocker: Default::default(),
             seed: None,
+            helper: false,
             permissions,
             sites,
         })
@@ -314,7 +384,9 @@ impl Profile {
             let blocker = self
                 .blocker
                 .get()
-                .map_or(BlockerShutdownOutcome::Clean, |b| b.shutdown_until(deadline));
+                .map_or(BlockerShutdownOutcome::Clean, |b| {
+                    b.shutdown_until(deadline)
+                });
             let store = self.store.shutdown_until(deadline);
             blocker == BlockerShutdownOutcome::Clean && store == StoreShutdownOutcome::Clean
         })

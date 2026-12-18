@@ -30,6 +30,12 @@ fn main() -> Result<()> {
     {
         return zephium_host::cards::prepare_blocker_cache();
     }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == zephium_host::cards::COMPILE_BLOCKER)
+    {
+        return zephium_host::cards::compile_blocker_catalog();
+    }
     #[cfg(target_os = "macos")]
     {
         if std::env::args_os()

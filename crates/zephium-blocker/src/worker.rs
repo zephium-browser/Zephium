@@ -228,7 +228,86 @@ impl PolicyCatalog {
     }
 }
 
+const CATALOG_MAGIC: &[u8; 8] = b"ZBCAT\x00\x00\x01";
+
 impl StaticPolicyCatalog {
+    /// Source material and its manifest, for [`crate::CompileElsewhere`].
+    pub fn encode(&self, manifest: Option<[u8; 32]>) -> Vec<u8> {
+        let size = self
+            .sources
+            .iter()
+            .map(|s| 8 + s.id.as_str().len() + s.byte_len())
+            .sum::<usize>();
+        let mut out = Vec::with_capacity(48 + size);
+        out.extend_from_slice(CATALOG_MAGIC);
+        out.push(u8::from(manifest.is_some()));
+        out.extend_from_slice(&manifest.unwrap_or_default());
+        out.extend_from_slice(&(self.sources.len() as u32).to_le_bytes());
+        for source in self.sources.iter() {
+            out.push(match source.format {
+                SourceFormat::Standard => 0,
+                SourceFormat::Hosts => 1,
+            });
+            out.push(u8::from(source.trusted));
+            let id = source.id.as_str().as_bytes();
+            out.extend_from_slice(&(id.len() as u16).to_le_bytes());
+            out.extend_from_slice(id);
+            out.extend_from_slice(&(source.contents.len() as u32).to_le_bytes());
+            out.extend_from_slice(source.contents.as_bytes());
+        }
+        out
+    }
+
+    /// Reads [`Self::encode`]'s output under the usual catalog admission.
+    pub fn decode(mut input: &[u8]) -> Option<(Option<[u8; 32]>, Self)> {
+        fn take<'a>(input: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+            let (head, rest) = input.split_at_checked(n)?;
+            *input = rest;
+            Some(head)
+        }
+        if take(&mut input, 8)? != CATALOG_MAGIC {
+            return None;
+        }
+        let authenticated = take(&mut input, 1)?[0];
+        let manifest: [u8; 32] = take(&mut input, 32)?.try_into().ok()?;
+        let manifest = match authenticated {
+            0 => None,
+            1 => Some(manifest),
+            _ => return None,
+        };
+        let count = u32::from_le_bytes(take(&mut input, 4)?.try_into().ok()?) as usize;
+        if count >= crate::CompileLimits::default().max_sources() {
+            return None;
+        }
+        let mut sources = Vec::with_capacity(count);
+        for _ in 0..count {
+            let format = match take(&mut input, 1)?[0] {
+                0 => SourceFormat::Standard,
+                1 => SourceFormat::Hosts,
+                _ => return None,
+            };
+            let trusted = match take(&mut input, 1)?[0] {
+                0 => false,
+                1 => true,
+                _ => return None,
+            };
+            let id_len = u16::from_le_bytes(take(&mut input, 2)?.try_into().ok()?) as usize;
+            let id = SourceId::new(std::str::from_utf8(take(&mut input, id_len)?).ok()?).ok()?;
+            let len = u32::from_le_bytes(take(&mut input, 4)?.try_into().ok()?) as usize;
+            let contents: Arc<str> = std::str::from_utf8(take(&mut input, len)?).ok()?.into();
+            let source = PolicySource::new(id, format, contents);
+            sources.push(if trusted {
+                source.trusting_scriptlets()
+            } else {
+                source
+            });
+        }
+        if !input.is_empty() {
+            return None;
+        }
+        Some((manifest, Self::new(sources).ok()?))
+    }
+
     /// Validates and owns already-authenticated source material.
     ///
     /// Catalog admission happens before the worker can clone source strings,
@@ -1245,6 +1324,27 @@ impl ArtifactCache {
         }
     }
 
+    /// Takes a compiled record from the persistent cache.
+    fn adopt(&mut self, loaded: LoadedArtifact) -> Option<BlockerCompileOutcome> {
+        let cosmetics = loaded.cosmetics().map(|cosmetics| cosmetics.policy.clone());
+        let rules = adapt_loaded_rules(loaded)?;
+        #[cfg(test)]
+        {
+            self.persistent_hits += 1;
+        }
+        let artifact = CachedArtifact::compiled(&rules, true);
+        // The source stays until the styles are built, should they need
+        // compiling again.
+        let retain_catalog = artifact.retains_reload_recipe() || cosmetics.is_some();
+        let outcome = BlockerCompileOutcome::Compiled(rules);
+        self.artifact = Some(artifact);
+        self.pending_styles = cosmetics;
+        if !retain_catalog {
+            self.catalog = None;
+        }
+        Some(outcome)
+    }
+
     fn resolve_with(
         &mut self,
         compiler: Compiler,
@@ -1278,28 +1378,10 @@ impl ArtifactCache {
         };
         if let Some(cache) = persistent.as_ref().filter(|_| load_cached) {
             match cache.load(cache_key, target, compiler.limits()) {
-                Ok(Some(loaded)) => {
-                    let cosmetics = loaded.cosmetics().map(|cosmetics| cosmetics.policy.clone());
-                    if let Some(rules) = adapt_loaded_rules(loaded) {
-                        #[cfg(test)]
-                        {
-                            self.persistent_hits += 1;
-                        }
-                        let artifact = CachedArtifact::compiled(&rules, true);
-                        // The source stays until the styles are built, should
-                        // they need compiling again.
-                        let retain_catalog =
-                            artifact.retains_reload_recipe() || cosmetics.is_some();
-                        let outcome = BlockerCompileOutcome::Compiled(rules);
-                        self.artifact = Some(artifact);
-                        self.pending_styles = cosmetics;
-                        if !retain_catalog {
-                            self.catalog = None;
-                        }
-                        return outcome;
-                    }
-                    *persistent = None;
-                }
+                Ok(Some(loaded)) => match self.adopt(loaded) {
+                    Some(outcome) => return outcome,
+                    None => *persistent = None,
+                },
                 Ok(None) => {}
                 Err(_) => *persistent = None,
             }
@@ -1320,6 +1402,22 @@ impl ArtifactCache {
             // storage failure into a process-lifetime cache entry.
             Err(failure) => return BlockerCompileOutcome::Failed(failure),
         };
+        if load_cached
+            && !catalog.is_empty()
+            && let Some(loaded) = compile_elsewhere(
+                persistent,
+                self.catalog.as_ref().and_then(|c| c.manifest_sha256),
+                &catalog,
+                cache_key,
+                target,
+                compiler.limits(),
+            )
+        {
+            match self.adopt(loaded) {
+                Some(outcome) => return outcome,
+                None => *persistent = None,
+            }
+        }
         let failure = if catalog.is_empty() {
             BlockerCompileFailure::SourceUnavailable
         } else {
@@ -2087,9 +2185,108 @@ fn map_compile_error(error: &CompileError) -> BlockerCompileFailure {
     }
 }
 
+/// Lets the cache's other process compile a miss, then reads what it stored.
+fn compile_elsewhere(
+    persistent: &mut Option<PersistentArtifactCache>,
+    manifest: Option<[u8; 32]>,
+    catalog: &StaticPolicyCatalog,
+    key: CacheKey,
+    target: CompileTarget,
+    limits: crate::CompileLimits,
+) -> Option<LoadedArtifact> {
+    let config = persistent.as_ref()?.config.clone();
+    let elsewhere = config.elsewhere.clone()?;
+    let input = catalog.encode(manifest);
+    // The cache's lock would keep the other process out.
+    *persistent = None;
+    let done = elsewhere(&input);
+    drop(input);
+    *persistent = PersistentArtifactCache::open(&config).ok();
+    if !done {
+        return None;
+    }
+    persistent
+        .as_ref()?
+        .load(key, target, limits)
+        .ok()
+        .flatten()
+}
+
+/// The other side of [`crate::CompileElsewhere`]: compiles one encoded
+/// catalog into `cache` and returns the rules. Meant for a short-lived
+/// process; its own cache configuration must not compile elsewhere.
+pub fn compile_into_cache(
+    input: &[u8],
+    cache: CompiledArtifactCacheConfig,
+) -> Option<Arc<ContentRules>> {
+    let (manifest, catalog) = StaticPolicyCatalog::decode(input)?;
+    let catalog = match manifest {
+        Some(manifest) => PolicyCatalog::authenticated(manifest, catalog),
+        None => PolicyCatalog::eager(catalog),
+    };
+    let worker = WorkerBlocker::start_with_policy_catalog(catalog, cache).ok()?;
+    let (send, receive) = mpsc::sync_channel(1);
+    let scheduled = worker.compile(
+        ProfileId::generate(),
+        ContentPolicyGeneration::new(1)?,
+        BlockerConfig { enabled: true },
+        Box::new(move |outcome| {
+            let _ = send.send(outcome);
+        }),
+    );
+    let outcome = (scheduled == BlockerDispatch::Scheduled)
+        .then(|| receive.recv_timeout(Duration::from_secs(120)).ok())
+        .flatten();
+    let stopped = worker.shutdown_until(Instant::now() + Duration::from_secs(8))
+        == BlockerShutdownOutcome::Clean;
+    match outcome {
+        Some(BlockerCompileOutcome::Compiled(rules)) if stopped => Some(rules),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helper_catalogs_survive_the_pipe_and_refuse_damage() {
+        let catalog = StaticPolicyCatalog::new(vec![
+            PolicySource::new(
+                SourceId::new("easylist").unwrap(),
+                SourceFormat::Standard,
+                Arc::from("||ads.example^"),
+            ),
+            PolicySource::new(
+                SourceId::new("hosts").unwrap(),
+                SourceFormat::Hosts,
+                Arc::from("0.0.0.0 tracker.example"),
+            )
+            .trusting_scriptlets(),
+        ])
+        .unwrap();
+        let manifest = Some([7; 32]);
+        let bytes = catalog.encode(manifest);
+        let (read, back) = StaticPolicyCatalog::decode(&bytes).unwrap();
+        assert_eq!(read, manifest);
+        assert_eq!(back.encode(manifest), bytes);
+        assert_eq!(
+            back.cache_key(native_target(), crate::CompileLimits::default()),
+            catalog.cache_key(native_target(), crate::CompileLimits::default())
+        );
+        for cut in [0, 8, 41, 45, bytes.len() - 1] {
+            assert!(StaticPolicyCatalog::decode(&bytes[..cut]).is_none());
+        }
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert!(StaticPolicyCatalog::decode(&longer).is_none());
+        let mut bad_id = bytes.clone();
+        bad_id[49] = b'E';
+        assert!(StaticPolicyCatalog::decode(&bad_id).is_none());
+        let mut bad_flag = bytes;
+        bad_flag[46] = 2;
+        assert!(StaticPolicyCatalog::decode(&bad_flag).is_none());
+    }
 
     #[cfg(all(feature = "qa-test-hosts", feature = "runtime-exact"))]
     #[test]
