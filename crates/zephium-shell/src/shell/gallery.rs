@@ -12,8 +12,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, px, size, AnyElement, App, AppContext as _, Bounds, Context, Element, ElementId,
     Entity, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
-    ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, TitlebarOptions, Window,
-    WindowBounds, WindowOptions,
+    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui_component::input::InputState;
 use zephium_ui::activity::{
@@ -21,9 +21,7 @@ use zephium_ui::activity::{
 };
 use zephium_ui::card::{Card, CardKind, CardSize, GroupLabel};
 use zephium_ui::controls::{Check, Progress, Segment, Segmented, Slider, Switch};
-use zephium_ui::field::{
-    Field, FieldMode, FieldPlacement, FieldRow, FieldRun, FieldSection, TextInput,
-};
+use zephium_ui::field::{self as ui, measure, FieldRow, RunDetail, TextInput};
 use zephium_ui::list::{InsetGroup, ListRow, Tile};
 use zephium_ui::look::{radius, space, text, with_look, ActiveLook, Look, TextStep};
 use zephium_ui::overlay::{Dialog, DialogAction, Menu, MenuItem, Popover, Tooltip};
@@ -46,11 +44,21 @@ enum Section {
     Cards,
     FarCards,
     Runs,
-    Field,
+    /// The field, one group of its states at a time.
+    Field(u8),
 }
 
+const FIELD_PARTS: [(&str, &str); 6] = [
+    ("Field at rest", "field-rest"),
+    ("Field: typing", "field-typing"),
+    ("Field: choosing, long words, offline", "field-more"),
+    ("Field: a run at work", "field-runs"),
+    ("Field: a run that stopped or ended", "field-ended"),
+    ("Field in a 900-point window", "field-narrow"),
+];
+
 impl Section {
-    const ALL: [Section; 14] = [
+    const ALL: [Section; 19] = [
         Section::Type,
         Section::Colour,
         Section::Buttons,
@@ -64,7 +72,12 @@ impl Section {
         Section::Cards,
         Section::FarCards,
         Section::Runs,
-        Section::Field,
+        Section::Field(0),
+        Section::Field(1),
+        Section::Field(2),
+        Section::Field(3),
+        Section::Field(4),
+        Section::Field(5),
     ];
 
     fn name(self) -> &'static str {
@@ -82,12 +95,12 @@ impl Section {
             Section::Cards => "Cards",
             Section::FarCards => "Cards far away and up close",
             Section::Runs => "Runs",
-            Section::Field => "Field",
+            Section::Field(n) => FIELD_PARTS[n as usize % FIELD_PARTS.len()].0,
         }
     }
 
     fn has_text_fields(self) -> bool {
-        matches!(self, Section::Inputs | Section::Field)
+        matches!(self, Section::Inputs | Section::Field(_))
     }
 
     fn file(self) -> &'static str {
@@ -105,7 +118,7 @@ impl Section {
             Section::Cards => "cards",
             Section::FarCards => "cards-far",
             Section::Runs => "runs",
-            Section::Field => "field",
+            Section::Field(n) => FIELD_PARTS[n as usize % FIELD_PARTS.len()].1,
         }
     }
 }
@@ -116,6 +129,11 @@ struct Inputs {
     filled: Entity<InputState>,
     long: Entity<InputState>,
     invalid: Entity<InputState>,
+    field: Entity<InputState>,
+    typed: Entity<InputState>,
+    address: Entity<InputState>,
+    sentence: Entity<InputState>,
+    steer: Entity<InputState>,
 }
 
 impl Inputs {
@@ -129,6 +147,19 @@ impl Inputs {
                 )
             }),
             invalid: cx.new(|cx| InputState::new(window, cx).default_value("lisbon@")),
+            field: cx.new(|cx| InputState::new(window, cx).placeholder("Search, open or ask")),
+            typed: cx.new(|cx| InputState::new(window, cx).default_value("lisbon")),
+            address: cx.new(|cx| {
+                InputState::new(window, cx).default_value("lisbon.example/flights")
+            }),
+            sentence: cx.new(|cx| {
+                InputState::new(window, cx).default_value(
+                    "Compare the three cheapest flights to Lisbon in the second week of March and keep the one with the shortest layover",
+                )
+            }),
+            steer: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Steer now: what should change")
+            }),
         }
     }
 }
@@ -139,6 +170,8 @@ pub struct Gallery {
     inputs: [Inputs; 2],
     /// One section alone, for writing pictures; every section otherwise.
     only: Option<Section>,
+    /// The field at one frame of its motion, for writing motion pictures.
+    shot: Option<Shot>,
     drawn: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
@@ -176,6 +209,7 @@ pub fn run(out: Option<PathBuf>) -> Result<()> {
                     dark,
                     inputs: [Inputs::new(window, cx), Inputs::new(window, cx)],
                     only: capture.then_some(Section::Type),
+                    shot: None,
                     drawn: Rc::default(),
                 });
                 slot.set(Some(gallery.clone()));
@@ -273,7 +307,154 @@ async fn write_all(
         part.save(&file)?;
         println!("{}", file.display());
     }
+    write_motion(handle, gallery, out, cx)
+}
+
+/// When the field is told to open or close, frame by frame at 60 frames a
+/// second.
+struct Plan {
+    name: &'static str,
+    /// Open before the first frame.
+    from_open: bool,
+    /// At these frames, aim open (true) or closed, with reduced motion or not.
+    aims: &'static [(usize, bool, bool)],
+}
+
+const PLANS: [Plan; 4] = [
+    Plan {
+        name: "open",
+        from_open: false,
+        aims: &[(0, true, false)],
+    },
+    Plan {
+        name: "close",
+        from_open: true,
+        aims: &[(0, false, false)],
+    },
+    Plan {
+        name: "close-reversed",
+        from_open: true,
+        aims: &[(0, false, false), (6, true, false)],
+    },
+    Plan {
+        name: "reduced",
+        from_open: false,
+        aims: &[
+            (0, true, true),
+            (3, false, true),
+            (6, true, true),
+            (9, false, true),
+        ],
+    },
+];
+
+/// Draws each plan's frames, writes one picture per frame and a contact
+/// sheet of them all.
+fn write_motion(
+    handle: gpui::AnyWindowHandle,
+    gallery: Entity<Gallery>,
+    out: &std::path::Path,
+    cx: &mut gpui::AsyncApp,
+) -> Result<()> {
+    let tick = Duration::from_micros(16_667);
+    let open = ui::open_height(measure::SWITCH + measure::MODES + ui::rows_height(5));
+    for (n, plan) in PLANS.iter().enumerate() {
+        let dir = out.join(format!("motion-{}", plan.name));
+        std::fs::create_dir_all(&dir)?;
+        let mut motion = ui::Motion::default();
+        if plan.from_open {
+            motion.aim(open, true);
+        }
+        let start = std::time::Instant::now();
+        let last = plan.aims.iter().map(|a| a.0).max().unwrap_or(0);
+        let mut frames = Vec::new();
+        let mut reduce = false;
+        for frame in 0..48 {
+            for &(at, opening, r) in plan.aims {
+                if at == frame {
+                    motion.aim(if opening { open } else { measure::BAR }, r);
+                    reduce = r;
+                }
+            }
+            let now = start + tick * frame as u32;
+            let moving = motion.step(now);
+            let shot = Shot {
+                motion,
+                frame,
+                ms: (tick * frame as u32).as_secs_f32() * 1000.,
+                reduce,
+            };
+            handle.update(cx, |_, window, cx| {
+                gallery.update(cx, |g, cx| {
+                    g.only = Some(Section::Field(1));
+                    g.shot = Some(shot);
+                    g.drawn.set(None);
+                    cx.notify();
+                });
+                window.refresh();
+            })?;
+            let image = capture(handle, cx)?;
+            let drawn = gallery.read_with(cx, |g, _| g.drawn.get());
+            let bounds = drawn.ok_or_else(|| anyhow::anyhow!("motion not drawn"))?;
+            let scale = image.width() as f32
+                / f32::from(handle.update(cx, |_, w, _| w.viewport_size().width)?);
+            let crop = |v: Pixels| (f32::from(v) * scale).round().max(0.) as u32;
+            // The light half only: the frames are about time, not colour.
+            let (x, y) = (crop(bounds.origin.x), crop(bounds.origin.y));
+            let w = (crop(bounds.size.width) / 2).min(image.width().saturating_sub(x));
+            let h = crop(bounds.size.height).min(image.height().saturating_sub(y));
+            let mut part = image::imageops::crop_imm(&image, x, y, w, h).to_image();
+            for px in part.pixels_mut() {
+                px[3] = 255;
+            }
+            part.save(dir.join(format!("{frame:02}.png")))?;
+            frames.push(part);
+            if !moving && frame > last + 1 {
+                break;
+            }
+        }
+        let sheet = contact_sheet(&frames, 4);
+        let file = out.join(format!(
+            "{:02}-motion-{}.png",
+            Section::ALL.len() + n + 1,
+            plan.name
+        ));
+        sheet.save(&file)?;
+        println!("{}", file.display());
+    }
+    handle.update(cx, |_, _, cx| {
+        gallery.update(cx, |g, cx| {
+            g.shot = None;
+            cx.notify();
+        })
+    })?;
     Ok(())
+}
+
+/// Frames side by side, `columns` to a row, at half size, in order.
+fn contact_sheet(frames: &[image::RgbaImage], columns: u32) -> image::RgbaImage {
+    let Some(first) = frames.first() else {
+        return image::RgbaImage::new(1, 1);
+    };
+    let (w, h) = (first.width() / 2, first.height() / 2);
+    let rows = (frames.len() as u32).div_ceil(columns);
+    let gap = 8;
+    let mut sheet = image::RgbaImage::from_pixel(
+        columns * (w + gap) + gap,
+        rows * (h + gap) + gap,
+        image::Rgba([200, 200, 204, 255]),
+    );
+    for (i, frame) in frames.iter().enumerate() {
+        let small = image::imageops::resize(frame, w, h, image::imageops::FilterType::Triangle);
+        let (c, r) = (i as u32 % columns, i as u32 / columns);
+        image::imageops::overlay(
+            &mut sheet,
+            &small,
+            (gap + c * (w + gap)) as i64,
+            (gap + r * (h + gap)) as i64,
+        );
+    }
+    sheet
 }
 
 impl Render for Gallery {
@@ -307,9 +488,9 @@ impl Render for Gallery {
 }
 
 impl Gallery {
-    fn section(&self, section: Section, cx: &mut Context<Self>) -> AnyElement {
-        let mut half = |look: Look, inputs: &Inputs| {
-            let content = build(section, &look, inputs, cx);
+    fn section(&self, section: Section, cx: &App) -> AnyElement {
+        let half = |look: Look, inputs: &Inputs| {
+            let content = build(section, &look, inputs, self.shot, cx);
             Scoped::new(
                 look,
                 div()
@@ -413,7 +594,13 @@ impl Element for Scoped {
     }
 }
 
-fn build(section: Section, look: &Look, inputs: &Inputs, cx: &mut App) -> AnyElement {
+fn build(
+    section: Section,
+    look: &Look,
+    inputs: &Inputs,
+    shot: Option<Shot>,
+    cx: &App,
+) -> AnyElement {
     match section {
         Section::Type => type_ramp(look),
         Section::Colour => colours(look),
@@ -428,7 +615,7 @@ fn build(section: Section, look: &Look, inputs: &Inputs, cx: &mut App) -> AnyEle
         Section::Cards => cards(look),
         Section::FarCards => far_cards(look),
         Section::Runs => runs(look),
-        Section::Field => fields(look, inputs, cx),
+        Section::Field(n) => fields(look, inputs, shot, n, cx),
     }
 }
 
@@ -448,9 +635,11 @@ fn group(label: &str, look: &Look, body: impl IntoElement) -> gpui::Div {
         .child(body)
 }
 
-/// One labelled state beside its example.
-fn state(label: &str, look: &Look, el: impl IntoElement) -> gpui::Div {
+/// One labelled state beside its example. The label names it, so two
+/// examples of one part keep their own state.
+fn state(label: &str, look: &Look, el: impl IntoElement) -> gpui::Stateful<gpui::Div> {
     div()
+        .id(SharedString::from(label.to_string()))
         .flex()
         .flex_col()
         .items_start()
@@ -1348,21 +1537,8 @@ fn runs(look: &Look) -> AnyElement {
                 .child(a)
         }),
     );
-    let field_marks = row()
-        .items_center()
-        .child(state(
-            "Field: working",
-            look,
-            super::field::working_mark(false),
-        ))
-        .child(state(
-            "Field: waiting",
-            look,
-            super::field::working_mark(true),
-        ));
     column()
         .child(group("States", look, marks))
-        .child(field_marks)
         .child(group("Runs", look, activities))
         .child(group(
             "Steps",
@@ -1372,66 +1548,563 @@ fn runs(look: &Look) -> AnyElement {
         .into_any_element()
 }
 
-fn fields(look: &Look, inputs: &Inputs, _cx: &mut App) -> AnyElement {
-    let results = vec![
-        FieldSection {
-            title: "Suggestions".into(),
-            rows: vec![
-                FieldRow::new(IconName::Search, "flights to lisbon")
-                    .matched(7)
-                    .hint("Search")
-                    .highlighted(),
-                FieldRow::new(IconName::Task, "flights to lisbon")
-                    .matched(7)
-                    .detail("Agent"),
-                FieldRow::new(IconName::Globe, "flights.example")
-                    .matched(0)
-                    .detail("Open the site"),
-            ],
-        },
-        FieldSection {
-            title: "Open cards".into(),
-            rows: vec![FieldRow::new(IconName::Cards, "Flights to Lisbon in March").matched(7)],
-        },
-    ];
-    let run = FieldRun {
-        agent: "Agent".into(),
-        task: "Compare the three flights to Lisbon".into(),
-        state: AgentState::Working,
-        lines: vec![
-            ActivityLine::done("Opened flights.example"),
-            ActivityLine::now("Comparing three flights"),
-        ],
-        progress: Some(0.5),
+/// One frame of the field opening or closing, for the motion pictures.
+#[derive(Clone, Copy)]
+struct Shot {
+    motion: ui::Motion,
+    frame: usize,
+    ms: f32,
+    reduce: bool,
+}
+
+/// The field as the app draws it at `width`, opened to show `parts`.
+fn field_at(
+    width: f32,
+    bar: AnyElement,
+    parts: Vec<(AnyElement, f32)>,
+    raise: ui::Raise,
+) -> AnyElement {
+    let tall: f32 = parts.iter().map(|p| p.1).sum();
+    let mut motion = ui::Motion::default();
+    motion.aim(ui::open_height(tall), true);
+    stage(
+        width,
+        ui::Field::new(width, bar)
+            .motion(&motion)
+            .raise(raise)
+            .panel(parts.into_iter().map(|p| p.0)),
+    )
+}
+
+/// A piece of canvas under the window's top edge, where the field hangs.
+fn stage(width: f32, field: impl IntoElement) -> AnyElement {
+    Stage {
+        width,
+        field: field.into_any_element(),
+    }
+    .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct Stage {
+    width: f32,
+    field: AnyElement,
+}
+
+impl gpui::RenderOnce for Stage {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = cx.look().palette;
+        div()
+            .w(px(self.width + measure::SHOULDER * 2.))
+            .flex()
+            .justify_center()
+            .pb(space::S24)
+            .overflow_hidden()
+            .bg(p.surface.canvas)
+            .border_t_1()
+            .border_color(p.separator)
+            .rounded_b(radius::PANEL)
+            .child(self.field)
+    }
+}
+
+fn typed_bar(input: &Entity<InputState>, focused: bool) -> AnyElement {
+    ui::input_bar(ui::field_input(input), focused, None)
+}
+
+/// What "lisbon" brings up: searching first, the agent a key away, and the
+/// cards and workspace it matches.
+fn lisbon_rows(highlight: usize, agent: bool, count: usize) -> (AnyElement, f32) {
+    let search = FieldRow::new(IconName::Search, "lisbon")
+        .kind("Search")
+        .verb("Search");
+    let mut ask = FieldRow::new(IconName::Task, "lisbon")
+        .kind("Agent")
+        .verb("Ask the agent");
+    if !agent {
+        ask = ask.key("⌘↩");
+    }
+    let mut rows = vec![search, ask];
+    if agent {
+        rows.swap(0, 1);
+    }
+    rows.extend([
+        FieldRow::new(IconName::Globe, "Flights to Lisbon in March")
+            .matching("lisbon")
+            .kind("Card")
+            .verb("Show"),
+        FieldRow::new(IconName::Canvas, "Lisbon trip")
+            .matching("lisbon")
+            .kind("Workspace")
+            .verb("Switch"),
+        FieldRow::new(IconName::Note, "lisbon")
+            .kind("Note")
+            .verb("Write a note"),
+    ]);
+    rows.truncate(count);
+    let n = rows.len();
+    (ui::rows(rows, highlight, None), ui::rows_height(n))
+}
+
+fn switch(agent: bool) -> Vec<(AnyElement, f32)> {
+    let mut parts = vec![(ui::switch_row(agent, None), measure::SWITCH)];
+    if !agent {
+        let modes = [
+            "Everything",
+            "Shopping",
+            "Companies",
+            "People",
+            "Finance",
+            "Research",
+            "Pictures",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (SharedString::from(*m), i == 0))
+        .collect();
+        parts.push((ui::modes_row(modes, None), measure::MODES));
+    }
+    parts
+}
+
+fn reading() -> Vec<(Glyph, SharedString)> {
+    ["flights.example", "fares.example", "airline.example"]
+        .into_iter()
+        .map(|h| (Glyph::Icon(IconName::Globe), SharedString::from(h)))
+        .collect()
+}
+
+fn small(id: &'static str, label: &'static str) -> Button {
+    Button::new(id, label)
+        .kind(ButtonKind::Secondary)
+        .size(ButtonSize::Regular)
+}
+
+fn close(id: &'static str, name: &'static str) -> AnyElement {
+    Button::icon(id, IconName::Cancel, name)
+        .size(ButtonSize::Regular)
+        .into_any_element()
+}
+
+fn stop() -> AnyElement {
+    Button::icon("stop-quick", IconName::Stop, "Stop")
+        .size(ButtonSize::Regular)
+        .into_any_element()
+}
+
+fn line(state: AgentState, step: &str, pages: bool) -> ui::RunLine {
+    ui::RunLine {
+        state,
+        step: SharedString::from(step.to_string()),
+        pages: if pages { reading() } else { Vec::new() },
+    }
+}
+
+const ASKED: &str = "Compare the three cheapest flights to Lisbon in March";
+
+/// Every state of the field, at the app's own widths: a wide window, and one
+/// 900 points wide.
+fn fields(look: &Look, inputs: &Inputs, shot: Option<Shot>, part: u8, cx: &App) -> AnyElement {
+    let room = super::field::room(false, super::Chrome::Mac);
+    let wide = ui::width(1440. - super::SIDEBAR, room);
+    let narrow = ui::width(900. - super::SIDEBAR, room);
+    if let Some(shot) = shot {
+        return motion_stage(look, inputs, shot, wide);
+    }
+    let toggle = |open: bool| Some((open, ui::handler(|_, _| {})));
+    let run = |w: f32, l: ui::RunLine, open: Option<bool>, actions: Vec<AnyElement>| {
+        ui::run_bar(l, w, open.and_then(toggle), actions)
     };
-    let w = px(560.);
-    column()
+    let rest = |w: f32| {
+        let bar = ui::input_bar(
+            ui::field_input(&inputs.field),
+            false,
+            Some(Keys("⌘L".into()).into_any_element()),
+        );
+        field_at(w, bar, vec![], ui::Raise::Rest)
+    };
+    let many = |w: f32, agent: bool| {
+        let mut parts = switch(agent);
+        parts.push(lisbon_rows(0, agent, 5));
+        field_at(w, typed_bar(&inputs.typed, true), parts, ui::Raise::Lifted)
+    };
+    let working = |w: f32| {
+        field_at(
+            w,
+            run(
+                w,
+                line(AgentState::Working, "Reading the fare rules", true),
+                Some(false),
+                vec![stop()],
+            ),
+            vec![],
+            ui::Raise::Rest,
+        )
+    };
+
+    let at_rest = column()
+        .child(state("At rest on the canvas", look, rest(wide)))
         .child(state(
-            "At rest",
+            "At rest over a page",
             look,
-            Field::new("f1", FieldPlacement::Center, FieldMode::Search)
-                .placeholder("Search, open a site or ask the agent")
-                .width(w),
+            field_at(
+                wide,
+                ui::address_bar(
+                    Glyph::Icon(IconName::Globe),
+                    "en.wikipedia.org".into(),
+                    "/wiki/Lisbon_Portela_Airport_and_its_terminals_since_1942".into(),
+                ),
+                vec![],
+                ui::Raise::Quiet,
+            ),
         ))
         .child(state(
-            "Typing, with suggestions",
+            "Focused, nothing typed",
             look,
-            Field::new("f2", FieldPlacement::Center, FieldMode::Search)
-                .input(zephium_ui::field::field_input(
-                    &inputs.filled,
-                    FieldPlacement::Center,
-                ))
-                .sections(results)
-                .focused(true)
-                .width(w),
+            field_at(
+                wide,
+                typed_bar(&inputs.field, true),
+                vec![],
+                ui::Raise::Lifted,
+            ),
+        ));
+
+    let editing = state(
+        "Editing a page’s address: one suggestion",
+        look,
+        field_at(
+            wide,
+            typed_bar(&inputs.address, true),
+            vec![(
+                ui::rows(
+                    vec![FieldRow::new(IconName::Globe, "lisbon.example/flights")
+                        .address()
+                        .kind("Site")
+                        .verb("Open")],
+                    0,
+                    None,
+                ),
+                ui::rows_height(1),
+            )],
+            ui::Raise::Lifted,
+        ),
+    );
+    let typing = column()
+        .child(state(
+            "Many suggestions, searching",
+            look,
+            many(wide, false),
         ))
         .child(state(
-            "Agent working",
+            "Switched to the agent with Tab",
             look,
-            Field::new("f3", FieldPlacement::Bottom, FieldMode::Agent)
-                .placeholder("Tell the agent what to do")
-                .run(run)
-                .width(w),
+            many(wide, true),
+        ));
+    let more = column()
+        .child(state(
+            "A card chosen with the arrow keys",
+            look,
+            field_at(
+                wide,
+                typed_bar(&inputs.typed, true),
+                vec![lisbon_rows(2, false, 5)],
+                ui::Raise::Lifted,
+            ),
         ))
+        .child(state(
+            "Long words and addresses",
+            look,
+            field_at(
+                wide,
+                typed_bar(&inputs.sentence, true),
+                vec![
+                    (ui::switch_row(false, None), measure::SWITCH),
+                    (
+                        ui::rows(
+                            vec![
+                                FieldRow::new(
+                                    IconName::Search,
+                                    "Compare the three cheapest flights to Lisbon in the second week of March and keep the one with the shortest layover",
+                                )
+                                .kind("Search")
+                                .verb("Search"),
+                                FieldRow::new(
+                                    IconName::Globe,
+                                    "fares.example/search/outbound/LHR-LIS/2027-03-08/return/LIS-LHR/2027-03-15/cabin/economy",
+                                )
+                                .address()
+                                .matching("fares")
+                                .kind("Site")
+                                .verb("Open"),
+                                FieldRow::new(
+                                    IconName::Globe,
+                                    "Cheap flights to Lisbon from London, Paris and Berlin in March: every fare compared",
+                                )
+                                .matching("Lisbon")
+                                .kind("Card")
+                                .verb("Show"),
+                            ],
+                            0,
+                            None,
+                        ),
+                        ui::rows_height(3),
+                    ),
+                ],
+                ui::Raise::Lifted,
+            ),
+        ))
+        .child(state(
+            "Offline",
+            look,
+            field_at(
+                wide,
+                typed_bar(&inputs.typed, true),
+                vec![
+                    (
+                        ui::note_row(
+                            IconName::WifiOff,
+                            "The last search couldn’t connect. Check your connection.",
+                        ),
+                        measure::NOTE,
+                    ),
+                    lisbon_rows(0, false, 2),
+                ],
+                ui::Raise::Lifted,
+            ),
+        ));
+
+    let steer = ui::steer_line(
+        gpui_component::input::Input::new(&inputs.steer)
+            .appearance(false)
+            .px_0()
+            .py_0()
+            .text_size(text::BODY.size)
+            .aria_label("Steer now"),
+        Button::icon("say", IconName::Forward, "Send to the run")
+            .size(ButtonSize::Regular)
+            .into_any_element(),
+    );
+    let (panel, panel_h) = ui::run_panel(
+        RunDetail {
+            asked: ASKED.into(),
+            detail: None,
+        },
+        wide,
+        Some(steer),
+        vec![Button::new("stop-run", "Stop")
+            .leading(IconName::Stop)
+            .kind(ButtonKind::Secondary)
+            .size(ButtonSize::Regular)
+            .into_any_element()],
+        cx,
+    );
+    let runs = column()
+        .child(state(
+            "Starting",
+            look,
+            field_at(
+                wide,
+                run(
+                    wide,
+                    line(AgentState::Starting, ASKED, false),
+                    Some(false),
+                    vec![stop()],
+                ),
+                vec![],
+                ui::Raise::Rest,
+            ),
+        ))
+        .child(state(
+            "Working: the pages it reads, newest first",
+            look,
+            working(wide),
+        ))
+        .child(state(
+            "Working, opened: steer it or stop it",
+            look,
+            field_at(
+                wide,
+                run(
+                    wide,
+                    line(AgentState::Working, "Reading the fare rules", true),
+                    Some(true),
+                    vec![],
+                ),
+                vec![(panel, panel_h)],
+                ui::Raise::Lifted,
+            ),
+        ))
+        .child(state(
+            "Waiting for you: a page asks something",
+            look,
+            field_at(
+                wide,
+                run(
+                    wide,
+                    line(
+                        AgentState::Waiting,
+                        "airline.example asks you something",
+                        false,
+                    ),
+                    None,
+                    vec![small("show", "Show").into_any_element()],
+                ),
+                vec![],
+                ui::Raise::Rest,
+            ),
+        ))
+        .child(state(
+            "Stopping: the same frame Stop is pressed",
+            look,
+            field_at(
+                wide,
+                run(
+                    wide,
+                    line(AgentState::Stopping, "Finishing the current step", true),
+                    Some(false),
+                    vec![],
+                ),
+                vec![],
+                ui::Raise::Rest,
+            ),
+        ));
+    let ended = column()
+        .child(state(
+            "Stopped: what it finished and kept",
+            look,
+            field_at(
+                wide,
+                run(
+                    wide,
+                    line(
+                        AgentState::Stopped,
+                        "Read 4 pages; 2 parts of the answer are kept",
+                        false,
+                    ),
+                    Some(false),
+                    vec![
+                        small("continue", "Continue").into_any_element(),
+                        close("dismiss", "Close"),
+                    ],
+                ),
+                vec![],
+                ui::Raise::Rest,
+            ),
+        ))
+        .child(state(
+            "Failed: what happened, and Try again",
+            look,
+            field_at(
+                wide,
+                run(
+                    wide,
+                    line(
+                        AgentState::Failed,
+                        "Can’t reach the answer service. Check your connection.",
+                        false,
+                    ),
+                    Some(false),
+                    vec![
+                        small("again", "Try again").into_any_element(),
+                        close("leave", "Leave it"),
+                    ],
+                ),
+                vec![],
+                ui::Raise::Rest,
+            ),
+        ))
+        .child(state(
+            "Done: names what it made; Return opens it",
+            look,
+            field_at(
+                wide,
+                run(
+                    wide,
+                    line(AgentState::Done, "An answer from 6 pages", false),
+                    Some(false),
+                    vec![
+                        small("open", "Open").into_any_element(),
+                        close("dismiss-done", "Close"),
+                    ],
+                ),
+                vec![],
+                ui::Raise::Rest,
+            ),
+        ))
+        .child(state(
+            "Keyboard focus on Continue",
+            look,
+            field_at(
+                wide,
+                run(
+                    wide,
+                    line(
+                        AgentState::Stopped,
+                        "Read 4 pages; nothing written yet",
+                        false,
+                    ),
+                    Some(false),
+                    vec![
+                        small("continue-focus", "Continue")
+                            .focused(true)
+                            .into_any_element(),
+                        close("dismiss-focus", "Close"),
+                    ],
+                ),
+                vec![],
+                ui::Raise::Rest,
+            ),
+        ));
+
+    let narrow_row = column()
+        .child(state("900-point window: at rest", look, rest(narrow)))
+        .child(state("900-point window: typing", look, many(narrow, false)))
+        .child(state("900-point window: working", look, working(narrow)));
+
+    match part {
+        0 => group(&format!("{wide} points wide"), look, at_rest.child(editing)),
+        1 => group("Typing", look, typing),
+        2 => group("Choosing and edge cases", look, more),
+        3 => group("Working", look, runs),
+        4 => group("Ended", look, ended),
+        _ => group(&format!("{narrow} points wide"), look, narrow_row),
+    }
+    .into_any_element()
+}
+
+/// One frame of the field opening or closing over its suggestions, with
+/// where it is in time.
+fn motion_stage(look: &Look, inputs: &Inputs, shot: Shot, width: f32) -> AnyElement {
+    let mut parts = switch(false);
+    parts.push(lisbon_rows(0, false, 5));
+    let field = stage(
+        width,
+        ui::Field::new(width, typed_bar(&inputs.typed, true))
+            .motion(&shot.motion)
+            .raise(ui::Raise::Lifted)
+            .panel(parts.into_iter().map(|p| p.0)),
+    );
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::S8)
+        .h(px(420.))
+        .child(
+            div()
+                .text_step(text::SUBHEAD)
+                .text_color(look.palette.text.secondary)
+                .child(format!(
+                    "Frame {:02} · {:.0} ms · {:.0} points{}",
+                    shot.frame,
+                    shot.ms,
+                    shot.motion.height(),
+                    if shot.reduce {
+                        " · reduced motion"
+                    } else {
+                        ""
+                    }
+                )),
+        )
+        .child(field)
         .into_any_element()
 }

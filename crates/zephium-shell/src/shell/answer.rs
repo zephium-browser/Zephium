@@ -1609,12 +1609,17 @@ fn capital(s: &str) -> String {
 
 // A run at work ---------------------------------------------------------------
 
-/// Where a run stands, as the bar above the field says it.
+/// Where a run stands, as the field says it.
 #[derive(Clone)]
 pub enum Now {
+    /// Accepted; nothing done yet.
+    Starting,
     /// Working: what it does right now, in words.
     Working(SharedString),
-    /// Stopped by the person; it can go on from where it was.
+    /// Asked to stop; the host has not said it has.
+    Stopping,
+    /// Stopped by the person: what it finished and kept. It can go on from
+    /// there.
     Stopped(SharedString),
     /// It could not go on: what happened, and what can be done.
     Failed {
@@ -1623,6 +1628,8 @@ pub enum Now {
     },
     /// No model is chosen yet. Calm: nothing went wrong.
     NotSetUp,
+    /// Finished: what it made.
+    Done(SharedString),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1641,6 +1648,8 @@ pub struct RunView {
     pub id: u64,
     pub asked: SharedString,
     pub now: Now,
+    /// The pages it reads right now, newest first.
+    pub pages: Vec<String>,
 }
 
 /// What the person told a run, for the host.
@@ -1656,6 +1665,8 @@ pub enum RunIntent {
     Continue(u64),
     TryAgain(u64),
     Open(CardId),
+    /// Opens what the finished run made.
+    Result,
     SetUp,
     Dismiss(u64),
 }
@@ -1678,7 +1689,13 @@ impl Shell {
                 self.field.run_open = false;
                 None
             }
-            (Some(mut r), Some(v)) if r.view.id == v.id => {
+            (Some(mut r), Some(mut v)) if r.view.id == v.id => {
+                // A run asked to stop says so until the host says it has.
+                if matches!(r.view.now, Now::Stopping)
+                    && matches!(v.now, Now::Starting | Now::Working(_))
+                {
+                    v.now = Now::Stopping;
+                }
                 if matches!(v.now, Now::Working(_)) && !matches!(r.view.now, Now::Working(_)) {
                     r.said = None;
                 }
@@ -1686,8 +1703,9 @@ impl Shell {
                 Some(r)
             }
             (_, Some(v)) => {
-                let say =
-                    cx.new(|cx| InputState::new(window, cx).placeholder("Add to it or correct it"));
+                let say = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder("Steer now: what should change")
+                });
                 Some(Running {
                     view: v,
                     say,
@@ -1757,6 +1775,16 @@ impl Shell {
     }
 
     pub(super) fn run_intent(&mut self, i: RunIntent, window: &mut Window, cx: &mut Context<Self>) {
+        // Stop says Stopping at once, and a second Stop changes nothing.
+        if let (RunIntent::Stop(id) | RunIntent::Cancel(id), Some(r)) = (&i, &mut self.running)
+            && r.view.id == *id
+        {
+            match r.view.now {
+                Now::Stopping => return,
+                Now::Starting | Now::Working(_) => r.view.now = Now::Stopping,
+                _ => {}
+            }
+        }
         if let (RunIntent::Say { text, .. }, Some(r)) = (&i, &mut self.running) {
             r.said = Some(text.clone().into());
             r.say.update(cx, |s, cx| s.set_value("", window, cx));

@@ -282,7 +282,8 @@ impl Shell {
                     Some(RunView {
                         id: 0,
                         asked: workflow.command.clone().into(),
-                        now: Now::Working("Starting".into()),
+                        now: Now::Starting,
+                        pages: Vec::new(),
                     }),
                     w,
                     cx,
@@ -534,6 +535,7 @@ impl Shell {
                             id: 0,
                             asked: command,
                             now: Now::Working(text.into()),
+                            pages: Vec::new(),
                         }),
                         w,
                         cx,
