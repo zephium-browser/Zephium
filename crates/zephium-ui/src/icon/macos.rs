@@ -77,8 +77,10 @@ impl Mask {
         let extent = image.size();
         let rect = image.alignmentRect();
         let scale = f64::from(f32::from_bits(key.scale));
-        let width = (extent.width * scale).ceil() as usize;
-        let height = (extent.height * scale).ceil() as usize;
+        // Some symbols (the pencil, arrows) draw past their image size. Leave room.
+        let pad = (f64::from(key.points) * 0.25).ceil();
+        let width = ((extent.width + 2. * pad) * scale).ceil() as usize;
+        let height = ((extent.height + 2. * pad) * scale).ceil() as usize;
         if !(1..=256).contains(&width) || !(1..=256).contains(&height) {
             return None;
         }
@@ -101,7 +103,7 @@ impl Mask {
         let context = NSGraphicsContext::graphicsContextWithCGContext_flipped(&bitmap, false);
         NSGraphicsContext::saveGraphicsState_class();
         NSGraphicsContext::setCurrentContext(Some(&context));
-        image.drawInRect(NSRect::new(NSPoint::default(), extent));
+        image.drawInRect(NSRect::new(NSPoint::new(pad, pad), extent));
         NSGraphicsContext::restoreGraphicsState_class();
 
         let data = CGBitmapContextGetData(Some(&bitmap)).cast::<[u8; 4]>();
@@ -116,10 +118,10 @@ impl Mask {
         if alpha.iter().all(|&a| a == 0) {
             return None;
         }
-        // AppKit measures the baseline from the bottom. GPUI measures it from the top.
+        // The centre of the alignment box, from the top: symbols centre on the cap height.
         let anchor = point(
-            px((rect.origin.x + rect.size.width / 2.) as f32),
-            px((height as f64 / scale - rect.origin.y) as f32),
+            px((pad + rect.origin.x + rect.size.width / 2.) as f32),
+            px((height as f64 / scale - (pad + rect.origin.y + rect.size.height / 2.)) as f32),
         );
         Some(Self {
             width: width as u32,
@@ -209,12 +211,9 @@ pub(super) fn paint(
         return false;
     };
 
-    let font = window.text_system().resolve_font(&style.font());
-    let baseline =
-        window
-            .text_system()
-            .baseline_offset(font, px(key.points as f32), bounds.size.height);
-    let origin = point(bounds.center().x, bounds.top() + baseline) - anchor;
+    // GPUI centres a text line's cap height in its line box, so the symbol's
+    // cap-height box goes at the centre of its own box beside that line.
+    let origin = bounds.center() - anchor;
     let target = Bounds::new(window.pixel_snap_point(origin), extent);
     window
         .paint_image(target, target, Default::default(), image, 0, false)
@@ -235,8 +234,8 @@ fn template_keeps_coverage_across_tints_and_scale_changes() {
             scale: scale.to_bits(),
         };
         let mask = cache.get(key).unwrap();
-        // A short mark sits above the baseline even when the baseline is outside its image.
-        assert!(mask.anchor.y > px(mask.height as f32 / scale / 2.));
+        // The anchor is inside the padded image.
+        assert!(mask.anchor.y > px(0.) && mask.anchor.y < px(mask.height as f32 / scale));
         let dark = mask.tinted(0x102030ff);
         let light = mask.tinted(0xffffffff);
         assert!(Arc::ptr_eq(&dark, &mask.tinted(0x102030ff)));
