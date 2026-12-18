@@ -1127,7 +1127,9 @@ async fn options_with_nothing_on_their_pages_get_two_plain_sentences_and_no_tabl
         })
         .expect("a plain reply");
     assert!(
-        text.starts_with("I read 2 pages on www.swift-launch.example.com, www.key-launch.example.org."),
+        text.starts_with(
+            "I read 2 pages on www.swift-launch.example.com, www.key-launch.example.org."
+        ),
         "{text}"
     );
     assert!(text.contains("did not show extensions"), "{text}");
@@ -1929,7 +1931,10 @@ async fn a_verdict_before_an_option_was_read_is_held_once_naming_it() {
 }
 
 /// The first verdict has no page evidence and must be held until the options are read.
-const MARKETS: [&str; 2] = ["https://market.example.com/", "https://www.trade.example.org/"];
+const MARKETS: [&str; 2] = [
+    "https://market.example.com/",
+    "https://www.trade.example.org/",
+];
 const FEES: [&str; 2] = [
     "Harbor Market seller fees: 5 to 15 percent commission",
     "TradeBay seller fees: 7 to 15 percent referral fee",
