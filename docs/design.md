@@ -146,8 +146,10 @@ Stop shows Stopping at once and then says what was finished and what was kept.
 
 ## Checking a change
 
-1. Run the component gallery (`cargo run -p zephium-shell --features gallery`) and
-   capture every state the change touches, light and dark.
+1. Run the component gallery
+   (`cargo run -p zephium-shell --features gallery -- --temporary --gallery`) and
+   look at every state the change touches, light and dark. Add
+   `--gallery-out DIR` to write one PNG per section there and quit.
 2. Run `scripts/check-app.sh` and look at the pictures at full size.
 3. Record motion for anything that moves, including a reversal mid-flight and
    reduced motion.

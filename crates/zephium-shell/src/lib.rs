@@ -11,6 +11,8 @@ mod shell;
 pub mod system;
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub use shell::check;
+#[cfg(feature = "gallery")]
+pub use shell::gallery;
 #[cfg(feature = "measure")]
 pub use shell::measure;
 

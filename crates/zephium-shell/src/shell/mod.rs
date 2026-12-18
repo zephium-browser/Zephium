@@ -93,6 +93,8 @@ macro_rules! key {
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub mod check;
+#[cfg(feature = "gallery")]
+pub mod gallery;
 #[cfg(feature = "measure")]
 pub mod measure;
 

@@ -189,7 +189,7 @@ impl RenderOnce for Slider {
             .w(width)
             .h(px(20.))
             .relative()
-            .when(self.disabled, |el| el.opacity(0.4).aria_disabled(true))
+            .when(self.disabled, |el| el.aria_disabled(true))
             .when_some(focus, |el, focus| {
                 el.track_focus(&focus)
                     .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
@@ -216,6 +216,8 @@ impl RenderOnce for Slider {
             .child(
                 canvas(move |bounds, _, _| track.set(bounds), |_, _, _, _| {})
                     .absolute()
+                    .top_0()
+                    .left_0()
                     .size_full(),
             )
             .child(
@@ -236,7 +238,11 @@ impl RenderOnce for Slider {
                     .w(left + knob / 2.)
                     .h(px(4.))
                     .rounded(radius::CAPSULE)
-                    .bg(p.accent),
+                    .bg(if self.disabled {
+                        p.accent.opacity(0.4)
+                    } else {
+                        p.accent
+                    }),
             )
             .child(
                 div()
@@ -290,6 +296,7 @@ pub struct Segmented {
     segments: Vec<Segment>,
     selected: usize,
     compact: bool,
+    focused: bool,
     on_change: Option<ValueHandler<usize>>,
 }
 
@@ -306,12 +313,18 @@ impl Segmented {
             segments,
             selected,
             compact: false,
+            focused: false,
             on_change: None,
         }
     }
     /// The small control size.
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+    /// Draws the keyboard focus ring whatever the keyboard says.
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
         self
     }
     pub fn on_change(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
@@ -339,7 +352,7 @@ impl RenderOnce for Segmented {
         let count = self.segments.len();
         let selected = self.selected.min(count.saturating_sub(1));
         let focus = focus_handle(&self.id, window, cx);
-        let ring = focus_visible(&focus, window);
+        let ring = self.focused || focus_visible(&focus, window);
         let keys = self.on_change.clone();
         let plate_fill = if look.is_dark() {
             gpui::white().opacity(0.2)
@@ -422,6 +435,8 @@ impl RenderOnce for Segmented {
                 let origin = origin.clone();
                 canvas(move |b, _, _| origin.set(Some(b)), |_, _, _, _| {})
                     .absolute()
+                    .top_0()
+                    .left_0()
                     .size_full()
             })
             .when_some(plate, |el, (x, w)| {
@@ -485,6 +500,8 @@ impl RenderOnce for Segmented {
                             |_, _, _, _| {},
                         )
                         .absolute()
+                        .top_0()
+                        .left_0()
                         .size_full(),
                     )
                     .when_some(seg.icon, |el, icon| {
@@ -571,6 +588,7 @@ pub struct Check {
     label: SharedString,
     checked: bool,
     disabled: bool,
+    focused: bool,
     on_change: Option<ValueHandler<bool>>,
 }
 
@@ -581,6 +599,7 @@ impl Check {
             label: label.into(),
             checked,
             disabled: false,
+            focused: false,
             on_change: None,
         }
     }
@@ -594,13 +613,21 @@ impl Check {
     }
 }
 
+impl Check {
+    /// Draws the keyboard focus ring whatever the keyboard says.
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+}
+
 impl RenderOnce for Check {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let p = look.palette;
         let checked = self.checked;
         let focus = focus_handle(&self.id, window, cx);
-        let ring = !self.disabled && focus_visible(&focus, window);
+        let ring = !self.disabled && (self.focused || focus_visible(&focus, window));
         let key = self.on_change.clone().filter(|_| !self.disabled);
         let box_side = px(14.);
         let box_radius = px(4.);

@@ -1259,11 +1259,11 @@ const EDGE: f32 = 14.;
 const APP_GAP: f32 = 6.;
 
 /// A quiet heading over a part of the sidebar.
-fn section_label(label: &'static str, look: &Look) -> gpui::Div {
+pub(super) fn section_label(label: &'static str, look: &Look) -> gpui::Div {
     div()
-        .text_step(text::CALLOUT)
+        .text_step(text::SUBHEAD)
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(look.palette.text.secondary)
+        .text_color(look.palette.text.tertiary)
         .child(label)
 }
 
@@ -1289,7 +1289,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// A warm count of things waiting for the person.
-fn badge(n: usize, look: &Look) -> gpui::Div {
+pub(super) fn badge(n: usize, look: &Look) -> gpui::Div {
     let p = look.palette;
     div()
         .flex_none()

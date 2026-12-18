@@ -149,6 +149,10 @@ impl RenderOnce for Menu {
                 }
             )
         });
+        let any_icon = self
+            .items
+            .iter()
+            .any(|i| matches!(i, MenuItem::Action { icon: Some(_), .. }));
         let row_radius = radius::inset_radius(radius::PANEL, size::MENU_CHROME);
         let on = p.text.on_accent;
         panel(cx)
@@ -254,8 +258,15 @@ impl RenderOnce for Menu {
                                     },
                                 ))
                             })
-                            .when_some(icon, |el, icon| {
-                                el.child(tint(Icon::new(icon).size(size::ICON).color(icon_fg)))
+                            .when(any_icon, |el| {
+                                el.child(div().size(size::ICON).flex_none().when_some(
+                                    icon,
+                                    |el, icon| {
+                                        el.child(tint(
+                                            Icon::new(icon).size(size::ICON).color(icon_fg),
+                                        ))
+                                    },
+                                ))
                             })
                             .child(div().flex_1().one_line().child(label))
                             .when_some(shortcut, |el, keys| {

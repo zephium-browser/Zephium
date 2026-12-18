@@ -168,10 +168,10 @@ impl Palette {
             link: hex(0x0068da),
             status: Status {
                 positive: hex(0x248a3d),
-                warning: hex(0xc93400),
+                warning: hex(0xb25f00),
                 danger: hex(0xd70015),
                 positive_tint: hexa(0x248a3d, 0.12),
-                warning_tint: hexa(0xc93400, 0.12),
+                warning_tint: hexa(0xb25f00, 0.12),
                 danger_tint: hexa(0xd70015, 0.1),
             },
             shadow: hex(0x000000),
@@ -506,10 +506,27 @@ pub trait ActiveLook {
 
 impl ActiveLook for App {
     fn look(&self) -> Look {
+        if let Some(look) = SCOPED.get() {
+            return look;
+        }
         self.try_global::<Look>()
             .copied()
             .unwrap_or_else(|| Look::new(Appearance::Light))
     }
+}
+
+thread_local! {
+    static SCOPED: std::cell::Cell<Option<Look>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with `look` in place of the active look, for parts drawn in an
+/// appearance other than the window's (a light and a dark copy side by
+/// side). Leaves the app's globals alone.
+pub fn with_look<R>(look: Look, f: impl FnOnce() -> R) -> R {
+    let before = SCOPED.replace(Some(look));
+    let out = f();
+    SCOPED.set(before);
+    out
 }
 
 /// Colours that belong to the platform, not to Zephium.

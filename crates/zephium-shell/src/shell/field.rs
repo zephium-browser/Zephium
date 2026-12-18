@@ -1628,7 +1628,7 @@ fn rest_depth(look: &zephium_ui::Look) -> Vec<gpui::BoxShadow> {
 
 /// A suggestion's mark on a small quiet tile: the site's picture, or a
 /// glyph in the secondary tone.
-fn row_tile(glyph: Glyph, look: &zephium_ui::Look) -> AnyElement {
+pub(super) fn row_tile(glyph: Glyph, look: &zephium_ui::Look) -> AnyElement {
     let p = look.palette;
     let tile = div()
         .flex_none()

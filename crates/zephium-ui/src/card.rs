@@ -393,7 +393,7 @@ impl RenderOnce for Card {
                             el.child(div().pt(space::S4).child(body))
                         })
                         .when_some(self.footer, |el, footer| {
-                            el.child(div().pt(space::S6).child(footer))
+                            el.child(div().pt(space::S6).flex().child(footer))
                         })
                     }),
             )

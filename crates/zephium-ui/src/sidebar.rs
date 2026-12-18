@@ -114,13 +114,9 @@ impl SideRow {
         } else {
             self.glyph.map(|g| g.render(size::ICON, glyph_color))
         };
-        // Selection is a quiet fill that reads on the material and on the
-        // opaque sidebar alike; no raised card inside a list.
-        let fill = if look.is_dark() {
-            gpui::white().opacity(0.1)
-        } else {
-            p.text.primary.opacity(0.075)
-        };
+        // Selection is the inactive selection fill, as in Finder's sidebar;
+        // rows answer the pointer only when pressed.
+        let fill = p.selection.inactive;
         div()
             .id(self.id)
             .role(self.role)
@@ -134,20 +130,17 @@ impl SideRow {
             .h(ROW)
             .pl(space::S8 + self.indent)
             .pr(space::S6)
-            .rounded(radius::CONTROL + px(1.))
+            .rounded(radius::CONTROL)
             .text_step(text::BODY)
             .text_color(p.text.primary)
-            .cursor_pointer()
             .map(|el| {
                 if selected {
-                    el.bg(fill).medium()
+                    el.bg(fill)
                 } else {
-                    let hover = p.control.fill;
                     el.when(strong, |el| el.medium())
-                        .hover(move |s| s.bg(hover).text_color(p.text.primary))
+                        .active(move |s| s.bg(p.control.fill))
                 }
             })
-            .active(move |s| s.bg(p.control.pressed))
             .children(lead)
             .child(match self.editor {
                 Some(editor) => div().flex_1().min_w_0().child(editor),
@@ -199,7 +192,7 @@ pub fn space_title(id: impl Into<ElementId>, name: SharedString, look: &Look) ->
         .flex()
         .items_center()
         .gap(space::S4)
-        .rounded(radius::CONTROL + px(1.))
+        .rounded(radius::CONTROL)
         .cursor_pointer()
         .hover(move |s| s.bg(p.control.fill))
         .child(
@@ -223,8 +216,8 @@ pub fn section_title(title: impl Into<SharedString>, p: &Palette) -> Div {
         .h(size::SIDEBAR_ROW - px(2.))
         .flex()
         .items_center()
-        .text_step(text::CALLOUT)
-        .medium()
+        .text_step(text::SUBHEAD)
+        .semibold()
         .text_color(p.text.tertiary)
         .child(title.into())
 }

@@ -50,6 +50,13 @@ fn main() -> Result<()> {
         }
         zephium_engine::use_rule_helper();
     }
+    #[cfg(feature = "gallery")]
+    if std::env::args_os().any(|a| a == "--gallery") {
+        // Fixed data only: no profile, no pages, no network.
+        let mut args = std::env::args_os().skip_while(|a| a != "--gallery-out");
+        let out = args.nth(1).map(std::path::PathBuf::from);
+        return zephium_shell::gallery::run(out);
+    }
     #[cfg(feature = "measure")]
     println!("MEASURE main");
     anyhow::ensure!(

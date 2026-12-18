@@ -18,6 +18,6 @@ pub mod style;
 pub mod theme;
 
 pub use assets::Assets;
-pub use button::{Button, ButtonKind, ButtonSize, Handler, Keys, ValueHandler};
+pub use button::{Appear, Button, ButtonKind, ButtonSize, Handler, Keys, ValueHandler};
 pub use icon::{Glyph, Icon, IconName};
 pub use look::{ActiveLook, Appearance, Elevation, Look, Palette, Platform, SystemColors};

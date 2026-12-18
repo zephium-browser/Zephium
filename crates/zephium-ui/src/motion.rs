@@ -3,10 +3,11 @@
 //! of this. Springs keep their velocity when retargeted and stop asking for
 //! frames at rest; loaders share one 30 fps clock.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use gpui::{App, Global, Window, WindowId};
+use gpui::{App, EntityId, Window};
 
 /// The pressed fill arriving and leaving on a pointer target.
 pub const PRESS_IN: Duration = Duration::from_millis(60);
@@ -198,32 +199,38 @@ pub const LOADER_FRAME: Duration = Duration::from_millis(33);
 #[derive(Default)]
 struct Leases {
     epoch: Option<Instant>,
-    pending: HashSet<WindowId>,
+    /// Views already promised a redraw on the next tick.
+    pending: HashSet<EntityId>,
 }
 
-impl Global for Leases {}
+thread_local! {
+    // Kept outside the app's globals: a loader's tick must not count as a
+    // change to anything a view reads.
+    static LEASES: RefCell<Leases> = RefCell::default();
+}
 
 /// The loaders' shared clock (after Bezel's `Painter::lease`, MIT,
-/// clearloop). Each loader calls this while it draws; the window is drawn
-/// again a thirtieth of a second later, once however many loaders asked.
-/// Returns where loaders are in their cycle, in seconds, or `None` when they
-/// hold still: motion is reduced or the window is in the background.
+/// clearloop). Each loader calls this while it draws; the view drawing it is
+/// drawn again a thirtieth of a second later, once however many loaders it
+/// holds. Returns where loaders are in their cycle, in seconds, or `None`
+/// when they hold still: motion is reduced or the window is in the
+/// background.
 pub fn lease(window: &mut Window, cx: &mut App) -> Option<f32> {
     if cx.reduce_motion() || !window.is_window_active() {
         return None;
     }
     let now = cx.background_executor().now();
-    let id = window.window_handle().window_id();
-    let leases = cx.default_global::<Leases>();
-    let epoch = *leases.epoch.get_or_insert(now);
-    if leases.pending.insert(id) {
+    let view = window.current_view();
+    let (epoch, fresh) = LEASES.with_borrow_mut(|leases| {
+        let epoch = *leases.epoch.get_or_insert(now);
+        (epoch, leases.pending.insert(view))
+    });
+    if fresh {
         window
             .spawn(cx, async move |cx| {
                 cx.background_executor().timer(LOADER_FRAME).await;
-                let _ = cx.update(|window, cx| {
-                    cx.default_global::<Leases>().pending.remove(&id);
-                    window.refresh();
-                });
+                LEASES.with_borrow_mut(|leases| leases.pending.remove(&view));
+                let _ = cx.update(|_, cx| cx.notify(view));
             })
             .detach();
     }

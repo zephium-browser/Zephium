@@ -527,11 +527,7 @@ fn field_row(
                 .size(px(26.))
                 .flex_none()
                 .rounded(radius::CONTROL + px(1.))
-                .bg(if row.highlighted {
-                    p.surface.content
-                } else {
-                    p.control.fill
-                })
+                .bg(p.control.fill)
                 .border_1()
                 .border_color(p.separator)
                 .flex()

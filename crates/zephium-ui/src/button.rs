@@ -68,6 +68,16 @@ impl ButtonSize {
     }
 }
 
+/// A pointer state drawn whatever the pointer does, so every state can be
+/// seen side by side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appear {
+    #[default]
+    Rest,
+    Hover,
+    Pressed,
+}
+
 /// How a kind of button paints at rest, under the pointer and pressed.
 pub struct Paint {
     pub bg: Hsla,
@@ -135,6 +145,7 @@ pub struct Button {
     disabled: bool,
     focused: bool,
     full_width: bool,
+    appear: Appear,
     on_click: Option<Handler>,
 }
 
@@ -171,6 +182,7 @@ impl Button {
             disabled: false,
             focused: false,
             full_width: false,
+            appear: Appear::Rest,
             on_click: None,
         }
     }
@@ -210,6 +222,11 @@ impl Button {
         self.focused = focused;
         self
     }
+    /// Draws a pointer state as if the pointer were there.
+    pub fn appear(mut self, appear: Appear) -> Self {
+        self.appear = appear;
+        self
+    }
     pub fn full_width(mut self) -> Self {
         self.full_width = true;
         self
@@ -230,10 +247,11 @@ impl RenderOnce for Button {
         let icon_only = self.label.is_none();
         let size = self.size;
         let height = size.height();
-        let bg = if self.selected {
-            p.selection.inactive
-        } else {
-            paint.bg
+        let bg = match self.appear {
+            Appear::Hover => paint.hover,
+            Appear::Pressed => paint.press,
+            Appear::Rest if self.selected => p.selection.inactive,
+            Appear::Rest => paint.bg,
         };
         let name = self.accessible.clone().or(self.label.clone());
 
