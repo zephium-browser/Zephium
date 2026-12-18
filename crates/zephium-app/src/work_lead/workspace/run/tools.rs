@@ -9,6 +9,21 @@ use zephium_core::{
 };
 
 const MAX_SEARCHES: usize = 3;
+const MAX_PAGES_PER_SITE: usize = 3;
+
+/// The same document, whatever the scheme, a leading www, a closing slash
+/// or a fragment say.
+fn same_page(a: &url::Url, b: &url::Url) -> bool {
+    let key = |u: &url::Url| {
+        (
+            u.host_str()
+                .map(|h| h.trim_start_matches("www.").to_owned()),
+            u.path().trim_end_matches('/').to_owned(),
+            u.query().map(str::to_owned),
+        )
+    };
+    key(a) == key(b)
+}
 
 impl<H: Host + Checkpoints> Run<H> {
     pub(super) async fn read(&mut self, mut s: Selection) -> Result<()> {
@@ -340,6 +355,23 @@ impl<H: Host + Checkpoints> Run<H> {
                 require(
                     directed || found.is_some() || (!self.private() && parsed.query().is_none()),
                 )?;
+                // One card per address, and a few per site: the canvas shows
+                // what was read, not every attempt at it.
+                let site = host.trim_start_matches("www.").to_owned();
+                let (mut same_site, mut same) = (0, false);
+                for (_, address) in self.opened_pages().await? {
+                    let Ok(address) = url::Url::parse(&address) else {
+                        continue;
+                    };
+                    if address.host_str().map(|h| h.trim_start_matches("www.")) == Some(&site) {
+                        same_site += 1;
+                        same |= same_page(&address, parsed);
+                    }
+                }
+                if same || same_site >= MAX_PAGES_PER_SITE {
+                    self.log(Activity::Refused);
+                    return Ok(());
+                }
                 let item = self
                     .open(
                         Open::Page {
@@ -525,6 +557,26 @@ impl<H: Host + Checkpoints> Run<H> {
             }
         }
         Ok(())
+    }
+
+    /// The pages this run opened, with their addresses now.
+    async fn opened_pages(&self) -> Result<Vec<(CardId, String)>> {
+        let scope = self.key().scope();
+        let mut pages = Vec::new();
+        for a in &self.state.record {
+            let Activity::Opened(id) = *a else {
+                continue;
+            };
+            let Ok(item) = card(&self.product, scope, id).await else {
+                continue;
+            };
+            if let CardKind::Page(page) = item.kind
+                && let View::Page { url, .. } = self.product.read(scope, Query::Page(page)).await?
+            {
+                pages.push((id, url));
+            }
+        }
+        Ok(pages)
     }
 
     fn private(&self) -> bool {

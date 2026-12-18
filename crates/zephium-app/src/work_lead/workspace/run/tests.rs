@@ -652,3 +652,51 @@ async fn a_page_the_run_opened_reads_after_it_moves_but_a_chosen_card_does_not()
     assert_eq!(run.state.sources[0].changed, now);
     product.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn an_address_opens_once_and_a_site_only_a_few_times() {
+    let (_dir, service, scope, _) = setup().await;
+    let mut run = service
+        .start(
+            scope,
+            Request {
+                words: "Compare cameras".into(),
+                selected: vec![],
+                workspace: false,
+                workflows: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    for url in [
+        "https://example.org/a",
+        "https://www.example.org/a/",
+        "https://example.org/b",
+        "https://example.org/c",
+        "https://example.org/d",
+        "https://example.com/a",
+    ] {
+        run.execute(Tool::WebFetch {
+            url: url.into(),
+            parent: None,
+        })
+        .await
+        .unwrap();
+    }
+    let opened = |run: &Run<Fixture>| {
+        run.state
+            .record
+            .iter()
+            .filter(|a| matches!(a, Activity::Opened(_)))
+            .count()
+    };
+    assert_eq!(opened(&run), 4);
+    let refused = run
+        .state
+        .record
+        .iter()
+        .filter(|a| **a == Activity::Refused)
+        .count();
+    assert_eq!(refused, 2);
+    service.product.close().await.unwrap();
+}
