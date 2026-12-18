@@ -6,4 +6,4 @@ license.workspace = true
 publish = false
 
 [dependencies]
-rstar = "0.12"
+rstar = "0.14"
