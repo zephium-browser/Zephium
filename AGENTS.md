@@ -11,10 +11,12 @@ placeholders, no "polish later".
 
 ## The bar
 
-1. **Apple-level craft, literally.** The reference for feel is Apple's own
-   macOS apps and current SwiftUI: exact type, spacing, corner radii, hairlines,
-   depth, motion and keyboard behaviour. Linear and Raycast are references for
-   density and calm. Beat the references; never copy another product's assets.
+1. **Our own look, at the highest level of craft.** Zephium does not copy
+   Apple's interface or anyone else's. The feel: native material, where a
+   control has the tone of its panel and a thin edge lit from one corner,
+   together with the finish of the best tools. Every size, gap, corner,
+   weight and movement is chosen on purpose and looked at enlarged. Follow
+   `docs/design.md`, and use only the components and tokens of `zephium-ui`.
 2. **No generic AI look.** No purple, violet or indigo gradients, gradient
    avatars or icons, glowing or "living" gradients, sparkle icons for AI, neon,
    glassy glows or emoji as decoration. The agent is shown by what it does, not

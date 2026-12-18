@@ -4,9 +4,11 @@ How Zephium looks, moves and behaves. Every builder reads this before touching
 an interface file. Numbers are measured and dated; change one only with a new
 measurement.
 
-The reference is Apple's own Mac apps: Finder, Notes, Mail, Xcode, Freeform and
-Settings. Linear and Raycast show the feel of a fast tool. None of them is a
-target to copy. The standard is how Zephium feels in daily use.
+> **The look is being redesigned.** The type, geometry, colour, material and
+> icon sections below describe the current build, not where it is going. The
+> principles, motion, interaction, agent-run and checking sections stand.
+
+Zephium has its own look. It does not copy Apple's apps or any other product.
 
 ## Principles
 
@@ -102,9 +104,9 @@ system accent and the high-contrast roles.
 
 ## Icons
 
-One family at 16 pt for interface glyphs, stroke weight matched to `body`
-Regular, aligned to the text's first baseline. On Windows map the same actions
-to Fluent System Icons. No icon carries colour except status.
+Hugeicons, Stroke Rounded, on both systems. One optical size per place, stroke
+weight matched to the text beside it, centred on the text's cap height. No icon
+carries colour except status and brand marks.
 
 ## Motion
 
