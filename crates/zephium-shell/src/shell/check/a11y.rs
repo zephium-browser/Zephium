@@ -129,6 +129,9 @@ fn problems(json: &str) -> Option<Vec<String>> {
 }
 
 pub(super) fn record(picture: &Path, json: Option<&str>) {
+    if std::env::var_os("ZEPHIUM_A11Y_DUMP").is_some() {
+        let _ = std::fs::write(picture.with_extension("tree.json"), json.unwrap_or("none"));
+    }
     if let Some(issues) = json.and_then(problems) {
         let _ = std::fs::write(picture.with_extension("a11y"), issues.join("\n"));
     }
@@ -175,3 +178,4 @@ mod tests {
         assert!(problems("{}").is_none());
     }
 }
+
