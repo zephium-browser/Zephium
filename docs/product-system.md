@@ -25,7 +25,7 @@ implementation; see [CONTRIBUTING](../CONTRIBUTING.md).
 ## Engineering references
 
 - [Architecture](architecture.md): process model, crate ownership and native boundaries.
-- [Frontend](frontend.md): interface structure and component contracts.
+- [Native interface design](design.md) covers interaction and motion.
 - [Work](work.md): execution composition, persistence and the sidebar assistant.
 - [Browser execution](agentic-browsing.md): observation, action and authority.
 - [Security model](security-model.md): security design and review material.
