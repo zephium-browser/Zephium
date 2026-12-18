@@ -198,7 +198,8 @@ pub(super) fn create(
         "SELECT 1 FROM spaces WHERE id=?1 AND removed=0",
         space,
     )?)?;
-    require(day.is_some() || bounded(name, 1024))?;
+    // A workspace may start without a name and take one from its first card.
+    require(day.is_some() || name.is_empty() || bounded(name, 1024))?;
     let id = WorkspaceId::generate();
     db.execute(
         "INSERT INTO workspaces(id,space_id,name,day,created_ms) VALUES(?1,?2,?3,?4,?5)",

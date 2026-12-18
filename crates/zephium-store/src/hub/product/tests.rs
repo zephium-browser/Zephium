@@ -728,6 +728,52 @@ fn stale_drags_conflict_only_on_the_same_card_and_open_is_atomic() {
 }
 
 #[test]
+fn a_workspace_starts_unnamed_and_is_named_once() {
+    let (_dir, mut store, s) = setup();
+    let unnamed = Scope {
+        workspace: apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace,
+        ..s
+    };
+    assert_eq!(
+        snapshot(&store, unnamed, day())
+            .canvas
+            .unwrap()
+            .workspace
+            .name,
+        ""
+    );
+    for blank in ["  ", "\0"] {
+        let rev = revision(&store.db, s.profile).unwrap();
+        assert!(store
+            .apply(s, rev, day(), 900, Intent::CreateWorkspace(blank.into()))
+            .is_err());
+        assert!(store
+            .apply(
+                unnamed,
+                rev,
+                day(),
+                900,
+                Intent::RenameWorkspace(blank.into())
+            )
+            .is_err());
+    }
+    apply(
+        &mut store,
+        unnamed,
+        day(),
+        Intent::RenameWorkspace("Lisbon".into()),
+    );
+    assert_eq!(
+        snapshot(&store, unnamed, day())
+            .canvas
+            .unwrap()
+            .workspace
+            .name,
+        "Lisbon"
+    );
+}
+
+#[test]
 fn window_reopens_in_manual_order_with_the_committed_note_and_camera() {
     let (dir, mut store, mut scope) = setup();
     let first = apply(
