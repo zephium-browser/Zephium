@@ -1,6 +1,8 @@
 //! Zephium 2.0's window: the shell over live pages, using the isolated development profile.
 
 mod host;
+#[cfg(feature = "measure")]
+mod perf;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -78,6 +80,10 @@ fn main() -> Result<()> {
         let (dir, temp) = tokio::task::spawn_blocking(move || -> Result<_> {
             if temporary {
                 let (dir, temp) = ProfileDirectory::throwaway()?;
+                #[cfg(feature = "measure")]
+                if measuring {
+                    return Ok((dir, perf::pair(temp)?));
+                }
                 Ok((dir, Some(temp)))
             } else {
                 Ok((ProfileDirectory::development()?, None))
@@ -200,6 +206,12 @@ impl Session {
             eprintln!("Temporary storage cleanup failed");
         } else if clean && saved && std::env::args_os().any(|a| a == "--check-app") {
             println!("PASS clean quit");
+        } else if clean
+            && saved
+            && cfg!(feature = "measure")
+            && std::env::args_os().any(|a| a == "--measure")
+        {
+            println!("MEASURE clean");
         }
     }
 }
@@ -431,8 +443,13 @@ impl App {
             return;
         }
         let shell = self.shell.downgrade();
+        let interactive = perf::interactive(window);
         self.measure = Some(cx.spawn_in(window, async move |this, cx| {
-            if zephium_shell::measure::run(shell, cx).await.is_err() {
+            if interactive.await.is_err()
+                || (std::env::args_os().any(|a| a == "--measure-idle")
+                    && perf::idle(cx).await.is_err())
+                || zephium_shell::measure::run(shell, cx).await.is_err()
+            {
                 println!("MEASURE failed");
             }
             let _ = this.update(cx, |this, cx| this.close(cx));

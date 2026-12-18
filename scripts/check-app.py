@@ -94,6 +94,21 @@ def memory(process):
     return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(process.pid)])) / 1024
 
 
+def accessibility(picture):
+    try:
+        with picture.with_suffix(".a11y").open("rb") as stream:
+            data = stream.read(1024 * 1024 + 1)
+        if len(data) > 1024 * 1024:
+            return None
+        lines = data.decode("ascii").splitlines()
+    except (OSError, UnicodeError):
+        return None
+    if all(re.fullmatch(r"Unnamed [A-Za-z]+ [a-z]+|No selected tab in [a-z]+|"
+                        r"Duplicate name on [a-z]+ and [a-z]+ under [a-z]+", line) for line in lines):
+        return lines
+    return None
+
+
 def report(out, log, status, samples):
     failures, passes, errors, steps = [], [], [], {}
     elapsed = "missing"
@@ -136,11 +151,16 @@ def report(out, log, status, samples):
         pairs.setdefault(name, {})[theme] = picture.name
     if any(set(pair) != {"light", "dark"} for pair in pairs.values()):
         failures.append("incomplete light and dark pair")
+    audits = {picture.stem: accessibility(picture) for picture in pictures}
+    missing = sum(issues is None for issues in audits.values())
+    total = sum(len(issues) for issues in audits.values() if issues is not None)
+    unavailable = f"{missing} unavailable tree" + ("" if missing == 1 else "s")
     lines = ["# " + ("Failed" if failures else "Passed")]
     lines.extend("- " + name for name in failures[:10])
     if len(failures) > 10:
         lines.append(f"- Plus {len(failures) - 10} more failures")
     lines.extend([f"{len(passes)} passed, {len(failures)} failures, {len(pictures)} pictures",
+                  f"Accessibility (report only) — {total} findings, {unavailable}",
                   "Shell RSS " + ", ".join(f"{s}s {samples[s]:.1f} MiB" if s in samples else f"{s}s missing" for s in (5, 60))
                   + (f", at rest after the agent {samples['rest']:.1f} MiB" if "rest" in samples else ""),
                   f"Address to presented page {elapsed}",
@@ -149,6 +169,11 @@ def report(out, log, status, samples):
     for name, pair in sorted(pairs.items()):
         links = " · ".join(f"[{theme}]({pair[theme]})" for theme in ("light", "dark") if theme in pair)
         lines.append(f"- {name}  {links}")
+        for theme in sorted(pair):
+            issues = audits[f"{name}-{theme}"]
+            count = "tree unavailable" if issues is None else str(len(issues))
+            lines.append(f"  - {theme} accessibility findings — {count}")
+            lines.extend(f"    - {issue}" for issue in issues or ())
     (out / "result.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(out / "result.md")
     return int(bool(failures))
@@ -159,11 +184,16 @@ def main():
     base = Path(common).resolve().parent / ".claude/plans/zephium-2/build/checks"
     out = Path(os.getenv("ZEPHIUM_CHECK_ROOT", base)).resolve() / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out.mkdir(mode=0o700, parents=True)
-    samples = {}
     binary = ROOT / "target/debug" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
+    return run(binary, out)
+
+
+def run(binary, out, sample=None):
+    samples = {}
+    scenes = threading.Event()
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
         threading.Thread(target=site.serve_forever, daemon=True).start()
-        env = dict(os.environ, ZEPHIUM_CHECK_PORT=str(site.server_port), ZEPHIUM_CHECK_OUT=str(out))
+        env = dict(os.environ, GPUI_A11Y_ACTIVE="1", ZEPHIUM_CHECK_PORT=str(site.server_port), ZEPHIUM_CHECK_OUT=str(out))
         local = ("http://127.0.0.1:8787", "http://127.0.0.1:8787/")
         if "ZEPHIUM_MODEL_ORIGIN" in env and env["ZEPHIUM_MODEL_ORIGIN"] not in local:
             raise SystemExit("The agent check requires the local development service")
@@ -182,7 +212,11 @@ def main():
                         line = raw[:512].decode(errors="replace")
                         log.append(line)
                         if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}\n", line):
+                            if line == "PASS journey complete\n":
+                                scenes.clear()
                             print(line.rstrip(), flush=True)
+                        elif line == "MEASURE scenes\n":
+                            scenes.set()
                         elif line == "REST\n":
                             # After the agent runs, once the app is idle again.
                             def rest():
@@ -197,7 +231,15 @@ def main():
             try:
                 for second in (5, 60, 420):
                     try:
-                        app.wait(timeout=max(0, started + second - time.monotonic()))
+                        deadline = started + second
+                        while sample and time.monotonic() < deadline:
+                            try:
+                                app.wait(timeout=0.1)
+                                break
+                            except subprocess.TimeoutExpired:
+                                if scenes.is_set() and app.poll() is None:
+                                    sample(app)
+                        app.wait(timeout=max(0, deadline - time.monotonic()))
                         break
                     except subprocess.TimeoutExpired:
                         if second == 420:

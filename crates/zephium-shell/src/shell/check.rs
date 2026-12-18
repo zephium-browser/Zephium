@@ -1,6 +1,7 @@
 //! A foreground journey through the real window. Only the local pages and
 //! questions with system side effects are supplied by the harness.
 use super::*;
+mod a11y;
 mod look;
 mod work;
 use anyhow::{ensure, Context as _, Result};
@@ -142,7 +143,7 @@ impl<H: Capture> Check<'_, H> {
         // Native surfaces do not appear in the renderer's readback. Paint
         // their current previews in the same slots for just this draw.
         let host = self.host()?;
-        let image = self.cx.update(|w, cx| -> Result<_> {
+        let (image, tree) = self.cx.update(|w, cx| -> Result<_> {
             host.borrow_mut().freeze(frames)?;
             w.refresh();
             w.draw(cx).clear(cx);
@@ -150,13 +151,14 @@ impl<H: Capture> Check<'_, H> {
             let complete = host.borrow_mut().thaw(cx);
             w.refresh();
             ensure!(complete);
-            image
+            Ok((image?, w.debug_a11y_tree_json()))
         })??;
         let path = self.out.join(format!("{file}.png"));
         // Where the system material shows through, the readback is clear;
         // its stand-in is the sidebar colour used without the material.
         let under: gpui::Rgba = self.cx.update(|_, cx| cx.look().palette.chrome)?.into();
         tokio::task::spawn_blocking(move || -> Result<()> {
+            a11y::record(&path, tree.as_deref());
             let mut image = image;
             let (width, height) = image.dimensions();
             ensure!(width > 0 && height > 0);
@@ -717,6 +719,8 @@ pub async fn run<H: Capture>(
         .shell
         .read_with(check.cx, |s, _| s.workspace())?
         .context("no workspace")?;
+    #[cfg(feature = "measure")]
+    println!("MEASURE scenes");
     check.picture("01-start", None).await?;
     // Only the real questions, for work on the agent itself.
     if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some()
