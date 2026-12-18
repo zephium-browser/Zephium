@@ -25,7 +25,10 @@ use zephium_ui::field::{self as ui, measure, FieldRow, RunDetail, TextInput};
 use zephium_ui::list::{InsetGroup, ListRow, Tile};
 use zephium_ui::look::{radius, space, text, with_look, ActiveLook, Look, TextStep};
 use zephium_ui::overlay::{Dialog, DialogAction, Menu, MenuItem, Popover, Tooltip};
-use zephium_ui::sidebar::{app_tile, row_count, section_title, Mark, SideRow};
+use zephium_ui::sidebar::{
+    Band, Foot, Lead, OutlineRow, Pill, Pills, RowKey, Sidebar, SidebarActions, SidebarApp,
+    SidebarModel, WorkspaceRow,
+};
 use zephium_ui::style::TextStyled;
 use zephium_ui::{Appear, Appearance, Button, ButtonKind, ButtonSize, Glyph, IconName, Keys};
 
@@ -39,7 +42,10 @@ enum Section {
     Menus,
     Sheets,
     Notices,
-    Sidebar,
+    /// The sidebar, one group of its states at a time.
+    Sidebar(u8),
+    /// One frame of the sidebar's motion.
+    SidebarMotion,
     Lists,
     Cards,
     FarCards,
@@ -47,6 +53,16 @@ enum Section {
     /// The field, one group of its states at a time.
     Field(u8),
 }
+
+const SIDEBAR_PARTS: [(&str, &str); 4] = [
+    ("Sidebar: a day's work, and a new space", "sidebar-day"),
+    ("Sidebar: forty cards, and one workspace", "sidebar-forty"),
+    (
+        "Sidebar: runs, renaming, a menu, the keyboard",
+        "sidebar-runs",
+    ),
+    ("Sidebar in a short window", "sidebar-short"),
+];
 
 const FIELD_PARTS: [(&str, &str); 6] = [
     ("Field at rest", "field-rest"),
@@ -58,7 +74,7 @@ const FIELD_PARTS: [(&str, &str); 6] = [
 ];
 
 impl Section {
-    const ALL: [Section; 19] = [
+    const ALL: [Section; 22] = [
         Section::Type,
         Section::Colour,
         Section::Buttons,
@@ -67,7 +83,10 @@ impl Section {
         Section::Menus,
         Section::Sheets,
         Section::Notices,
-        Section::Sidebar,
+        Section::Sidebar(0),
+        Section::Sidebar(1),
+        Section::Sidebar(2),
+        Section::Sidebar(3),
         Section::Lists,
         Section::Cards,
         Section::FarCards,
@@ -90,7 +109,8 @@ impl Section {
             Section::Menus => "Menus and help tags",
             Section::Sheets => "Sheets",
             Section::Notices => "Notices and empty states",
-            Section::Sidebar => "Sidebar",
+            Section::Sidebar(n) => SIDEBAR_PARTS[n as usize % SIDEBAR_PARTS.len()].0,
+            Section::SidebarMotion => "Sidebar motion",
             Section::Lists => "Lists",
             Section::Cards => "Cards",
             Section::FarCards => "Cards far away and up close",
@@ -100,7 +120,10 @@ impl Section {
     }
 
     fn has_text_fields(self) -> bool {
-        matches!(self, Section::Inputs | Section::Field(_))
+        matches!(
+            self,
+            Section::Inputs | Section::Field(_) | Section::Sidebar(2)
+        )
     }
 
     fn file(self) -> &'static str {
@@ -113,7 +136,8 @@ impl Section {
             Section::Menus => "menus",
             Section::Sheets => "sheets",
             Section::Notices => "notices",
-            Section::Sidebar => "sidebar",
+            Section::Sidebar(n) => SIDEBAR_PARTS[n as usize % SIDEBAR_PARTS.len()].1,
+            Section::SidebarMotion => "sidebar-motion",
             Section::Lists => "lists",
             Section::Cards => "cards",
             Section::FarCards => "cards-far",
@@ -134,6 +158,7 @@ struct Inputs {
     address: Entity<InputState>,
     sentence: Entity<InputState>,
     steer: Entity<InputState>,
+    rename: Entity<InputState>,
 }
 
 impl Inputs {
@@ -160,6 +185,11 @@ impl Inputs {
             steer: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("Steer now: what should change")
             }),
+            rename: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Name this workspace")
+                    .default_value("Kitchen renovation, sec")
+            }),
         }
     }
 }
@@ -172,6 +202,8 @@ pub struct Gallery {
     only: Option<Section>,
     /// The field at one frame of its motion, for writing motion pictures.
     shot: Option<Shot>,
+    /// The sidebar at one frame of its motion.
+    side_shot: Option<SideShot>,
     drawn: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
@@ -210,6 +242,7 @@ pub fn run(out: Option<PathBuf>) -> Result<()> {
                     inputs: [Inputs::new(window, cx), Inputs::new(window, cx)],
                     only: capture.then_some(Section::Type),
                     shot: None,
+                    side_shot: None,
                     drawn: Rc::default(),
                 });
                 slot.set(Some(gallery.clone()));
@@ -307,7 +340,8 @@ async fn write_all(
         part.save(&file)?;
         println!("{}", file.display());
     }
-    write_motion(handle, gallery, out, cx)
+    write_motion(handle, gallery.clone(), out, cx)?;
+    write_side_motion(handle, gallery, out, cx)
 }
 
 /// When the field is told to open or close, frame by frame at 60 frames a
@@ -490,7 +524,10 @@ impl Render for Gallery {
 impl Gallery {
     fn section(&self, section: Section, cx: &App) -> AnyElement {
         let half = |look: Look, inputs: &Inputs| {
-            let content = build(section, &look, inputs, self.shot, cx);
+            let content = match section {
+                Section::SidebarMotion => side_motion_frame(&look, self.side_shot),
+                _ => build(section, &look, inputs, self.shot, cx),
+            };
             Scoped::new(
                 look,
                 div()
@@ -610,7 +647,8 @@ fn build(
         Section::Menus => menus(look),
         Section::Sheets => sheets(look),
         Section::Notices => notices(look),
-        Section::Sidebar => sidebar(look),
+        Section::Sidebar(n) => sidebar(look, inputs, n),
+        Section::SidebarMotion => side_motion_frame(look, None),
         Section::Lists => lists(look),
         Section::Cards => cards(look),
         Section::FarCards => far_cards(look),
@@ -1202,97 +1240,681 @@ fn notices(look: &Look) -> AnyElement {
         .into_any_element()
 }
 
-fn sidebar(look: &Look) -> AnyElement {
+/// A sidebar's two scroll positions: its workspaces and its outline.
+type Lists = (gpui::ScrollHandle, gpui::ScrollHandle);
+
+thread_local! {
+    /// Each drawn sidebar keeps its scroll positions from frame to frame.
+    static SIDE_LISTS: std::cell::RefCell<std::collections::HashMap<(&'static str, bool), Lists>> =
+        Default::default();
+}
+
+fn side_lists(name: &'static str, look: &Look) -> (gpui::ScrollHandle, gpui::ScrollHandle) {
+    SIDE_LISTS.with_borrow_mut(|l| l.entry((name, look.is_dark())).or_default().clone())
+}
+
+fn side_apps() -> Vec<SidebarApp> {
+    [
+        ("YouTube", Glyph::from(IconName::Youtube)),
+        ("GitHub", IconName::Github.into()),
+        ("Wikipedia", Glyph::letter("Wikipedia")),
+        ("Gmail", IconName::Mail.into()),
+    ]
+    .into_iter()
+    .map(|(name, icon)| SidebarApp {
+        name: name.into(),
+        icon,
+    })
+    .collect()
+}
+
+fn ws(key: u64, name: &str) -> WorkspaceRow {
+    WorkspaceRow {
+        key,
+        name: name.to_owned().into(),
+        today: None,
+        run: None,
+    }
+}
+
+fn today() -> WorkspaceRow {
+    WorkspaceRow {
+        today: Some("18 Dec".into()),
+        ..ws(1, "Today")
+    }
+}
+
+fn card(key: u64, title: &str, kind: &'static str, glyph: Glyph) -> OutlineRow {
+    OutlineRow {
+        key,
+        title: title.to_owned().into(),
+        described: false,
+        kind,
+        lead: Lead::Glyph(glyph),
+        depth: 0,
+        fold: None,
+        run: None,
+        selected: false,
+    }
+}
+
+fn page(key: u64, title: &str, site: &str) -> OutlineRow {
+    card(key, title, "page", Glyph::letter(site))
+}
+
+fn note(key: u64, title: &str) -> OutlineRow {
+    card(key, title, "note", IconName::Note.into())
+}
+
+fn inside(mut row: OutlineRow) -> OutlineRow {
+    row.depth = 1;
+    row
+}
+
+fn folded(mut row: OutlineRow, open: bool, rest: usize) -> OutlineRow {
+    row.fold = Some((open, rest));
+    row
+}
+
+fn agent(key: u64, asked: &str, state: AgentState) -> OutlineRow {
+    OutlineRow {
+        lead: Lead::Run(state),
+        run: Some(state),
+        ..card(key, asked, "agent", IconName::Task.into())
+    }
+}
+
+fn side_model(
+    workspaces: Vec<WorkspaceRow>,
+    current: u64,
+    outline: Vec<OutlineRow>,
+) -> SidebarModel {
+    let cards = outline
+        .iter()
+        .map(|r| match r.fold {
+            Some((false, rest)) => rest + 1,
+            _ => usize::from(r.kind != "agent" && r.kind != "search"),
+        })
+        .sum();
+    SidebarModel {
+        apps: side_apps(),
+        space: "Personal".into(),
+        workspaces,
+        current: Some(current),
+        outline,
+        cards,
+        foot: Foot {
+            needs_you: 0,
+            tasks: 0,
+            tasks_open: false,
+            system_open: false,
+            person: "Crynta Ames".into(),
+        },
+        cursor: None,
+        menu: None,
+        renaming: None,
+    }
+}
+
+/// A day in Today: an agent at work, a search's pages, a note, and things
+/// waiting elsewhere.
+fn side_day() -> SidebarModel {
+    let mut lisbon = ws(2, "Trip to Lisbon");
+    lisbon.run = Some(AgentState::Waiting);
+    let mut video = ws(3, "GPUI video");
+    video.run = Some(AgentState::Working);
+    let mut m = side_model(
+        vec![
+            today(),
+            lisbon,
+            video,
+            ws(4, "Kitchen renovation"),
+            ws(5, "Reading list"),
+        ],
+        1,
+        vec![
+            agent(
+                90,
+                "Compare the three cheapest flights to Lisbon in March",
+                AgentState::Working,
+            ),
+            folded(page(10, "Flights to Lisbon in March", "Google"), true, 3),
+            inside(page(11, "TAP Air Portugal: Lisbon", "TAP")),
+            inside(OutlineRow {
+                selected: true,
+                ..page(12, "Skyscanner: London to Lisbon", "Skyscanner")
+            }),
+            inside(page(13, "Hotels in Alfama", "Booking")),
+            note(20, "Packing list"),
+            folded(page(30, "Restaurants in Alfama", "Time Out"), false, 6),
+            OutlineRow {
+                described: true,
+                ..note(40, "Empty note")
+            },
+        ],
+    );
+    m.foot.needs_you = 2;
+    m.foot.tasks = 5;
+    m
+}
+
+/// A new space: its Today, nothing in it yet.
+fn side_empty() -> SidebarModel {
+    let mut m = side_model(vec![today()], 1, vec![]);
+    m.space = "Making videos".into();
+    m.apps.clear();
+    m
+}
+
+/// One workspace beside Today, named after the page it started from.
+fn side_one() -> SidebarModel {
+    let mut m = side_model(
+        vec![today(), ws(2, "Lisbon - Wikipedia")],
+        2,
+        vec![page(10, "Lisbon - Wikipedia", "Wikipedia")],
+    );
+    m.foot.tasks = 1;
+    m
+}
+
+const FORTY_WORKSPACES: [&str; 13] = [
+    "Trip to Lisbon",
+    "GPUI video",
+    "Kitchen renovation",
+    "Reading list",
+    "Tax return 2026",
+    "Wedding in May",
+    "Zephium launch",
+    "Research for the GPUI video: rendering, memory and the feel of a fast interface",
+    "Running shoes",
+    "Japanese lessons",
+    "Garden",
+    "Podcast guests",
+    "New laptop",
+];
+
+/// Forty cards in five groups under a long name, in a space of fourteen
+/// workspaces: the list holds its room and the outline reads as five lines.
+fn side_forty() -> SidebarModel {
+    let mut list = vec![today()];
+    list.extend(
+        FORTY_WORKSPACES
+            .iter()
+            .enumerate()
+            .map(|(i, n)| ws(2 + i as u64, n)),
+    );
+    list[3].run = Some(AgentState::Failed);
+    let outline = vec![
+        folded(note(100, "Frame timing on GPUI"), false, 8),
+        folded(note(200, "Thumbnail ideas"), false, 10),
+        folded(
+            OutlineRow {
+                selected: true,
+                ..note(300, "Script, second pass")
+            },
+            false,
+            5,
+        ),
+        folded(
+            page(400, "Memory at rest: what an idle browser keeps", "Apple"),
+            false,
+            5,
+        ),
+        folded(note(500, "Music, sponsors and chapters"), false, 7),
+    ];
+    let mut m = side_model(list, 9, outline);
+    m.cards = 40;
+    m.foot.needs_you = 1;
+    m.foot.tasks = 3;
+    m
+}
+
+/// Every state a run can be in, a workspace being renamed, and the keyboard
+/// on the run that waits.
+fn side_runs() -> SidebarModel {
+    let mut m = side_model(
+        vec![
+            today(),
+            ws(2, "Trip to Lisbon"),
+            ws(3, "Kitchen renovation"),
+        ],
+        2,
+        vec![
+            agent(1, "Find flights to Lisbon under €200", AgentState::Starting),
+            agent(
+                2,
+                "Compare the three cheapest hotels in Alfama",
+                AgentState::Working,
+            ),
+            agent(3, "Send the itinerary to Anna", AgentState::Waiting),
+            agent(4, "Book a table for Friday", AgentState::Stopping),
+            agent(5, "Check the museum hours", AgentState::Stopped),
+            agent(6, "Buy the train tickets to Sintra", AgentState::Failed),
+            agent(7, "Summarise the travel insurance", AgentState::Done),
+        ],
+    );
+    m.cursor = Some(RowKey::Item(3));
+    m.renaming = Some(RowKey::Workspace(3));
+    m.foot.needs_you = 2;
+    m
+}
+
+fn reveal_current(m: &SidebarModel, list: &gpui::ScrollHandle, height: f32) {
+    let shown = f32::from(Sidebar::workspaces_height(m.workspaces.len(), px(height)));
+    if let Some(y) = m.current.and_then(|c| m.row_y(RowKey::Workspace(c))) {
+        Sidebar::reveal(list, y, shown);
+    }
+}
+
+/// The pills where they rest: on the workspace you are in and the card selected.
+fn side_pills(m: &SidebarModel) -> Pills {
+    Pills {
+        workspace: m.current.and_then(|c| m.row_y(RowKey::Workspace(c))),
+        card: m.selected().and_then(|c| m.row_y(RowKey::Item(c))),
+    }
+}
+
+/// A sidebar as the window draws it, with a strip of canvas beside it.
+/// How a sidebar is framed for a picture.
+struct Framing {
+    pills: Pills,
+    height: f32,
+    /// How far it is shown, 0 hidden to 1.
+    shown: f32,
+    editor: Option<AnyElement>,
+    over: Option<AnyElement>,
+    /// Canvas shown beside it.
+    strip: f32,
+}
+
+impl Framing {
+    fn new(pills: Pills, height: f32) -> Self {
+        Self {
+            pills,
+            height,
+            shown: 1.,
+            editor: None,
+            over: None,
+            strip: 0.,
+        }
+    }
+}
+
+fn side_frame(name: &'static str, look: &Look, model: SidebarModel, f: Framing) -> gpui::Div {
+    let Framing {
+        pills,
+        height,
+        shown,
+        editor,
+        over,
+        strip,
+    } = f;
     let p = look.palette;
-    let rows = div()
-        .w(px(240.))
-        .p(px(6.))
-        .rounded(radius::PANEL)
-        .bg(p.surface.chrome)
+    let (ws, outline) = side_lists(name, look);
+    let w = super::SIDEBAR;
+    div()
+        .relative()
+        .w(px(w + strip))
+        .h(px(height))
         .flex()
-        .flex_col()
-        .child(section_title("Workspaces", &p))
+        .rounded(radius::WINDOW)
+        .border_1()
+        .border_color(p.separator)
+        .overflow_hidden()
+        .bg(p.surface.canvas)
         .child(
-            SideRow::new("r1", "Trip to Lisbon")
-                .glyph(IconName::Cards)
-                .mark(Mark::Selected)
-                .build(look),
+            div()
+                .relative()
+                .flex_none()
+                .h_full()
+                .w(px(w * shown))
+                .overflow_hidden()
+                .bg(p.surface.chrome)
+                .child(
+                    // It slides out with its edge, as the app's does.
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(-w * (1. - shown)))
+                        .child(
+                            Sidebar::new(model, SidebarActions::default())
+                                .pills(pills)
+                                .editor(editor)
+                                .lists(ws, outline)
+                                .size(px(w), px(height))
+                                .band(Band::Still, px(38.)),
+                        ),
+                ),
         )
         .child(
-            SideRow::new("r2", "Kitchen renovation")
-                .glyph(IconName::Cards)
-                .mark(Mark::Here)
-                .build(look)
-                .child(row_count(12, &p)),
+            div()
+                .flex_1()
+                .h_full()
+                .when(shown > 0.01, |el| el.border_l_1().border_color(p.separator)),
         )
-        .child(
-            SideRow::new("r3", "Reading list")
-                .glyph(Glyph::letter("Reading"))
-                .build(look)
-                .child(super::side::badge(3, look)),
-        )
-        .child(
-            SideRow::new("r4", "A workspace whose name is too long for the row")
-                .glyph(IconName::Cards)
-                .build(look),
-        )
-        .child(SideRow::new("r5", "Research").fold(true).build(look))
-        .child(
-            SideRow::new("r6", "Compare the flights")
-                .glyph(IconName::Task)
-                .indent(px(16.))
-                .build(look)
-                .child(StateMark::new(AgentState::Working)),
-        )
-        .child(
-            SideRow::new("r7", "Book the hotel")
-                .glyph(IconName::Task)
-                .indent(px(16.))
-                .build(look)
-                .child(StateMark::new(AgentState::Waiting)),
-        )
-        .child(
-            SideRow::new("r8", "Find a restaurant")
-                .glyph(IconName::Task)
-                .indent(px(16.))
-                .build(look)
-                .child(StateMark::new(AgentState::Failed)),
-        )
-        .child(SideRow::new("r9", "Archive").fold(false).build(look));
-    let apps = div()
-        .flex()
-        .gap(space::S6)
-        .child(app_tile("a1", "Mail".into(), IconName::Mail.into(), look))
-        .child(app_tile(
-            "a2",
-            "Calendar".into(),
-            IconName::Calendar.into(),
-            look,
-        ))
-        .child(app_tile("a3", "Figma".into(), IconName::Figma.into(), look))
-        .child(app_tile("a4", "Notes".into(), Glyph::letter("Notes"), look));
-    row()
-        .gap(space::S24)
-        .child(state(
-            "Rows: selected, here, count, badge, long, folds, runs",
-            look,
-            rows,
-        ))
-        .child(
-            column()
-                .child(state("Apps", look, apps))
+        .children(over)
+}
+
+const SIDE_H: f32 = 620.;
+
+fn sidebar(look: &Look, inputs: &Inputs, part: u8) -> AnyElement {
+    let framed = |name: &'static str, m: SidebarModel, h: f32| {
+        let pills = side_pills(&m);
+        side_frame(name, look, m, Framing::new(pills, h))
+    };
+    match part {
+        0 => row()
+            .gap(space::S24)
+            .child(state(
+                "Today: a run, an open group, a card chosen",
+                look,
+                framed("day", side_day(), SIDE_H),
+            ))
+            .child(state(
+                "A new space, nothing in it yet",
+                look,
+                framed("empty", side_empty(), SIDE_H),
+            ))
+            .into_any_element(),
+        1 => {
+            let m = side_forty();
+            let (ws, _) = side_lists("forty", look);
+            // Scrolled to the workspace you are in, as the app keeps it.
+            reveal_current(&m, &ws, SIDE_H);
+            row()
+                .gap(space::S24)
                 .child(state(
-                    "Shell heading",
+                    "Fourteen workspaces, forty cards",
                     look,
-                    super::side::section_label("Today", look),
+                    framed("forty", m, SIDE_H),
                 ))
                 .child(state(
-                    "Space switcher",
+                    "One workspace, named by its page",
                     look,
-                    zephium_ui::sidebar::space_title("space", "Personal".into(), look),
-                )),
+                    framed("one", side_one(), SIDE_H),
+                ))
+                .into_any_element()
+        }
+        2 => {
+            let m = side_runs();
+            let editor = Some(
+                gpui_component::input::Input::new(&inputs.rename)
+                    .appearance(false)
+                    .px_0()
+                    .py_0()
+                    .h(text::BODY.line)
+                    .text_size(text::BODY.size)
+                    .aria_label("Workspace name")
+                    .into_any_element(),
+            );
+            let pills = side_pills(&m);
+            let runs = side_frame(
+                "runs",
+                look,
+                m,
+                Framing {
+                    editor,
+                    ..Framing::new(pills, SIDE_H)
+                },
+            );
+            let mut menu_model = side_day();
+            menu_model.menu = Some(RowKey::Item(20));
+            let pills = side_pills(&menu_model);
+            let y = 220.;
+            let menu = Menu::new(
+                "side-menu",
+                "Packing list",
+                vec![
+                    MenuItem::action("Open").icon(IconName::Maximize),
+                    MenuItem::action("Show on canvas").icon(IconName::Canvas),
+                    MenuItem::header("Move to"),
+                    MenuItem::action("Trip to Lisbon").highlighted(),
+                    MenuItem::action("GPUI video"),
+                    MenuItem::action("Kitchen renovation"),
+                    MenuItem::action("New workspace").icon(IconName::Plus),
+                    MenuItem::Separator,
+                    MenuItem::action("Remove")
+                        .icon(IconName::Delete)
+                        .shortcut("⌘⌫"),
+                ],
+            )
+            .width(px(200.));
+            let over = div()
+                .absolute()
+                .left(px(36.))
+                .top(px(y))
+                .child(menu)
+                .into_any_element();
+            row()
+                .gap(space::S24)
+                .child(state("Each run state, keyboard, renaming", look, runs))
+                .child(state(
+                    "A card's menu",
+                    look,
+                    side_frame(
+                        "menu",
+                        look,
+                        menu_model,
+                        Framing {
+                            over: Some(over),
+                            ..Framing::new(pills, SIDE_H)
+                        },
+                    ),
+                ))
+                .into_any_element()
+        }
+        _ => {
+            let m = side_forty();
+            reveal_current(&m, &side_lists("short", look).0, 560.);
+            reveal_current(&m, &side_lists("short-mid", look).0, 560.);
+            let (_, outline) = side_lists("short-mid", look);
+            outline.set_offset(gpui::point(px(0.), px(-84.)));
+            // The first group open, so the outline runs past both edges.
+            let mut open = m.clone();
+            open.outline[0].fold = Some((true, 8));
+            for (i, t) in [
+                "Metal command buffers",
+                "Why text shaping is cached",
+                "Damage regions",
+                "Retina scale factors",
+                "Glyph atlas sizes",
+                "Questions for the interview",
+                "Frame drops on open",
+                "Scene graph versus immediate mode",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                open.outline.insert(1 + i, inside(note(101 + i as u64, t)));
+            }
+            row()
+                .gap(space::S24)
+                .child(state(
+                    "560 tall: each list keeps room",
+                    look,
+                    framed("short", m.clone(), 560.),
+                ))
+                .child(state(
+                    "Scrolled: both edges fade",
+                    look,
+                    framed("short-mid", open, 560.),
+                ))
+                .into_any_element()
+        }
+    }
+}
+
+/// The sidebar at one frame of its motion.
+#[derive(Clone, Copy)]
+struct SideShot {
+    pills: Pills,
+    shown: f32,
+    height: f32,
+    strip: f32,
+}
+
+thread_local! {
+    /// Where the light sidebar of a motion frame was drawn, to crop to it.
+    static SIDE_SPOT: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
+}
+
+fn side_motion_frame(look: &Look, shot: Option<SideShot>) -> AnyElement {
+    let shot = shot.unwrap_or(SideShot {
+        pills: Pills::default(),
+        shown: 1.,
+        height: 260.,
+        strip: 0.,
+    });
+    let mut m = side_day();
+    m.apps.clear();
+    let light = !look.is_dark();
+    side_frame(
+        "motion",
+        look,
+        m,
+        Framing {
+            shown: shot.shown,
+            strip: shot.strip,
+            ..Framing::new(shot.pills, shot.height)
+        },
+    )
+    .child(
+        canvas(
+            move |b, _, _| {
+                if light {
+                    SIDE_SPOT.set(Some(b));
+                }
+            },
+            |_, _, _, _| {},
         )
-        .into_any_element()
+        .absolute()
+        .inset_0(),
+    )
+    .into_any_element()
+}
+
+/// The sidebar's motion plans: what changes at which frame.
+enum SidePlan {
+    /// Pointer (true) or keyboard choices of a workspace row, by index.
+    Select(&'static [(usize, usize, bool)]),
+    /// Hide (false) or show the sidebar at these frames.
+    Pane(&'static [(usize, bool)]),
+}
+
+const SIDE_PLANS: [(&str, SidePlan); 4] = [
+    (
+        "sidebar-select",
+        SidePlan::Select(&[(0, 0, true), (1, 3, true)]),
+    ),
+    (
+        "sidebar-select-reversed",
+        SidePlan::Select(&[(0, 0, true), (1, 4, true), (6, 1, true)]),
+    ),
+    (
+        "sidebar-keyboard",
+        SidePlan::Select(&[(0, 0, false), (2, 1, false), (4, 2, false), (6, 3, false)]),
+    ),
+    (
+        "sidebar-hide-show",
+        SidePlan::Pane(&[(0, false), (7, true)]),
+    ),
+];
+
+/// Frame by frame at 60 a second, the same springs the app runs.
+fn write_side_motion(
+    handle: gpui::AnyWindowHandle,
+    gallery: Entity<Gallery>,
+    out: &std::path::Path,
+    cx: &mut gpui::AsyncApp,
+) -> Result<()> {
+    let tick = Duration::from_micros(16_667);
+    let start = std::time::Instant::now();
+    for (n, (name, plan)) in SIDE_PLANS.iter().enumerate() {
+        let dir = out.join(format!("motion-{name}"));
+        std::fs::create_dir_all(&dir)?;
+        let mut pill = Pill::default();
+        let mut pane = zephium_ui::motion::Spring::new(1.);
+        let mut frames = Vec::new();
+        let last = match plan {
+            SidePlan::Select(a) => a.iter().map(|a| a.0).max(),
+            SidePlan::Pane(a) => a.iter().map(|a| a.0).max(),
+        }
+        .unwrap_or(0);
+        for frame in 0..48 {
+            let now = start + tick * (n * 100 + frame) as u32;
+            match plan {
+                SidePlan::Select(aims) => {
+                    for &(at, row, pointer) in *aims {
+                        if at == frame {
+                            let key = RowKey::Workspace(row as u64 + 1);
+                            pill.aim(Some(key), Some(row as f32 * 28.), pointer, false);
+                        }
+                    }
+                }
+                SidePlan::Pane(aims) => {
+                    for &(at, show) in *aims {
+                        if at == frame {
+                            pane.set(if show { 1. } else { 0. }, false);
+                        }
+                    }
+                }
+            }
+            let moving = pill.step(now) | pane.step(now);
+            let pane_plan = matches!(plan, SidePlan::Pane(_));
+            let shot = SideShot {
+                pills: Pills {
+                    workspace: pill.y().or(Some(0.)),
+                    card: None,
+                },
+                shown: pane.value().clamp(0., 1.),
+                height: if pane_plan { 340. } else { 260. },
+                strip: if pane_plan { 200. } else { 0. },
+            };
+            handle.update(cx, |_, window, cx| {
+                gallery.update(cx, |g, cx| {
+                    g.only = Some(Section::SidebarMotion);
+                    g.side_shot = Some(shot);
+                    SIDE_SPOT.set(None);
+                    cx.notify();
+                });
+                window.refresh();
+            })?;
+            let image = capture(handle, cx)?;
+            let bounds = SIDE_SPOT
+                .get()
+                .ok_or_else(|| anyhow::anyhow!("sidebar motion not drawn"))?;
+            let scale = image.width() as f32
+                / f32::from(handle.update(cx, |_, w, _| w.viewport_size().width)?);
+            let crop = |v: Pixels| (f32::from(v) * scale).round().max(0.) as u32;
+            let (x, y) = (crop(bounds.origin.x), crop(bounds.origin.y));
+            let w = crop(bounds.size.width).min(image.width().saturating_sub(x));
+            let h = crop(bounds.size.height).min(image.height().saturating_sub(y));
+            let mut part = image::imageops::crop_imm(&image, x, y, w, h).to_image();
+            for px in part.pixels_mut() {
+                px[3] = 255;
+            }
+            part.save(dir.join(format!("{frame:02}.png")))?;
+            frames.push(part);
+            if !moving && frame > last + 1 {
+                break;
+            }
+        }
+        let sheet = contact_sheet(&frames, 6);
+        let file = out.join(format!(
+            "{:02}-motion-{name}.png",
+            Section::ALL.len() + PLANS.len() + n + 1
+        ));
+        sheet.save(&file)?;
+        println!("{}", file.display());
+    }
+    handle.update(cx, |_, _, cx| {
+        gallery.update(cx, |g, cx| {
+            g.side_shot = None;
+            cx.notify();
+        })
+    })?;
+    Ok(())
 }
 
 fn lists(look: &Look) -> AnyElement {

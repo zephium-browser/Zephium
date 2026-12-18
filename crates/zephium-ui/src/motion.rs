@@ -19,6 +19,8 @@ pub const MENU_IN: Duration = Duration::from_millis(140);
 pub const MENU_OUT: Duration = Duration::from_millis(100);
 /// A disclosure's height, reversible from where it is drawn.
 pub const REVEAL: Duration = Duration::from_millis(140);
+/// How long the pointer rests on a workspace before its quick look opens.
+pub const PEEK_DELAY: Duration = Duration::from_millis(500);
 
 /// Stiffness and damping of a spring with unit mass.
 #[derive(Clone, Copy, Debug, PartialEq)]

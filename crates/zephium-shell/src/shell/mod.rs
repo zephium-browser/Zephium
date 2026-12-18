@@ -430,7 +430,7 @@ impl Shell {
             },
         ));
         let field = FieldState::new(window, cx, &mut subs);
-        let side = SideState::new();
+        let side = SideState::new(cx.focus_handle());
         let empty = snap.canvas.as_ref().is_none_or(|c| c.cards.is_empty());
         let mut shell = Self {
             connected: Default::default(),
@@ -1284,23 +1284,9 @@ impl Shell {
         self.focus_canvas(window, cx);
     }
 
+    /// A new workspace, unnamed until the person names it or its first card does.
     fn create_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let names: Vec<String> = self
-            .snap
-            .active
-            .iter()
-            .map(|w| w.title().to_owned())
-            .collect();
-        let name = (1..)
-            .map(|n| {
-                if n == 1 {
-                    "New workspace".to_string()
-                } else {
-                    format!("New workspace {n}")
-                }
-            })
-            .find(|n| !names.contains(n))
-            .unwrap_or_default();
+        let name = String::new();
         self.leave_workspace(window, cx);
         if self.store.product().is_some() {
             self.enqueue(
@@ -1657,6 +1643,9 @@ impl Shell {
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.undo_in_sidebar(window, cx) {
+            return;
+        }
         if self.pages.borrow_mut().undo(false) {
             return;
         }
@@ -2009,6 +1998,10 @@ impl Shell {
         }
         if self.side.renaming.is_some() {
             self.side.renaming = None;
+            return;
+        }
+        if self.side.focus.is_focused(window) {
+            self.return_focus(window, cx);
             return;
         }
         if self.place != Place::Canvas {

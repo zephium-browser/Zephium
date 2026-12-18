@@ -933,6 +933,21 @@ impl Worker {
                 })
             }
             Intent::RenameWorkspace(s) => p::Intent::RenameWorkspace(s),
+            Intent::RemoveWorkspace(_) => p::Intent::RemoveWorkspace,
+            Intent::UndoRemoveWorkspace(_) => p::Intent::UndoRemoveWorkspace,
+            Intent::Move { cards, to } => p::Intent::Move {
+                cards: cards
+                    .into_iter()
+                    .map(|id| k.get(id))
+                    .collect::<Result<_>>()?,
+                to: match to {
+                    crate::model::MoveTo::Workspace(w) => p::Destination::Existing(k.get(w)?),
+                    crate::model::MoveTo::New(name) => p::Destination::New {
+                        space: self.sidebar,
+                        name,
+                    },
+                },
+            },
             Intent::Camera(Camera { x, y, zoom_milli }) => {
                 p::Intent::Camera(p::Camera { x, y, zoom_milli })
             }
@@ -1001,6 +1016,12 @@ impl Worker {
                 Job::Edit(Intent::CreateWorkspace(_) | Intent::Reorder { .. })
             ) {
                 scope.space = self.sidebar;
+            } else if let Job::Edit(Intent::RemoveWorkspace(w) | Intent::UndoRemoveWorkspace(w)) =
+                &job
+            {
+                // Any workspace in the sidebar's space, not only the open one.
+                scope.space = self.sidebar;
+                scope.workspace = Some(self.keys.get(*w)?);
             } else if target != state.scope {
                 return Err(Error::Conflict);
             }
@@ -1008,6 +1029,15 @@ impl Worker {
         };
         let switch = matches!(job, Job::Edit(Intent::Today | Intent::CreateWorkspace(_)));
         let reorder = matches!(job, Job::Edit(Intent::Reorder { .. }));
+        let menu = reorder
+            || matches!(
+                job,
+                Job::Edit(
+                    Intent::RemoveWorkspace(_)
+                        | Intent::UndoRemoveWorkspace(_)
+                        | Intent::Move { .. }
+                )
+            );
         if switch || reorder {
             scope.workspace = None
         }
@@ -1030,7 +1060,7 @@ impl Worker {
             }
         });
         self.patch(state, op).await?;
-        if reorder {
+        if menu {
             self.menu(state).await?
         }
         Ok(card)

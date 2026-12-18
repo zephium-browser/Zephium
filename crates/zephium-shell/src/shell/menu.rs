@@ -1,12 +1,11 @@
 //! The shell's menus: one open at a time, drawn in the interface's own
 //! panel, walked with the arrow keys and closed by Escape or a click outside.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
     anchored, deferred, div, point, px, size, Anchor, AnyElement, Bounds, Context,
-    InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled, Window,
+    InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Window,
 };
 use zephium_ui::look::size;
 use zephium_ui::overlay::{Menu, MenuItem};
@@ -92,17 +91,6 @@ pub(super) struct OpenMenu {
     entries: Vec<Entry>,
     highlight: Option<usize>,
     width: f32,
-}
-
-/// Remembers where a control was last drawn, so a menu can hang from it.
-pub(super) type Spot = Rc<Cell<Option<Bounds<Pixels>>>>;
-
-/// Records the bounds of the element it is put in, every frame.
-pub(super) fn spot(slot: &Spot) -> impl IntoElement {
-    let slot = slot.clone();
-    gpui::canvas(|_, _, _| (), move |b, _, _, _| slot.set(Some(b)))
-        .absolute()
-        .inset_0()
 }
 
 impl Shell {

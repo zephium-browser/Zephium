@@ -140,6 +140,35 @@ impl Shell {
     }
 
     /// How many tasks there are, for the sidebar.
+    /// The most pressing state of what runs in each workspace: waiting for
+    /// the person first, then failed, then working.
+    pub(super) fn workspace_runs(
+        &self,
+    ) -> std::collections::HashMap<WorkspaceId, zephium_ui::activity::AgentState> {
+        use zephium_ui::activity::AgentState;
+        let rank = |s: AgentState| match s {
+            AgentState::Waiting => 3,
+            AgentState::Failed => 2,
+            _ => 1,
+        };
+        let mut runs = std::collections::HashMap::new();
+        for t in &self.places.tasks.tasks {
+            let state = match t.state {
+                TaskState::Running => AgentState::Working,
+                TaskState::Waiting => AgentState::Waiting,
+                TaskState::Failed => AgentState::Failed,
+                TaskState::Done => continue,
+            };
+            if let Some((w, _)) = &t.workspace {
+                let slot = runs.entry(*w).or_insert(state);
+                if rank(state) > rank(*slot) {
+                    *slot = state;
+                }
+            }
+        }
+        runs
+    }
+
     pub(super) fn task_count(&self) -> usize {
         self.places.tasks.tasks.len()
     }
@@ -601,7 +630,12 @@ impl Shell {
                                     .border_color(p.accent)
                                     .flex()
                                     .items_center()
-                                    .child(Input::new(&input).appearance(false).text_size(px(14.))),
+                                    .child(
+                                        Input::new(&input)
+                                            .appearance(false)
+                                            .text_size(px(14.))
+                                            .aria_label("Correct what Zephium knows"),
+                                    ),
                             )
                             .child(
                                 div()

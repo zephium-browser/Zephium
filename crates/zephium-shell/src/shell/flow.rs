@@ -1535,7 +1535,12 @@ impl Shell {
             let sentence: AnyElement = match &editing {
                 Some((e, state)) if *e == i => div()
                     .flex_1()
-                    .child(Input::new(state).appearance(false).text_size(px(13.)))
+                    .child(
+                        Input::new(state)
+                            .appearance(false)
+                            .text_size(px(13.))
+                            .aria_label("Step"),
+                    )
                     .into_any_element(),
                 _ => div()
                     .id(("step-text", i))
