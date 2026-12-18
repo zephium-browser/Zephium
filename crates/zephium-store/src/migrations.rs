@@ -268,10 +268,14 @@ fn expected_prefix(
     }
     *previous = version;
     let manifest = schema_manifest(reference)?;
-    cache
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert((family, version), manifest.clone());
+    // Only the newest schema is asked for again. The steps of a fresh
+    // migration would otherwise stay in memory for the life of the process.
+    if migrations.last().is_some_and(|m| m.version == version) {
+        cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert((family, version), manifest.clone());
+    }
     Ok(manifest)
 }
 
