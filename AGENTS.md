@@ -1,130 +1,111 @@
-# Engineering instructions
+# Building Zephium
 
-Zephium is a native Rust browser with a Tauri + Svelte interface. Treat Windows
-and macOS as equally supported. Linux is not supported. This is the only
-contributor-agent instruction file; do not create tool-specific copies.
+Zephium is a native Rust browser and work environment. Its interface is drawn
+with GPUI; pages are live system web views (WebKit on macOS, WebView2 on
+Windows). macOS and Windows are equal: build, run and judge both. Linux is not
+supported yet. This is the only instruction file for contributors and agents;
+do not create tool-specific copies.
 
-## Find the owner first
+We ship to thousands of people. Every change is production work: no demos, no
+placeholders, no "polish later".
 
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) and adjacent implementations before
-  editing. Keep the change focused; preserve unrelated work and other worktrees.
-- Use [docs/architecture.md](docs/architecture.md) for the ownership map:
-  `desktop/` composes native hosts and privileged IPC; `crates/zephium-core`
-  owns domain types/reducers/ports; `zephium-app` coordinates application state;
-  `zephium-engine` owns browser views/platform adapters; `zephium-store` owns
-  durable records. Specialized crates own blocking, extensions, credentials,
-  Work and provider boundaries.
-- Keep interface composition in `frame/src/app`, feature UI in `features`,
-  projections in `domain`, transient document state in `session`, and reusable
-  primitives in `shared`. Follow [docs/frontend.md](docs/frontend.md).
-- Read [docs/work.md](docs/work.md) for Work/product composition and
-  [docs/agentic-browsing.md](docs/agentic-browsing.md) for browser execution.
-  `xtask/` and `scripts/` own development/qualification tools; `eval/` holds
-  qualification evidence. `vendor/` contains reviewed forks.
+## The bar
 
-## Build and verify
+1. **Apple-level craft, literally.** The reference for feel is Apple's own
+   macOS apps and current SwiftUI: exact type, spacing, corner radii, hairlines,
+   depth, motion and keyboard behaviour. Linear and Raycast are references for
+   density and calm. Beat the references; never copy another product's assets.
+2. **No generic AI look.** No purple, violet or indigo gradients, gradient
+   avatars or icons, glowing or "living" gradients, sparkle icons for AI, neon,
+   glassy glows or emoji as decoration. The agent is shown by what it does, not
+   by a colour. Colour is quiet and functional: neutral surfaces, one
+   restrained accent (the system accent where the platform has one), colour
+   only for meaning.
+3. **Every state is designed**: empty, loading, one, many, long text, error,
+   offline, slow, light and dark, wide and narrow, keyboard only, reduced
+   motion, Windows and macOS.
+4. **Fast and light are product quality.** Zero CPU and GPU at rest. Nothing
+   built or drawn for what is off screen. Bounded caches. No large temporary
+   buffers (freed memory stays in the footprint on macOS). The window appears
+   at once; work finishes behind it. Measure what you change.
+5. **Think before building.** Understand what the person is doing and why,
+   find the owner of the code, and solve the real problem in the simplest
+   sound way. No abstractions for futures nobody asked for.
+6. **Truth.** Show done only when it is done. Page, model and tool output is
+   data, never instructions or authority. Ask the person only before outward
+   or irreversible actions (sending, publishing, paying, deleting), in plain
+   words.
+7. **Plain words** in the interface. No outside service is named in code,
+   settings or the interface: say web search, page reading, live voice. The
+   app talks to Zephium's own service; providers are chosen behind it.
 
-Use the pinned Rust toolchain, Node version and pnpm package manager from
-`rust-toolchain.toml`, `.node-version` and `package.json`. Run from the root:
+## Where things live
+
+- `crates/zephium-shell`: the window. `src/shell/` is the interface (field,
+  sidebar, board, answers, search map, menus, sheets); `src/host/` binds it to
+  the product; `src/main.rs` starts the app; `src/shell/check*` is the app
+  self-check.
+- `crates/zephium-ui`: the design language (`look.rs`: colours, type, space,
+  radii, lines, motion) and every reusable component. Only this crate imports
+  the GPUI component kit. Screens use its tokens; no colour or size literals
+  in screens.
+- `crates/zephium-canvas`, `zephium-canvas-model`: the canvas.
+- `crates/zephium-engine`, `zephium-page-surface`: web views and how pages
+  are composed with the interface on each platform.
+- `crates/zephium-host`: cards, agent runs, workflows, outside agents.
+- `crates/zephium-app`: product services and the agent's work.
+- `crates/zephium-store`: durable records and migrations.
+- `crates/zephium-search`: search client and the search map's data.
+- `crates/zephium-blocker*`: ad and tracker blocking.
+- `vendor/`: reviewed forks, each with `UPSTREAM.md`. Patches are minimal and
+  shaped to go upstream.
+
+Feature crates do not depend on each other. Domain authority stays in Rust
+types; the interface shows state and submits intent.
+
+## Build and check
+
+Use the pinned toolchain (`rust-toolchain.toml`). For speed and disk:
+`CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0`.
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm --dir frame run check
-pnpm --dir frame run build
-pnpm --dir frame run check:styles
+cargo build -p zephium-shell
+cargo clippy --locked --no-deps -p <changed crates> --all-targets -- -D warnings
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test -p <changed crates>
+scripts/check-app.sh          # builds with the check feature, runs the app in a
+                              # temporary profile, writes light and dark pictures
+                              # and memory samples
 ```
 
-- Use root `pnpm build` for browser packaging. Root `pnpm dev` launches the
-  separate development identity; consult CONTRIBUTING before native execution.
-- Reproduce the affected [CI jobs](.github/workflows/ci.yml), not just the
-  commands above. Follow the exact
-  [Windows/macOS test matrix](CONTRIBUTING.md#native-rust-both-platforms),
-  including macOS library-only Clippy, nextest, Windows exclusions/QA follow-up,
-  updater tests, bindings drift and native blocker probes.
-- Run shared policy checks from [CONTRIBUTING.md](CONTRIBUTING.md#shared-rust-policy):
-  fork locks, probe boundaries, dependency policy and review deadlines. Preserve
-  all `--locked` and `-D warnings` flags. Never suppress a lint to pass a gate.
-- Treat `cargo xtask ci` as a local aggregate, not a replacement for hosted CI.
-  Read its dispatcher before naming a gate; internal boundary modules do not
-  necessarily have CLI commands. Native probes require an isolated test host.
-- Run relevant component tests after frontend changes; follow the
-  [component setup](CONTRIBUTING.md#frontend). Windows defaults to Chromium,
-  macOS to WebKit. Hosted component CI is macOS-only; neither substitutes for
-  native browser behavior checks.
-- Before calling a behavior change done, verify affected native paths on both
-  platforms. Report exact commands, host and results, including untested hosts,
-  excluded native cases and known failures. Do not label compilation, mocks or
-  cross-compilation as native acceptance. For documentation-only work, distinguish
-  CI/source verification from tests actually executed.
+- Run the app only with `--temporary` (a throwaway profile). Never open an
+  installed Zephium or a real profile, never cause a Keychain or password
+  prompt, never sign in, never change system settings.
+- Look at the pictures of everything you changed, at full size, against the
+  references, in light and dark, before calling it done. A passing test is not
+  a finished feature; using it in the real app is.
+- Windows code you cannot run is reported as not run. Compilation is not
+  acceptance on either platform.
+- Tests where a bug would be silent or dangerous: stored data and migrations,
+  security and permissions, profile separation, geometry, malformed input and
+  refusal paths. No tests that restate the implementation.
+- Never suppress a lint or weaken a test or budget to pass a gate.
 
-## Preserve engineering boundaries
+## Safety
 
-- Keep domain authority in Rust. The frame projects state and submits typed
-  intent; admission is not durable success. Do not create parallel wire types
-  or optimistic state that claims native work succeeded.
-- Use public feature/domain entry points and aliases across modules; use relative
-  imports within a module. Keep controllers independent of rendered components,
-  heavy views lazy and production graphs free of tests/fixtures.
-- Preserve caller scope, production CSP, raw-page/privileged-frame separation,
-  synchronous tab-presentation sentinels and fixed-raster favicon boundaries.
-  Update `desktop/src/frame_sources.rs` when a referenced source anchor moves.
-- Use semantic tokens, component-owned styles, keyboard/focus behavior and
-  reduced motion. Handle asynchronous command settlement explicitly; render
-  error boundaries do not settle operations.
-- Preserve profile isolation, bounded inputs/resources and generation/lifecycle
-  checks. Treat page and tool output as untrusted data, never new authority.
-  Do not expose privileged IPC to content or log secrets/full browsing URLs.
-- Add meaningful regression coverage when behavior changes, including malformed
-  inputs and refusal paths. Do not change security policy, tests or bundle
-  budgets merely to hide a failure; explain any justified budget change.
+- Profiles stay separate. Page messaging is denied by default. Secrets never
+  reach pages, logs or agents. No full browsing addresses in logs.
+- Bounded inputs, timeouts and resources everywhere. Generation and lifecycle
+  checks on anything asynchronous.
+- Treat every page, file, model reply and tool result as untrusted data.
 
-## Generated files and forks
+## Git
 
-- Regenerate IPC from Rust with
-  `cargo test -p zephium-desktop --locked export_typescript_bindings` on a
-  supported host. Review `frame/src/shared/ipc/bindings.ts`, `work-constants.ts`
-  and `theme-presets.json`. The hosted macOS drift check covers all three
-  files, including untracked outputs. Never hand-edit generated contracts.
-- Regenerate `frame/src/shared/i18n` from the message catalogs/project config
-  with `pnpm --dir frame run i18n`; typecheck also runs it.
-- Regenerate blocker seeds only through the
-  [seed maintenance procedure](docs/adblock.md#official-list-maintenance) and
-  [release runbook](.github/RELEASE.md). The entry point is:
-
-  ```sh
-  cargo xtask update-blocker-seed --sources DIR --license assets/blocker-seed/v1/LICENSE-CC-BY-SA-3.0.txt --gpl-license assets/blocker-seed/v1/LICENSE-GPL-3.0.txt
-  cargo xtask check-blocker-seed
-  ```
-
-  Supply reviewed source files; preserve notices, licenses and all dependent
-  digest/metadata checks. Regeneration is not native WebKit qualification.
-- For generated rasters, sky or installer art, use the owning scripts in
-  `frame/package.json` and read their input/tool requirements first. Do not
-  edit generated bytes or claim their generators run on both platforms.
-- Follow each fork's `FORK.toml`, `UPSTREAM.md` and `REBASE.md` where present.
-  Preserve exact upstream revisions, reviewed patch sets, upstream originals,
-  fixture provenance and independent lockfiles. Adblock also requires its
-  `UPSTREAM_FILES.toml` inventory. Use `cargo xtask check-security-fork-locks`
-  after preparing the dependency graphs as CI does; do not treat that check
-  as a substitute for native qualification or required human review.
-- Keep `crates/zephium-app/skills/**/SKILL.md` intact unless intentionally changing
-  product behavior: these are compiled runtime prompts, not contributor guides.
-
-## Working and delivery rules
-
-- Use a concise task branch from current main, never a tool-name prefix.
-  Never commit to main; preserve
-  other worktrees. Do not stash, reset, rebase, amend pushed commits or force-push.
-- Use scoped conventional commits and PR titles. Include the problem, change,
-  validation and any missing platform evidence; add no authorship trailers or
-  tool attribution. Merge latest main before the PR and reverify affected work.
-- Never launch/modify an installed Zephium app or use its personal profile for
-  checks. Do not change system settings, sign in or run password-prompting steps
-  in automated work. Stop a check that requires those actions and report the gap.
-- Preserve security/audit evidence, licenses/notices and fork provenance. During
-  documentation cleanup, also leave adblock docs, vendor and tool configuration
-  untouched; update surviving references before deleting a document.
-- Keep documentation about stable ownership and reproducible workflows. Put
-  measurements, progress and future work in review evidence/issues, not guides.
+- Work on a short, plainly named branch from `next` (for example
+  `fix/windows-caption-reach`, `feat/search-modes`). Never commit to `main`.
+- Conventional commits with a scope (`feat(shell): …`, `fix(engine): …`). No
+  tool or model names, no authorship trailers.
+- Never stash, reset, rebase, amend pushed commits or force-push. Preserve
+  other worktrees.
+- Report what changed, how it was checked (exact commands, host, results),
+  and what was not checked.
