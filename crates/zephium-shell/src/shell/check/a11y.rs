@@ -58,8 +58,11 @@ impl Tree {
             if !info.name.is_empty()
                 && let Some(previous) = names.insert(info.name, child)
             {
+                let role_of = |n: &str| self.nodes.get(n).map_or("?", |n| n.aria.role.as_str());
                 audit.problems.push(format!(
-                    "Duplicate name on {previous} and {child} under {id}"
+                    "Duplicate name on {} {previous} and {} {child} under {role} {id}",
+                    role_of(previous),
+                    role_of(child)
                 ));
             }
             if !info.descendant_label.is_empty() {
@@ -68,7 +71,7 @@ impl Tree {
         }
         if role == "TabList" {
             if !selected_tab {
-                audit.problems.push(format!("No selected tab in {id}"));
+                audit.problems.push(format!("No selected tab in {role} {id}"));
             }
             selected_tab = false;
         }
@@ -151,12 +154,12 @@ mod tests {
         assert_eq!(
             problems(json).unwrap(),
             [
-                "Duplicate name on b and c under a",
+                "Duplicate name on Button b and Switch c under Window a",
                 "Unnamed Button d",
                 "Unnamed TextInput e",
                 "Unnamed CheckBox f",
                 "Unnamed Tab j",
-                "No selected tab in g",
+                "No selected tab in TabList g",
             ]
         );
     }
