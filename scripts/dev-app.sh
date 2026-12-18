@@ -20,6 +20,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
+<key>LSEnvironment</key><dict><key>MallocLargeCache</key><string>0</string></dict>
 </dict></plist>
 PLIST
 /usr/bin/codesign --force --sign - --timestamp=none "$app"
