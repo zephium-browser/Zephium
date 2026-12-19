@@ -231,7 +231,14 @@ impl SearchLayer {
         } else {
             Still::None
         };
-        let when: SharedString = if topic == Topic::Views {
+        let when: SharedString = if topic == Topic::Videos {
+            [e.when.as_deref(), e.views.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ")
+                .into()
+        } else if topic == Topic::Views {
             [
                 e.price.as_ref().map(zephium_search::price),
                 e.rating.map(|(r, _)| format!("{}.{} of 5", r / 10, r % 10)),
@@ -704,18 +711,21 @@ impl Render for SearchLayer {
         if settled {
             window.request_animation_frame();
         }
+        let complete = !settled
+            && !self.reading()
+            && self
+                .now
+                .as_ref()
+                .is_some_and(|n| n.state == State::Done && !n.media_pending);
+        if complete {
+            self.reads.until = None;
+        }
         // Measure the frames themselves. Capturing the check's pictures and
         // pausing between them can take longer than the entire search.
         #[cfg(feature = "check-app")]
         if self.subject().is_some_and(|s| !s.hits().is_empty()) {
             self.first_results.get_or_insert_with(Instant::now);
-            if !settled
-                && !self.reading()
-                && self
-                    .now
-                    .as_ref()
-                    .is_some_and(|n| n.state == State::Done && !n.media_pending)
-            {
+            if complete {
                 self.finished_map.get_or_insert_with(Instant::now);
             } else {
                 self.finished_map = None;

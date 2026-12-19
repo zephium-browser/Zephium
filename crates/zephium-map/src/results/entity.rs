@@ -371,6 +371,10 @@ impl Page<'_> {
                     })
                 {
                     layer.images.push(Image {
+                        brand: anchor
+                            .and_then(|p| self.brands.get(&p))
+                            .cloned()
+                            .unwrap_or_default(),
                         title: clip(words(n), TITLE_BYTES),
                         source: source.clone(),
                         destination,

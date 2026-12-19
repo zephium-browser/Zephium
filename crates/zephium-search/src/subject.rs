@@ -120,6 +120,7 @@ pub struct Subject {
     pub(crate) session: Option<Session>,
     pub(crate) entity: Option<Entity>,
     pub(crate) entity_at: usize,
+    pub(crate) tiles: Vec<std::sync::Arc<PageTile>>,
     hits: Vec<Hit>,
     index: Index,
     folded: bool,
@@ -138,6 +139,7 @@ impl Subject {
             session: None,
             entity: None,
             entity_at: 0,
+            tiles: vec![],
             hits: vec![],
             index: Index::default(),
             folded: false,
@@ -146,6 +148,16 @@ impl Subject {
             cursors: BTreeMap::new(),
             cost: None,
         })
+    }
+    pub fn take_tiles(&mut self) -> Vec<std::sync::Arc<PageTile>> {
+        std::mem::take(&mut self.tiles)
+    }
+    pub fn page_pictures(&self) -> impl Iterator<Item = &Url> {
+        self.hits
+            .iter()
+            .flat_map(Hit::records)
+            .filter(|r| r.source == FromSource::Page)
+            .filter_map(|r| r.item.picture.as_ref().map(|p| &p.url))
     }
     pub fn request(&self) -> &Request {
         &self.request

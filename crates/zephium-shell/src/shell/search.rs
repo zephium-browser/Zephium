@@ -381,6 +381,7 @@ impl SearchLayer {
             Vec::new()
         };
         self.fold_now(cx);
+        self.reads.until = Some(Instant::now() + zephium_search::MAP_READ_BUDGET);
         self.narrow = narrow;
         if search.mode == Mode::Shopping {
             self.budget = zephium_search::asked(&search.query, zephium_search::Mode::Shopping).1;
@@ -424,7 +425,9 @@ impl SearchLayer {
         self.wanted.clear();
         self.pulled.clear();
         self.laid = Default::default();
-        let face = self.subject_picture();
+        let face = self.subject_picture().filter(|_| {
+            !matches!(self.subject_seen(),reads::Seen::Ready(ref url) if self.reads.captured(url))
+        });
         self.reads.clear(face.as_ref(), cx);
         let Some(now) = self.now.take() else { return };
         let Some(subject) = now.subject.filter(|s| !s.hits().is_empty()) else {
@@ -586,6 +589,34 @@ impl SearchLayer {
         self.tell(cx);
     }
 
+    pub(super) fn receive_tiles(
+        &mut self,
+        prepared: reads::Prepared,
+        cx: &mut Context<Self>,
+    ) -> Arc<Subject> {
+        self.reads.receive(prepared, cx)
+    }
+
+    #[cfg(feature = "check-app")]
+    pub(super) fn media_counts(&self, kind: zephium_search::Kind) -> (usize, usize) {
+        let Some(subject) = self.subject() else {
+            return (0, 0);
+        };
+        let hits = subject.hits().iter().filter(|h| h.first.item.kind == kind);
+        let drawn = hits
+            .clone()
+            .filter(|h| {
+                h.records().any(|r| {
+                    r.item
+                        .picture
+                        .as_ref()
+                        .is_some_and(|p| self.reads.drawn(&p.url))
+                })
+            })
+            .count();
+        (hits.count(), drawn)
+    }
+
     pub(super) fn media_started(&mut self) {
         if let Some(now) = &mut self.now {
             now.media_pending = true;
@@ -630,9 +661,19 @@ impl SearchLayer {
     fn tell(&mut self, cx: &mut Context<Self>) {
         let Some(now) = &mut self.now else { return };
         if let Some(subject) = &now.subject {
+            self.reads.page_pictures(subject);
             let mut story = Story::with_pending(subject, &now.details, self.reads.pages.keys());
             if subject.engine().is_none() {
                 story.follow(&now.story);
+            } else if now.media_pending {
+                // Append the second tab after the branches already on screen.
+                story.branches.sort_by_key(|branch| {
+                    self.laid
+                        .arms
+                        .iter()
+                        .position(|arm| arm.topic == branch.topic)
+                        .unwrap_or(usize::MAX)
+                });
             }
             now.story = story;
         } else {

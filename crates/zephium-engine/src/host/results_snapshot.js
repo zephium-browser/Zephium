@@ -8,6 +8,10 @@ const nearest = Element.prototype.closest;
 const attr = Element.prototype.getAttribute;
 const currentSrc = get(HTMLImageElement.prototype, "currentSrc");
 const item = NodeList.prototype.item;
+const complete = get(HTMLImageElement.prototype, "complete");
+const naturalWidth = get(HTMLImageElement.prototype, "naturalWidth");
+const bounds = Element.prototype.getBoundingClientRect;
+const ceil = Math.ceil, floor = Math.floor;
 const first = get(Node.prototype, "firstChild");
 const next = get(Node.prototype, "nextSibling");
 const parent = get(Node.prototype, "parentNode");
@@ -131,6 +135,23 @@ function results(engine) {
   // A tab can still contain the previous results while its grid loads.
   const images = apply(test, /[?&](?:ia=images|udm=2|tbm=isch)(?:&|$)/, [location.search]);
   const videos = apply(test, /[?&](?:ia=videos|udm=7|tbm=vid)(?:&|$)/, [location.search]);
+  let pending = false;
+  function clip(img) {
+    if (!img || (!images && !videos)) return "";
+    const r = apply(bounds, img, []);
+    const w = innerWidth, h = innerHeight;
+    if (typeof w !== "number" || typeof h !== "number" ||
+        !(w > 0 && h > 0 && w <= 4096 && h <= 4096)) return "";
+    const x = ceil(r.left), y = ceil(r.top), right = floor(r.right), bottom = floor(r.bottom);
+    if (x < 0 || y < 0 || right > w || bottom > h || right-x < 48 || bottom-y < 36 ||
+        scrollX !== 0 || scrollY !== 0) return "";
+    if (!apply(complete, img, [])) {
+      pending = true;
+      return "";
+    }
+    if (apply(naturalWidth, img, []) < 32) return "";
+    return ' data-result-clip="' + w + ',' + h + ',' + x + ',' + y + ',' + right + ',' + bottom + '"';
+  }
   const hits = images || videos ? null : apply(all, doc, [layout.hits]);
   let html = "<main>",
     kept = 0;
@@ -192,10 +213,13 @@ function results(engine) {
   for (let i = 0, count = 0; media && i < 80 && count < 12; i++) {
     const img = apply(item, media, [i]);
     if (!img) break;
-    if (within(img, skip)) continue;
+    if (within(img, skip + ",figcaption")) continue;
+    const figure = images && within(img, '[data-testid="zci-images"] li figure');
+    if (images && within(img, "button") && !figure &&
+        !attribute(img, "data-iurl") && !within(img, "[data-lpage],[data-docid],.tile--img")) continue;
     const target = attribute(within(img, "a[href]"), "href");
-    const tile = within(img, '.tile--img,[data-testid="image-result"],[data-testid="image-tile"],[data-lpage],[data-docid]');
-    let link = select(tile, '.tile--img__title a[href],a.tile--img__title,[data-testid*="title"] a[href],a[data-testid*="title"][href]') ||
+    const tile = figure || within(img, '.tile--img,[data-testid="image-result"],[data-testid="image-tile"],[data-lpage],[data-docid]');
+    let link = select(figure, 'figcaption a[href]') || select(tile, '.tile--img__title a[href],a.tile--img__title,[data-testid*="title"] a[href],a[data-testid*="title"][href]') ||
       select(tile, 'a[href^="http"]');
     // In an unlabelled grid the source can be beside the preview button.
     // Never borrow a link from the next tile.
@@ -224,12 +248,18 @@ function results(engine) {
         try { source = apply(decode, undefined, [match[1]]); } catch (_) { continue; }
       }
     }
-    const alt = attribute(img, "alt");
+    const heading = select(figure, "figcaption h3");
+    const alt = attribute(heading, "title") || words(heading, 300) || attribute(img, "alt");
+    const publisher = select(figure, "figcaption p");
+    const site = attribute(publisher, "title") || words(publisher, 100);
+    const size = apply(test, /^\s*(\d{1,5})\s*×\s*(\d{1,5})\s*$/, [words(select(figure, "img + span"), 24)]);
+    const meta = clip(img) + (site && site.length <= 100 ? ' data-result-site="' + escape(site) + '"' : '') +
+      (size ? ' data-result-size="' + size[1] + 'x' + size[2] + '"' : '');
     if (!source || source.length > 2048 || alt.length > 300 ||
         !apply(test, /^(?:https?:)?\/\//i, [source]) ||
         apply(test, /favicon|\.ico(?:$|\?)|icons\.duckduckgo\.com/i, [source])) continue;
     const picture = '<img src="' + escape(source) + '" alt="' + escape(alt) + '">';
-    const row = href ? '<a href="' + escape(href) + '">' + picture + '</a>' : picture;
+    const row = href ? '<a href="' + escape(href) + '"' + meta + '>' + picture + '</a>' : picture;
     if (html.length + row.length > 650000) break;
     html += row;
     if (images) kept++;
@@ -239,7 +269,7 @@ function results(engine) {
   // the tile has no heading link.
   if (videos) {
     const links = apply(all, doc, [
-      '.tile--vid a[href],.tile--video a[href],[data-testid*="video"] a[href],a[data-testid*="video"][href],#search a[href]:has(h3),#search a[href]:has([role="heading"]),#search a[href*="youtube.com/watch"],main a[href*="youtube.com/watch"],g-video a[href],[data-vid] a[href]',
+      'li > a[href]:has(> article h2),.tile--vid a[href],.tile--video a[href],[data-testid*="video"] a[href],a[data-testid*="video"][href],#search a[href]:has(h3),#search a[href]:has([role="heading"]),#search a[href*="youtube.com/watch"],main a[href*="youtube.com/watch"],g-video a[href],[data-vid] a[href]',
     ]);
     for (let i = 0; i < 80 && kept < 8; i++) {
       const link = apply(item, links, [i]);
@@ -247,18 +277,24 @@ function results(engine) {
       if (within(link, skip)) continue;
       const href = attribute(link, "href");
       const card = within(link, '.tile--vid,.tile--video,[data-testid="video-result"],g-video,[data-vid],.MjjYud') || link;
-      const heading = select(link, 'h3,[role="heading"],.tile__title,[data-testid*="title"]');
-      const channel = select(card, '.tile__channel,.tile__source,[data-testid*="channel"],[itemprop="author"]');
-      const date = select(card, 'time,.tile__date,[data-testid$="-age"],[data-testid*="date"]');
+      const article = select(link, ':scope > article');
+      const heading = select(link, 'h2,h3,[role="heading"],.tile__title,[data-testid*="title"]');
+      const channel = select(article, 'h2 ~ div img + span') || select(card, '.tile__channel,.tile__source,[data-testid*="channel"],[itemprop="author"]');
+      const views = words(select(article, 'h2 + div > span + span'), 48);
+      const date = select(article, 'h2 + div > span:first-child') || select(card, 'time,.tile__date,[data-testid$="-age"],[data-testid*="date"]');
       const facts = { duration: "", age: words(date, 64), channel, date };
       const label = words(link, 300, facts);
-      const title = (heading && words(heading, 300, { duration: "", age: "", channel, date })) || label ||
+      const title = attribute(heading, "title") || (heading && words(heading, 300, { duration: "", age: "", channel, date })) || label ||
         attribute(link, "aria-label") || attribute(select(link, "img"), "alt");
-      const duration = facts.duration || words(select(card, '.tile__duration,.tile__time,[data-testid*="duration"],[itemprop="duration"]'), 12);
+      const duration = words(select(article, 'img + span:has(svg)'), 12) || facts.duration || words(select(card, '.tile__duration,.tile__time,[data-testid*="duration"],[itemprop="duration"]'), 12);
       const site = words(channel, 100);
+      const thumbnail = select(article, ":scope > div:first-child img") ||
+        select(card, "img:not([src*='.ico'])");
       if (!href || href.length > 2048 || !title || title.length > 300 ||
           !apply(test, /^(?:(?:https?:)?\/\/|\/(?:url\?|l\/\?))/i, [href])) continue;
       html += '<article><h2><a href="' + escape(href) + '"' +
+        clip(thumbnail) +
+        (views ? ' data-result-views="' + escape(views) + '"' : '') +
         (duration ? ' data-result-duration="' + escape(duration) + '"' : '') +
         (site ? ' data-result-site="' + escape(site) + '"' : '') +
         (facts.age ? ' data-result-age="' + escape(facts.age) + '"' : '') +
@@ -304,5 +340,5 @@ function results(engine) {
       '<form><input type="hidden" name="s" value="' +
       escape(value) +
       '"></form>';
-  return "0" + html + "</main>";
+  return (pending ? "0<!--loading-->" : "0") + html + "</main>";
 }

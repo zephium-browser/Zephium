@@ -251,6 +251,7 @@ impl EngineHost {
         Self::evaluate_html(view, epoch, engine, move |read| {
             let result = read.and_then(|(html, truncated)| {
                 Ok(DocumentSnapshot {
+                    navigation: epoch.presentation_id(),
                     url: document_url(&navigation, epoch)?,
                     html: PageHtml(html),
                     truncated,

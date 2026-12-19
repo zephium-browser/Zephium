@@ -29,6 +29,7 @@ pub struct Link {
     pub url: Url,
 }
 pub struct Image {
+    pub brand: ResultBrand,
     pub title: String,
     pub source: Url,
     pub destination: Url,
@@ -37,6 +38,10 @@ pub const MAX_RESULT_ICON_CHARS: usize = 16 * 1024;
 
 #[derive(Default, Clone)]
 pub struct ResultBrand {
+    pub views: Option<String>,
+    pub size: Option<(u32, u32)>,
+    /// Viewport and inner pixel edges, in CSS pixels.
+    pub clip: Option<[u32; 6]>,
     pub duration: Option<String>,
     pub age: Option<String>,
     pub site: Option<String>,
@@ -322,6 +327,7 @@ struct Context {
     mixed: bool,
 }
 struct Page<'a> {
+    brands: &'a std::collections::BTreeMap<usize, ResultBrand>,
     nodes: &'a [Node],
     context: Vec<Context>,
     has_main: bool,
@@ -348,7 +354,8 @@ fn container(role: Role) -> bool {
 }
 
 impl<'a> Page<'a> {
-    fn new(nodes: &'a [Node]) -> Self {
+    fn new(doc: &'a Doc) -> Self {
+        let nodes = doc.nodes();
         let mut context: Vec<Context> = Vec::with_capacity(nodes.len());
         let mut has_main = false;
         for (at, n) in nodes.iter().enumerate() {
@@ -471,6 +478,7 @@ impl<'a> Page<'a> {
             }
         }
         Self {
+            brands: &doc.result_brands,
             nodes,
             context,
             has_main,
@@ -740,7 +748,7 @@ pub fn read_results_with_stats(
         own: &normalized_host,
         page_host: doc.page().host_str().unwrap_or_default(),
     };
-    let page = Page::new(doc.nodes());
+    let page = Page::new(doc);
     let titles = page.primary_titles(&rules);
     let scopes: Vec<_> = titles
         .iter()

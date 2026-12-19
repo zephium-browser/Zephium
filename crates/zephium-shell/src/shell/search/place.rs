@@ -461,11 +461,12 @@ impl SearchLayer {
             } else if !self.narrow {
                 // Fit the gallery after the other branches. Keep the second
                 // column free for videos while their tab is on its way.
-                arm.far = if topic == Topic::Pictures {
-                    ends[1] < ends[0] && (ends[1] > 0. || !now.media_pending)
-                } else {
-                    *sides.entry(topic).or_insert(arm.far)
-                };
+                if topic == Topic::Pictures {
+                    arm.far = ends[1] < ends[0] && (ends[1] > 0. || !now.media_pending);
+                }
+                if engine || topic != Topic::Pictures {
+                    arm.far = *sides.entry(topic).or_insert(arm.far);
+                }
                 ends[usize::from(arm.far)] += tall;
             }
             plans.push(arm);
@@ -487,9 +488,11 @@ impl SearchLayer {
         let mut moved = now.moved.clone();
         // Once all of it is there and nobody has unfolded anything, what ends
         // the longer column goes to the other.
-        if !looking
+        let balance = !looking
             && !now.media_pending
             && !self.narrow
+            && !(engine && arms.iter().any(|a| a.topic == Topic::Pictures));
+        if balance
             && now.unfolded.is_empty()
             && let Some(i) = better(&plans, &arms, ends)
             && moved.insert(arms[i].topic)
@@ -501,7 +504,7 @@ impl SearchLayer {
             plans[i].far = !plans[i].far;
             sides.insert(arms[i].topic, plans[i].far);
         }
-        if !looking && !now.media_pending && !self.narrow {
+        if balance {
             grow(&mut plans, ends);
         }
         let still = match subject_seen {

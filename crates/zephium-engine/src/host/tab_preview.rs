@@ -22,6 +22,42 @@ pub(crate) fn page_frame_read(value: Option<i32>) -> PageFrameRead {
     }
 }
 
+impl crate::WebviewEngine {
+    /// One offscreen frame, bound to the exact document that reported the tiles.
+    pub fn results_frame(
+        &self,
+        id: ItemId,
+        url: String,
+        navigation: NavigationPresentationId,
+        viewport: [u32; 2],
+        done: impl FnOnce(Option<Vec<u8>>) + Send + 'static,
+    ) {
+        let _ = self.run_for_active_item_with_token(id, move |host, token| {
+            let Some(view) = host
+                .views
+                .get(&id)
+                .filter(|v| v.event_permit.matches_token(&token))
+            else {
+                return done(None);
+            };
+            let nav = view.navigation.clone();
+            let Some(epoch) = nav.shareable().filter(|e| {
+                e.presentation_id() == navigation && nav.matches_committed_snapshot(*e, &url)
+            }) else {
+                return done(None);
+            };
+            let done = Box::new(move |bytes: Option<Vec<u8>>| {
+                done(bytes.filter(|_| {
+                    token.load(std::sync::atomic::Ordering::Acquire)
+                        && nav.shareable() == Some(epoch)
+                        && nav.matches_committed_snapshot(epoch, &url)
+                }));
+            });
+            crate::platform::imp::tab_preview::capture_results(&view.view, viewport, done);
+        });
+    }
+}
+
 impl EngineHost {
     pub(crate) fn read_page_frame(
         &self,

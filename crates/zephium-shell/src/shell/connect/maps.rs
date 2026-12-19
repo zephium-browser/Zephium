@@ -1,6 +1,5 @@
 use super::*;
-use search::{Mode, Search};
-use std::sync::Arc;
+use search::{reads::Prepared, Mode, Search};
 
 use zephium_host::cards::SearchPlaces;
 use zephium_search::{Kind, Mode as M, Request, Subject};
@@ -12,6 +11,8 @@ pub(in crate::shell) struct Map {
     landing: Option<Subscription>,
     keep: HashMap<u64, Task<()>>,
     current: Option<p::CardId>,
+    #[cfg(feature = "check-app")]
+    ready: HashMap<Kind, std::time::Instant>,
 }
 
 /// What was searched for to find `subject`.
@@ -61,6 +62,10 @@ impl Shell {
         let map = &self.connected.map;
         map.task.is_none() && map.media.is_none() && map.current.is_some()
     }
+    #[cfg(feature = "check-app")]
+    pub(in crate::shell) fn tab_ready(&self, kind: Kind) -> Option<std::time::Instant> {
+        self.connected.map.ready.get(&kind).copied()
+    }
     pub(in crate::shell) fn current_search(&self, id: p::CardId) -> bool {
         self.connected.map.current == Some(id)
     }
@@ -102,7 +107,7 @@ impl Shell {
             let first = host.clone();
             work.spawn(async move {
                 first.run(request, move |view| {
-                    let subject = Arc::new(view.subject.clone());
+                    let subject = Prepared::new(view.subject.clone());
                     tx.send_replace(Some((view.card, subject, view.places)));
                 }).await
             });
@@ -191,31 +196,50 @@ impl Shell {
             if wait.await.is_err() {
                 return;
             }
-            for kind in [Kind::Image, Kind::Video] {
-                let current = this.update(cx, |s, cx| {
-                    let canvas = s.canvas.read(cx);
-                    s.current_search(id)
-                        && s.place == Place::Canvas
-                        && s.places.open.is_none()
-                        && s.search
-                            .read(cx)
-                            .bounds()
-                            .is_some_and(|b| b.overlaps(canvas.camera().visible(canvas.viewport())))
-                });
-                if !matches!(current, Ok(true)) {
-                    break;
+            let current = this.update(cx, |s, cx| {
+                let canvas = s.canvas.read(cx);
+                s.current_search(id)
+                    && s.place == Place::Canvas
+                    && s.places.open.is_none()
+                    && s.search
+                        .read(cx)
+                        .bounds()
+                        .is_some_and(|b| b.overlaps(canvas.camera().visible(canvas.viewport())))
+            });
+            if matches!(current, Ok(true)) {
+                let mut tabs = tokio::task::JoinSet::new();
+                for kind in [Kind::Image, Kind::Video] {
+                    let reader = host.clone();
+                    let original = found.clone();
+                    tabs.spawn(async move {
+                        let tab = reader.media(&original, kind).await.ok()?;
+                        Some((kind, tab))
+                    });
                 }
-                let reader = host.clone();
-                let original = found.clone();
-                let tab = search::reads::beside(std::time::Duration::from_secs(10), async move {
-                    reader.media(&original, kind).await.ok()
-                })
-                .await;
-                if let Some(subject) = tab {
-                    found = Arc::new(subject);
+                while let Some(result) = tabs.join_next().await {
+                    let Ok(Some((_kind, tab))) = result else {
+                        continue;
+                    };
+                    let previous = found.clone();
+                    let Ok(Ok(prepared)) = tokio::task::spawn_blocking(move || {
+                        tab.extend(&previous).map(Prepared::new)
+                    })
+                    .await
+                    else {
+                        continue;
+                    };
+                    found = prepared.subject.clone();
                     let _ = this.update(cx, |s, cx| {
                         if s.current_search(id) {
-                            s.search.update(cx, |l, cx| l.add_media(found.clone(), cx));
+                            #[cfg(feature = "check-app")]
+                            s.connected
+                                .map
+                                .ready
+                                .insert(_kind, std::time::Instant::now());
+                            s.search.update(cx, |l, cx| {
+                                let subject = l.receive_tiles(prepared, cx);
+                                l.add_media(subject, cx);
+                            });
                         }
                     });
                 }
@@ -232,12 +256,14 @@ impl Shell {
     fn fill_map(
         &mut self,
         id: p::CardId,
-        subject: Arc<Subject>,
+        prepared: Prepared,
         places: SearchPlaces,
         cx: &mut Context<Self>,
     ) {
-        self.search
-            .update(cx, |l, cx| l.fill(Some(id), subject, places, cx));
+        self.search.update(cx, |l, cx| {
+            let subject = l.receive_tiles(prepared, cx);
+            l.fill(Some(id), subject, places, cx)
+        });
         self.connected.map.current = Some(id);
         self.link_search(cx);
     }

@@ -17,8 +17,8 @@ pub use driver::{Counts, Driver, MapRequest, CHANGE_BUFFER, MAX_WAITING_OPENS, T
 #[cfg(feature = "legacy-map")]
 pub use io::{Clock, Io, SystemClock};
 pub use io::{
-    FetchRequest, Fetcher, Raster, RasterFetcher, RasterRequest, Reading, ResultsPage,
-    ResultsSource,
+    FetchRequest, Fetcher, IllustratedPage, PageTile, Raster, RasterFetcher, RasterRequest,
+    Reading, ResultsPage, ResultsSource,
 };
 #[cfg(feature = "legacy-map")]
 pub use memo::{

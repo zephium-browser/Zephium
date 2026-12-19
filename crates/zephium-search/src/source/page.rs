@@ -4,8 +4,15 @@ use url::Url;
 use zephium_core::search::SearchEngine;
 pub use zephium_map::session::Failure as PageFailure;
 use zephium_map::{query::Confidence, read_query, read_results, FirstLayer, ResultsRead, Wall};
-pub use zephium_map_driver::{inspect_results, Reading, ResultsPage, ResultsSource};
+pub use zephium_map_driver::{
+    inspect_results, IllustratedPage, PageTile, Reading, ResultsPage, ResultsSource,
+};
 use zephium_map_driver::{parse_results_page, MAX_RESULTS_SOURCE_BYTES};
+
+/// Budget for optional page details and artwork from submission, leaving
+/// room for the last layout pass before the four-second mark.
+pub const MAP_READ_BUDGET: Duration = Duration::from_millis(3650);
+const TAB_TIMEOUT: Duration = Duration::from_secs(3);
 
 impl Request {
     pub fn engine_page(&self, engine: SearchEngine) -> Option<Url> {
@@ -52,25 +59,42 @@ fn media_tab(engine: SearchEngine, url: &Url) -> Option<Kind> {
 
 /// A continuation is only offered to the window displaying the original map.
 impl HiddenPage<'_> {
-    async fn load(&self, request: &Request) -> Result<FirstLayer> {
+    async fn load(
+        &self,
+        request: &Request,
+        continuation: bool,
+    ) -> Result<(FirstLayer, Vec<PageTile>)> {
         let engine = self.engine;
         let url = request.engine_page(engine).ok_or(Error::Invalid)?;
         let query = request.query.clone();
         let media = media_tab(engine, &url);
-        let page = tokio::time::timeout(Duration::from_secs(21), self.reader.load(url))
-            .await
-            .map_err(|_| Error::Unavailable)?
-            .map_err(failure)?;
+        let (page, tiles) = tokio::time::timeout(
+            if media.is_some() {
+                TAB_TIMEOUT
+            } else {
+                Duration::from_secs(21)
+            },
+            self.reader.illustrated(url, continuation),
+        )
+        .await
+        .map_err(|_| Error::Unavailable)?
+        .map_err(failure)?;
         check_results_url(engine, &page.url, &query).map_err(failure)?;
         if media.is_some() && media != media_tab(engine, &page.url) {
             return Err(Error::Refused);
         }
-        tokio::task::spawn_blocking(move || extract(page, engine, query))
-            .await
-            .map_err(|_| Error::Unavailable)?
+        tokio::task::spawn_blocking(move || {
+            extract(page, engine, query).map(|layer| (layer, tiles))
+        })
+        .await
+        .map_err(|_| Error::Unavailable)?
     }
 
     pub async fn media(&self, original: &Subject, kind: Kind) -> Result<Subject> {
+        self.read_tab(original, kind).await?.extend(original)
+    }
+
+    pub async fn read_tab(&self, original: &Subject, kind: Kind) -> Result<MediaTab> {
         if original.engine() != Some(self.engine)
             || !matches!(self.engine, SearchEngine::DuckDuckGo | SearchEngine::Google)
             || original.request.depth != Depth::Engine
@@ -83,9 +107,38 @@ impl HiddenPage<'_> {
         }
         let mut tab = original.request.clone();
         tab.parts = vec![kind];
-        let layer = self.load(&tab).await?;
+        let (layer, tiles) = self.load(&tab, true).await?;
+        Ok(MediaTab {
+            request: original.request.clone(),
+            engine: self.engine,
+            kind,
+            layer,
+            tiles,
+        })
+    }
+}
+
+/// Independently completed tabs can be applied in either order.
+pub struct MediaTab {
+    request: Request,
+    engine: SearchEngine,
+    kind: Kind,
+    layer: FirstLayer,
+    tiles: Vec<PageTile>,
+}
+impl MediaTab {
+    pub fn extend(self, original: &Subject) -> Result<Subject> {
+        if original.engine() != Some(self.engine)
+            || original.request != self.request
+            || original.folded()
+        {
+            return Err(Error::Refused);
+        }
         let mut enriched = original.clone();
-        collect(&mut enriched, layer, Some(kind), |_| {})?;
+        collect(&mut enriched, self.layer, Some(self.kind), |_| {})?;
+        enriched
+            .tiles
+            .extend(self.tiles.into_iter().map(std::sync::Arc::new));
         Ok(enriched)
     }
 }
@@ -162,28 +215,12 @@ fn extract(page: ResultsPage, engine: SearchEngine, query: String) -> Result<Fir
     }
 }
 
-// The engine serves a thumbnail through an image proxy. Its query
-// names the public raster, distinct from the tile's landing page.
-fn thumbnail(engine: Option<SearchEngine>, source: Url) -> Option<Url> {
-    if engine != Some(SearchEngine::DuckDuckGo)
-        || source.host_str() != Some("external-content.duckduckgo.com")
-        || !matches!(source.path(), "/iu" | "/iu/")
-    {
-        return Some(source);
-    }
-    let (_, raw) = source.query_pairs().find(|(k, _)| k == "u")?;
-    let url = Url::parse(&raw).ok()?;
-    (zephium_map_driver::media::admitted(&source) && zephium_map_driver::media::admitted(&url))
-        .then_some(url)
-}
-
 fn collect(
     subject: &mut Subject,
     layer: FirstLayer,
     tab: Option<Kind>,
     mut publish: impl FnMut(&Subject),
 ) -> Result<()> {
-    let engine = subject.engine();
     let subject_name = subject.request.query.clone();
     let subject_videos = subject.request.accepts(Kind::Video);
     let videos_only = tab == Some(Kind::Video)
@@ -214,17 +251,40 @@ fn collect(
         rank += 1;
         let (mut published, text) = super::date::split(text);
         let mut facts = Vec::new();
+        let mut picture = picture;
         if kind == Kind::Video {
-            if let Some(duration) = brand.duration {
-                facts.push(Fact {
-                    name: "duration".into(),
-                    value: Value::Text(duration),
-                    unit: None,
-                    as_of: None,
-                    source: None,
-                });
+            for (name, value) in [("duration", brand.duration), ("views", brand.views)] {
+                if let Some(value) = value {
+                    facts.push(Fact {
+                        name: name.into(),
+                        value: Value::Text(value),
+                        unit: None,
+                        as_of: None,
+                        source: None,
+                    });
+                }
             }
             published = brand.age.or(published);
+            // The landing link identifies the captured frame, even for an inline image.
+            if brand.clip.is_some() {
+                picture = Some(Picture {
+                    url: url.clone(),
+                    width: None,
+                    height: None,
+                    shape: None,
+                });
+            }
+        }
+        if kind == Kind::Image
+            && let Some((w, h)) = brand.size
+        {
+            facts.push(Fact {
+                name: "size".into(),
+                value: Value::Text(format!("{w} × {h}")),
+                unit: None,
+                as_of: None,
+                source: None,
+            });
         }
         let item = Item {
             id: format!("{prefix}-{rank}"),
@@ -334,13 +394,10 @@ fn collect(
         )?;
     }
     for image in layer.images {
-        let Some(url) = thumbnail(engine, image.source) else {
-            continue;
-        };
         let picture = Picture {
-            url,
-            width: None,
-            height: None,
+            url: image.source,
+            width: image.brand.size.map(|s| s.0),
+            height: image.brand.size.map(|s| s.1),
             shape: None,
         };
         add(
@@ -354,7 +411,7 @@ fn collect(
             None,
             Some(picture),
             Evidence::Media,
-            Default::default(),
+            image.brand,
         )?;
     }
     Ok(())
@@ -378,26 +435,10 @@ impl Source for HiddenPage<'_> {
             .filter(|k| subject.request.accepts(*k))
             .collect();
         publish(&subject);
-        let layer = self.load(&subject.request).await?;
+        let (layer, tiles) = self.load(&subject.request, false).await?;
+        subject.tiles = tiles.into_iter().map(std::sync::Arc::new).collect();
         subject.expected.clear();
         collect(&mut subject, layer, None, publish)?;
         Ok(subject)
-    }
-}
-
-#[test]
-fn nested_thumbnails_still_require_a_public_address() {
-    for address in [
-        "https://127.0.0.1/image",
-        "https://local.internal/image",
-        "https://user@example.org/image",
-        "https://example.org:8080/image",
-        "http://example.org/image",
-        "file:///image",
-        "/relative",
-    ] {
-        let mut wrapper = Url::parse("https://external-content.duckduckgo.com/iu/").unwrap();
-        wrapper.query_pairs_mut().append_pair("u", address);
-        assert!(thumbnail(Some(SearchEngine::DuckDuckGo), wrapper).is_none());
     }
 }

@@ -23,6 +23,7 @@ const SMALLEST: i32 = 110;
 const KEPT: usize = 24 << 20;
 const FACES: usize = 10 << 20;
 
+#[derive(Clone)]
 struct Ready {
     revision: u64,
     image: Arc<RenderImage>,
@@ -33,11 +34,14 @@ struct Ready {
 #[derive(Default)]
 pub(super) struct Reads {
     pub reader: Option<Arc<Pictures>>,
+    /// Optional reads of public pages and their artwork share the first map's deadline.
+    pub(super) until: Option<Instant>,
     pub(super) pages: HashMap<Url, Task<()>>,
     /// Pictures on their way; dropping one stops the read.
     coming: HashMap<Url, Task<()>>,
     ready: Cache<Url, Ready, KEPT>,
     failed: HashSet<Url>,
+    captured: HashSet<Url>,
     faces: Cache<u64, Arc<RenderImage>, FACES>,
     next_face: u64,
     /// One owner per photograph, even when it came from several results.
@@ -68,15 +72,93 @@ pub(super) fn shows_picture(topic: Topic) -> bool {
     )
 }
 
+/// Prepared on the search worker. Only the current map owns these images.
+#[derive(Clone)]
+pub(in crate::shell) struct Prepared {
+    pub subject: Arc<Subject>,
+    tiles: Vec<(Url, Ready)>,
+}
+impl Prepared {
+    pub fn new(mut subject: Subject) -> Self {
+        let tiles = subject
+            .take_tiles()
+            .into_iter()
+            .filter_map(|tile| {
+                let zephium_search::PageTile {
+                    url,
+                    width,
+                    height,
+                    rgba,
+                } = Arc::unwrap_or_clone(tile);
+                let image = Arc::new(crate::media::render(image::RgbaImage::from_raw(
+                    width, height, rgba,
+                )?));
+                let ground = ground(&image);
+                let revision = zephium_core::home::picture_revision(image.as_bytes(0)?);
+                Some((
+                    url,
+                    Ready {
+                        image,
+                        ground,
+                        revision,
+                        at: Instant::now(),
+                    },
+                ))
+            })
+            .collect();
+        Self {
+            subject: Arc::new(subject),
+            tiles,
+        }
+    }
+}
 impl Reads {
+    pub(in crate::shell) fn receive(
+        &mut self,
+        prepared: Prepared,
+        cx: &mut Context<SearchLayer>,
+    ) -> Arc<Subject> {
+        for (url, ready) in prepared.tiles {
+            if self.captured.contains(&url) && self.ready.get(&url).is_some() {
+                continue;
+            }
+            let size = bytes(&ready.image);
+            self.captured.insert(url.clone());
+            self.failed.remove(&url);
+            self.ready
+                .insert(url, ready, size, |old| cx.drop_image(old.image, None));
+        }
+        prepared.subject
+    }
+
+    pub(super) fn captured(&self, url: &Url) -> bool {
+        self.captured.contains(url)
+    }
+
+    pub(super) fn page_pictures(&mut self, subject: &Subject) {
+        for url in subject.page_pictures() {
+            self.captured.insert(url.clone());
+            if self.ready.get(url).is_none() {
+                self.failed.insert(url.clone());
+            }
+        }
+    }
+
+    #[cfg(feature = "check-app")]
+    pub(super) fn drawn(&self, url: &Url) -> bool {
+        self.used.contains(url)
+    }
+
     pub fn clear(&mut self, except: Option<&Arc<RenderImage>>, cx: &mut Context<SearchLayer>) {
         for Ready { image, .. } in self.ready.drain() {
             if except.is_none_or(|e| !Arc::ptr_eq(e, &image)) {
                 cx.drop_image(image, None);
             }
         }
+        self.until = None;
         self.coming.clear();
         self.failed.clear();
+        self.captured.clear();
         self.pages.clear();
         self.assigned.clear();
         self.used.clear();
@@ -198,6 +280,9 @@ pub(in crate::shell) async fn beside<T: Send + 'static>(
     time: Duration,
     work: impl Future<Output = Option<T>> + Send + 'static,
 ) -> Option<T> {
+    if time.is_zero() {
+        return None;
+    }
     let mut set = tokio::task::JoinSet::new();
     set.spawn(async move { tokio::time::timeout(time, work).await.ok().flatten() });
     set.join_next().await?.ok()?
@@ -248,6 +333,17 @@ pub(in crate::shell) fn ground(image: &RenderImage) -> Option<Hsla> {
 }
 
 impl SearchLayer {
+    fn read_time(&self, fallback: Duration) -> Duration {
+        if let Some(until) = self.reads.until
+            && self.subject().is_some_and(|s| s.engine().is_some())
+        {
+            return until
+                .saturating_duration_since(Instant::now())
+                .min(fallback);
+        }
+        fallback
+    }
+
     /// Reads the pages the story would be better with.
     pub(super) fn read_on(&mut self, seen: Rect, cx: &mut Context<Self>) {
         let Some(reader) = self.reads.reader.clone() else {
@@ -274,11 +370,11 @@ impl SearchLayer {
                     continue;
                 }
             }
+            let time = self.read_time(PAGE_TIME);
             let (reader, page) = (reader.clone(), url.clone());
             let task = cx.spawn(async move |this, cx| {
                 let read = page.clone();
-                let detail =
-                    beside(PAGE_TIME, async move { reader.detail(&read).await.ok() }).await;
+                let detail = beside(time, async move { reader.detail(&read).await.ok() }).await;
                 let _ = this.update(cx, |this, cx| {
                     this.receive_detail(page, detail, cx);
                 });
@@ -314,7 +410,7 @@ impl SearchLayer {
         let Some(reader) = self.reads.reader.clone() else {
             return;
         };
-        if self.reads.failed(picture) {
+        if self.reads.captured(&picture.url) || self.reads.failed(picture) {
             return;
         }
         let url = &picture.url;
@@ -324,10 +420,11 @@ impl SearchLayer {
         {
             return;
         }
+        let time = self.read_time(PICTURE_TIME);
         let wanted = picture.clone();
         let url = picture.url.clone();
         let task = cx.spawn(async move |this, cx| {
-            let image = beside(PICTURE_TIME, async move {
+            let image = beside(time, async move {
                 let fetched = reader.fetch(&wanted).await.ok()?.image();
                 tokio::task::spawn_blocking(move || {
                     let image = crate::media::decode(&fetched.bytes, side)?;
@@ -360,7 +457,7 @@ impl SearchLayer {
                             revision,
                         };
                         let used = &reads.used;
-                        let held = |url: &Url| used.contains(url);
+                        let held = |url: &Url| used.contains(url) || reads.captured.contains(url);
                         reads.ready.insert_beside(url, ready, size, held, |old| {
                             cx.drop_image(old.image, None);
                         });

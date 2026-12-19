@@ -109,6 +109,24 @@ impl<H: Capture> Check<'_, H> {
                     end.duration_since(start).as_millis()
                 );
             }
+            for (name, kind) in [
+                ("pictures", zephium_search::Kind::Image),
+                ("videos", zephium_search::Kind::Video),
+            ] {
+                let (ready, (found, drawn)) = self.update(|s, _, cx| {
+                    let layer = s.search.read(cx);
+                    let ready = s.tab_ready(kind).or_else(|| {
+                        let subject = layer.subject()?;
+                        (subject.request().parts == [kind]).then_some(layer.first_results)?
+                    });
+                    (ready, layer.media_counts(kind))
+                })?;
+                let ready = ready.map_or_else(
+                    || "unavailable".to_owned(),
+                    |t| t.duration_since(start).as_millis().to_string(),
+                );
+                println!("SEARCH_MEDIA {n} {name} found {found} drawn {drawn} ready_ms {ready}");
+            }
             self.picture(&name("d-map"), None).await?;
 
             self.carry_out(n).await?;

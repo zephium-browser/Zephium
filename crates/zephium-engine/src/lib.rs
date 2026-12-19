@@ -5650,6 +5650,7 @@ mod tests {
                 id,
                 read: DocumentReadId(1),
                 result: Ok(zephium_core::ports::engine::DocumentSnapshot {
+                    navigation: zephium_core::ports::engine::NavigationPresentationId::from_raw(1),
                     url: "https://late.invalid/".into(),
                     html: zephium_core::ports::engine::PageHtml("<p>late</p>".into()),
                     truncated: false,

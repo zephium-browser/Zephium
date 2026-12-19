@@ -143,6 +143,34 @@ pub(super) fn snapshot_width(size: objc2_foundation::NSSize, scale: f64) -> Opti
     Some(pixels / scale)
 }
 
+pub(crate) fn capture_results(
+    view: &wry::WebView,
+    _viewport: [u32; 2],
+    done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
+) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return done(None);
+    };
+    let page = view.webview();
+    let bounds = page.bounds();
+    let scale = page.window().map_or(1., |w| w.backingScaleFactor());
+    let side = bounds.size.width.max(bounds.size.height);
+    if !(1.0..=4096.0).contains(&side) || !(1.0..=4.0).contains(&scale) {
+        return done(None);
+    }
+    let width = NSNumber::new_f64(bounds.size.width * (1198. / (side * scale)).min(1.));
+    let configuration = unsafe { WKSnapshotConfiguration::new(mtm) };
+    unsafe {
+        configuration.setRect(bounds);
+        configuration.setSnapshotWidth(Some(&width));
+        configuration.setAfterScreenUpdates(false);
+    }
+    snapshot(&page, &configuration, done, |cg| {
+        let (w, h) = (CGImage::width(Some(cg)), CGImage::height(Some(cg)));
+        (w.max(h) <= 1200 && w * h <= 1_100_000).then(|| encode_image(cg, None))?
+    });
+}
+
 pub(crate) fn capture(
     view: &wry::WebView,
     background: bool,
