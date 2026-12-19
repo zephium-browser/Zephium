@@ -4,6 +4,7 @@
 use url::Url;
 use zephium_search::Pictures;
 use zephium_ui::parts::found::Still;
+use zephium_ui::tokens::motion;
 
 use super::layer::AnswerLayer;
 use super::*;
@@ -16,7 +17,6 @@ const TIME: Duration = Duration::from_secs(9);
 /// As large as a picture is ever drawn.
 const SIDE: u32 = 960;
 const SMALLEST: i32 = 110;
-const COMES: Duration = Duration::from_millis(260);
 
 enum Load {
     Coming(#[allow(dead_code, reason = "dropping it stops the read")] gpui::Task<()>),
@@ -40,7 +40,7 @@ impl Looks {
     }
     /// Whether a picture still comes in.
     pub fn arriving(&self) -> bool {
-        let new = |l: &Load| matches!(l, Load::Ready { at, .. } if at.elapsed() < COMES);
+        let new = |l: &Load| matches!(l, Load::Ready { at, .. } if at.elapsed() < motion::open());
         self.pages.values().any(new)
     }
     pub fn clear(&mut self, cx: &mut Context<AnswerLayer>) {
@@ -72,7 +72,7 @@ impl AnswerLayer {
                 seen: if cx.look().reduce_motion {
                     1.
                 } else {
-                    (at.elapsed().as_secs_f32() / COMES.as_secs_f32()).min(1.)
+                    (at.elapsed().as_secs_f32() / motion::open().as_secs_f32()).min(1.)
                 },
             },
             Some(Load::Coming(_)) => Still::Coming,

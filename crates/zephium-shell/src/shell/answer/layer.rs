@@ -7,9 +7,6 @@ use zephium_ui::tokens::{motion, Look};
 use super::pictures::Looks;
 use super::*;
 
-/// How long something that changed stays marked.
-const FRESH: Duration = Duration::from_millis(1100);
-
 /// The answer and its run, drawn over the canvas in world space.
 pub struct AnswerLayer {
     pub(in crate::shell) question: Option<QuestionCard>,
@@ -371,7 +368,7 @@ impl AnswerLayer {
     /// How new a value is, from 1 to 0.
     pub(super) fn fresh(&self, block: u16, place: usize) -> f32 {
         self.fresh.get(&(block, place)).map_or(0., |at| {
-            1. - (at.elapsed().as_secs_f32() / FRESH.as_secs_f32()).min(1.)
+            1. - (at.elapsed().as_secs_f32() / motion::fresh().as_secs_f32()).min(1.)
         })
     }
 
@@ -382,7 +379,7 @@ impl AnswerLayer {
             || self.bars.values().any(|m| m.1.elapsed() < open)
             || self.left.values().any(|m| m.1.elapsed() < open)
             || self.arrived.values().any(|at| at.elapsed() < open)
-            || self.fresh.values().any(|at| at.elapsed() < FRESH)
+            || self.fresh.values().any(|at| at.elapsed() < motion::fresh())
             || self.looks.arriving()
     }
 
