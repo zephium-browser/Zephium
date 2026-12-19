@@ -17,7 +17,7 @@ zephium-agents.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico", "bmp"] }
 tokio = { workspace = true, features = ["time", "net", "io-util", "process"] }
 zephium-core.workspace = true
-zephium-import = { path = "../zephium-import" }
+zephium-import = { version = "=0.1.0", path = "../zephium-import" }
 html5ever = "=0.39.0"
 zephium-credentials.workspace = true
 zephium-update-transport.workspace = true
