@@ -207,6 +207,44 @@ const ENGINE_READS: usize = 5;
 /// Prices stand on the pages, so more of them are worth reading.
 const SHOP_READS: usize = 18;
 
+impl Subject {
+    /// Resolve the title once when projecting a stored search, without
+    /// building the map's branches or reading any pages.
+    pub fn display_name(&self) -> String {
+        let about = about::about(&mut sort::Sorted::new(self, &Details::default()));
+        search_name(&self.request().query, &about.name)
+    }
+}
+
+/// Borrow the subject's spelling only when it names the same thing.
+/// A question or a filtered search keeps all the words the person typed.
+pub fn search_name(query: &str, subject: &str) -> String {
+    let query = query.trim();
+    let title = if !subject.is_empty()
+        && !query.contains(['?', '¿', '？'])
+        && words::joined(query) == words::joined(subject)
+    {
+        subject.trim()
+    } else {
+        query
+    };
+    let Some((at, first)) = title.char_indices().find(|(_, c)| c.is_alphabetic()) else {
+        return title.to_owned();
+    };
+    let end = at + first.len_utf8();
+    if title[end..]
+        .chars()
+        .take_while(|c| c.is_alphanumeric())
+        .any(char::is_uppercase)
+    {
+        return title.to_owned();
+    }
+    let mut name = title[..at].to_owned();
+    name.extend(first.to_uppercase());
+    name.push_str(&title[end..]);
+    name
+}
+
 impl Story {
     pub fn new(subject: &Subject, details: &Details) -> Self {
         Self::with_pending(subject, details, std::iter::empty())

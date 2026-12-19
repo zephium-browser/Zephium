@@ -234,8 +234,14 @@ impl Shell {
     }
 
     /// The name of the open workspace, as the sidebar says it.
-    fn workspace_name(&self) -> SharedString {
-        self.name_of(&(&self.store.state.canvas.workspace).into())
+    pub(super) fn workspace_name(&self) -> SharedString {
+        let current = &self.store.state.canvas.workspace;
+        if current.name.is_empty()
+            && let Some((_, name)) = self.workspace_names().find(|(w, _)| w.id == current.id)
+        {
+            return name;
+        }
+        self.name_of(&current.into())
     }
 
     /// How near the canvas is, and the ways to see more or less of it.

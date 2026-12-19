@@ -381,3 +381,40 @@ async fn the_maker_keeps_its_pages_and_the_shops_and_forums_stand_apart() {
         Some("A city full of detail in a pocket-sized camera.")
     );
 }
+
+#[tokio::test]
+async fn search_titles_keep_the_subjects_spelling_and_the_questioners_words() {
+    let camera = read(
+        DuckDuckGo,
+        include_str!("fixtures/camera.html"),
+        Request::new("sony a7c ii", Mode::Everything),
+    )
+    .await
+    .unwrap();
+    let card = zephium_core::product::CardId::generate();
+    let zephium_core::product::Intent::SearchFinished { results, .. } =
+        camera.archive(card).unwrap()
+    else {
+        panic!()
+    };
+    let restored = Subject::restore("sony a7c ii", &results).unwrap();
+    assert_eq!(restored.display_name(), "Sony a7C II");
+    for (query, subject, expected) in [
+        ("ada lovelace", "Ada Lovelace", "Ada Lovelace"),
+        (
+            "who is ada lovelace?",
+            "Ada Lovelace",
+            "Who is ada lovelace?",
+        ),
+        (
+            "best espresso machine under 500",
+            "Espresso Machine",
+            "Best espresso machine under 500",
+        ),
+        ("¿cuándo abre?", "Museo", "¿Cuándo abre?"),
+        ("iphone", "iPhone", "iPhone"),
+        ("kyoto", "", "Kyoto"),
+    ] {
+        assert_eq!(search_name(query, subject), expected);
+    }
+}

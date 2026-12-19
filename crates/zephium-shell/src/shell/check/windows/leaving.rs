@@ -201,12 +201,22 @@ impl Walk<'_> {
                 }))
             })?
             .context("missing note to edit")?;
-        let writing = |s: &Shell| {
-            s.store.link.latest().pending.entries.iter().any(|e| {
-                e.ticket == ticket && e.state == zephium_host::contract::PendingState::Writing
-            })
+        // The view can have taken the writer since it was held. In either
+        // order this exact edit must still be outstanding when we quit.
+        let pending = |s: &Shell| {
+            use zephium_host::contract::PendingState::{Queued, Writing};
+            let latest = s.store.link.latest();
+            let entries = &latest.pending.entries;
+            entries.iter().any(|e| e.state == Writing)
+                && entries
+                    .iter()
+                    .any(|e| e.ticket == ticket && matches!(e.state, Queued | Writing))
         };
-        ensure!(self.at(other).wait("note writing at quit", writing).await?);
+        ensure!(
+            self.at(other)
+                .wait("note unfinished at quit", pending)
+                .await?
+        );
         record("windows before leaving", true);
         println!("QUITTING");
         self.cx.update(|cx| cx.dispatch_action(&actions::Quit));

@@ -9,7 +9,14 @@ use tokio::{
 };
 use zephium_core::work::model::*;
 
-struct Script(AtomicUsize, bool);
+#[derive(Clone, Copy, PartialEq)]
+enum Replay {
+    Complete,
+    Pause,
+    LeaveAtPermission,
+}
+
+struct Script(AtomicUsize, Replay);
 impl WorkModelClient for Script {
     fn call<'a>(
         &'a self,
@@ -32,7 +39,7 @@ impl WorkModelClient for Script {
                     "value":[{"control":2},{"value":{"source":source,"number":number}},"sub"]
                 })
             };
-            let turn = match (self.1, i) {
+            let turn = match (self.1 == Replay::Pause, i) {
                 (true, 4) => 9,
                 (true, 5) => return std::future::pending().await,
                 (true, n) if n >= 6 => n - 2,
@@ -40,6 +47,12 @@ impl WorkModelClient for Script {
             };
             let (name, arguments) = match turn {
                 9 => ("use", json!({"source":2,"index":0})),
+                0 if self.1 == Replay::LeaveAtPermission => (
+                    "look",
+                    json!({"name":"a7c-ii_and_a7-iii","language":"en",
+                        "steps":["Compare resolution","Compare prices"],
+                        "searches":[],"trust":[],"open":["https://cameras.example.org/a7c-ii"]}),
+                ),
                 0 => (
                     "web_fetch",
                     json!({"url":"https://cameras.example.org/a7c-ii"}),
@@ -174,7 +187,7 @@ pub async fn run(runs: Runs) -> Result<()> {
 }
 
 async fn compare(runs: Runs) -> Result<()> {
-    let script = Arc::new(Script(AtomicUsize::new(0), false));
+    let script = Arc::new(Script(AtomicUsize::new(0), Replay::Complete));
     let request = Request {
         words: "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD.".into(),
         selected: vec![],
@@ -242,13 +255,19 @@ async fn compare(runs: Runs) -> Result<()> {
 pub struct Scripted(Arc<Script>);
 impl Scripted {
     pub fn local(port: u16) -> Result<Self> {
+        Self::on_port(port, Replay::Pause)
+    }
+    pub fn leaving(port: u16) -> Result<Self> {
+        Self::on_port(port, Replay::LeaveAtPermission)
+    }
+    fn on_port(port: u16, replay: Replay) -> Result<Self> {
         if port == 0 {
             return Err(Error::Invalid);
         }
         page_reader::CAMERA_REPLAY
             .set(port)
             .map_err(|_| Error::Invalid)?;
-        Ok(Self(Arc::new(Script(AtomicUsize::new(0), true))))
+        Ok(Self(Arc::new(Script(AtomicUsize::new(0), replay))))
     }
     pub fn calls(&self) -> usize {
         self.0 .0.load(Ordering::SeqCst)

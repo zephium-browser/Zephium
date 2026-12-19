@@ -928,3 +928,49 @@ fn a_slow_second_page_leaves_the_keyboard_to_who_writes_in_the_field() -> anyhow
         })
     })
 }
+
+#[test]
+fn the_sidebar_follows_the_map_and_page_independently_of_selection() -> anyhow::Result<()> {
+    run(|b| {
+        let (page, search) = pages(b)?;
+        draw(b)?;
+        b.update(|s, w, cx| {
+            s.place = Place::Canvas;
+            s.canvas
+                .update(cx, |c, _| c.selection.select(canvas_id(page), false));
+            let workspace = s.workspace().map(side::workspace_key);
+            assert_eq!(s.sidebar_model(w, cx).chosen(), workspace);
+            s.begin_search(
+                search::Search {
+                    query: "kyoto".into(),
+                    mode: search::Mode::Everything,
+                },
+                cx,
+            );
+            let map = s.search.read(cx).first_view().unwrap();
+            s.canvas
+                .update(cx, |c, cx| c.set_camera(Camera::new(map.center(), 1.), cx));
+            let loading = s.sidebar_model(w, cx);
+            let row = loading.row(loading.chosen().unwrap()).unwrap();
+            assert_eq!(row.name, "Kyoto");
+
+            // The search card can reach the window before the results.
+            let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+            let card = Arc::make_mut(&mut Arc::make_mut(&mut canvas.cards)[1]);
+            card.kind = CardKind::Search(zephium_core::home::SearchId::generate());
+            card.title = "Kyoto".into();
+            let map_row = Some(side::card_key(search));
+            assert_eq!(s.sidebar_model(w, cx).chosen(), map_row);
+            s.place = Place::Open(page);
+            assert_eq!(s.sidebar_model(w, cx).chosen(), Some(side::card_key(page)));
+            s.place = Place::Canvas;
+            s.side.focus.focus(w, cx);
+            assert_eq!(s.sidebar_model(w, cx).chosen(), map_row);
+            assert!(s.canvas_selection(cx).contains(&page));
+            s.canvas.update(cx, |c, cx| {
+                c.set_camera(Camera::new(Point::new(-9000., -9000.), 1.), cx)
+            });
+            assert_eq!(s.sidebar_model(w, cx).chosen(), workspace);
+        })
+    })
+}

@@ -63,11 +63,19 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
     let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
     let profile = Profile::prepare(dir).await.unwrap();
     let (link, writer) = Window::connect(&profile).await.unwrap();
-    let scope = link.current().canvas.scope;
-    for check in [true, false] {
+    let mut scope = link.current().canvas.scope;
+    for replay in [Replay::Pause, Replay::Complete, Replay::LeaveAtPermission] {
+        let check = replay == Replay::Pause;
+        let product = profile.product();
+        let revision = product.snapshot(scope).await.unwrap().revision;
+        scope.workspace = product
+            .submit(scope, revision, p::Intent::CreateWorkspace(String::new()))
+            .await
+            .unwrap()
+            .workspace;
         let host = Arc::new(Cameras(profile.product(), AtomicUsize::new(0)));
         let service = profile.product().runs(host.clone());
-        let script = Scripted(Arc::new(Script(AtomicUsize::new(0), check)));
+        let script = Scripted(Arc::new(Script(AtomicUsize::new(0), replay)));
         let lead = model(script.0.clone());
         let request = Request {
             words: "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?"
@@ -95,6 +103,9 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
                 {
                     if let Event::Permission(q) = event {
                         assert!(matches!(script.calls(), 2 | 5));
+                        if replay == Replay::LeaveAtPermission {
+                            return;
+                        }
                         run.control()
                             .decide(q.id, !check || script.calls() == 5)
                             .unwrap();
@@ -110,6 +121,13 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
         tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(drive, wait) })
             .await
             .unwrap();
+        let canvas = product.snapshot(scope).await.unwrap().canvas.unwrap();
+        if replay == Replay::LeaveAtPermission {
+            assert_eq!(script.calls(), 2);
+            assert_eq!(canvas.workspace.name, "A7C II and A7 III");
+            continue;
+        }
+        assert_eq!(canvas.workspace.name, "Compare the A7C II and A7 III");
         let history = service.history(run.key()).await.unwrap();
         for step in [Activity::Declined, Activity::Paused, Activity::Continued] {
             assert_eq!(history.contains(&step), check);

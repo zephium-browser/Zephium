@@ -193,6 +193,12 @@ impl<H: Capture> Check<'_, H> {
             })
             .await?
         );
+        ensure!(
+            self.wait("workspace named from the question", |s| {
+                s.store.state.canvas.workspace.name == "Compare the A7C II and A7 III"
+            })
+            .await?
+        );
         self.picture("13-agent", None).await?;
         self.check_answer()?;
         let (runs, key, id) = self
@@ -795,6 +801,18 @@ impl<H: Capture> Check<'_, H> {
     }
     pub(super) async fn map(&mut self) -> Result<()> {
         self.fresh().await?;
+        let url = format!("{}long", self.url);
+        let page = self.enter(&url).await?;
+        ensure!(record(
+            "sidebar shows the page",
+            self.update(|s, w, cx| s.sidebar_model(w, cx).chosen() == Some(side::card_key(page)))?
+        ));
+        self.back().await?;
+        ensure!(record(
+            "sidebar shows the canvas",
+            self.update(|s, w, cx| s.sidebar_model(w, cx).chosen()
+                == s.workspace().map(side::workspace_key))?
+        ));
         self.submit("Lume", |p| matches!(p, Pick::Search { .. }))?;
         ensure!(
             self.wait("search map", |s| s.cards().iter().any(|c| s
@@ -805,6 +823,24 @@ impl<H: Capture> Check<'_, H> {
                     .is_some())))
                 .await?
         );
+        ensure!(
+            self.until(8, |s, cx| {
+                s.search.read(cx).card().is_some() && !s.canvas.read(cx).travelling()
+            })
+            .await
+        );
+        ensure!(record(
+            "sidebar shows the search",
+            self.update(|s, w, cx| {
+                let model = s.sidebar_model(w, cx);
+                s.search.read(cx).card().is_some_and(|id| {
+                    model.chosen() == Some(side::card_key(id))
+                        && model
+                            .row(side::card_key(id))
+                            .is_some_and(|r| r.name == "Lume")
+                })
+            })?
+        ));
         self.picture("21-map", None).await
     }
 }

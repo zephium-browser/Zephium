@@ -904,9 +904,9 @@ fn a_workspace_name_is_whole() {
             "Tesla Model 3 or VW ID.3",
         ),
     ] {
-        assert_eq!(tools::whole_name(words).as_deref(), Some(name));
+        assert_eq!(names::workspace(None, words).as_deref(), Some(name));
     }
-    assert_eq!(tools::whole_name(" "), None);
+    assert_eq!(names::workspace(None, " "), None);
 }
 
 #[test]
@@ -1485,4 +1485,54 @@ fn quoted_ceilings_and_sale_prices_survive_without_borrowing_another_models_pric
     assert_eq!(rows[0][1], "$100 or less");
     assert_eq!(rows[1][1], "$149.00");
     assert_eq!(rows[2][1], "Price unavailable");
+}
+
+#[tokio::test]
+async fn a_plan_only_names_an_empty_workspace() {
+    let (_directory, service, original, _, _) = run(vec![]).await;
+    let mut scope = original.key().scope();
+    let product = &service.product;
+    for existing in ["", "Best kettle", "New workspace 3", "my_own-name"] {
+        let revision = product.snapshot(scope).await.unwrap().revision;
+        scope.workspace = product
+            .submit(scope, revision, Intent::CreateWorkspace(String::new()))
+            .await
+            .unwrap()
+            .workspace;
+        let mut run = service
+            .start(scope, original.state.request.clone())
+            .await
+            .unwrap();
+        if !existing.is_empty() {
+            let revision = product.snapshot(scope).await.unwrap().revision;
+            product
+                .submit(scope, revision, Intent::RenameWorkspace(existing.into()))
+                .await
+                .unwrap();
+        }
+        run.execute(Tool::Plan {
+            design: None,
+            steps: vec!["Check prices".into(), "Compare features".into()],
+            name: Some("kettle-prices".into()),
+        })
+        .await
+        .unwrap();
+        let name = product
+            .snapshot(scope)
+            .await
+            .unwrap()
+            .canvas
+            .unwrap()
+            .workspace
+            .name;
+        assert_eq!(
+            name,
+            if existing.is_empty() {
+                "Kettle prices"
+            } else {
+                existing
+            }
+        );
+    }
+    service.product.close().await.unwrap();
 }

@@ -279,6 +279,12 @@ impl Worker {
                 let subject = results
                     .and_then(|body| zephium_search::Subject::restore(&query, &body).ok())
                     .map(Arc::new);
+                if !matches!(c.origin, Origin::Agent(_)) {
+                    c.title = subject.as_ref().map_or_else(
+                        || zephium_search::search_name(&query, ""),
+                        |s| s.display_name(),
+                    );
+                }
                 if let Some(subject) = subject {
                     Arc::make_mut(&mut v.search_places).entry(c.id).or_default();
                     Arc::make_mut(&mut v.searches).insert(c.id, subject);

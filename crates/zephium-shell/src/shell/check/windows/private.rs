@@ -11,6 +11,7 @@ pub(super) fn private_page(mark: &str) -> String {
 const QUERY: &str = "walking boots";
 
 /// Names only, and only the check's own or the results page's.
+#[cfg(target_os = "macos")]
 fn hosts(heard: &str) -> String {
     heard
         .split_whitespace()

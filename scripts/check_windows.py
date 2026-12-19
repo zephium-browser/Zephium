@@ -589,7 +589,7 @@ NEEDED = (
     "no page without the proxy private address", "nothing sent directly", "nothing left on the disk",
     "nothing private after leaving", "own sign-ins", "original sign-ins intact", "own runs",
     "named profile lock held", "named page stopped", "named profile lock returned", "named profile removed",
-    "note writing at quit", "windows before leaving", "final edit durable", "private window stays gone",
+    "the plan names the workspace", "note unfinished at quit", "windows before leaving", "final edit durable", "private window stays gone",
     "first quit within eight seconds", "second quit within eight seconds", "windows walked",
     *(f"window {n} {field}" for n in range(3)
       for field in ("workspace", "page", "view", "place", "words", "cards")),

@@ -121,9 +121,14 @@ impl Search {
     /// What it goes by in a list: two searches for the same words are told
     /// apart by what they looked for.
     pub fn name(&self) -> SharedString {
+        self.label(zephium_search::search_name(&self.query, ""))
+            .into()
+    }
+
+    pub(super) fn label(&self, title: String) -> String {
         match self.mode {
-            Mode::Everything => self.query.clone(),
-            mode => format!("{} · {}", self.query, mode.name().to_lowercase()).into(),
+            Mode::Everything => title,
+            mode => format!("{title} · {}", mode.name().to_lowercase()),
         }
     }
 }

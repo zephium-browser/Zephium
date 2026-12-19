@@ -212,7 +212,7 @@ const RULES: &str = "You work inside Zephium, a browser that answers on a canvas
 /// Turn one: decide what to find out. Reading follows without a model.
 const LOOK: &str = r#"
 If given an address, open it with web_fetch. Otherwise call look once. A search for the person's words is already running.
-language: answer language code. name: a short folder name.
+language: answer language code. name: a short natural title in the question’s language, with spaces.
 steps: always give a JSON array with 2 to 4 separate strings, one for each fact to establish, e.g. ["Check the test conditions","Find the results"]. Cover all inputs. searches: one precise local query per step with its step number from 1, using relevant names, dates, places and units. trust: domains of primary and independent sources. open: up to two certain public HTTPS sources. For follow-ups seek only what the earlier answer lacks. Correct any refusal."#;
 
 const WRITE: &str = r#"

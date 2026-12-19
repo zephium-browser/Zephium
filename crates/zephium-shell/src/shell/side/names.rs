@@ -9,12 +9,11 @@ use zephium_ui::tokens::text;
 
 use zephium_host::contract::WorkspaceRow;
 
-use super::Renaming;
+use super::{Renaming, UNNAMED};
 use crate::model::{self as m, Intent, Outline as _, WorkspaceId};
 use crate::shell::Shell;
 
-/// The longest name taken from what is in a workspace: what the sidebar and
-/// the head of the canvas show whole.
+/// The longest name borrowed from a page or note.
 const LONGEST: usize = 25;
 /// What a page without a title is kept as.
 pub(in crate::shell) const NO_TITLE: &str = "Untitled";
@@ -81,10 +80,13 @@ impl Shell {
             return;
         }
         self.side.rename_on_arrival = None;
-        let name = chosen(&ws.name)
-            .map(str::to_owned)
-            .or_else(|| self.content_name())
-            .unwrap_or_default();
+        let name = if ws.name.is_empty() {
+            self.content_name()
+                .map(|(name, _)| name)
+                .unwrap_or_default()
+        } else {
+            ws.name.clone()
+        };
         self.start_rename(Renaming::Workspace(w), name, window, cx);
     }
 
@@ -144,9 +146,12 @@ impl Shell {
             return None;
         }
         match what {
-            Renaming::Workspace(w) => {
-                (Some(w) == self.workspace()).then_some(m::Ask::Edit(Intent::RenameWorkspace(name)))
+            Renaming::Workspace(w) if Some(w) == self.workspace() => {
+                // Keep a result arriving before this save from naming it too.
+                self.side.named = Some(w);
+                Some(m::Ask::Edit(Intent::RenameWorkspace(name)))
             }
+            Renaming::Workspace(_) => None,
             Renaming::Space => {
                 let mut space = self
                     .store
@@ -168,10 +173,32 @@ impl Shell {
         if self.is_day(w.day.is_some()) {
             return "Today".into();
         }
-        chosen(&w.name)
-            .map(str::to_owned)
-            .or_else(|| (Some(w.id) == self.workspace()).then(|| self.content_name())?)
-            .map_or("New workspace".into(), SharedString::from)
+        if !w.name.is_empty() {
+            return w.name.clone().into();
+        }
+        if Some(w.id) == self.workspace()
+            && let Some((name, _)) = self.content_name()
+        {
+            return name.into();
+        }
+        UNNAMED.into()
+    }
+
+    /// Number empty workspaces in sidebar order, including in the heading.
+    pub(in crate::shell) fn workspace_names(
+        &self,
+    ) -> impl Iterator<Item = (&WorkspaceRow, SharedString)> {
+        let mut unnamed = 0;
+        self.store.state.places.active.iter().map(move |w| {
+            let mut name = self.name_of(w);
+            if w.day.is_none() && w.name.is_empty() && name == UNNAMED {
+                unnamed += 1;
+                if unnamed > 1 {
+                    name = format!("{UNNAMED} {unnamed}").into();
+                }
+            }
+            (w, name)
+        })
     }
 
     /// A workspace nobody has named or put anything in, other than this one.
@@ -179,7 +206,7 @@ impl Shell {
         let active = self.store.state.places.active.iter();
         active
             .filter(|w| Some(w.id) != self.workspace())
-            .filter(|w| w.day.is_none() && chosen(&w.name).is_none())
+            .filter(|w| w.day.is_none() && w.name.is_empty())
             .map(|w| w.id)
             // Asks for it the first time; nothing in it is an answer too.
             .find(|w| {
@@ -225,20 +252,30 @@ impl Shell {
         })
     }
 
-    /// The name the open workspace takes from its first card: the question
-    /// asked, the first page's title, a note's first line.
-    pub(super) fn content_name(&self) -> Option<String> {
+    /// The first card can name the workspace. A run names it from its
+    /// plan, before any of the pages it opened can claim it.
+    /// The second value says whether the title is ready to save.
+    fn content_name(&self) -> Option<(String, bool)> {
         let canvas = &self.store.state.canvas;
         if self.is_day(canvas.workspace.day.is_some()) {
             return None;
         }
         let board = self.board.borrow();
         canvas.outline().into_iter().find_map(|(_, cards)| {
-            let lead = cards.first()?;
+            let lead = cards.into_iter().find(|c| !self.is_run_card(c))?;
+            if matches!(lead.kind, m::CardKind::Search(_)) {
+                // The card arrives before its subject. Never commit the
+                // provisional query while the search is still being read.
+                let ready = self.store.subject(lead.id).is_some();
+                // Keep the whole question up to the workspace storage limit.
+                let (title, _) = zephium_core::work::context::truncate(&lead.title, 1024);
+                return Some((title, ready));
+            }
             let face = board.faces.get(&lead.id);
             let site = face.and_then(|face| face.site.as_deref());
             face.and_then(|face| as_name(&face.title, site))
                 .or_else(|| as_name(&lead.title, site))
+                .map(|name| (name, true))
         })
     }
 
@@ -247,18 +284,16 @@ impl Shell {
         let c = &self.store.state.canvas;
         let w = c.workspace.id;
         if c.workspace.day.is_some()
-            || chosen(&c.workspace.name).is_some()
+            || !c.workspace.name.is_empty()
             || self.side.renaming.is_some()
+            || self.side.named == Some(w)
         {
             return;
         }
-        let Some(name) = self.content_name() else {
+        let Some((name, true)) = self.content_name() else {
             return;
         };
-        if self.side.named.as_ref() == Some(&(w, name.clone())) {
-            return;
-        }
-        self.side.named = Some((w, name.clone()));
+        self.side.named = Some(w);
         self.enqueue(m::Ask::Edit(Intent::RenameWorkspace(name)));
     }
 }

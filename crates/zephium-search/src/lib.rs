@@ -20,7 +20,8 @@ pub use pictures::*;
 pub use places::SearchPlaces;
 pub use source::*;
 pub use story::{
-    asked, price, when, when_short, About, Branch, Details, Entry, Need, Story, Topic, MAX_READS,
+    asked, price, search_name, when, when_short, About, Branch, Details, Entry, Need, Story, Topic,
+    MAX_READS,
 };
 pub use subject::*;
 

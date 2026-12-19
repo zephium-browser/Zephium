@@ -162,13 +162,29 @@ impl Walk<'_> {
 
         // Work that goes on in one is nobody's business in the other.
         self.at(0).fresh().await?;
-        let script = Scripted::local(port).ok().context("local script")?;
+        let script = Scripted::leaving(port).ok().context("local script")?;
         let words = "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?";
         self.at(0)
             .update(|s, _, _| s.connected.agent.script = Some(script.clone()))?;
         self.at(0).submit(words, |p| matches!(p, Pick::Agent(_)))?;
         let waits = |s: &Shell| s.flow.stop.is_some();
         ensure!(self.at(0).wait("run waits for the person", waits).await?);
+        ensure!(
+            self.at(0)
+                .wait("the plan names the workspace", |s| {
+                    s.store.state.canvas.workspace.name == "A7C II and A7 III"
+                })
+                .await?
+        );
+        ensure!(
+            self.at(0).update(|s, w, cx| {
+                let model = s.sidebar_model(w, cx);
+                model.rows.iter().any(|row| {
+                    row.strong && row.name == "A7C II and A7 III" && row.name == s.workspace_name()
+                })
+            })?,
+            "workspace name disagrees with sidebar"
+        );
         let quiet = self.at(window).update(|s, _, _| {
             s.flow.stop.is_none() && s.running.is_none() && s.store.state.attention.tasks.is_empty()
         })?;

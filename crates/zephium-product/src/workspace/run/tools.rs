@@ -1007,27 +1007,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// Names the workspace after the work, unless someone named it.
     async fn name_workspace(&mut self, name: Option<&str>) -> Result<()> {
         self.named = true;
-        let name = whole_name(name.unwrap_or_default())
-            .or_else(|| whole_name(&self.state.request.words))
-            .filter(|n| safe(n, 160));
-        let Some(name) = name else {
-            return Ok(());
-        };
         let scope = self.key().scope();
         let snapshot = self.product.snapshot(scope).await?;
         let unnamed = snapshot
-            .active
-            .iter()
-            .find(|w| Some(w.id) == scope.workspace)
-            .is_some_and(|w| {
-                let rest = w.name.trim().strip_prefix("New workspace");
-                // The window calls it after its first card: the question,
-                // often cut.
-                let made = w.name.trim().trim_end_matches(['…', '.']).trim_end();
-                (!made.is_empty() && self.state.request.words.trim().starts_with(made))
-                    || rest.is_some_and(|n| n.trim().is_empty() || n.trim().parse::<u32>().is_ok())
-            });
-        if unnamed {
+            .canvas
+            .is_some_and(|c| c.workspace.day.is_none() && c.workspace.name.is_empty());
+        if unnamed
+            && let Some(name) = names::workspace(name, &self.state.request.words)
+            && safe(&name, 160)
+        {
             // A name is a convenience; the run goes on without one.
             let _ = self
                 .product
@@ -1226,43 +1214,4 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.log(Activity::Part(changed));
         Ok(())
     }
-}
-
-/// A short name that ends where its words do: "How does GPUI compare with
-/// Tauri" of "How does GPUI compare with Tauri for a canvas application?".
-pub(super) fn whole_name(words: &str) -> Option<String> {
-    const MOST: usize = 40;
-    /// Words that lead on to what was left out.
-    const LEADS_ON: &[&str] = &[
-        "a", "an", "the", "and", "or", "of", "in", "on", "at", "to", "for", "from", "with", "by",
-        "is", "are", "vs", "than", "under", "about", "between", "my", "der", "die", "das", "ein",
-        "eine", "und", "oder", "von", "im", "mit", "für", "zu", "le", "la", "les", "de", "des",
-        "et", "pour", "el", "los", "y", "con", "para", "un", "una",
-    ];
-    let line = words.lines().map(str::trim).find(|l| !l.is_empty())?;
-    let mut name: Vec<&str> = Vec::new();
-    let mut whole = true;
-    for word in line.split_whitespace() {
-        let bare = word.trim_end_matches([',', '.', ':', ';', '?', '!', '…']);
-        let long = name.iter().map(|w| w.chars().count() + 1).sum::<usize>() + bare.chars().count();
-        if long > MOST {
-            whole = false;
-            break;
-        }
-        name.push(bare);
-        // A clause ends here, and says enough.
-        if bare.len() < word.len() && name.len() >= 2 {
-            break;
-        }
-    }
-    while !whole
-        && name.len() > 1
-        && name
-            .last()
-            .is_some_and(|w| LEADS_ON.contains(&w.to_lowercase().as_str()))
-    {
-        name.pop();
-    }
-    let name = name.join(" ").trim().to_owned();
-    (!name.is_empty()).then_some(name)
 }

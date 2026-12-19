@@ -10,7 +10,11 @@ impl<H: Capture> Check<'_, H> {
         self.capture(name, now, None, None).await
     }
 
-    async fn until(&mut self, seconds: u64, done: impl Fn(&Shell, &gpui::App) -> bool) -> bool {
+    pub(super) async fn until(
+        &mut self,
+        seconds: u64,
+        done: impl Fn(&Shell, &gpui::App) -> bool,
+    ) -> bool {
         let start = Instant::now();
         loop {
             match self.update(|s, _, cx| done(s, cx)) {
@@ -138,6 +142,16 @@ impl<H: Capture> Check<'_, H> {
                 );
                 println!("SEARCH_MEDIA {n} {name} found {found} drawn {drawn} ready_ms {ready}");
             }
+            record(
+                &format!("search {n} highlighted"),
+                self.update(|s, w, cx| {
+                    let model = s.sidebar_model(w, cx);
+                    s.search
+                        .read(cx)
+                        .card()
+                        .is_some_and(|id| model.chosen() == Some(side::card_key(id)))
+                })?,
+            );
             self.picture(&name("d-map"), None).await?;
 
             self.carry_out(n).await?;

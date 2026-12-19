@@ -7,7 +7,7 @@ mod names;
 mod peek;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -67,8 +67,8 @@ pub struct SideState {
     rename_on_arrival: Option<WorkspaceId>,
     /// How often the person's menu was asked for by key.
     pub person_asked: usize,
-    /// A name from content already asked of the store.
-    named: Option<(WorkspaceId, String)>,
+    /// A workspace whose name has been submitted to the store.
+    named: Option<WorkspaceId>,
     /// The apps' icons, each made once from its picture.
     icons: RefCell<crate::media::Cache<ResourceId, (Arc<RenderImage>, AppIcon), { 1 << 20 }>>,
 }
@@ -91,11 +91,11 @@ impl SideState {
     }
 }
 
-fn workspace_key(id: WorkspaceId) -> RowKey {
+pub(super) fn workspace_key(id: WorkspaceId) -> RowKey {
     RowKey::Workspace(u128::from_be_bytes(id.bytes()))
 }
 
-fn card_key(id: CardId) -> RowKey {
+pub(super) fn card_key(id: CardId) -> RowKey {
     RowKey::Item(OutlineKey::Record(super::canvas_id(id)))
 }
 
@@ -104,22 +104,14 @@ fn group_key(id: GroupId) -> RowKey {
 }
 
 impl Shell {
-    /// The card selected on the canvas or open in the window.
-    fn selected_cards(&self, cx: &Context<Self>) -> HashSet<CardId> {
-        match self.place {
-            Place::Open(id) | Place::Opening(id) => {
-                HashSet::from([self.front_card().unwrap_or(id)])
-            }
-            _ => self
-                .canvas
-                .read(cx)
-                .selection
-                .ids
-                .iter()
-                .copied()
-                .map(CardId::from)
-                .collect(),
-        }
+    /// The canvas keeps its selection when a page closes. Only the
+    /// foreground page or the map in view owns the sidebar highlight.
+    fn map_in_view(&self, cx: &gpui::App) -> bool {
+        let canvas = self.canvas.read(cx);
+        self.search
+            .read(cx)
+            .bounds()
+            .is_some_and(|map| map.overlaps(canvas.camera().visible(canvas.viewport())))
     }
 
     fn side_apps(&self) -> Vec<SidebarApp> {
@@ -186,14 +178,14 @@ impl Shell {
     fn holds(&self, mut head: SidebarRow, count: usize, open: bool) -> SidebarRow {
         let shows = head.inside.iter().any(|row| row.chosen);
         let kept = self.side.folds.get(&head.key).copied();
-        head.arrow = Some(kept.unwrap_or(open || shows));
+        head.arrow = Some(shows || kept.unwrap_or(open));
         head.end = Some(count.to_string().into());
         head
     }
 
     /// Each question asked of the agent, with the pages it read inside. Its
     /// searches are steps of its work, which the canvas shows.
-    fn run_rows(&self, selected: &HashSet<CardId>) -> Vec<SidebarRow> {
+    fn run_rows(&self, selected: Option<RowKey>) -> Vec<SidebarRow> {
         let mut rows = Vec::new();
         let sessions = self.run_cards().values().filter_map(|c| match c.kind {
             CardKind::AgentSession(run) => Some((c.id, run, c.title.clone())),
@@ -211,7 +203,7 @@ impl Shell {
             row.inside = pages
                 .map(|card| {
                     let mut row = self.card_row(card);
-                    row.chosen = selected.contains(&card.id);
+                    row.chosen = selected == Some(row.key);
                     row
                 })
                 .collect();
@@ -237,28 +229,38 @@ impl Shell {
     /// What is in the open workspace: what the agent was asked, the search,
     /// then groups and cards as they lie on the canvas.
     fn outline_rows(&self, cx: &mut Context<Self>) -> Vec<SidebarRow> {
-        let selected = self.selected_cards(cx);
-        let mut rows = self.run_rows(&selected);
         let canvas = &self.store.state.canvas;
-        // A search gets a card of its own a moment after it starts, and that
-        // is its row. Until then it has this one.
         let layer = self.search.read(cx);
-        let kept = canvas.cards.iter().any(|card| {
-            let its = matches!(card.kind, CardKind::Search(_))
-                && !layer.folded(card.id)
-                && !self.is_run_card(card);
-            // Before it found anything only its words are known.
-            its && layer.asked().is_some_and(|now| {
-                self.store.subject(card.id).map_or_else(
-                    || card.title.trim() == now.query.trim(),
-                    |s| super::connect::maps::asked(s) == *now,
-                )
-            })
+        // Prefer identity even when two searches asked the same question.
+        // Before the first result only the unfinished card has the query.
+        let current = layer.asked().map(|asked| {
+            let card = if let Some(id) = layer.card() {
+                canvas.card(id).filter(|c| !self.is_run_card(c))
+            } else {
+                let name = zephium_search::search_name(&asked.query, "");
+                canvas.cards.iter().rev().map(AsRef::as_ref).find(|card| {
+                    matches!(card.kind, CardKind::Search(_))
+                        && !self.is_run_card(card)
+                        && self.store.subject(card.id).is_none()
+                        && card.title == name
+                })
+            };
+            card.map_or(RowKey::Item(SEARCH_ROW), |c| card_key(c.id))
         });
-        if let Some(asked) = layer.asked().filter(|_| !kept) {
+        let selected = match self.place {
+            Place::Open(_) | Place::Opening(_) => self.front_card().map(card_key),
+            _ if self.map_in_view(cx) => current,
+            _ => None,
+        };
+        let mut rows = self.run_rows(selected);
+        if let Some(asked) = layer
+            .asked()
+            .filter(|_| current == Some(RowKey::Item(SEARCH_ROW)))
+        {
             let key = RowKey::Item(SEARCH_ROW);
             let mut row = SidebarRow::new(key, asked.name(), Lead::Sign(Sign::Search));
             row.kind = "search";
+            row.chosen = selected == Some(key);
             rows.push(row);
         }
         let mut earlier = Vec::new();
@@ -268,7 +270,7 @@ impl Shell {
             cards.sort_by_key(|card| self.store.subject(card.id).is_none());
             let mut cards = cards.into_iter().map(|card| {
                 let mut row = self.card_row(card);
-                row.chosen = selected.contains(&card.id);
+                row.chosen = selected == Some(row.key);
                 row
             });
             let count = cards.len();
@@ -318,12 +320,13 @@ impl Shell {
         let id = card.id;
         let face = board.faces.get(&id);
         let site = face.and_then(|face| face.site.clone());
-        let title = face
-            .map(|face| face.title.to_string())
-            .filter(|title| !title.trim().is_empty())
-            .or_else(|| Some(card.title.clone()).filter(|title| !title.trim().is_empty()));
-        let asked = self.store.subject(id).map(super::connect::maps::asked);
-        let title = asked.map(|a| a.name().to_string()).or(title);
+        let title = if let Some(subject) = self.store.subject(id) {
+            Some(super::connect::maps::asked(subject).label(card.title.clone()))
+        } else {
+            face.map(|face| face.title.to_string())
+                .filter(|title| !title.trim().is_empty())
+                .or_else(|| (!card.title.trim().is_empty()).then(|| card.title.clone()))
+        };
         let (title, described) = match (title, &card.kind) {
             (Some(title), CardKind::Note(_)) if title == "Note" => ("Empty note".into(), true),
             (Some(title), _) => (title, false),
@@ -363,19 +366,10 @@ impl Shell {
     }
 
     /// Everything the sidebar shows, as plain values.
-    fn sidebar_model(&self, window: &Window, cx: &mut Context<Self>) -> SidebarModel {
+    pub(super) fn sidebar_model(&self, window: &Window, cx: &mut Context<Self>) -> SidebarModel {
         let places = &self.store.state.places;
         let runs = self.workspace_runs();
-        let mut unnamed = 0;
-        let rows = places.active.iter().map(|workspace| {
-            let mut name = self.name_of(workspace);
-            // Two that nobody has named are told apart.
-            if name == UNNAMED {
-                unnamed += 1;
-                if unnamed > 1 {
-                    name = format!("{UNNAMED} {unnamed}").into();
-                }
-            }
+        let rows = self.workspace_names().map(|(workspace, name)| {
             let run = runs.get(&workspace.id).copied();
             self.workspace_row(workspace, name, run, cx)
         });
