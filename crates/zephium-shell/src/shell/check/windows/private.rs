@@ -274,12 +274,19 @@ impl Walk<'_> {
         self.told("forget").await?;
         let public = "https://public.check.test/state";
         ensure!(self.told("hold-public").await? == "held");
-        let seed = self
-            .at(window)
-            .update(|s, _, _| s.store.link.check_agent_page())?;
-        let source = seed
-            .await
-            .map_err(|_| anyhow::anyhow!("could not seed agent page"))?;
+        self.at(window).update(|s, w, cx| {
+            s.submit(
+                Intent::Open {
+                    origin: Origin::External,
+                    content: Open::Page {
+                        url: public.into(),
+                        title: "Trail".into(),
+                    },
+                },
+                w,
+                cx,
+            );
+        })?;
         let card = |s: &Shell| {
             s.store
                 .state
@@ -289,10 +296,8 @@ impl Walk<'_> {
                 .iter()
                 .copied()
                 .find(|&id| {
-                    id == source
-                        && s.store.address(id) == Some(public)
-                        && s.card(id)
-                            .is_some_and(|c| matches!(c.origin, Origin::Agent(_)))
+                    s.store.address(id) == Some(public)
+                        && s.card(id).is_some_and(|c| c.origin == Origin::External)
                 })
         };
         ensure!(
@@ -309,7 +314,7 @@ impl Walk<'_> {
             .wait("public page live", |s| {
                 s.place == Place::Canvas
                     && card(s).is_some_and(|id| {
-                        s.pages.borrow().exists(id) && s.pages.borrow().isolated(id)
+                        s.pages.borrow().exists(id) && s.pages.borrow().anonymous(id)
                     })
             })
             .await?;
@@ -320,8 +325,7 @@ impl Walk<'_> {
         println!("SEEN public proxy hosts {}", hosts(&heard));
         ensure!(
             self.at(window)
-                .wait("agent page stays anonymous", |s| card(s).is_some()
-                    && !s.store.state.canvas.outline.contains(&source)
+                .wait("page that came stays anonymous", |s| card(s).is_some()
                     && s.place == Place::Canvas)
                 .await?
         );

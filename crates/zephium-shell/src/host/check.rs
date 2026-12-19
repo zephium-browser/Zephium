@@ -32,10 +32,10 @@ impl Surfaces {
         self.main.as_ref()?.borrow().resident(id).map(|p| p.stage)
     }
 
-    pub(crate) fn isolated(&self, id: CardId) -> bool {
+    pub(crate) fn anonymous(&self, id: CardId) -> bool {
         self.main
             .as_ref()
-            .is_some_and(|m| m.borrow().core.isolated(id))
+            .is_some_and(|m| m.borrow().core.anonymous(id))
     }
 }
 

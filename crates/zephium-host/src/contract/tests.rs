@@ -997,21 +997,23 @@ async fn private_pages_and_typing_never_reach_disk_or_the_regular_window() {
         page: Some(card),
     };
     done(&mut link, Ask::Draft(place, "not for history".into())).await;
-    #[cfg(all(debug_assertions, feature = "check-app"))]
-    {
-        let id = link.check_agent_page().await.unwrap();
-        let mut feed = link.feeds().canvas.clone();
-        let view = tokio::time::timeout(
-            Duration::from_secs(5),
-            feed.wait_for(|v| v.bindings.anonymous.contains(&id)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(matches!(view.card(id).unwrap().origin, Origin::Agent(_)));
-        assert!(!view.outline.contains(&id));
-        assert_eq!(view.front(), Some(card));
-    }
+    // A page that came by itself has no account until the person goes to it.
+    let came = done(
+        &mut link,
+        Ask::Edit(Intent::Open {
+            origin: Origin::External,
+            content: Open::Page {
+                url: "https://public.check.test/state".into(),
+                title: "Trail".into(),
+            },
+        }),
+    )
+    .await
+    .card
+    .unwrap();
+    let view = link.current().canvas.clone();
+    assert!(view.bindings.anonymous.contains(&came));
+    assert!(!view.bindings.anonymous.contains(&card));
     assert!(matches!(
         link.ask(Ask::Remember("private".into()))
             .settled

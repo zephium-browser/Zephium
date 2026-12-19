@@ -318,13 +318,6 @@ impl CardPages {
             .get(&card)
             .map_or_else(|| self.binding.anonymous.contains(&card), |p| p.anonymous)
     }
-    #[cfg(all(debug_assertions, feature = "check-app"))]
-    pub fn isolated(&self, id: CardId) -> bool {
-        self.public.profile() != self.partition.profile()
-            && matches!(self.public, Partition::Ephemeral(_))
-            && self.live.get(&id).is_some_and(|p| p.anonymous)
-    }
-
     pub fn fixture(&self) -> Option<crate::door::Fixture> {
         (matches!(self.partition, Partition::Ephemeral(_)) && !self.private)
             .then(|| crate::door::Fixture(self.product.clone()))
