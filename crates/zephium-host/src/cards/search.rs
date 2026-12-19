@@ -815,10 +815,9 @@ data: {"cost":{}}
         let (_hold, wait) = oneshot::channel();
         let mut second = start(&profile, &window, wait).unwrap();
         let id = second.borrow().id;
-        assert!(matches!(
-            start(&profile, &window, oneshot::channel().1),
-            Err(zephium_search::Error::Limit)
-        ));
+        let (_hold_third, wait) = oneshot::channel();
+        let mut third = start(&profile, &window, wait).unwrap();
+        assert_eq!(third.borrow().state, SearchState::Queued);
         assert!(window.stop_search(id));
         drop(
             second
@@ -826,6 +825,15 @@ data: {"cost":{}}
                 .await
                 .unwrap(),
         );
+        let third_id = tokio::time::timeout(
+            Duration::from_secs(5),
+            third.wait_for(|v| matches!(v.state, SearchState::Running(_))),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+        assert!(window.stop_search(third_id));
         // Layout edits while reading must not discard the result.
         let mut canvas = window.feeds().canvas.clone();
         drop(

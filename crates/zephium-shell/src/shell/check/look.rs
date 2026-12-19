@@ -194,7 +194,7 @@ impl<H: Capture> Check<'_, H> {
         })?;
         self.wait("five groups", |s| {
             let c = &s.store.state.canvas;
-            c.outline()
+            c.canvas_groups()
                 .iter()
                 .filter(|(_, cards)| cards.len() > 1)
                 .count()

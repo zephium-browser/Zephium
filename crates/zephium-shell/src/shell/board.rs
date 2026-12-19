@@ -162,13 +162,19 @@ impl Board {
         id: CardId,
         site: Option<&str>,
     ) -> Option<std::sync::Arc<gpui::RenderImage>> {
-        let icon = self.media.icon(id, site)?;
+        let icon = self
+            .media
+            .icon(id, site)
+            .or_else(|| site.and_then(|s| self.icons.bundled(s)))?;
         Some(self.icons.tune(icon, self.look.is_dark()))
     }
 
     /// A site's icon, tuned to show on this appearance.
     pub fn site_icon(&self, site: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
-        let icon = self.media.site_icon(site)?;
+        let icon = self
+            .media
+            .site_icon(site)
+            .or_else(|| self.icons.bundled(site))?;
         Some(self.icons.tune(icon, self.look.is_dark()))
     }
 }

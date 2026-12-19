@@ -457,7 +457,12 @@ impl Edit<'_> {
         self.touch(w)
     }
 
-    fn move_cards(&mut self, ids: Vec<CardId>, to: Destination) -> Result<()> {
+    pub(super) fn move_cards(
+        &mut self,
+        ids: Vec<CardId>,
+        to: Destination,
+        undo: Option<Revision>,
+    ) -> Result<()> {
         let db = self.db;
         let src = self.current()?;
         require(!ids.is_empty())?;
@@ -489,15 +494,24 @@ impl Edit<'_> {
             let args = params![src.to_string(), dst.to_string(), id.to_string()];
             db.execute("INSERT OR IGNORE INTO card_groups SELECT ?2,id,name FROM card_groups WHERE workspace=?1 AND id=
                 (SELECT grouping FROM placements WHERE workspace=?1 AND card=?3)",args)?;
-            db.execute(
-                "DELETE FROM placements WHERE workspace=?2 AND card=?3 AND removed=2 AND ?1<>?2",
-                args,
-            )?;
+            if let Some(revision) = undo {
+                // Restore the original placement only while both ends still agree.
+                found(db.execute("UPDATE placements SET removed=0,changed=?4 WHERE workspace=?2 AND card=?3 AND removed=2 AND changed=?5
+                    AND EXISTS(SELECT 1 FROM placements WHERE workspace=?1 AND card=?3 AND removed=0 AND changed=?5)",
+                    params![src.to_string(),dst.to_string(),id.to_string(),self.next,revision])?==1)?;
+            } else {
+                db.execute(
+                    "DELETE FROM placements WHERE workspace=?2 AND card=?3 AND removed=2 AND ?1<>?2",
+                    args,
+                )?;
+            }
             db.execute(
                 "UPDATE placements SET removed=2,changed=?3 WHERE workspace=?1 AND card=?2",
                 params![src.to_string(), id.to_string(), self.next],
             )?;
-            db.execute("INSERT INTO placements SELECT ?2,card,grouping,bounds,personal,0,0,changed,(SELECT coalesce(max(ordinal),0)+1 FROM placements WHERE workspace=?2 AND removed=0),kept FROM placements WHERE workspace=?1 AND card=?3",args)?;
+            if undo.is_none() {
+                db.execute("INSERT INTO placements SELECT ?2,card,grouping,bounds,personal,0,0,changed,(SELECT coalesce(max(ordinal),0)+1 FROM placements WHERE workspace=?2 AND removed=0),kept FROM placements WHERE workspace=?1 AND card=?3",args)?;
+            }
             self.changes.push(Change::Card(src, id));
             self.changes.push(Change::Card(dst, id));
         }
@@ -568,7 +582,7 @@ impl Edit<'_> {
                 self.touch(id)?;
             }
             Intent::Open { content, origin } => return self.open(content, origin),
-            Intent::Move { cards, to } => return self.move_cards(cards, to),
+            Intent::Move { cards, to } => return self.move_cards(cards, to, None),
             other => return self.edit_canvas(other),
         }
         Ok(())

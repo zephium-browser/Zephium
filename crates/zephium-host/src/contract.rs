@@ -197,6 +197,7 @@ pub enum Ask {
     KeepAnswer(CardId, bool),
     /// Issued cards whose full content the window currently needs.
     Visible(Vec<CardId>),
+    DropText(String, Bounds),
     Note {
         note: Option<ResourceId>,
         text: ropey::Rope,
@@ -387,6 +388,11 @@ impl Window {
         }
     }
 
+    pub fn follow_search(&self, id: ResourceId) -> Option<crate::cards::SearchTicket> {
+        let ticket = self.searches.upgrade()?.ticket(id)?;
+        let here = ticket.borrow().scope == self.issued.canvas.scope;
+        here.then_some(ticket)
+    }
     pub fn stop_search(&self, id: ResourceId) -> bool {
         let issued = self
             .feeds
@@ -439,6 +445,8 @@ impl Window {
                     | Ask::Draft(..)
                     | Ask::Download(_)
                     | Ask::Note { .. }
+                    | Ask::DropText(..)
+                    | Ask::ReorderRow { .. }
                     | Ask::Place(_)
                     | Ask::Remove(_)
                     | Ask::Undo
@@ -450,8 +458,7 @@ impl Window {
         let mut scope = frame.canvas.scope;
         if matches!(
             ask,
-            Ask::Reorder { .. }
-                | Ask::RemoveWorkspace(_)
+            Ask::RemoveWorkspace(_)
                 | Ask::RestoreWorkspace(_)
                 | Ask::Edit(Intent::CreateWorkspace(_))
         ) {

@@ -220,6 +220,73 @@ impl Shell {
         true
     }
 
+    pub(in crate::shell) fn direct_pages(
+        &self,
+        sides: Vec<(CardId, Bounds<gpui::Pixels>)>,
+        fullscreen: bool,
+    ) -> AnyElement {
+        let (pages, board) = (self.pages.clone(), self.board.clone());
+        canvas(
+            move |whole, window, cx| {
+                let board = board.borrow();
+                let mut pages = pages.borrow_mut();
+                let needed = board
+                    .needed
+                    .filter(|id| !sides.iter().any(|(page, _)| page == id));
+                pages.begin_place(
+                    sides.iter().map(|(id, _)| *id).chain(needed).collect(),
+                    window,
+                    cx,
+                );
+                let hidden = needed.map(|id| (id, board::out_of_sight(board.doc_width, window)));
+                let visible = sides.into_iter().map(|(id, room)| {
+                    let bounds = room + whole.origin;
+                    (
+                        id,
+                        Live {
+                            bounds,
+                            clip: bounds.intersect(&whole),
+                            radius: if fullscreen {
+                                0.
+                            } else {
+                                f32::from(zephium_ui::tokens::radius::well())
+                            },
+                            foot: !fullscreen,
+                            scale: 1.,
+                            laid: None,
+                            order: 1,
+                            under: None,
+                        },
+                    )
+                });
+                let mut drawn = Vec::new();
+                for (id, live) in hidden.into_iter().chain(visible) {
+                    if let Some(mut el) = pages.place(id, live, window, cx) {
+                        el.prepaint_as_root(
+                            gpui::Point::default(),
+                            window.viewport_size().into(),
+                            window,
+                            cx,
+                        );
+                        drawn.push(el);
+                    }
+                }
+                pages.placed();
+                if !fullscreen {
+                    pages.end_frame(window, cx);
+                }
+                drawn
+            },
+            |_, drawn, window, cx| {
+                for mut el in drawn {
+                    el.paint(window, cx);
+                }
+            },
+        )
+        .size_full()
+        .into_any_element()
+    }
+
     /// The page alone in the window.
     pub(in crate::shell) fn render_screen(
         &mut self,
@@ -229,41 +296,14 @@ impl Shell {
     ) -> Vec<AnyElement> {
         let says = self.render_way_out(id, window, cx);
         let (says, covers) = says.unzip();
-        let (pages, shown, board) = (self.pages.clone(), self.pages.clone(), self.board.clone());
-        let page = canvas(
-            move |whole, window, cx| {
-                let board = board.borrow();
-                let mut pages = pages.borrow_mut();
-                let needed = board.needed.filter(|needed| *needed != id);
-                pages.begin_place([id].into_iter().chain(needed).collect(), window, cx);
-                let live = Live {
-                    bounds: whole,
-                    clip: whole,
-                    radius: 0.,
-                    foot: false,
-                    scale: 1.,
-                    laid: None,
-                    order: 1,
-                    under: None,
-                };
-                let hidden = needed.map(|id| (id, board::out_of_sight(board.doc_width, window)));
-                let mut drawn = Vec::new();
-                for (id, live) in hidden.into_iter().chain([(id, live)]) {
-                    if let Some(mut el) = pages.place(id, live, window, cx) {
-                        let space = window.viewport_size().into();
-                        el.prepaint_as_root(gpui::Point::default(), space, window, cx);
-                        drawn.push(el);
-                    }
-                }
-                pages.placed();
-                drawn
-            },
-            |_, drawn, window, cx| {
-                for mut el in drawn {
-                    el.paint(window, cx);
-                }
-            },
+        let page = self.direct_pages(
+            vec![(
+                id,
+                Bounds::new(gpui::Point::default(), window.viewport_size()),
+            )],
+            true,
         );
+        let shown = self.pages.clone();
         let end = canvas(
             move |_, window, cx| shown.borrow_mut().end_frame(window, cx),
             {
@@ -276,7 +316,7 @@ impl Shell {
             .absolute()
             .inset_0()
             .bg(cx.look().tone.well)
-            .child(page.size_full())
+            .child(page)
             .into_any_element()];
         parts.extend(says);
         parts.push(end.absolute().inset_0().into_any_element());

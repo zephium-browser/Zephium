@@ -71,11 +71,11 @@ impl Title for WorkspaceRow {
     }
 }
 
-pub(crate) trait Outline {
-    fn outline(&self) -> Vec<(&Group, Vec<&Card>)>;
+pub(crate) trait CanvasGroups {
+    fn canvas_groups(&self) -> Vec<(&Group, Vec<&Card>)>;
 }
-impl Outline for CanvasView {
-    fn outline(&self) -> Vec<(&Group, Vec<&Card>)> {
+impl CanvasGroups for CanvasView {
+    fn canvas_groups(&self) -> Vec<(&Group, Vec<&Card>)> {
         let mut rows = std::collections::HashMap::<_, Vec<&Card>>::new();
         for card in self.cards.iter() {
             rows.entry(card.group).or_default().push(card);

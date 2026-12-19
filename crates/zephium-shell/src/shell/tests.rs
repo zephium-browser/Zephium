@@ -565,7 +565,17 @@ fn distant_pages(b: &mut Bench, count: usize) -> anyhow::Result<Vec<CardId>> {
         });
         s.focus.focus(w, cx);
         for n in 0..count {
-            s.open_page(format!("https://a.example/{n}"), Origin::Field);
+            // These pages must start on the distant canvas. Typing an address
+            // now bypasses the canvas and starts its native view immediately.
+            s.enqueue(m::Ask::DropText(
+                format!("https://a.example/{n}"),
+                Bounds {
+                    x: 0,
+                    y: n as i32 * 440,
+                    width: 480,
+                    height: 394,
+                },
+            ));
         }
     })?;
     b.settle(|_| true, |s| s.cards().len() == count)?;
@@ -832,7 +842,7 @@ fn a_slow_second_page_leaves_the_keyboard_to_who_writes_in_the_field() -> anyhow
 }
 
 #[test]
-fn the_sidebar_follows_the_map_and_page_independently_of_selection() -> anyhow::Result<()> {
+fn the_sidebar_follows_the_host_and_never_promotes_a_search() -> anyhow::Result<()> {
     run(|b| {
         let (page, search) = pages(b)?;
         draw(b)?;
@@ -853,26 +863,117 @@ fn the_sidebar_follows_the_map_and_page_independently_of_selection() -> anyhow::
             s.canvas
                 .update(cx, |c, cx| c.set_camera(Camera::new(map.center(), 1.), cx));
             let loading = s.sidebar_model(w, cx);
-            let row = loading.row(loading.chosen().unwrap()).unwrap();
-            assert_eq!(row.name, "Kyoto");
-
-            // The search card can reach the window before the results.
+            assert_eq!(loading.chosen(), workspace);
+            // The archive remains a card but has no place in the outline.
             let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
             let card = Arc::make_mut(&mut Arc::make_mut(&mut canvas.cards)[1]);
             card.kind = CardKind::Search(zephium_core::home::SearchId::generate());
             card.title = "Kyoto".into();
-            let map_row = Some(side::card_key(search));
-            assert_eq!(s.sidebar_model(w, cx).chosen(), map_row);
+            canvas.outline = vec![page].into();
+            assert!(s.sidebar_model(w, cx).row(side::card_key(search)).is_none());
             s.place = Place::Open(page);
             assert_eq!(s.sidebar_model(w, cx).chosen(), Some(side::card_key(page)));
             s.place = Place::Canvas;
             s.side.focus.focus(w, cx);
-            assert_eq!(s.sidebar_model(w, cx).chosen(), map_row);
+            assert_eq!(s.sidebar_model(w, cx).chosen(), workspace);
             assert!(s.canvas_selection(cx).contains(&page));
             s.canvas.update(cx, |c, cx| {
                 c.set_camera(Camera::new(Point::new(-9000., -9000.), 1.), cx)
             });
             assert_eq!(s.sidebar_model(w, cx).chosen(), workspace);
         })
+    })
+}
+
+#[test]
+fn one_app_returns_in_its_space_without_a_canvas_placement() -> anyhow::Result<()> {
+    use zephium_ui::parts::sidebar::{Carry, Target};
+    run(|b| {
+        let first = b.read(|s| s.store.state.places.space);
+        b.update(|s, _, _| s.open_page("https://a.example/".into(), Origin::Field))?;
+        b.settle(
+            |s| s.cards().is_empty() || s.direct,
+            |s| s.cards().len() == 1,
+        )?;
+        let id = b.read(|s| s.cards()[0].id);
+        b.update(|s, w, cx| {
+            s.drop_side(
+                Carry::Row {
+                    id: canvas_id(id),
+                    page: true,
+                },
+                Target::Apps,
+                w,
+                cx,
+            )
+        })?;
+        b.settle(|_| true, |s| s.store.state.canvas.front_app.is_some())?;
+        let view = b.read(|s| s.place.card().unwrap());
+        draw(b)?;
+        b.update(|s, w, cx| {
+            assert!(s.direct && s.cards().is_empty() && s.store.state.canvas.outline.is_empty());
+            assert!(s.pages.borrow().presented(view));
+            s.create_space(w, cx);
+        })?;
+        b.settle(
+            |s| s.store.state.places.space == first || s.place == Place::Canvas,
+            |s| s.store.state.places.space != first,
+        )?;
+        draw(b)?;
+        b.update(|s, w, cx| {
+            assert!(!s.pages.borrow().presented(view));
+            s.escape(w, cx);
+            s.select_space(first, w, cx);
+        })?;
+        b.settle(
+            |s| s.store.state.places.space != first || s.place == Place::Open(view),
+            |s| s.store.state.places.space == first,
+        )?;
+        draw(b)?;
+        b.update(|s, w, cx| s.close_card(w, cx))?;
+        b.settle(
+            |s| s.cards().is_empty(),
+            |s| !s.store.state.canvas.bindings.pages.contains(&view),
+        )?;
+        assert!(b.read(|s| s
+            .store
+            .state
+            .places
+            .apps
+            .iter()
+            .any(|a| Some(a.id) == s.store.state.canvas.app(view).map(|p| p.app))));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_drop_uses_the_visible_camera_and_undo_removes_only_that_item() -> anyhow::Result<()> {
+    run(|b| {
+        let old = notes(b, 1)?[0].0;
+        draw(b)?;
+        let target = b.update(|s, w, cx| {
+            let camera = Camera::new(Point::new(-472., 345.), 0.625);
+            s.canvas.update(cx, |v, cx| v.set_camera(camera, cx));
+            let cursor = s.well().center()
+                + gpui::point(s.well().size.width / 8., -s.well().size.height / 6.);
+            s.drop_text("A kept sentence", cursor, w, cx);
+            camera.world(
+                Point::new(cursor.x.into(), cursor.y.into()),
+                s.canvas.read(cx).viewport(),
+            )
+        })?;
+        b.settle(|_| true, |s| s.cards().len() == 2)?;
+        let at = b.read(|s| {
+            s.cards()
+                .iter()
+                .find(|c| c.id != old)
+                .unwrap()
+                .bounds
+                .rect()
+                .center()
+        });
+        assert!((at.x - target.x).abs() <= 1. && (at.y - target.y).abs() <= 1.);
+        b.update(|s, w, cx| s.undo(w, cx))?;
+        b.settle(|s| s.card(old).is_some(), |s| s.cards().len() == 1)
     })
 }

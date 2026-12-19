@@ -1345,6 +1345,8 @@ async fn app_and_workspace_edits_are_separate_and_each_conversion_undoes_in_one_
     let app = link.current().canvas.front_app.unwrap();
     assert!(link.current().canvas.outline.is_empty());
     assert!(link.current().canvas.cards.is_empty());
+    let original = link.current().places.apps.clone();
+    assert_ne!(original[0].id, app);
     done(&mut link, Ask::App(AppAction::Reorder(app, 0))).await;
     assert_eq!(link.current().places.apps[0].id, app);
     let kept = done(&mut link, Ask::App(AppAction::Keep(app, workspace)))
@@ -1356,11 +1358,108 @@ async fn app_and_workspace_edits_are_separate_and_each_conversion_undoes_in_one_
     done(&mut link, Ask::Undo).await;
     assert!(link.current().canvas.cards.is_empty());
     done(&mut link, Ask::Undo).await;
+    assert_eq!(link.current().places.apps, original);
+    done(&mut link, Ask::Undo).await;
     assert!(!link.current().places.apps.iter().any(|a| a.id == app));
     let restored = link.current().canvas.card(card).unwrap();
     assert_eq!(
         (restored.group, restored.bounds, &restored.kind),
         (old.group, old.bounds, &old.kind)
+    );
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn moving_a_row_to_another_space_and_undoing_preserves_the_original_order() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let other = link.current().places.space;
+    done(&mut link, Ask::NewSpace("Sketches".into())).await;
+    let (a, _) = note(&mut link, "Map").await;
+    let (b, _) = note(&mut link, "Trail").await;
+    let (c, _) = note(&mut link, "Route").await;
+    done(
+        &mut link,
+        Ask::ReorderRow {
+            card: c,
+            after: Some(a),
+        },
+    )
+    .await;
+    assert_eq!(link.current().canvas.outline.as_ref(), [a, c, b]);
+    let scope = link.current().canvas.scope;
+    done(
+        &mut link,
+        Ask::Edit(Intent::Move {
+            cards: vec![c],
+            to: Destination::New {
+                space: other,
+                name: String::new(),
+            },
+        }),
+    )
+    .await;
+    assert_eq!(link.current().canvas.scope, scope);
+    assert_eq!(link.current().canvas.outline.as_ref(), [a, b]);
+    done(&mut link, Ask::Undo).await;
+    assert_eq!(link.current().canvas.outline.as_ref(), [a, c, b]);
+    done(&mut link, Ask::Undo).await;
+    assert_eq!(link.current().canvas.outline.as_ref(), [a, b, c]);
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn app_home_reuses_the_view_and_undoing_workspace_order_preserves_the_front() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let app = link.current().places.apps[0].clone();
+    let view = done(&mut link, Ask::App(AppAction::Show(app.id)))
+        .await
+        .card
+        .unwrap();
+    done(
+        &mut link,
+        Ask::Edit(Intent::PageChanged {
+            card: view,
+            url: "https://example.org/article".into(),
+            title: "Article".into(),
+        }),
+    )
+    .await;
+    assert_ne!(link.current().canvas.app(view).unwrap().saved.url, app.url);
+    done(&mut link, Ask::App(AppAction::Close(app.id))).await;
+    assert_eq!(
+        done(&mut link, Ask::App(AppAction::Home(app.id)))
+            .await
+            .card,
+        Some(view)
+    );
+    assert_eq!(link.current().canvas.app(view).unwrap().saved.url, app.url);
+    assert!(link.current().canvas.cards.is_empty());
+    for name in ["Walk", "Climb"] {
+        done(&mut link, Ask::Edit(Intent::CreateWorkspace(name.into()))).await;
+    }
+    let before = link
+        .current()
+        .places
+        .active
+        .iter()
+        .map(|w| w.id)
+        .collect::<Vec<_>>();
+    let scope = link.current().canvas.scope;
+    let workspace = *before.last().unwrap();
+    done(&mut link, Ask::Reorder { workspace, to: 1 }).await;
+    assert_eq!(link.current().places.active[1].id, workspace);
+    done(&mut link, Ask::Undo).await;
+    assert_eq!(link.current().canvas.scope, scope);
+    assert_eq!(
+        link.current()
+            .places
+            .active
+            .iter()
+            .map(|w| w.id)
+            .collect::<Vec<_>>(),
+        before
     );
     assert!(writer.finish().await);
     assert!(profile.close().await);

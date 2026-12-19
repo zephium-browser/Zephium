@@ -321,11 +321,13 @@ impl Shell {
         }));
         if let Some(front) = self.store.restore.take() {
             if let Some(id) = front {
-                self.enter_card(id, window, cx);
+                self.show_page(id, window, cx);
             }
         } else {
             self.restore_open(window, cx);
         }
+        self.restore_scroll();
+        self.ask_visible();
     }
     /// Takes what the host has answered now rather than with the next frame,
     /// for pictures drawn without a window.
@@ -335,21 +337,18 @@ impl Shell {
         }
     }
     fn restore_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self
-            .cards()
-            .iter()
-            .filter(|c| c.open)
-            .max_by_key(|c| c.changed)
-            .map(|c| c.id)
-        {
-            self.enter_card(id, window, cx);
+        if let Some(id) = self.store.state.canvas.front() {
+            self.show_page(id, window, cx);
         }
     }
 
     pub(super) fn enqueue(&self, ask: Ask) -> Ticket {
         let quiet = matches!(
             ask,
-            Ask::Position(..) | Ask::Draft(..) | Ask::Edit(Intent::PageChanged { .. })
+            Ask::Visible(_)
+                | Ask::Position(..)
+                | Ask::Draft(..)
+                | Ask::Edit(Intent::PageChanged { .. })
         );
         self.track(self.store.link.ask(ask), quiet, None)
     }
@@ -552,7 +551,7 @@ impl Shell {
         } else if runs {
             self.project_runs(window, cx);
         }
-        if places || pending || attention {
+        if places || pending || attention || self.sound_changed() {
             cx.notify()
         }
         for (ticket, outcome, quiet, resume) in ready {
@@ -621,10 +620,27 @@ impl Shell {
                 })
                 .flatten();
         if switched {
+            self.place = Place::Canvas;
+            self.remove_after = None;
+            self.direct = false;
+            self.drop_sides();
+            self.board.borrow_mut().open = None;
+            self.top.set(0., true);
             self.disconnect_workspace(window, cx);
         }
         let entered = self.place.card();
         self.sync(Some(old), window, cx);
+        if switched {
+            self.details_at_rest = None;
+            self.details.clear();
+            self.visible.clear();
+            self.ask_visible();
+            self.frame_cards(window, cx);
+            self.restore_open(window, cx);
+            if old.scope.space != self.store.state.canvas.scope.space {
+                self.restore_scroll();
+            }
+        }
         if let Some(id) = reveal
             && let Some(card) = self.card(id)
         {
@@ -650,10 +666,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if done.is_some_and(|d| d.workspace == self.workspace()) {
-            self.frame_cards(window, cx);
-            self.come_in(cx);
+        if done.is_none() {
             self.restore_open(window, cx);
+        } else if self.place == Place::Canvas {
+            self.come_in(cx);
         }
     }
     pub(super) fn result_saved(
@@ -697,14 +713,12 @@ impl Shell {
             if child.0 == 0 || (adopted && self.pages.borrow().foreground(id)) {
                 self.open_card(id, window, cx)
             }
-        } else if matches!(origin, Origin::App(_)) || self.place != Place::Canvas {
-            self.open_card(id, window, cx)
-        } else {
+        } else if origin == Origin::Field {
+            self.show_page(id, window, cx)
+        } else if self.place == Place::Canvas {
             self.bring_into_view(id, cx);
-            // The next address may already be on its way.
-            if !self.field.focused(window, cx) {
-                self.focus_canvas(window, cx);
-            }
+        } else {
+            self.open_card(id, window, cx);
         }
     }
     pub(super) fn note_saved(

@@ -24,7 +24,8 @@ use super::{
 use crate::parts::Private;
 use crate::sign::Sign;
 use crate::tokens::{motion, radius, size, space, ActiveLook, Look};
-use ends::{DragWorkspace, Ghost, PersonRow, SpaceName};
+pub use ends::Ghost;
+use ends::{PersonRow, SpaceName};
 
 /// Which window controls share the top band.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,7 +42,6 @@ pub enum Band {
 #[derive(IntoElement)]
 pub struct Sidebar {
     model: SidebarModel,
-    outline: Option<Outline>,
     actions: SidebarActions,
     editor: Option<AnyElement>,
     space_editor: Option<AnyElement>,
@@ -58,7 +58,6 @@ impl Sidebar {
     pub fn new(model: SidebarModel, actions: SidebarActions) -> Self {
         Self {
             model,
-            outline: None,
             actions,
             editor: None,
             space_editor: None,
@@ -71,13 +70,6 @@ impl Sidebar {
             band: Band::default(),
         }
     }
-    /// Recompute just the workspace tree and its selection slip when a
-    /// projection changes which item is in view.
-    pub fn outline(mut self, update: impl Fn(&mut SidebarModel, &App) + 'static) -> Self {
-        self.outline = Some(Box::new(update));
-        self
-    }
-
     /// The editor drawn in place of the renamed row's name.
     pub fn editor(mut self, editor: Option<AnyElement>) -> Self {
         self.editor = editor;
@@ -155,7 +147,35 @@ impl Sidebar {
             })
     }
 
-    fn tiles(&self) -> Option<AnyElement> {
+    fn tiles(&self, cx: &App) -> Option<AnyElement> {
+        let over = cx.look().fill.quiet_on;
+        let ink = cx.look().ink.primary;
+        if self.model.apps.is_empty() && !self.model.private && cx.has_active_drag() {
+            let drop = self.actions.on_drop.clone()?;
+            return Some(
+                div()
+                    .id("new-app")
+                    .h(size::row())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(radius::groove())
+                    .child("Drop a page to add an app")
+                    .drag_over::<Carry>(move |style, d, _, _| {
+                        if Target::Apps.accepts(*d) {
+                            style.bg(over)
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(move |d: &Carry, w, cx| {
+                        if Target::Apps.accepts(*d) {
+                            drop((*d, Target::Apps), w, cx)
+                        }
+                    })
+                    .into_any_element(),
+            );
+        }
         if self.model.apps.is_empty() {
             return None;
         }
@@ -164,14 +184,61 @@ impl Sidebar {
         let wide = (room - gap * (APPS_IN_A_LINE - 1) as f32) / APPS_IN_A_LINE as f32;
         let tile = |(i, app): (usize, &SidebarApp)| {
             let tile = AppTile::new(("app", i), app.icon.clone())
-                .name(app.name.clone())
+                .name(
+                    app.shortcut
+                        .as_ref()
+                        .map_or_else(|| app.name.clone(), |k| format!("{}  {k}", app.name).into()),
+                )
                 .width(wide)
                 .open(app.open)
-                .news(app.news);
-            match self.actions.on_app.clone() {
+                .news(app.news || app.open);
+            let tile = match self.actions.on_app.clone() {
                 Some(press) => tile.on_press(move |window, cx| press(i, window, cx)),
                 None => tile,
-            }
+            };
+            let id = app.key;
+            let name = app.name.clone();
+            div()
+                .id(("app-target", i))
+                .relative()
+                .rounded(radius::groove())
+                .when_some(self.actions.on_app_menu.clone(), |el, menu| {
+                    el.on_mouse_down(MouseButton::Right, move |e, w, cx| {
+                        cx.stop_propagation();
+                        menu((id, e.position), w, cx)
+                    })
+                })
+                .when_some(self.actions.on_drop.clone(), |el, drop| {
+                    el.on_drag(Carry::App(id), move |_, _, _, cx| {
+                        cx.new(|_| Ghost(name.clone()))
+                    })
+                    .drag_over::<Carry>(move |style, d, _, _| {
+                        if Target::Tile(i).accepts(*d) {
+                            style.bg(over).border_b(space::s2()).border_color(ink)
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(move |d: &Carry, w, cx| {
+                        if Target::Tile(i).accepts(*d) {
+                            drop((*d, Target::Tile(i)), w, cx)
+                        }
+                    })
+                })
+                .child(tile)
+                .when(app.sound, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .bottom(space::s2())
+                            .left(space::s4())
+                            .child(
+                                crate::sign::Glyph::new(Sign::Sound)
+                                    .size(size::icon_s())
+                                    .color(ink),
+                            ),
+                    )
+                })
         };
         let apps: Vec<_> = self.model.apps.iter().enumerate().collect();
         let lines = apps.chunks(APPS_IN_A_LINE).map(|line| {
@@ -343,26 +410,52 @@ impl Sidebar {
                     },
                 )
             });
-        let wrapped = match (key, self.actions.on_reorder.clone()) {
-            (RowKey::Workspace(id), Some(reorder)) if !renaming => {
-                let to = self.model.rows.iter().position(|row| row.key == key);
-                let drag = DragWorkspace {
-                    key: id,
-                    name: row.name.clone(),
-                };
-                let over = look.fill.quiet_on;
-                wrapped
-                    .when(row.moves, |el| {
-                        el.on_drag(drag, |drag, _, _, cx| cx.new(|_| Ghost(drag.name.clone())))
-                    })
-                    .drag_over::<DragWorkspace>(move |style, _, _, _| style.bg(over))
-                    .on_drop(move |drag: &DragWorkspace, window, cx| {
-                        if let Some(to) = to.filter(|_| drag.key != id) {
-                            reorder((drag.key, to), window, cx);
+        let pair = match key {
+            RowKey::Workspace(id) => self
+                .model
+                .rows
+                .iter()
+                .position(|row| row.key == key)
+                .map(|i| (Carry::Workspace(id), Target::Workspace(id, i))),
+            RowKey::Item(OutlineKey::Record(id)) => Some((
+                Carry::Row {
+                    id,
+                    page: row.kind == "page",
+                },
+                Target::After(id),
+            )),
+            _ => None,
+        };
+        let wrapped = if let (Some((drag, target)), Some(drop)) =
+            (pair, self.actions.on_drop.clone())
+            && !renaming
+        {
+            let name = row.name.clone();
+            let over = look.fill.quiet_on;
+            let ink = look.ink.primary;
+            wrapped
+                .when(row.moves, |el| {
+                    el.on_drag(drag, move |_, _, _, cx| cx.new(|_| Ghost(name.clone())))
+                })
+                .drag_over::<Carry>(move |style, d, _, _| {
+                    if target.accepts(*d) {
+                        let s = style;
+                        if matches!(target, Target::After(_)) {
+                            s.border_b(space::s2()).border_color(ink)
+                        } else {
+                            s.bg(over)
                         }
-                    })
-            }
-            _ => wrapped,
+                    } else {
+                        style
+                    }
+                })
+                .on_drop(move |d: &Carry, w, cx| {
+                    if target.accepts(*d) {
+                        drop((*d, target), w, cx)
+                    }
+                })
+        } else {
+            wrapped
         };
         let wrapped = wrapped.child(el);
         let other = self
@@ -519,33 +612,6 @@ impl Walk {
 /// As many rows as the tallest window shows.
 const FIRST_ROWS: usize = 80;
 
-type Outline = Box<dyn Fn(&mut SidebarModel, &App)>;
-
-struct WorkspaceTree {
-    model: SidebarModel,
-    actions: SidebarActions,
-    list: ScrollHandle,
-    update: Outline,
-    margin: bool,
-}
-
-impl gpui::Render for WorkspaceTree {
-    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        let mut model = self.model.clone();
-        (self.update)(&mut model, cx);
-        let mut tree = Sidebar::new(model, self.actions.clone()).list(&self.list);
-        let place = Place::default();
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(Slip::new("places", &place, radius::groove()).ground(Ground::Sidebar))
-            .child(tree.tree(&place, self.margin, cx))
-    }
-}
-
 impl Sidebar {
     fn tree(&mut self, place: &Place, margin: bool, cx: &App) -> AnyElement {
         let side = space::s8();
@@ -576,6 +642,7 @@ impl Sidebar {
             .mx(-side)
             .px(side)
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.list)
             .when(margin, |el| el.mb(space::s8()))
             .children(list)
@@ -588,21 +655,10 @@ impl RenderOnce for Sidebar {
         let look = cx.look();
         let place = Place::default();
         let top = self.top(&look).into_any_element();
-        let tiles = self.tiles();
+        let tiles = self.tiles(cx);
         let space = self.space();
         let margin = self.over_foot.is_none();
-        let list = if let Some(update) = self.outline.take() {
-            cx.new(|_| WorkspaceTree {
-                model: self.model.clone(),
-                actions: self.actions.clone(),
-                list: self.list.clone(),
-                update,
-                margin,
-            })
-            .into_any_element()
-        } else {
-            self.tree(&place, margin, cx)
-        };
+        let list = self.tree(&place, margin, cx);
         let foot = self.foot(&place);
         // The ring around a row and its slip reach past the list's sides.
         let side = space::s8();

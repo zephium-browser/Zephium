@@ -13,6 +13,10 @@ impl Shell {
         let view = self.store.state.canvas.clone();
         if old.is_some_and(|o| {
             Arc::ptr_eq(&o.cards, &view.cards)
+                && Arc::ptr_eq(&o.outline, &view.outline)
+                && Arc::ptr_eq(&o.app_pages, &view.app_pages)
+                && Arc::ptr_eq(&o.files, &view.files)
+                && Arc::ptr_eq(&o.pieces, &view.pieces)
                 && Arc::ptr_eq(&o.groups, &view.groups)
                 && Arc::ptr_eq(&o.run_cards, &view.run_cards)
         }) {
@@ -54,11 +58,16 @@ impl Shell {
         let before = old
             .filter(|_| !switched)
             .map_or(&[][..], |v| v.cards.as_ref());
-        for (previous, c) in changed_cards(before, &view.cards) {
+        let details = |id: &CardId| {
+            old.is_some_and(|old| {
+                old.files.get(id) != view.files.get(id) || old.pieces.get(id) != view.pieces.get(id)
+            })
+        };
+        for (previous, c) in changed_cards(before, &view.cards, details) {
             if previous.is_none_or(|p| p.bounds != c.bounds) {
                 changed.push((canvas_id(c.id), c.bounds.rect()))
             }
-            if previous.is_some_and(|p| p.changed == c.changed) {
+            if previous.is_some_and(|p| p.changed == c.changed) && !details(&c.id) {
                 continue;
             }
             shapes |= previous.is_none_or(|p| p.group != c.group || p.title != c.title);
@@ -114,11 +123,8 @@ impl Shell {
         drop(board);
         self.recent
             .retain(|id| view.bindings.cards.contains_key(id));
-        if self
-            .place
-            .card()
-            .is_some_and(|id| !view.bindings.cards.contains_key(&id))
-        {
+        if self.place.card().is_some_and(|id| view.card(id).is_none()) {
+            self.direct = false;
             self.place = Place::Canvas;
             self.board.borrow_mut().open = None;
             self.top.set(0., true);
@@ -136,6 +142,50 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn ask_visible(&mut self) {
+        let v = &self.store.state.canvas;
+        // The current map and its visible history are painted outside the
+        // canvas card list. Run boards have no ordinary placement there.
+        let maps = v
+            .cards
+            .iter()
+            .rev()
+            .filter(|c| matches!(c.kind, CardKind::Search(_)))
+            .take(12)
+            .map(|c| c.id);
+        let boards = v
+            .run_cards
+            .values()
+            .filter(|c| matches!(c.kind, CardKind::WorkflowBoard(_) | CardKind::Search(_)))
+            .map(|c| c.id);
+        let shown = self.visible.iter().copied().filter(|id| {
+            v.row(*id)
+                .is_some_and(|c| matches!(c.kind, CardKind::File(_) | CardKind::Piece(_)))
+        });
+        let mut ids = maps
+            .chain(boards)
+            .chain(shown)
+            .take(128)
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        if self.details != ids {
+            self.details = ids.clone();
+            self.enqueue(m::Ask::Visible(ids));
+        }
+    }
+
+    fn details_when_still(&mut self, cx: &mut Context<Self>) {
+        let canvas = self.canvas.read(cx);
+        if !canvas.manipulating() && !canvas.travelling() {
+            self.details_at_rest = None;
+            self.ask_visible();
+        } else if self.details_at_rest.is_none() {
+            self.details_at_rest =
+                Some(cx.observe(&self.canvas, |s, _, cx| s.details_when_still(cx)));
+        }
+    }
+
     pub(super) fn visible_cards(
         &mut self,
         _: &Entity<Canvas>,
@@ -147,6 +197,9 @@ impl Shell {
             &mut self.visible,
             shown.0.iter().copied().map(CardId::from).collect(),
         );
+        if self.visible != previous {
+            self.details_when_still(cx);
+        }
         let previous: std::collections::HashSet<_> = previous.into_iter().collect();
         self.reads
             .retain(|id, _| self.visible.contains(id) || self.focus_note == Some(*id));
@@ -282,6 +335,7 @@ impl Shell {
 fn changed_cards<'a>(
     previous: &'a [Arc<m::Card>],
     current: &'a [Arc<m::Card>],
+    details: impl Fn(&CardId) -> bool + 'a,
 ) -> impl Iterator<Item = (Option<&'a m::Card>, &'a m::Card)> {
     let mut by_id = None;
     current.iter().enumerate().filter_map(move |(i, card)| {
@@ -298,8 +352,12 @@ fn changed_cards<'a>(
                 .get(&card.id)
                 .copied(),
         };
-        old.is_none_or(|p| p.changed != card.changed || p.bounds != card.bounds)
-            .then_some((old, card.as_ref()))
+        old.is_none_or(|p| {
+            p.changed != card.changed
+                || p.bounds != card.bounds
+                || matches!(card.kind, CardKind::File(_) | CardKind::Piece(_)) && details(&card.id)
+        })
+        .then_some((old, card.as_ref()))
     })
 }
 
@@ -344,7 +402,7 @@ fn one_move_cost() {
             c.bounds.x = x;
             c.changed += 1;
             let start = Instant::now();
-            for (old, c) in changed_cards(&previous, &cards) {
+            for (old, c) in changed_cards(&previous, &cards, |_| false) {
                 if old.is_none_or(|o| o.bounds != c.bounds) {
                     index.set(canvas_id(c.id), c.bounds.rect());
                 }

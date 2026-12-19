@@ -143,13 +143,13 @@ impl<H: Capture> Check<'_, H> {
                 println!("SEARCH_MEDIA {n} {name} found {found} drawn {drawn} ready_ms {ready}");
             }
             record(
-                &format!("search {n} highlighted"),
+                &format!("search {n} stays off the sidebar"),
                 self.update(|s, w, cx| {
                     let model = s.sidebar_model(w, cx);
-                    s.search
-                        .read(cx)
-                        .card()
-                        .is_some_and(|id| model.chosen() == Some(side::card_key(id)))
+                    s.search.read(cx).card().is_some_and(|id| {
+                        model.row(side::card_key(id)).is_none()
+                            && model.chosen() == s.workspace().map(side::workspace_key)
+                    })
                 })?,
             );
             self.picture(&name("d-map"), None).await?;

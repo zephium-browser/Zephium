@@ -814,6 +814,40 @@ impl<H: Capture> Check<'_, H> {
                 == s.workspace().map(side::workspace_key))?
         ));
         self.submit("Lume", |p| matches!(p, Pick::Search { .. }))?;
+        let (source, away) = self.update(|s, _, _| {
+            let here = s.workspace();
+            (
+                here,
+                s.store
+                    .state
+                    .places
+                    .active
+                    .iter()
+                    .find(|w| Some(w.id) != here)
+                    .map(|w| w.id),
+            )
+        })?;
+        let source = source.context("missing workspace")?;
+        let away = away.context("missing other workspace")?;
+        ensure!(
+            self.wait("profile accepted search", |s| s
+                .store
+                .link
+                .feeds()
+                .searches
+                .borrow()
+                .iter()
+                .any(
+                    |r| r.scope.workspace == Some(source) && r.request.query == "Lume"
+                ))
+            .await?
+        );
+        self.update(|s, w, cx| s.switch_workspace(away, w, cx))?;
+        ensure!(
+            self.wait("leave search", |s| s.workspace() == Some(away))
+                .await?
+        );
+        self.update(|s, w, cx| s.switch_workspace(source, w, cx))?;
         ensure!(
             self.wait("search map", |s| s.cards().iter().any(|c| s
                 .subject(c.id)
@@ -830,14 +864,12 @@ impl<H: Capture> Check<'_, H> {
             .await
         );
         ensure!(record(
-            "sidebar shows the search",
+            "search stays on the canvas and out of the sidebar",
             self.update(|s, w, cx| {
                 let model = s.sidebar_model(w, cx);
                 s.search.read(cx).card().is_some_and(|id| {
-                    model.chosen() == Some(side::card_key(id))
-                        && model
-                            .row(side::card_key(id))
-                            .is_some_and(|r| r.name == "Lume")
+                    model.row(side::card_key(id)).is_none()
+                        && model.chosen() == s.workspace().map(side::workspace_key)
                 })
             })?
         ));

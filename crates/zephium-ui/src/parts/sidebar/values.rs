@@ -66,6 +66,9 @@ fn tag(role: &[u8; 4]) -> SharedString {
 
 #[derive(Clone)]
 pub struct SidebarApp {
+    pub key: u128,
+    pub shortcut: Option<SharedString>,
+    pub sound: bool,
     pub name: SharedString,
     pub icon: AppIcon,
     /// It is what the window shows.
@@ -250,6 +253,35 @@ impl SidebarModel {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carry {
+    App(u128),
+    Workspace(u128),
+    Row { id: u128, page: bool },
+}
+
+#[derive(Clone, Copy)]
+pub enum Target {
+    Tile(usize),
+    Apps,
+    Workspace(u128, usize),
+    After(u128),
+    Space(u128),
+}
+
+impl Target {
+    pub fn accepts(self, from: Carry) -> bool {
+        match (from, self) {
+            (Carry::Row { page: true, .. }, Self::Tile(_) | Self::Apps)
+            | (Carry::App(_), Self::Tile(_) | Self::Workspace(..))
+            | (Carry::Row { .. }, Self::Workspace(..) | Self::Space(_)) => true,
+            (Carry::Workspace(id), Self::Workspace(other, _))
+            | (Carry::Row { id, .. }, Self::After(other)) => id != other,
+            _ => false,
+        }
+    }
+}
+
 /// A key pressed while the sidebar has the keyboard.
 pub type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 /// What a quick look at another workspace shows, made when it opens.
@@ -265,8 +297,8 @@ pub struct SidebarActions {
     pub on_fold: Option<Changed<RowKey>>,
     /// A row's menu was asked for, at this point in the window.
     pub on_menu: Option<Changed<(RowKey, Point<Pixels>)>>,
-    /// A workspace was dragged to this place in the list.
-    pub on_reorder: Option<Changed<(u128, usize)>>,
+    pub on_drop: Option<Changed<(Carry, Target)>>,
+    pub on_app_menu: Option<Changed<(u128, Point<Pixels>)>>,
     pub on_hide: Option<Handler>,
     pub on_foot: Option<Changed<FootPlace>>,
     pub on_key: Option<KeyHandler>,

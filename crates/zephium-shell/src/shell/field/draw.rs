@@ -2,8 +2,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, px, Anchor, AnyElement, Bounds, Context, InteractiveElement, IntoElement,
-    ParentElement, Pixels, SharedString, Styled, Window,
+    div, img, px, Anchor, AnyElement, AppContext as _, Bounds, Context, InteractiveElement,
+    IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
+    Window,
 };
 use zephium_ui::movement::Spring;
 use zephium_ui::parts::field::{
@@ -455,6 +456,18 @@ impl Shell {
                         .into_any_element(),
                     lead => lead.clone().draw(look.ink.secondary, &look),
                 });
+            let drag = match &row.pick {
+                Pick::Go(url) | Pick::Note(url) | Pick::Search { words: url, .. } => {
+                    Some(SharedString::from(url.clone()))
+                }
+                _ => None,
+            };
+            let name = row.name.clone();
+            let lead = lead.id(("carry-result", i)).when_some(drag, |el, value| {
+                el.on_drag(value, move |_, _, _, cx| {
+                    cx.new(|_| zephium_ui::parts::sidebar::Ghost(name.clone()))
+                })
+            });
             let pick = row.pick.clone();
             ListRow::new(("found", i), self.row_name(row, cx))
                 .lead(lead)

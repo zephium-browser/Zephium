@@ -198,6 +198,7 @@ pub struct Home {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppAction {
     Show(ResourceId),
+    Home(ResourceId),
     Hide(ResourceId),
     Close(ResourceId),
     Mute(ResourceId, bool),

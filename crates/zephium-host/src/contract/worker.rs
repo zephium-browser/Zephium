@@ -581,6 +581,7 @@ impl Worker {
                 let menu = matches!(
                     ask,
                     Ask::Reorder { .. }
+                        | Ask::Undo
                         | Ask::RemoveWorkspace(_)
                         | Ask::RestoreWorkspace(_)
                         | Ask::Edit(Intent::Move { .. })
@@ -662,6 +663,7 @@ impl Worker {
                         })))
                     }
                     Ask::Edit(intent) => CanvasEdit::Intent(intent),
+                    Ask::DropText(text, bounds) => CanvasEdit::DropText(text, bounds),
                     Ask::Note { note, text } => CanvasEdit::Note {
                         note,
                         text: text.to_string(),
@@ -675,10 +677,7 @@ impl Worker {
                         bytes,
                         center,
                     },
-                    Ask::Reorder { workspace, to } => {
-                        scope.workspace = None;
-                        CanvasEdit::Reorder { workspace, to }
-                    }
+                    Ask::Reorder { workspace, to } => CanvasEdit::Reorder { workspace, to },
                     Ask::RemoveWorkspace(w) | Ask::RestoreWorkspace(w) => {
                         scope.workspace = Some(w);
                         CanvasEdit::Intent(if matches!(ask, Ask::RemoveWorkspace(_)) {
@@ -712,7 +711,7 @@ impl Worker {
                 };
                 let making = matches!(edit, CanvasEdit::App(AppAction::Make(_)));
                 let showing = match &edit {
-                    CanvasEdit::App(AppAction::Show(id)) => Some(*id),
+                    CanvasEdit::App(AppAction::Show(id) | AppAction::Home(id)) => Some(*id),
                     _ => None,
                 };
                 let op = self

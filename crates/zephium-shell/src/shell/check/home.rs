@@ -1,0 +1,105 @@
+//! One profile, two spaces, and a page which never occupies a canvas.
+use super::*;
+use zephium_ui::parts::sidebar::{Carry, Target as Drop};
+
+impl<H: Capture> Check<'_, H> {
+    pub(super) async fn home(&mut self) -> Result<()> {
+        self.fresh().await?;
+        let original = self.update(|s, _, _| s.store.state.places.space)?;
+        let url = format!("{}long", self.url);
+        let page = self.enter(&url).await?;
+        self.back().await?;
+        self.update(|s, w, cx| {
+            s.drop_side(
+                Carry::Row {
+                    id: canvas_id(page),
+                    page: true,
+                },
+                Drop::Apps,
+                w,
+                cx,
+            )
+        })?;
+        ensure!(
+            self.wait("app fills the window outside the canvas", |s| {
+                let v = &s.store.state.canvas;
+                v.front_app.is_some()
+                    && v.front() == s.place.card()
+                    && s.direct
+                    && v.cards.is_empty()
+                    && v.outline.is_empty()
+            })
+            .await?
+        );
+        let (app, view) =
+            self.update(|s, _, _| (s.store.state.canvas.front_app, s.place.card()))?;
+        let app = app.context("missing app")?;
+        let view = view.context("missing page")?;
+        ensure!(self.wait_open(view).await?);
+        self.picture("home-app", Some(view)).await?;
+        self.update(Shell::create_space)?;
+        ensure!(
+            self.wait("new space starts without the old page", |s| s
+                .store
+                .state
+                .places
+                .space
+                != original
+                && s.place == Place::Canvas
+                && !s.pages.borrow().presented(view))
+                .await?
+        );
+        self.update(|s, w, cx| {
+            s.escape(w, cx);
+            s.select_space(original, w, cx);
+        })?;
+        ensure!(self.wait_open(view).await?);
+        self.update(|s, w, cx| s.command(Command::Close, w, cx))?;
+        ensure!(
+            self.wait("closing the app keeps its tile", |s| s.place
+                == Place::Canvas
+                && s.cards().is_empty()
+                && s.store.state.places.apps.iter().any(|a| a.id == app)
+                && !s.store.state.canvas.bindings.pages.contains(&view))
+                .await?
+        );
+        self.update(|s, w, cx| s.open_app(app, w, cx))?;
+        ensure!(self.wait_open(view).await?);
+        self.back().await?;
+        self.update(|s, _, _| {
+            s.enqueue(m::Ask::Undo);
+        })?;
+        ensure!(
+            self.wait("undo restores the workspace page", |s| s
+                .store
+                .state
+                .canvas
+                .outline
+                .contains(&page))
+                .await?
+        );
+        let at = self.update(|s, w, cx| {
+            let cursor = s.well().center();
+            let at = s.drop_world(cursor, cx);
+            s.drop_text("Trail notes", cursor, w, cx);
+            at
+        })?;
+        ensure!(
+            self.wait("drop at the pointer", |s| s.cards().iter().any(
+                |c| matches!(c.kind, CardKind::Note(_))
+                    && (c.bounds.rect().center() - at).x.abs() <= 1.
+                    && (c.bounds.rect().center() - at).y.abs() <= 1.
+            ))
+            .await?
+        );
+        self.update(|s, _, _| {
+            s.enqueue(m::Ask::Undo);
+        })?;
+        ensure!(
+            self.wait("undo removes just the drop", |s| s.cards().len() == 1
+                && s.card(page).is_some())
+                .await?
+        );
+        Ok(())
+    }
+}

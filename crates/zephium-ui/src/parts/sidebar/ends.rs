@@ -12,14 +12,7 @@ use crate::parts::{Avatar, Face, Handler, Held, Name, Pointer, Touch, Typed};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{radius, size, space, text, ActiveLook, Depth};
 
-#[derive(Clone)]
-pub(super) struct DragWorkspace {
-    pub key: u128,
-    pub name: SharedString,
-}
-
-/// A workspace in the hand.
-pub(super) struct Ghost(pub SharedString);
+pub struct Ghost(pub SharedString);
 
 impl Render for Ghost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

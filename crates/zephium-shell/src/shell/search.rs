@@ -179,6 +179,7 @@ impl EventEmitter<Again> for SearchLayer {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
+    Queued,
     Looking,
     /// It takes longer than usual.
     Slow,
@@ -215,7 +216,7 @@ struct Now {
 
 impl Now {
     fn looking(&self) -> bool {
-        matches!(self.state, State::Looking | State::Slow)
+        matches!(self.state, State::Queued | State::Looking | State::Slow)
     }
 }
 
@@ -607,6 +608,18 @@ impl SearchLayer {
         self.tell(cx);
     }
 
+    pub(super) fn queued(&mut self, waiting: bool, cx: &mut Context<Self>) {
+        if let Some(now) = &mut self.now
+            && waiting != (now.state == State::Queued)
+        {
+            now.state = if waiting {
+                State::Queued
+            } else {
+                State::Looking
+            };
+            self.tell(cx);
+        }
+    }
     pub fn finish(&mut self, problem: Option<Error>, cx: &mut Context<Self>) {
         self.slow = None;
         if let Some(now) = &mut self.now {

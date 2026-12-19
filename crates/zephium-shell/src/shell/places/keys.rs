@@ -21,12 +21,12 @@ pub(super) struct Known {
 }
 
 macro_rules! known {
-    ($($group:literal { $($id:literal $action:ident $name:literal)* })*) => {
+    ($($group:literal { $($id:literal $action:ident $(($args:expr))? $name:literal)* })*) => {
         pub(super) const KNOWN: &[Known] = &[$($(Known {
             id: $id,
             name: $name,
             group: $group,
-            action: || Box::new($action),
+            action: || Box::new($action $(($args))?),
         },)*)*];
     };
 }
@@ -64,6 +64,29 @@ known! {
         "tab.recent.next" NextRecent "Next recent card"
         "tab.recent.previous" PreviousRecent "Previous recent card"
         "window.newPrivate" PrivateWindow "New private window"
+    }
+    "Spaces and apps" {
+        "space.previous" Home(HomeKey::Step(-1)) "Previous space"
+        "space.next" Home(HomeKey::Step(1)) "Next space"
+        "space.select.1" Home(HomeKey::Space(0)) "Switch to space 1"
+        "space.select.2" Home(HomeKey::Space(1)) "Switch to space 2"
+        "space.select.3" Home(HomeKey::Space(2)) "Switch to space 3"
+        "space.select.4" Home(HomeKey::Space(3)) "Switch to space 4"
+        "space.select.5" Home(HomeKey::Space(4)) "Switch to space 5"
+        "space.select.6" Home(HomeKey::Space(5)) "Switch to space 6"
+        "space.select.7" Home(HomeKey::Space(6)) "Switch to space 7"
+        "space.select.8" Home(HomeKey::Space(7)) "Switch to space 8"
+        "space.select.9" Home(HomeKey::Space(8)) "Switch to space 9"
+        "tab.select.1" Home(HomeKey::App(0)) "Open app 1"
+        "tab.select.2" Home(HomeKey::App(1)) "Open app 2"
+        "tab.select.3" Home(HomeKey::App(2)) "Open app 3"
+        "tab.select.4" Home(HomeKey::App(3)) "Open app 4"
+        "tab.select.5" Home(HomeKey::App(4)) "Open app 5"
+        "tab.select.6" Home(HomeKey::App(5)) "Open app 6"
+        "tab.select.7" Home(HomeKey::App(6)) "Open app 7"
+        "tab.select.8" Home(HomeKey::App(7)) "Open app 8"
+        "tab.select.last" Home(HomeKey::LastApp) "Open last app"
+
     }
 }
 
@@ -247,30 +270,40 @@ impl Shell {
 
 /// What these places do from a key or a menu.
 pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stateful<Div> {
-    el.on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.turn_to(Panel::Settings, cx)))
-        .on_action(cx.listener(|this, _: &OpenHistory, _, cx| this.turn_to(Panel::History, cx)))
-        .on_action(cx.listener(|this, _: &OpenBookmarks, _, cx| this.turn_to(Panel::Bookmarks, cx)))
-        .on_action(cx.listener(|this, _: &OpenDownloads, _, cx| this.turn_to(Panel::Downloads, cx)))
-        .on_action(cx.listener(|this, _: &About, _, cx| this.show_about(cx)))
-        .on_action(cx.listener(|this, _: &KeepPage, _, cx| this.keep_page(cx)))
-        .on_action(cx.listener(|this, _: &ShowPersonMenu, _, cx| this.ask_person(cx)))
-        .on_action(cx.listener(|this, _: &NewProfile, window, cx| this.new_profile(window, cx)))
-        .on_action(cx.listener(|this, _: &Profiles, _, cx| {
-            this.show_settings(super::SettingsGroup::Profiles, cx)
-        }))
-        .on_action(cx.listener(|this, _: &FindWords, window, cx| this.find_words(window, cx)))
-        .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_next(true, cx)))
-        .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_next(false, cx)))
-        .on_action(cx.listener(|this, _: &ReadPage, _, cx| this.read_page(cx)))
-        .on_action(cx.listener(|this, _: &PageSource, _, cx| this.read_source(cx)))
-        .on_action(cx.listener(|this, _: &SideBySide, window, cx| this.side_by_side(window, cx)))
-        .on_action(cx.listener(|this, _: &CopyLink, _, cx| this.copy_link(cx)))
-        .on_action(cx.listener(|this, _: &SavePage, _, cx| {
-            this.ask_page(PageAsk::Save, cx);
-        }))
-        .on_action(cx.listener(|this, _: &PrintPage, _, cx| {
-            this.ask_page(PageAsk::Print, cx);
-        }))
+    el.on_action(cx.listener(|this, key: &Home, window, cx| match key.0 {
+        HomeKey::LastApp => this.open_app_at(
+            this.store.state.places.apps.len().saturating_sub(1),
+            window,
+            cx,
+        ),
+        HomeKey::App(i) => this.open_app_at(i, window, cx),
+        HomeKey::Space(i) => this.space_at(i, window, cx),
+        HomeKey::Step(step) => this.step_space(step, window, cx),
+    }))
+    .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.turn_to(Panel::Settings, cx)))
+    .on_action(cx.listener(|this, _: &OpenHistory, _, cx| this.turn_to(Panel::History, cx)))
+    .on_action(cx.listener(|this, _: &OpenBookmarks, _, cx| this.turn_to(Panel::Bookmarks, cx)))
+    .on_action(cx.listener(|this, _: &OpenDownloads, _, cx| this.turn_to(Panel::Downloads, cx)))
+    .on_action(cx.listener(|this, _: &About, _, cx| this.show_about(cx)))
+    .on_action(cx.listener(|this, _: &KeepPage, _, cx| this.keep_page(cx)))
+    .on_action(cx.listener(|this, _: &ShowPersonMenu, _, cx| this.ask_person(cx)))
+    .on_action(cx.listener(|this, _: &NewProfile, window, cx| this.new_profile(window, cx)))
+    .on_action(cx.listener(|this, _: &Profiles, _, cx| {
+        this.show_settings(super::SettingsGroup::Profiles, cx)
+    }))
+    .on_action(cx.listener(|this, _: &FindWords, window, cx| this.find_words(window, cx)))
+    .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_next(true, cx)))
+    .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_next(false, cx)))
+    .on_action(cx.listener(|this, _: &ReadPage, _, cx| this.read_page(cx)))
+    .on_action(cx.listener(|this, _: &PageSource, _, cx| this.read_source(cx)))
+    .on_action(cx.listener(|this, _: &SideBySide, window, cx| this.side_by_side(window, cx)))
+    .on_action(cx.listener(|this, _: &CopyLink, _, cx| this.copy_link(cx)))
+    .on_action(cx.listener(|this, _: &SavePage, _, cx| {
+        this.ask_page(PageAsk::Save, cx);
+    }))
+    .on_action(cx.listener(|this, _: &PrintPage, _, cx| {
+        this.ask_page(PageAsk::Print, cx);
+    }))
 }
 
 impl Shell {

@@ -3,6 +3,7 @@
 use super::*;
 mod a11y;
 mod front;
+mod home;
 mod look;
 mod passwords;
 mod profiles;
@@ -643,17 +644,17 @@ impl<H: Capture> Check<'_, H> {
                     .is_some_and(|i| i.url == url && !i.failed && !i.loading)
                 && s.card(page).is_some_and(|c| c.title == "Field notes")
         };
-        let on_canvas = self.wait("presented on canvas", ready).await?;
-        if on_canvas {
-            println!("PAGE_MS {}", start.elapsed().as_millis());
-        }
-        self.picture("03-card", Some(page)).await?;
-        ensure!(self.open(page).await?);
-        if !on_canvas && self.wait("document ready", ready).await? {
-            println!("PAGE_MS {}", start.elapsed().as_millis());
-        }
+        ensure!(record(
+            "typed address went straight to the page",
+            self.update(|s, _, cx| s.direct
+                && s.place == Place::Open(page)
+                && !s.canvas.read(cx).travelling())?
+        ));
+        ensure!(self.wait("document ready", ready).await?);
+        println!("PAGE_MS {}", start.elapsed().as_millis());
         self.picture("04-page", Some(page)).await?;
         self.back().await?;
+        self.picture("03-card", Some(page)).await?;
         ensure!(self.open(page).await?);
         self.sheets(page).await?;
         self.dialogs(page).await?;
@@ -962,6 +963,9 @@ pub async fn run<H: Capture>(
     }
     if check.places().await.is_err() {
         record("places interrupted", false);
+    }
+    if check.home().await.is_err() {
+        record("home interrupted", false);
     }
     if check.map().await.is_err() {
         record("map interrupted", false);
