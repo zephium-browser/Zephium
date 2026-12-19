@@ -218,7 +218,10 @@ pub(crate) struct Offered {
     pub card: CardId,
     pub changed: Option<Revision>,
     pub page: Page,
-    pub url: String,
+    /// The address a person or the model was shown. None where the document
+    /// that was just read is enough: a page may give itself another address
+    /// than its card has, and its cookies are refused all the same.
+    pub url: Option<String>,
     pub issued: Instant,
     pub effect: Effect,
     pub approved: bool,
@@ -272,7 +275,10 @@ impl Native {
                     changed,
                     page,
                     issued.elapsed(),
-                    page_reader::matches_document(page.item, page.epoch, &url),
+                    match &url {
+                        Some(url) => page_reader::matches_document(page.item, page.epoch, url),
+                        None => page_reader::same_document(page.item, page.epoch),
+                    },
                 )
         };
         if read.epoch() != page.epoch || !valid() || !read.guard_action(valid) {

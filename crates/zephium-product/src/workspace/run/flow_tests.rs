@@ -317,6 +317,16 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
     let last = shown.last().unwrap();
     assert!(last.1 - first.1 >= Duration::from_millis(80), "{shown:?}");
     assert_eq!(script.1.lock().unwrap().len(), 2, "two turns in all");
+    // Pages the run opened by itself are no second look of the model's, and
+    // a tool with nothing behind it is not offered.
+    let writing: Vec<_> = script.1.lock().unwrap()[1]
+        .tools
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
+    for (name, offered) in [("web_search", true), ("read_results", true), ("use", false)] {
+        assert_eq!(writing.contains(&name.to_owned()), offered, "{name}");
+    }
     assert_eq!(run.status_now(), TaskState::Done);
     let outputs = run.outputs().unwrap();
     let Output::Table(rows, pick) = &outputs[&3] else {

@@ -212,7 +212,7 @@ You write the answer from the numbered sources below, as parts laid out on the c
 1. the controls, if a number or choice of the person's changes the result, and the lead
 2. figures, when two or three numbers decide, and the main part (table, plan or diagram)
 3. the supporting parts (chart, a second table or text, image), with done:true
-Aim for 5 to 8 parts in all. Publish only what helps the person decide or act. Before the first call, check that the pages hold every number the answer is worked out from, for every option (for running costs: what each one uses and the price of a unit). If one is missing, first get it once: read_results when an unread result clearly has it, otherwise web_search for exactly that fact, in the language of the place. Then work with what was read.
+Aim for 5 to 8 parts in all. Publish only what helps the person decide or act. Work with what was read; a fact that stays missing is said in the part it belongs to.
 
 What makes the answer worth having:
 - Decide. The lead's title is the verdict, with the name or the number in it (under 70 characters). Its text is at most two sentences: why this one for this person with what it costs, and the main reason someone would choose differently. Never "it depends" alone.
@@ -255,7 +255,13 @@ Formulas are text: numbers, + - * /, <=, >=, ==, and, or, if(condition, yes, no)
 - Trip total for c1 people and c2 nights: "c1 * s2(\"€95\") + c2 * s3(\"€120\")".
 Work the total out once and use the same formula everywhere it appears, and compare it with the person's budget.
 
-If "refused" is present, it names the parts that were not shown and why: publish corrected versions of only those parts under the same ids, with done:true. Parts listed as published are already on the canvas. Use actions (use, workflow, note, arrange) only for work the person asked for, one use or workflow per reply."#;
+If "refused" is present, it names the parts that were not shown and why: publish corrected versions of only those parts under the same ids, with done:true. Parts listed as published are already on the canvas."#;
+
+/// For a run that may act, beside answering.
+const ACTIONS: &str = "Use actions (use, workflow, note, arrange) only for work the person asked for, one use or workflow per reply.";
+
+/// For the one turn that may still look for what is missing.
+const MISSING: &str = "First check that the pages hold every number the answer is worked out from, for every option (for running costs: what each one uses and the price of a unit). If any is missing, only get those now: read_results where an unread result clearly has it, otherwise one web_search for each missing fact, in the language of the place. If none is missing, ";
 
 /// Where a run stands when a turn begins.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -265,6 +271,8 @@ pub(super) enum Stage {
     Write {
         call: u8,
         dig: bool,
+        /// The last turn came to nothing, with pages there to write from.
+        stuck: bool,
     },
 }
 
@@ -278,8 +286,15 @@ pub(super) fn request(
 ) -> Result<WorkModelRequest> {
     use WorkModelPart::Text;
     let look = stage == Stage::Look;
+    let offers = !actions.as_array().is_none_or(Vec::is_empty);
+    // A question answered from the web has nothing to act on.
+    let acts = !results || offers || run.acts();
     let system = vec![WorkModelSystemBlock {
-        text: format!("{RULES}\n{}", if look { LOOK } else { ANSWER }),
+        text: match (look, acts) {
+            (true, _) => format!("{RULES}\n{LOOK}"),
+            (_, true) => format!("{RULES}\n{ANSWER}\n{ACTIONS}"),
+            _ => format!("{RULES}\n{ANSWER}\nCall note only when the person asked for a note."),
+        },
         cache: true,
     }];
     let mut tools = tools(results, look);
@@ -289,6 +304,13 @@ pub(super) fn request(
     }
     if !run.plan.is_empty() || results {
         tools.retain(|t| t.name != "plan");
+    }
+    // Nothing to use and nothing to run is not offered.
+    if !offers {
+        tools.retain(|t| t.name != "use");
+    }
+    if run.request.workflows.is_empty() {
+        tools.retain(|t| t.name != "workflow");
     }
     // The pages a search led to are all here; only the person's own cards
     // can be read again.
@@ -364,11 +386,13 @@ pub(super) fn request(
         context["refused"] = json!(refusal);
     }
     if let (true, Stage::Write { call, .. }) = (results, stage) {
-        context["next"] = json!(match call {
+        let next = match call {
             0 => "call 1 of 3: the controls and the lead, done:false",
             1 => "call 2 of 3: the figures and the main part, done:false",
             _ => "the last call, done:true, with what the question still lacks: for a trip the plan by day with named places; for costs the chart of the totals; for a thing to buy the picture of your pick; for a method the diagram",
-        });
+        };
+        let check = if dig && call == 0 { MISSING } else { "" };
+        context["next"] = json!(format!("{check}{next}"));
     }
     parts.push(Text(boundary.evidence(context.to_string())));
     let bytes = parts
@@ -396,7 +420,11 @@ pub(super) fn request(
         }),
         native_search: false,
         parallel_tools: true,
-        tool_choice: WorkModelToolChoice::Required,
+        tool_choice: if matches!(stage, Stage::Write { stuck: true, .. }) {
+            WorkModelToolChoice::Named("publish".into())
+        } else {
+            WorkModelToolChoice::Required
+        },
         volatile_tail: 1,
         image_fence: None,
     })

@@ -172,7 +172,7 @@ impl Host {
             return reading(quote);
         }
         if mode == ReadMode::Public
-            && self.runs.refuse_cookies(key, s.card, page, &url).await? == pages::Banner::Stays
+            && self.runs.refuse_cookies(key, s.card, page).await? == pages::Banner::Stays
         {
             return Err(Error::Consent);
         }
@@ -320,7 +320,7 @@ impl Host {
                     card,
                     changed: Some(changed),
                     page,
-                    url: o.url,
+                    url: Some(o.url),
                     issued: o.issued,
                     effect,
                     approved,

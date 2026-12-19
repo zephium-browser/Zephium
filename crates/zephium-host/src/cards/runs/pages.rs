@@ -255,18 +255,19 @@ impl Runs {
             }
             match self.visible.page(key.scope(), card, None) {
                 Some(page) if page.anonymous && page_reader::readable(page.item) => {
-                    let mut now = Shown::Clear;
+                    // Blank until it could be looked at once.
+                    let mut now = Shown::Blank;
                     // The banner often comes a while after the page.
                     for _ in 0..7 {
                         tokio::time::sleep(Duration::from_millis(700)).await;
                         if gone() {
-                            return Some(now);
+                            return Some(Shown::Clear);
                         }
                         if wanted.load(Ordering::SeqCst) > 0 {
                             return None;
                         }
                         let Ok(View::Page { url, .. }) = self.shown(key, card).await else {
-                            return Some(now);
+                            return Some(Shown::Clear);
                         };
                         // Taken anew: the window may have drawn it again.
                         let Some(page) = self
@@ -276,7 +277,7 @@ impl Runs {
                         else {
                             continue;
                         };
-                        match self.refuse_cookies(key, card, page, &page_url(&url)).await {
+                        match self.refuse_cookies(key, card, page).await {
                             Ok(Banner::Refused) => return Some(Shown::Clear),
                             Ok(Banner::None) => now = Shown::Clear,
                             // Seen twice: it was tried and does not go.
@@ -287,6 +288,9 @@ impl Runs {
                             Err(Error::Stale | Error::Unavailable) => {}
                             Err(_) => return Some(now),
                         }
+                    }
+                    if now == Shown::Blank {
+                        break;
                     }
                     return Some(now);
                 }
@@ -348,7 +352,6 @@ impl Runs {
         key: Key,
         card: CardId,
         page: Page,
-        url: &str,
     ) -> Result<Banner> {
         let (mut refused, mut inside) = (false, false);
         for _ in 0..4 {
@@ -363,6 +366,8 @@ impl Runs {
                 } else if consent::covered(look) {
                     Ok(Banner::Stays)
                 } else if refused {
+                    // Its picture may still show the banner.
+                    self.visible.outdate(card);
                     Ok(Banner::Refused)
                 } else {
                     Ok(Banner::None)
@@ -407,7 +412,7 @@ impl Runs {
                         card,
                         changed: None,
                         page,
-                        url: url.to_owned(),
+                        url: None,
                         issued: Instant::now(),
                         effect: Effect::Local,
                         approved: false,

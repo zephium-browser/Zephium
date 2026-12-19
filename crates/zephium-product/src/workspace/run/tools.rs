@@ -536,7 +536,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     )
                     .await?;
                 let item = self.lay_out(item).await;
-                self.dug |= self.looked && self.pages() > 0;
                 self.log(Activity::Opened(item.id));
                 let (id, seen) = (item.id, self.host.present(key, item.id));
                 self.showing.spawn(async move { (id, seen.await) });
@@ -557,7 +556,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Tool::ReadResults { urls } => {
                 require(self.host.reads_results())?;
-                self.dug = true;
                 let mut fresh = 0;
                 for url in urls {
                     let Ok(parsed) = url::Url::parse(&url) else {
@@ -607,7 +605,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             self.private(),
                         ),
                 )?;
-                self.dug |= self.looked && self.pages() > 0;
                 self.queries.push(query.trim().to_owned());
                 let item = self.open(Open::Search(query), None).await?;
                 let item = self.lay_out(item).await;

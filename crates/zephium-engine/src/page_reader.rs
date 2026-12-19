@@ -317,6 +317,12 @@ pub fn matches_document(tab: ItemId, epoch: u64, url: &str) -> bool {
     })
 }
 
+/// Whether `tab` still shows the document of `epoch`, at whatever address it
+/// gives itself.
+pub fn same_document(tab: ItemId, epoch: u64) -> bool {
+    with_tabs(|tabs| tabs.get(&tab).is_some_and(|s| s.epoch == epoch))
+}
+
 /// Whether `tab`'s current document can be read now.
 pub fn readable(tab: ItemId) -> bool {
     with_tabs(|tabs| tabs.get(&tab).is_some_and(|state| state.ready))

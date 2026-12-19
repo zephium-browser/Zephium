@@ -404,6 +404,10 @@ impl CardPages {
         self.visible.active(active);
         self.active = active;
     }
+    /// Where the pictures that no longer tell the truth are noted.
+    pub(crate) fn pictures(&self) -> &runs::Presentation {
+        &self.visible
+    }
     pub fn show(&mut self, card: CardId, visible: bool) {
         if let Some(p) = self.live.get_mut(&card)
             && p.visible != visible

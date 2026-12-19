@@ -63,7 +63,7 @@ const MAX_EARLIER_WORDS: usize = 8 * 1024;
 pub(super) const MAX_SOURCES: usize = 32;
 pub(super) const MAX_FETCHES: usize = 12;
 /// Searches a question may take, and each change of direction after it.
-const MAX_SEARCHES: usize = 6;
+const MAX_SEARCHES: usize = 8;
 const MORE_SEARCHES: usize = 2;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
 /// What one page may keep, so the run can read several.
@@ -114,6 +114,12 @@ impl State {
             .selected
             .iter()
             .filter(|s| !self.earlier.cards.contains(&s.card))
+    }
+    /// Whether the person gave the run something to work on, beside asking.
+    pub(super) fn acts(&self) -> bool {
+        self.request.workspace
+            || self.chosen().next().is_some()
+            || !self.request.workflows.is_empty()
     }
     /// Whether the person changed direction after asking.
     pub(super) fn steered(&self) -> bool {

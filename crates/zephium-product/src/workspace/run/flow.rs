@@ -54,6 +54,8 @@ enum Next {
 pub(super) struct Turn {
     model: model::Turn,
     calls: usize,
+    /// It says what to find out; what it asks for is no second look.
+    look: bool,
     done: bool,
     /// Parts that read a control not published yet.
     waiting: Vec<Block>,
@@ -701,6 +703,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 model::Stage::Write {
                     call: self.calls,
                     dig: (!self.dug && self.calls == 0) || self.lacking,
+                    // With pages to write from, a run never ends unwritten.
+                    stuck: self.host.reads_results() && self.stalls > 0 && self.pages() > 0,
                 }
             },
         )?;
@@ -729,6 +733,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
             }),
             calls: 0,
+            look,
             done: false,
             waiting: vec![],
             alone: None,
@@ -771,7 +776,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 Ok(Tool::Finish {}) => turn.finish = true,
                 Ok(tool @ (Tool::Use { .. } | Tool::Workflow { .. })) => turn.alone = Some(tool),
-                Ok(tool) => self.carry_out(tool, needed, false).await?,
+                Ok(tool) => {
+                    // Only what the model asks for after reading; pages the
+                    // run opens by itself are no second look.
+                    self.dug |= !turn.look
+                        && matches!(
+                            tool,
+                            Tool::WebSearch { .. }
+                                | Tool::ReadResults { .. }
+                                | Tool::WebFetch { .. }
+                        );
+                    self.carry_out(tool, needed, false).await?
+                }
             }
         }
         Ok(())
