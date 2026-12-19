@@ -1,0 +1,170 @@
+//! What a search finds, drawn on the canvas. The canvas grows and shrinks, so
+//! everything here takes a [`Scale`] and multiplies the look's own lengths.
+//!
+//! Each part knows how high it is at its natural size, so a map can be laid
+//! out before anything on it is drawn, and fills whatever place it is given.
+
+mod cable;
+mod entry;
+mod picture;
+mod subject;
+
+pub use cable::{cables, Cable};
+pub use entry::{
+    Film, Line, Offer, Paper, Past, Plate, Product, Remark, Series, Shelf, View, ViewKind,
+};
+pub use picture::{Pane, Still};
+pub use subject::{PartRow, SubjectCard};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, px, App, Div, Hsla, IntoElement, LineFragment, ParentElement, Pixels, RenderImage,
+    SharedString, Styled,
+};
+use std::sync::Arc;
+
+use super::Typed as _;
+use crate::tokens::{radius, space, text, Look, Step};
+
+/// How large the canvas is drawn. 1 is its natural size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scale(pub f32);
+
+impl Scale {
+    pub fn of(self, length: Pixels) -> Pixels {
+        length * self.0
+    }
+    pub fn at(self, length: f32) -> Pixels {
+        px(length * self.0)
+    }
+    fn step(self, step: Step) -> Step {
+        Step {
+            size: self.of(step.size),
+            line: self.of(step.line),
+            weight: step.weight,
+        }
+    }
+    /// Smaller than this, letters are dust; a bar says there are words.
+    fn reads(self, step: Step) -> bool {
+        f32::from(self.of(step.size)) >= 5.5
+    }
+}
+
+/// Words at this scale, on at most `lines` lines.
+pub fn say(
+    words: impl Into<SharedString>,
+    step: Step,
+    lines: usize,
+    color: Hsla,
+    scale: Scale,
+) -> Div {
+    let words = words.into();
+    let shown = scale.step(step);
+    if !scale.reads(step) {
+        let long = words.len() as f32 * f32::from(shown.size) * 0.46;
+        return div().h(shown.line).flex().items_center().child(
+            div()
+                .w(px(long))
+                .max_w_full()
+                .h(shown.size * 0.5)
+                .rounded_full()
+                .bg(color.opacity(color.a * 0.3)),
+        );
+    }
+    div()
+        .min_w_0()
+        .step(shown)
+        .text_color(color)
+        .map(|el| match lines {
+            1 => el.one_line(),
+            _ => el.line_clamp(lines).text_ellipsis(),
+        })
+        .child(words)
+}
+
+/// How many lines `words` take in `width`, up to `most`.
+pub fn lines(words: &str, step: Step, width: f32, most: usize, cx: &App) -> usize {
+    if words.is_empty() {
+        return 0;
+    }
+    let mut wrapper = cx.text_system().line_wrapper(step.font(), step.size);
+    let breaks = wrapper
+        .wrap_line(
+            &[LineFragment::Text { text: words }],
+            px(width),
+            Default::default(),
+        )
+        .take(most)
+        .count();
+    (breaks + 1).min(most)
+}
+
+fn high(step: Step, lines: usize) -> f32 {
+    f32::from(step.line) * lines as f32
+}
+
+/// Where something comes from, with its mark, and what else is worth a word.
+#[derive(Clone, Default)]
+pub struct Source {
+    pub icon: Option<Arc<RenderImage>>,
+    pub name: SharedString,
+    /// Such as a date.
+    pub end: SharedString,
+}
+
+impl Source {
+    fn is_empty(&self) -> bool {
+        self.name.is_empty() && self.end.is_empty()
+    }
+
+    fn draw(self, look: &Look, scale: Scale) -> Div {
+        let words = match (self.name.is_empty(), self.end.is_empty()) {
+            (false, false) => format!("{}  ·  {}", self.name, self.end).into(),
+            (true, _) => self.end,
+            (_, true) => self.name,
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(scale.of(space::s6()))
+            .children(self.icon.map(|icon| mark(icon, scale)))
+            .child(say(words, text::small(), 1, look.ink.tertiary, scale).flex_1())
+    }
+}
+
+/// The side of a site's mark here.
+const MARK: f32 = 13.;
+
+fn mark(icon: Arc<RenderImage>, scale: Scale) -> impl IntoElement {
+    gpui::img(icon)
+        .flex_none()
+        .size(scale.at(MARK))
+        .rounded(scale.of(radius::mark() * 0.6))
+}
+
+/// The name over what hangs together on the map.
+pub fn heading(name: &'static str, count: Option<usize>, look: &Look, scale: Scale) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(scale.of(space::s6()))
+        .child(say(name, text::label(), 1, look.ink.secondary, scale))
+        .children(
+            count.map(|n| say(n.to_string(), text::label(), 1, look.ink.tertiary, scale).figures()),
+        )
+}
+
+/// Unfolds the rest of an arm, or folds it again.
+pub fn more(words: impl Into<SharedString>, lit: bool, look: &Look, scale: Scale) -> Div {
+    let ink = if lit {
+        look.ink.primary
+    } else {
+        look.ink.tertiary
+    };
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .child(say(words, text::small(), 1, ink, scale))
+}

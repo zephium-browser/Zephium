@@ -6,6 +6,7 @@ pub mod card;
 mod choice;
 pub mod field;
 mod flyout;
+pub mod found;
 pub mod ground;
 mod marks;
 mod menu;
