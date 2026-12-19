@@ -3,6 +3,7 @@
 //! manifest records identity, size, and digest, never the bodies themselves.
 use super::*;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 pub const MAX_CONTEXT_ITEMS: usize = 16;
 pub const MAX_CONTEXT_ITEM_BYTES: usize = 6 * 1024;
@@ -340,7 +341,11 @@ impl WorkAdmittedContext {
         let implicit = implicit.into_iter().map(|source| Ok((source, true)));
         for entry in selected.chain(implicit) {
             let (source, implicit) = entry?;
-            let (text, truncated) = truncate(&source.text, MAX_CONTEXT_ITEM_BYTES);
+            let body = match source.kind {
+                WorkContextItemKind::Note => note_text(&source.text),
+                _ => Cow::Borrowed(source.text.as_str()),
+            };
+            let (text, truncated) = truncate(&body, MAX_CONTEXT_ITEM_BYTES);
             total += text.len();
             if total > MAX_CONTEXT_TOTAL_BYTES {
                 return Err(WorkError::Capacity);
@@ -353,7 +358,7 @@ impl WorkAdmittedContext {
                 revision: source.revision,
                 digest,
                 bytes: text.len() as u32,
-                truncated,
+                truncated: truncated || matches!(body, Cow::Owned(_)),
                 visibility: source.visibility,
                 implicit,
             });
@@ -387,6 +392,84 @@ impl std::fmt::Debug for WorkAdmittedContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("WorkAdmittedContext([redacted])")
     }
+}
+
+const NOTE_PNG: &str = "data:image/png;base64,";
+
+/// Match only the single-line form Notes writes, without decoding the image.
+fn picture_label<'a>(image: &'a str, url: &str) -> Option<&'a str> {
+    let data = url.strip_prefix(NOTE_PNG)?;
+    if !data.starts_with("iVBORw0KGgoAAAANSUhEU") {
+        return None;
+    }
+    let alt = image
+        .strip_prefix("![")?
+        .strip_suffix(')')?
+        .strip_suffix(url)?
+        .strip_suffix("](")?;
+    if alt.contains([']', '\r', '\n']) || alt.encode_utf16().count() > 200 {
+        return None;
+    }
+    let body = data.trim_end_matches('=');
+    // PNG's final IEND chunk at each base64 alignment. An unfinished
+    // destination stays literal, even if it starts with the PNG header.
+    let (trailer, padding) = match body.len() % 4 {
+        0 => ("AAAAAElFTkSuQmCC", ""),
+        2 => ("AAAABJRU5ErkJggg", "=="),
+        3 => ("AAAAASUVORK5CYII", "="),
+        _ => return None,
+    };
+    if !body.ends_with(trailer)
+        || (data.len() != body.len() && &data[body.len()..] != padding)
+        || !body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+    {
+        return None;
+    }
+    Some(alt)
+}
+
+/// Keep the note's original Markdown outside inline pictures, including image
+/// examples in code and ordinary links whose labels contain image markers.
+pub fn note_text(markdown: &str) -> Cow<'_, str> {
+    use pulldown_cmark::{Event, LinkType, Parser, Tag};
+
+    if !markdown.contains(NOTE_PNG) {
+        return Cow::Borrowed(markdown);
+    }
+    let mut output = String::new();
+    let mut copied = 0;
+    for (event, span) in Parser::new(markdown).into_offset_iter() {
+        let Event::Start(Tag::Image {
+            link_type: LinkType::Inline,
+            dest_url,
+            ..
+        }) = event
+        else {
+            continue;
+        };
+        if span.start < copied {
+            continue;
+        }
+        let Some(alt) = picture_label(&markdown[span.clone()], &dest_url) else {
+            continue;
+        };
+        output.push_str(&markdown[copied..span.start]);
+        output.push_str("[image omitted");
+        if !alt.is_empty() {
+            output.push_str(" (");
+            output.push_str(alt);
+            output.push(')');
+        }
+        output.push(']');
+        copied = span.end;
+    }
+    if copied == 0 {
+        return Cow::Borrowed(markdown);
+    }
+    output.push_str(&markdown[copied..]);
+    Cow::Owned(output)
 }
 
 /// Clips a context body at a UTF-8 boundary and reports omitted text.
@@ -572,6 +655,122 @@ mod tests {
         );
         assert!(admitted.disclosure.requires_review());
         assert_eq!(admitted.disclosure.validate(), Ok(()));
+    }
+
+    const PIXEL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+    #[test]
+    fn note_pictures_leave_their_labels_and_following_words_in_the_manifest() {
+        let pictures = format!("![Café]({PIXEL})\n").repeat(60);
+        let note = format!("# Map\n\n{pictures}\nEast wing");
+        assert!(note.len() > MAX_CONTEXT_ITEM_BYTES);
+        let expected = format!(
+            "# Map\n\n{}\nEast wing",
+            "[image omitted (Café)]\n".repeat(60)
+        );
+        let admitted = WorkAdmittedContext::admit(
+            WorkEnvironmentId::from(9),
+            WorkRevision::INITIAL,
+            WorkContextPurpose::Planning,
+            &selection(&[(1, "original")]),
+            vec![source(1, "original", &note, WorkContextVisibility::Private)],
+            vec![],
+        )
+        .unwrap();
+        let item = &admitted.disclosure.items[0];
+        assert_eq!(admitted.bodies[0].text, expected);
+        assert!(item.truncated);
+        assert_eq!(item.revision, "original");
+        assert_eq!(item.bytes as usize, expected.len());
+        assert_eq!(item.digest, hex(&Sha256::digest(expected.as_bytes())));
+        assert_eq!(admitted.disclosure.validate(), Ok(()));
+    }
+
+    #[test]
+    fn only_note_bodies_skip_attachments() {
+        let literal = format!("![]({PIXEL})");
+        let task = WorkContextSource {
+            kind: WorkContextItemKind::Task,
+            ..source(1, "r", &literal, WorkContextVisibility::Private)
+        };
+        let admitted = WorkAdmittedContext::admit(
+            WorkEnvironmentId::from(9),
+            WorkRevision::INITIAL,
+            WorkContextPurpose::Planning,
+            &selection(&[(1, "r")]),
+            vec![task],
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(admitted.bodies[0].text, literal);
+        assert!(!admitted.disclosure.items[0].truncated);
+    }
+
+    #[test]
+    fn escaped_bangs_and_brackets_keep_the_literal_destination() {
+        for slashes in ["\\", "\\\\\\"] {
+            let text = format!("{slashes}![a]({PIXEL}) ![b{slashes}]({PIXEL})");
+            assert_eq!(note_text(&text), text.as_str());
+        }
+        let text = format!(r"\\![cat\\]({PIXEL})");
+        assert_eq!(note_text(&text), r"\\[image omitted (cat\\)]");
+    }
+
+    #[test]
+    fn code_examples_and_link_labels_cannot_open_an_inline_picture() {
+        let image = format!("![map]({PIXEL})");
+        for example in [
+            format!("[`![ref`]({PIXEL})"),
+            format!("`{image}`"),
+            format!("``one ` {image} ` two``"),
+            format!("`before\n{image}\nafter`"),
+            format!("    {image}"),
+            format!("```markdown\n{image}\n```"),
+            format!("~~~\n{image}\n~~~"),
+            format!("> ```\n> {image}\n> ```"),
+        ] {
+            assert!(matches!(note_text(&example), Cow::Borrowed(_)));
+            let note = format!("{example}\n\n{image}\nCaption");
+            assert_eq!(
+                note_text(&note),
+                format!("{example}\n\n[image omitted (map)]\nCaption")
+            );
+        }
+    }
+
+    #[test]
+    fn note_text_skips_only_complete_inline_png_destinations() {
+        let multiple = format!("![]({PIXEL})A ![一]({PIXEL})B");
+        assert_eq!(
+            note_text(&multiple),
+            "[image omitted]A [image omitted (一)]B"
+        );
+        // One, two and no padding characters. Atob also accepts no padding.
+        for image in [
+            PIXEL,
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgBAAAAwACS/Xd6gAAAABJRU5ErkJggg==",
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAAAAAA+i0toAAAADElEQVR4nGNgZGIGAAAOAAfXb+R4AAAAAElFTkSuQmCC",
+        ] {
+            for uri in [image, image.trim_end_matches('=')] {
+                assert_eq!(note_text(&format!("![]({uri})")), "[image omitted]");
+            }
+        }
+        let label = "🗺".repeat(100);
+        let text = format!("{}![{label}]({PIXEL})", "🗺".repeat(101));
+        assert!(note_text(&text).ends_with(&format!("[image omitted ({label})]")));
+        for text in [
+            format!("[link]({PIXEL})"),
+            format!("![a]({PIXEL}"),
+            format!("![a]({PIXEL}x)"),
+            format!("![a]({}==)", &PIXEL[..44]),
+            format!("![a]({PIXEL}=)"),
+            format!("![two\nlines]({PIXEL})"),
+            format!("![{}]({PIXEL})", "🗺".repeat(101)),
+            "![map](https://example.test/map.png)".to_owned(),
+            "![map](data:image/png;base64,QUJD)".to_owned(),
+        ] {
+            assert_eq!(note_text(&text), text.as_str());
+        }
     }
 
     #[test]

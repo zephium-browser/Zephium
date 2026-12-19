@@ -519,6 +519,17 @@ async fn search_notes(context: LeadToolContext<'_>, arguments: &Value) -> LeadTo
     LeadToolOutcome::ok(json!({ "notes": found }).to_string())
 }
 
+fn note_excerpt(markdown: &str) -> String {
+    let body = zephium_core::work::context::note_text(markdown);
+    let mut chars = body.chars();
+    let mut text: String = chars.by_ref().take(MAX_NOTE_CHARS).collect();
+    let remaining = chars.count();
+    if remaining > 0 {
+        text.push_str(&format!("\n[{remaining} more characters]"));
+    }
+    text
+}
+
 async fn read_note(context: LeadToolContext<'_>, arguments: &Value) -> LeadToolOutcome {
     let Some(id) = text_arg(arguments, "id").filter(|id| !id.is_empty() && id.len() <= 64) else {
         return LeadToolOutcome::error("id: the id search_notes gave");
@@ -538,15 +549,7 @@ async fn read_note(context: LeadToolContext<'_>, arguments: &Value) -> LeadToolO
             Some(record.summary.id.clone()),
         ))
         .await;
-    let length = record.markdown.chars().count();
-    let mut text = record
-        .markdown
-        .chars()
-        .take(MAX_NOTE_CHARS)
-        .collect::<String>();
-    if length > MAX_NOTE_CHARS {
-        text.push_str(&format!("\n[{} more characters]", length - MAX_NOTE_CHARS));
-    }
+    let text = note_excerpt(&record.markdown);
     LeadToolOutcome::ok(
         json!({
             "title": record.summary.title,
@@ -700,6 +703,22 @@ async fn list_tabs(context: LeadToolContext<'_>, arguments: &Value) -> LeadToolO
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_excerpts_count_characters_after_omitting_inline_images() {
+        let picture = "![](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=)";
+        let note = format!("{picture}Caption\n{}", "é".repeat(MAX_NOTE_CHARS));
+        let prefix = "[image omitted]Caption\n";
+        let omitted = prefix.chars().count();
+        assert_eq!(
+            note_excerpt(&note),
+            format!(
+                "{prefix}{}\n[{omitted} more characters]",
+                "é".repeat(MAX_NOTE_CHARS - omitted)
+            )
+        );
+        assert_eq!(note_excerpt("A short note"), "A short note");
+    }
 
     #[test]
     fn the_consent_question_is_rusts_own_words_then_the_agents_reason() {
