@@ -1,4 +1,5 @@
 mod conversation;
+mod presentation;
 mod query;
 mod speech;
 use super::model::Tool;
@@ -264,7 +265,29 @@ pub struct Document {
     request: String,
 }
 
+/// Page metadata for a product or stay. A shared page image illustrates
+/// the source and need not be a photograph of this particular option.
+pub struct Listing<'a> {
+    pub title: &'a str,
+    pub site: String,
+    pub picture: Option<&'a str>,
+}
+
 impl Document {
+    pub fn listing(&self, id: u16) -> Option<Listing<'_>> {
+        let block = self.answer.blocks().iter().find(|b| b.id == id)?;
+        let (Part::Product { source, .. } | Part::Stay { source, .. }) = block.part else {
+            return None;
+        };
+        let s = self.sources.get(usize::from(source).checked_sub(1)?)?;
+        let (url, title) = s.page.as_ref()?;
+        Some(Listing {
+            title,
+            site: url::Url::parse(url).ok()?.host_str()?.to_owned(),
+            picture: s.picture.as_deref(),
+        })
+    }
+
     pub fn request(&self) -> &str {
         &self.request
     }

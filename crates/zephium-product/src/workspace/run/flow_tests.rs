@@ -142,6 +142,7 @@ impl WorkModelClient for Script {
 
 fn model(script: Arc<Script>) -> LeadModel {
     LeadModel {
+        page: None,
         client: script,
         entry: WorkModelEntry {
             id: "script".into(),
@@ -960,5 +961,74 @@ async fn connection_loss_after_speech_gets_one_tool_free_continuation() {
             matches!(&turns[1].messages[1],WorkModelMessage::Assistant(v) if matches!(&v[0],WorkModelPart::Text(t) if t=="The first paragraph."))
         );
     }
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn listings_never_copy_a_neighbouring_price_or_a_model_picture() {
+    let (_dir, service, mut run, _, _) = run(vec![]).await;
+    let mut shop = page("Kettle A: $52\nKettle B | Kettle C: $28\nKettle D: $9/month");
+    shop.picture = Some("https://example.com/kettle.png".into());
+    run.state.sources.push(shop);
+    let shown=run.listings(&json!([
+        {"source":1,"words":"Kettle B","price":"$28","picture":"https://example.com/fake.png"},
+        {"source":1,"words":"Kettle A","price":"$28"},
+        {"source":1,"words":"Kettle D"},
+        {"source":1,"words":"Kettle E"},
+        {"source":0,"words":"Kettle A"}
+    ]),false).await.unwrap();
+    assert_eq!(shown.len(), 3);
+    assert!(shown[0]["price"].is_null() && shown[2]["price"].is_null());
+    assert_eq!(shown[1]["price"], "$52");
+    run.speak("Kettle A [1]").await.unwrap();
+    assert!(matches!(run.answer().blocks()[0].part, Part::Text { .. }));
+    let doc = Document {
+        answer: run.answer().clone(),
+        sources: run.state.sources.clone(),
+        request: run.state.words(),
+        outputs: run.outputs().unwrap(),
+    };
+    assert!(doc.listing(doc.answer.blocks()[0].id).is_none());
+    let listing = doc.listing(doc.answer.blocks()[1].id).unwrap();
+    assert_eq!(listing.site, "example.com");
+    assert_eq!(listing.picture, Some("https://example.com/kettle.png"));
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn distance_changes_both_bills_and_the_difference_but_not_the_rate() {
+    let (_dir, service, mut run, _, _) = run(vec![]).await;
+    run.state.request.words = "Cost of Alpha and Beta at 12,000 km each?".into();
+    run.state.sources = vec![
+        page("Alpha uses 16 kWh/100km."),
+        page("Beta uses 18 kWh/100 km."),
+        page("2026 price: €0.35 per kWh."),
+    ];
+    let mut checked = json!({"decision":"Alpha uses less [1][2].","costs":{
+       "quantity":12000,"unit":"km","usage_unit":"kWh","basis":1,
+       "options":[{"label":"Alpha","amount":"16 kWh/100 km","source":1},{"label":"Beta","amount":"18 kWh/100 km","source":2}],
+       "tariff":{"source":3,"label":"Germany, first half 2026; household consumption 2,500–5,000 kWh/year, including taxes","amount":"€0.35 per kWh"},"currency":"€"
+    }});
+    run.checked(&checked).await.unwrap();
+    assert_eq!(run.answer().blocks().len(), 1);
+    checked["costs"]["basis"] = json!(100);
+    run.checked(&checked).await.unwrap();
+    let mut doc = Document {
+        answer: run.answer().clone(),
+        sources: run.state.sources.clone(),
+        request: run.state.words(),
+        outputs: run.outputs().unwrap(),
+    };
+    let bills = |d: &Document| {
+        let Some(Output::Table(rows, _)) = d.outputs.get(&2) else {
+            panic!("no totals")
+        };
+        rows.iter()
+            .map(|r| r.last().unwrap().clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bills(&doc), ["€672", "€756", "€84"]);
+    doc.recalculate(1, 6000).unwrap();
+    assert_eq!(bills(&doc), ["€336", "€378", "€42"]);
     service.product.close().await.unwrap();
 }

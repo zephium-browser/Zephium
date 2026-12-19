@@ -167,8 +167,7 @@ impl Context<'_> {
             } => {
                 let text = listing(*source, name, price.as_deref())?;
                 require(
-                    safe(place, 160)
-                        && contains_value(text, place)
+                    (place.is_empty() || (safe(place, 160) && contains_value(text, place)))
                         && rating
                             .as_ref()
                             .is_none_or(|v| safe(v, 32) && contains_value(text, v)),

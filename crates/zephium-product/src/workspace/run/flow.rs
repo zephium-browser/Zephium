@@ -437,7 +437,22 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 if search && mode == ReadMode::Public {
                     self.work.since = None;
-                    self.choose(s.card, 3).await?;
+                    // A guide often calls for a comparison across several sites.
+                    let count = if self
+                        .state
+                        .guides
+                        .iter()
+                        .any(|g| matches!(g.as_str(), "Shop" | "Trip" | "Compare and choose"))
+                    {
+                        if self.state.searches() > 1 {
+                            4
+                        } else {
+                            8
+                        }
+                    } else {
+                        3
+                    };
+                    self.choose(s.card, count).await?;
                 }
                 Ok(())
             }
@@ -664,13 +679,40 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     instruction.into(),
                 )]));
         }
+        let review = if pages > 0
+            && !self.state.acts()
+            && !near_limit
+            && !self.state.earlier.private
+            && !self.state.private_outline
+            && self.state.recalled.is_empty()
+            && self.state.earlier.sources == 0
+            && self.began.elapsed().as_secs() < 180
+        {
+            Some(model::review::Review {
+                client: model::writer(model),
+                shopping: self.state.guides.iter().any(|g| g == "Shop"),
+                trip: self.state.guides.iter().any(|g| g == "Trip"),
+                question: self.state.words(),
+                pages: self
+                    .state
+                    .sources
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)))
+                    .map(|(i, s)| conversation::evidence(i, s))
+                    .collect(),
+                boundary: zephium_agentic::PageDataBoundary::for_run(self.key().run.bytes()),
+            })
+        } else {
+            None
+        };
         let (model, request) = model::turn(
             model,
             self.state.chat.messages.clone(),
             pages,
             self.host.reads_results(),
             self.state.chat.unnamed,
-            last,
+            last || (review.is_some() && pages >= 6),
         );
         let host = self.host.clone();
         if pages > 0
@@ -684,7 +726,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.state.chat.first = self.state.sources.len();
         self.state.chat.since = self.state.record.len();
         self.turn = Some(Turn {
-            model: model::start(&model, request, move || {
+            model: model::start(&model, request, review, move || {
                 if pages == 0 {
                     host.responding();
                 }
@@ -736,6 +778,21 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .find(|n| !self.answer().blocks().iter().any(|b| b.id == *n))
                 .unwrap_or(100);
             call.arguments["id"] = json!(id);
+        }
+        if matches!(call.name.as_str(), "show_products" | "show_stays")
+            && model::valid_reply(&call.arguments)
+        {
+            let shown = self
+                .listings(&call.arguments["items"], call.name == "show_stays")
+                .await?;
+            if shown.is_empty() {
+                reply.refuse("Use a page number and a short exact name from that page.");
+            } else {
+                reply.body = json!({"shown":shown});
+            }
+            turn.replies.push(reply);
+            self.turn = Some(turn);
+            return Ok(());
         }
         match model::parse(call) {
             Err(reason) => reply.refuse(&reason),
@@ -960,7 +1017,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         } else {
             text.as_str()
         };
-        if !text.trim().is_empty() {
+        let checked = if let Some((usage, value)) = ended.checked {
+            self.log(Activity::Model(usage));
+            self.checked(&value).await?
+        } else {
+            false
+        };
+        if !checked && !text.trim().is_empty() {
             self.speak(text).await?;
         }
         let mut seen = std::collections::HashSet::new();

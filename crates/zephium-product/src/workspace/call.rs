@@ -5,6 +5,7 @@ use zephium_core::work::{model::*, runtime::*};
 pub struct LeadModel {
     pub entry: WorkModelEntry,
     pub client: Arc<dyn WorkModelClient>,
+    pub page: Option<Arc<LeadModel>>,
 }
 /// Per million tokens, in micro-USD, when the catalog has no price.
 const UNPRICED: WorkModelPrice = WorkModelPrice {

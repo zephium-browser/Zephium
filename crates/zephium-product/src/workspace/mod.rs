@@ -13,7 +13,7 @@ use crate::*;
 pub use answer::*;
 pub use call::LeadModel;
 pub use evidence::{access_challenge, Passage};
-pub use run::{Control, Document, Run, RunService};
+pub use run::{Control, Document, Listing, Run, RunService};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use tokio::sync::watch;

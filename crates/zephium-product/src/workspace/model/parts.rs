@@ -56,16 +56,16 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
         "date events",
     );
     add(
-        "product",
-        "Show a verified product with exact listing name and price.",
-        json!({"name":string,"price":string,"detail":string,"source":integer}),
-        "name source",
+        "products",
+        "Compare several real choices in one call. The page supplies picture, price and site.",
+        json!({"items":review::references()}),
+        "items",
     );
     add(
-        "stay",
-        "Show a stay from one listing with exact price and rating if known.",
-        json!({"name":string,"place":string,"price":string,"rating":string,"source":integer}),
-        "name place source",
+        "stays",
+        "Show accommodation options from named listings. Dates and prices must match the request.",
+        json!({"items":review::references()}),
+        "items",
     );
     add(
         "place",

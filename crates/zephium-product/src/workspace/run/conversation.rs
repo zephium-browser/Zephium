@@ -88,7 +88,7 @@ impl Conversation {
     }
 }
 
-fn evidence(i: usize, s: &Source) -> Value {
+pub(super) fn evidence(i: usize, s: &Source) -> Value {
     let mut value = json!({"source":i+1,"evidence":s.text,"card":s.card});
     if let Some((url, title)) = &s.page {
         value["publisher_domain"] = json!(url::Url::parse(url)

@@ -139,6 +139,7 @@ impl WorkModelClient for Script {
 
 fn model(client: Arc<Script>) -> LeadModel {
     LeadModel {
+        page: None,
         client,
         entry: WorkModelEntry {
             id: "replay".into(),

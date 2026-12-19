@@ -1,6 +1,6 @@
 use super::*;
 
-fn citations(words: &str, sources: &[Source]) -> (String, Vec<Citation>) {
+pub(super) fn citations(words: &str, sources: &[Source], request: &str) -> (String, Vec<Citation>) {
     let mut ids = vec![];
     let mut out = String::new();
     let mut tail = words;
@@ -16,8 +16,12 @@ fn citations(words: &str, sources: &[Source]) -> (String, Vec<Citation>) {
                 && (s.page.is_some()
                     || !matches!(s.kind, CardKind::Search(_) | CardKind::Answer(_)))
                 && (ids.contains(&id) || ids.len() < 16)
-                && answer::unsourced_amount(before.rsplit(". ").next().unwrap_or(before), [s], "")
-                    .is_none()
+                && answer::unsourced_amount(
+                    before.rsplit(". ").next().unwrap_or(before),
+                    [s],
+                    request,
+                )
+                .is_none()
             {
                 if !ids.contains(&id) {
                     ids.push(id);
@@ -43,14 +47,14 @@ fn bullet(line: &str) -> Option<&str> {
         })
 }
 
-fn structured(lines: &[&str], sources: &[Source]) -> Option<Part> {
+fn structured(lines: &[&str], sources: &[Source], request: &str) -> Option<Part> {
     if lines.len() < 2 || lines.len() > 64 {
         return None;
     }
     if bullet(lines[0]).is_some() {
         let mut items = vec![];
         for line in lines {
-            let (text, ids) = citations(bullet(line)?, sources);
+            let (text, ids) = citations(bullet(line)?, sources, request);
             if !safe(&text, 2048) || ids.len() > 1 {
                 return None;
             }
@@ -102,7 +106,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if !safe(text, 32768) {
             return Ok(());
         }
-        let (clean, _) = citations(text, &self.state.sources);
+        let (clean, _) = citations(text, &self.state.sources, &self.state.request.words);
         let mut lines = clean.lines().map(str::trim).peekable();
         while let Some(line) = lines.next() {
             if line.is_empty() {
@@ -127,10 +131,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     .find(|n| !self.answer().blocks().iter().any(|b| b.id == *n))
                     .ok_or(Error::Capacity)?;
                 let end = words.floor_char_boundary(4096);
-                let (text, sources) = citations(&words[..end], &self.state.sources);
+                let (text, sources) = citations(
+                    &words[..end],
+                    &self.state.sources,
+                    &self.state.request.words,
+                );
                 if !text.is_empty() {
                     let part = if end == words.len() {
-                        structured(&group, &self.state.sources)
+                        structured(&group, &self.state.sources, &self.state.request.words)
                     } else {
                         None
                     };

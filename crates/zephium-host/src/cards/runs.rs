@@ -331,6 +331,35 @@ impl Runs {
             .document(self.scope, card)
             .await
     }
+    /// Load only the public page image saved with this option. The view
+    /// supplies a block identity, never an address from model output.
+    pub async fn listing_picture(&self, card: CardId, block: u16) -> Result<Vec<u8>> {
+        let document = self.document(card).await?;
+        let url = document
+            .listing(block)
+            .and_then(|v| v.picture)
+            .ok_or(Error::Missing)?;
+        let address = url::Url::parse(url).map_err(|_| Error::Invalid)?;
+        if !pages::public_page(&address) {
+            return Err(Error::Invalid);
+        }
+        self.current()?;
+        let web = pages::Web::by(self.search.routes.clone());
+        let bytes = tokio::time::timeout(Duration::from_secs(8), web.picture(address))
+            .await
+            .map_err(|_| Error::Unavailable)??;
+        if self
+            .document(card)
+            .await?
+            .listing(block)
+            .and_then(|v| v.picture)
+            != Some(url)
+        {
+            return Err(Error::Stale);
+        }
+        self.current()?;
+        Ok(bytes)
+    }
     pub async fn progress(&self, key: Key) -> Result<(Vec<String>, Vec<Activity>)> {
         self.check(key)?;
         self.service(mpsc::channel(1).0, HashMap::new(), false)

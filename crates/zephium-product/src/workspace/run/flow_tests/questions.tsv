@@ -38,3 +38,13 @@ buy	headphones	Le lot américain du Sony WH-1000XM6 argenté comprend-il un acce
 trip	lisbon	¿A qué aeropuerto llego desde Berlín y cuánto tiempo estaré en el aire si vuelo directo?	Lisbon LIS with approximate nonstop duration from a route page.
 compare	headphones	I get headaches from strong noise cancelling. Which over-ear pair lets me turn it down?	A named option with evidence for adjustable cancellation, no medical promise.
 workspace	-	Napisz jedno zdanie po polsku do opisu projektu na podstawie zaznaczonej notatki.	One Polish sentence retaining Rust, native canvas, macOS and Windows.
+buy	headphones	I have $80 for a spare pair of over-ear headphones with ANC. Give me at least two leads and tell me if the deals might be old.	Two product parts, price provenance and clear promotion caveats.
+buy	headphones	Is the silver WH-1000XM6 bundle worth buying if I already have a headphone stand? Compare it with the standalone price.	Actual items and prices, dates and value of included stand.
+buy	headphones	Was kosten die Bose QuietComfort Ultra der zweiten Generation in der Farbe Driftwood Sand in den USA?	Identified offer, colour and listed sale price with store.
+trip	lisbon	We have Saturday and Sunday in Lisbon. Suggest a neighbourhood to stay in and give each day a different focus.	Two distinct days with sourced local context and lodging.
+trip	lisbon	¿Puedo volar sin escalas de Berlín a Lisboa? Dame dos aerolíneas y la duración aproximada.	Two supported nonstop operators and flight time or exact gap.
+compare	cars	How did the ID.3 battery results at 100,000 and 160,000 km compare? Is that enough to predict the next 60,000 km?	Sourced capacity comparison with a visual and caution on extrapolation.
+compare	gpui	For a small team that already has a web UI, how do Tauri and GPUI compare for a mobile release?	Sourced mobile platform comparison, maturity and practical choice.
+workspace	-	From the selected note, write a one-line English tagline naming the two target platforms.	One English line faithful to the private note, no search.
+follow	-	Actually, make that four people and leave the tip the same.	Recalculate the earlier split for four, $21.60 each.
+local	-	Ile stopni Fahrenheita to minus 10 stopni Celsjusza?	Correct conversion of negative input to 14 °F.

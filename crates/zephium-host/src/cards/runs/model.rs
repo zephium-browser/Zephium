@@ -51,36 +51,45 @@ impl Runs {
         )
         .await
         .map_err(|_| WorkModelError::Network)??;
-        let default = catalog.defaults.and_then(|d| d.lead);
-        let row = catalog
-            .models
-            .into_iter()
-            .filter(|r| {
-                r.available
-                    && r.entry.supports.tools
-                    && r.entry.roles.contains(&WorkModelRole::Lead)
+        let defaults = catalog.defaults.unwrap_or_default();
+        let account = account.map(Arc::new);
+        let resolve = |role,
+                       default: Option<String>|
+         -> std::result::Result<LeadModel, StartError> {
+            let row = catalog
+                .models
+                .iter()
+                .filter(|r| r.available && r.entry.supports.tools && r.entry.roles.contains(&role))
+                .max_by_key(|r| (Some(&r.entry.id) == default.as_ref(), r.entry.recommended))
+                .ok_or(StartError::NotSetUp)?;
+            let target = LeadTarget::cloud(&origin, row.upstream)?;
+            if target.wire() != row.entry.model.wire {
+                return Err(WorkModelError::Protocol.into());
+            }
+            let mut client = LeadClient::new(target, credential.clone(), row.entry.price.clone())
+                .with_call_limits(row.idle_timeout_ms, row.max_duration_ms);
+            if let Some(max) = row.max_request_bytes {
+                client = client.with_request_limit(max)
+            }
+            if let Some(limit) = row.max_search_calls {
+                client = client.with_search_limit(limit)
+            }
+            if let Some(session) = account.clone() {
+                client = client.with_cloud_observer(Arc::new(move |r| session.recorded(r)))
+            }
+            Ok(LeadModel {
+                entry: row.entry.clone(),
+                client: Arc::new(client),
+                page: None,
             })
-            .max_by_key(|r| (Some(&r.entry.id) == default.as_ref(), r.entry.recommended))
-            .ok_or(StartError::NotSetUp)?;
-        let target = LeadTarget::cloud(&origin, row.upstream)?;
-        if target.wire() != row.entry.model.wire {
-            return Err(WorkModelError::Protocol.into());
+        };
+        let mut lead = resolve(WorkModelRole::Lead, defaults.lead)?;
+        if let Ok(page) = resolve(WorkModelRole::Page, defaults.page)
+            && page.entry.id != lead.entry.id
+        {
+            lead.page = Some(Arc::new(page));
         }
-        let mut client = LeadClient::new(target, credential, row.entry.price.clone())
-            .with_call_limits(row.idle_timeout_ms, row.max_duration_ms);
-        if let Some(max) = row.max_request_bytes {
-            client = client.with_request_limit(max)
-        }
-        if let Some(limit) = row.max_search_calls {
-            client = client.with_search_limit(limit)
-        }
-        if let Some(session) = account {
-            client = client.with_cloud_observer(Arc::new(move |r| session.recorded(r)))
-        }
-        Ok(LeadModel {
-            entry: row.entry,
-            client: Arc::new(client),
-        })
+        Ok(lead)
     }
 }
 

@@ -46,7 +46,7 @@ impl Host for Pages {
         Ok(Found {
             title: s.page.as_ref().unwrap().1.clone(),
             dated: s.dated.clone(),
-            picture: None,
+            picture: s.picture.clone(),
             passages: s
                 .text
                 .lines()
@@ -70,28 +70,37 @@ async fn live() -> LeadModel {
     let credential: Arc<dyn LeadCredential> = Arc::new(LeadStaticCredential::new(secret));
     let secret = credential.secret().await.unwrap();
     let catalog = lead::fetch_cloud_catalog(LOCAL, &secret).await.unwrap();
-    let default = catalog.defaults.and_then(|d| d.lead);
-    let row = catalog
-        .models
-        .into_iter()
-        .filter(|r| {
-            r.available && r.entry.supports.tools && r.entry.roles.contains(&WorkModelRole::Lead)
-        })
-        .max_by_key(|r| (Some(&r.entry.id) == default.as_ref(), r.entry.recommended))
-        .unwrap();
-    let target = LeadTarget::cloud(LOCAL, row.upstream).unwrap();
-    let client = LeadClient::new(target, credential, row.entry.price.clone())
-        .with_call_limits(row.idle_timeout_ms, row.max_duration_ms);
-    LeadModel {
-        entry: row.entry,
-        client: Arc::new(client),
+    let defaults = catalog.defaults.unwrap_or_default();
+    let resolve = |role, default: Option<String>| {
+        let row = catalog
+            .models
+            .iter()
+            .filter(|r| r.available && r.entry.roles.contains(&role) && r.entry.supports.tools)
+            .max_by_key(|r| (Some(&r.entry.id) == default.as_ref(), r.entry.recommended))
+            .unwrap();
+        let target = LeadTarget::cloud(LOCAL, row.upstream).unwrap();
+        let client = LeadClient::new(target, credential.clone(), row.entry.price.clone())
+            .with_call_limits(row.idle_timeout_ms, row.max_duration_ms);
+        assert!(row.entry.price.is_some());
+        LeadModel {
+            entry: row.entry.clone(),
+            client: Arc::new(client),
+            page: None,
+        }
+    };
+    let mut lead = resolve(WorkModelRole::Lead, defaults.lead);
+    if std::env::var_os("AGENT_PAGE").is_some() {
+        lead.page = Some(Arc::new(resolve(WorkModelRole::Page, defaults.page)));
     }
+    lead
 }
 
 struct Meter {
-    entry: WorkModelEntry,
+    lead: LeadModel,
     cost: AtomicUsize,
-    client: Arc<dyn WorkModelClient>,
+    page_cost: AtomicUsize,
+    calls: Mutex<Vec<Value>>,
+    visible: std::sync::OnceLock<u128>,
     tokens: Mutex<(u64, u64, u64)>,
     stops: Mutex<Vec<String>>,
     began: std::sync::OnceLock<std::time::Instant>,
@@ -105,10 +114,18 @@ impl WorkModelClient for Meter {
         events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
-            let result = self
+            let page = self
+                .lead
+                .page
+                .as_ref()
+                .filter(|p| p.entry.model == request.model);
+            let chosen = page.map_or(&self.lead, |p| p.as_ref());
+            let started = self.began.get().unwrap().elapsed().as_millis();
+            let review = request.tools.iter().any(|t| t.name == "check_answer");
+            let result = chosen
                 .client
                 .call(request, &|e| {
-                    if matches!(&e,WorkModelEvent::Text(t) if !t.trim().is_empty()) {
+                    if !review && matches!(&e,WorkModelEvent::Text(t) if !t.trim().is_empty()) {
                         self.first
                             .get_or_init(|| self.began.get().unwrap().elapsed().as_millis());
                     }
@@ -121,10 +138,23 @@ impl WorkModelClient for Meter {
             };
             self.stops.lock().unwrap().push(stop);
             let reply = result?;
-            self.cost.fetch_add(
-                call::usage(&self.entry, reply.usage).cost_micro_usd as usize,
-                Ordering::Relaxed,
-            );
+            let micros = call::usage(&chosen.entry, reply.usage).cost_micro_usd as usize;
+            if page.is_some() {
+                self.page_cost.fetch_add(micros, Ordering::Relaxed);
+            }
+            self.cost.fetch_add(micros, Ordering::Relaxed);
+            let tools = reply
+                .assistant
+                .iter()
+                .filter_map(|p| {
+                    if let WorkModelPart::ToolCall(c) = p {
+                        Some(c.name.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            self.calls.lock().unwrap().push(json!({"start":started,"end":self.began.get().unwrap().elapsed().as_millis(),"page":page.is_some(),"tools":tools,"micros":micros}));
             let mut used = self.tokens.lock().unwrap();
             used.0 += reply.usage.input_tokens;
             used.1 += reply.usage.output_tokens;
@@ -148,20 +178,30 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
     };
     sources.retain(|s| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)));
     let prior = match index {
+        48 => "For a $72 bill plus 20% tip, each of three people pays $28.80.",
         28 => "4pm PST in San Francisco is 01:00 the following day in Poland.",
         29 => "Léa, on peut décaler notre déjeuner de midi à 13 h ?",
         _ => "",
     };
     let meter = Arc::new(Meter {
-        entry: lead.entry.clone(),
-        cost: AtomicUsize::default(),
-        client: lead.client.clone(),
+        lead: lead.clone(),
+        cost: Default::default(),
+        page_cost: Default::default(),
+        calls: Default::default(),
+        visible: Default::default(),
         tokens: Mutex::default(),
         stops: Mutex::default(),
         began: Default::default(),
         first: Default::default(),
     });
     let lead = &LeadModel {
+        page: lead.page.as_ref().map(|p| {
+            Arc::new(LeadModel {
+                entry: p.entry.clone(),
+                client: meter.clone(),
+                page: None,
+            })
+        }),
         entry: lead.entry.clone(),
         client: meter.clone(),
     };
@@ -276,6 +316,19 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
     while !plain && run.status_now() == TaskState::Running && failed.is_none() {
         match tokio::time::timeout(Duration::from_secs(150), run.advance(lead)).await {
             Ok(Ok(events)) => {
+                if events.iter().any(|e| {
+                    matches!(
+                        e,
+                        Event::Text(_)
+                            | Event::Part(..)
+                            | Event::Step(
+                                Activity::Search(_) | Activity::Reading | Activity::Considering
+                            )
+                            | Event::Plan(_)
+                    )
+                }) {
+                    meter.visible.get_or_init(|| began.elapsed().as_millis());
+                }
                 if stream_ms.is_none()
                     && events
                         .iter()
@@ -314,6 +367,8 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
         })
         .collect();
     let result = json!({
+        "calls":*meter.calls.lock().unwrap(),"page_micros":meter.page_cost.load(Ordering::Relaxed),"visible_ms":meter.visible.get(),
+        "sites":run.state.sources.iter().map(|s|s.page.as_ref().map(|(url,title)|json!({"title":title,"site":url::Url::parse(url).ok().and_then(|u|u.host_str().map(str::to_string)),"picture":s.pictured()}))).collect::<Vec<_>>(),
         "plain":text,"searches":run.state.searches(),"pages":run.pages(),"micros":meter.cost.load(Ordering::Relaxed),
         "done": run.status_now() == TaskState::Done,
         "tokens": *meter.tokens.lock().unwrap(),
@@ -347,11 +402,11 @@ fn answers_from_pages_that_were_read() {
                 .collect::<Vec<_>>()
         })
         .collect();
-    let next = AtomicUsize::new(if holdout { 30 } else { 0 });
+    let next = AtomicUsize::new(if holdout { 40 } else { 0 });
     let end = if holdout {
         QUESTIONS.lines().count()
     } else {
-        30
+        40
     };
     std::thread::scope(|s| {
         for _ in 0..3 {

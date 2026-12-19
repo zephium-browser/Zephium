@@ -671,7 +671,25 @@ impl Answer {
             *old = block;
         } else {
             require(self.blocks.len() < 64)?;
-            self.blocks.push(block);
+            if matches!(block.part, Part::Text { .. })
+                && !self
+                    .blocks
+                    .iter()
+                    .any(|b| matches!(b.part, Part::Text { .. }))
+                && let Some(at) = self.blocks.iter().position(|b| {
+                    matches!(
+                        b.part,
+                        Part::Product { .. }
+                            | Part::Stay { .. }
+                            | Part::DayPlan { .. }
+                            | Part::Chart { .. }
+                    )
+                })
+            {
+                self.blocks.insert(at, block);
+            } else {
+                self.blocks.push(block);
+            }
         }
         Ok(())
     }
@@ -1535,6 +1553,55 @@ fn listed_price(text: &str, name: &str, price: &str) -> bool {
     })
 }
 
+/// Match the price on this line or a price line directly below the
+/// listing. Never jump across another price or an adjacent option.
+pub(super) fn listing_price(text: &str, name: &str, hint: Option<&str>) -> Option<String> {
+    for (at, _) in text.match_indices(name) {
+        if text[..at].ends_with(char::is_alphanumeric) {
+            continue;
+        }
+        let start = at + name.len();
+        let tail = &text[start..text.floor_char_boundary((start + 384).min(text.len()))];
+        let mut lines = tail.lines();
+        let Some(first) = lines.next() else { continue };
+        let price = if let Some((raw, _, _)) = money::prices(first).next() {
+            let gap = first.split_once(raw)?.0;
+            if gap.contains(['|', ';']) || gap.chars().any(char::is_alphanumeric) {
+                continue;
+            }
+            raw
+        } else {
+            if first.contains(['|', ';', '$', '€', '£']) {
+                continue;
+            }
+            let Some(mut line) = lines.next() else {
+                continue;
+            };
+            if line.starts_with("Save:") && line.ends_with("%)") {
+                let Some(next) = lines.next() else { continue };
+                line = next;
+            }
+            let Some((raw, _, _)) = money::prices(line).next() else {
+                continue;
+            };
+            let description = first.split_once('[').map_or(first, |(left, _)| left);
+            let extension = description.trim().is_empty()
+                || ((hint == Some(raw) || first.contains('['))
+                    && !description.contains([':', ','])
+                    && !description.chars().any(|c| c.is_ascii_digit())
+                    && description.len() < 160);
+            if !line.trim_start().starts_with(raw) || !extension {
+                continue;
+            }
+            raw
+        };
+        if listed_price(text, name, price) {
+            return Some(price.into());
+        }
+    }
+    None
+}
+
 fn purchase_price(before: &str, after: &str) -> bool {
     let prefix = before.trim_end();
     let prefix =
@@ -1612,7 +1679,7 @@ pub(super) fn unsourced_amount<'a>(
         .map(|(word, _)| word)
 }
 
-fn numbers(text: &str) -> impl Iterator<Item = i128> + '_ {
+pub(super) fn numbers(text: &str) -> impl Iterator<Item = i128> + '_ {
     text.split_whitespace().filter_map(formula::amount)
 }
 
