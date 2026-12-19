@@ -9,13 +9,15 @@ use gpui::{
 };
 use zephium_ui::button::Button;
 use zephium_ui::look::{radius, space, text, Elevation};
-use zephium_ui::parts::ground;
+use zephium_ui::parts::{ground, Menu};
+use zephium_ui::sign::Sign;
 use zephium_ui::style::TextStyled;
 use zephium_ui::tokens::{self, size};
 use zephium_ui::{Glyph, IconName};
 
 use super::actions::*;
 use super::field::card_icon;
+use super::menu::Subject;
 use super::side::keys;
 use super::{head, Chrome, Command, Place, Shell};
 
@@ -111,7 +113,7 @@ impl Render for Shell {
             overlays.push(b);
             el
         });
-        let menu = self.render_menu(cx);
+        let menu = self.render_menu(window, cx);
         if self.connected.message.is_some() {
             overlays.push(gpui::Bounds::new(
                 point(px(24.), px(50.)),
@@ -122,18 +124,17 @@ impl Render for Shell {
         // are placed in the window.
         let mut overlays: Vec<_> = overlays.into_iter().map(|b| b + well.origin).collect();
         overlays.push(drawn.covers);
-        let menu = menu.map(|(el, b)| {
-            overlays.push(b);
-            el
-        });
-        let pages = self.pages.clone();
+        let (pages, covered) = (self.pages.clone(), self.pages.clone());
         let frame_end = canvas(
             move |_, window, cx| {
-                let mut pages = pages.borrow_mut();
-                pages.overlays(&overlays);
-                pages.end_frame(window, cx);
+                pages.borrow_mut().end_frame(window, cx);
+                overlays
             },
-            |_, _, _, _| {},
+            move |_, mut overlays, _, _| {
+                // Menus are placed last of all.
+                overlays.extend(zephium_ui::parts::flyouts());
+                covered.borrow_mut().overlays(&overlays);
+            },
         )
         .absolute()
         .top_0()
@@ -221,7 +222,7 @@ impl Render for Shell {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
-                            this.canvas_menu(e.position, window, cx);
+                            this.open_menu(Subject::Canvas, e.position, window, cx);
                         }),
                     ),
             )
@@ -348,11 +349,6 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ShowAll, _, cx| this.show_all(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(1.25, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(0.8, cx)))
-            .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
-                if this.menu.is_some() && this.menu_key(e.keystroke.key.as_str(), window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 let key = e.keystroke.key.as_str();
                 if !this.outside.is_empty()
@@ -383,62 +379,52 @@ impl Render for Shell {
 }
 
 impl Shell {
-    /// Right-click on the canvas: what can be done there, or with what is chosen.
-    pub(super) fn canvas_menu(
-        &mut self,
-        at: gpui::Point<gpui::Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use super::menu::{Entry, Place as At};
+    /// What can be done on the canvas, or with what is chosen on it.
+    pub(super) fn canvas_menu(&self, cx: &mut Context<Self>) -> Option<Menu> {
         if self.place != Place::Canvas {
-            return;
+            return None;
         }
         let selected = &self.canvas.read(cx).selection.ids;
-        let mut entries = Vec::new();
-        if selected.len() == 1
-            && let Some(&id) = selected.first()
+        let (first, many) = (selected.first().copied(), selected.len());
+        let mut with = Vec::new();
+        if many == 1
+            && let Some(id) = first
         {
-            entries.push(
-                Entry::action("Open", move |this, window, cx| {
-                    this.open_card(id.into(), window, cx)
-                })
-                .icon(IconName::Maximize),
-            );
+            let open = self.item("open", "Open", cx, move |this, window, cx| {
+                this.open_card(id.into(), window, cx)
+            });
+            with.push(open.sign(Sign::Open).keys("↩"));
         }
-        if selected.len() > 1 {
-            entries.push(
-                Entry::action("Group", |this, _, cx| {
-                    let selection: Vec<_> = this.canvas_selection(cx);
-                    this.enqueue(
-                        this.store.state.scope,
-                        crate::model::Job::Group(selection),
-                        crate::model::After::Sync,
-                    );
-                })
-                .icon(IconName::Cards)
-                .keys(keys("G")),
-            );
+        if many > 1 {
+            let group = self.item("group", "Group", cx, |this, _, cx| {
+                let selection: Vec<_> = this.canvas_selection(cx);
+                this.enqueue(
+                    this.store.state.scope,
+                    crate::model::Job::Group(selection),
+                    crate::model::After::Sync,
+                );
+            });
+            with.push(group.sign(Sign::Folder).keys(keys("G")));
         }
-        entries.push(
-            Entry::action("New note", |this, _, _| this.new_note(String::new()))
-                .icon(IconName::Note),
-        );
-        entries.push(
-            Entry::action("Show everything", |this, _, cx| this.show_all(cx))
-                .icon(IconName::Fit)
-                .keys(keys("0")),
-        );
-        if !selected.is_empty() {
-            entries.push(Entry::Separator);
-            entries.push(
-                Entry::action("Remove", |this, window, cx| this.close_card(window, cx))
-                    .icon(IconName::Delete)
-                    .keys("⌫")
-                    .danger(),
-            );
+        if many > 0 {
+            let remove = self.item("remove", "Remove", cx, |this, window, cx| {
+                this.close_card(window, cx)
+            });
+            with.push(remove.sign(Sign::Delete).keys("⌫").danger());
         }
-        self.open_menu("Canvas", At::At(at), entries, window, cx);
+        let note = self.item("note", "New note", cx, |this, _, _| {
+            this.new_note(String::new())
+        });
+        let all = self.item("all", "Show everything", cx, |this, _, cx| {
+            this.show_all(cx)
+        });
+        let here = vec![note.sign(Sign::Note), all.sign(Sign::Whole).keys(keys("0"))];
+        let menu = Menu::new("canvas-menu", size::menu_wide());
+        Some(if with.is_empty() {
+            menu.group(here)
+        } else {
+            menu.group(with).group(here)
+        })
     }
 
     /// Ctrl+Tab: recent cards, released to open.
@@ -570,7 +556,7 @@ fn caption_buttons(window: &Window, look: &zephium_ui::Look) -> AnyElement {
         let danger = zephium_ui::look::platform::CLOSE_HOVER;
         div()
             .id(id)
-            .w(head::CAPTION_BUTTON)
+            .w(size::caption_button())
             .h(size::rim() + size::field_bar())
             .flex()
             .items_center()

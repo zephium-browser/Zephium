@@ -17,7 +17,7 @@ mod text_field;
 
 pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
 pub use choice::{Check, Checked, Chip, Segment, Segmented};
-pub use flyout::{menu_at, panel_size, Body, Flyout, Opens};
+pub use flyout::{flyouts, menu_at, panel_size, Body, Flyout, Opens};
 pub use marks::{
     site, to_render, AppIcon, AppTile, Avatar, Badge, KeyHint, Lead, Progress, RunMark, RunState,
     Tone, Turning,

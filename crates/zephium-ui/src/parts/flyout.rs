@@ -8,9 +8,9 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, point, px, size as area, Anchor, AnyElement, App, Bounds, Div, ElementId,
-    Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Pixels, Point, RenderOnce, Size, Styled, Window,
+    canvas, deferred, div, point, px, size as area, Anchor, AnyElement, App, Bounds, Div,
+    ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Pixels, Point, RenderOnce, Size, Styled, Window,
 };
 use gpui_base::{Align, Placement, Popup, Positioner, POPUP_PRIORITY};
 
@@ -40,6 +40,8 @@ thread_local! {
     static BUTTONS: RefCell<Vec<Lent>> = const { RefCell::new(Vec::new()) };
     /// When the last flyout closed, and whose it was.
     static CLOSED: RefCell<Option<(Instant, Lent)>> = const { RefCell::new(None) };
+    /// Where every panel that is out was placed last.
+    static PANELS: RefCell<Vec<Weak<Cell<Bounds<Pixels>>>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The pointer is on a button that opens something.
@@ -48,6 +50,18 @@ fn on_button(at: Point<Pixels>) -> bool {
         buttons.retain(|button| button.strong_count() > 0);
         let mut there = buttons.iter().filter_map(Weak::upgrade);
         there.any(|button| button.get().contains(&at))
+    })
+}
+
+/// The parts of the window that open menus and panels cover.
+pub fn flyouts() -> Vec<Bounds<Pixels>> {
+    PANELS.with_borrow_mut(|panels| {
+        panels.retain(|panel| panel.strong_count() > 0);
+        let there = panels.iter().filter_map(Weak::upgrade);
+        there
+            .map(|panel| panel.get())
+            .filter(|bounds| !bounds.is_empty())
+            .collect()
     })
 }
 
@@ -71,6 +85,8 @@ pub struct Flyout {
     before: Option<FocusHandle>,
     trigger: Spot,
     submenu: Spot,
+    /// Where its panel was placed.
+    out: Spot,
     rows: Places,
 }
 
@@ -78,6 +94,10 @@ impl Flyout {
     pub fn new(cx: &mut App) -> Self {
         let trigger = Spot::default();
         BUTTONS.with_borrow_mut(|buttons| buttons.push(Rc::downgrade(&trigger)));
+        let (submenu, out) = (Spot::default(), Spot::default());
+        PANELS.with_borrow_mut(|panels| {
+            panels.extend([&submenu, &out].map(Rc::downgrade));
+        });
         Self {
             opening: Arrival::new(),
             open: false,
@@ -90,7 +110,8 @@ impl Flyout {
             focus: cx.focus_handle(),
             before: None,
             trigger,
-            submenu: Spot::default(),
+            submenu,
+            out,
             rows: Places::default(),
         }
     }
@@ -142,6 +163,15 @@ impl Flyout {
             beside.opening.turn(false, reduce);
             self.gone = Some(beside);
         }
+    }
+
+    /// Whether it is out. It may still be on its way.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn close(&mut self, window: &mut Window, cx: &mut App) {
+        self.turn(false, window, cx);
     }
 
     /// Opens where the pointer is.
@@ -420,6 +450,7 @@ fn surface(
         flyout.read(cx).submenu.set(Bounds::default());
     }
     if !there {
+        flyout.read(cx).out.set(Bounds::default());
         return None;
     }
     let (shown, active, at_once, focus, trigger, submenu) = {
@@ -486,6 +517,7 @@ fn surface(
     let is_menu = !lines.is_empty();
     let (hear, out) = (flyout.clone(), flyout.clone());
     let seen = submenu.clone();
+    let out_at = flyout.read(cx).out.clone();
     Some(
         div()
             .id("flyout")
@@ -512,6 +544,11 @@ fn surface(
                 close(&out, window, cx);
             })
             .child(content)
+            .child(
+                canvas(move |at, _, _| out_at.set(at), |_, _, _, _| ())
+                    .absolute()
+                    .size_full(),
+            )
             .when_some(going, |el, (menu, row)| {
                 el.child(deferred(at_line(row).child(menu)).with_priority(POPUP_PRIORITY))
             })

@@ -2,6 +2,7 @@
 //! journey does not pass through on its own.
 use super::*;
 use gpui::{point, px, size};
+use menu::Subject;
 use places::{TaskRow, TaskState, TasksView};
 
 fn task(id: u128, title: &str, state: TaskState, detail: &str, ws: Option<WorkspaceId>) -> TaskRow {
@@ -110,9 +111,9 @@ impl<H: Capture> Check<'_, H> {
         })?;
 
         // A menu on the canvas.
-        self.update(|s, w, cx| s.canvas_menu(point(px(760.), px(360.)), w, cx))?;
+        self.update(|s, w, cx| s.open_menu(Subject::Canvas, point(px(760.), px(360.)), w, cx))?;
         self.picture("30-menu", None).await?;
-        self.update(|s, _, cx| s.close_menu(cx))?;
+        self.update(|s, w, cx| s.close_menu(w, cx))?;
 
         // An empty workspace, walked with the keyboard alone.
         let previous = self.update(|s, _, _| s.workspace())?;
@@ -252,10 +253,9 @@ impl<H: Capture> Check<'_, H> {
                 .any(|x| x.name == "Making videos")
         })
         .await?;
-        self.update(|s, w, cx| s.space_menu(w, cx))?;
+        self.click(point(px(40.), px(104.)))?;
         self.picture("24-spaces", None).await?;
         self.update(|s, w, cx| {
-            s.close_menu(cx);
             s.select_space(first, w, cx);
         })?;
         self.wait("first space", |s| s.store.state.scope.space == first)

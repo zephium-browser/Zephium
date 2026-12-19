@@ -2,7 +2,7 @@
 use super::*;
 use crate::pages::Child;
 use indexmap::IndexMap;
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::broadcast;
 use zephium_core::resources::ResourceContent;
 use zephium_host::cards::Profile;
@@ -82,8 +82,10 @@ pub struct Product {
     placing: IndexMap<(WorkspaceId, CardId), (u64, Bounds)>,
     last_place: u64,
     pub(crate) updates: async_channel::Receiver<Update>,
-    peek: Option<Snapshot>,
-    requested: std::cell::Cell<Option<WorkspaceId>>,
+    /// Other workspaces looked into, as they last came back.
+    peeks: HashMap<WorkspaceId, Snapshot>,
+    /// The revision each was last asked for, so none is asked for twice.
+    requested: std::cell::RefCell<HashMap<WorkspaceId, Revision>>,
 }
 
 pub struct Writer {
@@ -174,7 +176,7 @@ impl Product {
                 placing: Default::default(),
                 last_place: 0,
                 updates: updates.clone(),
-                peek: None,
+                peeks: Default::default(),
                 requested: Default::default(),
             },
             Writer {
@@ -263,9 +265,13 @@ impl Product {
             })
     }
 
-    pub(crate) fn peek(&mut self, snap: Option<Snapshot>) {
-        self.peek = snap;
-        self.requested.set(None)
+    pub(crate) fn peek(&mut self, snap: Snapshot) {
+        let active = &self.state.snapshot.active;
+        self.peeks
+            .retain(|id, _| active.iter().any(|w| w.id == *id));
+        if let Some(id) = snap.canvas.as_ref().map(|c| c.workspace.id) {
+            self.peeks.insert(id, snap);
+        }
     }
     pub fn scope(&self) -> (p::Scope, i64) {
         (self.state.native, self.state.snapshot.revision)
@@ -284,20 +290,25 @@ impl Product {
     pub(crate) fn search_results(&self, id: CardId) -> Option<&zephium_search::Subject> {
         self.state.searches.get(&id).map(Arc::as_ref)
     }
+    /// What is in a workspace. Another one than the open one is asked for, and
+    /// until it has come back, what was last known of it is the answer.
     pub(crate) fn snapshot(&self, scope: Scope) -> Result<&Snapshot> {
         if self.state.scope == scope {
             return Ok(&self.state.snapshot);
         }
-        if scope.workspace.is_some() && self.state.scope.space == scope.space {
-            if let Some(peek) = &self.peek
-                && peek.revision == self.state.snapshot.revision
-                && peek.canvas.as_ref().map(|c| c.workspace.id) == scope.workspace
-            {
-                return Ok(peek);
-            }
-            if self.requested.get() != scope.workspace {
+        if let Some(id) = scope
+            .workspace
+            .filter(|_| self.state.scope.space == scope.space)
+        {
+            let now = self.state.snapshot.revision;
+            let peek = self.peeks.get(&id);
+            let mut requested = self.requested.borrow_mut();
+            if peek.is_none_or(|peek| peek.revision != now) && requested.get(&id) != Some(&now) {
                 self.send(scope, Job::Peek(scope), After::Sync)?;
-                self.requested.set(scope.workspace)
+                requested.insert(id, now);
+            }
+            if let Some(peek) = peek {
+                return Ok(peek);
             }
         }
         Err(Error::Missing)

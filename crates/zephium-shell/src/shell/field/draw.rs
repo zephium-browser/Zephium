@@ -348,7 +348,7 @@ impl Shell {
             this.pick(Pick::Note(words), window, cx);
         });
         let record = self.on_shell(cx, |this, window, cx| this.pick(Pick::Record, window, cx));
-        let add = Menu::new("add-menu", px(200.)).group(vec![
+        let add = Menu::new("add-menu", size::menu_choices()).group(vec![
             MenuItem::new("add-note", "A note")
                 .sign(Sign::Note)
                 .on_press(note),
@@ -398,7 +398,7 @@ impl Shell {
                     .open(open)
                     .on_press(move |window, cx| key(window, cx))
             },
-            Body::Menu(Menu::new("modes", px(200.)).group(items.collect())),
+            Body::Menu(Menu::new("modes", size::menu_choices()).group(items.collect())),
         )
     }
 

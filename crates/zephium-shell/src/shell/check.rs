@@ -269,6 +269,13 @@ impl<H: Capture> Check<'_, H> {
         else {
             return Ok(false);
         };
+        self.click(position)?;
+        self.pause(60).await;
+        self.shell
+            .read_with(self.cx, |s, _| !s.asking.iter().any(|q| q.id == id))
+    }
+    /// A press of the left button, as a person makes it.
+    fn click(&mut self, position: gpui::Point<gpui::Pixels>) -> Result<()> {
         self.cx.update(|w, cx| {
             let button = MouseButton::Left;
             w.dispatch_event(
@@ -290,10 +297,7 @@ impl<H: Capture> Check<'_, H> {
                 }),
                 cx,
             );
-        })?;
-        self.pause(60).await;
-        self.shell
-            .read_with(self.cx, |s, _| !s.asking.iter().any(|q| q.id == id))
+        })
     }
     async fn sheets(&mut self, page: CardId) -> Result<()> {
         let answers = Rc::new(RefCell::new(None));

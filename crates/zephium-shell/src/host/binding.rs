@@ -198,14 +198,11 @@ impl Shell {
                 return;
             }
             Update::Peek(snap) => {
-                product.peek(Some(snap));
+                product.peek(snap);
                 cx.notify();
                 return;
             }
-            Update::PeekFailed => {
-                product.peek(None);
-                return;
-            }
+            Update::PeekFailed => return,
             Update::Failed(e, after) => {
                 if let After::Page(_, Some(child)) = after {
                     self.pages.borrow_mut().reject(child)

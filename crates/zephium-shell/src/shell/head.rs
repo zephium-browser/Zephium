@@ -18,9 +18,6 @@ use super::side::{self, keys};
 use super::{Chrome, Command, Place, Shell};
 use crate::model::CardKind;
 
-/// The window's own buttons on Windows, each this wide.
-pub(super) const CAPTION_BUTTON: Pixels = px(46.);
-
 /// The height of the line over an open card. The closed field hangs in it.
 pub(super) fn bar() -> Pixels {
     size::field_bar() + space::s4()
@@ -37,7 +34,7 @@ impl Shell {
     fn window_buttons(&self) -> (Pixels, Pixels) {
         match self.chrome {
             Chrome::Mac => (size::window_buttons() * self.away(), px(0.)),
-            Chrome::Windows => (px(0.), CAPTION_BUTTON * 3. - size::rim()),
+            Chrome::Windows => (px(0.), size::caption_button() * 3. - size::rim()),
         }
     }
 
@@ -194,7 +191,7 @@ impl Shell {
                     let _ = shell.update(cx, act);
                 })
             };
-        let menu = Menu::new("zoom-menu", px(220.)).group(vec![
+        let menu = Menu::new("zoom-menu", size::menu_wide()).group(vec![
             item("nearer", "Nearer", |this, cx| this.zoom_by(1.25, cx)).keys(keys("+")),
             item("farther", "Farther", |this, cx| this.zoom_by(0.8, cx)).keys(keys("−")),
             item("natural", "100%", |this, cx| {

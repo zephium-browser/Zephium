@@ -269,7 +269,7 @@ pub struct Shell {
     side: SideState,
     sidebar: Spring,
     dock: Spring,
-    menu: Option<menu::OpenMenu>,
+    menu: Option<menu::Pointed>,
     /// The window is too narrow for the sidebar beside the canvas.
     narrow: bool,
     /// The sidebar stepped aside for a narrow window, not by the person.
@@ -1095,6 +1095,11 @@ impl Shell {
 
     /// A new workspace, unnamed until the person names it or its first card does.
     fn create_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // One that was never used is as good as a new one.
+        if let Some(unused) = self.unused_workspace() {
+            self.switch_workspace(unused, window, cx);
+            return;
+        }
         let name = String::new();
         self.leave_workspace(window, cx);
         self.enqueue(

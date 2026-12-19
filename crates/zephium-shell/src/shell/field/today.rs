@@ -3,10 +3,10 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, px, relative, AnyElement, Bounds, Context, Div, InteractiveElement, IntoElement,
+    div, relative, AnyElement, Bounds, Context, Div, InteractiveElement, IntoElement,
     ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
 };
-use zephium_ui::parts::card::{close, frame, pane, pane_corner, piece, Hold};
+use zephium_ui::parts::card::Hold;
 use zephium_ui::parts::field::Found;
 use zephium_ui::parts::{ListRow, RunMark, RunState, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
@@ -313,10 +313,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let look = cx.look();
-        let old = self.look;
         let gap = space::s12();
         let width = ((wide - gap * (RECENT as f32 - 1.)) / RECENT as f32).floor();
-        let inside = width - frame() * 2.;
         let tiles = list.into_iter().map(|(i, w)| {
             let peek = self.peek(w);
             let here = self.field.tile == Some(i);
@@ -325,48 +323,7 @@ impl Shell {
                 over: here,
                 ..Default::default()
             };
-            let count = match peek.cards.len() {
-                1 => "1 card".to_string(),
-                n => format!("{n} cards"),
-            };
-            let cards = peek.cards.clone();
-            let cover = canvas(
-                |_, _, _| {},
-                move |area, _, window, cx| side::paint_cover(area, &cards, &old, window, cx),
-            )
-            .w(inside)
-            .h((inside * 0.6).round());
-            let cover = pane(cover, pane_corner(), &look)
-                .rounded(pane_corner())
-                .bg(look.tone.well);
-            let words = div()
-                .flex()
-                .items_baseline()
-                .gap(space::s8())
-                .px(space::s8())
-                .py(space::s8())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .one_line()
-                        .step(text::label())
-                        .text_color(look.ink.primary)
-                        .child(peek.name.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .step(text::small())
-                        .text_color(look.ink.tertiary)
-                        .child(count),
-                );
-            let tile = piece(hold, &look)
-                .w(width)
-                .p(frame())
-                .pb(px(0.))
-                .child(cover)
-                .child(words);
+            let tile = peek.tile(side::Glance::Cover, width, hold, &look);
             div()
                 .id(zephium_ui::element_id(
                     b"cont",
@@ -384,7 +341,7 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.take_offer(Offer::Continue(w), window, cx)
                 }))
-                .child(close(tile, hold, &look))
+                .child(tile)
         });
         div().flex().gap(gap).children(tiles)
     }

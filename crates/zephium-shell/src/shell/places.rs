@@ -144,19 +144,19 @@ impl Shell {
     /// the person first, then failed, then working.
     pub(super) fn workspace_runs(
         &self,
-    ) -> std::collections::HashMap<WorkspaceId, zephium_ui::activity::AgentState> {
-        use zephium_ui::activity::AgentState;
-        let rank = |s: AgentState| match s {
-            AgentState::Waiting => 3,
-            AgentState::Failed => 2,
+    ) -> std::collections::HashMap<WorkspaceId, zephium_ui::parts::RunState> {
+        use zephium_ui::parts::{RunState, Turning};
+        let rank = |s: RunState| match s {
+            RunState::Waiting => 3,
+            RunState::Failed => 2,
             _ => 1,
         };
         let mut runs = std::collections::HashMap::new();
         for t in &self.places.tasks.tasks {
             let state = match t.state {
-                TaskState::Running => AgentState::Working,
-                TaskState::Waiting => AgentState::Waiting,
-                TaskState::Failed => AgentState::Failed,
+                TaskState::Running => RunState::Working(Turning::Going),
+                TaskState::Waiting => RunState::Waiting,
+                TaskState::Failed => RunState::Failed,
                 TaskState::Done => continue,
             };
             if let Some((w, _)) = &t.workspace {
