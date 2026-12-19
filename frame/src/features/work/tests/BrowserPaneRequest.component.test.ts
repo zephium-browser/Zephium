@@ -2,6 +2,9 @@ import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
+import { tick } from "svelte";
+import { emitNativeEvent } from "$shared/testing/native-events";
+import { requestTab } from "$session/work-tab.svelte";
 import { WorkEnvironmentSession } from "$domain/work-environment";
 import type { WorkEnvironmentSnapshot } from "$shared/ipc/bindings";
 import { tabFixture } from "$shared/testing/fixtures";
@@ -79,5 +82,93 @@ test.each(["applied", "no_op", "deferred", "rejected", "failed"] as const)(
     }
     await screen.unmount();
     session.dispose();
+  },
+);
+
+test.each(["pending", "settled", "closed", "unmounted"] as const)(
+  "the latest rail tab waits for the current pane request (%s)",
+  async (when) => {
+    vi.clearAllMocks();
+    await page.viewport(1200, 800);
+    native.call.mockResolvedValue({
+      version: 1,
+      profile: snapshot.profile,
+      reply: { kind: "environment", reply: { kind: "snapshot", snapshot } },
+    });
+    const applied = { outcome: "applied", disposition: null };
+    let release!: () => void;
+    native.settle
+      .mockResolvedValue(applied)
+      .mockReturnValueOnce(new Promise((resolve) => (release = () => resolve(applied))));
+    native.paneShow.mockResolvedValue({ accepted: true, operation_id: null });
+    const session = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
+    session.snapshot = snapshot;
+    session.selected = snapshot.id;
+    const onopen = vi.fn();
+    const screen = await render(WorkEnvironmentWorkspace, {
+      session,
+      tabs: ["first", "second", "last"].map((id) =>
+        tabFixture({ id, title: id, url: `https://${id}.example/` }),
+      ),
+      spaceName: "Personal",
+      aiEnabled: false,
+      onopen,
+      onnewtab: vi.fn(),
+    });
+    const root = screen.container.querySelector<HTMLElement>(".environment")!;
+    root.style.height = "720px";
+    root.style.width = "1100px";
+    let mounted = true;
+    try {
+      requestTab("first");
+      await expect.poll(() => native.paneShow.mock.calls.length).toBe(1);
+      const rect = native.paneShow.mock.lastCall![1];
+      if (when === "settled") {
+        // The operation has finished but its layout has not arrived.
+        release();
+        await new Promise(requestAnimationFrame);
+      } else {
+        requestTab("second");
+        await tick();
+      }
+      requestTab("last");
+      await tick();
+      emitNativeEvent("layoutChanged", {
+        dividers: [],
+        work_pane: { tab: "first", ...rect, presented: true, generation: 1 },
+      });
+      await tick();
+      if (when === "closed" || when === "unmounted") {
+        if (when === "closed") {
+          await screen.getByRole("button", { name: "Close pane" }).click();
+          expect(native.paneHide).toHaveBeenCalledOnce();
+        } else {
+          await screen.unmount();
+          mounted = false;
+        }
+        release();
+        await new Promise(requestAnimationFrame);
+        expect(native.paneShow).toHaveBeenCalledOnce();
+        return;
+      }
+      if (when === "pending") expect(native.paneShow).toHaveBeenCalledOnce();
+      release();
+      await expect
+        .poll(() => native.paneShow.mock.calls.map(([target]) => target.id))
+        .toEqual(["first", "last"]);
+      await expect.element(screen.getByText("Opening…")).toBeVisible();
+      emitNativeEvent("layoutChanged", {
+        dividers: [],
+        work_pane: { tab: "last", ...rect, presented: true, generation: 2 },
+      });
+      await expect.element(screen.getByText("Opening…")).not.toBeInTheDocument();
+      await screen.getByRole("button", { name: "Open in Browse", exact: true }).click();
+      expect(onopen).toHaveBeenCalledExactlyOnceWith("last");
+    } finally {
+      release();
+      emitNativeEvent("layoutChanged", { dividers: [], work_pane: null });
+      if (mounted) await screen.unmount();
+      session.dispose();
+    }
   },
 );
