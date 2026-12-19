@@ -1062,6 +1062,8 @@ impl EngineHost {
         #[cfg(target_os = "windows")]
         let mut environment_bootstrap = None;
         #[cfg(target_os = "windows")]
+        let mut joinable_browser = None;
+        #[cfg(target_os = "windows")]
         let (builder, expected_user_data_folder) = {
             let profile = partition.profile();
             let root = match partition {
@@ -1111,7 +1113,15 @@ impl EngineHost {
                     return None;
                 }
             };
-            if cached_environment.is_none()
+            // With its last page closed a profile's browser may be ending, so
+            // this page may start another one or still join it.
+            if cached_environment.is_some() && !self.windows_profile_has_views(profile) {
+                joinable_browser = self
+                    .browser_process_exit_observers
+                    .get(&profile)
+                    .map(|observer| observer.generation());
+            }
+            if (cached_environment.is_none() || joinable_browser.is_some())
                 && !super::profiles::expect_private_browser(&self.private_runtime, &path)
             {
                 if report_failure {
@@ -2298,14 +2308,27 @@ impl EngineHost {
                 }
                 return None;
             };
-            let captured = self.capture_windows_environment(profile, environment);
+            // The profile's last page may just have closed. This page then
+            // started a new browser process while the old one was ending, so
+            // wait for the old one's exact exit instead of refusing the page.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let captured =
+                self.capture_windows_environment_impl(profile, environment, Some(deadline));
             // From this point, successful capture is represented by the exact
             // environment/process/observer maps; failed capture is represented
             // by sticky unproven/unverifiable obligations. The temporary marker
             // is no longer needed in either case.
             self.construction_unproven.remove(&profile);
             match captured {
-                Ok(captured) => captured,
+                Ok(captured) => {
+                    if joinable_browser == Some(captured.1) {
+                        super::profiles::withdraw_private_browser(
+                            &self.private_runtime,
+                            &expected_user_data_folder,
+                        );
+                    }
+                    captured
+                }
                 Err(error) => {
                     self.quarantine_unverifiable_windows_profile(profile);
                     eprintln!("engine: cannot retain early WebView2 process obligation: {error}");

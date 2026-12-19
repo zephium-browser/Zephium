@@ -641,6 +641,33 @@ impl EngineHost {
         }
     }
 
+    /// Whether anything still holds the profile's browser process. Without
+    /// one it ends on its own, and a page opened meanwhile may start another.
+    #[cfg(target_os = "windows")]
+    pub(super) fn windows_profile_has_views(&self, profile: ProfileId) -> bool {
+        #[cfg(feature = "agentic-browser")]
+        if self.has_windows_agent_view_or_transfer_for_profile(profile)
+            || self.work_resources.values().any(|resource| {
+                resource
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| view.work_native_profile() == Some(profile))
+            })
+        {
+            return true;
+        }
+        self.windows_extensions
+            .has_native_views_for_profile(profile)
+            || self
+                .partitions
+                .values()
+                .any(|partition| partition.profile() == profile)
+            || self
+                .spare
+                .as_ref()
+                .is_some_and(|spare| spare.partition.profile() == profile)
+    }
+
     #[cfg(target_os = "windows")]
     pub(super) fn settle_idle_windows_work_generation(
         &mut self,
@@ -676,30 +703,9 @@ impl EngineHost {
             || self.native_resource_accounting_failed
             || !self.native_resources.is_healthy()
             || wry::webview2_cleanup_overflowed()
-            || self
-                .windows_extensions
-                .has_native_views_for_profile(profile)
-            || self
-                .partitions
-                .values()
-                .any(|partition| partition.profile() == profile)
-            || self
-                .spare
-                .as_ref()
-                .is_some_and(|spare| spare.partition.profile() == profile)
+            || self.windows_profile_has_views(profile)
             || !self.environments.get(&profile).is_some_and(|existing| {
                 crate::platform::imp::same_environment(existing, environment)
-            })
-        {
-            return false;
-        }
-        #[cfg(feature = "agentic-browser")]
-        if self.has_windows_agent_view_or_transfer_for_profile(profile)
-            || self.work_resources.values().any(|resource| {
-                resource
-                    .view
-                    .as_ref()
-                    .is_some_and(|view| view.work_native_profile() == Some(profile))
             })
         {
             return false;
@@ -1486,6 +1492,23 @@ pub(super) fn expect_private_browser(
             );
             false
         }
+    }
+}
+
+/// The page joined the browser its profile already had, so the one expected
+/// for it never started.
+#[cfg(target_os = "windows")]
+pub(super) fn withdraw_private_browser(
+    private_runtime: &zephium_core::webview2::RuntimeGeneration,
+    folder: &std::path::Path,
+) {
+    if !folder.starts_with(private_runtime.root()) {
+        return;
+    }
+    if let Err(error) = private_runtime.withdraw_browser() {
+        eprintln!(
+            "privacy: an expected private WebView2 browser could not be withdrawn, so its data waits for a reboot after an unclean quit: {error}"
+        );
     }
 }
 
