@@ -140,6 +140,24 @@ impl RenderOnce for Needs {
                     .child(field),
             );
         }
+        let clear = self.clear.map(|clear| {
+            let id = ElementId::from("clear-needs");
+            let touch = Touch::new(&id, Held::default(), window, cx);
+            let warm = touch.warm(window, cx);
+            let ink = warm.tone(look.ink.secondary, look.ink.primary, look.ink.primary);
+            let corner = s.of(radius::badge());
+            let el = div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label("Clear")
+                .relative()
+                .rounded(corner)
+                .child(say("Clear", text::small(), 1, ink, s))
+                .when(touch.shows_focus(window), |el| {
+                    el.child(focus_ring(corner, &look))
+                });
+            touch.wire(el, Some(clear))
+        });
         div()
             .size_full()
             .flex()
@@ -158,15 +176,7 @@ impl RenderOnce for Needs {
                             .figures()
                             .flex_1(),
                     )
-                    .children(self.clear.map(|clear| {
-                        div()
-                            .id("clear-needs")
-                            .role(Role::Button)
-                            .aria_label("Clear")
-                            .cursor_pointer()
-                            .child(say("Clear", text::small(), 1, look.ink.primary, s))
-                            .on_click(move |_, window, cx| clear(window, cx))
-                    })),
+                    .children(clear),
             )
     }
 }

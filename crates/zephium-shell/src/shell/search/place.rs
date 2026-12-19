@@ -376,7 +376,7 @@ impl SearchLayer {
                     },
                     height: Product::height(
                         self.pictured(slots.iter().map(|i| &branch.entries[*i])),
-                        slots.iter().all(|i| branch.entries[*i].short.is_some()),
+                        !self.narrow && slots.iter().all(|i| branch.entries[*i].short.is_some()),
                     ),
                     count: slots.len(),
                 },
