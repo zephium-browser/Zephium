@@ -254,6 +254,17 @@ impl ShortcutRegistry {
 }
 
 impl SearchShortcut {
+    /// General search engines still search the whole web. A site shortcut
+    /// includes the bare host and its subdomains even when Home uses www.
+    pub fn local_site(&self) -> Option<&str> {
+        if SearchEngine::from_id(&self.id).is_some()
+            || matches!(self.id.as_str(), "kagi" | "startpage")
+        {
+            return None;
+        }
+        Some(self.domain.strip_prefix("www.").unwrap_or(&self.domain))
+    }
+
     pub fn resolve(&self, query: &str) -> Option<Url> {
         if query.trim().is_empty() {
             return Url::parse(&self.home_url)
@@ -267,6 +278,16 @@ impl SearchShortcut {
         let url = Url::parse(&self.search_url.replace("{query}", &encoded)).ok()?;
         navigation::is_allowed(&url).then_some(url)
     }
+}
+
+/// A shortcut's domain must match whole labels of the address's host.
+pub fn on_shortcut_site(url: &Url, domain: &str) -> bool {
+    url.host_str().is_some_and(|host| {
+        host == domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
 }
 
 pub fn valid_keyword(value: &str) -> bool {
@@ -332,6 +353,33 @@ mod tests {
             domain: "example.com".into(),
             suggestions: None,
             enabled: true,
+        }
+    }
+
+    #[test]
+    fn local_shortcuts_match_host_labels_and_leave_web_engines_unrestricted() {
+        let registry = ShortcutRegistry::default();
+        for id in ["google", "duckduckgo", "bing", "brave", "kagi", "startpage"] {
+            assert_eq!(registry.get(id).unwrap().local_site(), None);
+        }
+        let domain = registry.get("youtube").unwrap().local_site().unwrap();
+        for url in [
+            "https://youtube.com/",
+            "https://www.youtube.com/",
+            "https://m.youtube.com/watch",
+        ] {
+            assert!(on_shortcut_site(&Url::parse(url).unwrap(), domain), "{url}");
+        }
+        for url in [
+            "https://notyoutube.com/",
+            "https://youtube.com.example/",
+            "https://example.org/youtube.com",
+            "about:blank",
+        ] {
+            assert!(
+                !on_shortcut_site(&Url::parse(url).unwrap(), domain),
+                "{url}"
+            );
         }
     }
 
