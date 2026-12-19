@@ -207,10 +207,20 @@ test("the rest of a tab selection cannot land in a different Work", async () => 
 });
 
 test("opening an objective lifts it over the canvas and returns on close", async () => {
+  await openObjective("unavailable");
+});
+
+test("opening an objective shows the saved request without moving focus out of the dialog", async () => {
+  await openObjective("available");
+});
+
+async function openObjective(state: "available" | "unavailable") {
+  await page.viewport(1200, 800);
   const { workSession } = await import("$domain/work");
   const { projection, snapshot } = await import("./environment-fixtures");
   const environment = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
   environment.snapshot = structuredClone(snapshot);
+  environment.snapshot.view = { ...snapshot.view, x: 200, y: 180 };
   environment.selected = snapshot.id;
   const objective = workSession(snapshot.profile)!;
   vi.spyOn(objective, "start").mockResolvedValue();
@@ -218,11 +228,14 @@ test("opening an objective lifts it over the canvas and returns on close", async
     objective.projection = structuredClone(projection);
     return true;
   });
-  native.call.mockResolvedValue({
+  native.call.mockImplementation(async (_profile: string, call: WorkCallV1) => ({
     version: 1,
     profile: snapshot.profile,
-    reply: { kind: "error", error: "not_found" },
-  });
+    reply:
+      state === "available" && call.kind === "query" && call.request.query.kind === "projection"
+        ? { kind: "projection", projection }
+        : { kind: "error", error: "not_found" },
+  }));
   const screen = await render(WorkEnvironmentWorkspace, {
     session: environment,
     tabs: [],
@@ -234,11 +247,22 @@ test("opening an objective lifts it over the canvas and returns on close", async
   const root = screen.container.querySelector(".environment") as HTMLElement;
   root.style.height = "720px";
   root.style.width = "1100px";
-  await expect.poll(() => screen.container.querySelectorAll(".work-drag-handle").length).toBe(1);
-  await screen.container.querySelector<HTMLElement>(".work-drag-handle")!.click();
+  const selector =
+    state === "available" ? '[data-work-request="objective-card"]' : ".work-drag-handle";
+  await expect
+    .poll(() => screen.container.querySelectorAll(selector).length, { timeout: 10000 })
+    .toBe(1);
+  screen.container.querySelector<HTMLElement>(selector)!.click();
   await screen.getByRole("button", { name: "Open", exact: true }).click();
-  const panel = screen.getByRole("dialog", { name: "Request", exact: true });
+  const panel = screen.getByRole("dialog", {
+    name: state === "available" ? projection.work.objective : "Request",
+    exact: true,
+  });
   await expect.element(panel).toBeVisible();
+  if (state === "available")
+    await expect
+      .element(panel.getByRole("heading", { name: projection.work.objective }))
+      .toBeVisible();
   await expect.element(panel).toHaveFocus();
   expect(screen.container.querySelector(".inspector")).toBeNull();
   await userEvent.keyboard("{Escape}");
@@ -247,12 +271,12 @@ test("opening an objective lifts it over the canvas and returns on close", async
   await screen.unmount();
   environment.dispose();
   objective.dispose();
-});
+}
 
 test("prompt submission keeps work on canvas and clarification choices above the available composer", async () => {
   await page.viewport(1100, 750);
   const { workSession } = await import("$domain/work");
-  const { projection, snapshot } = await import("./environment-fixtures");
+  const { projection, snapshot, requestedPlan } = await import("./environment-fixtures");
   const environment = new WorkEnvironmentSession("interaction-profile", "space");
   environment.snapshot = { ...snapshot, profile: "interaction-profile", elements: [] };
   const objective = workSession("interaction-profile")!;
@@ -270,10 +294,11 @@ test("prompt submission keeps work on canvas and clarification choices above the
         objective: text,
       },
     };
-    return true;
+    return "objective";
   });
   const planning = vi.spyOn(objective.operations, "begin").mockImplementation(async (input) => ({
     id: "operation",
+    profile: objective.profile,
     input,
     state: { kind: "pending", work: "objective" },
   }));
@@ -331,6 +356,9 @@ test("prompt submission keeps work on canvas and clarification choices above the
   expect(screen.container.querySelector(".approval")).toBeNull();
   const asking = structuredClone(projection.executions[0]!);
   asking.status = "running";
+  asking.spec.request = longObjective;
+  asking.spec.plan_revision = "5";
+  asking.approved_revision = "6";
   asking.authorization = "user_directed_agent";
   asking.attempts = [{ id: "attempt", node: "node", status: "running", usage: null }];
   asking.spec.nodes[0]!.capability = {
@@ -351,7 +379,11 @@ test("prompt submission keeps work on canvas and clarification choices above the
       status: "running",
     },
   ];
-  objective.projection = { ...objective.projection!, executions: [asking] };
+  objective.projection = {
+    ...objective.projection!,
+    work: { ...objective.projection!.work, revision: "6", plan: requestedPlan(longObjective) },
+    executions: [asking],
+  };
   // The question stands in the island as its card, above the bar.
   await expect
     .element(screen.getByRole("button", { name: "Under 150", exact: true }))
@@ -361,13 +393,30 @@ test("prompt submission keeps work on canvas and clarification choices above the
     .element(screen.getByRole("textbox", { name: "Add to this…", exact: true }))
     .toBeVisible();
   const question = screen.container.querySelector(".agent-line .ask input")!;
-  const prompt = screen.container.querySelector(".work-bar textarea")!;
+  const prompt = screen.container.querySelector<HTMLTextAreaElement>(".work-bar textarea")!;
+  await expect.element(prompt).toBeEnabled();
+  await expect.element(prompt).toHaveValue("");
+  // The live execution can accept a follow-up, but it doesn't prove which window started it.
+  expect(environment.composer).toBe(longObjective);
+  expect(environment.objectiveSubmission?.operation?.id).toBe("operation");
   expect(question.compareDocumentPosition(prompt) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(question.getBoundingClientRect().bottom).toBeLessThan(prompt.getBoundingClientRect().top);
   const answerStep = vi.spyOn(objective, "answerStep").mockResolvedValue(true);
   await screen.getByRole("button", { name: "Under 150", exact: true }).click();
   await expect.poll(() => answerStep.mock.calls.length).toBe(1);
   expect(answerStep).toHaveBeenCalledExactlyOnceWith("execution", "ask-1", "Under 150");
+  const add = screen.getByRole("textbox", { name: "Add to this…", exact: true });
+  const steer = vi.spyOn(objective, "steer").mockResolvedValue(true);
+  await add.fill(longObjective);
+  await userEvent.keyboard("{Enter}");
+  await environment.flushComposer();
+  expect(steer).not.toHaveBeenCalled();
+  expect(environment.waitingStarts.get("operation")?.composer.text).toBe(longObjective);
+  await add.fill("Only wired keyboards");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(prompt).toHaveValue("");
+  expect(steer).toHaveBeenCalledExactlyOnceWith("Only wired keyboards");
+  expect(environment.waitingStarts.has("operation")).toBe(true);
   expect(planning).toHaveBeenCalledTimes(1);
   const link = { extraction_id: "provider-record", source_id: 1 };
   const completed = structuredClone(projection.executions[0]!);

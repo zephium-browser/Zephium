@@ -118,3 +118,27 @@ test("an unknown run reconciles the same operation without a new command or disp
   );
   owner.stop();
 });
+
+test("a held observation keeps its acknowledged outcome after cache eviction", async () => {
+  const { WorkOperations } = await import("../work-operations.svelte");
+  native.begin
+    .mockRejectedValueOnce(new Error("lost admission"))
+    .mockImplementation((_owner, id) => response(id, { kind: "refused", error: "capacity" }));
+  native.status.mockImplementation((_owner, _work, id) =>
+    response(id, { kind: "refused", error: "unavailable" }),
+  );
+  const owner = new WorkOperations(profile, async () => {});
+  const held = (await owner.begin(input))!;
+  expect(held.state.kind).toBe("unknown");
+  owner.start();
+  try {
+    await owner.reconcile();
+    expect(native.status).toHaveBeenCalledWith(profile, work, held.id, true);
+    for (let i = 0; i < 16; i++) await owner.begin(input);
+    expect(owner.jobs.size).toBe(16);
+    expect(owner.jobs.has(held.id)).toBe(false);
+    expect(held.state).toEqual({ kind: "refused", error: "unavailable" });
+  } finally {
+    owner.stop();
+  }
+});

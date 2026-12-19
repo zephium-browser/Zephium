@@ -65,6 +65,25 @@ test("competing documents cannot replace newer durable words or clear a later re
   expect(first.text).toBe("first saved words");
 });
 
+test("a late start cannot cancel the next draft's scheduled save", async () => {
+  vi.useFakeTimers();
+  const native = store();
+  const composer = new WorkComposer(profile, space, native.call);
+  try {
+    composer.set("accepted request");
+    const submitted = (await composer.prepare())!;
+    composer.set("another draft");
+    await vi.advanceTimersByTimeAsync(450);
+    expect(await composer.clear(submitted)).toBe(true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(native.read().text).toBe("another draft");
+    expect(composer.disposable).toBe(true);
+  } finally {
+    composer.forget();
+    vi.useRealTimers();
+  }
+});
+
 test("submission flushes exact text and a late successful clear preserves new keystrokes", async () => {
   const native = store();
   const composer = new WorkComposer(profile, space, native.call);
@@ -168,6 +187,30 @@ test("a conflict offers explicit load or replacement without permanently blockin
   expect(await first.flush()).toBe(true);
 });
 
+test("preparing a message does not submit changes made during its save", async () => {
+  const native = store();
+  const composer = new WorkComposer(profile, space, native.call);
+  await composer.flush();
+  const started = deferred<void>();
+  const finish = deferred<void>();
+  const save = native.call.getMockImplementation()!;
+  native.call.mockImplementationOnce(async (request) => {
+    started.resolve();
+    await finish.promise;
+    return save(request);
+  });
+
+  composer.set("First request");
+  const sending = composer.prepare();
+  await started.promise;
+  composer.set("Still writing the next request");
+  finish.resolve();
+  expect(await sending).toBeNull();
+  expect(native.read().text).toBe("Still writing the next request");
+  expect((await composer.prepare())?.text).toBe("Still writing the next request");
+  composer.forget();
+});
+
 test("prepare refuses a keystroke queued after the save receipt but before its continuation", async () => {
   const native = store();
   const composer = new WorkComposer(profile, space, native.call);
@@ -229,10 +272,12 @@ for (const file of ["AgentLine", "WorkEnvironmentWorkspace"]) {
       const clear = vi.fn((submitted: Awaited<ReturnType<typeof composer.prepare>>) =>
         composer.clear(submitted!),
       );
-      const objective = { steer, enqueue };
+      const objective = { steer, enqueue, captureRecipient: () => () => true };
       if (file === "AgentLine") {
         await handler(file, "steer", {
           session: objective,
+          steering: false,
+          blocked: false,
           prepareDraft: async () => {
             const submitted = await composer.prepare();
             return submitted ? { text: submitted.text, clear: () => clear(submitted) } : null;
@@ -244,16 +289,26 @@ for (const file of ["AgentLine", "WorkEnvironmentWorkspace"]) {
             get composer() {
               return composer.text;
             },
+            captureWork: () => () => true,
+            captureComposer: () => composer.capture(),
             prepareComposer: () => composer.prepare(),
             clearComposer: clear,
           },
           busy: false,
+          aiEnabled: true,
           blockSaveFailed: false,
+          preparing: false,
+          changedDraft: null,
+          waitingStart: undefined,
+          overLimit: false,
           owned: { flushAll: async () => true },
           objectiveSession: objective,
           runningObjective: true,
-          contextSel: null,
+          selectedIds: [],
+          selectContext: () => null,
+          referencesCanvasBlock: () => false,
           openTabs: false,
+          startSkill: null,
           activeExecution: true,
           createObjective: () => {
             throw new Error("steer must not create another objective");

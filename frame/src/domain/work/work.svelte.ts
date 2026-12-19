@@ -44,6 +44,9 @@ type ContinuationResult = {
   operation: OperationObservation | null;
   failure: string | null;
 };
+export type RunAdmission =
+  | { kind: "accepted" | "refused" }
+  | { kind: "pending" | "unknown"; operation: OperationObservation };
 type QueuedRequest = { text: string; operation?: string };
 type RequestQueue = { items: QueuedRequest[]; failure: string | null };
 
@@ -93,12 +96,14 @@ export class WorkSession {
   private activityRefresh: ReturnType<typeof setTimeout> | undefined;
   private readonly artifacts = new SvelteMap<string, ArtifactDraft>();
   private active = false;
+  private starting: Promise<void> | null = null;
   private generation = 0;
   private reads = 0;
   private listing = 0;
   private stop: (() => void) | null = null;
   private refresh: ReturnType<typeof setTimeout> | undefined;
   private writing: Promise<boolean> | null = null;
+  private creation: Extract<WorkReplyV1, { kind: "authoring_applied" }>["receipt"] | null = null;
   private lifetime = new AbortController();
   private readonly removeCloseTask: () => void;
 
@@ -116,29 +121,45 @@ export class WorkSession {
       return this.pending ? await this.retry() : true;
     });
   }
-  async start() {
-    if (this.active) return;
+  start(): Promise<void> {
+    // Refresh needs a live status reader, even if another caller began startup.
+    if (this.starting) return this.starting;
+    if (this.active) return Promise.resolve();
     this.active = true;
     const generation = ++this.generation;
     this.lifetime = new AbortController();
-    const stop = await events.workChanged.listen(({ payload }) => {
-      if (generation !== this.generation || payload.profile !== this.profile) return;
-      clearTimeout(this.refresh);
-      this.refresh = setTimeout(() => {
-        void this.reload();
-        if (this.selected) void this.open(this.selected);
-      }, 100);
+    this.starting = this.connect(generation).finally(() => {
+      if (generation === this.generation) this.starting = null;
     });
+    return this.starting;
+  }
+  private async connect(generation: number) {
+    let stop: () => void;
+    try {
+      stop = await events.workChanged.listen(({ payload }) => {
+        if (generation !== this.generation || payload.profile !== this.profile) return;
+        clearTimeout(this.refresh);
+        this.refresh = setTimeout(() => {
+          void this.reload();
+          if (this.selected) void this.open(this.selected);
+        }, 100);
+      });
+    } catch (error) {
+      if (generation === this.generation) this.active = false;
+      throw error;
+    }
     if (!this.active || generation !== this.generation) {
       stop();
       return;
     }
     this.stop = stop;
     await this.reload();
+    if (!this.active || generation !== this.generation) return;
     if (this.selected) await this.open(this.selected);
-    this.operations.start();
+    if (this.active && generation === this.generation) this.operations.start();
   }
   stopObserving() {
+    this.starting = null;
     this.operations.stop();
     this.active = false;
     ++this.generation;
@@ -331,14 +352,33 @@ export class WorkSession {
     if (okay) this.failure = null;
     return okay;
   }
-  create(objective: string, command = commandId()) {
-    return this.mutate({
-      kind: "author",
-      command: { version: 1, command, intent: { kind: "create", objective } },
-    });
+  async create(objective: string, command = commandId()): Promise<string | null> {
+    const pending = this.pending;
+    if (
+      pending &&
+      (pending.kind !== "author" ||
+        pending.command.intent.kind !== "create" ||
+        pending.command.command !== command ||
+        pending.command.intent.objective !== objective)
+    )
+      return null;
+    const created = pending
+      ? await this.retry()
+      : await this.mutate({
+          kind: "author",
+          command: { version: 1, command, intent: { kind: "create", objective } },
+        });
+    // Refreshing after the write may have moved selection to another work.
+    return created && this.creation?.command === command ? this.creation.work : null;
   }
   get canRelease() {
-    return !this.pending && !this.selected && this.artifacts.size === 0 && this.queues.size === 0;
+    return (
+      !this.pending &&
+      !this.selected &&
+      this.artifacts.size === 0 &&
+      this.queues.size === 0 &&
+      !this.operations.busy()
+    );
   }
   artifactDraft(artifact: string, work = this.selected) {
     return this.artifacts.get(`${work}:${artifact}`);
@@ -418,17 +458,64 @@ export class WorkSession {
       this.generation === scope.generation
     );
   }
-  private refused(failure: string) {
+  private unconfirmedRun: string | null = null;
+  private refused(failure: string, operation?: OperationObservation | null) {
+    this.unconfirmedRun = failure === "outcome_unknown" && operation ? operation.id : null;
     this.failure = failure;
     this.delivery =
       failure === "conflict" ? "conflict" : failure === "outcome_unknown" ? "unknown" : "rejected";
   }
+  /** Pending means queued. The native worker can still refuse before creating an execution. */
+  runStatus(work: string, operation: OperationObservation): RunAdmission {
+    const { input, state } = operation;
+    if (operation.profile !== this.profile || input.kind !== "run" || input.command.work !== work)
+      return { kind: "unknown", operation };
+    // A different window can run the same revision and words with different context.
+    // Only the observation for this operation can confirm admission.
+    if (state.kind === "pending")
+      return { kind: state.work === work ? "pending" : "unknown", operation };
+    if (runFailure(operation) === "outcome_unknown") return { kind: "unknown", operation };
+    return { kind: runAccepted(operation) ? "accepted" : "refused" };
+  }
   async run(
     context: WorkContextSelectionV1 | null = null,
     options: { private?: boolean; skill?: string | null; draft?: string } = {},
-  ): Promise<boolean> {
+  ): Promise<RunAdmission> {
     const scope = this.continuationScope();
-    return scope ? (await this.beginRun(scope, context, options)).accepted : false;
+    if (!scope) return { kind: "refused" };
+    const { operation } = await this.beginRun(scope, context, options);
+    if (!operation) return { kind: "refused" };
+    const admission = this.runStatus(scope.work, operation);
+    if (admission.kind === "accepted" && this.sameContinuation(scope) && !this.pending) {
+      this.delivery = "ready";
+      this.failure = null;
+    }
+    return admission;
+  }
+  /** A background status update can resolve the same lost reply as a manual refresh. */
+  observeRun(work: string, operation: OperationObservation): RunAdmission {
+    const admission = this.runStatus(work, operation);
+    if (
+      this.unconfirmedRun === operation.id &&
+      this.selected === work &&
+      this.projection?.work.id === work &&
+      !this.pending &&
+      this.failure === "outcome_unknown"
+    ) {
+      if (admission.kind === "accepted") {
+        this.unconfirmedRun = null;
+        this.delivery = "ready";
+        this.failure = null;
+      } else if (admission.kind === "refused") this.refused(runFailure(operation));
+    }
+    return admission;
+  }
+  async reconcileRun(work: string, operation: OperationObservation): Promise<RunAdmission> {
+    const scope = this.continuationScope();
+    await this.operations.reconcile();
+    return scope && this.sameContinuation(scope)
+      ? this.observeRun(work, operation)
+      : this.runStatus(work, operation);
   }
   private async beginRun(
     scope: ContinuationScope,
@@ -472,7 +559,7 @@ export class WorkSession {
     });
     const accepted = runAccepted(operation);
     const failure = accepted ? null : runFailure(operation);
-    if (failure && this.sameContinuation(scope)) this.refused(failure);
+    if (failure && this.sameContinuation(scope)) this.refused(failure, operation);
     return { accepted, operation, failure };
   }
   /** The next message starts a fresh run only on the Work selected when submitted. */
@@ -496,7 +583,8 @@ export class WorkSession {
       operation: null,
       failure: this.sameContinuation(scope) ? (this.failure ?? "unavailable") : "unavailable",
     });
-    if (!message || !this.sameContinuation(scope)) return notStarted();
+    if (!message || !this.sameContinuation(scope) || this.operations.busy(scope.work))
+      return notStarted();
     if (!(await this.edit({ kind: "set_objective", objective: message }))) return notStarted();
     if (!this.sameContinuation(scope)) return notStarted();
     return this.beginRun(scope, context, options);
@@ -517,6 +605,13 @@ export class WorkSession {
         ["running", "approved"].includes(entry.status) &&
         !this.projection?.interrupted.includes(entry.id),
     );
+  }
+  /** A newer projection of the same execution can still receive a follow-up.
+   *  A replacement execution on the same Work cannot. */
+  captureRecipient() {
+    const scope = this.continuationScope();
+    const id = this.running?.id;
+    return () => !!scope && this.sameContinuation(scope) && this.running?.id === id;
   }
   /** Hands a message to the agent at its next move; refused when no run is live. */
   async steer(text: string): Promise<boolean> {
@@ -677,6 +772,7 @@ export class WorkSession {
     }
     if (reply.kind === "authoring_applied") {
       if (call.kind === "author" && call.command.intent.kind === "create") {
+        this.creation = reply.receipt;
         this.selected = reply.receipt.work;
       }
       if (reply.receipt.deleted && this.selected === reply.receipt.work) this.back();

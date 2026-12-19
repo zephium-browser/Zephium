@@ -2,8 +2,12 @@
   import { untrack, onMount, setContext } from "svelte";
   import { provideLeadLook } from "$shared/ui/presence/shapes";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
-  import { WorkEnvironmentContext, type WorkEnvironmentSession } from "$domain/work-environment";
-  import { commandId, workSession, type WorkSession } from "$domain/work";
+  import {
+    WorkEnvironmentContext,
+    type ComposerSubmission,
+    type WorkEnvironmentSession,
+  } from "$domain/work-environment";
+  import { commandId, workSession, type WorkSession, type RunAdmission } from "$domain/work";
   import { taskSession } from "$domain/resources";
   import { noteSession } from "$domain/notes";
   import * as toolHost from "$session/tools.svelte";
@@ -59,7 +63,18 @@
   import WorksMenu from "./top/WorksMenu.svelte";
   import ContextManifest from "./composer/ContextManifest.svelte";
   import OpenTabsChip from "./composer/OpenTabsChip.svelte";
-  import { contextSelection, referencesCanvasBlock } from "../lib/context-selection";
+  import {
+    contextSelection,
+    MAX_CONTEXT_ITEMS,
+    referencesCanvasBlock,
+  } from "../lib/context-selection";
+  import {
+    connectRequest,
+    keepsOtherLinks,
+    remainingContext,
+    removeRequestLinks,
+    requestReady,
+  } from "../lib/workspace/request";
   import WorkTabPicker from "./WorkTabPicker.svelte";
   import WorkMediaPicker from "./WorkMediaPicker.svelte";
   import MediaLift from "./MediaLift.svelte";
@@ -112,7 +127,6 @@
     stageMade,
   } from "../lib/project-environment-thread";
   import { artifactView } from "../lib/project-work";
-  import RequestLift from "./lift/RequestLift.svelte";
   import SourcesLift from "./lift/SourcesLift.svelte";
   import { failureLine, humanPage, regionOf, type HumanPage } from "../lib/work-human";
   import { openOver, type PaneRect } from "../lib/pane-geometry";
@@ -219,12 +233,13 @@
     followAgent: () => boolean;
   }>();
   let selectedIds = $state.raw<string[]>([]);
+  const overLimit = $derived(selectedIds.length > MAX_CONTEXT_ITEMS);
   /** The person's consent to list their open tabs, for the next request only. */
   let openTabs = $state(false);
-  const contextSel = $derived(
-    contextSelection(
+  function selectContext(ids: readonly string[], includeTabs = false, includeBlocks = false) {
+    return contextSelection(
       session.snapshot,
-      selectedIds,
+      ids,
       tabs,
       {
         notes: context.notes,
@@ -233,9 +248,12 @@
         objects: owned.revisions(),
         urls: context.urlRevisions,
       },
-      openTabs,
-      referencesCanvasBlock(session.composer),
-    ),
+      includeTabs,
+      includeBlocks,
+    );
+  }
+  const contextSel = $derived(
+    selectContext(selectedIds, openTabs, referencesCanvasBlock(session.composer)),
   );
   let cardHost = $state<HTMLElement>();
   let cardBounds = $state.raw<DOMRect | null>(null);
@@ -496,11 +514,17 @@
       need.kind === "check" ||
       need.kind === "sign_in" ||
       (need.kind === "retry" && need.reason === "blocked_by_check" && !!need.target);
+    const owner = session;
+    const here = owner.captureWork();
+    const recipient = current.captureRecipient();
+    const canRetry = () =>
+      here() && owner === session && current === objectiveSession && recipient();
     const again = (
       text = checked
         ? m.work_need_again_site_request({ part: part.title, site: need.target })
         : m.work_need_again_request({ part: part.title }),
     ) => {
+      if (!canRetry()) return;
       // A closed wall requires a fresh execution; steering the blocked one
       // cannot recreate the retained page or grant a retry.
       if (
@@ -509,7 +533,10 @@
       )
         void current.enqueue(text);
       else if (activeExecution)
-        void current.steer(text).then((taken) => taken || current.enqueue(text));
+        void current.steer(text).then((taken) => {
+          // A lost reply can still settle. Don't queue a second copy or send it to a new run.
+          if (!taken && !current.pending && canRetry()) current.enqueue(text);
+        });
       else void current.continueWith(text);
     };
     if (how === "again") return again();
@@ -1846,6 +1873,7 @@
   }
   const authoritative = $derived(new Set(snapshot?.elements.map((element) => element.id) ?? []));
   let liftSource = $state.raw<EvidenceReference | null>(null);
+  const loadRequest = () => import("./lift/RequestLift.svelte");
   const loadResult = () => import("./WorkResultInspector.svelte");
   const loadFile = () => import("./WorkFileInspector.svelte");
   /** A new work's first screen, fetched only when a work is empty. */
@@ -2010,10 +2038,15 @@
     });
     untrack(() => context.trackUrls(urls));
   });
-  $effect(() => {
-    const current = session;
-    untrack(() => current.snapshot?.id);
-    return () => objectiveSession?.stopObserving();
+  // A set-aside start still belongs to the profile when the canvas we
+  // return to has no objective. Watching it must not select its Work.
+  onMount(() => {
+    const held = session.waitingStarts.size > 0 || !!session.objectiveSubmission?.operation;
+    if (held) void draftSession.start().catch(observationFailed);
+    return () => {
+      objectiveSession?.stopObserving();
+      if (held && objectiveSession !== draftSession) draftSession.stopObserving();
+    };
   });
   // Leaving Work unmounts this workspace, so a return starts with no objective
   // session and the canvas loses the agent's line and its page frames. Reattach
@@ -2036,7 +2069,13 @@
         ? resumed.selected!
         : objectives.at(-1)!;
       objectiveSession = resumed;
-      void resumed.start().then(() => resumed.open(wanted));
+      const here = session.captureWork();
+      void resumed
+        .start()
+        .then(() => {
+          if (here() && objectiveSession === resumed) return resumed.open(wanted);
+        })
+        .catch(observationFailed);
     });
   });
   async function attach(ids: string[]) {
@@ -2235,114 +2274,332 @@
   );
   /** One field, one meaning: the first message starts the work, the rest continue it. */
   let blockSaveFailed = $state(false);
+  let preparing = $state(false);
+  let changedDraft = $state.raw<(() => string | null) | null>(null);
+  const draftNotice = $derived(changedDraft?.());
+  function askAgain(
+    owner: WorkEnvironmentSession,
+    here: () => boolean,
+    message: () => string = m.work_request_changed,
+  ) {
+    const updated = owner.composer;
+    const unchanged = owner.captureComposer();
+    changedDraft = () =>
+      owner === session && here() && owner.composer === updated && unchanged() ? message() : null;
+  }
   async function send() {
-    const text = session.composer.trim();
-    if (!text || busy) return;
-    blockSaveFailed = !(await owned.flushAll());
-    if (blockSaveFailed) return;
-    const current = objectiveSession;
-    if (runningObjective && current) {
-      const context = contextSel;
-      const submitted = await session.prepareComposer();
-      if (!submitted || submitted.text.trim() !== text) return;
-      openTabs = false;
-      // Only native admission permits clearing these durable words.
-      if (activeExecution) {
-        if (!(await current.steer(text))) return;
-      } else if (!(await current.continueWith(text, context))) return;
-      await session.clearComposer(submitted);
+    const owner = session;
+    const draft = owner.composer;
+    const text = draft.trim();
+    if (!text || busy || preparing || owner.objectiveSubmission || waitingStart || overLimit)
       return;
+    const here = owner.captureWork();
+    const unchanged = owner.captureComposer();
+    const current = runningObjective ? objectiveSession : null;
+    const recipient = current?.captureRecipient();
+    const steering = activeExecution;
+    const includeTabs = openTabs;
+    const selection = selectedIds;
+    const pages = selection.flatMap((id) => {
+      const ref = snapshot?.elements.find((item) => item.id === id)?.reference;
+      if (ref?.kind !== "browser") return [];
+      const url = tabs.find((tab) => tab.id === ref.tab)?.url;
+      return [{ id, tab: ref.tab, url }];
+    });
+    const skill = startSkill;
+    const canSend = () => {
+      if (
+        owner !== session ||
+        !here() ||
+        !aiEnabled ||
+        busy ||
+        owner.objectiveSubmission ||
+        waitingStart
+      )
+        return false;
+      if (
+        !unchanged() ||
+        draft !== owner.composer ||
+        includeTabs !== openTabs ||
+        skill !== startSkill ||
+        selection.length !== selectedIds.length ||
+        selection.some((id, index) => id !== selectedIds[index])
+      ) {
+        askAgain(owner, here);
+        return false;
+      }
+      if (
+        current !== (runningObjective ? objectiveSession : null) ||
+        (recipient && (!recipient() || activeExecution !== steering))
+      ) {
+        askAgain(owner, here, m.work_request_run_changed);
+        return false;
+      }
+      return true;
+    };
+    changedDraft = null;
+    preparing = true;
+    try {
+      const saved = await owned.flushAll();
+      if (!canSend()) return;
+      blockSaveFailed = !saved;
+      if (!saved) return;
+      const submitted = await owner.prepareComposer();
+      if (!canSend()) return;
+      if (!submitted || submitted.text !== draft) {
+        if (!owner.composerFailure) askAgain(owner, here);
+        return;
+      }
+      // Resolve revisions after saves, using only the cards selected at Send.
+      const context = selectContext(selection, includeTabs, referencesCanvasBlock(draft));
+      if (
+        pages.some(({ id, tab, url }) => {
+          const ref = snapshot?.elements.find((item) => item.id === id)?.reference;
+          return (
+            !url ||
+            ref?.kind !== "browser" ||
+            ref.tab !== tab ||
+            tabs.find((item) => item.id === tab)?.url !== url ||
+            !context?.items.some((item) => item.element === id)
+          );
+        })
+      )
+        return askAgain(owner, here);
+      if (current) {
+        openTabs = false;
+        // Only native admission permits clearing these durable words.
+        if (activeExecution) {
+          if (!(await current.steer(text))) return;
+        } else if (!(await current.continueWith(text, context))) return;
+        await owner.clearComposer(submitted);
+        return;
+      }
+      await createObjective(submitted, context);
+    } finally {
+      preparing = false;
     }
-    await createObjective();
   }
   /** The workflow a start tile put in the ask bar, loaded first by the run it sends. */
   let startSkill = $state<string | null>(null);
-  async function createObjective() {
-    if (!session.composer.trim() || objectivePending || busy) return;
-    const current = workSession(session.profile);
-    if (!current) return;
-    const composer = session.objectiveSubmission?.composer ?? (await session.prepareComposer());
-    if (!composer || !composer.text.trim()) return;
-    const submission = session.objectiveSubmission ?? {
+  const barContext = $derived.by(() => {
+    const held = session.objectiveSubmission;
+    if (!held) return contextSel;
+    if (!held.context) return null;
+    const latest = selectContext(held.context.items.map((item) => item.element));
+    return remainingContext(snapshot, held.context, latest?.items ?? []);
+  });
+  const showOpenTabs = $derived(session.objectiveSubmission ? !!barContext?.tabs : openTabs);
+
+  type HeldRequest = NonNullable<WorkEnvironmentSession["objectiveSubmission"]>;
+  async function settleRequest(
+    owner: WorkEnvironmentSession,
+    submission: HeldRequest,
+    admission: RunAdmission,
+  ) {
+    if (owner.objectiveSubmission !== submission) return;
+    if (admission.kind !== "accepted") {
+      owner.objectiveSubmission = {
+        ...submission,
+        operation: "operation" in admission ? admission.operation : null,
+        refused: admission.kind === "refused",
+      };
+      return;
+    }
+    owner.objectiveToAttach = null;
+    owner.objectiveSubmission = null;
+    await owner.clearComposer(submission.composer);
+  }
+
+  // The worker can refuse after queueing, or start well before its final response.
+  $effect(() => {
+    const owner = session;
+    const held = owner.objectiveSubmission;
+    const work = owner.objectiveToAttach;
+    if (objectivePending || !held?.operation || !work || draftSession.profile !== owner.profile)
+      return;
+    const result = draftSession.observeRun(work, held.operation);
+    if (result.kind === "accepted" || result.kind === "refused")
+      untrack(() => void settleRequest(owner, held, result));
+  });
+
+  // Keep the draft editable, but don't repeat the same request or overwrite an
+  // objective while its first run might still be about to start.
+  const waitingStart = $derived.by(() => {
+    const starts = [...session.waitingStarts.values()];
+    return (
+      starts.find(
+        (entry) =>
+          (!runningObjective || !activeExecution || entry.work === objectiveSession?.selected) &&
+          entry.composer.text.trim() === session.composer.trim(),
+      ) ??
+      starts.find((entry) =>
+        runningObjective
+          ? entry.work === objectiveSession?.selected && !activeExecution
+          : entry.environment === snapshot?.id,
+      )
+    );
+  });
+  $effect(() => {
+    const owner = session;
+    if (draftSession.profile !== owner.profile) return;
+    for (const { work, operation } of owner.waitingStarts.values()) {
+      const result = draftSession.observeRun(work, operation);
+      untrack(() => owner.finishStart(operation, result));
+    }
+  });
+  let checkingStart = $state(false);
+  let failedCheck = $state<string | null>(null);
+  function observationFailed() {
+    failedCheck = waitingStart?.operation.id ?? null;
+  }
+  async function checkWaitingStart() {
+    const owner = session;
+    const entry = waitingStart;
+    if (!entry || checkingStart || busy || draftSession.profile !== owner.profile) return;
+    checkingStart = true;
+    failedCheck = null;
+    try {
+      await draftSession.start();
+      const result = await draftSession.reconcileRun(entry.work, entry.operation);
+      owner.finishStart(entry.operation, result);
+    } catch {
+      failedCheck = entry.operation.id;
+    } finally {
+      checkingStart = false;
+    }
+  }
+
+  function cancelRequest() {
+    const held = session.objectiveSubmission;
+    if (!held?.refused || held.operation || busy || session.pending) return;
+    session.objectiveToAttach = null;
+    session.objectiveSubmission = null;
+  }
+
+  function resumeRequest() {
+    const held = session.objectiveSubmission;
+    if (!held || busy || session.pending || !aiEnabled) return;
+    if (held.environment !== snapshot?.id) {
+      void session.open(held.environment);
+      return;
+    }
+    if (!held.operation && held.context !== barContext) return;
+    void createObjective(held.composer);
+  }
+  async function removeMissingItems() {
+    const owner = session;
+    const held = owner.objectiveSubmission;
+    if (
+      !held ||
+      held.operation ||
+      busy ||
+      session.pending ||
+      !aiEnabled ||
+      held.environment !== snapshot?.id
+    )
+      return;
+    const keep = barContext;
+    const here = owner.captureWork();
+    const active = () =>
+      owner === session && here() && aiEnabled && owner.objectiveSubmission === held;
+    objectivePending = true;
+    try {
+      if (!(await removeRequestLinks(owner, held.links, keep, active)) || !active()) return;
+      // Leave the revised selection on screen until the user chooses Continue.
+      owner.objectiveSubmission = { ...held, context: keep };
+    } finally {
+      objectivePending = false;
+    }
+  }
+  async function createObjective(composer: ComposerSubmission, context: typeof contextSel = null) {
+    const owner = session;
+    const environment = owner.snapshot?.id;
+    if (!environment || busy || !aiEnabled) return;
+    const current = workSession(owner.profile);
+    if (!current || (current.pending && !owner.objectiveSubmission)) return;
+    const here = owner.captureWork();
+    const submission = owner.objectiveSubmission ?? {
+      environment,
+      skill: startSkill,
       objective: composer.text.trim(),
       composer,
       command: commandId(),
-      attached: false,
-      context: contextSel,
+      operation: null,
+      refused: false,
+      links: new SvelteSet<string>(),
+      context,
     };
-    session.objectiveSubmission = submission;
+    if (environment !== submission.environment) return;
+    owner.objectiveSubmission = submission;
+    const active = () =>
+      owner === session &&
+      here() &&
+      !owner.loading &&
+      aiEnabled &&
+      owner.objectiveSubmission === submission &&
+      (!!submission.operation || submission.context === barContext);
     objectivePending = true;
     objectiveSession = current;
     try {
-      await current.start();
-      if (!session.objectiveToAttach) {
-        const pending = current.pending;
-        const created = pending
-          ? pending.kind === "author" &&
-            pending.command.intent.kind === "create" &&
-            pending.command.command === submission.command &&
-            pending.command.intent.objective === submission.objective &&
-            (await current.retry())
-          : await current.create(submission.objective, submission.command);
-        if (!created) {
-          if (!current.pending) session.objectiveSubmission = null;
-          return;
-        }
-        session.objectiveToAttach = current.selected;
+      try {
+        await current.start();
+      } catch {
+        if (owner.objectiveSubmission === submission && !submission.operation && !current.pending)
+          owner.objectiveSubmission = { ...submission, refused: true };
+        return;
       }
-      const objectiveId = session.objectiveToAttach;
-      if (!objectiveId) return;
-      if (!submission.attached) {
-        const attached = session.snapshot?.elements.some(
-          (element) =>
-            element.reference.kind === "objective" && element.reference.objective === objectiveId,
-        );
-        // A quiet save of the arrangement may be in flight: it lands first.
-        if (!attached && !(await session.flushView())) return;
+      if (!active()) return;
+      let admission;
+      if (submission.operation) {
+        if (!owner.objectiveToAttach) return;
+        admission = await current.reconcileRun(owner.objectiveToAttach, submission.operation);
+      } else {
+        if (!owner.objectiveToAttach) {
+          const created = await current.create(submission.objective, submission.command);
+          if (owner.objectiveSubmission !== submission) return;
+          if (!created) {
+            if (!current.pending) owner.objectiveSubmission = null;
+            return;
+          }
+          owner.objectiveToAttach = created;
+          if (!active() || current.selected !== created) return;
+        }
+        const objectiveId = owner.objectiveToAttach;
+        if (!objectiveId) return;
+        const connected = () =>
+          active() && requestReady(owner.snapshot, objectiveId, submission.context);
         if (
-          !attached &&
-          !(await session.edit({
-            kind: "add",
-            reference: { kind: "objective", objective: objectiveId },
-            area: null,
-          }))
+          !(await connectRequest(
+            owner,
+            objectiveId,
+            submission.context,
+            active,
+            submission.links,
+          )) ||
+          !connected()
         )
           return;
-        submission.attached = true;
-      }
-      if (submission.context && !submission.related) {
-        const goal = session.snapshot?.elements.find(
-          (element) =>
-            element.reference.kind === "objective" && element.reference.objective === objectiveId,
-        );
-        for (const item of submission.context.items) {
-          if (!goal || item.element === goal.id) continue;
-          const known = (session.snapshot?.relations ?? []).some(
-            (relation) => relation.from === goal.id && relation.to === item.element,
-          );
-          if (known) continue;
-          if (
-            !(await session.edit({
-              kind: "relate",
-              from: goal.id,
-              to: item.element,
-              relation: "uses",
-            }))
-          )
-            return;
+        if (!(await current.open(objectiveId)) || !connected()) return;
+        const basis = current.projection?.work;
+        if (
+          current.selected !== objectiveId ||
+          basis?.id !== objectiveId ||
+          basis.profile !== owner.profile
+        )
+          return;
+        // Another window can edit the request while this one is waiting to resume.
+        if (basis.objective !== submission.objective || current.projection?.executions.length) {
+          owner.objectiveToAttach = null;
+          owner.objectiveSubmission = null;
+          askAgain(owner, here);
+          return;
         }
-        submission.related = true;
+        // The held request owns these choices even if admission outlives this canvas.
+        openTabs = false;
+        startSkill = null;
+        admission = await current.run(submission.context, { skill: submission.skill });
       }
-      if (!(await current.open(objectiveId))) return;
-      const basis = current.projection?.work;
-      if (current.selected !== objectiveId || basis?.id !== objectiveId) return;
-      await session.clearComposer(submission.composer);
-      session.objectiveToAttach = null;
-      session.objectiveSubmission = null;
-      openTabs = false;
-      const skill = startSkill;
-      startSkill = null;
-      await current.run(submission.context, { skill });
+      await settleRequest(owner, submission, admission);
     } finally {
       objectivePending = false;
     }
@@ -2403,6 +2660,34 @@
     const projection = objectiveSession?.projection;
     return !!projection?.executions.some((execution) => isLive(projection, execution));
   });
+  // A live agent can take another message before our start has settled.
+  // Keep the first draft intact until the person actually edits the follow-up.
+  const steerWhilePending = $derived.by(() => {
+    const held = session.objectiveSubmission;
+    const job = held?.operation;
+    const projection = objectiveSession?.projection;
+    return (
+      !!held &&
+      held.environment === snapshot?.id &&
+      job?.profile === session.profile &&
+      job.state.kind === "pending" &&
+      job.state.work === objectiveSession?.selected &&
+      job.state.work === session.objectiveToAttach &&
+      job.state.work === projection?.work.id &&
+      projection.work.profile === session.profile &&
+      runningObjective &&
+      session.canSetAside &&
+      session.composer === held.composer.text &&
+      projection.executions.some(
+        (run) => run.status === "running" && isLive(projection, run) && isAgentExecution(run),
+      )
+    );
+  });
+  function writeComposer(text: string) {
+    if (steerWhilePending && text) session.setAside();
+    if (!session.objectiveSubmission) session.composer = text;
+  }
+
   // The sidebar marks the project whose run is live; a run keeps its project when the canvas moves on.
   $effect(() => {
     const live = activeExecution;
@@ -2508,7 +2793,7 @@
         {tabs}
         {browsing}
         {openTabs}
-        onopentabs={(on: boolean) => (openTabs = on)}
+        onopentabs={session.objectiveSubmission ? undefined : (on: boolean) => (openTabs = on)}
         {spaceName}
         {currentTabId}
         attachedTabIds={attachedTabs}
@@ -2617,7 +2902,9 @@
         agents={agents.items}
         working={workingParts}
         ended={runEnded}
-        draft={session.composer}
+        draft={session.objectiveSubmission || waitingStart || preparing || overLimit
+          ? ""
+          : session.composer}
         onreview={(step: string) => {
           panel = null;
           inspected = null;
@@ -2640,24 +2927,111 @@
           canvasRef?.focusCard(pageEntries.get(card)?.part ?? card);
         }}
         onfocusagent={(id) => canvasRef?.center(id)}
+        bind:steering={preparing}
         prepareDraft={async () => {
-          const submitted = await session.prepareComposer();
-          return submitted
-            ? { text: submitted.text, clear: () => session.clearComposer(submitted) }
-            : null;
+          const owner = session;
+          if (owner.objectiveSubmission || waitingStart || busy || !aiEnabled || overLimit)
+            return null;
+          const here = owner.captureWork();
+          const recipient = objectiveSession?.captureRecipient();
+          const submitted = await owner.prepareComposer();
+          if (
+            owner !== session ||
+            !here() ||
+            owner.objectiveSubmission ||
+            waitingStart ||
+            busy ||
+            !aiEnabled ||
+            overLimit
+          )
+            return null;
+          if (!recipient?.()) {
+            askAgain(owner, here, m.work_request_run_changed);
+            return null;
+          }
+          if (!submitted) {
+            if (!owner.composerFailure) askAgain(owner, here);
+            return null;
+          }
+          return { text: submitted.text, clear: () => owner.clearComposer(submitted) };
         }}
         {human}
         onopenstep={openStep}
       />{/snippet}</LazyView
   >
 {/snippet}
+{#snippet heldRequest()}
+  {#if session.objectiveSubmission}
+    {@const here = session.objectiveSubmission.environment === snapshot?.id}
+    <div class="held-request" role="status">
+      {#if here && session.objectiveSubmission.operation}
+        <span
+          >{session.objectiveSubmission.operation.state.kind === "pending"
+            ? m.work_env_pending()
+            : m.work_request_failed()}
+          {#if steerWhilePending}{clipText(session.objectiveSubmission.objective, 48)}{/if}</span
+        >
+        <Button size="compact" disabled={busy || !!session.pending} onclick={resumeRequest}>
+          {m.work_reconcile()}
+        </Button>
+      {:else if here && session.objectiveSubmission.context !== barContext}
+        <span
+          >{m.work_request_items_missing()}
+          {#if keepsOtherLinks(session, barContext)}{m.work_request_links_kept()}{/if}</span
+        >
+        <Button size="compact" disabled={busy || !!session.pending} onclick={removeMissingItems}>
+          {m.work_request_remove_missing()}
+        </Button>
+      {:else}
+        <span>{m.work_request_paused()}</span>
+        <Button size="compact" disabled={busy || !!session.pending} onclick={resumeRequest}>
+          {here ? m.work_continue_sending() : m.work_return_to_request()}
+        </Button>
+      {/if}
+      {#if session.canSetAside}
+        <Button
+          size="compact"
+          variant="ghost"
+          disabled={busy || !!session.pending}
+          onclick={() => session.setAside()}
+        >
+          {m.work_request_set_aside()}
+        </Button>
+      {:else if session.objectiveSubmission.refused && !session.objectiveSubmission.operation}
+        <Button
+          size="compact"
+          variant="ghost"
+          disabled={busy || !!session.pending}
+          onclick={cancelRequest}
+        >
+          {m.action_cancel()}
+        </Button>
+      {/if}
+    </div>
+  {:else if waitingStart}
+    <div class="held-request" role="status">
+      <span
+        >{failedCheck === waitingStart.operation.id
+          ? m.work_request_failed()
+          : m.work_request_waiting()}</span
+      >
+      <Button size="compact" disabled={busy || checkingStart} onclick={checkWaitingStart}>
+        {m.work_reconcile()}
+      </Button>
+    </div>
+  {:else if overLimit}
+    <div class="held-request" role="status">{m.work_context_too_large()}</div>
+  {:else if draftNotice}
+    <div class="held-request" role="status">{draftNotice}</div>
+  {/if}
+{/snippet}
 {#snippet composerContext()}
-  {#if openTabs}<OpenTabsChip
+  {#if showOpenTabs}<OpenTabsChip
       disabled={objectivePending || !!session.objectiveSubmission}
       onremove={() => (openTabs = false)}
     />{/if}
-  {#if contextSel?.items.length}
-    <ContextManifest profile={session.profile} selection={contextSel} purpose="agent" />
+  {#if barContext?.items.length}
+    <ContextManifest profile={session.profile} selection={barContext} purpose="agent" />
   {/if}
 {/snippet}
 <svelte:window onbeforeunload={abandonTakeover} onkeydown={toolKeys} />
@@ -2974,27 +3348,34 @@
             />{/snippet}</LazyView
         >
       {:else if liftedStage}
-        <RequestLift
-          request={liftedStage.request}
-          trail={liftedStage.trail}
-          runs={context.objectives
-            .get(liftedStage.objective)
-            ?.executions.filter((run) => liftedStage.executions.includes(run.id)) ?? []}
-          made={stageMade(liftedStage)}
-          oncommand={(record) => boardActions.command(record)}
-          onsource={(row) => {
-            if (row.file) {
-              liftFile = fileEvidence(context.objectives, row.file.record) ?? null;
-              return;
-            }
-            lifted = null;
-            openPane({ kind: "url", url: row.url }, null);
-          }}
-          onmade={(id) => {
-            lifted = null;
-            canvasRef?.focusCard(id);
-          }}
-        />
+        {@const stage = liftedStage}
+        <LazyView
+          loader={loadRequest}
+          loadingLabel={m.surface_loading()}
+          failureLabel={m.surface_render_failed()}
+          retryLabel={m.surface_retry()}
+          >{#snippet children(Request)}<Request
+              request={stage.request}
+              trail={stage.trail}
+              runs={context.objectives
+                .get(stage.objective)
+                ?.executions.filter((run) => stage.executions.includes(run.id)) ?? []}
+              made={stageMade(stage)}
+              oncommand={(record) => boardActions.command(record)}
+              onsource={(row) => {
+                if (row.file) {
+                  liftFile = fileEvidence(context.objectives, row.file.record) ?? null;
+                  return;
+                }
+                lifted = null;
+                openPane({ kind: "url", url: row.url }, null);
+              }}
+              onmade={(id) => {
+                lifted = null;
+                canvasRef?.focusCard(id);
+              }}
+            />{/snippet}</LazyView
+        >
       {:else if liftedObject && !(liftedItem && results.references.has(liftedItem.id) && !agentBlock(liftedItem.id))}
         {@const named = liftedObject.kind === "reply" ? liftedObject.headline : liftedObject.title}
         <div class="lift-body">
@@ -3136,19 +3517,23 @@
     {#if aiEnabled}<WorkBar
         bind:ref={composerElement}
         bind:surface={composerSurface}
-        bind:value={session.composer}
+        bind:value={() => (steerWhilePending ? "" : session.composer), writeComposer}
+        above={!objectivePending &&
+        (session.objectiveSubmission || waitingStart || overLimit || draftNotice)
+          ? heldRequest
+          : undefined}
         placeholder={lineRunning
           ? m.work_composer_steer()
           : runningObjective
             ? m.work_composer_continue()
             : m.work_composer_start()}
-        disabled={objectivePending || !!session.objectiveSubmission}
-        {busy}
+        disabled={objectivePending || (!!session.objectiveSubmission && !steerWhilePending)}
+        busy={busy || preparing || !!waitingStart || overLimit}
         holding={panel === "attach"}
         {model}
         tools={barTools}
         attach={barAttach}
-        context={openTabs || contextSel ? composerContext : undefined}
+        context={showOpenTabs || barContext ? composerContext : undefined}
         onsubmit={() => void send()}
       >
         {#snippet trailing()}{#await loadModels() then picker}<picker.default
@@ -3314,6 +3699,19 @@
   .welcome p {
     margin: 0;
     color: var(--color-muted);
+  }
+
+  .held-request {
+    display: flex;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: var(--radius-panel);
+    background: var(--color-chrome);
+    font-size: var(--text-label);
   }
 
   .status {

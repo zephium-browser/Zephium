@@ -287,6 +287,37 @@ test("an accepted steer reaches the running execution without queueing", async (
   session.dispose();
 });
 
+test("Steer keeps the draft when the execution changes during its save", async () => {
+  const session = new WorkSession("profile");
+  session.selected = "objective";
+  const first = agentRun("running");
+  session.projection = { ...structuredClone(projection), executions: [first] };
+  const steer = vi.spyOn(session, "steer").mockResolvedValue(true);
+  const clear = vi.fn(async () => true);
+  const screen = await render(AgentLine, {
+    session,
+    draft: "Check the totals",
+    prepareDraft: async () => {
+      session.projection = {
+        ...session.projection!,
+        executions: [
+          { ...first, status: "completed" },
+          { ...first, id: "another" },
+        ],
+      };
+      return { text: "Check the totals", clear };
+    },
+  });
+  try {
+    await screen.getByRole("button", { name: "Steer", exact: true }).click();
+    expect(steer).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+  } finally {
+    await screen.unmount();
+    session.dispose();
+  }
+});
+
 test("a failed draft preparation never steers or clears unacknowledged words", async () => {
   const session = new WorkSession("profile");
   session.selected = "objective";
@@ -304,6 +335,41 @@ test("a failed draft preparation never steers or clears unacknowledged words", a
   session.dispose();
 });
 
+test("two clicks while saving prepare a single steer and a refusal lets the user retry", async () => {
+  const session = new WorkSession("profile");
+  session.selected = "objective";
+  session.projection = { ...structuredClone(projection), executions: [agentRun("running")] };
+  const steer = vi.spyOn(session, "steer").mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  let release!: () => void;
+  const wait = new Promise<void>((done) => (release = done));
+  const clear = vi.fn(async () => true);
+  const draft = "Check the totals";
+  const prepareDraft = vi.fn(async () => {
+    await wait;
+    return { text: draft, clear };
+  });
+  const screen = await render(AgentLine, { session, draft, prepareDraft });
+  try {
+    const action = screen.getByRole("button", { name: "Steer", exact: true });
+    const button = action.element() as HTMLButtonElement;
+    button.click();
+    button.click();
+    expect(prepareDraft).toHaveBeenCalledOnce();
+    await expect.element(action).toBeDisabled();
+    release();
+    await expect.element(action).toBeEnabled();
+    expect(steer).toHaveBeenCalledExactlyOnceWith(draft);
+    expect(clear).not.toHaveBeenCalled();
+    await action.click();
+    await expect.poll(() => clear.mock.calls.length).toBe(1);
+    expect(steer).toHaveBeenCalledTimes(2);
+  } finally {
+    release();
+    await screen.unmount();
+    session.dispose();
+  }
+});
+
 test("a refused steer keeps the durable draft and never substitutes a document queue", async () => {
   const session = new WorkSession("profile");
   session.selected = "objective";
@@ -312,6 +378,7 @@ test("a refused steer keeps the durable draft and never substitutes a document q
   const edit = vi.spyOn(session, "edit").mockResolvedValue(true);
   const begin = vi.spyOn(session.operations, "begin").mockImplementation(async (input) => ({
     id: "queued-operation",
+    profile: session.profile,
     input,
     state: { kind: "pending", work: "objective" },
   }));

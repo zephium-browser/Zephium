@@ -9,7 +9,12 @@ import type {
   WorkEnvironmentView,
   WorkReplyV1,
 } from "$shared/ipc/bindings";
-import { commandId, validRevision } from "$domain/work";
+import {
+  commandId,
+  validRevision,
+  type OperationObservation,
+  type RunAdmission,
+} from "$domain/work";
 import { events } from "$shared/ipc/native-events";
 import { observe } from "$shared/lib/observe";
 import { registerCloseTask } from "$shared/lib/close";
@@ -17,6 +22,7 @@ import { onDraftsForgotten } from "$shared/lib/drafts";
 import { WorkComposer, type ComposerSubmission } from "./composer.svelte";
 import { SvelteMap } from "svelte/reactivity";
 
+type Applied = (snapshot: WorkEnvironmentSnapshot, appliedRevision: string) => void;
 type Pending = Extract<WorkEnvironmentCall, { kind: "command" | "checkpoint" }>;
 /** Profile/Space-scoped native projections plus document-lifetime unresolved operands. */
 export class WorkEnvironmentSession {
@@ -37,15 +43,27 @@ export class WorkEnvironmentSession {
   /** The words in the ask bar. Kept across a relaunch, per profile and space. */
   private readonly words: WorkComposer;
   objectiveSubmission = $state.raw<{
+    environment: string;
+    skill: string | null;
     objective: string;
     command: string;
-    attached: boolean;
-    /** Selected context is connected to the goal card once; retries skip it. */
-    related?: boolean;
+    operation: OperationObservation | null;
+    refused: boolean;
+    links: Set<string>;
     context: WorkContextSelectionV1 | null;
     composer: ComposerSubmission;
   } | null>(null);
   objectiveToAttach = $state<string | null>(null);
+  /** A set-aside start still owns its operation, never permission to repeat it. */
+  readonly waitingStarts = new SvelteMap<
+    string,
+    {
+      work: string;
+      environment: string;
+      operation: OperationObservation;
+      composer: ComposerSubmission;
+    }
+  >();
   viewDraft = $state.raw<{ id: string; expected: string; view: WorkEnvironmentView } | null>(null);
   /** Where the person is looking, kept here until the next write or until the Work is left. */
   private camera: { id: string; x: number; y: number; zoom_milli: number } | null = null;
@@ -53,12 +71,15 @@ export class WorkEnvironmentSession {
   private retired = false;
   private launched = false;
   private generation = 0;
+  private visit = 0;
+  private leaving = 0;
   private reads = 0;
   private listing = 0;
   private stop: (() => void) | null = null;
   private invalidation: ReturnType<typeof setTimeout> | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private writing: Promise<boolean> | null = null;
+  private applied?: Applied;
   private checkpointRetries = 0;
   private readonly removeCloseTask: () => void;
   constructor(profile: string, space: string) {
@@ -84,6 +105,9 @@ export class WorkEnvironmentSession {
   get composerFailure() {
     return this.words.failure;
   }
+  captureComposer() {
+    return this.words.capture();
+  }
   flushComposer() {
     return this.words.flush();
   }
@@ -93,6 +117,34 @@ export class WorkEnvironmentSession {
   clearComposer(submitted: ComposerSubmission) {
     return this.words.clear(submitted);
   }
+  get canSetAside() {
+    return (
+      !!this.objectiveSubmission?.operation &&
+      !!this.objectiveToAttach &&
+      this.pending?.kind !== "command" &&
+      this.waitingStarts.size < 16
+    );
+  }
+  setAside() {
+    const held = this.objectiveSubmission;
+    const work = this.objectiveToAttach;
+    if (!work || !held?.operation || !this.canSetAside) return;
+    this.waitingStarts.set(held.operation.id, {
+      work,
+      environment: held.environment,
+      operation: held.operation,
+      composer: held.composer,
+    });
+    this.objectiveToAttach = null;
+    this.objectiveSubmission = null;
+  }
+  finishStart(operation: OperationObservation, result: RunAdmission) {
+    if (result.kind !== "accepted" && result.kind !== "refused") return;
+    const waiting = this.waitingStarts.get(operation.id);
+    if (waiting?.operation !== operation) return;
+    this.waitingStarts.delete(operation.id);
+    if (result.kind === "accepted") void this.clearComposer(waiting.composer);
+  }
   /** A confirmed scope deletion retires every document-owned draft and listener. */
   retire() {
     if (this.retired) return;
@@ -100,10 +152,12 @@ export class WorkEnvironmentSession {
     this.words.forget();
     this.stopObserving();
     this.pending = null;
+    this.applied = undefined;
     this.viewDraft = null;
     this.camera = null;
     this.objectiveSubmission = null;
     this.objectiveToAttach = null;
+    this.waitingStarts.clear();
     this.snapshot = null;
     this.works = [];
     this.selected = null;
@@ -125,7 +179,9 @@ export class WorkEnvironmentSession {
         !this.pending &&
         !this.viewDraft &&
         !this.writing &&
-        !this.objectiveToAttach)
+        !this.objectiveSubmission &&
+        !this.objectiveToAttach &&
+        this.waitingStarts.size === 0)
     );
   }
   async start(defaultTitle: string) {
@@ -254,6 +310,7 @@ export class WorkEnvironmentSession {
       !this.pending
     )
       this.publishRemoteView(snapshot.view);
+    if (current?.id !== snapshot.id) this.visit++;
     this.snapshot = snapshot;
     this.selected = snapshot.id;
     const known = this.works.find((work) => work.id === snapshot.id);
@@ -307,8 +364,21 @@ export class WorkEnvironmentSession {
       (work) => work.lifecycle === "active" && work.empty && work.title === title,
     );
   }
+  /** Invalidate pending actions as soon as the user leaves, including during the checkpoint. */
+  private async beforeSwitch(target?: string) {
+    if (target && this.snapshot?.id === target) return this.flushView();
+    const visit = ++this.visit;
+    this.leaving++;
+    try {
+      return (await this.flushView()) && visit === this.visit;
+    } finally {
+      this.leaving--;
+    }
+  }
   async open(id: string): Promise<boolean> {
-    if (this.pending || !(await this.flushView())) return false;
+    const generation = this.generation;
+    if (this.pending?.kind === "command" || !(await this.beforeSwitch(id))) return false;
+    if (!this.active || generation !== this.generation) return false;
     const request = ++this.reads;
     this.loading = true;
     const reply = await this.call({ kind: "open", id });
@@ -326,6 +396,7 @@ export class WorkEnvironmentSession {
     this.failure = reply.kind === "error" ? reply.error : "outcome_unknown";
     return false;
   }
+
   async refresh(): Promise<boolean> {
     const id = this.selected;
     // An open owns the read counter until it settles: a background refresh
@@ -368,7 +439,9 @@ export class WorkEnvironmentSession {
   }
   /** A new work: the one untouched draft when there is one, so empty works never pile up. */
   async create(title: string) {
-    if (!(await this.flushView())) return false;
+    const generation = this.generation;
+    if (!(await this.beforeSwitch(this.draft(title)?.id))) return false;
+    if (!this.active || generation !== this.generation) return false;
     const draft = this.draft(title);
     if (draft) return draft.id === this.snapshot?.id || this.open(draft.id);
     return this.mutate({ kind: "create", space: this.space, title });
@@ -381,24 +454,33 @@ export class WorkEnvironmentSession {
     if (this.snapshot?.id !== id && !(await this.open(id))) return false;
     return this.edit(edit);
   }
-  /** A delayed action belongs to this Work. A newer revision of it is still the same target. */
+  /** A refresh preserves the target. Leaving the canvas and coming back does not. */
   captureWork() {
-    const id = this.snapshot?.id;
+    const id = this.leaving ? undefined : this.snapshot?.id;
     const generation = this.generation;
-    return () => id !== undefined && generation === this.generation && this.snapshot?.id === id;
+    const visit = this.visit;
+    return () =>
+      id !== undefined &&
+      generation === this.generation &&
+      visit === this.visit &&
+      this.snapshot?.id === id;
   }
-  async edit(edit: WorkEnvironmentEdit) {
+  async edit(edit: WorkEnvironmentEdit, applied?: Applied) {
     const current = this.captureWork();
     if (!(await this.flushView()) || !current() || !this.snapshot) return false;
-    return this.mutate({
-      kind: "edit",
-      id: this.snapshot.id,
-      expected: this.snapshot.revision,
-      edit,
-    });
+    return this.mutate(
+      {
+        kind: "edit",
+        id: this.snapshot.id,
+        expected: this.snapshot.revision,
+        edit,
+      },
+      applied,
+    );
   }
-  private mutate(intent: WorkEnvironmentIntent) {
+  private mutate(intent: WorkEnvironmentIntent, applied?: Applied) {
     if (this.retired || this.pending || this.writing) return Promise.resolve(false);
+    this.applied = applied;
     this.pending = { kind: "command", command: commandId(), intent };
     return this.retry();
   }
@@ -466,6 +548,9 @@ export class WorkEnvironmentSession {
       reply.reply.kind === "applied" &&
       reply.reply.command === pending.command &&
       validRevision(reply.reply.applied_revision) &&
+      (pending.intent.kind !== "edit" ||
+        (validRevision(pending.intent.expected) &&
+          BigInt(reply.reply.applied_revision) === BigInt(pending.intent.expected) + 1n)) &&
       validRevision(reply.reply.applied_view_revision) &&
       validRevision(reply.reply.snapshot.revision) &&
       validRevision(reply.reply.snapshot.view.revision) &&
@@ -476,7 +561,11 @@ export class WorkEnvironmentSession {
         pending.intent.kind === "create" ? undefined : pending.intent.id,
       )
     ) {
+      const applied = this.applied;
+      this.applied = undefined;
       this.pending = null;
+      // A replay returns the current snapshot and the original command's revision.
+      applied?.(reply.reply.snapshot, reply.reply.applied_revision);
       if (this.viewDraft && this.viewDraft.expected !== reply.reply.snapshot.view.revision) {
         this.delivery = "conflict";
         this.failure = "conflict";
@@ -491,7 +580,10 @@ export class WorkEnvironmentSession {
     this.failure = error;
     this.delivery =
       error === "conflict" ? "conflict" : error === "outcome_unknown" ? "unknown" : "rejected";
-    if (this.delivery !== "unknown") this.pending = null;
+    if (this.delivery !== "unknown") {
+      this.pending = null;
+      this.applied = undefined;
+    }
     if (pending.kind === "checkpoint" && this.delivery === "rejected") this.releaseDraft(error);
     return false;
   }

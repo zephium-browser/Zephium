@@ -66,6 +66,10 @@ export class WorkComposer {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.flush(), 500);
   }
+  capture() {
+    const generation = this.generation;
+    return () => !this.retired && this.generation === generation;
+  }
   get disposable() {
     return (
       this.retired ||
@@ -117,12 +121,17 @@ export class WorkComposer {
     return true;
   }
   async prepare(): Promise<ComposerSubmission | null> {
+    // A flush also saves later edits. They belong to the next Send.
+    const { text, generation } = this;
     if (!(await this.flush()) || this.revision === null || this.retired) return null;
-    if (this.saved !== this.generation || this.text !== this.durableText) return null;
-    return { text: this.text, revision: this.revision, generation: this.generation };
+    if (generation !== this.generation || generation !== this.saved || text !== this.durableText)
+      return null;
+    return { text, revision: this.revision, generation };
   }
   clear(submitted: ComposerSubmission): Promise<boolean> {
     if (this.retired) return Promise.resolve(false);
+    if (this.generation !== submitted.generation || this.text !== submitted.text)
+      return Promise.resolve(true);
     clearTimeout(this.timer);
     if (this.writing) return this.writing.then((okay) => okay && this.clear(submitted));
     const task = this.clearAcknowledged(submitted);
@@ -133,8 +142,6 @@ export class WorkComposer {
     return task;
   }
   private async clearAcknowledged(submitted: ComposerSubmission): Promise<boolean> {
-    if (this.retired) return false;
-    if (this.generation !== submitted.generation || this.text !== submitted.text) return true;
     if (this.revision !== submitted.revision) return false;
     this.attempt = {
       expected: submitted.revision,

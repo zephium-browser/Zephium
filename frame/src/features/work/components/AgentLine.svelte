@@ -37,6 +37,7 @@
     onwaitingpage,
     onreview,
     prepareDraft,
+    steering = $bindable(false),
     human = null,
     onopenstep,
     working = [],
@@ -78,6 +79,8 @@
     onwaitingpage?: (card: string) => void;
     /** Opens the change the run is proposing, so the person can read it whole. */
     onreview?: (step: string) => void;
+    /** Steer and Send share the same composer until admission settles. */
+    steering?: boolean;
     /** Persist the exact words before handing them to the agent. */
     prepareDraft?: () => Promise<{ text: string; clear: () => Promise<boolean> } | null>;
     /** The work's held pages, for the asks a sign-in wall puts. */
@@ -516,12 +519,19 @@
     }
   }
   async function steer() {
-    if (!prepareDraft) return;
-    const submitted = await prepareDraft();
-    const text = submitted?.text.trim();
-    if (!submitted || !text) return;
-    if (!(await session.steer(text))) return;
-    await submitted.clear();
+    if (!prepareDraft || steering || blocked) return;
+    const owner = session;
+    const current = owner.captureRecipient();
+    steering = true;
+    try {
+      const submitted = await prepareDraft();
+      if (session !== owner || !current()) return;
+      const text = submitted?.text.trim();
+      if (!submitted || !text) return;
+      if (await session.steer(text)) await submitted.clear();
+    } finally {
+      steering = false;
+    }
   }
   async function stop() {
     if (!execution || blocked) return;
@@ -719,6 +729,7 @@
             <button
               type="button"
               class="action"
+              disabled={steering || blocked}
               title={m.work_line_steer_hint()}
               onclick={() => void steer()}>{m.work_line_steer()}</button
             >

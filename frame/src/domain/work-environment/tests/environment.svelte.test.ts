@@ -117,6 +117,45 @@ function memory(): Storage {
   };
 }
 
+test.each([
+  ["open", false],
+  ["open", true],
+  ["reopen", false],
+  ["reopen", true],
+  ["create", false],
+  ["create", true],
+] as const)(
+  "%s does not outlive the visit while saving the view (restarted: %s)",
+  async (kind, restart) => {
+    const { WorkEnvironmentSession } = await import("../environment.svelte");
+    const opened = response({
+      kind: "environment",
+      reply: { kind: "snapshot", snapshot: snapshot() },
+    });
+    native.call.mockImplementation((_profile: string, call: WorkCallV1) =>
+      call.kind === "environment" && call.request.kind === "list" ? page() : opened,
+    );
+    const session = new WorkEnvironmentSession(profile, space);
+    try {
+      await session.start("New work");
+      native.call.mockClear();
+      const leaving =
+        kind === "create"
+          ? session.create("Other work")
+          : session.open(kind === "reopen" ? id : "other");
+      session.stopObserving();
+      if (restart) await session.start("New work");
+      expect(await leaving).toBe(false);
+      expect(session.loading).toBe(false);
+      expect(native.call.mock.calls.map(([, call]) => call.request)).toEqual(
+        restart ? [expect.objectContaining({ kind: "list" }), { kind: "open", id }] : [],
+      );
+    } finally {
+      session.dispose();
+    }
+  },
+);
+
 test("reopens persisted selection without creating an objective or a second Work", async () => {
   const { WorkEnvironmentSession } = await import("../environment.svelte");
   native.call.mockImplementation((_profile: string, call: WorkCallV1) => {
@@ -260,18 +299,24 @@ test("keeps unknown mutation operands across hide/show and retries their exact c
   });
   const session = new WorkEnvironmentSession(profile, space);
   await session.start("Untitled");
+  const applied = vi.fn();
   expect(
-    await session.edit({
-      kind: "add",
-      reference: { kind: "browser", tab: "retained-tab" },
-      area: null,
-    }),
+    await session.edit(
+      {
+        kind: "add",
+        reference: { kind: "browser", tab: "retained-tab" },
+        area: null,
+      },
+      applied,
+    ),
   ).toBe(false);
+  expect(applied).not.toHaveBeenCalled();
   expect(session.delivery).toBe("unknown");
   const pending = session.pending;
   session.stopObserving();
   await session.start("Untitled");
   expect(mutations[0]).toEqual(mutations[1]);
+  expect(applied).toHaveBeenCalledExactlyOnceWith(saved, saved.revision);
   expect(pending?.kind === "command" ? pending.intent : null).toMatchObject({
     expected: "9007199254740993",
   });
@@ -309,6 +354,42 @@ test("checkpoints use view revision and retain local arrangement on conflict", a
   expect(session.delivery).toBe("conflict");
   session.dispose();
 });
+
+test.each(["1", "3"])(
+  "an edit cannot claim a different revision (%s) on replay",
+  async (revision) => {
+    const { WorkEnvironmentSession } = await import("../environment.svelte");
+    native.call.mockImplementation((_profile: string, call: WorkCallV1) => {
+      if (call.kind !== "environment") throw new Error("Unexpected call");
+      if (call.request.kind === "list") return page();
+      if (call.request.kind !== "command")
+        return response({ kind: "environment", reply: { kind: "snapshot", snapshot: snapshot() } });
+      return response({
+        kind: "environment",
+        reply: {
+          kind: "applied",
+          command: call.request.command,
+          applied_revision: revision,
+          applied_view_revision: "1",
+          replayed: true,
+          snapshot: { ...snapshot("3"), title: "Later revision" },
+        },
+      });
+    });
+    const session = new WorkEnvironmentSession(profile, space);
+    try {
+      await session.start("Untitled");
+      const applied = vi.fn();
+      expect(await session.edit({ kind: "rename", title: "Changed" }, applied)).toBe(false);
+      expect(applied).not.toHaveBeenCalled();
+      expect(session.delivery).toBe("unknown");
+      expect(session.pending?.kind).toBe("command");
+      expect(session.snapshot?.revision).toBe("1");
+    } finally {
+      session.dispose();
+    }
+  },
+);
 
 test("rejects a cross-Space or wrong-command reply without claiming mutation completion", async () => {
   const { WorkEnvironmentSession } = await import("../environment.svelte");
@@ -677,6 +758,23 @@ test("unresolved live composer failures remain protected while only deleted scop
   expect(native.closeTasks.size).toBe(0);
 });
 
+test("New work invalidates the old target even if the last checkpoint fails", async () => {
+  const { WorkEnvironmentSession } = await import("../environment.svelte");
+  const session = new WorkEnvironmentSession(profile, space);
+  session.snapshot = snapshot();
+  const here = session.captureWork();
+  const checkpoint = vi.spyOn(session, "flushView").mockResolvedValueOnce(false);
+  const leaving = session.create("New work");
+  expect(here()).toBe(false);
+  const during = session.captureWork();
+  expect(during()).toBe(false);
+  expect(await leaving).toBe(false);
+  expect(during()).toBe(false);
+  expect(session.captureWork()()).toBe(true);
+  expect(checkpoint).toHaveBeenCalledOnce();
+  session.dispose();
+});
+
 test("a background refresh during an open does not strand the canvas loading", async () => {
   const { WorkEnvironmentSession } = await import("../environment.svelte");
   const other = "00000000000000000000000007";
@@ -699,7 +797,14 @@ test("a background refresh during an open does not strand the canvas loading", a
   await session.start("A Work");
   expect(session.snapshot?.id).toBe(id);
 
+  const here = session.captureWork();
+  expect(await session.refresh()).toBe(true);
+  expect(here()).toBe(true);
+
   const opening = session.open(other);
+  // A switch invalidates an outstanding Send before the first checkpoint await.
+  expect(here()).toBe(false);
+  expect(session.captureWork()()).toBe(false);
   await vi.waitFor(() =>
     expect(native.call).toHaveBeenCalledWith(
       profile,
@@ -717,5 +822,6 @@ test("a background refresh during an open does not strand the canvas loading", a
   await opening;
   expect(session.loading).toBe(false);
   expect(session.selected).toBe(other);
+  expect(here()).toBe(false);
   session.dispose();
 });
