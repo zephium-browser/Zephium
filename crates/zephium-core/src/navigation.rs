@@ -82,12 +82,34 @@ fn classify_input(s: &str) -> InputKind {
             .map_or(InputKind::Rejected, InputKind::Direct);
     }
 
+    // A complete application link the person typed is intent to hand it to
+    // the application, never to load it in a tab.
+    if let Some(url) = typed_app_link(s) {
+        return InputKind::Direct(url);
+    }
+
     // Absolute targets remain navigation intent, including file:, data: and
     // javascript:. Only explicit prose/search prefixes such as TypeError or
     // site are reconsidered as search when followed by a phrase. Arbitrary
     // custom protocols retain refusal instead of exposing their payloads.
     // A malformed leading scheme:// also remains an explicit target.
     if has_leading_scheme_separator(s) {
+        // An address followed by words is a search about that address, not a
+        // request to open it. Credentials, local targets and embedded
+        // sensitive targets still refuse instead of reaching a search
+        // provider.
+        if let Some((target, _)) = s
+            .split_once(char::is_whitespace)
+            .filter(|(_, prose)| !prose.trim().is_empty())
+        {
+            let Ok(url) = Url::parse(target) else {
+                return InputKind::Rejected;
+            };
+            if !is_allowed(&url) || !embedded_web_targets_allowed(s) {
+                return InputKind::Rejected;
+            }
+            return search_url(s).map_or(InputKind::Rejected, InputKind::Search);
+        }
         return Url::parse(s)
             .ok()
             .filter(is_browser_target)
@@ -431,6 +453,19 @@ pub fn external_app_link(target: &str) -> Option<Url> {
         && url.username().is_empty()
         && url.password().is_none())
     .then_some(url)
+}
+
+/// A complete application link typed in the address field, such as
+/// `steam://run/123`: the input is the link alone, with no prose around it,
+/// its scheme is one the omnibox names explicitly, and it carries no
+/// credentials. It is handed to the system, never loaded in a tab.
+pub fn typed_app_link(input: &str) -> Option<Url> {
+    let value = input.trim();
+    if value.contains(char::is_whitespace) {
+        return None;
+    }
+    let url = external_app_link(value)?;
+    EXPLICIT_APP_SCHEMES.contains(&url.scheme()).then_some(url)
 }
 
 /// What a link for another application leads to.
@@ -942,6 +977,85 @@ mod tests {
         );
         // not a valid address: searched, not navigated
         assert!(is_query("999.1.1.1"));
+    }
+
+    #[test]
+    fn a_typed_application_link_is_admitted_for_hand_off() {
+        for (input, expected) in [
+            ("mailto:someone@example.test", "mailto:someone@example.test"),
+            ("tel:+15551234", "tel:+15551234"),
+            ("slack://open", "slack://open"),
+            (
+                "zoommtg://zoom.us/join?confno=1",
+                "zoommtg://zoom.us/join?confno=1",
+            ),
+            ("ssh://host.example/repo", "ssh://host.example/repo"),
+            (
+                "git://github.com/project/repo",
+                "git://github.com/project/repo",
+            ),
+            ("  steam://run/123  ", "steam://run/123"),
+        ] {
+            assert_eq!(
+                typed_app_link(input).map(|url| url.to_string()).as_deref(),
+                Some(expected),
+                "{input}"
+            );
+            assert_eq!(classify(input).unwrap().as_str(), expected, "{input}");
+            assert!(!is_query(input), "{input}");
+        }
+    }
+
+    #[test]
+    fn dangerous_unknown_and_embedded_application_schemes_stay_rejected() {
+        for input in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,hi",
+            "about:config",
+            "ms-msdt:/id x",
+            "search-ms:query=x",
+            "smb://host/share",
+            "zephium://settings",
+            "chrome-extension://abc/page.html",
+            "custom:payload",
+            "custom://host/path",
+            "mailto://user:secret@example.test",
+            "steam://user:pass@run/123",
+            "steam://run/123 text",
+            "open steam://run/123 in docs",
+        ] {
+            assert!(typed_app_link(input).is_none(), "{input}");
+            assert!(classify(input).is_none(), "{input}");
+            assert!(!is_query(input), "{input}");
+        }
+    }
+
+    #[test]
+    fn a_web_url_at_the_head_of_prose_searches_instead_of_navigating() {
+        for input in [
+            "https://example.com/a?x=1 is down",
+            "http://example.org/b with docs",
+            "https://example.com/a, then https://example.org/b!",
+        ] {
+            assert!(is_query(input), "{input}");
+            let url = classify(input).unwrap();
+            assert_eq!(url.host_str(), Some("duckduckgo.com"), "{input}");
+            assert_eq!(
+                url.query_pairs().find(|(key, _)| key == "q").unwrap().1,
+                input
+            );
+            assert!(search_query(input).is_some(), "{input}");
+        }
+        for input in [
+            "https://user:secret@example.com with docs",
+            "file:///private.txt with docs",
+            "http://tauri.localhost/index.html with docs",
+        ] {
+            assert!(!is_query(input), "{input}");
+            assert!(classify(input).is_none(), "{input}");
+            assert!(search_query(input).is_none(), "{input}");
+        }
     }
 
     proptest! {

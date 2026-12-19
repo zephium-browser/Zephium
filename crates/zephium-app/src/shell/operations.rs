@@ -345,6 +345,21 @@ impl Shell {
         mutation_result(self.commit(effects))
     }
 
+    /// Hands an application link the person typed to the system. It opens no
+    /// tab and keeps no page state; the native side reports whether the
+    /// hand-off was taken.
+    fn hand_off_application_link(&mut self, url: &str) -> OperationDisposition {
+        match self.engine.open_external_app(url) {
+            NativeDispatch::Rejected | NativeDispatch::Unsupported => operation_result(
+                OperationOutcome::Rejected,
+                OperationReason::NativeDispatchRejected,
+            ),
+            NativeDispatch::Scheduled => {
+                operation_result(OperationOutcome::Applied, OperationReason::MutationApplied)
+            }
+        }
+    }
+
     /// Opens an address in the focused window without naming a tab, which the
     /// launcher panel and the history surfaces cannot do.
     pub(super) fn operation_open_url(
@@ -352,6 +367,9 @@ impl Shell {
         input: String,
         new_tab: bool,
     ) -> OperationDisposition {
+        if let Some(url) = zephium_core::navigation::typed_app_link(&input) {
+            return self.hand_off_application_link(url.as_str());
+        }
         let Some(input) = self
             .search
             .shortcuts
@@ -527,6 +545,9 @@ impl Shell {
     }
 
     pub(super) fn operation_open_url_background(&mut self, input: String) -> OperationDisposition {
+        if let Some(url) = zephium_core::navigation::typed_app_link(&input) {
+            return self.hand_off_application_link(url.as_str());
+        }
         let Some(input) = self
             .search
             .shortcuts
@@ -646,6 +667,9 @@ impl Shell {
     }
 
     pub(super) fn operation_navigate(&mut self, id: ItemId, input: String) -> OperationDisposition {
+        if let Some(url) = zephium_core::navigation::typed_app_link(&input) {
+            return self.hand_off_application_link(url.as_str());
+        }
         if self.active_browser_page().is_some()
             && !self.browser_return_ready
             && !self.work_pane_shows(id)
