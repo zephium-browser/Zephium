@@ -56,13 +56,21 @@ async fn engine_pages_distinguish_results_pictures_walls_and_empty_searches() {
         let mut images = Request::new("coast", Mode::Everything);
         images.parts = vec![Kind::Image];
         let found = read(engine, pictures, images).await.unwrap();
-        assert_eq!(found.hits().len(), 2);
+        assert_eq!(found.hits().len(), 2, "{engine:?}");
         let shore = &found
             .at_address("https://coast.example.org/walk")
             .unwrap()
             .first
             .item;
-        assert_eq!(shore.picture.as_ref().unwrap().url.path(), "/shore.jpg");
+        let src = &shore.picture.as_ref().unwrap().url;
+        if engine == DuckDuckGo {
+            assert_eq!(
+                src.as_str(),
+                "https://tse1.mm.bing.net/th/id/OIP.coast?pid=Api&w=320"
+            );
+        } else {
+            assert_eq!(src.path(), "/shore.jpg");
+        }
         assert!(matches!(
             read(engine, challenge, ordinary()).await,
             Err(Error::Wall(Wall::Challenge))
@@ -274,7 +282,25 @@ async fn the_two_tabs_extend_the_original_in_order_and_a_wall_is_local() {
         let story = Story::new(&full, &Details::default());
         assert_eq!(story.branch(Topic::Videos).unwrap().entries.len(), 2);
         assert_eq!(story.branch(Topic::Pictures).unwrap().entries.len(), 1);
-        assert_eq!(story.about.pictures[0].url.path(), "/shore.jpg");
+        let src = &story.about.pictures[0].url;
+        assert_eq!(
+            src.path(),
+            if engine == Google {
+                "/shore.jpg"
+            } else {
+                "/th/id/OIP.coast"
+            }
+        );
+        let clips = &story.branch(Topic::Videos).unwrap().entries;
+        assert_eq!(clips[0].title, "5 Best Shore Walks");
+        assert_eq!(clips[0].seconds, Some(515));
+        assert_eq!(clips[0].source.as_deref(), Some("Coast TV"));
+        assert_eq!(clips[0].when.as_deref(), Some("1 day ago"));
+        assert_eq!(clips[1].title, "Dunes from above");
+        assert_eq!(
+            clips[1].seconds,
+            Some(if engine == Google { 4334 } else { 882 })
+        );
     }
 }
 
@@ -292,6 +318,12 @@ async fn the_maker_keeps_its_pages_and_the_shops_and_forums_stand_apart() {
         story.about.url.as_ref().unwrap().host_str(),
         Some("electronics.sony.com")
     );
+    assert_eq!(story.about.name, "Sony a7C II");
+    assert!(story
+        .about
+        .parts
+        .iter()
+        .all(|p| p.url.path() != "/previous"));
     assert!(story.about.parts.iter().any(|p| p.name == "Manual"));
     assert!(story
         .about
@@ -301,7 +333,8 @@ async fn the_maker_keeps_its_pages_and_the_shops_and_forums_stand_apart() {
     assert_eq!(story.branch(Topic::Shops).unwrap().entries.len(), 2);
     assert_eq!(story.branch(Topic::Discussions).unwrap().entries.len(), 2);
     let views = &story.branch(Topic::Views).unwrap().entries;
-    assert_eq!(views.len(), 1);
+    assert_eq!(views.len(), 2);
+    assert_eq!(views[1].url.as_ref().unwrap().path(), "/previous");
     assert_eq!(views[0].when.as_deref(), Some("May 12, 2026"));
     assert_eq!(
         views[0].text.as_deref(),

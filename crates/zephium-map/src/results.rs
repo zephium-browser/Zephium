@@ -37,6 +37,8 @@ pub const MAX_RESULT_ICON_CHARS: usize = 16 * 1024;
 
 #[derive(Default, Clone)]
 pub struct ResultBrand {
+    pub duration: Option<String>,
+    pub age: Option<String>,
     pub site: Option<String>,
     pub icon: ResultIcon,
 }

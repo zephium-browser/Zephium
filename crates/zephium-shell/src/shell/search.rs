@@ -254,6 +254,10 @@ const MARKED: usize = 4;
 const SLOW: Duration = Duration::from_secs(4);
 
 pub struct SearchLayer {
+    #[cfg(feature = "check-app")]
+    pub(super) first_results: Option<Instant>,
+    #[cfg(feature = "check-app")]
+    pub(super) finished_map: Option<Instant>,
     pub(super) offers_deeper: bool,
     canvas: Entity<Canvas>,
     _subs: [Subscription; 2],
@@ -306,6 +310,10 @@ impl SearchLayer {
         let keys = Self::listen(cx);
         Self {
             canvas,
+            #[cfg(feature = "check-app")]
+            first_results: None,
+            #[cfg(feature = "check-app")]
+            finished_map: None,
             offers_deeper: false,
             _subs: [follow, keys],
             focus: cx.focus_handle().tab_stop(true),
@@ -351,6 +359,11 @@ impl SearchLayer {
     /// Starts a search with its subject at `origin`. `narrow` gives it one
     /// column instead of two.
     pub fn begin(&mut self, search: Search, origin: Point, narrow: bool, cx: &mut Context<Self>) {
+        #[cfg(feature = "check-app")]
+        {
+            self.first_results = None;
+            self.finished_map = None;
+        }
         // What was open shrinks to the first card of the row.
         let found = self.now.as_ref().and_then(|n| n.subject.as_ref());
         let folds = found.is_some_and(|s| !s.hits().is_empty())

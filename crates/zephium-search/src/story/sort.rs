@@ -675,9 +675,14 @@ fn clock(text: &str) -> Option<u32> {
     let mut seconds = 0u32;
     let mut parts = 0;
     for part in text.trim().split(':') {
-        seconds = seconds
-            .checked_mul(60)?
-            .checked_add(part.parse::<u32>().ok().filter(|n| *n < 1000)?)?;
+        let value = part.parse::<u32>().ok()?;
+        if !part.bytes().all(|b| b.is_ascii_digit())
+            || value >= 1000
+            || parts > 0 && (part.len() != 2 || value >= 60)
+        {
+            return None;
+        }
+        seconds = seconds.checked_mul(60)?.checked_add(value)?;
         parts += 1;
     }
     (2..=3).contains(&parts).then_some(seconds)

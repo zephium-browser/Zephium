@@ -292,16 +292,17 @@ impl Story {
                 }
             }
         }
-        for entry in self
+        for (topic, entry) in self
             .branches
             .iter_mut()
             .filter(|b| b.topic != Topic::Pictures)
-            .flat_map(|b| &mut b.entries)
-            .filter(|e| e.url.as_ref() == Some(url))
+            .flat_map(|b| b.entries.iter_mut().map(|e| (b.topic, e)))
+            .filter(|(_, e)| e.url.as_ref() == Some(url))
         {
             entry.waiting = false;
             if let Some(d) = detail {
-                if d.site.is_some() {
+                // A video host's own name must not replace the channel.
+                if d.site.is_some() && (topic != Topic::Videos || entry.source.is_none()) {
                     entry.source = words::source(url, d.site.as_deref());
                 }
                 if let Some(icon) = &d.icon {

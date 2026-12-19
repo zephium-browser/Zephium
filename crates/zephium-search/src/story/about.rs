@@ -231,7 +231,11 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         return words_only();
     }
     let query = words::asked(&request.query, request.mode).0;
-    let query = words::spelled(&query, titles(sorted));
+    let query = if engine {
+        query
+    } else {
+        words::spelled(&query, titles(sorted))
+    };
     let mut about = About {
         name: query.clone(),
         waiting: sorted.looking(),
@@ -316,6 +320,12 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
     let item = &main.first.item;
     from_item(sorted, item, &mut about);
     about.name = name(sorted, item, told.map(|h| &h.first.item), &query);
+    if engine {
+        about.name = words::spelled(
+            &about.name,
+            sorted.pages.iter().map(|h| h.first.item.title.as_str()),
+        );
+    }
 
     let detail = |hit: Option<&Hit>| hit.and_then(|h| sorted.details.get(&h.first.item.url));
     let (own_detail, told_detail) = (detail(own), detail(told));
@@ -377,6 +387,22 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         }
     }
     if own.is_some() && (engine || sorted.official(main)) {
+        // A manual need not repeat the model. A title naming a model
+        // must agree on its generation too, even on the maker's site.
+        let numbered = |s: &str| s.contains(|c: char| c.is_ascii_digit());
+        let model: Vec<_> = sorted
+            .query
+            .iter()
+            .filter(|w| {
+                numbered(w)
+                    || matches!(
+                        w.as_str(),
+                        "ii" | "iii" | "iv" | "v" | "vi" | "vii" | "viii" | "ix" | "x"
+                    )
+            })
+            .cloned()
+            .collect();
+        let check_model = engine && model.iter().any(|w| numbered(w));
         let home = zephium_map::SiteKey::from_url(&item.url);
         for hit in &sorted.pages {
             let page = &hit.first.item;
@@ -386,6 +412,7 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
                 && !is_talk(&page.url)
                 && !is_film(&page.url)
                 && (engine || hit.first.evidence == crate::Evidence::SiteLink)
+                && (!check_model || !numbered(&page.title) || names(&page.title, &model))
                 && about.parts.len() < zephium_map::results::MAX_SITELINKS
             {
                 let item = &hit.first.item;

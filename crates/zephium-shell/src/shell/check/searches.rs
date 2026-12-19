@@ -80,30 +80,35 @@ impl<H: Capture> Check<'_, H> {
             let n = i + 1;
             let name = |what: &str| format!("real-{n}-{what}");
             self.host()?.borrow_mut().hold_active();
-            self.submit(words, |p| matches!(p, Pick::Search { .. }))?;
             let start = Instant::now();
+            self.submit(words, |p| matches!(p, Pick::Search { .. }))?;
             self.moment(&name("a-looking")).await?;
             let found = self
-                .until(30, |s, cx| {
-                    s.search
-                        .read(cx)
-                        .subject()
-                        .is_some_and(|s| !s.hits().is_empty())
-                })
+                .until(30, |s, cx| s.search.read(cx).first_results.is_some())
                 .await;
             record(&format!("search {n} found"), found);
-            println!("STEP {n} found {}", start.elapsed().as_millis());
+            if let Some(first) = self.update(|s, _, cx| s.search.read(cx).first_results)? {
+                println!(
+                    "SEARCH_MS {n} first {}",
+                    first.duration_since(start).as_millis()
+                );
+            }
             self.moment(&name("b-first")).await?;
             self.pause(900).await;
             self.moment(&name("c-arriving")).await?;
             let done = self
                 .until(40, |s, cx| {
                     let layer = s.search.read(cx);
-                    s.map_ended() && !layer.reading()
+                    s.map_ended() && !layer.reading() && layer.finished_map.is_some()
                 })
                 .await;
             record(&format!("search {n} complete"), done);
-            println!("STEP {n} complete {}", start.elapsed().as_millis());
+            if done && let Some(end) = self.update(|s, _, cx| s.search.read(cx).finished_map)? {
+                println!(
+                    "SEARCH_MS {n} complete {}",
+                    end.duration_since(start).as_millis()
+                );
+            }
             self.picture(&name("d-map"), None).await?;
 
             self.carry_out(n).await?;

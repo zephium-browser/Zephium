@@ -378,7 +378,20 @@ impl SearchLayer {
                 },
                 title,
                 words,
-                source: self.source(e, if topic == Topic::Videos { length } else { when }, cx),
+                source: self.source(
+                    e,
+                    if topic == Topic::Videos && picture.is_none() && !length.is_empty() {
+                        length.clone()
+                    } else {
+                        when
+                    },
+                    cx,
+                ),
+                length: if topic == Topic::Videos {
+                    length
+                } else {
+                    SharedString::default()
+                },
                 picture,
                 shelf,
                 scale,
@@ -569,7 +582,13 @@ impl SearchLayer {
                         seen *= 0.28;
                     }
                     let face = self.face(arm, i, &entry, rect.size, sight, cx);
-                    (face, entry.title)
+                    let name = match entry.seconds {
+                        Some(seconds) if self.laid.arms[arm].topic == Topic::Videos => {
+                            format!("{}, {}", entry.title, clock(seconds))
+                        }
+                        _ => entry.title,
+                    };
+                    (face, name)
                 }
             };
             let mut at = sight.at(rect);
@@ -681,8 +700,26 @@ impl Render for SearchLayer {
         }
         let lines = cables(self.lines(&sight), sight.scale);
         let things = self.things(&sight, cx);
-        if self.settle(cx) {
+        let settled = self.settle(cx);
+        if settled {
             window.request_animation_frame();
+        }
+        // Measure the frames themselves. Capturing the check's pictures and
+        // pausing between them can take longer than the entire search.
+        #[cfg(feature = "check-app")]
+        if self.subject().is_some_and(|s| !s.hits().is_empty()) {
+            self.first_results.get_or_insert_with(Instant::now);
+            if !settled
+                && !self.reading()
+                && self
+                    .now
+                    .as_ref()
+                    .is_some_and(|n| n.state == State::Done && !n.media_pending)
+            {
+                self.finished_map.get_or_insert_with(Instant::now);
+            } else {
+                self.finished_map = None;
+            }
         }
         root.child(lines)
             .children(things)

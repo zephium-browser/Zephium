@@ -1,5 +1,5 @@
 use super::*;
-use zephium_core::search::SearchEngine::Google;
+use zephium_core::search::SearchEngine::{DuckDuckGo, Google};
 use zephium_search::{
     Access, HiddenPage, Kind, PageFailure, Reading, Request, ResultsPage, ResultsSource, Source,
 };
@@ -22,19 +22,43 @@ impl ResultsSource for Pages {
     fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
         let html = match url
             .query_pairs()
-            .find(|(k, _)| k == "udm")
+            .find(|(k, _)| k == "udm" || k == "ia")
             .map(|(_, v)| v.into_owned())
             .as_deref()
         {
+            Some("images") => {
+                let tiles = include_str!(
+                    "../../../../zephium-map/tests/fixtures/results/duckduckgo-pictures.html"
+                );
+                let tiles = tiles
+                    .trim()
+                    .trim_start_matches("<main>")
+                    .trim_end_matches("</main>");
+                let mut html = String::from("<main>");
+                for n in 0..6 {
+                    html.push_str(
+                        &tiles
+                            .replace("coast", &format!("coast{n}"))
+                            .replace("dune", &format!("dune{n}")),
+                    );
+                }
+                html.push_str("</main>");
+                html
+            }
+            Some("videos") => include_str!(
+                "../../../../zephium-map/tests/fixtures/results/duckduckgo-videos.html"
+            )
+            .to_owned(),
             Some("2") => {
                 include_str!("../../../../zephium-map/tests/fixtures/results/google-pictures.html")
+                    .to_owned()
             }
             Some("7") => {
                 include_str!("../../../../zephium-map/tests/fixtures/results/google-videos.html")
+                    .to_owned()
             }
-            _ => self.0,
-        }
-        .to_owned();
+            _ => self.0.to_owned(),
+        };
         Box::pin(async move {
             Ok(ResultsPage {
                 url,
@@ -65,8 +89,13 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
             ("lisbon", CITY, Some("en.wikipedia.org")),
         ] {
             let pages = Pages(html);
+            let engine = if words == "rust gpui" {
+                Google
+            } else {
+                DuckDuckGo
+            };
             let page = || HiddenPage {
-                engine: Google,
+                engine,
                 reader: &pages,
             };
             let mode = if words.starts_with("best") {
@@ -136,6 +165,7 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                 for url in layer.now.as_ref().unwrap().story.wants.clone() {
                     layer.receive_detail(url, Some(detail.clone()), cx);
                 }
+                layer.settle(cx);
                 let now = layer.now.as_ref().unwrap();
                 assert_eq!(
                     now.story.about.url.as_ref().and_then(|u| u.host_str()),
@@ -155,7 +185,34 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                         .iter()
                         .position(|a| a.topic == topic)
                         .unwrap();
-                    assert!(!layer.laid.map.arms[i].cells.is_empty());
+                    let arm = &layer.laid.map.arms[i];
+                    assert!(!arm.cells.is_empty());
+                    if topic == Topic::Pictures && engine == DuckDuckGo {
+                        assert!((4..=6).contains(&arm.cells.len()));
+                        for cell in 0..arm.cells.len() {
+                            let entry = layer.entry(i, cell).unwrap();
+                            assert!(entry
+                                .url
+                                .as_ref()
+                                .unwrap()
+                                .host_str()
+                                .unwrap()
+                                .ends_with(".example.org"));
+                            assert!(matches!(layer.entry_seen(entry), reads::Seen::Ready(_)));
+                        }
+                        assert!(!arm.bounds().overlaps(layer.laid.map.subject));
+                        assert!(!layer
+                            .laid
+                            .map
+                            .parts
+                            .iter()
+                            .any(|r| r.overlaps(arm.bounds())));
+                    }
+                    if topic == Topic::Pictures && site.is_none() {
+                        assert!(arm.head.origin.y > layer.laid.map.subject.end().y);
+                        assert_eq!(arm.head.end().x, layer.laid.map.subject.end().x);
+                        assert!(layer.has_page(Spot::Cell(i, 0)));
+                    }
                 }
                 let mut seen = HashSet::new();
                 if let reads::Seen::Ready(url) = layer.subject_seen() {
@@ -169,7 +226,11 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                         assert!(seen.insert(url));
                     }
                 }
-                assert_eq!(seen.len(), 2);
+                if engine == Google {
+                    assert_eq!(seen.len(), 2);
+                } else {
+                    assert!(seen.len() >= 5);
+                }
                 // No usable photographs on the next visit. The subject and
                 // the gallery must give up their space together.
                 let pictured = layer.laid.map.subject.size.y;
@@ -182,6 +243,14 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                 assert!(!layer.laid.arms.iter().any(|a| a.topic == Topic::Pictures));
                 if site.is_some() {
                     assert!(layer.laid.map.subject.size.y < pictured);
+                } else {
+                    let map = &layer.laid.map;
+                    assert!(map.subject.size.x < before.subject.size.x);
+                    assert!(map.arms[0].head.size.x > before.arms[0].head.size.x);
+                    assert_eq!(
+                        map.arms[0].head.origin.x,
+                        map.subject.end().x + zephium_canvas::model::search::GUTTER
+                    );
                 }
             }
         }

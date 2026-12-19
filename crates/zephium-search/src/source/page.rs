@@ -162,12 +162,28 @@ fn extract(page: ResultsPage, engine: SearchEngine, query: String) -> Result<Fir
     }
 }
 
+// The engine serves a thumbnail through an image proxy. Its query
+// names the public raster, distinct from the tile's landing page.
+fn thumbnail(engine: Option<SearchEngine>, source: Url) -> Option<Url> {
+    if engine != Some(SearchEngine::DuckDuckGo)
+        || source.host_str() != Some("external-content.duckduckgo.com")
+        || !matches!(source.path(), "/iu" | "/iu/")
+    {
+        return Some(source);
+    }
+    let (_, raw) = source.query_pairs().find(|(k, _)| k == "u")?;
+    let url = Url::parse(&raw).ok()?;
+    (zephium_map_driver::media::admitted(&source) && zephium_map_driver::media::admitted(&url))
+        .then_some(url)
+}
+
 fn collect(
     subject: &mut Subject,
     layer: FirstLayer,
     tab: Option<Kind>,
     mut publish: impl FnMut(&Subject),
 ) -> Result<()> {
+    let engine = subject.engine();
     let subject_name = subject.request.query.clone();
     let subject_videos = subject.request.accepts(Kind::Video);
     let videos_only = tab == Some(Kind::Video)
@@ -196,7 +212,20 @@ fn collect(
             return Ok(());
         }
         rank += 1;
-        let (published, text) = super::date::split(text);
+        let (mut published, text) = super::date::split(text);
+        let mut facts = Vec::new();
+        if kind == Kind::Video {
+            if let Some(duration) = brand.duration {
+                facts.push(Fact {
+                    name: "duration".into(),
+                    value: Value::Text(duration),
+                    unit: None,
+                    as_of: None,
+                    source: None,
+                });
+            }
+            published = brand.age.or(published);
+        }
         let item = Item {
             id: format!("{prefix}-{rank}"),
             site: Site {
@@ -218,7 +247,7 @@ fn collect(
             text,
             keep: Keep::Session,
             published,
-            facts: vec![],
+            facts,
             about: vec![],
         };
         if item.valid() {
@@ -305,8 +334,11 @@ fn collect(
         )?;
     }
     for image in layer.images {
+        let Some(url) = thumbnail(engine, image.source) else {
+            continue;
+        };
         let picture = Picture {
-            url: image.source,
+            url,
             width: None,
             height: None,
             shape: None,
@@ -350,5 +382,22 @@ impl Source for HiddenPage<'_> {
         subject.expected.clear();
         collect(&mut subject, layer, None, publish)?;
         Ok(subject)
+    }
+}
+
+#[test]
+fn nested_thumbnails_still_require_a_public_address() {
+    for address in [
+        "https://127.0.0.1/image",
+        "https://local.internal/image",
+        "https://user@example.org/image",
+        "https://example.org:8080/image",
+        "http://example.org/image",
+        "file:///image",
+        "/relative",
+    ] {
+        let mut wrapper = Url::parse("https://external-content.duckduckgo.com/iu/").unwrap();
+        wrapper.query_pairs_mut().append_pair("u", address);
+        assert!(thumbnail(Some(SearchEngine::DuckDuckGo), wrapper).is_none());
     }
 }

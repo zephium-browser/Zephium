@@ -340,6 +340,17 @@ impl SearchLayer {
         let mut ends = [0f32; 2];
         let engine = self.subject().is_some_and(|s| s.engine().is_some());
         let looking = now.looking() && !engine;
+        let needs = self.needs_height(cx);
+        let compact = self.query_only()
+            && !now.looking()
+            && !now.media_pending
+            && needs == 0.
+            && self.parts().next().is_none()
+            && !now
+                .story
+                .branch(Topic::Pictures)
+                .is_some_and(|b| b.entries.iter().any(|e| self.entry_seen(e) != Seen::None));
+        let column = search::column_width(compact, self.narrow);
         // Pictures stand under what there is to read, so they wait for it.
         let early = looking
             && mode != Mode::Pictures
@@ -423,7 +434,7 @@ impl SearchLayer {
                         .enumerate()
                         .map(|(i, e)| {
                             let bare = self.entry_seen(e) == Seen::None;
-                            height(topic, i == 0, bare, e, search::COLUMN, cx)
+                            height(topic, i == 0, bare, e, column, cx)
                         })
                         .collect(),
                 ),
@@ -448,8 +459,13 @@ impl SearchLayer {
             if grid {
                 ends = [ends[0].max(ends[1]) + tall; 2];
             } else if !self.narrow {
-                // It stays in the column it was given first.
-                arm.far = *sides.entry(topic).or_insert(arm.far);
+                // Fit the gallery after the other branches. Keep the second
+                // column free for videos while their tab is on its way.
+                arm.far = if topic == Topic::Pictures {
+                    ends[1] < ends[0] && (ends[1] > 0. || !now.media_pending)
+                } else {
+                    *sides.entry(topic).or_insert(arm.far)
+                };
                 ends[usize::from(arm.far)] += tall;
             }
             plans.push(arm);
@@ -495,8 +511,12 @@ impl SearchLayer {
         let idle: Handler = std::rc::Rc::new(|_, _| ());
         let subject = if self.query_only() {
             let step = zephium_ui::tokens::text::title();
-            let lines =
-                zephium_ui::parts::found::lines(&now.search.query, step, search::SUBJECT, 3, cx);
+            let width = if compact {
+                search::QUESTION
+            } else {
+                search::SUBJECT
+            };
+            let lines = zephium_ui::parts::found::lines(&now.search.query, step, width, 3, cx);
             f32::from(step.line) * lines as f32
         } else {
             self.subject_card(still, idle, Scale(1.), Hold::default(), true)
@@ -510,7 +530,8 @@ impl SearchLayer {
             } else {
                 subject
             },
-            needs: self.needs_height(cx),
+            compact,
+            needs,
             parts: self.parts().count(),
             part: PartRow::HEIGHT,
             arms: plans,

@@ -37,14 +37,31 @@ const escape = (value) => {
   }
   return out;
 };
-function words(root, limit) {
+function words(root, limit, video) {
   let out = "",
     node = root;
   for (let steps = 0; node && steps < 256 && out.length < limit; steps++) {
     const type = apply(kind, node, []);
-    if (type === 3) out += apply(substring, node, [0, limit - out.length]);
+    if (type === 3) {
+      const gap = video && out ? " " : "";
+      let text = apply(substring, node, [0, limit - out.length - gap.length]);
+      // Read the clock before joining adjacent spans. A title can start
+      // with another digit, or even a time of its own.
+      if (video) {
+        const clock = apply(test, /^\s*(\d{1,3}:(?:[0-5]\d:)?[0-5]\d)\s*$/, [text]);
+        const age = apply(test, /^\s*(\d{1,3} (?:seconds?|minutes?|hours?|days?|weeks?|months?|years?) ago)\s*$/i, [text]);
+        if (clock && !video.duration && !apply(test, /\S/, [out])) {
+          video.duration = clock[1];
+          text = "";
+        } else if (age) {
+          video.age = age[1];
+          text = "";
+        }
+      }
+      if (text) out += gap + text;
+    }
     if (
-      type === 1 &&
+      type === 1 && (!video || (node !== video.channel && node !== video.date)) &&
       !within(node, 'script,style,svg,noscript,[hidden],[aria-hidden="true"]')
     ) {
       const child = apply(first, node, []);
@@ -176,14 +193,29 @@ function results(engine) {
     const img = apply(item, media, [i]);
     if (!img) break;
     if (within(img, skip)) continue;
-    const tile = within(img, '.tile--img,[data-testid="image-result"],[data-lpage],[data-docid]');
-    const link = select(tile, '.tile--img__title a[href],a.tile--img__title,a[href^="http"]');
-    if (link && within(link, skip)) continue;
     const target = attribute(within(img, "a[href]"), "href");
+    const tile = within(img, '.tile--img,[data-testid="image-result"],[data-testid="image-tile"],[data-lpage],[data-docid]');
+    let link = select(tile, '.tile--img__title a[href],a.tile--img__title,[data-testid*="title"] a[href],a[data-testid*="title"][href]') ||
+      select(tile, 'a[href^="http"]');
+    // In an unlabelled grid the source can be beside the preview button.
+    // Never borrow a link from the next tile.
+    if (images && !target && !link && !tile) {
+      let box = img;
+      for (let depth = 0; depth < 4 && !link; depth++) {
+        box = apply(parent, box, []);
+        if (!box || apply(kind, box, []) !== 1 || within(box, "main,body") === box) break;
+        if (apply(item, apply(many, box, ["img"]), [1])) break;
+        const links = apply(many, box, ['a[href^="http"],a[href^="/l/?"]']);
+        if (apply(item, links, [1])) break;
+        link = apply(item, links, [0]);
+      }
+    }
+    if (link && within(link, skip)) continue;
     const href = attribute(tile, "data-lpage") || attribute(link, "href") || target;
-    if (href.length > 2048) continue;
-    let source = attribute(img, "data-iurl") || attribute(tile, "data-iurl") ||
-      attribute(img, "data-src") || apply(currentSrc, img, []) || attribute(img, "src");
+    if ((images && !href) || href.length > 2048) continue;
+    const shown = apply(currentSrc, img, []) || attribute(img, "src");
+    let source = apply(test, /^(?:https?:)?\/\//i, [shown]) ? shown :
+      attribute(img, "data-src") || attribute(img, "data-iurl") || attribute(tile, "data-iurl");
     // A grid may inline the thumbnail but link to the public original.
     if (images && engine === "google" && target.length <= 2048 &&
         apply(test, /^\/imgres\?/, [target]) && !apply(test, /^(?:https?:)?\/\//i, [source])) {
@@ -203,8 +235,8 @@ function results(engine) {
     if (images) kept++;
     count++;
   }
-  // Video tiles often have no heading link. Keep only the public target
-  // and its title, in the same shape as other results.
+  // Keep the title separate from the clock, channel and age even when
+  // the tile has no heading link.
   if (videos) {
     const links = apply(all, doc, [
       '.tile--vid a[href],.tile--video a[href],[data-testid*="video"] a[href],a[data-testid*="video"][href],#search a[href]:has(h3),#search a[href]:has([role="heading"]),#search a[href*="youtube.com/watch"],main a[href*="youtube.com/watch"],g-video a[href],[data-vid] a[href]',
@@ -214,11 +246,23 @@ function results(engine) {
       if (!link) break;
       if (within(link, skip)) continue;
       const href = attribute(link, "href");
-      const title = words(select(link, 'h3,[role="heading"],.tile__title') || link, 300) ||
+      const card = within(link, '.tile--vid,.tile--video,[data-testid="video-result"],g-video,[data-vid],.MjjYud') || link;
+      const heading = select(link, 'h3,[role="heading"],.tile__title,[data-testid*="title"]');
+      const channel = select(card, '.tile__channel,.tile__source,[data-testid*="channel"],[itemprop="author"]');
+      const date = select(card, 'time,.tile__date,[data-testid$="-age"],[data-testid*="date"]');
+      const facts = { duration: "", age: words(date, 64), channel, date };
+      const label = words(link, 300, facts);
+      const title = (heading && words(heading, 300, { duration: "", age: "", channel, date })) || label ||
         attribute(link, "aria-label") || attribute(select(link, "img"), "alt");
+      const duration = facts.duration || words(select(card, '.tile__duration,.tile__time,[data-testid*="duration"],[itemprop="duration"]'), 12);
+      const site = words(channel, 100);
       if (!href || href.length > 2048 || !title || title.length > 300 ||
           !apply(test, /^(?:(?:https?:)?\/\/|\/(?:url\?|l\/\?))/i, [href])) continue;
-      html += '<article><h2><a href="' + escape(href) + '">' + escape(title) + '</a></h2></article>';
+      html += '<article><h2><a href="' + escape(href) + '"' +
+        (duration ? ' data-result-duration="' + escape(duration) + '"' : '') +
+        (site ? ' data-result-site="' + escape(site) + '"' : '') +
+        (facts.age ? ' data-result-age="' + escape(facts.age) + '"' : '') +
+        '>' + escape(title) + '</a></h2></article>';
       kept++;
     }
   }

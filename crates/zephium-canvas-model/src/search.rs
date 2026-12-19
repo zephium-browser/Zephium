@@ -8,6 +8,7 @@
 use super::{Point, Rect};
 
 pub const SUBJECT: f32 = 368.;
+pub const QUESTION: f32 = 232.;
 pub const COLUMN: f32 = 340.;
 /// The room a cable has beside a column.
 pub const GUTTER: f32 = 60.;
@@ -94,6 +95,8 @@ pub struct SearchMap {
 pub struct SearchPlan {
     /// The height of the subject's card.
     pub subject: f32,
+    /// Only a question, with nothing beneath it. Share its spare width.
+    pub compact: bool,
     /// The height of what its results are chosen by, or nothing.
     pub needs: f32,
     /// How many parts it has, and the height of one.
@@ -232,10 +235,42 @@ pub fn arm_height(arm: &Arm) -> f32 {
     HEAD + UNDER + end + APART
 }
 
+pub fn column_width(compact: bool, narrow: bool) -> f32 {
+    let spare = if compact { SUBJECT - QUESTION } else { 0. };
+    COLUMN + spare / if narrow { 1. } else { 2. }
+}
+
 pub fn search_map(plan: &SearchPlan) -> SearchMap {
-    let subject = Rect::new(0., 0., SUBJECT, plan.subject);
-    let first = SUBJECT + GUTTER;
-    let second = first + COLUMN + GUTTER;
+    let width = if plan.compact { QUESTION } else { SUBJECT };
+    let column = column_width(plan.compact, plan.narrow);
+    let subject = Rect::new(0., 0., width, plan.subject);
+    let indent = 26.;
+    let needs =
+        (plan.needs > 0.).then(|| Rect::new(0., subject.end().y + CELL_GAP, width, plan.needs));
+    let above = needs.unwrap_or(subject).end().y;
+    let top = above + UNDER;
+    let across = if plan.parts > 3 { 2 } else { 1 };
+    let wide = (width - indent) / across as f32;
+    let parts: Vec<Rect> = (0..plan.parts)
+        .map(|i| {
+            let (x, y) = ((i % across) as f32, (i / across) as f32);
+            let gap = if across > 1 { CELL_GAP } else { 0. };
+            Rect::new(
+                indent + x * wide,
+                top + y * plan.part,
+                wide - gap,
+                plan.part,
+            )
+        })
+        .collect();
+    let stem = parts.last().map(|last| {
+        let x = indent / 2.;
+        (Point::new(x, above), Point::new(x, last.center().y))
+    });
+    // A compact gallery can also use the space beneath the subject.
+    let mut below = parts.last().map_or(above, |r| r.end().y) + APART;
+    let first = width + GUTTER;
+    let second = first + column + GUTTER;
     // Where every cable leaves the subject: level with the first heading.
     let level = HEAD / 2.;
     let rail = -RAIL;
@@ -246,14 +281,24 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
     let mut arms = Vec::with_capacity(plan.arms.len());
     for arm in &plan.arms {
         let wide = arm.wide && !plan.narrow;
+        let gallery = !plan.compact && !arm.wide && matches!(arm.body, Body::Mosaic { .. });
         let far = arm.far && !plan.narrow && !wide;
-        let y = if wide {
+        let under = gallery && below <= ends[usize::from(far)];
+        let y = if under {
+            below
+        } else if wide {
             ends[0].max(ends[1])
         } else {
             ends[usize::from(far)]
         };
-        let x = if far { second } else { first };
-        let width = if wide { COLUMN * 2. + GUTTER } else { COLUMN };
+        let x = if under {
+            SUBJECT - COLUMN
+        } else if far {
+            second
+        } else {
+            first
+        };
+        let width = if wide { column * 2. + GUTTER } else { column };
         let from = Point::new(x, y + HEAD + UNDER);
         let cells: Vec<Rect> = cells(&arm.body, width)
             .into_iter()
@@ -267,9 +312,12 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
             r
         });
         let at = y + level;
-        let trunk = SUBJECT + GUTTER / 2.;
-        let mut cable = vec![Point::new(SUBJECT, level)];
-        if far {
+        let trunk = subject.end().x + GUTTER / 2.;
+        let mut cable = vec![Point::new(subject.end().x, level)];
+        if under {
+            let stem_x = indent / 2.;
+            cable = vec![Point::new(stem_x, above), Point::new(stem_x, at)];
+        } else if far {
             let over = second - GUTTER / 2.;
             cable.extend([
                 Point::new(trunk, level),
@@ -287,35 +335,16 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
             more,
             cable,
         });
-        ends[usize::from(far)] = end + APART;
+        if under {
+            below = end + APART;
+        } else {
+            ends[usize::from(far)] = end + APART;
+        }
         if wide {
             ends = [end + APART; 2];
             pass = end + OFF;
         }
     }
-    let indent = 26.;
-    let needs =
-        (plan.needs > 0.).then(|| Rect::new(0., subject.end().y + CELL_GAP, SUBJECT, plan.needs));
-    let above = needs.unwrap_or(subject).end().y;
-    let top = above + UNDER;
-    let across = if plan.parts > 3 { 2 } else { 1 };
-    let wide = (SUBJECT - indent) / across as f32;
-    let parts: Vec<Rect> = (0..plan.parts)
-        .map(|i| {
-            let (x, y) = ((i % across) as f32, (i / across) as f32);
-            let gap = if across > 1 { CELL_GAP } else { 0. };
-            Rect::new(
-                indent + x * wide,
-                top + y * plan.part,
-                wide - gap,
-                plan.part,
-            )
-        })
-        .collect();
-    let stem = parts.last().map(|last| {
-        let x = indent / 2.;
-        (Point::new(x, above), Point::new(x, last.center().y))
-    });
     // Newest first along the row, each tied to the one that came after it.
     let row = -(RAIL + PAST_OVER + PAST.y);
     let step = PAST.x + PAST_GAP;

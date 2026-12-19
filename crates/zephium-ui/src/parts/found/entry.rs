@@ -74,6 +74,7 @@ pub enum ViewKind {
 #[derive(IntoElement)]
 pub struct View {
     pub kind: ViewKind,
+    pub length: SharedString,
     pub title: SharedString,
     pub words: SharedString,
     pub source: Source,
@@ -176,9 +177,13 @@ impl RenderOnce for View {
                     el.child(
                         div()
                             .flex_none()
+                            .relative()
                             .w(s.at(w))
                             .h(s.at(h))
-                            .child(pane(self.picture, radius::badge())),
+                            .child(pane(self.picture, radius::badge()))
+                            .when(!self.length.is_empty(), |el| {
+                                el.child(duration(self.length, s))
+                            }),
                     )
                 })
                 .child(
@@ -388,6 +393,13 @@ fn over_picture(words: SharedString, scale: Scale) -> Div {
         )
 }
 
+fn duration(length: SharedString, s: Scale) -> Div {
+    over_picture(length, s)
+        .absolute()
+        .right(s.of(space::s6()))
+        .bottom(s.of(space::s6()))
+}
+
 impl RenderOnce for Film {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
@@ -413,12 +425,7 @@ impl RenderOnce for Film {
                             })
                             .child(play(s))
                             .when(!self.length.is_empty(), |el| {
-                                el.child(
-                                    over_picture(self.length, s)
-                                        .absolute()
-                                        .right(s.of(space::s6()))
-                                        .bottom(s.of(space::s6())),
-                                )
+                                el.child(duration(self.length, s))
                             }),
                     )
                     .child(say(self.title, text::label(), 1, look.ink.primary, s).flex_none())
