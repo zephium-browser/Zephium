@@ -2,6 +2,20 @@ use super::*;
 use m::{After, Job, Update};
 
 impl Shell {
+    pub fn external(&mut self, target: zephium_host::launch::Target, cx: &mut Context<Self>) {
+        if self
+            .store
+            .send(
+                self.store.state.scope,
+                Job::External(target),
+                After::External,
+            )
+            .is_err()
+        {
+            self.notice("Couldn’t open this item. Try again.", cx);
+        }
+    }
+
     pub fn search_source(&self) -> Option<zephium_host::cards::WorkspaceSearch> {
         let (scope, rev) = self.store.scope();
         Some(self.pages.borrow().search()?.workspace(scope, rev))
@@ -248,7 +262,7 @@ impl Shell {
                     None
                 };
                 self.pages.borrow().bind_cards(state.bindings.clone());
-                product.state = *state;
+                product.settle(*state);
                 self.pages.borrow_mut().bind_positions(product);
                 if switched {
                     self.disconnect_workspace(window, cx);
@@ -295,6 +309,12 @@ impl Shell {
         };
         match after {
             After::Sent(..) => (),
+            After::External => {
+                if let Some(id) = card {
+                    self.touch(id);
+                    self.open_card(id, window, cx);
+                }
+            }
             After::Switch | After::Space | After::Workspace => {
                 self.frame_cards(window, cx);
                 self.restore_open(window, cx);

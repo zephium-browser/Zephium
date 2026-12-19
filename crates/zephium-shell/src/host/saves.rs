@@ -26,7 +26,7 @@ impl Job {
             self,
             Job::Draft(..)
                 | Job::Position(..)
-                | Job::Place(_)
+                | Job::Place(..)
                 | Job::Edit(
                     Intent::EditNote { .. }
                         | Intent::PageChanged { .. }
@@ -81,11 +81,20 @@ impl Job {
         )
     }
 
+    pub(super) fn place(&self) -> Option<u64> {
+        match self {
+            Job::Place(serial, _) => Some(*serial),
+            _ => None,
+        }
+    }
+
     fn replaces(&self, older: &Self) -> bool {
         match (self, older) {
             (Self::Draft(a, _), Self::Draft(b, _)) => a == b,
             (Self::Position(a, url, _), Self::Position(b, other, _)) => a == b && url == other,
-            (Self::Place(a), Self::Place(b)) => a.iter().map(|v| v.0).eq(b.iter().map(|v| v.0)),
+            (Self::Place(_, a), Self::Place(_, b)) => {
+                a.iter().map(|v| v.0).eq(b.iter().map(|v| v.0))
+            }
             (Self::Edit(a), Self::Edit(b)) => match (a, b) {
                 (Intent::EditNote { note: a, .. }, Intent::EditNote { note: b, .. }) => a == b,
                 (Intent::PageChanged { card: a, .. }, Intent::PageChanged { card: b, .. }) => {

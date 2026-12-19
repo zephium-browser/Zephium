@@ -19,6 +19,8 @@ pub mod places;
 pub mod search;
 mod side;
 mod status;
+#[cfg(test)]
+mod tests;
 mod view;
 
 use std::cell::RefCell;
@@ -1344,8 +1346,10 @@ impl Shell {
                     .iter()
                     .map(|(id, rect)| (CardId::from(*id), Bounds::from_rect(*rect)))
                     .collect();
-                self.enqueue(self.store.state.scope, m::Job::Place(moves), m::After::Sync);
-                cx.notify();
+                if let Err(error) = self.store.place(moves) {
+                    eprintln!("Workspace change refused ({error:?})");
+                }
+                self.sync(window, cx);
             }
             CanvasIntent::Connect { .. } => {}
             CanvasIntent::Open(id) => self.open_card((*id).into(), window, cx),

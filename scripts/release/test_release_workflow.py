@@ -187,5 +187,32 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
 
 
+class NativePackagingTests(unittest.TestCase):
+    def test_release_and_ci_build_the_shell(self):
+        import bundle
+        manifest = (ROOT / 'crates/zephium-shell/Cargo.toml').read_text()
+        exe = re.search(r'\[\[bin\]\]\nname = "([^"]+)"', manifest)[1]
+        self.assertEqual(exe, 'zephium-shell')
+        self.assertEqual(bundle.EXE, exe)
+        self.assertIn(f'!define EXE "{exe}.exe"', (ROOT / 'packaging/windows/browser.nsi').read_text())
+        self.assertIn(f'$install/{exe}.exe', job(WORKFLOW.read_text(), 'windows'))
+        for os_name in ['windows', 'macos']:
+            self.assertIn('scripts/release/bundle.py', job(WORKFLOW.read_text(), os_name))
+        ci = job((ROOT / '.github/workflows/ci.yml').read_text(), 'bundle')
+        self.assertLess(ci.index('scripts/release/bundle.py'), ci.index('scripts/release/smoke.py'))
+
+    def test_profile_identity_and_usage_keys(self):
+        import bundle
+        import plistlib
+        stable, dev = [plistlib.loads(bundle.info("2.0.1", d)) for d in [False, True]]
+        self.assertEqual(stable['CFBundleIdentifier'], 'app.zephium.two')
+        self.assertEqual(dev['CFBundleIdentifier'], 'app.zephium.two-dev')
+        self.assertNotIn('CFBundleURLTypes', dev)
+        self.assertEqual(stable['CFBundleShortVersionString'], '2.0.1')
+        self.assertEqual(stable['LSEnvironment']['MallocLargeCache'], '0')
+        for capability in ['Microphone', 'Camera', 'Location', 'LocalNetwork', 'DownloadsFolder']:
+            self.assertTrue(stable['NS' + capability + 'UsageDescription'])
+
+
 if __name__ == '__main__':
     unittest.main()
