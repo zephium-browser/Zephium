@@ -529,7 +529,7 @@ impl Pages for Host {
             self.sample(id);
         }
     }
-    fn bind_cards(&self, window: zephium_host::cards::runs::Window) {
+    fn bind_cards(&self, window: Arc<zephium_host::cards::runs::Window>) {
         self.core.bind_cards(window)
     }
     fn runs(&self) -> Option<zephium_host::cards::runs::Runs> {
@@ -537,9 +537,6 @@ impl Pages for Host {
             return None;
         }
         self.core.runs(self.search.clone())
-    }
-    fn product(&self) -> Option<zephium_host::product::ProductService> {
-        Some(self.core.product())
     }
     fn search_pictures(&self) -> Option<zephium_search::Pictures> {
         self.core.search_pictures()

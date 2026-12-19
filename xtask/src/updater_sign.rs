@@ -8,7 +8,13 @@ use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 
-const TARGET: &str = "windows-x86_64-nsis";
+fn target(path: &Path) -> &'static str {
+    if path.to_string_lossy().ends_with(".app.tar.gz") {
+        "darwin-aarch64-app"
+    } else {
+        "windows-x86_64-nsis"
+    }
+}
 
 pub(crate) fn check_release_assets(arguments: &[String]) -> Result<(), &'static str> {
     let [directory, tag, repository] = arguments else {
@@ -123,6 +129,14 @@ fn check_assets(
             .ok_or("updater signature is missing")?;
         let signature = minisign::SignatureBox::from_string(&decode(signature)?)
             .map_err(|_| "invalid updater signature")?;
+        if signature.trusted_comment().ok()
+            != Some(format!(
+                "zephium-updater-v1 version={version} target={}",
+                target(Path::new(asset))
+            ))
+        {
+            return Err("wrong updater release identity");
+        }
         minisign::verify(
             &public,
             &signature,
@@ -136,17 +150,15 @@ fn check_assets(
     Ok(())
 }
 
-pub(crate) fn run(arguments: &[String]) -> Result<(), &'static str> {
+pub(crate) fn run(arguments: &[String], mac: bool) -> Result<(), &'static str> {
     let [installer, version] = arguments else {
         return Err("usage: cargo xtask sign-windows-updater <installer.exe> <version>");
     };
     let installer = Path::new(installer);
-    if installer
-        .extension()
-        .and_then(|extension| extension.to_str())
-        != Some("exe")
+    if !installer.ends_with("Zephium.app.tar.gz") && mac
+        || !mac && installer.extension().is_none_or(|e| e != "exe")
     {
-        return Err("the Windows updater artifact must be an NSIS .exe");
+        return Err("wrong updater artifact type");
     }
     let config: serde_json::Value = serde_json::from_slice(
         &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../packaging/release.json"))
@@ -161,7 +173,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), &'static str> {
         .map_err(|_| "TAURI_SIGNING_PRIVATE_KEY is required")?;
     let password = std::env::var("TAURI_SIGNING_PRIVATE_KEY_PASSWORD").unwrap_or_default();
     let signature = sign(installer, version, &secret, password, public)?;
-    let output = installer.with_extension("exe.sig");
+    let output = installer.with_extension(if mac { "gz.sig" } else { "exe.sig" });
     let mut temporary =
         tempfile::NamedTempFile::new_in(installer.parent().ok_or("invalid artifact path")?)
             .map_err(|_| "cannot stage updater signature")?;
@@ -208,7 +220,10 @@ fn sign(
                 .or_else(|_| key.into_secret_key(Some(password)))
         })
         .map_err(|_| "cannot unlock updater signing key")?;
-    let comment = format!("zephium-updater-v1 version={version} target={TARGET}");
+    let comment = format!(
+        "zephium-updater-v1 version={version} target={}",
+        target(installer)
+    );
     let signature = minisign::sign(
         Some(&public),
         &secret,

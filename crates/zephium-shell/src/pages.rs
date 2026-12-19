@@ -90,16 +90,11 @@ pub struct DownloadProgress(pub zephium_core::downloads::DownloadResponse);
 impl gpui::EventEmitter<DownloadProgress> for crate::Shell {}
 
 pub trait Pages {
-    fn bind_cards(&self, _: runs::Window) {}
+    fn bind_cards(&self, _: std::sync::Arc<runs::Window>) {}
     fn bind_positions(&mut self, _: &crate::model::Product) {}
     fn save_positions(&mut self) {}
 
     fn runs(&self) -> Option<runs::Runs> {
-        None
-    }
-    /// What is stored for this profile, for what the window's own link does
-    /// not carry yet: suggestions to remember.
-    fn product(&self) -> Option<zephium_host::product::ProductService> {
         None
     }
     fn workflows(

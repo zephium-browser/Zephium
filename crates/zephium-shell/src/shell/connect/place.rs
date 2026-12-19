@@ -6,11 +6,9 @@ use zephium_host::product as records;
 /// What the places wait for.
 #[derive(Default)]
 pub(in crate::shell) struct Waiting {
-    /// Suggestions by the scope they were made in.
-    suggested: HashMap<p::ResourceId, p::Scope>,
-    asking: Option<Task<()>>,
     clock: Option<Task<()>>,
-    deciding: Option<Task<()>>,
+    /// Suggestions whose answer is being stored.
+    deciding: std::collections::HashSet<p::ResourceId>,
     /// The last task removed, to bring back.
     removed: Option<p::Task>,
     /// An agent's task whose run has not begun yet.
@@ -26,36 +24,12 @@ impl Shell {
         }));
     }
 
-    /// Reads again what agents would like to remember.
-    pub(in crate::shell) fn refresh_suggestions(&mut self, cx: &mut Context<Self>) {
-        let Some(service) = self.pages.borrow().product() else {
-            return;
-        };
-        let scope = self.store.scope().0;
-        self.connected.place.asking = Some(cx.spawn(async move |this, cx| {
-            let Ok(pending) = service.proposals_in_space(scope).await else {
-                return;
-            };
-            let _ = this.update(cx, |s, cx| {
-                if s.store.scope().0 != scope {
-                    return;
-                }
-                let place = &mut s.connected.place;
-                place.suggested = pending.iter().map(|p| (p.id, p.scope)).collect();
-                let rows: Vec<_> = pending.into_iter().map(|p| s.suggestion(p)).collect();
-                if rows != s.places.suggestions {
-                    s.set_suggestions(rows, cx)
-                }
-            });
-        }));
-    }
-
-    fn suggestion(&self, pending: records::Pending) -> Suggestion {
+    fn suggestion(&self, pending: &records::Pending) -> Suggestion {
         let state = &self.store.state;
-        match pending.proposal {
+        match &pending.proposal {
             records::Proposal::Learn(l) => Suggestion {
                 id: pending.id,
-                text: l.text.into(),
+                text: l.text.clone().into(),
                 from: self.origin(l.by, &l.source).into(),
                 holds: match l.applies {
                     p::AppliesTo::Profile => "everywhere".into(),
@@ -69,7 +43,7 @@ impl Shell {
             },
             records::Proposal::Check(check) => Suggestion {
                 id: pending.id,
-                text: state.tasks.get(&check.task).map_or_else(
+                text: state.attention.tasks.get(&check.task).map_or_else(
                     || "Tick off a task when its page says so".into(),
                     |(task, _)| format!("Tick off “{}” when its page says so", task.title).into(),
                 ),
@@ -84,14 +58,11 @@ impl Shell {
 
     fn workspace_name(&self, id: WorkspaceId) -> Option<String> {
         let state = &self.store.state;
-        if state.native.workspace == Some(id) {
-            return state
-                .snapshot
-                .canvas
-                .as_ref()
-                .map(|c| c.workspace.title().to_string());
+        if state.canvas.workspace.id == id {
+            return Some(state.canvas.workspace.title().to_owned());
         }
         state
+            .attention
             .tasks
             .values()
             .find_map(|(_, w)| w.as_ref().filter(|(w, _)| *w == id))
@@ -108,7 +79,7 @@ impl Shell {
                     .and_then(|url| media::site(&url))
                     .map(|site| format!("Read on {site}"))
             }
-            _ if source.trim().is_empty() || source == TOLD => None,
+            _ if source.trim().is_empty() || source == records::TOLD => None,
             _ => Some(source.to_owned()),
         };
         match by {
@@ -131,6 +102,7 @@ impl Shell {
             .map(|g| g.session.run)
             .collect();
         let tasks = state
+            .attention
             .tasks
             .iter()
             .rev()
@@ -165,9 +137,11 @@ impl Shell {
                     workspace: ws.as_ref().map(|(id, name)| (*id, name.clone().into())),
                     by: match t.context.owner {
                         p::Owner::Person | p::Owner::Agent => None,
-                        p::Owner::Workflow(w) => {
-                            state.workflows.get(&w).map(|w| w.command.clone().into())
-                        }
+                        p::Owner::Workflow(w) => state
+                            .attention
+                            .workflows
+                            .get(&w)
+                            .map(|w| w.command.clone().into()),
                         p::Owner::OutsideAgent(_) => Some("Outside agent".into()),
                     },
                     due: t.due,
@@ -186,10 +160,10 @@ impl Shell {
             .connected
             .grants
             .iter()
-            .filter(|g| g.session.scope.space == state.native.space)
+            .filter(|g| g.session.scope.space == state.canvas.scope.space)
             .filter_map(|g| {
                 let id = g.session.run;
-                let (t, _) = state.tasks.get(&id)?;
+                let (t, _) = state.attention.tasks.get(&id)?;
                 let mut may = vec!["Read this space".into()];
                 if g.pages {
                     may.push("Use browser pages".into())
@@ -198,6 +172,7 @@ impl Shell {
                     may.push("Change this space".into())
                 }
                 for w in state
+                    .attention
                     .workflows
                     .values()
                     .filter(|w| g.workflows.contains(&w.id))
@@ -214,19 +189,19 @@ impl Shell {
             })
             .collect();
         let space = state
-            .snapshot
+            .places
             .spaces
             .iter()
-            .find(|s| s.id == state.scope.space)
+            .find(|s| s.id == state.canvas.scope.space)
             .map_or_else(|| "this space".into(), |s| s.name.clone());
         let mut areas = vec![
             (p::AppliesTo::Profile, "About you".to_owned()),
             (
-                p::AppliesTo::Space(state.native.space),
+                p::AppliesTo::Space(state.canvas.scope.space),
                 format!("In {space}"),
             ),
         ];
-        if let Some(workspace) = state.native.workspace {
+        if let Some(workspace) = state.canvas.scope.workspace {
             let name = self.workspace_name(workspace);
             areas.push((
                 p::AppliesTo::Workspace(workspace),
@@ -238,6 +213,7 @@ impl Shell {
             .into_iter()
             .filter_map(|(area, label)| {
                 let facts: Vec<_> = state
+                    .attention
                     .facts
                     .iter()
                     .filter(|(_, (f, _))| f.applies == area)
@@ -264,6 +240,7 @@ impl Shell {
             })
             .collect();
         let list = state
+            .attention
             .workflows
             .iter()
             .map(|(&id, w)| flow::WorkflowItem {
@@ -279,12 +256,21 @@ impl Shell {
         self.set_workflows(list, cx);
         self.set_tasks(TasksView { tasks, outside }, cx);
         self.set_known(known, cx);
+        let suggestions = self
+            .store
+            .state
+            .attention
+            .suggestions
+            .values()
+            .map(|s| self.suggestion(s))
+            .collect();
+        self.set_suggestions(suggestions, cx);
     }
 
     /// A person's task, for what is stored about it. Runs are not theirs to
     /// change.
     fn own_task(&self, id: p::ResourceId) -> Option<p::Task> {
-        let (task, _) = self.store.state.tasks.get(&id)?;
+        let (task, _) = self.store.state.attention.tasks.get(&id)?;
         (!task.run).then(|| p::Task {
             review: false,
             ..task.clone()
@@ -292,11 +278,7 @@ impl Shell {
     }
 
     fn save_task(&self, task: p::Task) {
-        self.enqueue(
-            self.store.state.scope,
-            m::Job::Native(p::Intent::SaveTask(Box::new(task))),
-            m::After::Sync,
-        );
+        self.enqueue(m::Ask::Edit(p::Intent::SaveTask(Box::new(task))));
     }
 
     fn can_start(&self) -> bool {
@@ -319,11 +301,7 @@ impl Shell {
         self.connected.place.starting = None;
         if let Some(mut task) = self.own_task(id).filter(|_| began) {
             if task.repeat.is_some() {
-                self.enqueue(
-                    self.store.state.scope,
-                    m::Job::Native(p::Intent::Complete(id)),
-                    m::After::Sync,
-                );
+                self.enqueue(m::Ask::Edit(p::Intent::Complete(id)));
             } else {
                 task.state = p::TaskState::Cancelled;
                 self.save_task(task);
@@ -338,7 +316,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         use PlaceIntent::*;
-        let scope = self.store.state.scope;
         match i {
             Write { task: w, agent } => {
                 if *agent && w.due.is_none() && !w.later && self.can_start() {
@@ -388,11 +365,9 @@ impl Shell {
                 }
                 self.save_task(task);
             }
-            Complete(id) => self.enqueue(
-                scope,
-                m::Job::Native(p::Intent::Complete(*id)),
-                m::After::Sync,
-            ),
+            Complete(id) => {
+                self.enqueue(m::Ask::Edit(p::Intent::Complete(*id)));
+            }
             Reopen(id) => {
                 if let Some(mut task) = self.own_task(*id) {
                     task.state = p::TaskState::Ready;
@@ -429,35 +404,23 @@ impl Shell {
                 self.stay_in_place(cx);
             }
             Correct { fact: id, text } => {
-                if self.store.state.facts.contains_key(id) {
-                    self.enqueue(
-                        scope,
-                        m::Job::Native(p::Intent::Correct(*id, text.clone())),
-                        m::After::Sync,
-                    );
+                if self.store.state.attention.facts.contains_key(id) {
+                    self.enqueue(m::Ask::Edit(p::Intent::Correct(*id, text.clone())));
                 }
             }
             Forget(id) => {
-                if self.store.state.facts.contains_key(id) {
-                    self.enqueue(
-                        scope,
-                        m::Job::Native(p::Intent::Forget(*id)),
-                        m::After::Sync,
-                    );
+                if self.store.state.attention.facts.contains_key(id) {
+                    self.enqueue(m::Ask::Edit(p::Intent::Forget(*id)));
                 }
             }
-            Teach(words) => self.teach_fact(words.clone(), cx),
-            Decide { suggestion, keep } => self.decide(*suggestion, *keep, cx),
+            Teach(words) => self.teach_fact(words.clone()),
+            Decide { suggestion, keep } => self.decide(*suggestion, *keep),
             OpenTask(id) => {
-                let Some((task, workspace)) = self.store.state.tasks.get(id) else {
+                let Some((task, workspace)) = self.store.state.attention.tasks.get(id) else {
                     return;
                 };
                 if task.run && task.review {
-                    self.enqueue(
-                        scope,
-                        m::Job::Native(p::Intent::Reviewed(*id)),
-                        m::After::Sync,
-                    );
+                    self.enqueue(m::Ask::Edit(p::Intent::Reviewed(*id)));
                 }
                 if let Some((w, _)) = workspace
                     && Some(*w) != self.workspace()
@@ -471,14 +434,16 @@ impl Shell {
             OpenWorkspace(_) => {}
             CutAccess(id) => {
                 let state = &self.store.state;
-                let Some((t, _)) = state.tasks.get(id) else {
+                let Some((t, _)) = state.attention.tasks.get(id) else {
                     return;
                 };
                 let Some(grant) = self
                     .connected
                     .grants
                     .iter()
-                    .find(|g| g.session.run == t.id && g.session.scope.space == state.native.space)
+                    .find(|g| {
+                        g.session.run == t.id && g.session.scope.space == state.canvas.scope.space
+                    })
                     .cloned()
                 else {
                     return;
@@ -497,61 +462,30 @@ impl Shell {
 
     /// Keeps or refuses a suggestion. It stays where it is until that is
     /// stored.
-    fn decide(&mut self, id: p::ResourceId, keep: bool, cx: &mut Context<Self>) {
-        let place = &self.connected.place;
-        if place.deciding.is_some() {
+    fn decide(&mut self, suggestion: p::ResourceId, keep: bool) {
+        if !self.connected.place.deciding.insert(suggestion) {
             return;
         }
-        let (Some(scope), Some(service)) = (
-            place.suggested.get(&id).copied(),
-            self.pages.borrow().product(),
-        ) else {
-            return;
-        };
-        self.connected.place.deciding = Some(cx.spawn(async move |this, cx| {
-            let result = service.decide(scope, id, keep).await;
-            let _ = this.update(cx, |s, cx| {
-                s.connected.place.deciding = None;
-                if result.is_err() {
+        self.then(
+            m::Ask::Decide { suggestion, keep },
+            move |s, done, _, cx| {
+                s.connected.place.deciding.remove(&suggestion);
+                if done.is_none() {
                     s.notice("This suggestion could not be answered", cx);
                 }
-                s.refresh_suggestions(cx);
-            });
-        }));
+            },
+        );
     }
 
-    /// What a person says about themselves goes the way of a suggestion they
-    /// accepted at once, so it meets the same checks.
-    fn teach_fact(&mut self, text: String, cx: &mut Context<Self>) {
-        let Some(service) = self.pages.borrow().product() else {
-            return;
-        };
-        let scope = self.store.scope().0;
-        self.connected.place.deciding = Some(cx.spawn(async move |this, cx| {
-            let learning = records::Learning {
-                text,
-                source: TOLD.into(),
-                by: p::Owner::Person,
-                applies: p::AppliesTo::Profile,
-                links: vec![],
-            };
-            let kept = match service
-                .propose(scope, records::Proposal::Learn(learning))
-                .await
-            {
-                Ok(id) => service.decide(scope, id, true).await.map(|_| ()),
-                Err(error) => Err(error),
-            };
-            let _ = this.update(cx, |s, cx| {
-                s.connected.place.deciding = None;
-                if kept.is_err() {
-                    s.notice(
-                        "It can’t remember this. It never keeps passwords or keys.",
-                        cx,
-                    );
-                }
-            });
-        }));
+    fn teach_fact(&mut self, text: String) {
+        self.then(m::Ask::Remember(text), |s, done, _, cx| {
+            if done.is_none() {
+                s.notice(
+                    "It can’t remember this. It never keeps passwords or keys.",
+                    cx,
+                );
+            }
+        });
     }
 
     pub(super) fn open_task(&mut self, id: p::ResourceId, w: &mut Window, cx: &mut Context<Self>) {
@@ -559,10 +493,10 @@ impl Shell {
             self.go_back(w, cx)
         }
         let state = &self.store.state;
-        let Some((t, _)) = state.tasks.get(&id) else {
+        let Some((t, _)) = state.attention.tasks.get(&id) else {
             return;
         };
-        if t.context.workspace.is_some() && t.context.workspace != state.native.workspace {
+        if t.context.workspace.is_some() && t.context.workspace != state.canvas.scope.workspace {
             return;
         }
         if t.context.owner == p::Owner::Agent {
@@ -583,9 +517,9 @@ impl Shell {
                 .cards
                 .first()
                 .copied()
-                .filter(|id| state.bindings.cards.contains_key(id))
+                .filter(|id| state.canvas.bindings.cards.contains_key(id))
                 .or_else(|| {
-                    state.run_cards.iter().find_map(|(id, c)| {
+                    state.canvas.run_cards.iter().find_map(|(id, c)| {
                         (c.kind == p::CardKind::AgentSession(t.id)).then_some(*id)
                     })
                 })
@@ -596,9 +530,6 @@ impl Shell {
         }
     }
 }
-
-/// The source of what a person told it.
-const TOLD: &str = "You said it";
 
 pub(super) fn day_of(ms: i64) -> Option<p::Date> {
     let (y, m, d) = civil(ms.div_euclid(86_400_000));

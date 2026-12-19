@@ -185,9 +185,6 @@ impl Shell {
         places.written = None;
         places.to_agent = false;
         places.scroll = Default::default();
-        if panel == Some(Panel::Needs) || panel == Some(Panel::Knows) {
-            self.refresh_suggestions(cx);
-        }
         cx.notify();
     }
 

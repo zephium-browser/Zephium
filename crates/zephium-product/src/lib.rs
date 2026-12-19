@@ -13,7 +13,7 @@ pub mod workspace;
 use persistence::Cache;
 pub use records::*;
 use std::path::PathBuf;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 pub use zephium_core::product::*;
 use zephium_core::{profiles::ProfileKind, session::PersistedProfile};
 pub use zephium_store::CanvasEdit;
@@ -25,6 +25,7 @@ struct State {
     store: ProductStore,
     records: Cache,
     changes: broadcast::Sender<Operation>,
+    suggested: watch::Sender<u64>,
     day: Date,
     now: i64,
 }
@@ -32,6 +33,7 @@ struct State {
 impl State {
     fn transact<T>(&mut self, f: impl FnOnce(&mut Worker) -> Result<T, Error>) -> Result<T, Error> {
         let mut changes = vec![];
+        let mut suggested = false;
         let records = &mut self.records;
         let result = self.store.edit_with_records(|store| {
             let mut worker = Worker {
@@ -40,6 +42,7 @@ impl State {
                 day: self.day,
                 now: self.now,
                 changes: &mut changes,
+                suggested: &mut suggested,
             };
             let value = f(&mut worker)?;
             let rows = worker.records.save(&worker.store)?;
@@ -49,6 +52,9 @@ impl State {
         for change in changes {
             let _ = self.changes.send(change);
         }
+        if suggested {
+            self.suggested.send_modify(|n| *n = n.wrapping_add(1));
+        }
         Ok(value)
     }
 }
@@ -57,6 +63,8 @@ struct Worker<'a> {
     store: zephium_store::ProductEdit<'a>,
     records: &'a mut Cache,
     changes: &'a mut Vec<Operation>,
+    /// Whether what waits for the person's answer changed.
+    suggested: &'a mut bool,
     day: Date,
     now: i64,
 }
@@ -174,6 +182,7 @@ enum Request {
 pub struct ProductService {
     requests: mpsc::Sender<Request>,
     changes: broadcast::Sender<Operation>,
+    suggested: watch::Sender<u64>,
 }
 
 impl ProductService {
@@ -190,6 +199,8 @@ impl ProductService {
         let (requests, mut queue) = mpsc::channel(64);
         let (changes, _) = broadcast::channel(128);
         let events = changes.clone();
+        let suggested = watch::channel(0).0;
+        let asks = suggested.clone();
         let (started, ready) = oneshot::channel();
         std::thread::Builder::new()
             .name("zephium-product".into())
@@ -221,6 +232,7 @@ impl ProductService {
                     day,
                     now: 0,
                     changes: events,
+                    suggested: asks,
                 };
                 if started.send(Ok(())).is_err() {
                     return;
@@ -255,13 +267,23 @@ impl ProductService {
             })
             .map_err(|_| Error::Unavailable)?;
         ready.await.map_err(|_| Error::Unavailable)??;
-        Ok(Self { requests, changes })
+        Ok(Self {
+            requests,
+            changes,
+            suggested,
+        })
     }
 
     /// Subscribe before reading the snapshot. Discard revisions already drawn
     /// and re-read on Lagged or a revision gap.
     pub fn subscribe(&self) -> broadcast::Receiver<Operation> {
         self.changes.subscribe()
+    }
+
+    /// Moves whenever something is suggested or answered. Suggestions change
+    /// nothing in the profile, so they have no revision of their own.
+    pub fn suggestions(&self) -> watch::Receiver<u64> {
+        self.suggested.subscribe()
     }
 
     pub async fn read(&self, scope: Scope, query: Query) -> Result<View, Error> {

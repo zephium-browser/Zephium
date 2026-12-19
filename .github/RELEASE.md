@@ -1,6 +1,16 @@
 # Releasing Zephium
 
-Pushing a `v*` tag runs [`release.yml`](workflows/release.yml). It builds and
+For local packaging run `python3 scripts/release/bundle.py` on macOS or
+`python scripts/release/bundle.py` on Windows with NSIS installed. CI checks the
+built package with `scripts/release/smoke.py` on both hosts. The Windows check
+installs and removes per-user registrations on a disposable runner.
+
+The signing template lives in [packaging/signing.yml](../packaging/signing.yml).
+Provision a restricted, ephemeral Apple Silicon runner labelled
+`zephium-signing-macos-arm64` with the Developer ID Application identity
+available for noninteractive signing. Restrict its use to the protected release
+workflow. Activate the template as `.github/workflows/release.yml` when ready.
+Once enabled, pushing a `v*` tag runs the workflow. It builds and
 verifies macOS (Apple Silicon) and Windows (x64), then creates a **draft**
 GitHub release. Nothing is public until a maintainer publishes the draft.
 
@@ -13,8 +23,6 @@ secrets. The release gate fails with the names of any that are missing.
 
 | Secret | Value |
 | --- | --- |
-| `APPLE_CERTIFICATE` | Base64 of the Developer ID Application `.p12` (`base64 -i cert.p12`) |
-| `APPLE_CERTIFICATE_PASSWORD` | The `.p12` export password |
 | `APPLE_SIGNING_IDENTITY` | `Developer ID Application: <Name> (<TEAMID>)` |
 | `APPLE_TEAM_ID` | The 10-character team ID; the workflow checks the app is signed by it |
 | `APPLE_API_ISSUER` | App Store Connect API issuer ID (Users and Access → Integrations → Keys) |
@@ -27,17 +35,10 @@ The API key needs the Developer role to notarize.
 
 ### Updater key
 
-Generate the minisign key pair once and keep the private key and password in a
-password manager:
-
-```sh
-pnpm --dir desktop tauri signer generate -w ~/.tauri/zephium-updater.key
-```
-
-The public key (the `.pub` file contents) is embedded in
-`desktop/tauri.conf.json` at `plugins.updater.pubkey`. Installed copies trust
-only that key: losing the private key or changing the public key strands every
-existing install on its current version.
+Use the existing updater private key matching `plugins.updater.pubkey` in
+`packaging/release.json`. Keep the key and its password backed up securely.
+Installed copies trust only that key. Rotating it requires a transition signed
+by the previous key.
 
 ### Repository
 
@@ -77,19 +78,19 @@ existing install on its current version.
      assets/blocker-seed/v1/compile-report.json
    ```
 
-   The tests in `desktop/src/blocker_service.rs` pin the seed's revision, source
+   The tests in `crates/zephium-host/src/blocker_service.rs` pin the seed's revision, source
    bytes, manifest digest, rule counts (runtime `accepted_rules` on Windows,
    WebKit's on macOS) and the YouTube marker its quick fixes key on. Update them
    from the refreshed catalog and compile report, then verify the production
    loader and worker:
 
    ```sh
-   cargo test -p zephium-desktop --lib --locked blocker_service::tests
+   cargo test -p zephium-host --lib --locked blocker_service::tests
    ```
 
-2. **Bump the version** in `desktop/Cargo.toml` (`[package] version`, e.g.
-   `1.0.0-beta.1`). It is the only version source: `tauri.conf.json` has none.
-   Run `cargo check -p zephium-desktop` so `Cargo.lock` follows.
+2. **Bump the version** in `crates/zephium-shell/Cargo.toml` (`[package] version`, e.g.
+   `2.0.0-beta.1`). It is the only version source: `packaging/release.json` has none.
+   Run `cargo check -p zephium-shell` so `Cargo.lock` follows.
 3. **Run the release gate locally.** It is the same check the workflow runs
    first: strict engine-floor and advisory reviews, seed freshness, and
    outstanding vendor fixes.
@@ -102,8 +103,8 @@ existing install on its current version.
 5. **Tag and push** the merged commit:
 
    ```sh
-   git tag -a v1.0.0-beta.1 -m "Zephium 1.0.0-beta.1"
-   git push origin v1.0.0-beta.1
+   git tag -a v2.0.0-beta.1 -m "Zephium 2.0.0-beta.1"
+   git push origin v2.0.0-beta.1
    ```
 
 6. **Review the draft** once the workflow finishes. For a stable version,
@@ -120,7 +121,7 @@ then check out the immutable `github.sha`, even if the tag moves later. With the
 CLI, pass the tag ref explicitly:
 
 ```sh
-gh workflow run release.yml --ref v1.0.0-beta.1 -f tag=v1.0.0-beta.1
+gh workflow run release.yml --ref v2.0.0-beta.1 -f tag=v2.0.0-beta.1
 ```
 
 The [CLI defaults to the default branch](https://cli.github.com/manual/gh_workflow_run)
@@ -175,21 +176,21 @@ contract:
 | `latest.json` | Updater manifest (`darwin-aarch64[-app]`, `windows-x86_64[-nsis]`) |
 | `SHA256SUMS` | Digests of every other asset |
 
-Renaming does not invalidate an updater signature. Windows signatures bind the
-release version and `windows-x86_64-nsis` target as well as the final bytes;
-the updater rejects an unbound or mismatched signature.
+Renaming does not invalidate an updater signature. Signatures bind the
+release version, target (`windows-x86_64-nsis` or `darwin-aarch64-app`) and final bytes.
+The updater rejects an unbound or mismatched signature.
 
 ## What the workflow verifies
 
-- The tag is `v` + the `zephium-desktop` version, valid semver, and
-  `tauri.conf.json` carries no competing version.
+- The tag is `v` + the `zephium-shell` version, valid semver, and
+  `packaging/release.json` carries no competing version.
 - `cargo xtask check-release-engine-security` passes.
 - macOS: `codesign --verify --deep --strict`, the signing team is
   `APPLE_TEAM_ID`, Gatekeeper (`spctl`) accepts the app, the app and the DMG
   are notarized and stapled, the main executable's entitlements are exactly
-  camera and microphone, and no other Mach-O carries any.
+  camera, location and microphone, and no other Mach-O carries any.
 - Both updater signatures verify against the public key in
-  `desktop/tauri.conf.json`, and the asset set is exactly the one above.
+  `packaging/release.json`, and the asset set is exactly the one above.
 - Build provenance is attested for the DMG, the updater archive and the
   installer (`gh attestation verify <file> --repo zephium-browser/Zephium`).
 

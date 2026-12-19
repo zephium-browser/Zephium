@@ -3,6 +3,9 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The source of what a person said themselves.
+pub const TOLD: &str = "You said it";
+
 pub(super) fn safe(value: &str, max: usize) -> bool {
     bounded(value, max)
         && !zephium_agents::contains_recognized_secret(value)
@@ -37,7 +40,7 @@ pub struct Evidence {
     pub display: Option<String>,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Learning {
     pub text: String,
     pub source: String,
@@ -46,13 +49,13 @@ pub struct Learning {
     pub links: Vec<ResourceId>,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Proposal {
     Learn(Learning),
     Check(Check),
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Pending {
     pub id: ResourceId,
     pub scope: Scope,
@@ -306,6 +309,7 @@ impl Worker<'_> {
             }
         }
         let id = ResourceId::generate();
+        *self.suggested = true;
         self.records.proposals.insert(
             id,
             Pending {
@@ -332,6 +336,7 @@ impl Worker<'_> {
             .filter(|p| p.scope == scope)
             .ok_or(Error::Missing)?
             .clone();
+        *self.suggested = true;
         if !allow {
             self.records.proposals.remove(&id);
             return Ok(None);
@@ -687,6 +692,26 @@ impl ProductService {
                 .filter(|p| p.scope.profile == scope.profile && p.scope.space == scope.space)
                 .cloned()
                 .collect())
+        })
+        .await
+    }
+
+    /// Something a person says about themselves. It meets the checks a
+    /// suggestion meets, and needs no second answer.
+    pub async fn remember(&self, scope: Scope, text: String) -> Result<Operation, Error> {
+        self.on_worker(move |w| {
+            let id = w.propose(
+                scope,
+                Proposal::Learn(Learning {
+                    text,
+                    source: TOLD.into(),
+                    by: Owner::Person,
+                    applies: AppliesTo::Profile,
+                    links: vec![],
+                }),
+                None,
+            )?;
+            w.decide(scope, id, true)?.ok_or(Error::Unavailable)
         })
         .await
     }

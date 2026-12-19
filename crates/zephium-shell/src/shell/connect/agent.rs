@@ -546,7 +546,7 @@ impl Shell {
                 };
                 if let Some((id, status, label)) = mark {
                     a.marks.insert(id, (status, label.into()));
-                    if self.store.state.bindings.cards.contains_key(&id) {
+                    if self.store.state.canvas.bindings.cards.contains_key(&id) {
                         self.mark_run(id, Some((status, label.into())), cx)
                     }
                 }
@@ -765,7 +765,7 @@ impl Shell {
         if self.connected.agent.driver.is_some() {
             return;
         }
-        let Some((task, _)) = self.store.state.tasks.get(&id) else {
+        let Some((task, _)) = self.store.state.attention.tasks.get(&id) else {
             return;
         };
         let Some(key) = self.runs().and_then(|r| r.key(task.id).ok()) else {
@@ -826,11 +826,12 @@ impl Shell {
                 && let Some((&id, _)) = {
                     let p = &self.store;
                     p.state
+                        .attention
                         .tasks
                         .iter()
                         .filter(|(_, (t, _))| {
                             t.context.owner == p::Owner::Agent
-                                && t.context.workspace == p.state.native.workspace
+                                && t.context.workspace == p.state.canvas.scope.workspace
                                 && cards
                                     .values()
                                     .any(|c| c.kind == p::CardKind::AgentSession(t.id))
@@ -952,7 +953,7 @@ impl Shell {
         });
         self.ask_icons(missing);
         for (id, m) in &self.connected.agent.marks {
-            if self.store.state.bindings.cards.contains_key(id) {
+            if self.store.state.canvas.bindings.cards.contains_key(id) {
                 self.board.borrow_mut().runs.insert(*id, m.clone());
             }
         }
@@ -1025,7 +1026,7 @@ impl Shell {
         let agent = &self.connected.agent;
         let Some(card) = agent
             .answer
-            .filter(|id| self.store.state.bindings.cards.contains_key(id))
+            .filter(|id| self.store.state.canvas.bindings.cards.contains_key(id))
         else {
             return;
         };
@@ -1039,6 +1040,7 @@ impl Shell {
                 let card = self
                     .store
                     .state
+                    .canvas
                     .bindings
                     .cards
                     .contains_key(&s.card)
@@ -1174,11 +1176,10 @@ impl Shell {
                 if let Some(subject) = self.store.search_results(*id)
                     && let Ok(edit) = subject.keep(*id, &[(hit, None)])
                 {
-                    self.enqueue(
-                        self.store.state.scope,
-                        m::Job::Native(edit),
-                        m::After::Page(Origin::Card(*id), None),
-                    );
+                    let origin = Origin::Card(*id);
+                    self.then(m::Ask::Edit(edit), move |this, d, w, cx| {
+                        this.page_saved(origin, None, d, w, cx)
+                    });
                 }
                 return;
             }
@@ -1194,7 +1195,7 @@ impl Shell {
                 }
                 return;
             }
-            AnswerIntent::Tasks(card, block) => return self.make_tasks(*card, *block, cx),
+            AnswerIntent::Tasks(card, block) => return self.make_tasks(*card, *block),
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),
             AnswerIntent::Set { card, .. } | AnswerIntent::Rewrite(card) => *card,
         };
@@ -1202,7 +1203,7 @@ impl Shell {
             .connected
             .agent
             .answer
-            .filter(|id| self.store.state.bindings.cards.contains_key(id))
+            .filter(|id| self.store.state.canvas.bindings.cards.contains_key(id))
             != Some(card)
         {
             return;
@@ -1229,12 +1230,12 @@ impl Shell {
         self.send_adjustment(cx)
     }
     /// A plan's steps, saved as the person's own tasks in this workspace.
-    fn make_tasks(&mut self, card: CardId, block: u16, cx: &mut Context<Self>) {
+    fn make_tasks(&mut self, card: CardId, block: u16) {
         if self
             .connected
             .agent
             .answer
-            .filter(|id| self.store.state.bindings.cards.contains_key(id))
+            .filter(|id| self.store.state.canvas.bindings.cards.contains_key(id))
             != Some(card)
         {
             return;
@@ -1251,42 +1252,23 @@ impl Shell {
         else {
             return;
         };
-        let workspace = self.store.state.native.workspace;
-        let answer = self.connected.agent.answer;
-        let tasks: Vec<_> = items
-            .iter()
-            .take(16)
-            .map(|item| p::Task {
-                id: p::ResourceId::generate(),
-                title: item.text.chars().take(200).collect(),
-                notes: String::new(),
-                due: None,
-                due_time: None,
-                deadline: None,
-                repeat: None,
-                project: None,
-                state: p::TaskState::Ready,
-                run: false,
-                review: false,
-                context: p::TaskContext {
-                    owner: p::Owner::Person,
-                    workspace,
-                    cards: answer.into_iter().collect(),
-                    source: None,
-                    watch: None,
+        let remaining = std::rc::Rc::new(std::cell::Cell::new(items.len().min(16)));
+        for item in items.iter().take(16) {
+            let remaining = remaining.clone();
+            self.then(
+                m::Ask::AddTask {
+                    answer: card,
+                    title: item.text.chars().take(200).collect(),
                 },
-            })
-            .collect();
-        let count = tasks.len();
-        for task in tasks {
-            self.enqueue(
-                self.store.state.scope,
-                m::Job::Native(p::Intent::SaveTask(Box::new(task))),
-                m::After::Sync,
+                move |this, done, _, cx| {
+                    if done.is_some() {
+                        remaining.set(remaining.get() - 1);
+                        if remaining.get() == 0 {
+                            this.notice("Added to Tasks", cx)
+                        }
+                    }
+                },
             );
-        }
-        if count > 0 {
-            self.notice("Added to Tasks", cx)
         }
     }
     fn send_adjustment(&mut self, cx: &mut Context<Self>) {

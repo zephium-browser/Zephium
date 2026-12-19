@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::Title;
 use crate::pages::{runs, workflows as wf, DownloadProgress};
 use answer::{AnswerIntent, Now, RunIntent, RunView};
 use flow::{FlowIntent, RunState};
@@ -71,7 +72,6 @@ impl Shell {
         );
         self.project_work(window, cx);
         self.read_clock(cx);
-        self.refresh_suggestions(cx);
         self.connected.timer = Some(cx.spawn_in(window, async move |this, cx| {
             let mut clock = wf::Clock::default();
             loop {
@@ -86,7 +86,6 @@ impl Shell {
                 if this
                     .update_in(cx, |s, w, cx| {
                         s.set_today(date, cx);
-                        s.refresh_suggestions(cx);
                         if !w.is_visible()
                             || !w.is_window_active()
                             || s.running.is_some()
@@ -100,6 +99,7 @@ impl Shell {
                         let product = &s.store;
                         if let Some((&id, _)) = product
                             .state
+                            .attention
                             .workflows
                             .iter()
                             .find(|(_, flow)| clock.due(flow, date, minute))
@@ -144,9 +144,10 @@ impl Shell {
             && {
                 let p = &self.store;
                 p.state
+                    .attention
                     .tasks
                     .get(&id)
-                    .is_some_and(|(t, _)| t.context.workspace == p.state.native.workspace)
+                    .is_some_and(|(t, _)| t.context.workspace == p.state.canvas.scope.workspace)
             }
         {
             self.connected.open_task = None;

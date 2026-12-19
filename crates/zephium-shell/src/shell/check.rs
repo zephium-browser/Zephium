@@ -504,8 +504,7 @@ impl<H: Capture> Check<'_, H> {
         ensure!(
             self.wait("address card", |s| {
                 s.cards().iter().any(|c| {
-                    c.origin == Origin::Field
-                        && matches!(s.store.content(c.kind),Some(Content::Page{url:u}) if u==url)
+                    c.origin == Origin::Field && s.store.address(c.id).is_some_and(|u| u == url)
                 })
             })
             .await?
@@ -515,9 +514,7 @@ impl<H: Capture> Check<'_, H> {
             .read_with(self.cx, |s, _| {
                 s.cards()
                     .iter()
-                    .find(
-                        |c| matches!(s.store.content(c.kind),Some(Content::Page{url:u}) if u==url),
-                    )
+                    .find(|c| s.store.address(c.id).is_some_and(|u| u == url))
                     .map(|c| c.id)
             })?
             .context("missing card")?;
@@ -576,12 +573,7 @@ impl<H: Capture> Check<'_, H> {
                 .filter(|c| c.origin == Origin::Card(page))
                 .count()
                 == 2
-                && s.store
-                    .state
-                    .snapshot
-                    .canvas
-                    .as_ref()
-                    .is_some_and(|c| c.groups.len() == 1)
+                && s.store.state.canvas.groups.len() == 1
         })
         .await?;
         self.picture("05-group", None).await?;
@@ -605,7 +597,13 @@ impl<H: Capture> Check<'_, H> {
         let note = |s: &Shell, text: &str| {
             s.cards()
                 .iter()
-                .find(|c| matches!(s.store.content(c.kind),Some(Content::Note{text:t}) if t==text))
+                .find(|c| {
+                    s.board
+                        .borrow()
+                        .faces
+                        .get(&c.id)
+                        .is_some_and(|f| f.body.as_deref() == Some(text))
+                })
                 .map(|c| c.id)
         };
         ensure!(
@@ -697,9 +695,8 @@ impl<H: Capture> Check<'_, H> {
         }
         self.update(Shell::create_workspace)?;
         self.wait("new workspace", |s| {
-            s.store.state.snapshot.canvas.as_ref().is_some_and(|c| {
-                c.workspace.id != today && c.workspace.day.is_none() && c.cards.is_empty()
-            })
+            let c = &s.store.state.canvas;
+            c.workspace.id != today && c.workspace.day.is_none() && c.cards.is_empty()
         })
         .await?;
         self.picture("09-new-workspace", None).await?;
@@ -709,12 +706,7 @@ impl<H: Capture> Check<'_, H> {
         })?;
         self.wait("Today", |s| {
             s.workspace() == Some(today)
-                && s.store
-                    .state
-                    .snapshot
-                    .canvas
-                    .as_ref()
-                    .is_some_and(|c| c.workspace.day.is_some())
+                && s.store.state.canvas.workspace.day.is_some()
                 && !cards.is_empty()
                 && cards.iter().all(|id| s.card(*id).is_some())
         })

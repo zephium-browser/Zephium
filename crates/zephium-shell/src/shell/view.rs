@@ -18,7 +18,7 @@ use super::board::TOP;
 use super::field::card_icon;
 use super::side::{drag_area, keys};
 use super::{Chrome, Command, Place, Shell, SIDEBAR};
-use crate::model::CardKind;
+use crate::model::{CardKind, Title};
 
 /// Below this width the sidebar steps aside for the canvas.
 const NARROW: f32 = 880.;
@@ -260,7 +260,7 @@ impl Render for Shell {
                     )
                 },
             )
-            .when_some(self.store.saves().warning(), |el, message| {
+            .when_some(self.store.state.pending.warning, |el, message| {
                 el.child(
                     div()
                         .absolute()
@@ -329,11 +329,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &GroupSelected, _, cx| {
                 let selection = &this.canvas.read(cx).selection.ids;
                 if this.place == Place::Canvas && selection.len() > 1 {
-                    this.enqueue(
-                        this.store.state.scope,
-                        crate::model::Job::Group(this.canvas_selection(cx)),
-                        crate::model::After::Sync,
-                    );
+                    this.group(this.canvas_selection(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &Undo, w, cx| this.undo(w, cx)))
@@ -582,11 +578,7 @@ impl Shell {
             entries.push(
                 Entry::action("Group", |this, _, cx| {
                     let selection: Vec<_> = this.canvas_selection(cx);
-                    this.enqueue(
-                        this.store.state.scope,
-                        crate::model::Job::Group(selection),
-                        crate::model::After::Sync,
-                    );
+                    this.group(selection);
                 })
                 .icon(IconName::Cards)
                 .keys(keys("G")),
@@ -621,15 +613,7 @@ impl Shell {
         let look = self.look;
         let p = look.palette;
         let lead = if self.chrome == Chrome::Mac { 80. } else { 10. };
-        let title: SharedString = self
-            .store
-            .state
-            .snapshot
-            .canvas
-            .as_ref()
-            .map(|c| c.workspace.title().to_owned())
-            .unwrap_or_default()
-            .into();
+        let title: SharedString = self.store.state.canvas.workspace.title().to_owned().into();
         // It ends before the field begins, however long the name.
         let field = self.field_width(self.size.0);
         let room = ((self.size.0 - field) / 2. - 16. - lead - 12.).max(96.);
@@ -709,7 +693,7 @@ impl Shell {
             let face = board.faces.get(id);
             let title = face.map(|f| f.title.clone()).unwrap_or_default();
             let picture = board.media.picture(*id);
-            let kind = self.card(*id).map(|c| c.kind);
+            let kind = self.card(*id).map(|c| &c.kind);
             let icon = face
                 .and_then(|f| board.icon(*id, f.site.as_deref()))
                 .map(Glyph::Image)

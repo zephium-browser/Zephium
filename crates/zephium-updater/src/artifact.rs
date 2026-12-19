@@ -68,6 +68,19 @@ impl Artifact {
         Ok(bytes)
     }
 
+    pub(super) fn bound_to(&self, version: &semver::Version, target: &str) -> bool {
+        self.signature.trusted_comment()
+            == format!("zephium-updater-v1 version={version} target={target}")
+    }
+
+    pub(super) fn verified_file(&mut self) -> Result<&mut File, String> {
+        let size = self.file_size()?;
+        self.file.rewind().map_err(|_| "cannot read update")?;
+        verify_staged(&mut self.file, size, &self.key, &self.signature)?;
+        self.file.rewind().map_err(|_| "cannot read update")?;
+        Ok(&mut self.file)
+    }
+
     fn file_size(&self) -> Result<u64, String> {
         let size = self
             .file
@@ -310,6 +323,7 @@ mod tests {
     #[test]
     fn installation_rejects_changed_previously_verified_bytes() {
         let mut artifact = fixture();
+        assert!(!artifact.bound_to(&semver::Version::new(2, 0, 1), "darwin-aarch64-app"));
         assert_eq!(artifact.verified_bytes().unwrap(), b"test");
         artifact.file.seek(SeekFrom::Start(0)).unwrap();
         artifact.file.write_all(b"evil").unwrap();

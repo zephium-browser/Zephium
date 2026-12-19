@@ -241,7 +241,7 @@ mod tests {
         assert!(directory(&link, true).is_err());
         assert_eq!(
             choose_address(Path::new(&"x".repeat(105)), Identity::DEV, 42),
-            Path::new("/tmp/zephium-42/app.zephium.dev.sock")
+            Path::new("/tmp/zephium-42/app.zephium.two-dev.sock")
         );
     }
     #[test]

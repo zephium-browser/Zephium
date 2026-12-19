@@ -1,5 +1,4 @@
 normal zephium-shell zephium-engine 6a
-normal zephium-native zephium-engine 6a
 normal zephium-engine zephium-agentic 6b
 normal zephium-shell zephium-search 6e
 normal zephium-shell gpui-base 9
