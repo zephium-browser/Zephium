@@ -59,9 +59,9 @@
   let width = $state(0);
   let height = $state(0);
   let now = $state(new Date());
-  let due = $state({ today: 0, overdue: 0 });
+  let due = $state<{ today: number; overdue: number } | null>(null);
   let blocked = $state<number | null>(null);
-  let focusedBefore = $state(0);
+  let focusedBefore = $state<number | null>(null);
 
   let incognito = $derived(tabs.profile()?.kind === "incognito");
   const account = accountFoot({ private: () => incognito });
@@ -121,11 +121,17 @@
   const number = new Intl.NumberFormat();
   let running = $derived(focus.session());
   let focusMinutes = $derived(
-    (focusedBefore + (running === null ? 0 : focus.focusedSeconds(running, now.getTime()))) / 60,
+    focusedBefore === null && running === null
+      ? null
+      : ((focusedBefore ?? 0) +
+          (running === null ? 0 : focus.focusedSeconds(running, now.getTime()))) /
+          60,
   );
   let focusGoalMinutes = $derived(Number(preferences.value("focus.goal")) || 120);
   let focusShare = $derived(
-    focusGoalMinutes > 0 ? Math.min(1, Math.max(0, focusMinutes / focusGoalMinutes)) : 0,
+    focusMinutes !== null && focusGoalMinutes > 0
+      ? Math.min(1, Math.max(0, focusMinutes / focusGoalMinutes))
+      : 0,
   );
 
   // Private windows show no figures. Each requested figure closes up beside
@@ -139,6 +145,16 @@
           ...(showDue ? ["due"] : []),
         ],
   );
+
+  // Minute refreshes may keep today's values on screen, but never across
+  // a profile switch or a change of local date.
+  $effect.pre(() => {
+    void profile;
+    void today;
+    blocked = null;
+    focusedBefore = null;
+    due = null;
+  });
 
   // Read when the page opens and with the minute's redraw while it shows, so
   // it keeps up with browsing in other tabs without a timer of its own.
@@ -166,7 +182,7 @@
     const day = localDay(now);
     void running?.rounds;
     if (!owner || incognito || !showFocus) {
-      focusedBefore = 0;
+      focusedBefore = null;
       return;
     }
     let live = true;
@@ -279,26 +295,27 @@
     const owner = profile;
     const day = today;
     if (!owner || !showDue) {
-      due = { today: 0, overdue: 0 };
+      due = null;
       return;
     }
-    let live = true;
+    let latest: number | null = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const read = () =>
+    const read = (request: number) =>
       void taskCounts(owner, day).then(
         (counts) => {
-          if (live && counts) due = { today: counts.today, overdue: counts.overdue };
+          if (request === latest && counts) due = { today: counts.today, overdue: counts.overdue };
         },
         () => {},
       );
-    read();
+    read(latest);
     const listening = events.resourceChanged.listen(({ payload }) => {
-      if (payload.profile !== owner || payload.kind !== "task") return;
+      if (latest === null || payload.profile !== owner || payload.kind !== "task") return;
       clearTimeout(timer);
-      timer = setTimeout(read, 250);
+      const request = ++latest;
+      timer = setTimeout(() => read(request), 250);
     });
     return () => {
-      live = false;
+      latest = null;
       clearTimeout(timer);
       void listening.then((stop) => stop());
     };
@@ -510,30 +527,36 @@
           <div class="figure">
             <Icon icon={Shield01Icon} size={14} /><span class="name"
               >{m.ntp_trackers_blocked()}</span
-            ><span class="value">{number.format(blocked ?? 0)}</span>
+            ><span class="value">{blocked === null ? "—" : number.format(blocked)}</span>
           </div>
         {:else if figure === "focus"}
           <button type="button" class="figure" onclick={ontime}>
             <Icon icon={Clock01Icon} size={14} /><span class="name">{m.ntp_focused()}</span><span
-              class="value">{focusSpan(focusMinutes)}</span
-            ><span
-              class="meter"
-              role="meter"
-              aria-label={m.ntp_focus_goal({ goal: focusSpan(focusGoalMinutes) })}
-              aria-valuemin={0}
-              aria-valuemax={focusGoalMinutes}
-              aria-valuenow={Math.min(focusMinutes, focusGoalMinutes)}
-              ><span class="fill" style:transform={`scaleX(${focusShare})`}></span></span
+              class="value">{focusMinutes === null ? "—" : focusSpan(focusMinutes)}</span
             >
+            {#if focusMinutes !== null}
+              <span
+                class="meter"
+                role="meter"
+                aria-label={m.ntp_focus_goal({ goal: focusSpan(focusGoalMinutes) })}
+                aria-valuemin={0}
+                aria-valuemax={focusGoalMinutes}
+                aria-valuenow={Math.min(focusMinutes, focusGoalMinutes)}
+                ><span class="fill" style:transform={`scaleX(${focusShare})`}></span></span
+              >
+            {/if}
           </button>
         {:else}
           <button type="button" class="figure" onclick={ontasks}>
             <Icon icon={CheckListIcon} size={14} /><span class="name">{m.ntp_due_today()}</span
-            ><span class="value">{due.today}</span><span class="foot" class:late={due.overdue > 0}
-              >{due.overdue > 0
-                ? m.ntp_overdue({ count: due.overdue })
-                : m.ntp_nothing_overdue()}</span
-            >
+            ><span class="value">{due?.today ?? "—"}</span>
+            {#if due}
+              <span class="foot" class:late={due.overdue > 0}
+                >{due.overdue > 0
+                  ? m.ntp_overdue({ count: due.overdue })
+                  : m.ntp_nothing_overdue()}</span
+              >
+            {/if}
           </button>
         {/if}
       {/each}
