@@ -13,6 +13,7 @@ pub(crate) struct WorkProductState {
 #[cfg(feature = "work-product")]
 impl WorkProductState {
     pub(crate) fn retire_profile(&self, profile: ProfileId) -> std::io::Result<()> {
+        zephium_app::work_personal::skills::retire_profile(profile);
         self.providers.activity.retire_profile(profile)
     }
 
