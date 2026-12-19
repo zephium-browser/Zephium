@@ -1,7 +1,11 @@
 <script lang="ts">
-  import { commands, type ResourceSummary } from "$shared/ipc/bindings";
+  import { tick, untrack } from "svelte";
+  import { MediaLibrary } from "$domain/resources";
+  import { commands } from "$shared/ipc/bindings";
   import { events } from "$shared/ipc/native-events";
+  import { isComposing } from "$shared/lib/keyboard";
   import Button from "$shared/ui/Button";
+  import Field from "$shared/ui/Field";
   import Icon from "$shared/ui/Icon";
   import { File01Icon, Image01Icon, Pdf01Icon, Upload01Icon } from "../lib/icons";
   import * as m from "$shared/i18n/messages";
@@ -24,53 +28,35 @@
     onattach: (ids: string[]) => void;
   } = $props();
   const IMAGES = /\.(png|jpe?g|gif|webp|avif|heic|heif|svg|bmp|tiff?)$/iu;
-  // The newest page of the library; media is minted only by Rust.
-  let library = $state.raw<ResourceSummary[]>([]);
-  let reads = 0;
   let lifetime = 0;
-  async function reload(owner: string) {
-    const read = ++reads;
-    try {
-      const reply = await commands.resourceCall(owner, {
-        kind: "list",
-        query: {
-          kind: "media",
-          completed: null,
-          search: "",
-          trashed: false,
-          after: null,
-          limit: 100,
-        },
-      });
-      if (read === reads && reply.profile === owner && reply.response.kind === "page")
-        library = reply.response.items;
-    } catch {
-      // The list stays as it was; an import still attaches directly.
-    }
-  }
+  const library = $derived.by(() => {
+    void kind;
+    scope?.();
+    return new MediaLibrary(profile);
+  });
   const extension = (title: string) =>
     title.match(/\.([a-z0-9]{1,5})$/iu)?.[1]?.toUpperCase() ?? "";
-  const items = $derived(library.filter((item) => IMAGES.test(item.title) === (kind === "image")));
+  const items = $derived(
+    library.items.filter((item) => IMAGES.test(item.title) === (kind === "image")),
+  );
+  const showList = $derived(items.length > 0 || !!library.next || !!library.failure);
   let selected = $state<string[]>([]);
   let importing = $state(false);
   let failure = $state<string | null>(null);
   $effect(() => {
-    void kind;
-    scope?.();
-    const owner = profile;
+    const list = library;
     const current = lifetime;
-    library = [];
     selected = [];
     failure = null;
     importing = false;
-    void reload(owner);
+    untrack(() => void list.reload());
     const stop = events.resourceChanged.listen(({ payload }) => {
-      if (current === lifetime && payload.profile === owner && payload.kind === "media")
-        void reload(owner);
+      if (current === lifetime && payload.profile === list.profile && payload.kind === "media")
+        void list.reload();
     });
     return () => {
       lifetime++;
-      reads++;
+      list.dispose();
       void stop.then((unlisten) => unlisten());
     };
   });
@@ -79,6 +65,28 @@
   );
   function toggle(id: string) {
     selected = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
+  }
+  let picker: HTMLElement;
+  async function loadPage(event: MouseEvent) {
+    const source = library;
+    const query = source.query;
+    const refresh = source.failure === "refresh";
+    const start = refresh ? 0 : items.length;
+    const trigger = event.currentTarget;
+    await (refresh ? source.reload() : source.more());
+    // A keyboard user loses their place when the pager disappears or moves below new rows.
+    if (event.detail !== 0) return;
+    await tick();
+    if (!picker?.isConnected || library !== source || source.query !== query || source.loading)
+      return;
+    if (document.activeElement !== trigger && document.activeElement !== document.body) return;
+    const controls = picker.querySelectorAll<HTMLInputElement | HTMLButtonElement>(
+      "li input, button",
+    );
+    Array.from(controls)
+      .slice(start)
+      .find((control) => !control.disabled)
+      ?.focus();
   }
   async function importFile() {
     if (pending || importing) return;
@@ -98,7 +106,7 @@
       }
       const outcome = result.data;
       if (outcome.kind === "imported") {
-        await reload(owner);
+        await library.reload();
         if (active()) onattach([outcome.record.id]);
       } else if (outcome.kind === "refused") {
         failure =
@@ -115,11 +123,28 @@
 </script>
 
 <section
+  bind:this={picker}
   class="picker"
   aria-label={kind === "image" ? m.work_env_images() : m.work_env_documents()}
-  aria-busy={pending || importing}
+  aria-busy={pending || importing || library.loading}
 >
-  {#if items.length}
+  <Field
+    type="search"
+    label={m.resource_search()}
+    labelHidden
+    placeholder={m.resource_search()}
+    maxlength={128}
+    disabled={pending || importing}
+    value={library.query}
+    oninput={(event) => {
+      selected = [];
+      void library.search(event.currentTarget.value);
+    }}
+    onkeydown={(event) => {
+      if (event.key === "Enter" && !isComposing(event)) event.preventDefault();
+    }}
+  />
+  {#if showList}
     <ul>
       {#each items as item (item.id)}
         <li>
@@ -152,10 +177,32 @@
           </label>
         </li>
       {/each}
+      {#if library.failure}
+        <li class="more">
+          <p role="alert">{m.resource_load_failed()}</p>
+          <Button size="compact" disabled={pending || importing} onclick={loadPage}>
+            {m.panel_retry()}
+          </Button>
+        </li>
+      {:else if library.next}
+        <li class="more">
+          {#if library.full}
+            <span role="status">{m.resource_refine_search()}</span>
+          {:else}
+            <Button
+              size="compact"
+              variant="ghost"
+              pending={library.loading}
+              disabled={pending || importing}
+              onclick={loadPage}>{m.resource_more()}</Button
+            >
+          {/if}
+        </li>
+      {/if}
     </ul>
   {/if}
   {#if failure}<p role="alert">{failure}</p>{/if}
-  {#if items.length}
+  {#if showList}
     <footer>
       <Button
         size="compact"
@@ -165,16 +212,26 @@
         ><Icon icon={Upload01Icon} size={13} />{importing
           ? m.work_media_importing()
           : m.work_media_import()}</Button
-      ><Button
-        size="compact"
-        variant="primary"
-        disabled={pending || importing || eligible.length === 0}
-        onclick={() => onattach([...eligible])}
-        >{m.work_media_add({ count: eligible.length })}</Button
       >
+      {#if items.length}
+        <Button
+          size="compact"
+          variant="primary"
+          disabled={pending || importing || eligible.length === 0}
+          onclick={() => onattach([...eligible])}
+          >{m.work_media_add({ count: eligible.length })}</Button
+        >
+      {/if}
     </footer>
   {:else}
-    <PickZone icon={kind === "image" ? Image01Icon : File01Icon} text={m.work_media_none()}>
+    <PickZone
+      icon={kind === "image" ? Image01Icon : File01Icon}
+      text={library.loading
+        ? m.surface_loading()
+        : library.query || library.items.length
+          ? m.panel_no_results()
+          : m.work_media_none()}
+    >
       {#snippet action()}<Button
           size="compact"
           disabled={pending || importing}
@@ -206,6 +263,15 @@
     padding: 0;
     overflow: auto;
     list-style: none;
+  }
+
+  .more {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    color: var(--color-muted);
+    font-size: var(--text-caption);
   }
 
   .row {

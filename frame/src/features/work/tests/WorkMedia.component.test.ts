@@ -1,7 +1,7 @@
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { flushSync } from "svelte";
 import { fromStore, writable } from "svelte/store";
 import { canvasFar } from "../lib/canvas-context";
@@ -162,6 +162,130 @@ function deferred() {
   });
   return { promise, resolve };
 }
+
+function mediaPage(titles: string[], next: string | null = null) {
+  return {
+    profile,
+    response: { kind: "page", items: titles.map((title) => ({ id: title, title })), next },
+  };
+}
+
+test.each(["image", "document"] as const)(
+  "a full page of the other kind cannot hide an older %s",
+  async (kind) => {
+    const onattach = vi.fn();
+    const other = kind === "image" ? "pdf" : "png";
+    const wanted = kind === "image" ? "photo.png" : "brief.pdf";
+    native.resource
+      .mockReset()
+      .mockResolvedValueOnce(
+        mediaPage(
+          Array.from({ length: 100 }, (_, i) => `${i}.${other}`),
+          "older",
+        ),
+      )
+      .mockResolvedValueOnce(mediaPage([wanted]));
+    const screen = await render(WorkMediaPicker, { profile, kind, onattach });
+    await expect.poll(() => native.resource.mock.calls.length).toBe(1);
+    const more = screen.getByRole("button", { name: "Show more" });
+    await expect.element(more).toBeEnabled();
+    expect(screen.getByText(/No media in this profile/).query()).toBeNull();
+    (more.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(screen.getByRole("checkbox")).toHaveFocus();
+    await userEvent.keyboard(" ");
+    expect(native.resource.mock.calls.map(([, call]) => call.query.after)).toEqual([null, "older"]);
+    expect(more.query()).toBeNull();
+    await screen.getByRole("button", { name: "Add to Work (1)" }).click();
+    expect(onattach).toHaveBeenCalledExactlyOnceWith([wanted]);
+    await screen.unmount();
+  },
+);
+
+test("a failed page can be retried without losing a selection or duplicating a row", async () => {
+  const onattach = vi.fn();
+  native.resource
+    .mockReset()
+    .mockResolvedValueOnce(mediaPage(["first.pdf"], "older"))
+    .mockRejectedValueOnce(new Error("unavailable"))
+    .mockResolvedValueOnce(mediaPage(["first.pdf", "second.pdf"]));
+  const screen = await render(WorkMediaPicker, { profile, onattach });
+  await screen.getByRole("checkbox").click();
+  await screen.getByRole("button", { name: "Show more" }).click();
+  await expect.element(screen.getByRole("alert")).toBeVisible();
+  await expect.element(screen.getByRole("checkbox")).toBeChecked();
+  await screen.getByRole("button", { name: "Try again" }).click();
+  await screen.getByRole("checkbox", { name: /second.pdf/ }).click();
+  expect(native.resource.mock.calls.map(([, call]) => call.query.after)).toEqual([
+    null,
+    "older",
+    "older",
+  ]);
+  expect(screen.getByRole("alert").query()).toBeNull();
+  expect(screen.getByRole("checkbox").elements()).toHaveLength(2);
+  await screen.getByRole("button", { name: "Add to Work (2)" }).click();
+  expect(onattach).toHaveBeenCalledExactlyOnceWith(["first.pdf", "second.pdf"]);
+  await screen.unmount();
+});
+
+test("search starts a new list and cannot be replaced by an old page", async () => {
+  const page = deferred();
+  const onattach = vi.fn();
+  native.resource
+    .mockReset()
+    .mockResolvedValueOnce(mediaPage(["first.pdf"], "older"))
+    .mockReturnValueOnce(page.promise)
+    .mockResolvedValueOnce(mediaPage(["budget.pdf"]));
+  const screen = await render(WorkMediaPicker, { profile, onattach });
+  await screen.getByRole("button", { name: "Show more" }).click();
+  await expect.poll(() => native.resource.mock.calls.length).toBe(2);
+  const search = screen.getByRole("searchbox", { name: "Search" });
+  await search.fill("budget");
+  // A filter inside the Work composer must not submit the enclosing form.
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    const enter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      ...composition,
+      bubbles: true,
+      cancelable: true,
+    });
+    expect(search.element().dispatchEvent(enter)).toBe(true);
+  }
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  expect(search.element().dispatchEvent(enter)).toBe(false);
+  await expect.element(screen.getByText("budget.pdf")).toBeVisible();
+  expect(native.resource.mock.calls[2]![1].query).toMatchObject({
+    kind: "media",
+    search: "budget",
+    after: null,
+    trashed: false,
+    limit: 100,
+  });
+  page.resolve(mediaPage(["late.pdf"]));
+  await new Promise(requestAnimationFrame);
+  await expect.element(search).toHaveFocus();
+  expect(screen.getByText("late.pdf").query()).toBeNull();
+  expect(screen.getByText("first.pdf").query()).toBeNull();
+  await screen.getByRole("checkbox").click();
+  await screen.getByRole("button", { name: "Add to Work (1)" }).click();
+  expect(onattach).toHaveBeenCalledExactlyOnceWith(["budget.pdf"]);
+  await screen.unmount();
+});
+
+test("an unavailable library offers retry and keeps file import available", async () => {
+  native.resource
+    .mockReset()
+    .mockResolvedValueOnce({ ...mediaPage(["other.pdf"]), profile: "other" })
+    .mockResolvedValueOnce(mediaPage(["own.pdf"]));
+  const screen = await render(WorkMediaPicker, { profile, onattach: vi.fn() });
+  await expect.element(screen.getByRole("alert")).toBeVisible();
+  expect(screen.getByText("other.pdf").query()).toBeNull();
+  await expect.element(screen.getByRole("button", { name: "Import file…" })).toBeEnabled();
+  await screen.getByRole("button", { name: "Try again" }).click();
+  await expect.element(screen.getByText("own.pdf")).toBeVisible();
+  expect(screen.getByRole("alert").query()).toBeNull();
+  await screen.unmount();
+});
 
 test("a closed picker ignores a late import without reading the library again", async () => {
   const result = deferred();
