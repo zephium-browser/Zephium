@@ -178,7 +178,7 @@ fn check_workflow(source: &str) -> Result<(), String> {
     // Review any change to the whole script before it enters either world.
     use sha2::{Digest, Sha256};
     if format!("{:x}", Sha256::digest(source))
-        != "c9c40c9e581764276aa3b64d49e8bc9dd5cb44eff2b580109720c3f5e3d91685"
+        != "41a28a0858fbcf5f48dd4eaa2f76fb492f191e42651be462096d96d5fde5c3d0"
     {
         return Err("review workflow.js for page actions, navigation, field reads and recording before updating its digest".to_owned());
     }

@@ -172,7 +172,7 @@ impl Search {
             _ => SearchEngine::default(),
         }
     }
-    pub(super) async fn results(
+    pub(crate) async fn results(
         &self,
         request: Request,
         mut update: impl FnMut(&Subject) + Send,

@@ -9,6 +9,9 @@ mod places;
 mod source;
 mod story;
 mod subject;
+mod watching;
+pub use watching::*;
+pub use zephium_map::Wall;
 
 pub use contract::*;
 pub use detail::{Detail, Named, Part, MAX_PARTS};

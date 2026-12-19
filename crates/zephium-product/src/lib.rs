@@ -9,6 +9,7 @@ mod records;
 pub mod sites;
 #[cfg(test)]
 mod tests;
+pub mod watching;
 pub mod workspace;
 
 use persistence::Cache;
@@ -27,6 +28,7 @@ struct State {
     records: Cache,
     changes: broadcast::Sender<Operation>,
     suggested: watch::Sender<u64>,
+    watches_allowed: bool,
     day: Date,
     now: i64,
 }
@@ -40,6 +42,7 @@ impl State {
             let mut worker = Worker {
                 store,
                 records,
+                watches_allowed: self.watches_allowed,
                 day: self.day,
                 now: self.now,
                 changes: &mut changes,
@@ -66,6 +69,7 @@ struct Worker<'a> {
     changes: &'a mut Vec<Operation>,
     /// Whether what waits for the person's answer changed.
     suggested: &'a mut bool,
+    watches_allowed: bool,
     day: Date,
     now: i64,
 }
@@ -194,21 +198,32 @@ impl ProductService {
         profile: PersistedProfile,
         source: Option<PathBuf>,
     ) -> Result<Self, Error> {
+        Self::open_profile(directory, profile, source, true).await
+    }
+
+    pub async fn open_profile(
+        directory: PathBuf,
+        profile: PersistedProfile,
+        source: Option<PathBuf>,
+        watches_allowed: bool,
+    ) -> Result<Self, Error> {
         if profile.kind == ProfileKind::Incognito {
             return Err(Error::Invalid);
         }
         Self::start(
             move || ProductStore::open(&directory, profile.id, source.as_deref()),
             profile.id,
+            watches_allowed,
         )
         .await
     }
     pub async fn private(directory: PathBuf, id: ProfileId) -> Result<Self, Error> {
-        Self::start(move || ProductStore::private(&directory, id), id).await
+        Self::start(move || ProductStore::private(&directory, id), id, false).await
     }
     async fn start(
         open: impl FnOnce() -> Result<ProductStore, Error> + Send + 'static,
         id: ProfileId,
+        watches_allowed: bool,
     ) -> Result<Self, Error> {
         let (requests, mut queue) = mpsc::channel(64);
         let (changes, _) = broadcast::channel(128);
@@ -246,6 +261,7 @@ impl ProductService {
                     day,
                     now: 0,
                     changes: events,
+                    watches_allowed,
                     suggested: asks,
                 };
                 if started.send(Ok(())).is_err() {

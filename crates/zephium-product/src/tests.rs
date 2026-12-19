@@ -13,7 +13,7 @@ use zephium_control::{
     ScopeSet,
 };
 
-async fn setup() -> (tempfile::TempDir, ProductService, Scope) {
+pub(super) async fn setup() -> (tempfile::TempDir, ProductService, Scope) {
     let directory = tempfile::tempdir().unwrap();
     let mut scope = Scope {
         profile: 1.into(),
@@ -53,7 +53,11 @@ async fn setup() -> (tempfile::TempDir, ProductService, Scope) {
     (directory, product, scope)
 }
 
-async fn reopen(directory: &tempfile::TempDir, p: ProductService, scope: Scope) -> ProductService {
+pub(super) async fn reopen(
+    directory: &tempfile::TempDir,
+    p: ProductService,
+    scope: Scope,
+) -> ProductService {
     p.close().await.unwrap();
     ProductService::open(
         directory.path().into(),

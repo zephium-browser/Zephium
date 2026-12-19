@@ -384,6 +384,13 @@ impl Worker {
                     None => self.suggest(state).await?,
                 }
             }
+            Ask::Watch(ask) => {
+                let op = self.service.change_watch(scope, ask).await?;
+                *committed = true;
+                if self.patch(state, op).await.is_err() {
+                    *state = self.load(state.canvas.scope).await?;
+                }
+            }
             Ask::Remember(text) => {
                 let op = self.service.remember(scope, text).await?;
                 *committed = true;
@@ -571,6 +578,7 @@ impl Worker {
                     | Ask::Run(_)
                     | Ask::External(_)
                     | Ask::Decide { .. }
+                    | Ask::Watch(_)
                     | Ask::Remember(_)
                     | Ask::Draft(..)
                     | Ask::Position(..)

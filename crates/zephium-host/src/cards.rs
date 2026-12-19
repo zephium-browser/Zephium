@@ -85,7 +85,7 @@ pub struct Profile {
     pub history: Arc<crate::history::History>,
     dir: ProfileDirectory,
     store: Arc<SqliteStore>,
-    partition: Partition,
+    pub(crate) partition: Partition,
     validator: Arc<OnceLock<Weak<WebviewEngine>>>,
     /// Starts behind the window, once a first launch's cache is compiled.
     blocker: Arc<OnceLock<Arc<ManagedBlocker>>>,
@@ -432,7 +432,7 @@ impl Profile {
         let product = if private {
             Product::private(path, profile.id).await
         } else {
-            Product::open(path, profile).await
+            Product::open(path, profile, matches!(partition, Partition::Persistent(_))).await
         }
         .map_err(|_| anyhow::anyhow!("product database"))?;
         let validator = Arc::new(OnceLock::new());
@@ -771,6 +771,8 @@ type ProfileRoute = (
 struct Routes {
     profiles: std::sync::Mutex<std::collections::HashMap<ProfileId, ProfileRoute>>,
     active: std::sync::Mutex<Option<ProfileId>>,
+    /// What waits in each open profile for the computer to wake.
+    resumes: std::sync::Mutex<Vec<Weak<tokio::sync::Notify>>>,
 }
 pub struct CardHost {
     admission: tokio::sync::watch::Sender<Option<bool>>,
@@ -784,6 +786,7 @@ pub struct CardHost {
     outside: Option<outside::Owner>,
     pressure: Option<tokio::task::JoinHandle<()>>,
     schedules: Option<tokio::task::JoinHandle<()>>,
+    watches: Option<tokio::task::JoinHandle<()>>,
     startup: tokio::task::JoinHandle<()>,
     stop: oneshot::Sender<()>,
     search: Search,
@@ -1060,7 +1063,20 @@ impl CardHost {
         });
         let schedules = (!profile.private)
             .then(|| schedules::start(&profile, engine.clone(), template.ready.clone()));
-        let pressure = primary.then(|| tokio::spawn(pressure::monitor(tx.clone())));
+        let resume = Arc::new(tokio::sync::Notify::new());
+        if let Ok(mut resumes) = routes.resumes.lock() {
+            resumes.retain(|r| r.strong_count() > 0);
+            resumes.push(Arc::downgrade(&resume));
+        }
+        let watches = crate::watching::start(
+            &profile,
+            &template,
+            search.clone().anonymous(public),
+            public,
+            resume,
+            profile.jobs.stopping.subscribe(),
+        );
+        let pressure = primary.then(|| tokio::spawn(pressure::monitor(tx.clone(), routes.clone())));
         let (stop, mut shutdown) = oneshot::channel();
         let admission = tokio::sync::watch::channel(None).0;
         let startup = tokio::spawn({
@@ -1130,6 +1146,7 @@ impl CardHost {
             stop,
             pressure,
             schedules,
+            watches,
             outside,
             search,
         })
@@ -1157,6 +1174,10 @@ impl CardHost {
         }
         let public = self.template.borrow().public.profile();
         drop(self.template);
+        if let Some(task) = self.watches {
+            task.abort();
+            let _ = task.await;
+        }
         let _ = self.stop.send(());
         self.search.stop();
         let jobs = self.profile.jobs.shutdown().await;

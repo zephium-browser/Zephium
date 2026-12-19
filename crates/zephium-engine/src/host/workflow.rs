@@ -256,6 +256,13 @@ impl Drop for Visit {
 }
 
 impl EngineHost {
+    // Only the engine's anonymous card partition can read a public place.
+    // An ordinary private window never qualifies.
+    fn public_watch(&self, partition: Partition, url: &str) -> bool {
+        matches!(partition, Partition::Ephemeral(id) if self.public_cards.contains(&id))
+            && crate::page_reader::public_target(url)
+    }
+
     fn background_visit(&mut self, visit: &Visit, partition: Partition, url: &str) -> Option<()> {
         let id = visit.id;
         if self.views.contains_key(&id)
@@ -315,7 +322,8 @@ impl EngineHost {
         }
         view.event_permit.active_token()?;
         let (epoch, url) = view.navigation.committed_snapshot()?;
-        if !workflow_allowed(partition, Some(&url))
+        if !(workflow_allowed(partition, Some(&url))
+            || hidden && self.public_watch(partition, &url))
             || !view.navigation.is_current(epoch)
             || !page_reader::admits(&url)
         {
@@ -376,8 +384,7 @@ impl WebviewEngine {
         done: impl FnOnce(Option<Visit>) + Send + 'static,
     ) {
         let profile = partition.profile();
-        if !workflow_allowed(partition, Some(&url))
-            || !zephium_core::product::valid_url(&url)
+        if !zephium_core::product::valid_url(&url)
             || url == "about:blank"
             || !crate::lock_retirement_gate(&self.retirement).profile_is_active(profile)
         {
@@ -388,7 +395,9 @@ impl WebviewEngine {
             done,
             |done| done(None),
             move |host, done| {
-                if !crate::lock_retirement_gate(&engine.retirement).profile_is_active(profile) {
+                if !(workflow_allowed(partition, Some(&url)) || host.public_watch(partition, &url))
+                    || !crate::lock_retirement_gate(&engine.retirement).profile_is_active(profile)
+                {
                     return done(None);
                 }
                 let mut visit = Visit {

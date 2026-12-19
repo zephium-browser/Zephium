@@ -66,6 +66,14 @@ fn encode(value: impl Serialize) -> Result<String, Error> {
 fn decode<T: DeserializeOwned>(body: &str) -> Result<T, Error> {
     serde_json::from_str(body).map_err(|_| Error::Invalid)
 }
+#[derive(serde::Deserialize)]
+struct SavedTask(
+    i64,
+    Option<Check>,
+    i64,
+    #[serde(default)] Option<watching::Watching>,
+);
+
 impl Records {
     fn rows(&self) -> Result<RecordRows, Error> {
         let mut rows = RecordRows::new();
@@ -84,7 +92,10 @@ impl Records {
         for (&id, t) in &self.tasks {
             rows.insert(
                 (TaskDetails, id, 0),
-                encode((t.order, &t.check, t.accepted_ms))?,
+                match &t.watching {
+                    Some(w) => encode((t.order, &t.check, t.accepted_ms, w))?,
+                    None => encode((t.order, &t.check, t.accepted_ms))?,
+                },
             );
             for (i, e) in t.evidence.iter().enumerate() {
                 rows.insert((TaskEvidence, id, i as u64), encode(e)?);
@@ -167,7 +178,10 @@ impl Records {
                     }
                 }
                 TaskDetails => {
-                    let (order, check, accepted_ms): (_, Option<Check>, _) = decode(body)?;
+                    let SavedTask(order, check, accepted_ms, watching) = decode(body)?;
+                    if watching.as_ref().is_some_and(|w| !w.valid(profile, id)) {
+                        return Err(Error::Invalid);
+                    }
                     if check.as_ref().is_some_and(|c| c.task != id) {
                         return Err(Error::Invalid);
                     }
@@ -177,6 +191,7 @@ impl Records {
                             order,
                             check,
                             accepted_ms,
+                            watching,
                             evidence: vec![],
                         },
                     );

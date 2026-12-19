@@ -631,6 +631,45 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     }
                 }
             }
+            Tool::ProposeWatch {
+                source,
+                below,
+                currency,
+                product,
+            } => {
+                let cited = self.state.source(source)?;
+                let target = match (&cited.kind, below, currency, product) {
+                    (CardKind::Search(id), None, None, None) => {
+                        let View::Search { query, .. } =
+                            self.product.read(key.scope(), Query::Search(*id)).await?
+                        else {
+                            return Err(Error::Missing);
+                        };
+                        watching::Target::Search { query }
+                    }
+                    (CardKind::Page(_), Some(below), Some(currency), product) => {
+                        let (url, _) = cited.page.as_ref().ok_or(Error::Missing)?;
+                        watching::Target::Price {
+                            url: url.clone(),
+                            product,
+                            currency,
+                            below,
+                        }
+                    }
+                    _ => return Err(Error::Invalid),
+                };
+                self.product
+                    .propose(
+                        key.scope(),
+                        Proposal::Watch(watching::Start {
+                            card: cited.card,
+                            changed: cited.changed,
+                            target,
+                            minutes: None,
+                        }),
+                    )
+                    .await?;
+            }
             Tool::Learned { what, source } => {
                 self.state.source(source)?;
                 require(safe(&what, 512) && self.state.learned.len() < 16)?;

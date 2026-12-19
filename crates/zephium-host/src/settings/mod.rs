@@ -43,8 +43,8 @@ impl Settings {
                 | Tasks | Time | Track | Breaks | Pip => {
                     values.insert(key, PreferenceValue::Switch(false));
                 }
-                Startup | StartupPages | Home | NewPage | Archive | Models | Retention
-                | Minutes | Goal => {}
+                FirstStart | Startup | StartupPages | Home | NewPage | Archive | Models
+                | Retention | Minutes | Goal => {}
             }
         }
         Self {

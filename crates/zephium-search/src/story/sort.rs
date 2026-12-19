@@ -305,12 +305,7 @@ impl<'a> Sorted<'a> {
                 .price()
                 .map(|(p, _)| p.clone())
                 .or_else(|| detail.and_then(|d| d.price.clone()))
-                // A shop's own line in the results often says it.
-                .or_else(|| {
-                    let sold = is_shop(&item.url) || goods::sells(&item.url);
-                    let said = item.text.as_deref().filter(|_| sold)?;
-                    Some(goods::amount(said, &item.url)?.2)
-                }),
+                .or_else(|| super::shop_price(item)),
             stock: detail.and_then(|d| d.in_stock),
             rating: detail.and_then(|d| d.rating),
             seconds: detail.and_then(|d| d.seconds),

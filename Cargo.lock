@@ -10243,6 +10243,7 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
+ "system-configuration",
  "tempfile",
  "tokio",
  "url",

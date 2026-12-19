@@ -90,6 +90,7 @@ impl Ask {
                     | Self::NewSpace(_)
                     | Self::External(_)
                     | Self::Decide { .. }
+                    | Self::Watch(_)
                     | Self::Remember(_)
                     | Self::Edit(
                         Intent::Open {

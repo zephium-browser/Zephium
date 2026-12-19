@@ -136,6 +136,7 @@ impl CanvasView {
 
 #[derive(Clone)]
 pub enum Ask {
+    Watch(crate::watching::WatchAsk),
     Set(SettingChange),
     Site(crate::sites::SiteAsk),
     Extension(crate::extensions::ExtensionAsk),
@@ -282,7 +283,6 @@ impl Drop for Slot {
     }
 }
 pub struct Window {
-    private: bool,
     slot: u8,
     credentials: std::sync::Weak<crate::credentials::CredentialOwner>,
     runs: Arc<runs::Book>,
@@ -319,6 +319,22 @@ impl Window {
     pub fn slot(&self) -> u8 {
         self.slot
     }
+    pub fn watches(
+        &self,
+    ) -> impl Future<Output = Result<Vec<(crate::watching::Watching, crate::watching::Waiting)>>>
+           + Send
+           + 'static {
+        let allowed = crate::door::window_scope(self.queue.id, self.issued.window, true);
+        let scope = self.issued.canvas.scope;
+        let service = self.service.clone();
+        async move {
+            if !allowed {
+                return Err(Error::Missing);
+            }
+            crate::watching::list(&service, scope).await
+        }
+    }
+
     pub fn feeds(&self) -> &Feeds {
         &self.feeds
     }

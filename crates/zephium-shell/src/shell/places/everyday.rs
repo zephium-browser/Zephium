@@ -92,7 +92,11 @@ impl Shell {
         let old = self.everyday.view.replace(view.clone());
         let same = |f: fn(&Frame) -> *const ()| old.as_ref().is_some_and(|o| f(o) == f(view));
         if !same(|v| std::sync::Arc::as_ptr(&v.settings).cast()) {
-            self.settings_changed(cx);
+            // Another window in front may belong to another profile.
+            let here = window.window_handle();
+            if cx.active_window().is_none_or(|front| front == here) {
+                self.settings_changed(cx);
+            }
             cx.notify();
         }
         if !same(|v| std::sync::Arc::as_ptr(&v.history).cast()) {

@@ -36,6 +36,14 @@ impl Details {
     }
 }
 
+pub(crate) fn shop_price(item: &crate::Item) -> Option<Money> {
+    let said = item
+        .text
+        .as_deref()
+        .filter(|_| sort::is_shop(&item.url) || goods::sells(&item.url))?;
+    Some(goods::amount(said, &item.url)?.2)
+}
+
 /// One direction to look in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Topic {

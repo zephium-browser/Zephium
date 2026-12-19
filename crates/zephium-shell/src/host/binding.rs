@@ -212,8 +212,9 @@ impl Shell {
         self.canvas.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
-    pub fn activated(&self, cx: &mut gpui::App) {
-        bind_profile(&self.store.state.settings.value.keymap, cx);
+    /// The look and the keys are the app's: they follow the window in front.
+    pub fn activated(&mut self, cx: &mut Context<Self>) {
+        self.settings_changed(cx);
     }
     pub fn window_state(&self) -> (u8, zephium_core::product::Scope, m::Camera, Option<CardId>) {
         let canvas = &self.store.state.canvas;
@@ -404,12 +405,6 @@ impl Shell {
         });
         let old = self.store.state.clone();
         let frame = self.store.link.advance();
-        if !Arc::ptr_eq(&old.settings.value.keymap, &frame.settings.value.keymap) {
-            if window.is_window_active() {
-                bind_profile(&frame.settings.value.keymap, cx);
-            }
-            cx.notify();
-        }
         self.browser_changed(&frame, window, cx);
         let places = apply(&self.models.places, &frame.places, cx);
         let canvas = apply(&self.models.canvas, &frame.canvas, cx);

@@ -63,6 +63,13 @@ impl Shell {
                 },
                 watches: false,
             },
+            records::Proposal::Watch(start) => Suggestion {
+                id: pending.id,
+                text: start.description().into(),
+                from: start.source_name().into(),
+                holds: "Checks public pages only".into(),
+                watches: true,
+            },
             records::Proposal::Check(check) => Suggestion {
                 id: pending.id,
                 text: state.attention.tasks.get(&check.task).map_or_else(

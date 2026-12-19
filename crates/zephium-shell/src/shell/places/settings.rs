@@ -146,7 +146,7 @@ impl Shell {
     }
 
     /// Puts what was set into effect in the window.
-    pub(super) fn settings_changed(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn settings_changed(&mut self, cx: &mut Context<Self>) {
         let reduce = self.is_on(P::Motion, false);
         if reduce != zephium_ui::theme::prefers_reduced_motion(cx) {
             zephium_ui::theme::set_reduce_motion(reduce, cx);

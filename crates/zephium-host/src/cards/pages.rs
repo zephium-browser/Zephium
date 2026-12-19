@@ -668,7 +668,7 @@ impl CardPages {
 pub struct Icons {
     store: Arc<SqliteStore>,
     profile: ProfileId,
-    reader: PublicReader,
+    pub(crate) reader: PublicReader,
     routes: RouteSource,
 }
 

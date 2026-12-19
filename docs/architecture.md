@@ -87,6 +87,8 @@ The live feeds are immutable latest values.
 
 The clock follows scheduled workflows in all spaces. A scheduled run uses the last run’s workspace if it is still active and undated, otherwise Today in that space. The clock reads the local date again on wake. It keeps only one missed occurrence and admits a run only after checking the stored workflow again.
 
+Each ordinary profile also owns one watch reader. The person starts and changes watches with `Ask::Watch` and lists the current space with `Window::watches`. Agents propose a watch for approval. Place reads use the anonymous partition unless the person allows sign-in for that watch. Search and price reads stay public. The reader sleeps until the earliest deadline or a task change and has no timer when empty. Product commits the next deadline, bounded history and any new Today review together, rejecting a late reply if the generation or deadline changed.
+
 The profile exposes the window link without a product writer. The app check and gallery can obtain a small fixture interface only on a throwaway profile. A window id stays with the issued frame and its queue. A run given the workspace can read cards up to the revision the person saw, plus its own new cards.
 
 The following sketch shows the full target, including the services in moves 6 and 8 and window records in move 10. Product types come from `zephium_core::product`.
