@@ -356,7 +356,10 @@ impl Shell {
         if let Some(id) = self.open_page_id() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
             let url = self
-                .info
+                .store
+                .state
+                .pages
+                .cards
                 .get(&id)
                 .map(|i| i.url.clone())
                 .unwrap_or_default();
@@ -645,6 +648,7 @@ impl Shell {
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.field.target;
         let Some(at) = self.field_place() else { return };
+        self.show_panel(None, cx);
         if let (Pick::Search { words, .. }, Target::New, true) = (&pick, target, self.draw_searches)
         {
             let mode = self.field_mode(cx);
@@ -1550,7 +1554,10 @@ impl Shell {
             .map(Glyph::Image)
             .unwrap_or_else(|| card_icon(&card.kind).into());
         let url = self
-            .info
+            .store
+            .state
+            .pages
+            .cards
             .get(&id)
             .map(|i| i.url.clone())
             .unwrap_or_default();

@@ -29,7 +29,10 @@ pub async fn run(shell: WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Resul
                     let loaded = |s: &Shell| {
                         s.cards().iter().any(|c| {
                             s.store.address(c.id).is_some_and(|u| u == url)
-                                && s.info
+                                && s.store
+                                    .state
+                                    .pages
+                                    .cards
                                     .get(&c.id)
                                     .is_some_and(|i| i.url == url && !i.loading)
                         })

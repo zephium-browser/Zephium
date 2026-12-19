@@ -54,6 +54,8 @@ impl Drop for Run {
 pub(super) struct Jobs {
     settings: crate::owner::Feed<crate::settings::Settings>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    pub(super) unsaved: std::sync::atomic::AtomicBool,
+    playback: Arc<tokio::sync::Mutex<()>>,
     pub(super) stopping: watch::Sender<bool>,
 }
 impl Jobs {
@@ -61,6 +63,8 @@ impl Jobs {
         Self {
             settings,
             tasks: Default::default(),
+            unsaved: Default::default(),
+            playback: Default::default(),
             stopping: Default::default(),
         }
     }
@@ -105,7 +109,7 @@ impl Jobs {
         for task in tasks {
             clean &= task.await.is_ok();
         }
-        clean
+        clean && !self.unsaved.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -119,11 +123,11 @@ pub(super) struct OpenPage {
 
 #[derive(Clone)]
 pub struct Workflows {
-    scope: Scope,
+    pub(super) scope: Scope,
     store: ProductService,
     browser: Browser,
     page: Option<OpenPage>,
-    jobs: Arc<Jobs>,
+    pub(super) jobs: Arc<Jobs>,
 }
 
 impl Workflows {
@@ -332,6 +336,12 @@ impl Workflows {
         if allowed.len() > 128 {
             return Err(Error::Capacity);
         }
+        let lease = self
+            .jobs
+            .playback
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| Error::Capacity)?;
         // At most one step and one pause per step, plus the terminal event.
         let (tx, events) = mpsc::channel(257);
         let (pauses, mut waiting) = mpsc::channel(1);
@@ -348,6 +358,7 @@ impl Workflows {
         let shutdown = self.jobs.until_disabled(false);
         let halt = cancel.clone();
         self.jobs.spawn(async move {
+            let _lease = lease;
             let job = async {
                 match piece {
                     Some(p) => runner.refresh(id, p, stop).await,

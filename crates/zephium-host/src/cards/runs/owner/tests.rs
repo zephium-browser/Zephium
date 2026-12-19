@@ -1,0 +1,170 @@
+use super::*;
+use crate::{
+    cards::Profile,
+    contract::{Ask, Outcome, Window},
+    ProfileDirectory,
+};
+use p::{Intent, TaskState};
+use w::Checkpoints;
+
+// Exercise the real run journal and writer without a native engine or account.
+struct Offline(ProductService);
+impl Checkpoints for Offline {
+    async fn load(&self, k: Key) -> Result<Vec<u8>> {
+        self.0.load(k).await
+    }
+    async fn replace(&self, k: Key, n: u64, b: Vec<u8>) -> Result<()> {
+        self.0.replace(k, n, b).await
+    }
+}
+impl w::Host for Offline {
+    async fn read(&self, _: Key, _: w::ReadMode, _: Selection) -> Result<w::Reading> {
+        panic!()
+    }
+    async fn perform(&self, _: Key, _: w::Job, _: watch::Receiver<bool>) -> Result<String> {
+        panic!()
+    }
+}
+fn service(profile: &Profile) -> w::RunService<Offline> {
+    w::RunService::new(profile.product(), Arc::new(Offline(profile.product())))
+}
+async fn edit(link: &mut Window, ask: Ask) {
+    let result = link.ask(ask).settled.await.unwrap();
+    assert!(matches!(result, Outcome::Done(_)), "{result:?}");
+    link.advance();
+}
+
+#[tokio::test]
+async fn streaming_across_workspaces_and_recovery() {
+    let (dir, temp) = ProfileDirectory::throwaway().unwrap();
+    let profile = Profile::prepare(dir).await.unwrap();
+    let (_marker, interrupted) = profile.begin_session().await.unwrap();
+    assert!(!interrupted);
+    let (mut link, writer) = Window::connect(&profile).await.unwrap();
+    let other = link.current().canvas.workspace.id;
+    edit(
+        &mut link,
+        Ask::Edit(Intent::CreateWorkspace("Research".into())),
+    )
+    .await;
+    let scope = link.current().canvas.scope;
+    for _ in 0..500 {
+        edit(
+            &mut link,
+            Ask::Note {
+                note: None,
+                text: "Research note".into(),
+            },
+        )
+        .await;
+    }
+    let run = service(&profile)
+        .start(
+            scope,
+            Request {
+                words: "Compare my notes".into(),
+                selected: vec![],
+                workspace: false,
+                workflows: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    let key = run.key();
+    let mut row = RunView::new(key, "Compare my notes".into());
+    row.live = true;
+    profile.runs.publish(row.clone());
+    let mut changes = link.changes();
+    while !link.advance().attention.tasks.contains_key(&key.run) {
+        changes.changed().await.unwrap();
+    }
+    let mut times = Vec::new();
+    let mut elapsed = Duration::ZERO;
+    for i in 0..=100 {
+        if i == 50 {
+            let start = Instant::now();
+            edit(&mut link, Ask::Enter(other)).await;
+            let away = start.elapsed();
+            assert!(link.current().runs.entries.is_empty());
+            assert!(matches!(
+                link.ask(Ask::Run(RunAsk::Stop(key))).settled.await,
+                Ok(Outcome::Refused(Refusal::Scope))
+            ));
+            row.fold(Update::Agent(Event::Plan(vec!["Read notes".into()])));
+            profile.runs.publish(row.clone());
+            let start = Instant::now();
+            edit(&mut link, Ask::Enter(key.workspace)).await;
+            eprintln!("Switch away {away:?}, return {:?}", start.elapsed());
+        }
+        let start = Instant::now();
+        let op = profile
+            .product()
+            .submit(
+                scope,
+                link.current().revision,
+                Intent::SetRun {
+                    run: key.run,
+                    state: TaskState::Running,
+                    result: None,
+                },
+            )
+            .await
+            .unwrap();
+        row.fold(Update::Agent(Event::Step(Activity::Corrected)));
+        profile.runs.publish(row.clone());
+        loop {
+            changes.changed().await.unwrap();
+            let before = Instant::now();
+            let frame = link.advance();
+            let took = before.elapsed();
+            if frame.revision >= op.revision
+                && frame
+                    .runs
+                    .entries
+                    .get(&key.run)
+                    .is_some_and(|r| r.activity.len() == i + 1)
+            {
+                assert_eq!(frame.canvas.cards.len(), 500);
+                if i >= 50 {
+                    assert_eq!(frame.runs.entries[&key.run].plan, ["Read notes"])
+                }
+                if i != 0 {
+                    times.push(took);
+                    elapsed += start.elapsed();
+                }
+                break;
+            }
+        }
+    }
+    times.sort();
+    eprintln!(
+        "500 cards, {:.1} commits/s, advance median {:?}, p95 {:?}",
+        100. / elapsed.as_secs_f64(),
+        times[49],
+        times[94]
+    );
+    drop(run);
+    drop(link);
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+    let profile = Profile::prepare(ProfileDirectory::temporary(&temp).unwrap())
+        .await
+        .unwrap();
+    let (marker, interrupted) = profile.begin_session().await.unwrap();
+    assert!(interrupted);
+    let View::Task(task) = profile
+        .product()
+        .read(scope, Query::Task(key.run))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(task.state, TaskState::Waiting);
+    assert_eq!(
+        service(&profile).resume(key).await.unwrap().status_now(),
+        TaskState::Running
+    );
+    assert!(profile.close().await);
+    assert!(marker.finish().await);
+}

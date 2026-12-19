@@ -33,6 +33,6 @@ pub mod suggest;
 pub mod text;
 
 pub use zephium_core::page_assist as ipc;
-mod consent;
+pub mod consent;
 mod effects;
 pub mod steps;

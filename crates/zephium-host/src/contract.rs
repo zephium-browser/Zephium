@@ -6,11 +6,15 @@ use tokio::sync::{broadcast, oneshot, watch};
 use zephium_core::{product::*, resources::ResourceContent};
 use zephium_product::{CanvasEdit, ProductService};
 
+mod pages;
+pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView};
+pub use runs::{RunAsk, RunsView};
 mod saves;
 mod worker;
 use saves::{Command, Queue};
 pub use worker::civil;
 pub(crate) use worker::DEFAULT_APPS;
+pub use zephium_product::Pending as Suggestion;
 
 #[cfg(test)]
 mod tests;
@@ -18,6 +22,8 @@ mod tests;
 type Result<T> = std::result::Result<T, Error>;
 pub type Feed<T> = watch::Receiver<Arc<T>>;
 pub struct Feeds {
+    pub runs: Feed<RunsView>,
+    pub pages: Feed<PagesView>,
     pub places: Feed<Places>,
     pub canvas: Feed<CanvasView>,
     pub attention: Feed<Attention>,
@@ -60,6 +66,8 @@ pub struct Attention {
     pub tasks: IndexMap<ResourceId, (Task, Option<(WorkspaceId, String)>)>,
     pub facts: IndexMap<ResourceId, (Knowledge, Option<WorkspaceId>)>,
     pub workflows: IndexMap<ResourceId, Workflow>,
+    /// What agents would like to remember or watch, waiting for the person.
+    pub suggestions: IndexMap<ResourceId, Suggestion>,
 }
 
 #[derive(Clone)]
@@ -88,6 +96,7 @@ impl CanvasView {
 
 #[derive(Clone)]
 pub enum Ask {
+    Run(RunAsk),
     Edit(Intent),
     Note {
         note: Option<ResourceId>,
@@ -97,6 +106,13 @@ pub enum Ask {
         answer: CardId,
         title: String,
     },
+    /// The person's answer to a suggestion. Nothing is kept without it.
+    Decide {
+        suggestion: ResourceId,
+        keep: bool,
+    },
+    /// Something the person says about themselves.
+    Remember(String),
     Draft(FieldPlace, String),
     Position(ItemId, String, PagePosition),
     Place(Vec<(CardId, Bounds)>),
@@ -131,6 +147,7 @@ pub enum Outcome {
 }
 #[derive(Debug)]
 pub struct Done {
+    pub run: Option<runs::Key>,
     pub revision: Revision,
     pub card: Option<CardId>,
     pub workspace: Option<WorkspaceId>,
@@ -138,6 +155,8 @@ pub struct Done {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    NotSetUp,
+    Run(runs::Error),
     Scope,
     Stale,
     Invalid,
@@ -178,6 +197,8 @@ pub struct PendingView {
 /// The four latest values, taken together at a frame boundary.
 #[derive(Clone)]
 pub struct Frame {
+    pub runs: Arc<RunsView>,
+    pub pages: Arc<PagesView>,
     pub revision: Revision,
     pub places: Arc<Places>,
     pub canvas: Arc<CanvasView>,
@@ -185,6 +206,7 @@ pub struct Frame {
     pub pending: Arc<PendingView>,
 }
 pub struct Window {
+    runs: Arc<runs::Book>,
     service: ProductService,
     media: Arc<crate::cards::MediaStore>,
     feeds: Feeds,
@@ -364,12 +386,57 @@ impl Frame {
                 .page
                 .is_none_or(|id| self.canvas.bindings.pages.contains(&id))
     }
+    fn task(&self, id: &ResourceId) -> Option<&Task> {
+        self.attention.tasks.get(id).map(|(task, _)| task)
+    }
+    /// A person writes tasks of their own and changes the ones they see. Who
+    /// does it, its pages and what it watches stay as they were, and a run is
+    /// nobody's to rewrite.
+    fn may_save(&self, task: &Task) -> bool {
+        let of = &task.context;
+        !task.run
+            && !task.review
+            && match self.task(&task.id) {
+                Some(old) => !old.run && old.context == *of,
+                None => {
+                    matches!(of.owner, Owner::Person | Owner::Agent)
+                        && of.workspace.is_none()
+                        && of.cards.is_empty()
+                        && of.source.is_none()
+                        && of.watch.is_none()
+                }
+            }
+    }
     fn allows(&self, ask: &Ask) -> bool {
         let c = &self.canvas;
         let has = |id: &CardId| c.bindings.cards.contains_key(id);
         let active = |id: &WorkspaceId| self.places.active.iter().any(|w| w.id == *id);
         let page = |o: &Open| matches!(o, Open::Page { .. } | Open::Picture { .. });
         match ask {
+            Ask::Run(RunAsk::Workflow(crate::cards::schedules::WorkflowAsk::Start(w))) => {
+                self.attention.workflows.get(&w.id) == Some(w.as_ref())
+            }
+            Ask::Run(RunAsk::Start(request)) => {
+                request
+                    .selected
+                    .iter()
+                    .all(|s| c.bindings.cards.get(&s.card) == Some(&s.changed))
+                    && request
+                        .workflows
+                        .iter()
+                        .all(|id| self.attention.workflows.contains_key(id))
+            }
+            Ask::Run(cmd) => cmd.key().is_none_or(|k| {
+                k.scope() == c.scope
+                    && c.run_cards
+                        .values()
+                        .any(|v| v.kind == CardKind::AgentSession(k.run))
+                    && self.attention.tasks.get(&k.run).is_some_and(|(t, _)| {
+                        t.run
+                            && t.context.owner == Owner::Agent
+                            && t.context.workspace == c.scope.workspace
+                    })
+            }),
             Ask::Edit(intent) => match intent {
                 Intent::Open { origin, content } => match origin {
                     Origin::Search(id) => {
@@ -400,6 +467,9 @@ impl Frame {
                 Intent::Correct(id, _) | Intent::Forget(id) => {
                     self.attention.facts.contains_key(id)
                 }
+                Intent::SaveTask(task) => self.may_save(task),
+                Intent::Complete(id) => self.task(id).is_some_and(|t| !t.run),
+                Intent::Reviewed(id) => self.task(id).is_some_and(|t| t.run),
                 Intent::RenameWorkspace(_) | Intent::Camera(_) | Intent::CreateWorkspace(_) => true,
                 _ => false,
             },
@@ -407,6 +477,7 @@ impl Frame {
                 .run_cards
                 .get(answer)
                 .is_some_and(|c| matches!(c.kind, CardKind::Answer(_))),
+            Ask::Decide { suggestion, .. } => self.attention.suggestions.contains_key(suggestion),
             Ask::Draft(place, _) => self.field(*place),
             Ask::Note { note, .. } => {
                 note.is_none_or(|id| c.cards.iter().any(|v| v.kind == CardKind::Note(id)))
@@ -430,7 +501,9 @@ impl Frame {
             Ask::Peek(w) | Ask::Reorder { workspace: w, .. } | Ask::RemoveWorkspace(w) => active(w),
             Ask::RestoreWorkspace(w) => self.places.removed_workspace == Some(*w),
             Ask::Today(s) => self.places.spaces.iter().any(|space| space.id == *s),
-            Ask::Undo | Ask::External(_) | Ask::NewSpace(_) | Ask::Media(..) => true,
+            Ask::Remember(_) | Ask::Undo | Ask::External(_) | Ask::NewSpace(_) | Ask::Media(..) => {
+                true
+            }
         }
     }
 }

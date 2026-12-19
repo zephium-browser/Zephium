@@ -77,7 +77,7 @@ fn run(test: impl FnOnce(&mut Bench) -> anyhow::Result<()>) -> anyhow::Result<()
         gpui_component::init(cx);
         zephium_ui::theme::install(zephium_ui::Appearance::Light, cx);
     });
-    let pages: Rc<RefCell<dyn Pages>> = Rc::new(RefCell::new(StandIn::new()));
+    let pages: Rc<RefCell<Surfaces>> = Rc::new(RefCell::new(StandIn::new()));
     let mut made = None;
     let window = cx
         .open_window(size(1280., 820.).map(gpui::Pixels::from), |window, cx| {
