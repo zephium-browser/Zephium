@@ -170,7 +170,7 @@ impl Draft {
                 Step::Action { description, .. } => description.clone(),
                 Step::Instruction(s) => s.clone(),
                 Step::Read(at) => format!(
-                    "Look at {}",
+                    "Read {}",
                     self.workflow
                         .collects
                         .iter()

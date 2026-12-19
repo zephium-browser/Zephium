@@ -345,13 +345,13 @@ fn piece_part(
                 .flex()
                 .items_start()
                 .gap(z.of(space::s6()))
-                .child(
+                .children(mark(piece, z).map(|mark| {
                     div()
                         .flex()
                         .items_center()
                         .h(z.of(text::label().line))
-                        .children(mark(piece, z)),
-                )
+                        .child(mark)
+                }))
                 .child(div().flex_1().min_w_0().child(words(
                     ink,
                     piece.name.clone(),
