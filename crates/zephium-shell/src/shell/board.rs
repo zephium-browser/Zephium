@@ -11,8 +11,8 @@ use super::CardId;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, img, point, px, size, AnyElement, AnyView, App, AppContext as _, Bounds, Context,
-    IntoElement, ObjectFit, ParentElement, Pixels, Render, SharedString, Size, Styled,
-    StyledImage as _, Window,
+    IntoElement, ObjectFit, ParentElement, Pixels, Render, SharedString, Styled, StyledImage as _,
+    Window,
 };
 use zephium_canvas::model::{Detail, Id, Rect};
 use zephium_canvas::{CardFrame, Cards, PagePlacement, Shape};
@@ -155,9 +155,6 @@ pub struct Painter {
     pub pages: Rc<RefCell<Surfaces>>,
     live: RefCell<HashMap<CardId, Vec<AnyElement>>>,
     entered: RefCell<Option<Entered>>,
-    /// How large the pages are laid out, and at what scale. They keep it
-    /// while the view moves and are laid out anew once it rests.
-    laid: RefCell<HashMap<CardId, (Size<Pixels>, f32)>>,
     blank: Option<AnyView>,
 }
 
@@ -168,7 +165,6 @@ impl Painter {
             pages,
             live: RefCell::default(),
             entered: RefCell::default(),
-            laid: RefCell::default(),
             blank: None,
         }
     }
@@ -285,7 +281,6 @@ impl Cards for Painter {
         // Making a page takes longer than a frame, so one that isn't there yet
         // comes when the view rests.
         chosen.retain(|p| !p.moving || pages.at_hand(p.id.into()));
-        let mut laid = self.laid.borrow_mut();
 
         let mut shown = HashSet::new();
         let wanted = chosen.iter().map(|p| CardId::from(p.id)).chain(unseen);
@@ -319,32 +314,25 @@ impl Cards for Painter {
             let entered = entered.filter(|e| e.id == id);
             let slot = bounds(p.bounds);
             let clip = bounds(p.clip);
-            let (wide, now) = match entered {
-                Some(_) => (px(board.doc_width), 1.),
-                None => {
-                    let scale = (p.bounds.size.x / board.doc_width).clamp(0.05, 1.);
-                    (slot.size.width, scale)
-                }
+            let wide = match entered {
+                Some(_) => px(board.doc_width),
+                None => slot.size.width,
             };
-            if !p.moving {
-                laid.insert(id, (slot.size, now));
-            }
-            let (size, scale) = laid.entry(id).or_insert_with(|| {
-                (
-                    gpui::size(wide, wide * p.bounds.size.y / p.bounds.size.x),
-                    now,
-                )
-            });
-            if let Some((_, high)) = board.highest.filter(|(on, _)| p.moving && *on == id) {
-                size.height = size.height.max(size.width * high);
-            }
+            let scale = match entered {
+                Some(_) => 1.,
+                None => (p.bounds.size.x / board.doc_width).clamp(0.05, 1.),
+            };
+            let high = match board.highest {
+                Some((on, high)) if on == id && entered.is_some() => high,
+                _ => p.bounds.size.y / p.bounds.size.x,
+            };
             let place = Live {
                 bounds: slot,
                 clip,
                 radius: entered.map_or(0., |e| e.corner),
                 foot: entered.is_some(),
-                scale: *scale,
-                laid: p.moving.then_some(*size),
+                scale,
+                laid: p.moving.then(|| size(wide, wide * high)),
                 order: p.order as i32,
             };
             let Some(mut element) = pages.place(id, place, window, cx) else {
@@ -424,7 +412,6 @@ impl Cards for Painter {
         }
         pages.placed();
         board.reveals.retain(|id, _| shown.contains(id));
-        laid.retain(|id, _| shown.contains(id));
     }
 
     fn paint(&self, frame: &CardFrame, window: &mut Window, cx: &mut App) {

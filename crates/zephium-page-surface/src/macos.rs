@@ -2,15 +2,63 @@
 mod accessibility;
 use super::*;
 use anyhow::Context;
-use gpui::{rgb, Focusable, NativeView};
+use gpui::{rgb, Focusable, FutureExt as _, NativeView};
 use objc2::{rc::Retained, MainThreadMarker};
 use objc2_app_kit::NSView;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
-use objc2_quartz_core::{CACornerMask, CATransform3D, CATransform3DIdentity};
+use objc2_quartz_core::{
+    CACornerMask, CALayer, CATransaction, CATransform3D, CATransform3DIdentity,
+};
 use raw_window_handle::{AppKitWindowHandle, RawWindowHandle};
-use std::ptr::NonNull;
+use std::{
+    cell::{Cell, RefCell},
+    ptr::NonNull,
+    rc::Rc,
+    time::Duration,
+};
+use tokio::sync::oneshot;
+use zephium_engine::Still;
+
+/// The longest a page has to show its new layout before it is seen anyway.
+const PRESENTS: Duration = Duration::from_millis(400);
+/// From being told so until it is on the screen.
+const FRAME: Duration = Duration::from_millis(16);
+/// How long the page takes to turn sharp.
+const SHARPENS: Duration = Duration::from_millis(90);
+
+/// A picture on its way.
+pub(super) struct Rest {
+    answer: Rc<Cell<Option<Option<Still>>>>,
+    _wait: gpui::Task<()>,
+}
+
+impl Rest {
+    /// The picture, or that there is none, once it is known.
+    pub fn answer(&self) -> Option<Option<Still>> {
+        self.answer.take()
+    }
+}
+
+/// A layer put straight into another fades in and out unless told not to.
+fn at_once(change: impl FnOnce()) {
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    change();
+    CATransaction::commit();
+}
+
+/// The picture over a page. It goes when this is dropped.
+struct Over(Retained<CALayer>);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        at_once(|| self.0.removeFromSuperlayer());
+    }
+}
 
 pub(super) struct Host {
+    window: gpui::AsyncWindowContext,
+    over: RefCell<Option<gpui::Task<()>>>,
     native: NativeView,
     accessibility: std::rc::Rc<accessibility::Page>,
     scaler: Retained<NSView>,
@@ -42,6 +90,8 @@ impl Host {
             "stage refused"
         );
         Ok(Self {
+            window: window.to_async(cx),
+            over: RefCell::default(),
             native,
             scaler,
             root,
@@ -77,6 +127,69 @@ impl Host {
             Round::Foot => foot,
         });
         Ok(())
+    }
+
+    /// Takes a picture of the page and asks for a frame once it is there.
+    pub fn rest(&self, engine: &WebviewEngine, item: ItemId) -> Rest {
+        let (tell, told) = oneshot::channel();
+        engine.still(
+            item,
+            Box::new(move |still| {
+                let _ = tell.send(still);
+            }),
+        );
+        let answer = Rc::new(Cell::new(None));
+        let slot = answer.clone();
+        let wait = self.window.spawn(async move |cx| {
+            slot.set(Some(told.await.ok().flatten()));
+            let _ = cx.update(|window, _| window.refresh());
+        });
+        Rest {
+            answer,
+            _wait: wait,
+        }
+    }
+
+    /// Lays a picture over the page until it shows what was asked of it.
+    pub fn cover(&self, engine: &WebviewEngine, item: ItemId, still: &Still, p: Placement) {
+        let Some(root) = self.root.layer() else {
+            return;
+        };
+        let layer = CALayer::new();
+        let (contents, size) = (still.contents(), still.size());
+        let high = p.bounds.width * size.1 / size.0.max(1.);
+        at_once(|| {
+            layer.setFrame(NSRect::new(
+                NSPoint::new(0., p.bounds.height - high),
+                NSSize::new(p.bounds.width, high),
+            ));
+            layer.setZPosition(1.);
+            // SAFETY: a picture is what a layer's contents may be.
+            unsafe { layer.setContents(contents) };
+            root.addSublayer(&layer);
+        });
+        let over = Over(layer);
+        let (tell, told) = oneshot::channel();
+        engine.after_presented(
+            item,
+            Box::new(move || {
+                let _ = tell.send(());
+            }),
+        );
+        let lift = self.window.spawn(async move |cx| {
+            let clock = cx.background_executor().clone();
+            let _ = told.with_timeout(PRESENTS, &clock).await;
+            clock.timer(FRAME).await;
+            // Letters are set a little wider at a small size, so the sharp
+            // ones come in softly.
+            CATransaction::begin();
+            CATransaction::setAnimationDuration(SHARPENS.as_secs_f64());
+            over.0.setOpacity(0.);
+            CATransaction::commit();
+            clock.timer(SHARPENS).await;
+            drop(over);
+        });
+        self.over.replace(Some(lift));
     }
 
     pub fn visible(&self, shown: bool) -> Result<()> {

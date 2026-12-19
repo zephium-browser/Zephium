@@ -115,6 +115,19 @@ has the ink of its words; only states and site marks have colour.
   nothing else.
 - Reduced motion takes away travel, lift and turning; short fades stay.
 
+### Between canvas and page
+
+- The view and the card that opens are one spring (`zephium-canvas`, `travel`).
+  It starts on the press, waits for nothing, and keeps its speed when it is
+  turned round. With less movement everything is in its place at once.
+- A live page stays live on the way. It keeps its layout and is only drawn
+  larger or smaller (`Placement::laid`), so never set a new scale while the view
+  moves.
+- At rest the page is laid out anew. Its size and scale reach the screen one
+  after the other, so on macOS a picture of it lies over it until both have.
+  Windows has no such picture yet.
+- A workspace comes in from its side of the list.
+
 ## Interaction
 
 - Escape closes the innermost transient thing and returns focus to its opener.

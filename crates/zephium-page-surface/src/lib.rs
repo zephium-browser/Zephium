@@ -39,9 +39,9 @@ pub enum Round {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub bounds: Rect,
-    /// The width and height the page stays laid out at while its card grows
-    /// or shrinks. It is then drawn as wide as `bounds` without being laid out
-    /// anew, and what is higher is cut off at its foot.
+    /// Set while the page is on its way. It then keeps the layout it has, or
+    /// takes this width and height if it has none, and is only drawn as wide
+    /// as `bounds`. What is higher is cut off at its foot.
     pub laid: Option<(f64, f64)>,
     pub clip: Rect,
     pub radius: f64,
@@ -151,9 +151,72 @@ pub struct Surface {
     placement: Option<Placement>,
     active: Option<Rect>,
     shown: bool,
+    /// A page that came to rest and waits for its picture before it is laid
+    /// out anew under it.
+    #[cfg(target_os = "macos")]
+    rest: Option<platform::Rest>,
+}
+
+/// What a page does when it comes to rest at another size than it is laid out.
+#[cfg(target_os = "macos")]
+enum Turn {
+    /// Stay as it was on its way until there is a picture of it.
+    Wait(Placement),
+    /// Be laid out anew, under the picture if it needs one.
+    Now(Option<zephium_engine::Still>),
 }
 
 impl Surface {
+    /// The layout the page has now, if it is on screen.
+    fn laid(&self) -> Option<Placement> {
+        self.placement.filter(|_| self.active.is_some())
+    }
+
+    /// On its way a page keeps the layout it has. It only grows at its foot,
+    /// where that would not reach.
+    fn settled(&self, next: Placement) -> Placement {
+        let (Some((width, height)), Some(now)) = (next.laid, self.laid()) else {
+            return next;
+        };
+        let has = now.native_frame();
+        let needs = has.width * height / width;
+        let height = if needs > has.height + 1. {
+            needs
+        } else {
+            has.height
+        };
+        Placement {
+            laid: Some((has.width, height)),
+            scale: now.scale,
+            ..next
+        }
+    }
+
+    /// Size and scale reach the screen one after the other, so a page that is
+    /// laid out anew is seen only once both have.
+    #[cfg(target_os = "macos")]
+    fn still(&mut self, next: &Placement) -> Turn {
+        let now = self.laid().filter(|now| now.scale != next.scale);
+        let Some(now) = now.filter(|_| next.laid.is_none()) else {
+            self.rest = None;
+            return Turn::Now(None);
+        };
+        let rest = match &self.rest {
+            Some(rest) => rest,
+            None => self.rest.insert(self.native.rest(&self.engine, self.item)),
+        };
+        if let Some(still) = rest.answer() {
+            self.rest = None;
+            return Turn::Now(still);
+        }
+        let has = now.native_frame();
+        Turn::Wait(Placement {
+            laid: Some((has.width, has.height)),
+            scale: now.scale,
+            ..*next
+        })
+    }
+
     /// Enter at the first or last web tab stop when traversing from GPUI.
     pub fn tab_into(&self, backwards: bool, window: &mut Window, cx: &mut App) {
         #[cfg(target_os = "windows")]
@@ -214,11 +277,21 @@ impl PageSurface for Surface {
             placement: None,
             active: None,
             shown: false,
+            #[cfg(target_os = "macos")]
+            rest: None,
         })
     }
 
     fn place(&mut self, placement: Placement, window: &mut Window) -> Result<()> {
         placement.viewport()?;
+        let placement = self.settled(placement);
+        #[cfg(target_os = "macos")]
+        let still = self.still(&placement);
+        #[cfg(target_os = "macos")]
+        let placement = match &still {
+            Turn::Wait(held) => *held,
+            Turn::Now(_) => placement,
+        };
         #[cfg(target_os = "macos")]
         if self
             .placement
@@ -232,7 +305,13 @@ impl PageSurface for Surface {
         self.native
             .place(placement, placement.native_frame(), window)?;
         self.placement = Some(placement);
-        self.update()
+        self.update()?;
+        #[cfg(target_os = "macos")]
+        if let Turn::Now(Some(still)) = still {
+            self.native
+                .cover(&self.engine, self.item, &still, placement);
+        }
+        Ok(())
     }
 
     fn show(&mut self) -> Result<()> {

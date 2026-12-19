@@ -25,7 +25,7 @@ pub struct Live {
     /// Only the corners at its foot are round: it lies under a bar.
     pub foot: bool,
     pub scale: f32,
-    /// How large the page stays laid out while it moves, if not `bounds.size`.
+    /// Set while the page moves: how large it is laid out if it isn't yet.
     pub laid: Option<Size<Pixels>>,
     pub order: i32,
 }
