@@ -821,6 +821,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return self.picture(block, source);
         }
         answer::fit(&mut block.part);
+        // A table without its total has no point; any other row may go.
+        if let Some((lack, total)) = answer::unworked(&block.part, &self.state.sources)
+            && (self.asked.insert(block.id) || total)
+        {
+            return Err(why(lack));
+        }
         let left_out = match answer::prune(&mut block.part, &self.state.sources) {
             // A quote nobody wrote is left out; the rest of the answer stands.
             Err(Error::Invalid) if matches!(block.part, Part::Excerpt { .. }) => {
@@ -840,6 +846,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if matches!(&block.part, Part::Figures { items } if items.is_empty()) {
             return Ok(());
         }
+        answer::one_way(&mut block.part);
         answer::unsupported(&block.part, &self.state.sources, &self.state.words())?;
         let mut answer = self.answer().clone();
         answer.put(block.clone())?;

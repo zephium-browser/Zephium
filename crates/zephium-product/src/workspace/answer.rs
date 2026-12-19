@@ -1,7 +1,8 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
-use super::comparison::{as_written, contains_value, ends_a_range, tells};
+use super::comparison::{around, as_written, contains_value, ends_a_range, tells};
 use super::formula::{self, ONE};
+use super::money::tidy;
 use super::*;
 use std::collections::{BTreeMap, HashSet};
 use zephium_core::work::{artifact::*, comparison::*, context::truncate};
@@ -1356,6 +1357,43 @@ pub(super) fn unsupported(part: &Part, sources: &[Source], request: &str) -> Res
     Ok(())
 }
 
+/// Two rows of one name are told apart by the words that differ in them:
+/// "Room, two nights, low end".
+fn name_apart(rows: &mut [Vec<Cell>]) {
+    let name = |row: &Vec<Cell>| match row.first() {
+        Some(Cell::Label(t)) => Some(t.trim().to_lowercase()),
+        _ => None,
+    };
+    let note = |row: &Vec<Cell>| {
+        row.iter().skip(1).rev().find_map(|c| match c {
+            Cell::Label(t) if !nothing(t) => Some(t.clone()),
+            _ => None,
+        })
+    };
+    let names: Vec<_> = rows.iter().map(name).collect();
+    let notes: Vec<_> = rows.iter().map(note).collect();
+    for i in 0..rows.len() {
+        let same = |j: &usize| *j != i && names[*j].is_some() && names[*j] == names[i];
+        let mut others = (0..rows.len()).filter(same).peekable();
+        if others.peek().is_none() || others.any(|j| notes[j] == notes[i]) {
+            continue;
+        }
+        if let (Some(note), Some(Cell::Label(t))) = (&notes[i], rows[i].first_mut()) {
+            let short = note.split([',', ';', '(']).next().unwrap_or(note).trim();
+            let mut first = short.chars();
+            let short: String = first
+                .next()
+                .into_iter()
+                .flat_map(char::to_lowercase)
+                .chain(first)
+                .collect();
+            if t.len() + short.len() <= 60 {
+                *t = format!("{}, {short}", t.trim());
+            }
+        }
+    }
+}
+
 /// Shortens what is only a little too long and squares a table's rows, so
 /// that its shape is never why a supported part is missing.
 pub(super) fn fit(part: &mut Part) {
@@ -1405,6 +1443,7 @@ pub(super) fn fit(part: &mut Part) {
                     }
                 }
             }
+            name_apart(rows);
             units.truncate(n);
             units.iter_mut().for_each(|u| short(u, 24));
             if let Some([Op::Constant(0)]) = pick.as_deref() {
@@ -1566,18 +1605,7 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
         _ => {}
     }
     let fact = |f: &Fact| holds(f.source, &f.text);
-    let formula = |ops: &Formula| {
-        ops.iter().all(|op| match op {
-            Op::Value { source, number } => holds(*source, &number.to_string()),
-            Op::Money { source, text } => {
-                holds(*source, text)
-                    || sources
-                        .get(usize::from(*source).wrapping_sub(1))
-                        .is_some_and(|s| !(pages && list(s)) && ends_a_range(&s.text, text))
-            }
-            _ => true,
-        })
-    };
+    let formula = |ops: &Formula| missing(ops, sources).is_none();
     let mut out = Vec::new();
     let mut note = |what: &str| {
         if out.len() < 6 {
@@ -1588,6 +1616,14 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
         Part::Table { rows, pick, .. } => {
             let before = rows.len();
             rows.retain_mut(|row| {
+                // A sum nobody can work out takes its row with it; a dash
+                // would hide that it is missing.
+                if row
+                    .iter()
+                    .any(|c| matches!(c, Cell::Calculated(ops) if !formula(ops)))
+                {
+                    return false;
+                }
                 let (mut cells, mut blank) = (0, 0);
                 for (i, cell) in row.iter_mut().enumerate() {
                     // A row heading is the lead's own word, not a claim.
@@ -1595,7 +1631,6 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
                     let bad = match &*cell {
                         Cell::Observed(f) if nothing(&f.text) => Some(String::new()),
                         Cell::Observed(f) if !said(f) => Some(f.text.clone()),
-                        Cell::Calculated(ops) if !formula(ops) => Some("a calculation".into()),
                         Cell::Label(words) if i > 0 && nothing(words) => Some(String::new()),
                         _ => None,
                     };
@@ -1693,6 +1728,167 @@ pub(super) fn prune(part: &mut Part, sources: &[Source]) -> Result<Vec<String>> 
         _ => {}
     }
     Ok(out)
+}
+
+/// The first amount of a sum that the page it names does not give.
+fn missing(ops: &Formula, sources: &[Source]) -> Option<String> {
+    let list = |s: &Source| s.page.is_none() && matches!(s.kind, CardKind::Search(_));
+    let pages = sources.iter().any(|s| !list(s));
+    ops.iter().find_map(|op| {
+        let (source, text) = match op {
+            Op::Value { source, number } => (*source, number.to_string()),
+            Op::Money { source, text } => (*source, text.clone()),
+            _ => return None,
+        };
+        let page = sources
+            .get(usize::from(source).wrapping_sub(1))
+            .filter(|s| !(pages && list(s)));
+        let held = page.is_some_and(|s| {
+            safe(&text, 2048)
+                && (contains_value(&s.text, &text)
+                    || (matches!(op, Op::Money { .. }) && ends_a_range(&s.text, &text)))
+        });
+        (!held).then(|| {
+            let text = truncate(&text, 60).0;
+            match page.and_then(|s| around(&s.text, &text)) {
+                Some(near) => {
+                    format!("source {source} does not say \"{text}\", it says \"{near}\"")
+                }
+                None => format!("source {source} does not say \"{text}\""),
+            }
+        })
+    })
+}
+
+/// What a table of sums lacks: the rows that cannot be worked out and why,
+/// and whether the total, the point of the table, is among them.
+pub(super) fn unworked(part: &Part, sources: &[Source]) -> Option<(String, bool)> {
+    let Part::Table { rows, .. } = part else {
+        return None;
+    };
+    // What each row is worked out from.
+    let from: Vec<Vec<&Op>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .filter_map(|c| match c {
+                    Cell::Calculated(ops) => Some(ops),
+                    _ => None,
+                })
+                .flatten()
+                .filter(|op| matches!(op, Op::Money { .. } | Op::Value { .. } | Op::Control(_)))
+                .collect()
+        })
+        .collect();
+    // A total is worked out from what two other rows are, and more.
+    let total = |i: usize| {
+        let mut parts: Vec<&Vec<&Op>> = Vec::new();
+        for (j, other) in from.iter().enumerate() {
+            if j != i
+                && !other.is_empty()
+                && other.len() < from[i].len()
+                && other.iter().all(|op| from[i].contains(op))
+                && !parts.contains(&other)
+            {
+                parts.push(other);
+            }
+        }
+        parts.len() >= 2
+    };
+    let (mut lost, mut whole) = (Vec::new(), false);
+    for (i, row) in rows.iter().enumerate() {
+        let why = row.iter().find_map(|c| match c {
+            Cell::Calculated(ops) => missing(ops, sources),
+            _ => None,
+        });
+        if let Some(why) = why {
+            whole |= total(i);
+            if lost.len() < 4 {
+                let name = match row.first() {
+                    Some(Cell::Label(t)) => truncate(t, 40).0,
+                    _ => format!("row {}", i + 1),
+                };
+                lost.push(format!("\"{name}\": {why}"));
+            }
+        }
+    }
+    if !lost.is_empty() {
+        return Some((
+            format!(
+                "these rows cannot be worked out: {}. Copy one amount as it stands there, or take the row out and say in the lead what is missing",
+                lost.join("; ")
+            ),
+            whole,
+        ));
+    }
+    // Costs listed one under another are there to be added up.
+    let sums = |c: &Cell| matches!(c, Cell::Calculated(ops) if matches!(ops.last(), Some(Op::Unit(u)) if matches!(u.as_str(), "EUR" | "USD" | "GBP" | "€" | "$" | "£")));
+    let wide = rows.first().map_or(0, Vec::len);
+    let columns = (0..wide).filter(|i| rows.iter().any(|r| r.get(*i).is_some_and(sums)));
+    (columns.count() == 1
+        && rows.iter().flatten().filter(|c| sums(c)).count() >= 3
+        && !(0..rows.len()).any(total))
+    .then(|| {
+        (
+            "the costs are not added up; end the table with a calculated total, and what is left of the budget if there is one".into(),
+            false,
+        )
+    })
+}
+
+/// Writes every amount of money in a part the same way. A quotation keeps
+/// its own.
+pub(super) fn one_way(part: &mut Part) {
+    let set = |words: &mut String| *words = tidy(words, true);
+    match part {
+        Part::Text {
+            title, text, cases, ..
+        } => {
+            set(title);
+            set(text);
+            for c in cases {
+                set(&mut c.title);
+                set(&mut c.text);
+            }
+        }
+        Part::Figures { items } => {
+            for f in items {
+                set(&mut f.label);
+                if let Some(f) = &mut f.fact {
+                    set(&mut f.text);
+                }
+            }
+        }
+        Part::Table {
+            title,
+            columns,
+            rows,
+            ..
+        } => {
+            set(title);
+            columns.iter_mut().for_each(set);
+            for cell in rows.iter_mut().flatten() {
+                match cell {
+                    Cell::Label(t) => set(t),
+                    Cell::Observed(f) => set(&mut f.text),
+                    Cell::Calculated(_) => {}
+                }
+            }
+        }
+        Part::Plan { title, items, .. } => {
+            set(title);
+            items.iter_mut().for_each(|f| set(&mut f.text));
+        }
+        Part::Chart { title, points, .. } => {
+            set(title);
+            points.iter_mut().for_each(|p| set(&mut p.label.text));
+        }
+        Part::Diagram { title, nodes, .. } => {
+            set(title);
+            nodes.iter_mut().for_each(|n| set(&mut n.note));
+        }
+        _ => {}
+    }
 }
 
 /// Words that stand for a missing value.

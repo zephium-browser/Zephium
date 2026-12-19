@@ -42,6 +42,12 @@ pub(super) fn amount(text: &str) -> Option<i128> {
     if runs.next().is_some() {
         return None;
     }
+    if joined
+        .split_once(digits)
+        .is_some_and(|(_, rest)| by_measure(digits, rest))
+    {
+        return decimal(digits);
+    }
     let (whole, fraction) = match digits.rfind(['.', ',']) {
         None => (digits, ""),
         Some(at) => {
@@ -68,6 +74,56 @@ pub(super) fn amount(text: &str) -> Option<i128> {
     };
     let parts = format!("{fraction:0<6}").parse::<i128>().ok()?;
     Some(units * ONE + parts)
+}
+
+/// Whether a lone mark before three digits is a decimal one, told by what
+/// the price is for: "1.659 €/l", "0,289 EUR per kWh".
+pub(super) fn by_measure(digits: &str, rest: &str) -> bool {
+    let head = digits.split(['.', ',']).next().unwrap_or("");
+    if digits.len() != head.len() + 4 || head.len() != 1 {
+        return false;
+    }
+    let rest = rest.to_lowercase();
+    let Some((_, unit)) = ["/", " per ", " pro "]
+        .iter()
+        .find_map(|p| rest.split_once(p))
+    else {
+        return false;
+    };
+    matches!(
+        unit.trim_start().split(|c: char| !c.is_alphabetic()).next(),
+        Some("l" | "kwh" | "litre" | "liter" | "gallon" | "gal" | "km" | "mile")
+    )
+}
+
+/// Digits whose one mark is a decimal one.
+pub(super) fn decimal(digits: &str) -> Option<i128> {
+    let (head, tail) = digits.split_once(['.', ','])?;
+    let parts = format!("{tail:0<6}").parse::<i128>().ok()?;
+    Some(head.parse::<i128>().ok()? * ONE + parts)
+}
+
+fn grouped(head: &str) -> String {
+    let mut number = String::new();
+    for (i, d) in head.chars().enumerate() {
+        if i > 0 && (head.len() - i).is_multiple_of(3) {
+            number.push(',');
+        }
+        number.push(d);
+    }
+    number
+}
+
+/// An amount with every decimal it has, two at least when it has any.
+pub(super) fn exact(value: i128) -> Option<String> {
+    let (head, tail) = (value / ONE, format!("{:06}", value % ONE));
+    let tail = tail.trim_end_matches('0');
+    let head = (value >= 0).then(|| grouped(&head.to_string()))?;
+    Some(if tail.is_empty() {
+        head
+    } else {
+        format!("{head}.{tail:0<2}")
+    })
 }
 
 /// The nearest whole number, halves away from zero.
@@ -106,14 +162,18 @@ pub(super) fn written(value: i128, unit: &str) -> Option<String> {
         None => ("", bare.as_str()),
     };
     let (head, tail) = digits.split_at(digits.find('.').unwrap_or(digits.len()));
-    let mut number = String::new();
-    for (i, d) in head.chars().enumerate() {
-        if i > 0 && (head.len() - i).is_multiple_of(3) {
-            number.push(',');
-        }
-        number.push(d);
+    let number = grouped(head) + tail;
+    // "EUR/kWh" keeps what the money is for behind the number.
+    let (money, per) = unit.trim().split_once('/').unwrap_or((unit.trim(), ""));
+    let sign_of = match money.trim() {
+        "EUR" | "€" => "€",
+        "USD" | "$" => "$",
+        "GBP" | "£" => "£",
+        _ => "",
+    };
+    if !per.is_empty() && !sign_of.is_empty() {
+        return Some(format!("{sign}{sign_of}{number}/{}", per.trim()));
     }
-    number.push_str(tail);
     Some(match unit.trim() {
         "" => format!("{sign}{number}"),
         "EUR" | "€" => format!("{sign}€{number}"),

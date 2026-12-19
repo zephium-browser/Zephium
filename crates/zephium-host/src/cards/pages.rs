@@ -494,6 +494,10 @@ impl CardPages {
             self.deny(p.item, &question);
         }
     }
+    /// The page's view died; whoever reads it is told.
+    pub fn stopped(&self, card: CardId) {
+        self.visible.stopped(card)
+    }
     pub fn close(&mut self, card: CardId) {
         if let Some(p) = self.live.get(&card) {
             let item = p.item;

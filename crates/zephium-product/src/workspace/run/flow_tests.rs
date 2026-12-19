@@ -493,3 +493,82 @@ fn a_search_under_way_is_not_cut_off_by_the_pages_already_read() {
     assert_eq!((seconds(9, false), seconds(9, true)), (3, 10));
     assert_eq!((seconds(0, false), seconds(0, true)), (40, 40));
 }
+
+#[test]
+fn a_cost_table_is_worked_out_to_its_total_or_sent_back() {
+    let source = |text: &str| Source {
+        card: CardId::generate(),
+        kind: CardKind::Page(zephium_core::ids::ItemId::generate()),
+        page: Some(("https://example.com/".into(), "Lisbon".into())),
+        text: text.into(),
+        changed: 1,
+        detail: None,
+        dated: None,
+        picture: None,
+        extraction: zephium_core::work::WorkArtifactId::generate(),
+    };
+    let sources = [
+        source("The median fare is €179. Expect from 60 to 140 € per night."),
+        source("A day ticket costs 7.25 euros."),
+    ];
+    let sum = |words: &str| json!({"calculated":words,"unit":"EUR"});
+    let table = |room: &str| {
+        let part: Part = serde_json::from_value(json!({"kind":"table","title":"Two nights",
+            "columns":["","Cost","Basis"],"rows":[
+            [{"label":"Flights"}, sum("2 * s1(\"€179\")"), {"label":"Median fare"}],
+            [{"label":"Transit"}, sum("4 * s2(\"7.25 euros\")"), {"label":"Day tickets"}],
+            [{"label":"Room"}, sum(&format!("2 * s1(\"{room}\")")), {"label":"Low end, a night"}],
+            [{"label":"Room"}, sum("2 * s1(\"140 €\")"), {"label":"High end, a night"}],
+            [{"label":"Total"}, sum(&format!("2 * s1(\"€179\") + 4 * s2(\"7.25 euros\") + 2 * s1(\"{room}\")")), {"label":"Low end"}],
+        ]}))
+        .unwrap();
+        part
+    };
+    let mut part = table("60 €");
+    answer::fit(&mut part);
+    assert!(answer::unworked(&part, &sources).is_none());
+    assert!(answer::prune(&mut part, &sources).unwrap().is_empty());
+    let mut answer = Answer::default();
+    answer.put(Block { id: 1, part }).unwrap();
+    let out = answer.render(&sources, "Lisbon for two").unwrap();
+    let Output::Table(rows, _) = &out[&1] else {
+        panic!("no table")
+    };
+    assert_eq!(rows[2][..2], ["Room, low end", "€120"]);
+    assert_eq!(rows[3][..2], ["Room, high end", "€280"]);
+    assert_eq!(rows[4][1], "€507");
+
+    // An amount the page does not give: the total goes with it.
+    let mut part = table("45 €");
+    let (lack, total) = answer::unworked(&part, &sources).unwrap();
+    assert!(
+        total && lack.contains("\"Total\"") && lack.contains("45 €"),
+        "{lack}"
+    );
+    // And what is left has no dash in it.
+    answer::prune(&mut part, &sources).unwrap();
+    let Part::Table { rows, .. } = &mut part else {
+        panic!("no table")
+    };
+    assert_eq!(rows.len(), 3);
+    // Three costs nobody added up are sent back too.
+    assert!(answer::unworked(&part, &sources).is_some());
+
+    let mut text: Part = serde_json::from_value(json!({"kind":"figures","items":[
+        {"label":"Night","fact":{"text":"60 to 140 €","source":1}},
+        {"label":"Ticket","fact":{"text":"7.25 euros","source":2}},
+    ]}))
+    .unwrap();
+    answer::one_way(&mut text);
+    let mut answer = Answer::default();
+    answer
+        .put(Block {
+            id: 1,
+            part: text.clone(),
+        })
+        .unwrap();
+    answer.render(&sources, "Lisbon").unwrap();
+    assert!(matches!(&text, Part::Figures { items }
+        if items[0].fact.as_ref().unwrap().text == "€60–140"
+            && items[1].fact.as_ref().unwrap().text == "€7.25"));
+}

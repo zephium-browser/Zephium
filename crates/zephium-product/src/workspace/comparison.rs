@@ -1,4 +1,5 @@
 //! Validate the requested fields and the evidence for each ranked option.
+use super::money::tidy;
 use serde_json::{json, Value};
 use zephium_core::work::{artifact::*, comparison::*};
 
@@ -605,6 +606,26 @@ fn stands_at(text: &str, value: &str) -> Option<usize> {
 
 pub(super) fn contains_value(text: &str, value: &str) -> bool {
     stands_at(&plainly(text), &plainly(value)).is_some()
+        || (is_money(value) && {
+            let (text, value) = (tidy(text, false), tidy(value, false));
+            stands_at(&plainly(&text), &plainly(&value)).is_some() || ends_a_range(&text, &value)
+        })
+}
+
+fn is_money(words: &str) -> bool {
+    words.contains(['€', '$', '£'])
+}
+
+/// The words around a number on a page, to show how it is written there.
+pub(super) fn around(text: &str, amount: &str) -> Option<String> {
+    let text = plainly(text);
+    let number = amount
+        .split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
+        .find(|n| n.bytes().any(|b| b.is_ascii_digit()))?;
+    let at = stands_at(&text, number)?;
+    let left: Vec<char> = text[..at].chars().rev().take(24).collect();
+    let right = text[at..].chars().take(number.len() + 24);
+    Some(left.into_iter().rev().chain(right).collect())
 }
 
 /// Whether one end of a range is written there: "60 €" of "60 to 140 €",
@@ -688,13 +709,19 @@ pub(super) fn tells(text: &str, phrase: &str) -> bool {
     if phrase.len() > 64 || phrase.contains(['|', '<', '>', '{', '}', '=']) {
         return false;
     }
-    let text = plainly(text);
+    // Money is looked for as the page writes it and as the answer does.
+    let mut text = plainly(text);
+    if is_money(&phrase) {
+        let money = plainly(&tidy(&text, false));
+        text.push(' ');
+        text.push_str(&money);
+    }
     let low = text.to_lowercase();
     let (mut words, mut known) = (0, 0);
     for word in phrase.split([' ', '/', '(', ')', ';', ':']) {
         let word = word.trim_matches(|c: char| matches!(c, ',' | '.' | '"' | '!' | '?' | '~'));
         if word.bytes().any(|b| b.is_ascii_digit()) {
-            if stands_at(&text, word).is_none() {
+            if stands_at(&text, word).is_none() && !(is_money(word) && ends_a_range(&text, word)) {
                 return false;
             }
             (words, known) = (words + 1, known + 1);

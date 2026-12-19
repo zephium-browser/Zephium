@@ -57,6 +57,8 @@ struct State {
     shown: HashMap<CardId, Page>,
     running: HashSet<ResourceId>,
     readers: HashMap<ItemId, usize>,
+    /// Pages whose view died and were not loaded again.
+    stopped: HashSet<CardId>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Page {
@@ -103,6 +105,7 @@ impl Visible {
             s.shown.retain(|card, p| {
                 window.cards.contains_key(card) && window.anonymous.contains(card) == p.anonymous
             });
+            s.stopped.retain(|card| window.cards.contains_key(card));
             s.window = window;
         }
         self.1.send_replace(());
@@ -149,6 +152,21 @@ impl Visible {
         }
         self.1.send_replace(());
     }
+    pub fn stopped(&self, card: CardId) {
+        if let Ok(mut s) = self.0.lock() {
+            s.stopped.insert(card);
+        }
+        self.1.send_replace(());
+    }
+    /// Ends when the page's view has died: nothing more comes from it.
+    async fn until_stopped(&self, card: CardId) {
+        let mut shown = self.1.subscribe();
+        while self.0.lock().is_ok_and(|s| !s.stopped.contains(&card)) {
+            if shown.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+        }
+    }
     pub fn touched(&self, item: ItemId) {
         if let Ok(mut s) = self.0.lock() {
             s.serial += 1;
@@ -170,6 +188,7 @@ impl Visible {
                 serial: s.serial,
                 anonymous,
             };
+            s.stopped.remove(&card);
             s.shown.insert(card, page);
         }
         self.1.send_replace(());
@@ -656,6 +675,26 @@ impl w::Checkpoints for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn a_page_that_died_is_let_go_at_once() {
+        let visible = Visible::default();
+        let (card, other) = (CardId::generate(), CardId::generate());
+        visible.bind(Arc::new(Window {
+            cards: [(card, 1), (other, 1)].into(),
+            ..Default::default()
+        }));
+        let soon = std::time::Duration::from_millis(20);
+        visible.stopped(other);
+        assert!(tokio::time::timeout(soon, visible.until_stopped(card))
+            .await
+            .is_err());
+        let (_, gone) = tokio::join!(
+            async { visible.stopped(card) },
+            tokio::time::timeout(soon * 50, visible.until_stopped(card))
+        );
+        gone.unwrap();
+    }
+
     #[tokio::test]
     async fn a_hidden_read_waits_for_its_own_scope_and_blocks_discard() {
         let visible = Visible::default();
