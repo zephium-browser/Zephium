@@ -20,7 +20,6 @@ enum Pending {
     Surface(BookmarkCompletion),
     /// Bookmark This Page; chrome learns the outcome as a UI command.
     AddPage,
-    /// Bookmark All Tabs: the folder made first, then one page at a time.
     AddAllTabs {
         profile: ProfileId,
         folder: Option<i64>,
@@ -152,10 +151,6 @@ impl Shell {
         }
     }
 
-    /// Bookmarks every eligible web tab of the focused space into a new
-    /// folder named after it, in tab order. The folder is made first; its
-    /// pages follow one call at a time, and the panel opens on whatever
-    /// landed.
     pub(super) fn operation_bookmark_all_tabs(&mut self) -> OperationDisposition {
         let Some((profile, space)) = self
             .windows
@@ -228,10 +223,6 @@ impl Shell {
                 folder,
                 mut tabs,
             } => {
-                // The creation answers with the folder; each page after it is
-                // one more entry. Whatever landed is shown, so a refusal
-                // halfway keeps the folder in reach instead of it staying
-                // unseen.
                 let (folder, added) = match (folder, reply) {
                     (folder, BookmarkSurfaceReply::Saved(Some(id))) => (folder.or(Some(id)), true),
                     (folder, _) => (folder, false),

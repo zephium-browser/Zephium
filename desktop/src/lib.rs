@@ -4522,13 +4522,9 @@ fn execute_tab_menu_action(
         "close" => dispatch_operation(app, &shell, Command::Close(id)),
         "duplicate" => dispatch_operation(app, &shell, tab_action(TabAction::Duplicate)),
         "bookmark" => dispatch_operation(app, &shell, tab_action(TabAction::Bookmark)),
-        // Every eligible tab of the space, not only the armed one; the shell
-        // names the folder and adds its pages.
-        "bookmarkAll" => dispatch_operation(
-            app,
-            &shell,
-            Command::Run("bookmark.addAll".to_owned()),
-        ),
+        "bookmarkAll" => {
+            dispatch_operation(app, &shell, Command::Run("bookmark.addAll".to_owned()))
+        }
         "closeOthers" => dispatch_operation(app, &shell, tab_action(TabAction::CloseOthers)),
         "closeBelow" => dispatch_operation(app, &shell, tab_action(TabAction::CloseBelow)),
         "keep" => dispatch_operation(app, &shell, keep(true)),
