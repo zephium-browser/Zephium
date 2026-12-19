@@ -52,7 +52,7 @@ fn main() -> anyhow::Result<()> {
     let apps = studio.apps();
     let pictures = studio
         .cx
-        .update(|cx| Pictures::new(apps, window::SIZE, cx))?;
+        .update(|cx| Pictures::new(apps, cx)?.with_desktop(window::SIZE, cx))?;
     for (mode, name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
         studio.wear(Look::new(mode));
         if wants("controls") {

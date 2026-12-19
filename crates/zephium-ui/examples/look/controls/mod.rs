@@ -16,7 +16,7 @@ pub use choice::{Check, Checked, Chip, Segment, Segmented};
 pub use field::{SearchField, TextField};
 pub use flyout::{menu_at, panel_size, Body, Flyout, Opens};
 pub use marks::{
-    to_render, AppIcon, AppTile, Avatar, Badge, KeyHint, Progress, RunMark, RunState, Tone,
+    to_render, AppIcon, AppTile, Avatar, Badge, KeyHint, Progress, RunMark, RunState, Tone, Turning,
 };
 pub use menu::{Menu, MenuItem, Tooltip};
 pub use row::{Fold, ListRow, TabRow};

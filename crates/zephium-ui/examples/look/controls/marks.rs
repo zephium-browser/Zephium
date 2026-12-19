@@ -4,15 +4,15 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, fill, img, point, px, relative, size as area, App, Bounds, ElementId, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderImage, RenderOnce, SharedString,
-    Styled, Window,
+    canvas, div, fill, img, point, px, radians, relative, size as area, svg, App, Bounds,
+    ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderImage,
+    RenderOnce, SharedString, Styled, Svg, TimedTransformation, Transformation, Window,
 };
 
 use image::{Frame, RgbaImage};
 
 use super::{Held, Pointer, Touch, Typed};
-use crate::glyph::{Glyph, Sign};
+use crate::glyph::{self, Glyph, Sign};
 use crate::material::{focus_ring, Edge, Lit, Outline, Reach, Relief};
 use crate::motion;
 use crate::tokens::{glint, line, radius, size, space, text, ActiveLook, Look, Pieces};
@@ -136,12 +136,22 @@ impl RenderOnce for KeyHint {
     }
 }
 
+/// The light of something that works.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turning {
+    /// It goes round by itself.
+    Going,
+    /// It stands where it is so many seconds into the work: in a picture, and
+    /// wherever nothing may move.
+    Caught(f32),
+}
+
 /// Where an agent's work stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RunState {
     Starting,
-    /// Seconds into its work; the light goes around the ring.
-    Working(f32),
+    /// The light goes around the ring.
+    Working(Turning),
     Waiting,
     Stopped,
     Failed,
@@ -149,12 +159,8 @@ pub enum RunState {
 }
 
 impl RunState {
-    /// Seconds into its work, while it works.
-    pub fn seconds(self) -> Option<f32> {
-        match self {
-            Self::Working(seconds) => Some(seconds),
-            _ => None,
-        }
+    pub fn works(self) -> bool {
+        matches!(self, Self::Working(_))
     }
     pub fn word(self) -> &'static str {
         match self {
@@ -238,15 +244,8 @@ impl RenderOnce for RunMark {
                             RunState::Starting => {
                                 ring.paint(&Edge::closed(look.ink.faint, line::mark()), window)
                             }
-                            RunState::Working(seconds) => ring.paint(
-                                &Edge::travelling(
-                                    ink,
-                                    glint::around(),
-                                    line::mark(),
-                                    motion::turning(seconds),
-                                ),
-                                window,
-                            ),
+                            // Drawn on its own, over this.
+                            RunState::Working(_) => {}
                             RunState::Waiting => {
                                 ring.paint(&Edge::closed(solid, line::mark()), window);
                                 let dot = middle(round);
@@ -270,9 +269,31 @@ impl RenderOnce for RunMark {
                 .left_0()
                 .size_full(),
             )
+            .when_some(
+                match state {
+                    RunState::Working(turning) => Some(turning),
+                    _ => None,
+                },
+                |el, turning| el.child(working_ring(self.size, turning).text_color(ink)),
+            )
             .when_some(glyph, |el, glyph| {
                 el.child(Glyph::new(glyph).size(self.size * 0.78).color(words))
             })
+    }
+}
+
+/// A ring with a light going round it. It is drawn once and turned where it
+/// lies in the finished window, so nothing is drawn again while it goes.
+fn working_ring(side: Pixels, turning: Turning) -> Svg {
+    let ring = svg().path(glyph::ring(side)).size(side).flex_none();
+    match turning {
+        Turning::Going => ring.with_timed_transformation(
+            TimedTransformation::rotation(glint::turn(), Transformation::default())
+                .with_max_fps(glint::frames()),
+        ),
+        Turning::Caught(seconds) => {
+            ring.with_transformation(Transformation::rotate(radians(motion::turning(seconds))))
+        }
     }
 }
 

@@ -55,7 +55,7 @@ fn open(
         cx,
     );
     window::bind_keys(cx);
-    let pictures = Pictures::new(apps, window::SIZE, cx)?;
+    let pictures = Pictures::new(apps, cx)?;
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             appears_transparent: true,

@@ -14,13 +14,12 @@ use image::RgbaImage;
 
 use crate::controls::{
     to_render, Menu, MenuButton, MenuItem, Place, RunMark, RunState, Segment, Segmented, Slip,
-    Switch, TabRow, Typed as _,
+    Switch, TabRow, Turning, Typed as _,
 };
 use crate::glyph::Sign;
-use crate::material::{edge_layer, Edge};
-use crate::motion::{self, Arrival, Opening, Shown};
+use crate::motion::{Arrival, Opening, Shown};
 use crate::studio::Studio;
-use crate::tokens::{glint, line, radius, size, space, text, ActiveLook as _};
+use crate::tokens::{glint, radius, size, space, text, ActiveLook as _};
 use crate::window::cards::{Hold, NoteCard};
 use crate::window::field;
 use crate::window::pictures::Pictures;
@@ -390,7 +389,7 @@ pub fn write(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Res
         },
     )?;
     opening(studio, pictures, tag)?;
-    working(studio, pictures, tag)
+    working(studio, tag)
 }
 
 /// The places of a sidebar, with one slip under the chosen one.
@@ -559,7 +558,6 @@ fn opening(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Resul
 /// Work: the light goes round, and nothing else moves.
 struct Work {
     seconds: f32,
-    page: Arc<RenderImage>,
 }
 
 impl Render for Work {
@@ -568,30 +566,9 @@ impl Render for Work {
         div()
             .size_full()
             .flex()
-            .flex_col()
             .items_center()
             .justify_center()
-            .gap(space::s12())
             .bg(look.tone.raised)
-            .child(
-                div()
-                    .relative()
-                    .child(
-                        img(self.page.clone())
-                            .w(window::pictures::THUMB)
-                            .h(window::pictures::page_height(window::pictures::THUMB))
-                            .rounded(radius::groove()),
-                    )
-                    .child(edge_layer(
-                        radius::groove(),
-                        Edge::travelling(
-                            look.accent.solid,
-                            glint::around(),
-                            line::focus(),
-                            motion::turning(self.seconds),
-                        ),
-                    )),
-            )
             .child(
                 div()
                     .flex()
@@ -599,21 +576,21 @@ impl Render for Work {
                     .gap(space::s8())
                     .step(text::small())
                     .text_color(look.ink.primary)
-                    .child(RunMark::new(RunState::Working(self.seconds)))
+                    .child(RunMark::new(RunState::Working(Turning::Caught(
+                        self.seconds,
+                    ))))
                     .child("Fit with glasses"),
             )
     }
 }
 
-fn working(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Result<()> {
+fn working(studio: &mut Studio, tag: &str) -> anyhow::Result<()> {
     const FRAMES: usize = 8;
-    let canvas = area(px(174.), px(150.));
-    let page = pictures.page(window::pages::Page::Review, window::pictures::THUMB);
+    let canvas = area(px(174.), px(56.));
     let mut frames = Vec::new();
     for i in 0..FRAMES {
         let seconds = glint::turn().as_secs_f32() * i as f32 / FRAMES as f32;
-        let page = page.clone();
-        let image = studio.draw(canvas, move |_, cx| cx.new(|_| Work { seconds, page }))?;
+        let image = studio.draw(canvas, move |_, cx| cx.new(|_| Work { seconds }))?;
         frames.push(Frame {
             picture: to_render(image),
             time: format!("{:.1} s", seconds).into(),
@@ -624,7 +601,7 @@ fn working(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Resul
         studio,
         &format!("motion-working-{tag}"),
         vec![Strip {
-            title: "An agent reading a page, one turn of the light",
+            title: "An agent at work, one turn of the light",
             frames,
         }],
         canvas,

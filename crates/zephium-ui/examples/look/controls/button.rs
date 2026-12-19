@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::menu::Tooltip;
-use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Typed, Warm};
+use super::{held, Handler, Held, Pointer, RunMark, RunState, Touch, Turning, Typed, Warm};
 use crate::glyph::{Glyph, Sign};
 use crate::material::{focus_ring, Edge, Lit, Reach, Relief};
 use crate::tokens::{opacity, size, space, text, ActiveLook, Buttons, Depth, Look, Step};
@@ -212,8 +212,8 @@ pub struct Button {
     /// The keys shown in its help, for a button without words.
     help_keys: Option<SharedString>,
     on: bool,
-    /// Seconds into its work, while it works.
-    busy: Option<f32>,
+    /// The light of its ring, while it works.
+    busy: Option<Turning>,
     held: Held,
     press: Option<Handler>,
 }
@@ -275,8 +275,8 @@ impl Button {
         self
     }
     /// Works: a small ring turns in it, `seconds` into the work.
-    pub fn busy(mut self, seconds: Option<f32>) -> Self {
-        self.busy = seconds;
+    pub fn busy(mut self, turning: Option<Turning>) -> Self {
+        self.busy = turning;
         self
     }
     pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -296,8 +296,8 @@ impl RenderOnce for Button {
         let has_sign = self.sign.is_some();
         // A small ring takes the place of the icon, or of the words where they
         // stand alone. The button stays as wide as it is.
-        let ring = self.busy.map(|seconds| {
-            RunMark::new(RunState::Working(seconds))
+        let ring = self.busy.map(|turning| {
+            RunMark::new(RunState::Working(turning))
                 .size(self.size.ring())
                 .ink(paint.words)
         });

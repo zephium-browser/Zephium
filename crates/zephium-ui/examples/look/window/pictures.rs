@@ -27,7 +27,9 @@ pub struct Pictures {
     pages: Arc<HashMap<(Page, i32), Arc<RenderImage>>>,
     icons: HashMap<Page, Arc<RenderImage>>,
     products: HashMap<Page, Arc<RenderImage>>,
-    desktops: [Arc<RenderImage>; 2],
+    /// What stands behind the window, dark and light. A real window has the
+    /// real desktop there.
+    desktops: Option<[Arc<RenderImage>; 2]>,
     pub apps: Vec<AppIcon>,
 }
 
@@ -73,7 +75,7 @@ fn smooth(picture: Arc<RenderImage>) -> Arc<RenderImage> {
 }
 
 impl Pictures {
-    pub fn new(apps: Vec<AppIcon>, window: Size<Pixels>, cx: &App) -> anyhow::Result<Self> {
+    pub fn new(apps: Vec<AppIcon>, cx: &App) -> anyhow::Result<Self> {
         let mut sizes = HashMap::new();
         let frame = space::s4() * 2.;
         let shown = [
@@ -98,23 +100,7 @@ impl Pictures {
             pages: Arc::new(sizes),
             icons: HashMap::new(),
             products: HashMap::new(),
-            desktops: {
-                let (w, h) = (f32::from(window.width), f32::from(window.height));
-                [
-                    smooth(draw(
-                        &pages::desktop(w, h, true),
-                        window.width,
-                        window.height,
-                        cx,
-                    )?),
-                    smooth(draw(
-                        &pages::desktop(w, h, false),
-                        window.width,
-                        window.height,
-                        cx,
-                    )?),
-                ]
-            },
+            desktops: None,
             apps,
         };
         for page in Page::ALL {
@@ -140,7 +126,17 @@ impl Pictures {
     pub fn product(&self, page: Page) -> Option<Arc<RenderImage>> {
         self.products.get(&page).cloned()
     }
-    pub fn desktop(&self, mode: Mode) -> Arc<RenderImage> {
-        self.desktops[usize::from(mode == Mode::Light)].clone()
+    /// Puts a desktop of `size` behind the window.
+    pub fn with_desktop(mut self, size: Size<Pixels>, cx: &App) -> anyhow::Result<Self> {
+        let drawn = |dark: bool| {
+            let drawing = pages::desktop(size.width.into(), size.height.into(), dark);
+            draw(&drawing, size.width, size.height, cx).map(smooth)
+        };
+        self.desktops = Some([drawn(true)?, drawn(false)?]);
+        Ok(self)
+    }
+    pub fn desktop(&self, mode: Mode) -> Option<Arc<RenderImage>> {
+        let [dark, light] = self.desktops.as_ref()?;
+        Some(if mode == Mode::Dark { dark } else { light }.clone())
     }
 }

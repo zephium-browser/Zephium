@@ -138,18 +138,6 @@ impl Edge {
         }
     }
 
-    /// Only the side that faces the light, for a mark whose light travels.
-    pub fn travelling(color: Hsla, rest: f32, width: Pixels, angle: f32) -> Self {
-        Self {
-            near: color,
-            far: color.opacity(0.),
-            base: color.opacity(rest),
-            width,
-            light: angle,
-            fall: 1.,
-        }
-    }
-
     /// Turns the light by `angle` from where it rests.
     pub fn turned(mut self, angle: f32) -> Self {
         self.light += angle;

@@ -15,9 +15,8 @@ use crate::controls::{
 };
 use crate::glyph::{Glyph, Sign};
 use crate::material::{edge_layer, Edge, Lit, Reach, Relief};
-use crate::motion;
 use crate::tokens::{
-    glint, line, motion as time, radius, size, space, text, ActiveLook as _, Depth, Look,
+    line, motion as time, radius, size, space, text, ActiveLook as _, Depth, Look,
 };
 
 /// The room between a page's picture and its card's edge.
@@ -265,7 +264,7 @@ impl RenderOnce for FileCard {
 }
 
 /// An agent at work: what it is doing, the pages it has open, and a way to
-/// stop it. The light goes round the page it is reading.
+/// stop it.
 #[derive(IntoElement)]
 pub struct AgentCard {
     pub pictures: Pictures,
@@ -327,20 +326,12 @@ impl RenderOnce for AgentCard {
                     .top(space::s24())
                     .rounded(inner)
                     .shadow(look.shadow(Depth::Card))
-                    .child(
-                        pane(self.pictures.page(Page::Review, front), front, inner, &look)
-                            .when_some(self.run.seconds(), |el, seconds| {
-                                el.child(edge_layer(
-                                    inner,
-                                    Edge::travelling(
-                                        look.accent.solid,
-                                        glint::around(),
-                                        line::focus(),
-                                        motion::turning(seconds),
-                                    ),
-                                ))
-                            }),
-                    ),
+                    .child(pane(
+                        self.pictures.page(Page::Review, front),
+                        front,
+                        inner,
+                        &look,
+                    )),
             );
         close(
             piece(CARD, self.hold, &look)
@@ -360,7 +351,7 @@ impl RenderOnce for AgentCard {
                             div()
                                 .step(text::small())
                                 .text_color(look.ink.tertiary)
-                                .child(if self.run.seconds().is_some() {
+                                .child(if self.run.works() {
                                     "Reading 3 of 6 pages"
                                 } else {
                                     "Stopped at 3 of 6 pages"
@@ -390,11 +381,7 @@ impl RenderOnce for AgentCard {
                         .child(
                             Button::new(
                                 "turn-agent",
-                                if self.run.seconds().is_some() {
-                                    "Stop"
-                                } else {
-                                    "Go on"
-                                },
+                                if self.run.works() { "Stop" } else { "Go on" },
                             )
                             .size(ButtonSize::Small)
                             .on_press(move |window, cx| {

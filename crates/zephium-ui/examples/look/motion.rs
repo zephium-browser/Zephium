@@ -279,7 +279,7 @@ pub fn between(progress: f32, from: f32, by: f32) -> f32 {
     arrival((progress / by).min(1.), from / by)
 }
 
-/// Where the light stands around something that works.
+/// How far the light around something that works has turned from the top.
 pub fn turning(seconds: f32) -> f32 {
-    glint::REST + seconds / glint::turn().as_secs_f32() * std::f32::consts::TAU
+    seconds / glint::turn().as_secs_f32() * std::f32::consts::TAU
 }

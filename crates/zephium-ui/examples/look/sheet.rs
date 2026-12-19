@@ -12,7 +12,7 @@ use crate::material::{Lit, Reach, Relief};
 use crate::tokens::{radius, size, space, text, ActiveLook};
 
 /// Seconds into its work at which the sheet catches everything that moves.
-const CAUGHT: f32 = 0.2;
+const CAUGHT: Turning = Turning::Caught(0.2);
 
 const NAME_W: Pixels = px(112.);
 const NARROW: Pixels = px(152.);

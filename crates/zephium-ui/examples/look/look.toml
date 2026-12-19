@@ -391,7 +391,9 @@ lean_max = 1.2566371
 # Radians the light turns for each point a second of travel.
 lean_per_speed = 0.0022
 # One turn of the light around something that works.
-turn = 1600
+turn = 2600
+# How often a second it moves on.
+frames = 18
 # What is left of the light on the sides it is not on.
 around = 0.2
 # A side loses light as it runs away from the lit corner: what is left at the

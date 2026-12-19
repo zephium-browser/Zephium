@@ -562,6 +562,7 @@ numbers! {
         lean_max: f32,
         lean_per_speed: f32,
         turn: Duration,
+        frames: f32,
         around: f32,
         fall: f32,
         fall_by: Pixels,

@@ -14,11 +14,12 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    actions, canvas, div, fill, img, linear_color_stop, linear_gradient, point, px, size as area,
-    Anchor, AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, Entity, FocusHandle,
-    InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, NoAction, ParentElement, PathBuilder, Pixels, Point, Render,
-    ScrollEvent, Size, StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea,
+    actions, canvas, div, img, linear_color_stop, linear_gradient, point, px, size as area, Anchor,
+    AnyElement, App, AppContext as _, Bounds, ContentMask, Context, CursorStyle, Entity,
+    FocusHandle, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, ParentElement, PathBuilder, Pixels,
+    Point, Render, ScrollEvent, Size, StatefulInteractiveElement, Styled, Subscription,
+    TransformationMatrix, Window, WindowControlArea,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -31,9 +32,9 @@ use sidebar::Sidebar;
 use crate::controls::{
     menu_at, panel_size, Body, Button, ButtonKind, ButtonSize, Flyout, Handler, KeyHint, Menu,
     MenuButton, MenuItem, Opens, Pointer, RunState, Segment, Segmented, Slider, Switch, Touch,
-    Typed as _,
+    Turning, Typed as _,
 };
-use crate::glyph::Sign;
+use crate::glyph::{self, Sign};
 use crate::material::{Lit, Reach, Relief};
 use crate::motion::{arrival, Opening, Spring};
 use crate::studio::wear;
@@ -45,13 +46,9 @@ pub const SIZE: Size<Pixels> = Size {
 };
 
 /// Seconds into its work at which the pictures catch the agent.
-pub const CAUGHT: f32 = 0.2;
+const CAUGHT: f32 = 0.2;
 /// How long the agent had worked when the window opened.
 const WORKED: f32 = 42.;
-/// How often the light around something that works moves on.
-const BEAT: Duration = Duration::from_millis(33);
-/// And how often its clock does, when nothing is to move.
-const SLOW_BEAT: Duration = Duration::from_secs(1);
 
 actions!(
     look,
@@ -183,23 +180,30 @@ fn grid(well: Bounds<Pixels>, pan: Point<Pixels>) -> impl IntoElement {
         |_, _, _| (),
         move |_, _, window, cx: &mut App| {
             let ink = cx.look().grid;
-            let dot = area(line::dot(), line::dot());
-            let first = |pan: Pixels| px(f32::from(pan).rem_euclid(f32::from(size::grid())));
-            let mut y = well.top() + first(pan.y);
-            while y < well.bottom() {
-                let mut x = well.left() + first(pan.x);
-                while x < well.right() {
-                    // The rim of the canvas stays free.
-                    let inside = x - well.left() > dot.width && y - well.top() > dot.height;
-                    if inside {
-                        window.paint_quad(
-                            fill(Bounds::new(point(x, y), dot), ink).corner_radii(dot.width / 2.),
+            let side = glyph::dots_side();
+            let first = |pan: Pixels| px(f32::from(pan).rem_euclid(f32::from(side))) - side;
+            // The rim of the canvas stays free.
+            let rim = point(line::dot(), line::dot());
+            let mask = Bounds::from_corners(well.origin + rim, well.bottom_right());
+            window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+                let mut y = well.top() + first(pan.y);
+                while y < well.bottom() {
+                    let mut x = well.left() + first(pan.x);
+                    while x < well.right() {
+                        // A drawing that can't be read leaves its place empty.
+                        let _ = window.paint_svg(
+                            Bounds::new(point(x, y), area(side, side)),
+                            glyph::dots(),
+                            None,
+                            TransformationMatrix::default(),
+                            ink,
+                            cx,
                         );
+                        x += side;
                     }
-                    x += size::grid();
+                    y += side;
                 }
-                y += size::grid();
-            }
+            });
         },
     )
     .absolute()
@@ -534,27 +538,27 @@ impl Workspace {
         self.live && self.work.since.is_some() && agent
     }
 
-    /// Draws the work as it goes on, for as long as it is in sight.
+    /// Moves the clock on each second, for as long as it is in sight. The
+    /// light beside it goes round without anything being drawn again.
     fn beat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.work.beats || !self.shows_work() {
             return;
         }
         self.work.beats = true;
         cx.spawn_in(window, async move |this, cx| loop {
-            let Ok(beat) = this.update_in(cx, |this, window, cx| {
+            let Ok(next) = this.update(cx, |this, cx| {
                 if !this.shows_work() {
                     this.work.beats = false;
                     return None;
                 }
-                // Nothing moves in a window nobody looks at.
-                let seen = window.is_window_active() && !cx.look().reduce_motion;
                 cx.notify();
-                Some(if seen { BEAT } else { SLOW_BEAT })
+                let seconds = this.work.seconds(cx.background_executor().now());
+                Some(Duration::from_secs_f32(1. - seconds.fract()))
             }) else {
                 return;
             };
-            let Some(beat) = beat else { return };
-            cx.background_executor().timer(beat).await;
+            let Some(next) = next else { return };
+            cx.background_executor().timer(next).await;
         })
         .detach();
     }
@@ -569,14 +573,19 @@ impl Workspace {
         cx.notify();
     }
 
-    fn run(&self, cx: &App) -> (RunState, String) {
+    fn run(&self, window: &Window, cx: &App) -> (RunState, String) {
         let seconds = self.work.seconds(cx.background_executor().now());
         if !self.live {
-            return (RunState::Working(CAUGHT), clock(WORKED));
+            return (RunState::Working(Turning::Caught(CAUGHT)), clock(WORKED));
         }
-        let light = if cx.look().reduce_motion { 0. } else { seconds };
+        // Nothing moves in a window nobody looks at.
+        let moves = window.is_window_active() && !cx.look().reduce_motion;
         let state = if self.work.since.is_some() {
-            RunState::Working(light)
+            RunState::Working(if moves {
+                Turning::Going
+            } else {
+                Turning::Caught(0.)
+            })
         } else {
             RunState::Stopped
         };
@@ -683,7 +692,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn face(&self, card: &Card, hold: Hold, cx: &Context<Self>) -> AnyElement {
+    fn face(&self, card: &Card, hold: Hold, window: &Window, cx: &Context<Self>) -> AnyElement {
         let pictures = self.pictures.clone();
         match &card.kind {
             Kind::Page { page, width } => PageCard {
@@ -700,7 +709,7 @@ impl Workspace {
             }
             .into_any_element(),
             Kind::Agent => {
-                let (run, time) = self.run(cx);
+                let (run, time) = self.run(window, cx);
                 AgentCard {
                     pictures,
                     run,
@@ -799,7 +808,7 @@ impl Workspace {
                 .top(place.y)
                 .w(place.w)
                 .when(there < 1., |el| el.opacity(arrival(there, 0.)))
-                .child(self.face(card, hold, cx));
+                .child(self.face(card, hold, window, cx));
             let el = touch
                 .wire(
                     el,
@@ -1159,7 +1168,7 @@ impl Render for Workspace {
         let menu = self.menu_for.map(|id| self.menu_of(id, cx));
         let menu = menu.and_then(|menu| menu_at(&self.card_menu, menu, window, cx));
         let found = self.found(cx);
-        let (run, time) = self.run(cx);
+        let (run, time) = self.run(window, cx);
         let desk = &self.desks.all[self.here];
         let carries = self.hand.as_ref().is_some_and(|hand| hand.carries);
         div()
@@ -1196,15 +1205,9 @@ impl Render for Workspace {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.put_down(cx)),
             )
-            .when(!self.live, |el| {
-                el.child(
-                    layer().child(
-                        img(self.pictures.desktop(look.mode))
-                            .w(SIZE.width)
-                            .h(SIZE.height)
-                            .rounded(radius::window()),
-                    ),
-                )
+            .when_some(self.pictures.desktop(look.mode), |el, desktop| {
+                let desktop = img(desktop).w(SIZE.width).h(SIZE.height);
+                el.child(layer().child(desktop.rounded(radius::window())))
             })
             // Over the sidebar the desktop comes through a little; from the
             // canvas on, the material is whole.
