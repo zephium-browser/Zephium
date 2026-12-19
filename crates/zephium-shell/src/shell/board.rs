@@ -188,12 +188,12 @@ impl Cards for Painter {
             *self.entered.borrow_mut() = Some(id);
             return Some(rect(Plan::of(frame).pane));
         }
-        if frame.opening > 0. || frame.detail != Detail::Full {
+        if frame.opening > 0. {
             return None;
         }
         let slot = rect(Plan::of(frame).pane);
-        let state = board.runs.get(&id).map(|(state, _)| *state);
-        let least = match state.map(run_state) {
+        let state = board.runs.get(&id).map(|(state, _)| run_state(*state));
+        let least = match state {
             Some(RunState::Working(_) | RunState::Waiting) => FOLLOWED,
             _ => READABLE,
         };
