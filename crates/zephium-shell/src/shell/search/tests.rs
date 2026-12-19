@@ -110,6 +110,7 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                 |_| {},
             ))?);
             let with_images = rt.block_on(page().media(&subject, Kind::Image))?;
+            let with_videos = rt.block_on(page().media(&subject, Kind::Video))?;
             let full = Arc::new(rt.block_on(page().media(&with_images, Kind::Video))?);
             for narrow in [false, true] {
                 layer.begin(
@@ -148,7 +149,27 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                 {
                     layer.reads.prime(picture.url.clone());
                 }
+                layer.media_started();
+                let first_tab = if narrow { &with_images } else { &with_videos };
+                layer.add_media(Arc::new(first_tab.clone()), cx);
+                let placed: Vec<_> = layer
+                    .laid
+                    .arms
+                    .iter()
+                    .zip(&layer.laid.map.arms)
+                    .map(|(arm, place)| (arm.topic, place.head))
+                    .collect();
                 layer.add_media(full.clone(), cx);
+                for (topic, head) in placed {
+                    let i = layer
+                        .laid
+                        .arms
+                        .iter()
+                        .position(|a| a.topic == topic)
+                        .unwrap();
+                    assert_eq!(layer.laid.map.arms[i].head, head, "{words} {topic:?}");
+                }
+                layer.media_done(cx);
                 if site.is_none() {
                     assert_eq!(layer.laid.map, before);
                     layer.revisit(cx);

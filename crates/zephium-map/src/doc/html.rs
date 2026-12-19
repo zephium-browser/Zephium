@@ -1152,7 +1152,25 @@ impl DocBuilder {
                     };
                     let duration = fact("data-result-duration", 12);
                     let age = fact("data-result-age", 64);
-                    if site.is_some()
+                    let views = fact("data-result-views", 48);
+                    let size = fact("data-result-size", 12)
+                        .and_then(|s| {
+                            let (w, h) = s.split_once('x')?;
+                            Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
+                        })
+                        .filter(|(w, h)| (1..=100_000).contains(w) && (1..=100_000).contains(h));
+                    let clip = fact("data-result-clip", 64).and_then(|s| {
+                        let mut parts = s.split(',');
+                        let mut rect = [0; 6];
+                        for n in &mut rect {
+                            *n = parts.next()?.parse().ok()?;
+                        }
+                        parts.next().is_none().then_some(rect)
+                    });
+                    if views.is_some()
+                        || size.is_some()
+                        || clip.is_some()
+                        || site.is_some()
                         || icon != ResultIcon::Missing
                         || duration.is_some()
                         || age.is_some()
@@ -1160,6 +1178,9 @@ impl DocBuilder {
                         self.doc.result_brands.insert(
                             index,
                             crate::results::ResultBrand {
+                                views,
+                                size,
+                                clip,
                                 site,
                                 icon,
                                 duration,

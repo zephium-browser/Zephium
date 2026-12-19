@@ -174,6 +174,7 @@ pub struct Entry {
     pub asks: Option<String>,
     pub rating: Option<(u8, Option<u32>)>,
     pub seconds: Option<u32>,
+    pub views: Option<String>,
     pub points: Vec<(String, f32)>,
     pub unit: Option<String>,
     /// Its page may still add a picture.

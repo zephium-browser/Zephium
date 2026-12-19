@@ -143,6 +143,82 @@ pub(super) fn snapshot_width(size: objc2_foundation::NSSize, scale: f64) -> Opti
     Some(pixels / scale)
 }
 
+pub(crate) fn capture_results(
+    view: &wry::WebView,
+    region: crate::ResultsRegion,
+    done: Box<dyn FnOnce(Option<crate::ResultsFrame>) + Send>,
+) {
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    let Some(mtm) = MainThreadMarker::new() else {
+        return done(None);
+    };
+    let page = view.webview();
+    let bounds = page.bounds();
+    let scale = page.window().map_or(1., |w| w.backingScaleFactor());
+    let ratio = bounds.size.width / f64::from(region.viewport[0]);
+    if !(0.1..=10.).contains(&ratio)
+        || !(1.0..=4.0).contains(&scale)
+        || (bounds.size.height - f64::from(region.viewport[1]) * ratio).abs() > 1.
+    {
+        return done(None);
+    }
+    let rect = NSRect::new(
+        NSPoint::new(f64::from(region.x) * ratio, f64::from(region.y) * ratio),
+        NSSize::new(
+            f64::from(region.width) * ratio,
+            f64::from(region.height) * ratio,
+        ),
+    );
+    let width = NSNumber::new_f64(f64::from(region.width) * region.scale() / scale);
+    let configuration = unsafe { WKSnapshotConfiguration::new(mtm) };
+    unsafe {
+        configuration.setRect(rect);
+        configuration.setSnapshotWidth(Some(&width));
+        // The script has forced layout and hit-tested the cleaned images.
+        // A hidden view may never present another update.
+        configuration.setAfterScreenUpdates(false);
+    }
+    snapshot(&page, &configuration, done, results_pixels);
+}
+
+// Avoid a PNG round trip for a frame that never leaves memory.
+fn results_pixels(cg: &CGImage) -> Option<crate::ResultsFrame> {
+    use objc2_core_graphics::{
+        kCGColorSpaceSRGB, CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo,
+        CGImageByteOrderInfo,
+    };
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    let (w, h) = (CGImage::width(Some(cg)), CGImage::height(Some(cg)));
+    if w.max(h) > 2400 || w * h > crate::ResultsRegion::MAX_PIXELS as usize || w.min(h) == 0 {
+        return None;
+    }
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?;
+    let mut pixels = vec![255; w * h * 4];
+    // The opaque destination stays allocated until the context is released.
+    let context = unsafe {
+        CGBitmapContextCreate(
+            pixels.as_mut_ptr().cast(),
+            w,
+            h,
+            8,
+            w * 4,
+            Some(&space),
+            CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0,
+        )
+    }?;
+    CGContext::draw_image(
+        Some(&context),
+        NSRect::new(NSPoint::new(0., 0.), NSSize::new(w as f64, h as f64)),
+        Some(cg),
+    );
+    drop(context);
+    Some(crate::ResultsFrame::Rgba {
+        width: w as u32,
+        height: h as u32,
+        pixels,
+    })
+}
+
 pub(crate) fn capture(
     view: &wry::WebView,
     background: bool,
@@ -209,11 +285,11 @@ pub(crate) fn capture_piece(
     snapshot(&page, &configuration, done, |cg| encode_image(cg, None));
 }
 
-fn snapshot(
+fn snapshot<T: Send + 'static>(
     page: &objc2_web_kit::WKWebView,
     configuration: &WKSnapshotConfiguration,
-    done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
-    encoder: fn(&CGImage) -> Option<Vec<u8>>,
+    done: Box<dyn FnOnce(Option<T>) + Send>,
+    encoder: fn(&CGImage) -> Option<T>,
 ) {
     let pending = std::rc::Rc::new(RefCell::new(Some(done)));
     let completed = pending.clone();
@@ -286,6 +362,14 @@ mod tests {
             )
         }
         .unwrap();
+        let crate::ResultsFrame::Rgba { pixels: frame, .. } = results_pixels(&image).unwrap()
+        else {
+            panic!("expected an in-memory frame");
+        };
+        assert!(frame[..4]
+            .iter()
+            .zip([23, 76, 66, 255])
+            .all(|(a, b)| a.abs_diff(b) <= 3));
         for bytes in [encode(&image), encode_image(&image, None)] {
             let kept = image::load_from_memory(&bytes.unwrap())
                 .unwrap()

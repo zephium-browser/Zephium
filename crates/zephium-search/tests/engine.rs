@@ -37,7 +37,7 @@ async fn engine_pages_distinguish_results_pictures_walls_and_empty_searches() {
         (
             DuckDuckGo,
             fixture!("search/duckduckgo"),
-            fixture!("search/duckduckgo-pictures"),
+            fixture!("results/duckduckgo-pictures"),
             fixture!("search/duckduckgo-anomaly"),
             fixture!("search/duckduckgo-none"),
         ),
@@ -56,18 +56,36 @@ async fn engine_pages_distinguish_results_pictures_walls_and_empty_searches() {
         let mut images = Request::new("coast", Mode::Everything);
         images.parts = vec![Kind::Image];
         let found = read(engine, pictures, images).await.unwrap();
-        assert_eq!(found.hits().len(), 2, "{engine:?}");
+        assert_eq!(
+            found.hits().len(),
+            if engine == DuckDuckGo { 3 } else { 2 },
+            "{engine:?}"
+        );
         let shore = &found
             .at_address("https://coast.example.org/walk")
             .unwrap()
             .first
             .item;
         let src = &shore.picture.as_ref().unwrap().url;
+        let zephium_core::product::Open::Page { url, title } = found.image_link(&shore.id).unwrap()
+        else {
+            panic!("expected a source page");
+        };
+        assert_eq!(url, shore.url.as_str());
+        assert_ne!(url, src.as_str());
+        assert_eq!(title, shore.title);
         if engine == DuckDuckGo {
-            assert_eq!(
-                src.as_str(),
-                "https://tse1.mm.bing.net/th/id/OIP.coast?pid=Api&w=320"
-            );
+            assert_eq!(src.host_str(), Some("external-content.duckduckgo.com"));
+            assert_eq!(src.path(), "/iu/");
+            let cliff = &found
+                .at_address("https://cliffs.example.org/page")
+                .unwrap()
+                .first
+                .item;
+            assert_eq!(cliff.title, "Coastal cliffs");
+            assert_eq!(cliff.site.name, "cliffs.example.org");
+            let size = cliff.picture.as_ref().unwrap();
+            assert_eq!((size.width, size.height), (Some(1200), Some(749)));
         } else {
             assert_eq!(src.path(), "/shore.jpg");
         }
@@ -269,29 +287,51 @@ async fn the_two_tabs_extend_the_original_in_order_and_a_wall_is_local() {
             reader: &Tab(videos, films),
         };
         let video = page.media(&web, Kind::Video).await.unwrap();
-        assert_eq!(video.hits().len(), 3);
+        let count = if engine == Google { 2 } else { 3 };
+        assert_eq!(video.hits().len(), 1 + count);
         let tab = HiddenPage {
             engine,
             reader: &Tab(images, pictures),
         };
         let illustrated = tab.media(&web, Kind::Image).await.unwrap();
         let full = page.media(&illustrated, Kind::Video).await.unwrap();
-        assert_eq!(full.hits().len(), 5);
+        assert_eq!(full.hits().len(), 1 + 2 * count);
+        let other_order = tab
+            .read_tab(&web, Kind::Image)
+            .await
+            .unwrap()
+            .extend(&video)
+            .unwrap();
+        assert_eq!(other_order.hits().len(), full.hits().len());
+        for hit in full.hits() {
+            let item = &hit.first.item;
+            assert_eq!(other_order.find(&item.id).unwrap().first.item.url, item.url);
+        }
         assert!(full.at_address("https://coast.example.org/dunes").is_some());
         assert_eq!(web.hits()[0].first.item.id, full.hits()[0].first.item.id);
         let story = Story::new(&full, &Details::default());
-        assert_eq!(story.branch(Topic::Videos).unwrap().entries.len(), 2);
-        assert_eq!(story.branch(Topic::Pictures).unwrap().entries.len(), 1);
+        assert_eq!(story.branch(Topic::Videos).unwrap().entries.len(), count);
+        assert_eq!(
+            story.branch(Topic::Pictures).unwrap().entries.len(),
+            count - 1
+        );
         let src = &story.about.pictures[0].url;
         assert_eq!(
             src.path(),
             if engine == Google {
                 "/shore.jpg"
             } else {
-                "/th/id/OIP.coast"
+                "/iu/"
             }
         );
         let clips = &story.branch(Topic::Videos).unwrap().entries;
+        if engine == DuckDuckGo {
+            assert_eq!(clips[2].title, "I Need a Holiday");
+            assert_eq!(clips[2].seconds, Some(734));
+            assert_eq!(clips[2].when.as_deref(), Some("1mo"));
+            assert_eq!(clips[2].views.as_deref(), Some("19K views"));
+            assert_eq!(clips[2].source.as_deref(), Some("YouTube"));
+        }
         assert_eq!(clips[0].title, "5 Best Shore Walks");
         assert_eq!(clips[0].seconds, Some(515));
         assert_eq!(clips[0].source.as_deref(), Some("Coast TV"));

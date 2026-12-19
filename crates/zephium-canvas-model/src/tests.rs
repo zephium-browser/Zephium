@@ -136,6 +136,12 @@ fn a_search_map_grows_without_moving_anything_seen() {
             seen = cells;
         }
     }
+    // A height limit on a portrait must not shorten the row or distort its last cell.
+    let one = search::mosaic(&[0.65], 340., 104.);
+    assert_eq!(one[0].end().x, 340.);
+    let pair = search::mosaic(&[0.65, 0.65], 340., 104.);
+    assert_eq!(pair[0].size, pair[1].size);
+    assert_eq!(pair[1].end().x, 340.);
     // Every row of a mosaic ends at the same edge.
     let rows = search::mosaic(&[1.5, 1., 0.7, 2., 1.2, 1.2, 1.2], 340., 104.);
     for r in &rows {

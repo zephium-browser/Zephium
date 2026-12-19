@@ -32,7 +32,7 @@ mod history_list;
 mod host;
 pub use host::panels;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub use host::stage_screen_bounds;
+pub use host::{stage_screen_bounds, ResultsFrame, ResultsRegion};
 #[cfg(target_os = "windows")]
 pub use wry::WebView2CompositionHost;
 mod layout_queue;
@@ -3963,7 +3963,9 @@ impl Engine for WebviewEngine {
     }
 
     fn read_document(&self, id: ItemId, read: DocumentReadId) -> NativeDispatch {
-        self.run_for_active_item_with_token(id, move |h, token| h.read_document(id, read, token))
+        self.run_for_active_item_with_token(id, move |h, token| {
+            h.read_document(id, read, token, false)
+        })
     }
 
     fn save_page(&self, id: ItemId) -> NativeDispatch {
@@ -5650,6 +5652,7 @@ mod tests {
                 id,
                 read: DocumentReadId(1),
                 result: Ok(zephium_core::ports::engine::DocumentSnapshot {
+                    navigation: zephium_core::ports::engine::NavigationPresentationId::from_raw(1),
                     url: "https://late.invalid/".into(),
                     html: zephium_core::ports::engine::PageHtml("<p>late</p>".into()),
                     truncated: false,

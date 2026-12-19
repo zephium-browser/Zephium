@@ -6,9 +6,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import threading
 import time
 
+# Other scripts run this file by its path, without its folder to import from.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_windows
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -199,6 +202,14 @@ def search_time(line):
         run, step, ms = match.groups()
         label = "first results" if step == "first" else "finished map"
         return f"Search {run} {label} in {ms} ms"
+    match = re.fullmatch(
+        r"SEARCH_MEDIA (\d{1,3}) (pictures|videos) found (\d{1,3}) drawn (\d{1,3}) ready_ms (\d{1,7}|unavailable)",
+        line.rstrip(),
+    )
+    if match:
+        run, kind, found, drawn, ms = match.groups()
+        ready = f"ready in {ms} ms" if ms.isdigit() else "unavailable"
+        return f"Search {run} {kind} {ready}, {found} found, {drawn} drawn"
 
 
 def report(out, log, status, samples, windows):
@@ -304,6 +315,11 @@ QUIET = 150
 LONGEST = 1500
 
 
+def cut(raw):
+    """At most 512 bytes of a line. It stays a line, or the next one would be lost."""
+    return raw[:511].rstrip(b"\r\n").decode(errors="replace") + "\n"
+
+
 def wait(app, deadline, sample, scenes):
     """Whether the app ended before the deadline, which may move while it runs."""
     while time.monotonic() < deadline():
@@ -342,7 +358,7 @@ def run(binary, out, sample=None, windows=False):
                 for raw in app.stdout:
                     heard[0] = time.monotonic()
                     if len(log) < 4096:
-                        line = raw[:512].decode(errors="replace")
+                        line = cut(raw)
                         log.append(line)
                         # What a failed step found instead, or where the app fell
                         # over. Only the place: the words can hold an address.

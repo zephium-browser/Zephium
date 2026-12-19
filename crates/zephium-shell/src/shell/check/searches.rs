@@ -24,13 +24,18 @@ impl<H: Capture> Check<'_, H> {
     /// Takes a picture by hand and lets go of it beside the map, where it
     /// stays as a card.
     async fn carry_out(&mut self, n: usize) -> Result<()> {
-        let Some(from) = self.update(|s, _, cx| s.search.read(cx).a_picture(cx))? else {
+        let Some((from, source)) = self.update(|s, _, cx| s.search.read(cx).a_picture(cx))? else {
             return Ok(());
         };
         let before = self.update(|s, _, _| s.kept().count())?;
         let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y));
         let (from, near) = (at(from.x, from.y), at(from.x + 9., from.y + 9.));
-        let to = at(f32::from(from.x) - 120., f32::from(from.y) + 40.);
+        // A narrow portrait can start less than a drag's length from the sidebar.
+        let left = self.update(|s, _, cx| s.canvas.read(cx).viewport().origin.x)?;
+        let to = at(
+            (f32::from(from.x) - 120.).max(left + 24.),
+            f32::from(from.y) + 40.,
+        );
         let (button, modifiers) = (MouseButton::Left, Default::default());
         let moved = |position| {
             PlatformInput::MouseMove(gpui::MouseMoveEvent {
@@ -60,7 +65,13 @@ impl<H: Capture> Check<'_, H> {
             self.cx.update(|w, cx| w.dispatch_event(event, cx))?;
             self.pause(80).await;
         }
-        let kept = self.until(12, |s, _| s.kept().count() > before).await;
+        let kept = self
+            .until(12, |s, _| {
+                s.kept().count() > before
+                    && s.kept()
+                        .any(|(_, id)| s.store.address(id) == Some(source.as_str()))
+            })
+            .await;
         record(&format!("search {n} picture carried out"), kept);
         let covers = self.update(|s, _, cx| {
             let taken = s.search.read(cx).taken();
@@ -108,6 +119,24 @@ impl<H: Capture> Check<'_, H> {
                     "SEARCH_MS {n} complete {}",
                     end.duration_since(start).as_millis()
                 );
+            }
+            for (name, kind) in [
+                ("pictures", zephium_search::Kind::Image),
+                ("videos", zephium_search::Kind::Video),
+            ] {
+                let (ready, (found, drawn)) = self.update(|s, _, cx| {
+                    let layer = s.search.read(cx);
+                    let ready = s.tab_ready(kind).or_else(|| {
+                        let subject = layer.subject()?;
+                        (subject.request().parts == [kind]).then_some(layer.first_results)?
+                    });
+                    (ready, layer.media_counts(kind))
+                })?;
+                let ready = ready.map_or_else(
+                    || "unavailable".to_owned(),
+                    |t| t.duration_since(start).as_millis().to_string(),
+                );
+                println!("SEARCH_MEDIA {n} {name} found {found} drawn {drawn} ready_ms {ready}");
             }
             self.picture(&name("d-map"), None).await?;
 

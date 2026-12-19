@@ -1,3 +1,4 @@
+mod tiles;
 use super::*;
 use std::collections::HashMap;
 use std::sync::{
@@ -17,13 +18,19 @@ use zephium_search::{
 };
 
 #[derive(Default, Clone)]
-pub(super) struct HiddenReads(Arc<Mutex<HashMap<ItemId, async_channel::Sender<EngineEvent>>>>);
+pub(super) struct HiddenReads(Arc<Mutex<HashMap<ItemId, Slot>>>);
+
+struct Slot {
+    events: async_channel::Sender<EngineEvent>,
+    yield_slot: Option<oneshot::Receiver<()>>,
+}
 
 impl HiddenReads {
     pub(super) fn route(&self, event: &EngineEvent) -> bool {
         use EngineEvent::*;
         let id = match event {
-            DocumentRead { id, .. }
+            PresentationPending { id, .. }
+            | DocumentRead { id, .. }
             | LoadingChanged { id, loading: false }
             | ViewCreationFailed { id }
             | Crashed { id }
@@ -32,7 +39,9 @@ impl HiddenReads {
             _ => return false,
         };
         let Ok(map) = self.0.lock() else { return false };
-        let Some(tx) = map.get(id) else { return false };
+        let Some(Slot { events: tx, .. }) = map.get(id) else {
+            return false;
+        };
         if tx.try_send(event.clone()).is_err() {
             tx.close();
         }
@@ -40,13 +49,17 @@ impl HiddenReads {
     }
 }
 
-struct Read(Search, ItemId);
+struct Read {
+    search: Search,
+    id: ItemId,
+    _released: oneshot::Sender<()>,
+}
 impl Drop for Read {
     fn drop(&mut self) {
-        if let Ok(mut reads) = self.0.hidden.0.lock() {
-            reads.remove(&self.1);
+        let _ = self.search.engine.close(self.id);
+        if let Ok(mut reads) = self.search.hidden.0.lock() {
+            reads.remove(&self.id);
         }
-        let _ = self.0.engine.close(self.1);
     }
 }
 
@@ -69,6 +82,15 @@ pub(super) fn check_results(partition: Partition) -> Option<String> {
 
 impl ResultsSource for Search {
     fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
+        let read = self.illustrated(url, false);
+        Box::pin(async move { read.await.map(|(page, _)| page) })
+    }
+
+    fn illustrated(
+        &self,
+        url: url::Url,
+        continuation: bool,
+    ) -> Reading<Result<zephium_search::IllustratedPage, PageFailure>> {
         let this = self.clone();
         Box::pin(async move {
             let engine = SearchEngine::of_results_url(&url).ok_or(PageFailure::External)?;
@@ -89,14 +111,39 @@ impl ResultsSource for Search {
             let fixture: Option<String> = None;
             let id = ItemId::generate();
             let (send, recv) = async_channel::bounded(16);
-            {
-                let mut reads = this.hidden.0.lock().map_err(|_| PageFailure::Unavailable)?;
-                if reads.len() >= 2 {
-                    return Err(PageFailure::Limit);
-                }
-                reads.insert(id, send);
+            let (released, wait) = oneshot::channel();
+            let slot = Slot {
+                events: send.clone(),
+                yield_slot: continuation.then_some(wait),
+            };
+            loop {
+                let wait = {
+                    let mut reads = this.hidden.0.lock().map_err(|_| PageFailure::Unavailable)?;
+                    if !this.ready.load(Ordering::Acquire) {
+                        return Err(PageFailure::Denied);
+                    }
+                    if reads.len() < 2 {
+                        reads.insert(id, slot);
+                        break;
+                    }
+                    if continuation {
+                        return Err(PageFailure::Limit);
+                    }
+                    let old = reads
+                        .values_mut()
+                        .find(|r| r.yield_slot.is_some())
+                        .ok_or(PageFailure::Limit)?;
+                    old.events.close();
+                    old.yield_slot.take().ok_or(PageFailure::Limit)?
+                };
+                // A new search takes precedence, but only after close was dispatched.
+                let _ = wait.await;
             }
-            let _lease = Read(this.clone(), id);
+            let _lease = Read {
+                search: this.clone(),
+                id,
+                _released: released,
+            };
             if !this.engine.create_view(
                 id,
                 this.partition,
@@ -105,47 +152,98 @@ impl ResultsSource for Search {
             ) {
                 return Err(PageFailure::Unavailable);
             }
-            let mut attempt = 0;
-            loop {
-                match recv.recv().await.map_err(|_| PageFailure::Unavailable)? {
-                    EngineEvent::LoadingChanged { .. } if attempt == 0 => {}
-                    EngineEvent::LoadingChanged { .. } => continue,
-                    EngineEvent::DocumentRead { read, result, .. }
-                        if read == DocumentReadId(attempt) =>
-                    {
-                        let doc = result.map_err(|_| PageFailure::Unreadable)?;
-                        let page = ResultsPage {
-                            url: match &fixture {
-                                Some(at) if *at == doc.url => url.clone(),
-                                Some(_) => return Err(PageFailure::External),
-                                None => {
-                                    url::Url::parse(&doc.url).map_err(|_| PageFailure::External)?
-                                }
-                            },
-                            html: doc.html.0,
-                            truncated: doc.truncated,
-                        };
-                        zephium_search::check_results_url(engine, &page.url, &query)?;
-                        let words = query.clone();
-                        let (page, pending) = tokio::task::spawn_blocking(move || {
-                            let pending = inspect_results(&page, engine, &words).pending;
-                            (page, pending)
-                        })
-                        .await
-                        .map_err(|_| PageFailure::Unavailable)?;
-                        if !pending || attempt >= 9 {
-                            return Ok(page);
+            let read = async {
+                let mut attempt = 0;
+                let mut first_tile = None;
+                let wanted = zephium_search::tile_limit(engine, &url, continuation);
+                loop {
+                    match recv.recv().await.map_err(|_| PageFailure::Unavailable)? {
+                        EngineEvent::PresentationPending { .. }
+                        | EngineEvent::LoadingChanged { .. }
+                            if attempt == 0 => {}
+                        EngineEvent::PresentationPending { .. }
+                        | EngineEvent::LoadingChanged { .. } => continue,
+                        // A commit can reach the host just before the document-start script.
+                        EngineEvent::DocumentRead {
+                            read,
+                            result: Err(DocumentReadRefusal::Empty),
+                            ..
+                        } if read == DocumentReadId(attempt) && attempt < 4 => {
+                            tokio::time::sleep(Duration::from_millis(90)).await;
                         }
-                        tokio::time::sleep(Duration::from_millis(750)).await;
+                        EngineEvent::DocumentRead { read, result, .. }
+                            if read == DocumentReadId(attempt) =>
+                        {
+                            let doc = result.map_err(|_| PageFailure::Unreadable)?;
+                            let page = ResultsPage {
+                                url: match &fixture {
+                                    Some(at) if *at == doc.url => url.clone(),
+                                    Some(_) => return Err(PageFailure::External),
+                                    None => url::Url::parse(&doc.url)
+                                        .map_err(|_| PageFailure::External)?,
+                                },
+                                html: doc.html.0,
+                                truncated: doc.truncated,
+                            };
+                            zephium_search::check_results_url(engine, &page.url, &query)?;
+                            let words = query.clone();
+                            let (page, inspection) = tokio::task::spawn_blocking(move || {
+                                let inspection = inspect_results(&page, engine, &words);
+                                (page, inspection)
+                            })
+                            .await
+                            .map_err(|_| PageFailure::Unavailable)?;
+                            // Wait briefly for neighbouring thumbnails, never for lazy
+                            // images outside the viewport.
+                            let partial = !inspection.tiles.is_empty()
+                                && (inspection.tiles.len() >= wanted
+                                    || attempt > *first_tile.get_or_insert(attempt));
+                            if !inspection.pending || attempt >= 14 || partial {
+                                let tiles = if fixture.is_none()
+                                    && wanted > 0
+                                    && !inspection.tiles.is_empty()
+                                {
+                                    tiles::capture(
+                                        &this.engine,
+                                        id,
+                                        doc.url,
+                                        doc.navigation,
+                                        inspection.tiles,
+                                        wanted,
+                                    )
+                                    .await
+                                } else {
+                                    vec![]
+                                };
+                                return Ok((page, tiles));
+                            }
+                            tokio::time::sleep(Duration::from_millis(if first_tile.is_some() {
+                                65
+                            } else if attempt < 7 {
+                                90
+                            } else {
+                                190
+                            }))
+                            .await;
+                        }
+                        _ => return Err(PageFailure::Unavailable),
                     }
-                    _ => return Err(PageFailure::Unavailable),
+                    attempt += 1;
+                    let read = DocumentReadId(attempt);
+                    let dispatch = if wanted > 0 && fixture.is_none() {
+                        this.engine.read_hidden_results(id, read)
+                    } else {
+                        this.engine.read_document(id, read)
+                    };
+                    if dispatch != NativeDispatch::Scheduled {
+                        return Err(PageFailure::Unavailable);
+                    }
                 }
-                attempt += 1;
-                if this.engine.read_document(id, DocumentReadId(attempt))
-                    != NativeDispatch::Scheduled
-                {
-                    return Err(PageFailure::Unavailable);
-                }
+            };
+            tokio::select! {
+                biased;
+                _ = send.closed() => Err(PageFailure::Unavailable),
+                result = read => result,
             }
         })
     }
@@ -279,8 +377,8 @@ impl Search {
     pub(super) fn stop(&self) {
         self.ready.store(false, Ordering::Release);
         if let Ok(mut reads) = self.hidden.0.lock() {
-            for (_, tx) in reads.drain() {
-                tx.close();
+            for (_, slot) in reads.drain() {
+                slot.events.close();
             }
         }
     }
@@ -509,7 +607,7 @@ impl WorkspaceSearch {
         &self,
         subject: &Subject,
         kind: zephium_search::Kind,
-    ) -> zephium_search::Result<Subject> {
+    ) -> zephium_search::Result<zephium_search::MediaTab> {
         if !self.search.visible.active_scope(self.scope)
             || self.scope.profile != self.search.partition.profile()
             || !self.search.can_map()
@@ -520,7 +618,7 @@ impl WorkspaceSearch {
             reader: &self.search,
             engine: self.search.engine_choice(),
         }
-        .media(subject, kind)
+        .read_tab(subject, kind)
         .await
     }
 

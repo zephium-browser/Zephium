@@ -578,9 +578,9 @@ pub(super) const EXTRACT_HTML_BOOTSTRAP_JS: &str = concat!(
         readResults = results;
       } catch (_) {}
     }
-    var extract = function(max, engine) {
+    var extract = function(max, engine, prepareTiles) {
       try {
-        if (engine) return readResults ? readResults(engine) : null;
+        if (engine) return readResults ? readResults(engine, prepareTiles) : null;
         var root = document.documentElement;
         var html = root ? apply(getter, root, []) : '';
         if (typeof html !== 'string') return null;

@@ -334,6 +334,7 @@ impl<'a> Sorted<'a> {
                 Value::Text(t) if matches!(name.as_str(), "length" | "duration") => {
                     entry.seconds = entry.seconds.or_else(|| clock(t));
                 }
+                Value::Text(t) if name == "views" => entry.views = Some(t.clone()),
                 Value::Number(n) if name == "rating" => {
                     entry.rating = entry.rating.or_else(|| {
                         let of_five = n.as_f64().filter(|n| (0. ..=5.).contains(n))?;
@@ -465,7 +466,7 @@ impl<'a> Sorted<'a> {
                     }
                     entry.waiting = false;
                 }
-                Topic::Videos => {
+                Topic::Videos if self.subject.engine().is_none() => {
                     entry.pictures.extend(film(&item.url));
                 }
                 // A shop's words are the same everywhere; the name is enough.
@@ -621,6 +622,9 @@ impl<'a> Sorted<'a> {
             Topic::Videos,
             Topic::Money,
         ] {
+            if engine && topic == Topic::Videos {
+                continue;
+            }
             let Some(branch) = branches.iter().find(|b| b.topic == topic) else {
                 continue;
             };
