@@ -121,7 +121,7 @@ impl BrowserSearch {
                     SearchEngine::DuckDuckGo => 1,
                     SearchEngine::Bing => 2,
                     SearchEngine::Brave => 3,
-                    SearchEngine::Custom => return Some((base, None)),
+                    SearchEngine::Kagi | SearchEngine::Custom => return Some((base, None)),
                 };
                 Some((base, params[slot]))
             })

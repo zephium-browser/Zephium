@@ -15,6 +15,7 @@ pub enum SearchEngine {
     DuckDuckGo,
     Bing,
     Brave,
+    Kagi,
     Custom,
 }
 
@@ -25,6 +26,7 @@ impl SearchEngine {
             "duckduckgo" => Some(Self::DuckDuckGo),
             "bing" => Some(Self::Bing),
             "brave" => Some(Self::Brave),
+            "kagi" => Some(Self::Kagi),
             "custom" => Some(Self::Custom),
             _ => None,
         }
@@ -37,6 +39,7 @@ impl SearchEngine {
             Self::DuckDuckGo => "duckduckgo",
             Self::Bing => "bing",
             Self::Brave => "brave",
+            Self::Kagi => "kagi",
             Self::Custom => "custom",
         }
     }
@@ -47,6 +50,7 @@ impl SearchEngine {
             Self::DuckDuckGo => "DuckDuckGo",
             Self::Bing => "Bing",
             Self::Brave => "Brave Search",
+            Self::Kagi => "Kagi",
             Self::Custom => "Custom search",
         }
     }
@@ -59,6 +63,7 @@ impl SearchEngine {
             Self::DuckDuckGo => "https://duckduckgo.com/",
             Self::Bing => "https://www.bing.com/search",
             Self::Brave => "https://search.brave.com/search",
+            Self::Kagi => "https://kagi.com/search",
             Self::Custom => return None,
         };
         let mut url = Url::parse(base).ok()?;
@@ -79,6 +84,7 @@ impl SearchEngine {
             Self::DuckDuckGo => ("https://duckduckgo.com/ac/", "q", &[("type", "list")]),
             Self::Bing => ("https://www.bing.com/osjson.aspx", "query", &[]),
             Self::Brave => ("https://search.brave.com/api/suggest", "q", &[]),
+            Self::Kagi => ("https://kagi.com/api/autosuggest", "q", &[]),
             Self::Custom => return None,
         };
         let mut url = Url::parse(base).ok()?;
@@ -320,6 +326,7 @@ mod tests {
             SearchEngine::DuckDuckGo,
             SearchEngine::Bing,
             SearchEngine::Brave,
+            SearchEngine::Kagi,
         ] {
             let url = engine.suggestions(" rust book ").expect("named engine");
             assert_eq!(url.scheme(), "https");
@@ -334,6 +341,7 @@ mod tests {
             SearchEngine::DuckDuckGo,
             SearchEngine::Bing,
             SearchEngine::Brave,
+            SearchEngine::Kagi,
         ] {
             assert_eq!(SearchEngine::from_id(engine.id()), Some(engine));
             let url = engine.search("rust & svelte 日本").unwrap();
@@ -356,6 +364,21 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn built_in_engine_result_pages_are_search_urls() {
+        for url in [
+            "https://www.google.com/search?q=rust",
+            "https://duckduckgo.com/?q=rust",
+            "https://www.bing.com/search?q=rust",
+            "https://search.brave.com/search?q=rust",
+            "https://kagi.com/search?q=rust",
+        ] {
+            assert!(is_search_url(url), "{url}");
+        }
+        assert!(!is_search_url("https://example.com/search?q=rust"));
+        assert!(!is_search_url("https://kagi.com/"));
+    }
+
     #[test]
     fn relevance_prefers_exact_and_prefix_matches() {
         assert!(
@@ -519,12 +542,19 @@ mod policy_tests {
     }
 }
 
+/// The hosts of the built-in engines' search result pages.
+const SEARCH_HOSTS: &[&str] = &[
+    "www.google.com",
+    "duckduckgo.com",
+    "www.bing.com",
+    "search.brave.com",
+    "kagi.com",
+];
+
 /// Recognizes built-in search result pages for local source labeling.
 pub fn is_search_url(value: &str) -> bool {
     Url::parse(value).is_ok_and(|url| {
-        matches!(
-            url.host_str(),
-            Some("www.google.com" | "duckduckgo.com" | "www.bing.com" | "search.brave.com")
-        ) && url.query_pairs().any(|(key, _)| key == "q")
+        url.host_str().is_some_and(|host| SEARCH_HOSTS.contains(&host))
+            && url.query_pairs().any(|(key, _)| key == "q")
     })
 }
