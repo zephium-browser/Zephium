@@ -203,6 +203,11 @@ impl MainThread {
     pub fn resident(&self, id: CardId) -> Option<&Page> {
         self.pages.get(&id).filter(|p| p.scope == self.canvas.scope)
     }
+    /// Whether `id` still lives on `stage`, also while another workspace is
+    /// shown. The engine attaches a stage once, so its surface stays with it.
+    pub fn holds(&self, id: CardId, stage: WindowId) -> bool {
+        self.pages.get(&id).is_some_and(|p| p.stage == stage)
+    }
     pub fn shown_pages(&self) -> impl Iterator<Item = (CardId, &Page)> {
         self.pages
             .iter()

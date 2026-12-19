@@ -563,7 +563,7 @@ impl<H: Capture> Check<'_, H> {
         ensure!(record("page moved", self.reaches(page, at).await?));
         self.picture("28-place-before", Some(page)).await?;
         self.update(Shell::create_workspace)?;
-        // The view is gone, so only what was saved can bring the place back.
+        // The profile keeps the page alive, but this workspace cannot reach it.
         ensure!(
             self.wait("page put away", |s| s.workspace() != Some(home)
                 && !s.pages.borrow().exists(page))
