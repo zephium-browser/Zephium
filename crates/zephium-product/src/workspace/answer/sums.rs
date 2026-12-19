@@ -165,7 +165,7 @@ impl Answer {
 }
 
 fn influence(ops: &Formula, values: &[i128], names: &[String]) -> Result<()> {
-    let base = Context::calculate(ops, |i, _| Ok(values[i]))?;
+    let base = zephium_search::formula::calculate(ops, || Error::Invalid, |i, _| Ok(values[i]))?;
     for (i, name) in names.iter().enumerate() {
         if name.is_empty() || ops[..i].contains(&ops[i]) {
             continue;
@@ -175,17 +175,21 @@ fn influence(ops: &Formula, values: &[i128], names: &[String]) -> Result<()> {
         let n = values[i];
         let moves = [1, -1, 7, -7].iter().any(|sign| {
             let delta = (n.abs() / 1000).max(100) * sign;
-            Context::calculate(ops, |j, op| {
-                let divisor = matches!(op, Op::Constant(_) | Op::Millionths(_))
-                    && matches!(ops.get(j + 1), Some(Op::Div))
-                    && values[j] == n
-                    && n != ONE;
-                let same = op == &ops[i]
-                    || matches!((op,&ops[i]),
+            zephium_search::formula::calculate(
+                ops,
+                || Error::Invalid,
+                |j, op| {
+                    let divisor = matches!(op, Op::Constant(_) | Op::Millionths(_))
+                        && matches!(ops.get(j + 1), Some(Op::Div))
+                        && values[j] == n
+                        && n != ONE;
+                    let same = op == &ops[i]
+                        || matches!((op,&ops[i]),
                     (Op::Money{source:a,..},Op::Money{source:b,..}) if a==b && values[j]==n
                       && units::same(&ops[i],op));
-                Ok(values[j] + if same || divisor { delta } else { 0 })
-            })
+                    Ok(values[j] + if same || divisor { delta } else { 0 })
+                },
+            )
             .is_ok_and(|v| v != base)
         });
         if !moves {

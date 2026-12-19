@@ -64,6 +64,7 @@ pub struct Detail {
     /// What a summary table beside the text says, in its order.
     pub facts: Vec<(String, String)>,
     pub parts: Vec<Part>,
+    pub accounts: Vec<Part>,
     /// Where it says whom it wants to hire.
     pub openings: Option<Url>,
     pub named: Vec<Named>,
@@ -80,6 +81,7 @@ fn money(amount: &Decimal, currency: &glance::Currency) -> Money {
 pub fn detail(doc: &Doc) -> Detail {
     let glance = glance::glance(doc);
     let head = doc.head();
+    let place = read_site(doc, &SiteInputs::default()).ok();
     let mut out = Detail {
         url: Some(doc.page().clone()),
         site: glance.site.clone(),
@@ -95,7 +97,8 @@ pub fn detail(doc: &Doc) -> Detail {
         }),
         lead: glance.title.as_deref().and_then(|t| lead(doc, t)),
         facts: table(doc),
-        parts: parts(doc),
+        parts: place.as_ref().map(|p| parts(doc, p)).unwrap_or_default(),
+        accounts: place.as_ref().map(accounts).unwrap_or_default(),
         named: named(doc, true),
         openings: openings(doc),
         ..Default::default()
@@ -120,6 +123,7 @@ pub fn detail(doc: &Doc) -> Detail {
         out.text = None;
         out.picture = None;
         out.parts.clear();
+        out.accounts.clear();
     }
     out
 }
@@ -334,19 +338,21 @@ fn table(doc: &Doc) -> Vec<(String, String)> {
 fn rank(role: Option<SectionRole>) -> Option<u8> {
     use SectionRole::*;
     Some(match role {
-        Some(Download | Install) => 0,
+        Some(Download | Install) => 2,
         Some(Pricing) => 1,
-        Some(Documentation | Api | Reference) => 2,
-        Some(Product | Features) => 3,
-        Some(Changelog | Releases) => 4,
-        Some(Learn | Examples | Playground) => 5,
-        Some(Blog | News) => 6,
-        Some(Community | Integrations | Customers) => 7,
-        Some(Support | Status) => 8,
+        Some(Documentation | Api | Reference) => 0,
+        Some(Product | Features) => 6,
+        Some(Changelog | Releases) => 7,
+        Some(Learn | Examples | Playground) => 8,
+        Some(Blog | News) => 5,
+        Some(Community | Integrations | Customers) => 9,
+        Some(Support) => 3,
+        Some(Login) => 4,
+        Some(Status) => 10,
         Some(About | Careers | Security) => 9,
         Some(Solutions | Enterprise) => 10,
         None => 11,
-        Some(Legal | Contact | SignUp | Login | Home) => return None,
+        Some(Legal | Contact | SignUp | Home) => return None,
     })
 }
 
@@ -363,10 +369,7 @@ const NOT_PARTS: [&str; 8] = [
 ];
 
 /// The few parts of its site a page's menu names.
-fn parts(doc: &Doc) -> Vec<Part> {
-    let Ok(place) = read_site(doc, &SiteInputs::default()) else {
-        return Vec::new();
-    };
+fn parts(doc: &Doc, place: &zephium_map::Place) -> Vec<Part> {
     let home = SiteKey::from_url(doc.page());
     let mut found: Vec<(u8, usize, Part)> = Vec::new();
     let entries = place
@@ -411,4 +414,60 @@ fn parts(doc: &Doc) -> Vec<Part> {
     found.retain(|(rank, ..)| *rank == 11 || last.replace(*rank) != Some(*rank));
     found.truncate(KEPT_PARTS);
     found.into_iter().map(|(_, _, part)| part).collect()
+}
+
+fn accounts(place: &zephium_map::Place) -> Vec<Part> {
+    use zephium_map::results::Network::*;
+    let mut out = Vec::new();
+    for (network, name) in [
+        (GitHub, "GitHub"),
+        (Discord, "Discord"),
+        (YouTube, "YouTube"),
+        (Twitter, "X"),
+        (Instagram, "Instagram"),
+        (LinkedIn, "LinkedIn"),
+    ] {
+        if let Some(p) = place.social.iter().find(|p| {
+            p.network == network
+                && p.url.scheme() == "https"
+                && p.url.port().is_none()
+                && crate::address(&p.url)
+        }) {
+            out.push(Part {
+                name: name.into(),
+                url: p.url.clone(),
+            })
+        }
+    }
+    out
+}
+
+/// One destination per purpose. Keep a specific manual's title.
+pub(crate) fn organize(parts: &mut Vec<Part>) {
+    let role = |p: &Part| zephium_map::site::section_role(&p.name, &p.url);
+    parts.sort_by_cached_key(|p| rank(role(p)).unwrap_or(u8::MAX));
+    let mut seen = std::collections::HashSet::new();
+    let mut urls = std::collections::HashSet::new();
+    parts.retain_mut(|p| {
+        let Some(rank) = rank(role(p)) else {
+            return false;
+        };
+        if !crate::address(&p.url) || !urls.insert(p.url.clone()) {
+            return false;
+        }
+        let purpose = match rank {
+            0 => "Docs",
+            1 => "Pricing",
+            2 => "Download",
+            3 => "Support",
+            4 => "Sign in",
+            5 => "Blog",
+            _ => return seen.insert(p.name.to_lowercase()),
+        };
+        if !p.name.eq_ignore_ascii_case("manual") {
+            p.name = purpose.into()
+        }
+        seen.insert(purpose.to_lowercase())
+    });
+    parts.truncate(MAX_PARTS);
 }

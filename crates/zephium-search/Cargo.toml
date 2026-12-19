@@ -6,6 +6,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+sys-locale = "=0.3.2"
+jiff = { version = "=0.2.39", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 regex = "=1.12.4"
 zephium-core.workspace = true
 zephium-canvas-model.workspace = true

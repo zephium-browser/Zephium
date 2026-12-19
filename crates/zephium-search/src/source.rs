@@ -1,4 +1,5 @@
 mod date;
+mod languages;
 mod page;
 mod server;
 mod stream;

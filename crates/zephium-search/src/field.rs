@@ -1,7 +1,8 @@
 use crate::{Error, Mode, Result};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
 use url::Url;
 pub use zephium_core::product::{FieldEntry, FieldTarget, ProfileId};
+use zephium_core::search::ShortcutRegistry;
 use zephium_core::{
     home::normalized,
     navigation,
@@ -9,9 +10,12 @@ use zephium_core::{
 };
 use zephium_map::{query::PassageKind, read_query, QueryKind};
 
+static DEFAULTS: LazyLock<ShortcutRegistry> = LazyLock::new(ShortcutRegistry::default);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Address(Url),
+    Answer(crate::InstantAnswer),
     Switch(FieldTarget),
     Search(String, Mode),
     Question(String),
@@ -24,6 +28,15 @@ pub struct Suggestion {
     pub action: Action,
 }
 
+impl Suggestion {
+    pub fn shortcut(registry: &ShortcutRegistry, input: &str) -> Option<Self> {
+        let (entry, q) = registry.active(input)?;
+        Some(Self {
+            title: entry.name.clone(),
+            action: Action::Address(entry.resolve(&q)?),
+        })
+    }
+}
 struct Row {
     entry: FieldEntry,
     title: String,
@@ -35,6 +48,8 @@ pub struct Field {
     rows: Vec<Row>,
     titles: HashMap<String, usize>,
     urls: HashMap<Url, usize>,
+    homes: HashMap<String, usize>,
+    shortcuts: Option<ShortcutRegistry>,
 }
 
 fn priority(target: &FieldTarget) -> u16 {
@@ -65,23 +80,57 @@ impl Field {
         rows.sort_by_key(|r| std::cmp::Reverse(priority(&r.entry.target)));
         let mut titles = HashMap::new();
         let mut urls = HashMap::new();
+        let mut homes = HashMap::new();
+        let mut ambiguous = std::collections::HashSet::new();
         for (i, row) in rows.iter().enumerate() {
-            if row.entry.target == FieldTarget::History {
-                continue;
-            }
-            if !row.title.is_empty() {
+            let history = row.entry.target == FieldTarget::History;
+            if !history && row.entry.address.is_empty() && !row.title.is_empty() {
                 titles.entry(row.title.clone()).or_insert(i);
             }
-            if let Ok(url) = Url::parse(&row.entry.address) {
+            let Ok(url) = Url::parse(&row.entry.address) else {
+                continue;
+            };
+            if url.scheme() == "https"
+                && url.port().is_none()
+                && let Some(key) = crate::sites::site_key(&url)
+                && (matches!(row.entry.target, FieldTarget::App(_))
+                    || url.path() == "/" && url.query().is_none() && url.fragment().is_none())
+            {
+                let key = key.to_ascii_lowercase();
+                let prior = *homes.entry(key.clone()).or_insert(i);
+                if prior != i
+                    && !matches!(rows[prior].entry.target, FieldTarget::App(_))
+                    && let Ok(first) = Url::parse(&rows[prior].entry.address)
+                    && !crate::matches_site(&url, &first)
+                {
+                    ambiguous.insert(key);
+                }
+            }
+            if !history {
                 urls.entry(url).or_insert(i);
             }
         }
+        homes.retain(|name, _| !ambiguous.contains(name));
         Self {
             profile,
             rows,
             titles,
             urls,
+            homes,
+            shortcuts: None,
         }
+    }
+
+    pub fn with_shortcuts(mut self, shortcuts: ShortcutRegistry) -> Self {
+        self.shortcuts = Some(shortcuts);
+        self
+    }
+
+    pub fn shortcut(&self, profile: ProfileId, input: &str) -> Option<Suggestion> {
+        if self.profile != profile {
+            return None;
+        }
+        Suggestion::shortcut(self.shortcuts.as_ref().unwrap_or(&DEFAULTS), input)
     }
 
     pub fn understand(&self, profile: ProfileId, input: &str) -> Result<Action> {
@@ -131,6 +180,28 @@ impl Field {
                 .map(switch)
                 .unwrap_or(Action::Address(url)));
         }
+        if let Some(shortcut) = self.shortcut(profile, input) {
+            return Ok(shortcut.action);
+        }
+        if let Some(answer) = crate::instant(text, None) {
+            return Ok(Action::Answer(answer));
+        }
+        if let Some(&i) = self.homes.get(&text.to_ascii_lowercase()) {
+            let row = &self.rows[i].entry;
+            if row.target == FieldTarget::History {
+                return Ok(Action::Address(
+                    Url::parse(&row.address).map_err(|_| Error::Invalid)?,
+                ));
+            }
+            return Ok(switch(&i));
+        }
+        if let Some((_, url)) = crate::known_site(text) {
+            return Ok(self
+                .urls
+                .get(&url)
+                .map(switch)
+                .unwrap_or(Action::Address(url)));
+        }
         if let Some(hit) = self.titles.get(&normalized(text)) {
             return Ok(switch(hit));
         }
@@ -166,7 +237,32 @@ impl Field {
                 action,
             }]);
         }
+        if let Some(shortcut) = self.shortcut(profile, input) {
+            return Ok(vec![shortcut]);
+        }
         let q = normalized(input);
+        let mut out = Vec::new();
+        if matches!(
+            action,
+            Action::Address(_) | Action::Switch(_) | Action::Answer(_)
+        ) {
+            let title = crate::known_site(input)
+                .map(|(name, _)| name.to_owned())
+                .or_else(|| {
+                    self.homes
+                        .get(&input.trim().to_ascii_lowercase())
+                        .map(|i| self.rows[*i].entry.title.clone())
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| input.trim().into());
+            out.push(Suggestion { title, action });
+            if navigation::is_query(input) {
+                out.push(Suggestion {
+                    title: input.trim().into(),
+                    action: Action::Search(input.trim().into(), Mode::Everything),
+                });
+            }
+        }
         let mut top: Vec<(u16, usize)> = Vec::with_capacity(MAX_RESULTS + 1);
         for (i, row) in self.rows.iter().enumerate() {
             let quality = normalized_match_quality(&q, &row.title, &row.address);
@@ -214,7 +310,6 @@ impl Field {
             }
         }
         ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-        let mut out = Vec::new();
         for (_, hit) in ranked {
             if !out.iter().any(|h: &Suggestion| {
                 h.action == hit.action || normalized(&h.title) == normalized(&hit.title)

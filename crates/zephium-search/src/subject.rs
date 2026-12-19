@@ -289,13 +289,20 @@ impl Subject {
         Ok(())
     }
 
-    fn official(&self) -> Option<(&Url, Evidence)> {
+    pub(crate) fn official(&self) -> Option<(&Url, Evidence)> {
+        let known = crate::known_site(&self.request.query);
+        let agrees = |url: &Url| {
+            known
+                .as_ref()
+                .is_none_or(|(_, home)| crate::matches_site(url, home))
+        };
         if let Some(link) = self.entity.as_ref().and_then(|e| {
             e.links.iter().find(|l| {
-                matches!(
-                    normalized(&l.name).as_str(),
-                    "official" | "official website" | "official site" | "website" | "homepage"
-                )
+                agrees(&l.url)
+                    && matches!(
+                        normalized(&l.name).as_str(),
+                        "official" | "official website" | "official site" | "website" | "homepage"
+                    )
             })
         }) {
             return Some((&link.url, Evidence::EntityLink));
@@ -304,7 +311,7 @@ impl Subject {
             .iter()
             .flat_map(Hit::records)
             .find_map(|r| match r.evidence {
-                Evidence::Domain { .. } => Some((&r.item.url, r.evidence)),
+                Evidence::Domain { .. } if agrees(&r.item.url) => Some((&r.item.url, r.evidence)),
                 _ => None,
             })
     }

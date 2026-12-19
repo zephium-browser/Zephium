@@ -18,6 +18,7 @@ pub const TAB_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 8 } els
 impl Request {
     pub fn engine_page(&self, engine: SearchEngine) -> Option<Url> {
         let mut url = engine.search(&self.query)?;
+        self.localize(engine, &mut url);
         let kind = match self.parts.as_slice() {
             [Kind::Image] => Kind::Image,
             [Kind::Video] => Kind::Video,
@@ -95,8 +96,12 @@ impl HiddenPage<'_> {
         if media.is_some() && media != media_tab(engine, &page.url) {
             return Err(Error::Refused);
         }
+        let language = request.language.clone();
         tokio::task::spawn_blocking(move || {
-            extract(page, engine, query).map(|layer| (layer, tiles))
+            extract(page, engine, query).map(|mut layer| {
+                super::languages::prefer(&mut layer, &language);
+                (layer, tiles)
+            })
         })
         .await
         .map_err(|_| Error::Unavailable)?
@@ -233,6 +238,7 @@ fn collect(
     tab: Option<Kind>,
     mut publish: impl FnMut(&Subject),
 ) -> Result<()> {
+    let general = subject.request.parts.is_empty();
     let subject_name = subject.request.query.clone();
     let subject_videos = subject.request.accepts(Kind::Video);
     let videos_only = tab == Some(Kind::Video)
@@ -406,6 +412,9 @@ fn collect(
         )?;
     }
     for image in layer.images {
+        if image.title.trim().is_empty() && general {
+            continue;
+        }
         let picture = Picture {
             url: image.source,
             width: image.brand.size.map(|s| s.0),

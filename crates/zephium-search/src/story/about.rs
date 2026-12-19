@@ -1,7 +1,7 @@
 //! The subject: which result is the thing itself, and what is worth saying
 //! about it.
 
-use super::sort::{is_film, is_listing, is_shop, is_talk, same, Sorted};
+use super::sort::{is_film, is_listing, is_shop, is_talk, Sorted};
 use super::words::{self, defines, describes, head, host, joined, label, names};
 use super::{who, About};
 use crate::{Detail, Hit, Item, Kind, Mode, Money, Picture, Value};
@@ -267,15 +267,20 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         .iter()
         .copied()
         .find(|h| sorted.official(h) && !is_talk(&h.first.item.url));
+    let known = crate::known_site(&request.query);
     let own = official.or_else(|| {
         best(&|i| {
             let site = joined(label(&i.url));
-            !reference(&i.url)
+            known
+                .as_ref()
+                .is_none_or(|(_, url)| crate::matches_site(&i.url, url))
+                && !reference(&i.url)
                 && !is_film(&i.url)
                 && (!engine
                     || !is_shop(&i.url)
                         && !is_talk(&i.url)
-                        && (sorted.query.contains(&site) || site == sorted.query.concat()))
+                        && (sorted.query.contains(&site) || site == sorted.query.concat())
+                        && (names(&i.title, &sorted.query) || known.is_some()))
         })
     });
     let whole = sorted.query.concat();
@@ -288,7 +293,7 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         })
     });
     // A maker's page among the pictures stands in for a product's own page.
-    let maker = (own.is_none() && (sorted.is_product() || told.is_none()))
+    let maker = (!engine && own.is_none() && (sorted.is_product() || told.is_none()))
         .then(|| {
             sorted.images.iter().copied().find(|h| {
                 sorted.query.contains(&joined(label(&h.first.item.url)))
@@ -300,6 +305,7 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         // "Lisbon" is the city, not a page that happens to be called so.
         (Some(own), Some(_))
             if official.is_none()
+                && !names(&own.first.item.title, &sorted.query)
                 && joined(label(&own.first.item.url)) != sorted.query.concat() =>
         {
             None
@@ -413,7 +419,7 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
                 && !is_film(&page.url)
                 && (engine || hit.first.evidence == crate::Evidence::SiteLink)
                 && (!check_model || !numbered(&page.title) || names(&page.title, &model))
-                && about.parts.len() < zephium_map::results::MAX_SITELINKS
+                && about.parts.len() < zephium_map::results::MAX_RESULTS
             {
                 let item = &hit.first.item;
                 about.parts.push(crate::Part {
@@ -441,7 +447,19 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
     if engine {
         about.end = item.published.as_deref().and_then(words::when);
     }
-    let places = sorted.places(&about.name);
+    about.official = own.is_some()
+        && item.kind == Kind::Web
+        && !reference(&item.url)
+        && (official.is_some()
+            || known.is_some()
+            || sorted.query.contains(&joined(label(&item.url)))
+                && names(&item.title, &sorted.query));
+    if about.official {
+        crate::detail::organize(&mut about.parts);
+        if let Some(d) = own_detail {
+            about.add_links(d)
+        }
+    }
     about.pictures = pictures(sorted, main, own_detail, told_detail);
 
     for hit in [own, told].into_iter().flatten() {
@@ -460,13 +478,6 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
             }
         }
     }
-    for (id, place) in places {
-        if !same(&place.url, about.url.as_ref().unwrap_or(&place.url)) {
-            sorted.taken.insert(id);
-            about.places.push(place);
-        }
-    }
-    about.places.truncate(4);
     about
 }
 
@@ -758,18 +769,11 @@ fn entity_about(sorted: &mut Sorted, entity: &crate::Entity, about: &mut About) 
         })
         .take(MAX_FACTS)
         .collect();
-    let mut links = entity.links.iter();
-    if let Some(home) = links.next() {
-        about.url = Some(home.url.clone());
-        about.source = words::source(&home.url, None);
+    if let Some((home, _)) = sorted.subject.official() {
+        about.official = true;
+        about.url = Some(home.clone());
+        about.source = words::source(home, None);
     }
-    about.places = links
-        .take(4)
-        .map(|l| crate::Part {
-            name: l.name.clone(),
-            url: l.url.clone(),
-        })
-        .collect();
     about.waiting = false;
     let own: Vec<&Hit> = sorted
         .pages
@@ -784,7 +788,7 @@ fn entity_about(sorted: &mut Sorted, entity: &crate::Entity, about: &mut About) 
             .extend(sorted.pictures_of(&hit.first.item.url));
         about.waiting |= about.pictures.is_empty() && !sorted.details.answered(&hit.first.item.url);
         if let Some(d) = sorted.details.get(&hit.first.item.url) {
-            about.parts.clone_from(&d.parts);
+            about.add_links(d);
             about.pictures.extend(d.picture.clone());
             about.icon.clone_from(&d.icon);
         }

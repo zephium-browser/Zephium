@@ -155,6 +155,7 @@ catalog! {
         Shortcuts "search.shortcuts" Text, PreferenceValue::Text("".into()), check=|v|crate::search::ShortcutRegistry::from_setting(v).is_some() => "Assign short names to search destinations.";
         CustomSearch "search.custom-url" Text, PreferenceValue::Text("".into()), check=|v|v.is_empty() || crate::search::valid_template(v) => "Set the address template for a custom search.";
         Suggestions "search.suggestions" Switch, PreferenceValue::Switch(true) => "Request web suggestions while you type.";
+        CurrencyRates "search.currency-rates" Switch, PreferenceValue::Switch(true) => "Update exchange rates once a day for currency conversions.";
         History "search.history" Switch, PreferenceValue::Switch(true) => "Include visited pages in suggestions.";
     }
     "Pages" {

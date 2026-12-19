@@ -10430,10 +10430,12 @@ dependencies = [
 name = "zephium-search"
 version = "0.1.0"
 dependencies = [
+ "jiff 0.2.39",
  "regex",
  "reqwest",
  "serde",
  "serde_json",
+ "sys-locale",
  "thiserror 2.0.18",
  "tokio",
  "url",

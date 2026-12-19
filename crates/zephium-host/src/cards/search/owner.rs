@@ -42,6 +42,7 @@ struct Jobs {
 
 #[derive(Default)]
 pub(crate) struct Searches {
+    pub(super) rates: tokio::sync::Mutex<Option<(u64, Option<zephium_search::Rates>)>>,
     jobs: Mutex<Jobs>,
     feed: watch::Sender<Arc<Vec<SearchProgress>>>,
 }

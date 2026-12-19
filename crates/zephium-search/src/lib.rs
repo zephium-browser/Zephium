@@ -1,11 +1,17 @@
 #![forbid(unsafe_code)]
 //! One search per owner. Poll sources on the host's runtime and drop the
 //! future on cancellation. Only the folded representation is for storage.
+pub mod calculation;
 mod contract;
 mod detail;
 mod field;
+pub mod formula;
+mod instant;
+pub use instant::{answer_at, currency_query, instant, InstantAnswer, Rates};
 mod pictures;
 mod places;
+mod sites;
+pub use sites::{known_site, matches_site};
 mod source;
 mod story;
 mod subject;
@@ -14,7 +20,7 @@ pub use watching::*;
 pub use zephium_map::Wall;
 
 pub use contract::*;
-pub use detail::{Detail, Named, Part, MAX_PARTS};
+pub use detail::{detail, Detail, Named, Part, MAX_PARTS};
 pub use field::*;
 pub use pictures::*;
 pub use places::SearchPlaces;

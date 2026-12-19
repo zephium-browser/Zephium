@@ -4,6 +4,7 @@
 
 mod about;
 mod goods;
+mod media;
 mod sort;
 mod who;
 mod words;
@@ -134,6 +135,7 @@ impl Topic {
 /// The thing the search is about.
 #[derive(Clone, Default)]
 pub struct About {
+    pub official: bool,
     /// The result it was taken from, when there is one.
     pub id: Option<String>,
     pub name: String,
@@ -245,7 +247,62 @@ pub fn search_name(query: &str, subject: &str) -> String {
     name
 }
 
+impl About {
+    fn add_links(&mut self, detail: &Detail) {
+        let Some(home) = self.url.as_ref().filter(|_| self.official) else {
+            return;
+        };
+        let Some(site) = zephium_map::SiteKey::from_url(home) else {
+            return;
+        };
+        let Some(actual) = detail.url.as_ref() else {
+            return;
+        };
+        if actual.scheme() != "https"
+            || actual.port().is_some()
+            || zephium_map::SiteKey::from_url(actual).as_ref() != Some(&site)
+        {
+            return;
+        }
+        let Some(landing) = zephium_map::PlaceKey::from_url(home) else {
+            return;
+        };
+        let Some(final_page) = zephium_map::PlaceKey::from_url(actual) else {
+            return;
+        };
+        if (landing.tenant.is_some() || final_page.tenant.is_some()) && landing != final_page {
+            return;
+        }
+        self.parts.extend(
+            detail
+                .parts
+                .iter()
+                .filter(|p| zephium_map::SiteKey::from_url(&p.url).as_ref() == Some(&site))
+                .cloned(),
+        );
+        crate::detail::organize(&mut self.parts);
+        self.places.clone_from(&detail.accounts);
+    }
+}
+
 impl Story {
+    /// Count only visible destinations. A lone result or a small group
+    /// fits beside the question without laying out a full map.
+    pub fn compact(&self) -> bool {
+        self.about.parts.len()
+            + self.about.places.len()
+            + self
+                .branches
+                .iter()
+                .filter(|b| b.topic != Topic::Other)
+                .map(|b| b.entries.len())
+                .sum::<usize>()
+            <= 3
+    }
+    pub fn topics(&self) -> impl Iterator<Item = (Topic, usize)> + '_ {
+        self.branches.iter().map(|b| (b.topic, b.entries.len()))
+    }
+
     pub fn new(subject: &Subject, details: &Details) -> Self {
         Self::with_pending(subject, details, std::iter::empty())
     }
@@ -309,6 +366,7 @@ impl Story {
         if about.url.as_ref() == Some(url) {
             about.waiting = false;
             if let Some(d) = detail {
+                about.add_links(d);
                 if d.site.is_some() {
                     about.source = words::source(url, d.site.as_deref());
                 }

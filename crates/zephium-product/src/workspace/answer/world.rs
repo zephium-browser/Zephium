@@ -1,9 +1,6 @@
 //! Local calculations and observations tied to the page that supplied them.
 use super::*;
-use jiff::{
-    civil::{Date, DateTime, Time},
-    tz::TimeZone,
-};
+use jiff::civil::{Date, Time};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,80 +11,21 @@ pub struct Appointment {
     pub source: Citation,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub struct Clock {
-    pub local: String,
-    pub offset: String,
-}
-
+pub use zephium_search::calculation::Clock;
 fn time(at: &str, from: &str, to: &str) -> Result<Output> {
     require(safe(at, 32) && safe(from, 80) && safe(to, 80))?;
-    let zone = |s: &str| TimeZone::get(s).map_err(|_| why("Use IANA zone names".into()));
-    let local = at
-        .parse::<DateTime>()
-        .map_err(|_| why("Use local YYYY-MM-DDTHH:MM".into()))?;
-    let origin = zone(from)?
-        .to_ambiguous_zoned(local)
-        .unambiguous()
-        .map_err(|_| {
-            why("That wall time is skipped or occurs twice. Ask which instant was intended.".into())
-        })?;
-    let destination = origin.with_time_zone(zone(to)?);
-    let clock = |z: &jiff::Zoned| Clock {
-        local: z.strftime("%Y-%m-%d %H:%M").to_string(),
-        offset: z.offset().to_string(),
-    };
-    let days = origin
-        .date()
-        .until((jiff::Unit::Day, destination.date()))
-        .map_err(|_| Error::Invalid)?
-        .get_days();
+    let (origin, destination, day_change) =
+        zephium_search::calculation::time(at, from, to).map_err(|s| why(s.into()))?;
     Ok(Output::Time {
-        origin: clock(&origin),
-        destination: clock(&destination),
-        day_change: days,
+        origin,
+        destination,
+        day_change,
     })
 }
-
-// Ratios to metres, grams, litres and kelvin. The gallon is US liquid.
 fn convert(value: &str, from: &str, to: &str) -> Result<Output> {
-    let unit = |name: &str| {
-        Some(match name.trim_start_matches('°') {
-            "mi" => (0, 1609.344, 0.),
-            "km" => (0, 1000., 0.),
-            "m" => (0, 1., 0.),
-            "cm" => (0, 0.01, 0.),
-            "ft" => (0, 0.3048, 0.),
-            "in" => (0, 0.0254, 0.),
-            "kg" => (1, 1000., 0.),
-            "lb" => (1, 453.59237, 0.),
-            "g" => (1, 1., 0.),
-            "oz" => (1, 28.349523125, 0.),
-            "C" => (2, 1., 273.15),
-            "F" => (2, 5. / 9., 459.67),
-            "K" => (2, 1., 0.),
-            "L" => (3, 1., 0.),
-            "gal" => (3, 3.785411784, 0.),
-            _ => return None,
-        })
-    };
-    let (a, scale, bias) = unit(from).ok_or(Error::Invalid)?;
-    let (b, divisor, shift) = unit(to).ok_or(Error::Invalid)?;
-    let n = value.parse::<f64>().map_err(|_| Error::Invalid)?;
-    let base = (n + bias) * scale;
-    require(a == b && n.abs() <= 1e12 && (a != 2 || base >= 0.))?;
-    let result = base / divisor - shift;
-    let shown = if result.abs() < 1e-10 {
-        "0".into()
-    } else if result.abs() < 0.0001 {
-        format!("{result:.6e}")
-    } else {
-        format!("{result:.8}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned()
-    };
-    Ok(Output::Conversion(shown))
+    zephium_search::calculation::convert(value, from, to)
+        .map(Output::Conversion)
+        .ok_or(Error::Invalid)
 }
 
 pub(super) fn numeric<'de, D: serde::Deserializer<'de>>(

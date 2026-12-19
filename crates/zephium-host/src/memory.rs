@@ -188,6 +188,7 @@ impl Memory {
             return Vec::new();
         }
         let one = !typed.contains(char::is_whitespace);
+        let destination = zephium_search::known_site(&words);
         let mut hits: Vec<Hit> = self
             .pages
             .iter()
@@ -206,7 +207,14 @@ impl Memory {
                 } else {
                     0.
                 };
-                let goes = begins && (known > 0. || page.weight >= KNOWN_SITE);
+                let goes = match &destination {
+                    Some((_, home)) => {
+                        (front || page.app.is_some())
+                            && url::Url::parse(&page.url)
+                                .is_ok_and(|url| zephium_search::matches_site(&url, home))
+                    }
+                    None => begins && (known > 0. || page.weight >= KNOWN_SITE),
+                };
                 // The front of a site before the pages inside it.
                 let front = if begins && front { 25. } else { 0. };
                 Some(Hit {
