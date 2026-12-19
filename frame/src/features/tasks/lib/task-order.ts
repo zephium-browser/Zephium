@@ -1,9 +1,8 @@
 /** Manual position within a column.
  *
- * `orderKey` pads to at least 12 characters. Only its 12-digit decimal keys
- * round-trip through `orderValue` and preserve numeric order in text
- * comparisons; longer results are rejected by `orderValue`. A midpoint
- * normally lets a moved task change position with one write.
+ * The frame writes 12-digit decimal keys so text and numeric order agree.
+ * Stored positions can also be arbitrary printable ASCII. Only use a
+ * midpoint when it sorts correctly against the original strings.
  *
  * Gaps are finite. `orderBetween` returns null when no midpoint is available;
  * board insertion then keeps the current order and reports the unavailable
@@ -25,14 +24,32 @@ export function orderValue(key: string | null): number | null {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
+const LIMIT = 10 ** WIDTH;
+
+/** For a nonstandard position, find the gap it occupies in the ordered
+ *  set of 12-digit keys. A short "1", for instance, precedes "100000000000". */
+function decimalBound(key: string | null, side: "before" | "after"): number {
+  if (key === null) return side === "before" ? 0 : LIMIT;
+  if (key.length === WIDTH && /^\d+$/u.test(key)) return Number(key);
+
+  let low = 0;
+  let high = LIMIT;
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2);
+    if (orderKey(mid) < key) low = mid;
+    else high = mid;
+  }
+  return side === "before" ? low : high;
+}
+
 /** A key that sorts between two neighbours, or null when the gap is spent. */
 export function orderBetween(before: string | null, after: string | null): string | null {
-  const low = orderValue(before);
-  const high = orderValue(after);
-  if (low === null && high === null) return orderKey(BASE);
-  if (low === null) return high! > STEP ? orderKey(high! - STEP) : null;
-  if (high === null) return orderKey(low + STEP);
+  const low = decimalBound(before, "before");
+  const high = decimalBound(after, "after");
   if (high - low < 2) return null;
+  if (low === 0 && high === LIMIT) return orderKey(BASE);
+  if (low === 0 && high > STEP) return orderKey(high - STEP);
+  if (high === LIMIT && low + STEP < high) return orderKey(low + STEP);
   return orderKey(Math.floor((low + high) / 2));
 }
 
