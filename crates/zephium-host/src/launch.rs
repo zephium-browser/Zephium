@@ -69,6 +69,7 @@ pub enum Request {
     NewWindowFrom(u64),
     Private(Option<u64>),
     OtherProfile(Option<u64>),
+    Profile(Option<u64>, zephium_core::ids::ProfileId),
     Show(Vec<Target>),
     QuitCheck,
 }

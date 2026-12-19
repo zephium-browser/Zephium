@@ -171,7 +171,8 @@ fn main() -> Result<()> {
             requests,
             updates,
             listener,
-            check,
+            // The app check closes its last window as a person does.
+            check: check && !checking,
             marker,
             interrupted,
             profile,
@@ -207,7 +208,7 @@ fn main() -> Result<()> {
             } else {
                 initial.await.unwrap_or_default()
             };
-            let options = cx.update(|cx| windows::options(frame.as_ref(), probe, cx));
+            let options = cx.update(|cx| windows::options(frame.as_ref(), None, &[], probe, cx));
             let handle = cx
                 .open_window(options, move |window, cx| {
                     window.set_window_title("Zephium");
@@ -346,6 +347,8 @@ impl App {
             if interrupted {
                 tokio::task::spawn_blocking(zephium_host::diagnostics::interrupted);
             }
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            zephium_shell::check::windows::opened(id, shell.downgrade(), &pages);
             let material = zephium_shell::material::Material::install(window);
             zephium_ui::theme::set_material(material.active(), cx);
             let look = cx.look();
@@ -459,6 +462,9 @@ impl App {
         }
         #[cfg(feature = "check-app")]
         if flags().any(|a| a == "--check-app") {
+            if zephium_shell::check::windows::asked() {
+                return;
+            }
             // The check acts in its own window whether or not the system
             // brought it to the front; waiting for focus can wait forever.
             self.host.borrow_mut().hold_active();
@@ -634,7 +640,9 @@ gpui::actions!(application, [ShowWindow, MakeDefault, ShowLogs]);
 
 fn install_actions(cx: &mut gpui::App, send: async_channel::Sender<Request>, temporary: bool) {
     use gpui::MenuItem;
-    use zephium_shell::actions::{NewWindow, PrivateWindow, ProfileWindow};
+    use zephium_shell::actions::{
+        CloseWindow, NewWindow, OpenProfile, PrivateWindow, ProfileWindow,
+    };
     let new = send.clone();
     cx.on_action(move |_: &NewWindow, cx| {
         let _ = new.try_send(cx.active_window().map_or(Request::NewWindow, |w| {
@@ -654,7 +662,22 @@ fn install_actions(cx: &mut gpui::App, send: async_channel::Sender<Request>, tem
         ));
     });
 
+    let chosen = send.clone();
+    cx.on_action(move |OpenProfile(id): &OpenProfile, cx| {
+        let from = cx.active_window().map(|w| w.window_id().as_u64());
+        let _ = chosen.try_send(Request::Profile(from, *id));
+    });
+
     cx.bind_keys([
+        gpui::KeyBinding::new(
+            if cfg!(windows) {
+                "ctrl-shift-w"
+            } else {
+                "cmd-shift-w"
+            },
+            CloseWindow,
+            None,
+        ),
         gpui::KeyBinding::new(
             if cfg!(windows) { "ctrl-n" } else { "cmd-n" },
             NewWindow,

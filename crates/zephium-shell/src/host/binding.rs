@@ -95,6 +95,33 @@ impl Shell {
             }
         });
     }
+    /// The profile this window belongs to, once there is more than one.
+    pub(crate) fn profile_name(&self) -> Option<String> {
+        let profiles = &self.store.state.profiles.value.profiles;
+        let mine = self.store.scope().0.profile;
+        let mine = profiles.iter().find(|p| p.id == mine);
+        mine.filter(|_| profiles.len() > 1).map(|p| p.name.clone())
+    }
+
+    /// What tells this window from the others in the system's lists.
+    pub(crate) fn window_title(&self) -> String {
+        let name = if self.store.link.private {
+            "Private window".to_owned()
+        } else {
+            let here = (&self.store.state.canvas.workspace).into();
+            let here = self.name_of(&here).to_string();
+            match self.profile_name() {
+                Some(profile) => format!("{here} — {profile}"),
+                None => here,
+            }
+        };
+        if cfg!(target_os = "windows") {
+            format!("{name} — Zephium")
+        } else {
+            name
+        }
+    }
+
     pub fn search_source(&self) -> Option<zephium_host::cards::WorkspaceSearch> {
         let (scope, rev) = self.store.scope();
         Some(self.pages.borrow().search()?.workspace(scope, rev))

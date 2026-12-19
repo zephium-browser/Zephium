@@ -1,0 +1,242 @@
+//! More than one window, in the app itself: two of one profile, a private
+//! one, another profile's, and leaving with all of them open. Each part is a
+//! start of its own; the pages, the proxies and the look at the disk are the
+//! harness's.
+use super::*;
+use gpui::{AnyWindowHandle, AsyncApp};
+use std::io::{Read, Write};
+use zephium_core::preferences::{Preference, PreferenceValue};
+use zephium_host::{contract::Ask, settings::SettingChange};
+
+mod leaving;
+mod private;
+mod profiles;
+mod system;
+mod two;
+
+#[derive(Clone)]
+struct Opened {
+    handle: AnyWindowHandle,
+    shell: WeakEntity<Shell>,
+    pages: Weak<RefCell<Surfaces>>,
+}
+thread_local! {
+    static OPENED: RefCell<Vec<Opened>> = const { RefCell::new(Vec::new()) };
+}
+
+fn part() -> Option<String> {
+    std::env::var("ZEPHIUM_CHECK_PART").ok()
+}
+
+/// Whether this start walks through windows instead of one window's journey.
+pub fn asked() -> bool {
+    part().is_some()
+}
+
+pub fn opened(handle: AnyWindowHandle, shell: WeakEntity<Shell>, pages: &Rc<RefCell<Surfaces>>) {
+    if asked() {
+        let pages = Rc::downgrade(pages);
+        OPENED.with_borrow_mut(|all| {
+            all.push(Opened {
+                handle,
+                shell,
+                pages,
+            });
+        });
+    }
+}
+
+struct Eye {
+    handle: AnyWindowHandle,
+    cx: AsyncWindowContext,
+    shell: WeakEntity<Shell>,
+    pages: Weak<RefCell<Surfaces>>,
+}
+
+struct Walk<'a> {
+    cx: &'a mut AsyncApp,
+    out: PathBuf,
+    url: String,
+    /// The windows in the order they came; one that closed keeps its number.
+    eyes: Vec<Eye>,
+}
+
+pub async fn walk(cx: &mut AsyncApp) {
+    if walk_part(cx).await.is_err() {
+        record("windows interrupted", false);
+        cx.update(|cx| cx.quit());
+    }
+}
+
+async fn walk_part(cx: &mut AsyncApp) -> Result<()> {
+    let port = std::env::var("ZEPHIUM_CHECK_PORT")?.parse::<u16>()?;
+    let out = PathBuf::from(std::env::var_os("ZEPHIUM_CHECK_OUT").context("missing destination")?);
+    ensure!(port != 0 && out.is_absolute());
+    let mut walk = Walk {
+        cx,
+        out,
+        url: format!("http://127.0.0.1:{port}/"),
+        eyes: vec![],
+    };
+    walk.arrive("first window").await?;
+    match part().as_deref() {
+        Some("first") => walk.first(port).await,
+        Some("second") => walk.second().await,
+        Some("third") => walk.third().await,
+        _ => anyhow::bail!("unknown part"),
+    }
+}
+
+/// One scene may fail without hiding what the others show.
+fn scene(label: &str, done: Result<()>) {
+    if let Err(why) = done {
+        println!("SCENE {label}: {why}");
+        record(&format!("{label} interrupted"), false);
+    }
+}
+
+impl Walk<'_> {
+    fn at(&mut self, window: usize) -> Check<'_, Surfaces> {
+        let eye = &mut self.eyes[window];
+        Check {
+            cx: &mut eye.cx,
+            shell: eye.shell.clone(),
+            host: eye.pages.clone(),
+            out: self.out.clone(),
+            url: self.url.clone(),
+        }
+    }
+
+    async fn pause(&self, ms: u64) {
+        let timer = self.cx.background_executor();
+        timer.timer(Duration::from_millis(ms)).await;
+    }
+
+    /// The next window that opens, once its shell shows a workspace.
+    async fn arrive(&mut self, label: &str) -> Result<usize> {
+        let start = Instant::now();
+        // The first one waits for the blocker, which a new folder prepares.
+        let limit = Duration::from_secs(if self.eyes.is_empty() { 120 } else { 15 });
+        let new = loop {
+            let known = |o: &Opened| self.eyes.iter().any(|e| e.handle == o.handle);
+            let new = OPENED.with_borrow(|all| all.iter().find(|o| !known(o)).cloned());
+            if let Some(new) = new {
+                break new;
+            }
+            if start.elapsed() > limit {
+                record(label, false);
+                anyhow::bail!("no window came");
+            }
+            self.pause(35).await;
+        };
+        let cx = new
+            .handle
+            .update(self.cx, |_, window, cx| window.to_async(cx))?;
+        self.eyes.push(Eye {
+            handle: new.handle,
+            cx,
+            shell: new.shell,
+            pages: new.pages,
+        });
+        let window = self.eyes.len() - 1;
+        while !self.eyes[window]
+            .shell
+            .read_with(self.cx, |s, _| s.runs().is_some() || s.store.link.private)?
+            && start.elapsed() < limit
+        {
+            self.pause(35).await;
+        }
+        let there = |s: &Shell| s.search_source().is_some();
+        ensure!(self.at(window).wait(label, there).await?);
+        self.pause(300).await;
+        Ok(window)
+    }
+
+    /// Brings a window to the front, as a press on it does.
+    async fn front(&mut self, window: usize) -> Result<()> {
+        let handle = self.eyes[window].handle;
+        handle.update(self.cx, |_, w, cx| {
+            cx.activate(true);
+            w.activate_window();
+        })?;
+        let start = Instant::now();
+        while !handle.update(self.cx, |_, w, _| w.is_window_active())? {
+            if start.elapsed() > Duration::from_secs(4) {
+                record("window in front", false);
+                anyhow::bail!("the window did not come to the front");
+            }
+            self.pause(35).await;
+        }
+        self.pause(150).await;
+        Ok(())
+    }
+
+    fn frame(&mut self, window: usize) -> Result<[f32; 4]> {
+        let handle = self.eyes[window].handle;
+        handle.update(self.cx, |_, w, _| {
+            let b = w.bounds();
+            let (at, size) = (b.origin, b.size);
+            [at.x, at.y, size.width, size.height].map(f32::from)
+        })
+    }
+
+    /// Waits until the window is gone.
+    async fn gone(&mut self, window: usize, label: &str) -> Result<()> {
+        let handle = self.eyes[window].handle;
+        let start = Instant::now();
+        while handle.update(self.cx, |_, _, _| ()).is_ok() {
+            if start.elapsed() > Duration::from_secs(12) {
+                record(label, false);
+                anyhow::bail!("the window did not close");
+            }
+            self.pause(35).await;
+        }
+        record(label, true);
+        Ok(())
+    }
+
+    async fn set(&mut self, window: usize, key: Preference, value: &str) -> Result<()> {
+        let value = PreferenceValue::Text(value.to_owned());
+        let next = value.clone();
+        self.at(window).update(move |s, _, _| {
+            s.enqueue(Ask::Set(SettingChange::Set(key, next)));
+        })?;
+        let set = |s: &Shell| s.store.state.settings.value.value(key) == value;
+        ensure!(self.at(window).wait("setting kept", set).await?);
+        Ok(())
+    }
+
+    /// What the harness saw, by a plain request that no proxy and no page
+    /// carries.
+    async fn told(&self, what: &str) -> Result<String> {
+        let host = self.url.trim_start_matches("http://").trim_end_matches('/');
+        let (host, what) = (host.to_owned(), what.to_owned());
+        tokio::task::spawn_blocking(move || -> Result<String> {
+            let mut stream = std::net::TcpStream::connect(&host)?;
+            stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+            write!(stream, "GET /check/{what} HTTP/1.0\r\n\r\n")?;
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply)?;
+            let body = reply.split_once("\r\n\r\n").context("no answer")?.1;
+            Ok(body.to_owned())
+        })
+        .await?
+    }
+}
+
+/// What the check's page says about itself in its title.
+fn said(title: &str, what: &str) -> String {
+    let mut words = title.split_whitespace();
+    words.find(|word| *word == what);
+    words.next().unwrap_or_default().to_owned()
+}
+
+fn title(s: &Shell, page: CardId) -> String {
+    s.page_state(page)
+        .map(|p| p.title.clone())
+        .unwrap_or_default()
+}
+
+fn words(s: &Shell, cx: &gpui::App) -> String {
+    s.field.input.read(cx).value().to_string()
+}

@@ -398,6 +398,12 @@ impl Surface {
         ensure!(self.shown && p.scale == 1. && p.contains(p.bounds.x + x, p.bounds.y + y, &[]));
         self.native.press(x, y)
     }
+
+    /// A letter from the keyboard, to whatever has it in the page's window.
+    #[cfg(target_os = "macos")]
+    pub fn replay_letter(&self, letter: char) -> Result<()> {
+        self.native.letter(letter)
+    }
 }
 
 #[cfg(test)]

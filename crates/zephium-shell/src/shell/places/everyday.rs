@@ -90,6 +90,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let old = self.everyday.view.replace(view.clone());
+        let title = self.window_title();
+        if self.titled != title {
+            window.set_window_title(&title);
+            self.titled = title;
+        }
         let same = |f: fn(&Frame) -> *const ()| old.as_ref().is_some_and(|o| f(o) == f(view));
         if !same(|v| std::sync::Arc::as_ptr(&v.settings).cast()) {
             // Another window in front may belong to another profile.

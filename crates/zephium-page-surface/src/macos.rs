@@ -256,6 +256,23 @@ impl Host {
         Ok(())
     }
 
+    pub(super) fn letter(&self, letter: char) -> Result<()> {
+        use objc2_app_kit::{NSEvent, NSEventType};
+        use objc2_foundation::{NSProcessInfo, NSString};
+        let window = self.scaler.window().context("missing window")?;
+        let text = NSString::from_str(&letter.to_string());
+        for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                kind, NSPoint::new(0., 0.), objc2_app_kit::NSEventModifierFlags::empty(),
+                NSProcessInfo::processInfo().systemUptime(), window.windowNumber(), None,
+                &text, &text, false, 0,
+            )
+            .context("missing event")?;
+            window.sendEvent(&event);
+        }
+        Ok(())
+    }
+
     fn mouse(&self, local: NSPoint) -> Result<[Retained<objc2_app_kit::NSEvent>; 2]> {
         use objc2_app_kit::{NSEvent, NSEventType};
         use objc2_foundation::NSProcessInfo;

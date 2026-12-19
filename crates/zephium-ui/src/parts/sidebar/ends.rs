@@ -3,8 +3,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, AnyElement, App, Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
+    Render, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::material::{focus_ring, mix, Lit, Reach, Relief};
@@ -153,5 +153,28 @@ impl RenderOnce for PersonRow {
                 el.child(focus_ring(radius::groove(), &look))
             });
         touch.wire(el, self.press)
+    }
+}
+
+/// The same row while its name is changed.
+#[derive(IntoElement)]
+pub(super) struct PersonEditor {
+    pub name: SharedString,
+    pub editor: AnyElement,
+}
+
+impl RenderOnce for PersonEditor {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::s8())
+            .h(size::control_l())
+            .px(space::s6())
+            .rounded(radius::groove())
+            .bg(cx.look().fill.quiet)
+            .child(Avatar::new(self.name))
+            .child(div().flex_1().min_w_0().child(self.editor))
     }
 }

@@ -183,6 +183,7 @@ impl Surfaces {
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if std::env::args_os().any(|arg| arg == "--check-app")
             && std::env::var_os("ZEPHIUM_CHECK_LIVE_ONLY").is_none()
+            && !crate::check::windows::asked()
         {
             return;
         }
@@ -343,6 +344,7 @@ impl Surfaces {
             surface.reserve::<NewWindow>();
             surface.reserve::<PrivateWindow>();
             surface.reserve::<ProfileWindow>();
+            surface.reserve::<CloseWindow>();
             surface.reserve::<CloseCard>();
             surface.reserve::<ToggleSidebar>();
             surface.reserve::<NextRecent>();

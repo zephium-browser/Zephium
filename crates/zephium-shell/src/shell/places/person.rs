@@ -9,7 +9,10 @@ use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space};
 
 use super::{act, settings::Group, Panel};
-use crate::shell::{actions::PrivateWindow, Shell};
+use crate::shell::{
+    actions::{OpenProfile, PrivateWindow},
+    Shell,
+};
 
 impl Shell {
     /// What comes out of the person's row.
@@ -147,39 +150,55 @@ impl Shell {
             .group(about_zephium)
     }
 
-    /// Profiles are whole other people to the sites: shown once there are two.
+    /// Profiles are whole other people to the sites, each in windows of its
+    /// own.
     fn profiles_menu(&self, cx: &Context<Self>) -> Option<Menu> {
-        let profiles = &self.everyday.view.as_ref()?.profiles.value;
-        if profiles.profiles.len() < 2 {
+        if self.store.link.private {
             return None;
         }
+        let profiles = &self.everyday.view.as_ref()?.profiles.value;
+        let mine = self.store.scope().0.profile;
         let rows = profiles.profiles.iter().enumerate().map(|(n, p)| {
-            let (id, name) = (p.id, p.name.clone());
-            let item = MenuItem::new(("person-profile", n), p.name.clone()).on_press(act(
-                cx,
-                move |this, _, cx| {
-                    let name = name.clone();
-                    this.browse_then(
-                        Ask::Profiles(ProfileAsk::Select(id)),
-                        move |this, done, cx| match done {
-                            Ok(()) => this.say(
-                                Sign::Person,
-                                format!("Zephium opens as “{name}” next time"),
-                                None,
-                                cx,
-                            ),
-                            Err(words) => this.notice(words, cx),
-                        },
-                        cx,
-                    );
-                },
-            ));
-            if id == profiles.selected {
-                item.ticked()
-            } else {
-                item
+            let id = p.id;
+            let item = MenuItem::new(("person-profile", n), p.name.clone());
+            if id == mine {
+                return item.ticked();
             }
+            item.on_press(move |window, cx| window.dispatch_action(Box::new(OpenProfile(id)), cx))
         });
-        Some(Menu::new("person-profiles", size::kept() * 1.8).group(rows.collect()))
+        let count = profiles.profiles.len();
+        let menu = Menu::new("person-profiles", size::kept() * 1.8)
+            .group(rows.collect())
+            .group(vec![
+                MenuItem::new("person-new-profile", "New profile")
+                    .sign(Sign::Add)
+                    .on_press(act(cx, move |this, _, cx| {
+                        this.show_panel(None, cx);
+                        this.create_profile(count + 1, cx);
+                    })),
+                MenuItem::new("person-name-profile", "Rename this profile")
+                    .sign(Sign::Rename)
+                    .on_press(act(cx, |this, window, cx| this.rename_profile(window, cx))),
+            ]);
+        Some(menu)
+    }
+
+    /// Makes a profile and opens its window, where it can be named.
+    fn create_profile(&mut self, number: usize, cx: &mut Context<Self>) {
+        let name = format!("Profile {number}");
+        self.browse_then(
+            Ask::Profiles(ProfileAsk::Create(name)),
+            |this, done, cx| {
+                if let Err(words) = done {
+                    return this.notice(words, cx);
+                }
+                let profiles = this.everyday.view.as_ref().map(|v| v.profiles.clone());
+                let new = profiles.and_then(|p| p.value.profiles.last().map(|p| p.id));
+                if let Some(id) = new {
+                    cx.defer(move |cx| cx.dispatch_action(&OpenProfile(id)));
+                }
+            },
+            cx,
+        );
     }
 }

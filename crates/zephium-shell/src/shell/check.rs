@@ -5,6 +5,7 @@ mod a11y;
 mod front;
 mod look;
 mod searches;
+pub mod windows;
 mod work;
 use anyhow::{ensure, Context as _, Result};
 use ask::{Access, Answer, Question};
@@ -457,7 +458,7 @@ impl<H: Capture> Check<'_, H> {
                 if accept == 0 {
                     // That one stands in the page's place, so none of it shows.
                     let covered = matches!(q, Question::Certificate { .. });
-                    self.picture(name, Some(page).filter(|_| !covered)).await?;
+                    self.picture(name, (!covered).then_some(page)).await?;
                 }
                 let reverse = matches!(q, Question::Certificate { .. } | Question::Stuck);
                 let button = if matches!(expected, Answer::Account(0)) {

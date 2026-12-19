@@ -42,7 +42,7 @@ struct Link {
     frame: Frame,
 }
 #[derive(Default, Clone)]
-struct Frame {
+pub(super) struct Frame {
     screen: String,
     bounds: [f32; 4],
     maximized: bool,
@@ -65,26 +65,82 @@ fn fit([x, y, w, h]: [f32; 4], area: [f32; 4], same: bool) -> [f32; 4] {
     [left + x, top + y, w, h]
 }
 
-pub(super) fn options(saved: Option<&SavedWindow>, probe: bool, cx: &gpui::App) -> WindowOptions {
-    let display = saved.and_then(|v| {
+/// How far a window stands down and to the right of the one it would cover.
+const STEP: f32 = 28.;
+
+/// Moves a new window off those it would lie on, so each can be seen and
+/// taken hold of. At the edge it gets smaller, then starts over at the top.
+fn clear_of(mut at: [f32; 4], area: [f32; 4], others: &[[f32; 4]]) -> [f32; 4] {
+    let [left, top, width, height] = area;
+    let covers = |at: &[f32; 4]| {
+        others
+            .iter()
+            .any(|o| (o[0] - at[0]).abs() < STEP / 2. && (o[1] - at[1]).abs() < STEP / 2.)
+    };
+    for _ in 0..others.len() {
+        if !covers(&at) {
+            break;
+        }
+        for (i, start, long, least) in [(0, left, width, 720.), (1, top, height, 480.)] {
+            at[i] += STEP;
+            let room = start + long - at[i];
+            if at[i + 2] > room && room >= least {
+                at[i + 2] = room;
+            } else if room < least {
+                at[i] = start;
+            }
+        }
+    }
+    at
+}
+
+/// `beside` is the window a new one comes from, `open` all that stand.
+pub(super) fn options(
+    saved: Option<&SavedWindow>,
+    beside: Option<&Frame>,
+    open: &[Frame],
+    probe: bool,
+    cx: &gpui::App,
+) -> WindowOptions {
+    let on = |screen: &str| {
         cx.displays()
             .into_iter()
-            .find(|d| d.uuid().is_ok_and(|id| id.to_string() == v.screen))
-    });
+            .find(|d| d.uuid().is_ok_and(|id| id.to_string() == screen))
+    };
+    let (display, frame) = match (saved, beside) {
+        (Some(v), _) => (on(&v.screen), v.frame),
+        (None, Some(v)) => (on(&v.screen), v.bounds),
+        _ => (None, [0., 0., 1280., 820.]),
+    };
     let same = display.is_some();
     let display = display.or_else(|| cx.primary_display());
     let bounds = if let Some(display) = display.as_ref() {
         let a = display.visible_bounds();
-        let [x, y, w, h] = fit(
-            saved.map_or([0., 0., 1280., 820.], |v| v.frame),
-            [
-                a.origin.x.into(),
-                a.origin.y.into(),
-                a.size.width.into(),
-                a.size.height.into(),
-            ],
-            same,
-        );
+        let area = [
+            a.origin.x.into(),
+            a.origin.y.into(),
+            a.size.width.into(),
+            a.size.height.into(),
+        ];
+        let mut at = fit(frame, area, same);
+        // Put back where it stood, it may lie on others as it did.
+        if saved.is_none() || !same {
+            let screen = display.uuid().map(|id| id.to_string()).unwrap_or_default();
+            let others: Vec<_> = open
+                .iter()
+                .filter(|o| o.screen == screen)
+                .map(|o| {
+                    [
+                        area[0] + o.bounds[0],
+                        area[1] + o.bounds[1],
+                        o.bounds[2],
+                        o.bounds[3],
+                    ]
+                })
+                .collect();
+            at = clear_of(at, area, &others);
+        }
+        let [x, y, w, h] = at;
         Bounds::new(gpui::point(px(x), px(y)), size(px(w), px(h)))
     } else {
         Bounds::centered(None, size(px(1280.), px(820.)), cx)
@@ -188,6 +244,15 @@ impl Desktop {
             })
             .detach();
         }
+        let owner = desktop.clone();
+        cx.on_action(move |_: &zephium_shell::actions::CloseWindow, cx| {
+            let Some(front) = cx.active_window() else {
+                return;
+            };
+            owner.close(front, cx);
+            #[cfg(target_os = "macos")]
+            let _ = front.update(cx, |_, window, _| host::platform::hide_on_close(window));
+        });
         // GPUI starts its 200 ms timer *after* collecting these callbacks.
         // WM_ENDSESSION may terminate us immediately on return.
         cx.on_app_quit(move |cx| {
@@ -197,6 +262,11 @@ impl Desktop {
             std::future::ready(())
         })
         .detach();
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if zephium_shell::check::windows::asked() {
+            cx.spawn(async move |cx| zephium_shell::check::windows::walk(cx).await)
+                .detach();
+        }
         Ok(())
     }
 
@@ -210,20 +280,6 @@ impl Desktop {
         cx: &mut gpui::App,
     ) -> Result<()> {
         anyhow::ensure!(!core.failed());
-        let title = if core.private() {
-            "Private window".to_owned()
-        } else {
-            core.profile()
-                .profiles
-                .latest()
-                .value
-                .profiles
-                .iter()
-                .find(|p| p.id == core.profile().id())
-                .map(|p| format!("Zephium — {}", p.name))
-                .unwrap_or_else(|| "Zephium".into())
-        };
-        window.set_window_title(&title);
         let app = App::bind(self.clone(), core, product, writer, interrupted, window, cx)?;
         self.bounds(window.window_handle(), window, cx);
         app.update(cx, |app, cx| app.ready(window, cx));
@@ -309,7 +365,7 @@ impl Desktop {
     async fn request(&self, request: Request, saved: Option<SavedWindow>, cx: &mut AsyncApp) {
         let source = match request {
             Request::NewWindowFrom(id) => Some(id),
-            Request::Private(id) | Request::OtherProfile(id) => id,
+            Request::Private(id) | Request::OtherProfile(id) | Request::Profile(id, _) => id,
             _ => None,
         };
         let origin = {
@@ -370,6 +426,22 @@ impl Desktop {
                 s.windows.len() + s.retiring.len(),
             )
         };
+        let chosen = match &request {
+            Request::Profile(_, id) => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = chosen {
+            let there = self.0.borrow().session.as_ref().and_then(|s| {
+                let mut windows = s.windows.iter().rev();
+                windows.find(|w| w.profile == id).map(|w| w.handle)
+            });
+            if let Some(handle) = there {
+                return handle.update(cx, |_, window, cx| {
+                    cx.activate(true);
+                    window.activate_window();
+                });
+            }
+        }
         let private = matches!(request, Request::Private(_));
         let other = matches!(request, Request::OtherProfile(_));
         if let Request::Show(targets) = request {
@@ -429,6 +501,9 @@ impl Desktop {
             let index = list.iter().position(|p| p.id == id).unwrap_or_default();
             id = list[(index + 1) % list.len()].id;
         }
+        if let Some(chosen) = chosen {
+            id = chosen;
+        }
         anyhow::ensure!(count < 32);
         let existing = self
             .0
@@ -487,7 +562,10 @@ impl Desktop {
             });
             (core, interrupted)
         };
-        let result = self.open_window(&core, saved, interrupted, fresh, cx).await;
+        let beside = origin.map(|o| o.handle);
+        let result = self
+            .open_window(&core, saved, beside, interrupted, fresh, cx)
+            .await;
         if result.is_err() && fresh {
             let unused = self.0.borrow_mut().session.as_mut().and_then(|s| {
                 let i = s.profiles.iter().position(|p| Rc::ptr_eq(&p.core, &core))?;
@@ -514,6 +592,7 @@ impl Desktop {
         &self,
         core: &CardHost,
         saved: Option<SavedWindow>,
+        beside: Option<AnyWindowHandle>,
         interrupted: bool,
         fresh: bool,
         cx: &mut AsyncApp,
@@ -521,7 +600,18 @@ impl Desktop {
         if fresh {
             core.wait_for_policy().await?;
         }
-        let options = cx.update(|cx| options(saved.as_ref(), false, cx));
+        let (beside, open) = {
+            let state = self.0.borrow();
+            let windows = state.session.as_ref().map(|s| s.windows.as_slice());
+            let windows = windows.unwrap_or_default();
+            let beside = windows
+                .iter()
+                .find(|w| Some(w.handle) == beside)
+                .or(windows.last());
+            let open = windows.iter().map(|w| w.frame.clone());
+            (beside.map(|w| w.frame.clone()), open.collect::<Vec<_>>())
+        };
+        let options = cx.update(|cx| options(saved.as_ref(), beside.as_ref(), &open, false, cx));
         let (mut product, writer) = Product::restore(
             core.profile(),
             saved.as_ref().map(|s| s.slot),
@@ -974,6 +1064,24 @@ impl Closing {
             std::process::exit(1)
         }
     }
+}
+
+#[test]
+fn a_new_window_stands_beside_the_others_and_stays_on_the_screen() {
+    let area = [0., 25., 1440., 875.];
+    let first = [80., 52., 1280., 820.];
+    let second = clear_of(first, area, &[first]);
+    assert_eq!(second, [108., 80., 1280., 820.]);
+    let mut all = vec![first, second];
+    for _ in 0..20 {
+        let next = clear_of(first, area, &all);
+        assert!(all.iter().all(|o| o[..2] != next[..2]), "{next:?}");
+        assert!(next[0] >= 0. && next[0] + next[2] <= 1440.);
+        assert!(next[1] >= 25. && next[1] + next[3] <= 900.);
+        all.push(next);
+    }
+    let whole = [0., 25., 1440., 875.];
+    assert_eq!(clear_of(whole, area, &[whole]), [28., 53., 1412., 847.]);
 }
 
 #[test]

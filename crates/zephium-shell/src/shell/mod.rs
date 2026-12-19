@@ -70,6 +70,7 @@ pub mod actions {
             NewWindow,
             PrivateWindow,
             ProfileWindow,
+            CloseWindow,
             ShowPersonMenu,
             CloseCard,
             ToggleSidebar,
@@ -110,6 +111,11 @@ pub mod actions {
             About,
         ]
     );
+
+    /// The window of this profile, or a new one for it.
+    #[derive(Clone, PartialEq, gpui::Action)]
+    #[action(namespace = shell, no_json)]
+    pub struct OpenProfile(pub zephium_core::ids::ProfileId);
 }
 
 #[cfg(target_os = "macos")]
@@ -197,6 +203,7 @@ fn refresh_menus(cx: &mut gpui::App) {
             MenuItem::action("Print…", PrintPage),
             MenuItem::separator(),
             MenuItem::action("Close Card", CloseCard),
+            MenuItem::action("Close Window", CloseWindow),
         ]),
         Menu::new("Edit").items([
             MenuItem::action("Undo", Undo),
@@ -335,6 +342,8 @@ pub struct Shell {
     remove_after: Option<CardId>,
 
     notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
+    /// The title the system has for this window.
+    titled: String,
     recent: Vec<CardId>,
     switcher: Option<usize>,
     look: Look,
@@ -556,6 +565,7 @@ impl Shell {
             remove_after: None,
 
             notes: HashMap::new(),
+            titled: String::new(),
             recent: Vec::new(),
             switcher: None,
             look,

@@ -23,7 +23,7 @@ use super::{
 };
 use crate::sign::Sign;
 use crate::tokens::{motion, radius, size, space, ActiveLook, Look};
-use ends::{DragWorkspace, Ghost, PersonRow, SpaceName};
+use ends::{DragWorkspace, Ghost, PersonEditor, PersonRow, SpaceName};
 
 /// Which window controls share the top band.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,6 +46,7 @@ pub struct Sidebar {
     space_menu: Option<Menu>,
     person_menu: Option<Menu>,
     person_asked: usize,
+    person_editor: Option<AnyElement>,
     over_foot: Option<AnyElement>,
     list: ScrollHandle,
     focus: Option<FocusHandle>,
@@ -62,6 +63,7 @@ impl Sidebar {
             space_menu: None,
             person_menu: None,
             person_asked: 0,
+            person_editor: None,
             over_foot: None,
             list: ScrollHandle::default(),
             focus: None,
@@ -86,6 +88,11 @@ impl Sidebar {
     /// What comes out of the person's row.
     pub fn person_menu(mut self, menu: Menu) -> Self {
         self.person_menu = Some(menu);
+        self
+    }
+    /// The editor drawn in place of the person's name while it is changed.
+    pub fn person_editor(mut self, editor: Option<AnyElement>) -> Self {
+        self.person_editor = editor;
         self
     }
     /// How often that menu was asked for by key.
@@ -415,8 +422,9 @@ impl Sidebar {
                 .into_any_element()
         });
         let name = foot.person;
-        let person = match self.person_menu.take() {
-            Some(menu) => Opens::new(
+        let person = match (self.person_editor.take(), self.person_menu.take()) {
+            (Some(editor), _) => PersonEditor { name, editor }.into_any_element(),
+            (None, Some(menu)) => Opens::new(
                 "person-opens",
                 move |open, press| PersonRow {
                     name,
@@ -428,7 +436,7 @@ impl Sidebar {
             .anchor(Anchor::BottomLeft)
             .asked(self.person_asked)
             .into_any_element(),
-            None => PersonRow {
+            (None, None) => PersonRow {
                 name,
                 open: false,
                 press: None,

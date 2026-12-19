@@ -4,7 +4,7 @@ use zephium_host::page_tools::{PageAsk, Reading};
 
 impl<H: Capture> Check<'_, H> {
     /// A page opened as an address typed in the field opens, and in front.
-    async fn enter(&mut self, url: &str) -> Result<CardId> {
+    pub(super) async fn enter(&mut self, url: &str) -> Result<CardId> {
         let before: Vec<CardId> = self
             .shell
             .read_with(self.cx, |s, _| s.cards().iter().map(|c| c.id).collect())?;

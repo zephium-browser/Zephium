@@ -48,6 +48,7 @@ const ALL_OPEN: usize = 12;
 pub enum Renaming {
     Workspace(WorkspaceId),
     Space,
+    Profile,
 }
 
 pub struct SideState {
@@ -348,7 +349,7 @@ impl Shell {
                 person: if self.store.link.private {
                     "Private window".into()
                 } else {
-                    person_name().into()
+                    self.profile_name().unwrap_or_else(person_name).into()
                 },
             },
             cursor: self.side.cursor.filter(|_| keyboard),
@@ -362,7 +363,7 @@ impl Shell {
                 .as_ref()
                 .and_then(|(what, _, _)| match what {
                     Renaming::Workspace(w) => Some(workspace_key(*w)),
-                    Renaming::Space => None,
+                    Renaming::Space | Renaming::Profile => None,
                 }),
             hide_keys: self.shortcut("sidebar.toggleCompact"),
             new_keys: None,
@@ -416,6 +417,7 @@ impl Shell {
             RowKey::Item(_) => None,
         });
         let space_editor = self.editor(Renaming::Space, cx);
+        let person_editor = self.editor(Renaming::Profile, cx);
         let download = self
             .downloads_line(cx)
             .map(|line| line.set_in().into_any_element());
@@ -425,6 +427,7 @@ impl Shell {
             .space_editor(space_editor)
             .space_menu(self.space_menu(cx))
             .person_menu(self.person_menu(cx))
+            .person_editor(person_editor)
             .person_asked(self.side.person_asked)
             .list(&self.side.list)
             .focus(&self.side.focus)

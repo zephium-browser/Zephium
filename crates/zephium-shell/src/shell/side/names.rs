@@ -7,7 +7,7 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 use zephium_ui::tokens::text;
 
-use zephium_host::contract::WorkspaceRow;
+use zephium_host::{contract::WorkspaceRow, profiles::ProfileAsk};
 
 use super::Renaming;
 use crate::model::{self as m, Intent, Outline as _, WorkspaceId};
@@ -101,6 +101,14 @@ impl Shell {
         self.start_rename(Renaming::Space, name, window, cx);
     }
 
+    pub(in crate::shell) fn rename_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let profiles = &self.store.state.profiles.value.profiles;
+        let mine = self.store.scope().0.profile;
+        let name = profiles.iter().find(|p| p.id == mine);
+        let name = name.map(|p| p.name.clone()).unwrap_or_default();
+        self.start_rename(Renaming::Profile, name, window, cx);
+    }
+
     fn start_rename(
         &mut self,
         what: Renaming,
@@ -111,21 +119,18 @@ impl Shell {
         let placeholder = match what {
             Renaming::Workspace(_) => "Name this workspace",
             Renaming::Space => "Name this space",
+            Renaming::Profile => "Name this profile",
         };
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(placeholder)
                 .default_value(name)
         });
-        let sub = cx.subscribe_in(
-            &input,
-            window,
-            move |this, _, e: &InputEvent, window, cx| {
-                if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.commit_rename(window, cx);
-                }
-            },
-        );
+        let sub = cx.subscribe_in(&input, window, move |this, _, e: &InputEvent, _, cx| {
+            if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit_rename(cx);
+            }
+        });
         input.update(cx, |s, cx| {
             s.focus(window, cx);
             s.select_all(window, cx);
@@ -134,14 +139,14 @@ impl Shell {
         cx.notify();
     }
 
-    fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(intent) = self.take_rename(cx) {
-            self.submit(intent, window, cx);
+    fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        if let Some(ask) = self.take_rename(cx) {
+            self.enqueue(ask);
         }
         cx.notify();
     }
 
-    fn take_rename(&mut self, cx: &gpui::App) -> Option<Intent> {
+    fn take_rename(&mut self, cx: &gpui::App) -> Option<m::Ask> {
         let (what, input, _) = self.side.renaming.take()?;
         let name = input.read(cx).value().trim().to_string();
         if name.is_empty() {
@@ -149,7 +154,7 @@ impl Shell {
         }
         match what {
             Renaming::Workspace(w) => {
-                (Some(w) == self.workspace()).then_some(Intent::RenameWorkspace(name))
+                (Some(w) == self.workspace()).then_some(m::Ask::Edit(Intent::RenameWorkspace(name)))
             }
             Renaming::Space => {
                 let mut space = self
@@ -161,8 +166,12 @@ impl Shell {
                     .find(|s| s.id == self.store.state.places.space)?
                     .clone();
                 space.name = name;
-                Some(Intent::SaveSpace(space))
+                Some(m::Ask::Edit(Intent::SaveSpace(space)))
             }
+            Renaming::Profile => Some(m::Ask::Profiles(ProfileAsk::Rename(
+                self.store.scope().0.profile,
+                name,
+            ))),
         }
     }
 
@@ -193,8 +202,8 @@ impl Shell {
     }
 
     pub fn save_before_quit(&mut self, cx: &gpui::App) {
-        if let Some(intent) = self.take_rename(cx) {
-            self.enqueue(m::Ask::Edit(intent));
+        if let Some(ask) = self.take_rename(cx) {
+            self.enqueue(ask);
         }
         self.save_camera(cx);
     }
@@ -223,6 +232,7 @@ impl Shell {
                         .aria_label(match what {
                             Renaming::Workspace(_) => "Workspace name",
                             Renaming::Space => "Space name",
+                            Renaming::Profile => "Profile name",
                         }),
                 )
                 .into_any_element()

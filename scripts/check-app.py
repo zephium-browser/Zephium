@@ -9,6 +9,8 @@ import subprocess
 import threading
 import time
 
+import check_windows
+
 ROOT = Path(__file__).resolve().parents[1]
 SITE = b"""<!doctype html><meta charset=utf-8><title>Field notes</title>
 <style>
@@ -116,7 +118,7 @@ def accessibility(picture):
     return None
 
 
-def report(out, log, status, samples):
+def report(out, log, status, samples, windows):
     failures, passes, errors, steps = [], [], [], {}
     elapsed = "missing"
     # WebKit prints this once when a download is refused: no destination means
@@ -144,6 +146,10 @@ def report(out, log, status, samples):
                      "page place restored"):
         if required not in passes and required not in failures:
             failures.append(f"missing {required}")
+    if windows is not None:
+        walked, broken = check_windows.verdict(windows)
+        passes += walked
+        failures += broken
     if not {5, 60} <= set(samples) or elapsed == "missing":
         failures.append("missing measurements")
     if errors:
@@ -197,7 +203,12 @@ def main():
     out = Path(os.getenv("ZEPHIUM_CHECK_ROOT", base)).resolve() / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out.mkdir(mode=0o700, parents=True)
     binary = ROOT / "target/debug" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
-    return run(binary, out)
+    only = os.getenv("ZEPHIUM_CHECK_ONLY")
+    if only == "windows":
+        passes, failures = check_windows.verdict(check_windows.run(binary, out, Site))
+        print(out, f"{len(passes)} passed", *(f"\n- {name}" for name in failures))
+        return int(bool(failures))
+    return run(binary, out, windows=only is None)
 
 
 # Seconds without a word from the app, and seconds for everything.
@@ -217,7 +228,7 @@ def wait(app, deadline, sample, scenes):
     return app.poll() is not None
 
 
-def run(binary, out, sample=None):
+def run(binary, out, sample=None, windows=False):
     samples = {}
     scenes = threading.Event()
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
@@ -277,7 +288,8 @@ def run(binary, out, sample=None):
                 app.wait()
                 reader.join(timeout=3)
                 site.shutdown()
-    return report(out, "".join(log), app.returncode, samples)
+    walked = check_windows.run(binary, out, Site) if windows else None
+    return report(out, "".join(log), app.returncode, samples, walked)
 
 
 if __name__ == "__main__":
