@@ -588,6 +588,7 @@ numbers! {
         fold: Duration,
         lift: Duration,
         lift_by: f32,
+        arrive: f32,
         width_ahead: f32,
         hint_gone: f32,
         words_come: f32,

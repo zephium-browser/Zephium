@@ -5,6 +5,7 @@
 mod images;
 mod input;
 mod paint;
+mod travel;
 
 use gpui::{
     AnyElement, AnyView, App, Context, EventEmitter, FocusHandle, Focusable, Hsla, RenderImage,
@@ -27,6 +28,8 @@ pub struct Style {
     pub connection: Hsla,
     pub selection: Hsla,
     pub text_size: f32,
+    /// The response of the spring that moves the view and opens a card; none
+    /// where nothing may move.
     pub travel: Duration,
     /// How long a card takes into the hand, and back out of it.
     pub lift: Duration,
@@ -99,6 +102,8 @@ pub struct PagePlacement {
     pub clip: Rect,
     pub scale: f32,
     pub display_scale: f32,
+    /// The view is on its way, so what lies here is about to lie elsewhere.
+    pub moving: bool,
     pub order: usize,
 }
 
@@ -168,14 +173,6 @@ struct Lift {
     since: Instant,
 }
 
-struct Travel {
-    start: Instant,
-    from: Camera,
-    to: Camera,
-    opening: f32,
-    target: f32,
-}
-
 /// Drag the lower-right corner of a chosen card to resize it. Where the style
 /// allows it, Alt-drag links two cards.
 /// Arrows and Tab navigate, Alt-arrows move, Alt-Shift-arrows resize.
@@ -201,7 +198,7 @@ pub struct Canvas {
     /// The person has moved the view or something on it.
     touched: bool,
     connecting: Option<Id>,
-    travel: Option<Travel>,
+    travel: Option<travel::Travel>,
     opened: Option<(Id, Camera)>,
     progress: f32,
     settle: Option<Task<()>>,
@@ -460,6 +457,16 @@ impl Canvas {
         }
     }
 
+    /// Comes to rest at `to` from `off` it, in points of the screen. A way it
+    /// was on before goes on at its speed.
+    pub fn arrive(&mut self, to: Camera, off: Point, cx: &mut Context<Self>) {
+        let before = self.travel;
+        self.set_camera(to, cx);
+        self.camera.pan(off);
+        self.travel = before;
+        self.animate(to, 0., cx);
+    }
+
     /// Leaves the open card for `camera` instead of where the view was before.
     pub fn back_to(&mut self, camera: Camera, cx: &mut Context<Self>) {
         if let Some((id, _)) = self.opened {
@@ -489,14 +496,16 @@ impl Canvas {
         cx.notify();
     }
 
-    fn animate(&mut self, to: Camera, target: f32, cx: &mut Context<Self>) {
-        self.travel = Some(Travel {
-            start: Instant::now(),
-            from: self.camera,
-            to,
-            opening: self.progress,
-            target,
-        });
+    fn place(&self) -> travel::Place {
+        travel::Place {
+            camera: self.camera,
+            open: self.progress,
+        }
+    }
+
+    fn animate(&mut self, camera: Camera, open: f32, cx: &mut Context<Self>) {
+        let to = travel::Place { camera, open };
+        self.travel = Some(travel::Travel::new(to, self.travel));
         cx.notify();
     }
 
@@ -522,30 +531,23 @@ impl Canvas {
     }
 
     fn tick(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(t) = &self.travel else {
+        let at = self.place();
+        let Some(travel) = &mut self.travel else {
             return;
         };
-        let duration = self.style.travel.as_secs_f32();
-        let x = if duration > 0. {
-            (t.start.elapsed().as_secs_f32() / duration).min(1.)
-        } else {
-            1.
-        };
-        let ease = settle(x);
-        self.camera = t.from.lerp(t.to, ease);
-        self.progress = t.opening + (t.target - t.opening) * ease;
-        if x < 1. {
+        let (next, there) = travel.step(at, Instant::now(), self.style.travel, self.viewport);
+        (self.camera, self.progress) = (next.camera, next.open);
+        if !there {
             window.request_animation_frame();
-        } else {
-            self.progress = t.target;
-            if t.target == 0. {
-                self.opened = None;
-            }
-            self.travel = None;
-            cx.emit(Intent::Arrived {
-                entered: self.entered().filter(|_| self.progress == 1.),
-            });
+            return;
         }
+        if travel.to().open == 0. {
+            self.opened = None;
+        }
+        self.travel = None;
+        cx.emit(Intent::Arrived {
+            entered: self.entered().filter(|_| self.progress == 1.),
+        });
     }
 
     /// Whether a travel is under way.

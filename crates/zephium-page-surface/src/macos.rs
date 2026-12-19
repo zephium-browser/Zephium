@@ -6,7 +6,7 @@ use gpui::{rgb, Focusable, NativeView};
 use objc2::{rc::Retained, MainThreadMarker};
 use objc2_app_kit::NSView;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
-use objc2_quartz_core::CACornerMask;
+use objc2_quartz_core::{CACornerMask, CATransform3D, CATransform3DIdentity};
 use raw_window_handle::{AppKitWindowHandle, RawWindowHandle};
 use std::ptr::NonNull;
 
@@ -14,7 +14,7 @@ pub(super) struct Host {
     native: NativeView,
     accessibility: std::rc::Rc<accessibility::Page>,
     scaler: Retained<NSView>,
-    #[cfg(all(debug_assertions, feature = "check-app"))]
+    /// Cuts the page off and draws it larger while it is on its way.
     root: Retained<NSView>,
 }
 
@@ -29,6 +29,7 @@ impl Host {
         let mtm = MainThreadMarker::new().context("off AppKit thread")?;
         let root = NSView::new(mtm);
         let scaler = NSView::new(mtm);
+        root.setWantsLayer(true);
         scaler.setWantsLayer(true);
         root.addSubview(&scaler);
         // GPUI owns the outer frame. The inner view clips in window points.
@@ -43,7 +44,6 @@ impl Host {
         Ok(Self {
             native,
             scaler,
-            #[cfg(all(debug_assertions, feature = "check-app"))]
             root,
             accessibility,
         })
@@ -51,15 +51,23 @@ impl Host {
 
     pub fn place(&self, p: Placement, v: Rect, _: &mut Window) -> Result<()> {
         self.accessibility.place(p);
-        let rect = |r: Rect| NSRect::new(NSPoint::new(0., 0.), NSSize::new(r.width, r.height));
-        let frame = rect(p.bounds);
+        let frame = NSRect::new(NSPoint::ZERO, NSSize::new(v.width, v.height));
         if self.scaler.frame() != frame {
             self.scaler.setFrame(frame);
         }
-        if self.scaler.bounds() != rect(v) {
-            self.scaler.setBounds(rect(v));
-        }
-        let layer = self.scaler.layer().context("missing scaler layer")?;
+        let layer = self.root.layer().context("missing page layer")?;
+        // Both begin at the foot, the page hangs from its top.
+        let (stretch, foot) = (p.stretch(), p.bounds.height - v.height * p.stretch());
+        layer.setSublayerTransform(if p.laid.is_some() {
+            CATransform3D {
+                m11: stretch,
+                m22: stretch,
+                m42: foot,
+                ..unsafe { CATransform3DIdentity }
+            }
+        } else {
+            unsafe { CATransform3DIdentity }
+        });
         layer.setMasksToBounds(true);
         layer.setCornerRadius(p.radius);
         let foot = CACornerMask::LayerMinXMinYCorner | CACornerMask::LayerMaxXMinYCorner;

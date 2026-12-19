@@ -39,6 +39,10 @@ pub enum Round {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub bounds: Rect,
+    /// The width and height the page stays laid out at while its card grows
+    /// or shrinks. It is then drawn as wide as `bounds` without being laid out
+    /// anew, and what is higher is cut off at its foot.
+    pub laid: Option<(f64, f64)>,
     pub clip: Rect,
     pub radius: f64,
     pub round: Round,
@@ -66,8 +70,9 @@ impl Placement {
         .all(|v| v.is_finite() && v.abs() <= 1_000_000.0));
         ensure!(self.radius >= 0. && self.scale > 0. && self.scale <= 16.);
         ensure!(c.width >= 0. && c.height >= 0.);
-        let width = b.width / self.scale;
-        let height = b.height / self.scale;
+        let frame = self.native_frame();
+        let width = frame.width / self.scale;
+        let height = frame.height / self.scale;
         ensure!((1.0..=16384.).contains(&width) && (1.0..=16384.).contains(&height));
         Ok(Rect::new(0., 0., width, height))
     }
@@ -75,7 +80,13 @@ impl Placement {
     // Only the renderer scales content. Wrapping a document-sized native
     // view in a transform leaves accessibility extents in document units.
     fn native_frame(self) -> Rect {
-        Rect::new(0., 0., self.bounds.width, self.bounds.height)
+        let (width, height) = self.laid.unwrap_or((self.bounds.width, self.bounds.height));
+        Rect::new(0., 0., width, height)
+    }
+
+    /// How much larger the page is drawn than it is laid out.
+    fn stretch(self) -> f64 {
+        self.laid.map_or(1., |(width, _)| self.bounds.width / width)
     }
 
     fn contains(self, x: f64, y: f64, overlays: &[Rect]) -> bool {
@@ -301,6 +312,7 @@ mod tests {
     fn clipping_a_scaled_card_does_not_reflow_the_document() -> Result<()> {
         let p = Placement {
             bounds: Rect::new(-120., 20., 640., 360.),
+            laid: None,
             clip: Rect::new(0., 0., 900., 300.),
             radius: 12.,
             round: Round::All,
@@ -318,6 +330,30 @@ mod tests {
         for scale in [0., f64::NAN, -1., 0.00001] {
             assert!(Placement { scale, ..p }.viewport().is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_on_its_way_is_drawn_larger_without_being_laid_out_anew() -> Result<()> {
+        let laid = Some((640., 400.));
+        let on_the_way = |width, height| Placement {
+            bounds: Rect::new(0., 0., width, height),
+            laid,
+            clip: Rect::new(0., 0., 2000., 2000.),
+            radius: 0.,
+            round: Round::All,
+            scale: 0.5,
+            order: 0,
+        };
+        let (small, large) = (on_the_way(640., 360.), on_the_way(1280., 800.));
+        assert_eq!(small.viewport()?, large.viewport()?);
+        assert_eq!(small.native_frame(), large.native_frame());
+        assert_eq!((small.stretch(), large.stretch()), (1., 2.));
+        let nowhere = Placement {
+            laid: Some((0., 400.)),
+            ..small
+        };
+        assert!(nowhere.viewport().is_err());
         Ok(())
     }
 }

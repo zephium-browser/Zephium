@@ -3,7 +3,7 @@
 
 use gpui::{Context, Window};
 use zephium_canvas::model::{Camera, Point, Rect};
-use zephium_ui::tokens::space;
+use zephium_ui::tokens::{motion, space};
 
 use super::board::FOLLOWED;
 use super::{camera, canvas_id, join, Place, Shell};
@@ -177,6 +177,26 @@ impl Shell {
         let day = self.day_view().filter(|_| self.cards().is_empty());
         let camera = day.or(saved).unwrap_or_else(|| self.overview(0.4));
         self.canvas.update(cx, |c, cx| c.set_camera(camera, cx));
+    }
+
+    /// A workspace comes in from where it stands in the list, seen from the
+    /// one before: a lower one from below.
+    pub(super) fn come_in(&mut self, cx: &mut Context<Self>) {
+        let Some(from) = self.left.take().filter(|_| !self.reduce()) else {
+            return;
+        };
+        let rows = &self.store.state.places.active;
+        let place = |id| rows.iter().position(|row| Some(row.id) == id);
+        let above = place(Some(from)).zip(place(self.workspace()));
+        let way = if above.is_some_and(|(from, to)| to < from) {
+            -motion::arrive()
+        } else {
+            motion::arrive()
+        };
+        self.canvas.update(cx, |canvas, cx| {
+            let to = canvas.camera();
+            canvas.arrive(to, Point::new(0., way), cx);
+        });
     }
 
     /// Everything at once if it fits above `min`, else the latest group.

@@ -254,12 +254,6 @@ impl Place {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Move {
-    Enter,
-    Back,
-}
-
 pub struct Shell {
     connected: connect::Connected,
     waiting_edits: RefCell<Vec<binding::Waiting>>,
@@ -267,6 +261,8 @@ pub struct Shell {
     reads: HashMap<CardId, Task<()>>,
     visible: Vec<CardId>,
     focus_note: Option<CardId>,
+    /// The workspace the person just came from.
+    left: Option<WorkspaceId>,
     updates: Option<Task<()>>,
     read_limit: std::sync::Arc<tokio::sync::Semaphore>,
     store: Product,
@@ -291,7 +287,6 @@ pub struct Shell {
     material: Option<crate::material::Material>,
     top: Spring,
     place: Place,
-    waiting: Option<(Move, CardId, Task<()>)>,
     remove_after: Option<CardId>,
 
     notes: HashMap<CardId, (Entity<NoteView>, Subscription)>,
@@ -443,6 +438,7 @@ impl Shell {
             reads: Default::default(),
             visible: Vec::new(),
             focus_note: None,
+            left: None,
             updates: None,
             read_limit: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             store,
@@ -463,7 +459,6 @@ impl Shell {
             material: None,
             top: Spring::new(0.),
             place: Place::Canvas,
-            waiting: None,
             remove_after: None,
 
             notes: HashMap::new(),
@@ -790,11 +785,11 @@ impl Shell {
         if let Some(id) = self.place.card() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
-        self.waiting = None;
         self.place = Place::Canvas;
         self.board.borrow_mut().open = None;
         self.top.set(0., true);
         self.save_camera(cx);
+        self.left = self.workspace();
     }
 
     fn switch_workspace(&mut self, w: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
@@ -917,52 +912,22 @@ impl Shell {
                 }
                 self.field.close(window, cx);
                 self.board.borrow_mut().open = None;
-                let live = matches!(card.kind, CardKind::Page(_))
-                    && self.pages.borrow().presented(id)
-                    && self.place == Place::Canvas;
-                if live && self.pages.borrow_mut().capture(id) {
-                    self.wait(Move::Enter, id, cx);
-                } else {
-                    self.enter(id, cx);
-                }
+                self.carry(id, cx);
+                self.canvas.update(cx, |c, cx| c.enter(canvas_id(id), cx));
                 self.place = Place::Opening(id);
             }
         }
         cx.notify();
     }
 
-    fn enter(&mut self, id: CardId, cx: &mut Context<Self>) {
-        self.waiting = None;
-        self.board.borrow_mut().hold.clear();
-        self.canvas.update(cx, |c, cx| c.enter(canvas_id(id), cx));
-    }
-
-    /// Waits a moment for a fresh picture before a card moves.
-    fn wait(&mut self, step: Move, id: CardId, cx: &mut Context<Self>) {
-        let task = cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(160))
-                .await;
-            let _ = this.update(cx, |this, cx| this.finish_wait(id, cx));
-        });
-        self.waiting = Some((step, id, task));
-    }
-
-    fn finish_wait(&mut self, id: CardId, cx: &mut Context<Self>) {
-        let Some((step, waited, _)) = self.waiting.take() else {
-            return;
-        };
-        if waited != id {
-            return;
-        }
-        match step {
-            Move::Enter => self.enter(id, cx),
-            Move::Back => {
-                self.board.borrow_mut().hold.insert(id);
-                self.land(id, cx);
-            }
-        }
-        cx.notify();
+    /// Says how high the page of a card gets on its way, so it is laid out
+    /// once for the whole of it.
+    fn carry(&mut self, id: CardId, cx: &mut Context<Self>) {
+        let view = self.canvas.read(cx).viewport().size;
+        let highest = self
+            .card(id)
+            .map(|card| (id, board::highest(card.bounds.rect().size, view)));
+        self.board.borrow_mut().highest = highest;
     }
 
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -976,22 +941,17 @@ impl Shell {
         self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         self.top.set(0., self.reduce());
         self.place = Place::Closing(id);
-        let fresh = self.remove_after != Some(id)
-            && self.board.borrow().open == Some(id)
-            && self.pages.borrow_mut().capture(id);
         self.board.borrow_mut().open = None;
-        if fresh {
-            self.wait(Move::Back, id, cx);
-        } else {
-            self.waiting = None;
-            self.board.borrow_mut().hold.insert(id);
-            self.land(id, cx);
+        if self.remove_after != Some(id) {
+            // For the card, where it ends up too small to be live.
+            self.pages.borrow_mut().capture(id);
         }
+        self.carry(id, cx);
+        self.land(id, cx);
         cx.notify();
     }
 
     fn arrived(&mut self, entered: Option<CardId>, window: &mut Window, cx: &mut Context<Self>) {
-        self.board.borrow_mut().hold.clear();
         match entered {
             Some(id) => {
                 self.place = Place::Open(id);
@@ -1169,7 +1129,6 @@ impl Shell {
                                 cx,
                             );
                         }
-                        this.finish_wait(id, cx);
                         cx.notify();
                     });
                 })
