@@ -755,7 +755,9 @@ impl Shell {
             {
                 board.runs.insert(id, (RunState::Working, "Reading".into()));
             }
-            if let Some(id) = row.needs_page {
+            // The page it asks about waits too, read or not.
+            let asks = row.permission.as_ref().and(row.show);
+            if let Some(id) = row.needs_page.or(asks) {
                 board
                     .runs
                     .insert(id, (RunState::NeedsYou, "Waiting for you".into()));

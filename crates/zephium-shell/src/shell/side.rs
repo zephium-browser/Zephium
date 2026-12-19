@@ -179,7 +179,11 @@ impl Shell {
     fn outline_rows(&self, cx: &mut Context<Self>) -> Vec<SidebarRow> {
         let mut rows = Vec::new();
         if let Some(run) = &self.running {
-            let state = run_state(&run.view.now);
+            let state = if self.flow.stop.is_some() {
+                RunState::Waiting
+            } else {
+                run_state(&run.view.now)
+            };
             let key = RowKey::Item(RUN_ROW);
             let mut row = SidebarRow::new(key, run.view.asked.clone(), Lead::Run(state));
             row.kind = "agent";
