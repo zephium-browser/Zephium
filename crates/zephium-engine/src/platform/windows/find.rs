@@ -40,11 +40,12 @@ impl Drop for FindSession {
     }
 }
 
-/// The active match as chrome shows it. WebView2 already counts from one and
-/// answers -1 when there is none, so the index is only admitted, never
-/// shifted; a document without matches has no position.
+/// WebView2 reports one-based positions. Count and index events arrive
+/// separately, so a stale index can briefly fall outside the current count.
 fn active_position(active: i32, matches: u32) -> Option<u32> {
-    u32::try_from(active).ok().filter(|_| matches > 0)
+    u32::try_from(active)
+        .ok()
+        .filter(|index| (1..=matches).contains(index))
 }
 
 fn state(find: &ICoreWebView2Find) -> (u32, Option<u32>) {
@@ -176,6 +177,8 @@ mod tests {
         assert_eq!(active_position(1, 4), Some(1));
         assert_eq!(active_position(4, 4), Some(4));
         assert_eq!(active_position(-1, 4), None);
+        assert_eq!(active_position(0, 4), None);
+        assert_eq!(active_position(5, 4), None);
         assert_eq!(active_position(1, 0), None);
     }
 }
