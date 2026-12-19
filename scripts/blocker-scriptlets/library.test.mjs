@@ -837,6 +837,26 @@ const playerText = () => JSON.stringify({
   late.at(63000);
   assert.deepEqual(late.player.loads, [['v1', 0]]);
 
+  // Returning to a tab while a navigation is still in flight must not
+  // reload the previous video, by either the poll or the player's event.
+  for (const signal of [false, true]) {
+    const returning = youtube();
+    returning.find();
+    returning.context.document.visibilityState = 'hidden';
+    returning.fire('yt-navigate-start');
+    returning.context.document.visibilityState = 'visible';
+    returning.fire('visibilitychange');
+    if (signal) { returning.signal(); }
+    returning.at(250);
+    returning.at(1250);
+    assert.deepEqual(returning.player.loads, []);
+    returning.player.id = 'v2';
+    returning.fire('yt-navigate-finish');
+    returning.at(1500);
+    returning.at(2500);
+    assert.deepEqual(returning.player.loads, [['v2', 0]]);
+  }
+
   // A navigation that never finished guards the player only for a while,
   // and not past playback asked for again.
   const abandoned = youtube();
