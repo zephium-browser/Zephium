@@ -445,8 +445,9 @@ function fromElk(
 
 type Engine = { layout: (graph: ElkNode) => Promise<ElkNode> };
 let local: Promise<Engine> | null = null;
-/** ELK in a worker; `failed` settles if the page refuses it (a policy, a failed load). */
-let worker: { elk: Engine; failed: Promise<never> } | null | undefined;
+/** Undefined starts a worker on demand. Null keeps using the in-page engine. */
+let worker: Engine | null | undefined;
+class WorkerUnavailable extends Error {}
 /** An idle worker is let go: ELK's heap is tens of megabytes, and a new one starts in a moment. */
 const IDLE_MS = 15_000;
 
@@ -494,37 +495,47 @@ function spawn() {
     >();
     let next = 0;
     let idle: ReturnType<typeof setTimeout> | undefined;
+    function stop() {
+      if (worker !== elk) return;
+      worker = null;
+      clearTimeout(idle);
+      thread.terminate();
+      const error = new WorkerUnavailable("diagram worker unavailable");
+      for (const request of waiting.values()) request.reject(error);
+      waiting.clear();
+    }
     const ask = (message: Record<string, unknown>) =>
       new Promise<ElkNode>((resolve, reject) => {
         clearTimeout(idle);
         const id = next++;
         waiting.set(id, { resolve, reject });
-        thread.postMessage({ ...message, id });
+        try {
+          thread.postMessage({ ...message, id });
+        } catch {
+          stop();
+        }
       });
     thread.addEventListener("message", (event: MessageEvent<Reply>) => {
       const pending = waiting.get(event.data.id);
+      if (!pending) return;
       waiting.delete(event.data.id);
-      if (event.data.error) pending?.reject(new Error(String(event.data.error)));
-      else pending?.resolve(event.data.data as ElkNode);
+      if (event.data.error) pending.reject(new Error(String(event.data.error)));
+      else pending.resolve(event.data.data as ElkNode);
       if (waiting.size) return;
       clearTimeout(idle);
       idle = setTimeout(() => {
-        if (waiting.size || worker?.elk !== elk) return;
+        if (waiting.size || worker !== elk) return;
         thread.terminate();
         worker = undefined;
       }, IDLE_MS);
     });
-    const failed = new Promise<never>((_, reject) =>
-      thread.addEventListener("error", () => reject(new Error("worker")), { once: true }),
-    );
-    failed.catch(() => {
-      if (worker?.elk === elk) worker = null;
-    });
-    void ask({ cmd: "register", algorithms: ["layered"] }).catch(() => {});
+    thread.addEventListener("error", stop);
+    thread.addEventListener("messageerror", stop);
     const elk: Engine = {
       layout: (graph) => ask({ cmd: "layout", graph, layoutOptions: {}, options: {} }),
     };
-    worker = { elk, failed };
+    worker = elk;
+    void ask({ cmd: "register", algorithms: ["layered"] }).catch(stop);
   } catch {
     worker = null;
   }
@@ -536,10 +547,10 @@ async function run(graph: ElkNode): Promise<ElkNode> {
   const thread = typeof Worker === "undefined" ? null : spawn();
   if (thread)
     try {
-      return await Promise.race([thread.elk.layout(graph), thread.failed]);
+      return await thread.layout(graph);
     } catch (error) {
       // A refused worker hands its questions to this thread; a graph ELK rejects stays rejected.
-      if (worker) throw error;
+      if (!(error instanceof WorkerUnavailable)) throw error;
     }
   return (await inPage()).layout(graph);
 }
