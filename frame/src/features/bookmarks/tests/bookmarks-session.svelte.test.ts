@@ -32,6 +32,127 @@ beforeEach(() => {
 });
 
 describe("bookmarks session", () => {
+  it("retries a reveal in its containing folder and keeps the selected bookmark", async () => {
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    native.call
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(listing("4", [view("9", "Resume")]));
+    await session.reveal("9");
+    await session.retry();
+    expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "reveal", id: "9" });
+    expect(session.folder).toBe("4");
+    expect(session.highlighted).toBe("9");
+    expect(session.error).toBeNull();
+  });
+
+  it("a newer search replaces a failed request even before the debounce expires", async () => {
+    vi.useFakeTimers();
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    native.call
+      .mockResolvedValueOnce({ kind: "error", error: "unavailable" })
+      .mockResolvedValueOnce({ kind: "results", items: [view("2", "Essay")] });
+    await session.start("old");
+    session.search("Essay");
+    await session.retry();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(native.call).toHaveBeenCalledTimes(2);
+    expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "search", query: "Essay" });
+    expect(session.items.map((row) => row.id)).toEqual(["2"]);
+  });
+
+  it("retries a search that returned a breadcrumb instead of a bookmark", async () => {
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    const item = view("2", "Essay", "https://example.test/essay");
+    native.call
+      .mockResolvedValueOnce({ kind: "results", items: [{ id: item.id, title: item.title }] })
+      .mockResolvedValueOnce({ kind: "results", items: [item] });
+    await session.start("Essay");
+    expect(session.error).toBe("unavailable");
+    expect(session.items).toEqual([]);
+    await session.retry();
+    expect(session.items).toEqual([item]);
+    expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "search", query: "Essay" });
+    session.stop();
+  });
+
+  it.each([
+    null,
+    { kind: "saved", id: null },
+    { kind: "listing", folder: null, path: null, items: [] },
+    listing("different", []),
+    { kind: "listing", folder: null, path: [], items: [{ id: "2", title: "Folder" }] },
+    { kind: "listing", folder: null, path: [], items: [{ ...view("2", "Folder"), parent: 4 }] },
+    { kind: "listing", folder: null, path: [], items: [{ ...view("2", "Folder"), url: false }] },
+    listing(null, [{ ...view("2", "Folder"), children: -1 }]),
+    {
+      kind: "listing",
+      folder: null,
+      path: [],
+      items: [{ ...view("2", "Page"), icon: { origin: "site" } }],
+    },
+    listing(null, [view("2", "Essay"), view("2", "Duplicate")]),
+  ])("a malformed reply does not turn a failed read into an empty folder (%#)", async (bad) => {
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    native.call.mockResolvedValueOnce(bad).mockResolvedValueOnce(listing(null, []));
+    await session.open(null);
+    expect(session.error).toBe("unavailable");
+    expect(session.empty).toBe(false);
+    await session.retry();
+    expect(session.empty).toBe(true);
+  });
+
+  it("a stopped panel cannot refresh an old profile after the retry lands", async () => {
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    let finish!: (reply: BookmarkResponse) => void;
+    native.call
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockReturnValueOnce(new Promise<BookmarkResponse>((resolve) => (finish = resolve)));
+    await session.start("old");
+    const reading = session.retry();
+    await session.retry();
+    session.stop();
+    finish({ kind: "results", items: [view("5", "Previous")] });
+    await reading;
+    await session.retry();
+    expect(native.call).toHaveBeenCalledTimes(2);
+    expect(session.items).toEqual([]);
+  });
+
+  it("a lost reply times out and cannot supersede the retried search", async () => {
+    vi.useFakeTimers();
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    let finish!: (reply: BookmarkResponse) => void;
+    native.call
+      .mockReturnValueOnce(new Promise<BookmarkResponse>((resolve) => (finish = resolve)))
+      .mockResolvedValueOnce({ kind: "results", items: [view("2", "Essay")] });
+    const first = session.start("Essay");
+    await vi.advanceTimersByTimeAsync(10_000);
+    await first;
+    expect(session.loading).toBe(false);
+    expect(session.error).toBe("unavailable");
+    await session.retry();
+    expect(native.call).toHaveBeenLastCalledWith("profile", { kind: "search", query: "Essay" });
+    finish({ kind: "results", items: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.items.map((row) => row.id)).toEqual(["2"]);
+    expect(session.error).toBeNull();
+  });
+
+  it("does not accept a listing as confirmation that a bookmark was removed", async () => {
+    const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
+    const session = new BookmarksSession("profile");
+    native.call.mockResolvedValueOnce(listing(null, []));
+    expect(await session.remove("2")).toBe(false);
+    expect(session.error).toBe("unavailable");
+    expect(native.call).toHaveBeenCalledOnce();
+  });
+
   it("preserves a navigation error instead of refreshing the previous folder", async () => {
     const { BookmarksSession } = await import("../lib/bookmarks-session.svelte");
     const session = new BookmarksSession("profile");

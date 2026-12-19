@@ -72,6 +72,45 @@ test("browses folders, opens links, and renames in place", async () => {
   );
 });
 
+test("Try again reopens the requested folder and waits for one listing", async () => {
+  let complete!: (reply: BookmarkResponse) => void;
+  let attempts = 0;
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => {
+    if (call.kind !== "list" || call.folder !== "1") return answer(call);
+    if (++attempts === 1) return { kind: "error", error: "capacity" };
+    return new Promise<BookmarkResponse>((resolve) => (complete = resolve));
+  });
+  const screen = await render(BookmarksPanel, { profile: "p", query: "" });
+  await screen
+    .getByRole("button", { name: /Reading/u })
+    .first()
+    .click();
+  await expect.element(screen.getByText("Bookmarks are unavailable")).toBeVisible();
+  const retry = screen.getByRole("button", { name: "Try again" });
+  await retry.click();
+  await expect.element(retry).toBeDisabled();
+  expect(attempts).toBe(2);
+  complete(answer({ kind: "list", folder: "1" }));
+  await expect.element(screen.getByRole("button", { name: /Long read/u })).toBeVisible();
+  await expect.element(retry).not.toBeInTheDocument();
+});
+
+test("after a lost deletion reply, Try again reads the folder without deleting twice", async () => {
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => {
+    if (call.kind === "remove") throw new Error("disconnected");
+    return answer(call);
+  });
+  const screen = await render(BookmarksPanel, { profile: "p", query: "" });
+  await screen.getByRole("button", { name: "Delete", exact: true }).nth(1).click();
+  await screen.getByRole("button", { name: "Try again" }).click();
+  await expect.element(screen.getByRole("button", { name: /Rust docs/u })).toBeVisible();
+  expect(native.call.mock.calls.map(([, call]) => call)).toEqual([
+    { kind: "list", folder: null },
+    { kind: "remove", id: "3" },
+    { kind: "list", folder: null },
+  ]);
+});
+
 test("a folder with contents asks in its row before it goes", async () => {
   native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
   const screen = await render(BookmarksPanel, { profile: "p", query: "" });
