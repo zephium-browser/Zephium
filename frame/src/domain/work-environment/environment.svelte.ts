@@ -18,6 +18,11 @@ import { WorkComposer, type ComposerSubmission } from "./composer.svelte";
 import { SvelteMap } from "svelte/reactivity";
 
 type Pending = Extract<WorkEnvironmentCall, { kind: "command" | "checkpoint" }>;
+
+function hasId(id: string) {
+  return typeof id === "string" && id.length > 0;
+}
+
 /** Profile/Space-scoped native projections plus document-lifetime unresolved operands. */
 export class WorkEnvironmentSession {
   readonly profile: string;
@@ -29,7 +34,12 @@ export class WorkEnvironmentSession {
   pending = $state.raw<Pending | null>(null);
   delivery = $state<"ready" | "pending" | "unknown" | "conflict" | "rejected">("ready");
   failure = $state<string | null>(null);
-  loading = $state(false);
+  private selecting = $state(false);
+  private opening = $state(false);
+  private refreshAfterSelection: (() => void) | undefined;
+  get loading() {
+    return this.selecting || this.opening;
+  }
   /** The Work whose run the canvas last saw live; the sidebar marks its row. */
   running = $state<string | null>(null);
   remoteView = $state.raw<{ sequence: number; view: WorkEnvironmentView } | null>(null);
@@ -136,6 +146,11 @@ export class WorkEnvironmentSession {
       clearTimeout(this.invalidation);
       this.invalidation = setTimeout(() => {
         if (this.active && generation === this.generation) {
+          // A second list would supersede the one that still needs to open a Work.
+          if (this.selecting) {
+            this.refreshAfterSelection = refresh;
+            return;
+          }
           void this.reload();
           void this.refresh();
         }
@@ -155,28 +170,57 @@ export class WorkEnvironmentSession {
     };
     if (this.pending) await this.retry();
     if (!this.active || generation !== this.generation || this.pending) return;
-    const listed = await this.reload();
-    if (!this.active || generation !== this.generation || !listed) return;
-    // The first visit after launch starts on a clean work; an empty one is reused.
-    const launch = !this.launched;
-    this.launched = true;
-    const last =
-      this.selected ??
-      this.works
-        .filter((work) => work.lifecycle === "active")
-        .sort((a, b) => Number(b.touched_ms) - Number(a.touched_ms))[0]?.id;
-    if (!last) {
-      await this.create(defaultTitle);
-      return;
+    await this.openInitial(defaultTitle);
+  }
+  /** Refresh can be pressed before the first list has supplied a Work ID. */
+  async reloadWork(defaultTitle: string) {
+    if (!this.active || this.loading || this.pending) return;
+    if (this.snapshot) await this.refresh();
+    else await this.openInitial(defaultTitle);
+  }
+  private async openInitial(defaultTitle: string) {
+    if (this.loading) return;
+    const generation = this.generation;
+    const reads = this.reads;
+    this.selecting = true;
+    try {
+      const listed = await this.reload();
+      if (
+        !this.active ||
+        generation !== this.generation ||
+        reads !== this.reads ||
+        this.pending ||
+        !listed
+      )
+        return;
+      // The first visit after launch starts on a clean work; an empty one is reused.
+      const launch = !this.launched;
+      this.launched = true;
+      const last =
+        this.selected ??
+        this.works
+          .filter((work) => work.lifecycle === "active")
+          .sort((a, b) => Number(b.touched_ms) - Number(a.touched_ms))[0]?.id;
+      if (!last) {
+        await this.create(defaultTitle);
+        return;
+      }
+      const opened = await this.open(last);
+      if (
+        generation === this.generation &&
+        launch &&
+        opened &&
+        this.snapshot?.lifecycle === "active" &&
+        this.snapshot.elements.length > 0
+      )
+        await this.create(defaultTitle);
+    } finally {
+      if (generation === this.generation) {
+        this.selecting = false;
+        this.refreshAfterSelection?.();
+        this.refreshAfterSelection = undefined;
+      }
     }
-    const opened = await this.open(last);
-    if (
-      launch &&
-      opened &&
-      this.snapshot?.lifecycle === "active" &&
-      this.snapshot.elements.length > 0
-    )
-      await this.create(defaultTitle);
   }
   /** Shows `id` when the canvas opens next, or at once while it is open. */
   show(id: string) {
@@ -195,7 +239,9 @@ export class WorkEnvironmentSession {
     this.stop?.();
     this.stop = null;
     if (!this.retired) void this.flushView();
-    this.loading = false;
+    this.opening = false;
+    this.selecting = false;
+    this.refreshAfterSelection = undefined;
   }
   dispose() {
     if (this.retired) return;
@@ -217,7 +263,8 @@ export class WorkEnvironmentSession {
       if (
         this.retired ||
         result.state !== "received" ||
-        !result.value ||
+        !result.value?.reply ||
+        (result.value.reply.kind === "environment" && !result.value.reply.reply) ||
         result.value.version !== 1 ||
         result.value.profile !== this.profile
       )
@@ -230,13 +277,16 @@ export class WorkEnvironmentSession {
   private admit(snapshot: WorkEnvironmentSnapshot, id?: string): boolean {
     if (
       this.retired ||
-      snapshot.version !== 1 ||
+      snapshot?.version !== 1 ||
       snapshot.profile !== this.profile ||
       snapshot.space !== this.space ||
       (id && snapshot.id !== id) ||
       !validRevision(snapshot.revision) ||
+      !snapshot.view ||
       !validRevision(snapshot.view.revision) ||
+      !Array.isArray(snapshot.elements) ||
       snapshot.elements.length > 500 ||
+      !Array.isArray(snapshot.areas) ||
       snapshot.areas.length > 64
     )
       return false;
@@ -286,7 +336,11 @@ export class WorkEnvironmentSession {
       if (
         reply.kind !== "environment" ||
         reply.reply.kind !== "page" ||
-        !reply.reply.works.every((work) => work.space === this.space)
+        (reply.reply.selected !== null && !hasId(reply.reply.selected)) ||
+        (reply.reply.next !== null && !hasId(reply.reply.next)) ||
+        !Array.isArray(reply.reply.works) ||
+        reply.reply.works.length > 32 ||
+        !reply.reply.works.every((work) => work?.space === this.space && hasId(work.id))
       ) {
         this.failure = reply.kind === "error" ? reply.error : "outcome_unknown";
         return false;
@@ -308,12 +362,14 @@ export class WorkEnvironmentSession {
     );
   }
   async open(id: string): Promise<boolean> {
+    const generation = this.generation;
     if (this.pending || !(await this.flushView())) return false;
+    if (!this.active || generation !== this.generation) return false;
     const request = ++this.reads;
-    this.loading = true;
+    this.opening = true;
     const reply = await this.call({ kind: "open", id });
     if (!this.active || request !== this.reads) return false;
-    this.loading = false;
+    this.opening = false;
     if (
       reply.kind === "environment" &&
       reply.reply.kind === "snapshot" &&
@@ -368,7 +424,9 @@ export class WorkEnvironmentSession {
   }
   /** A new work: the one untouched draft when there is one, so empty works never pile up. */
   async create(title: string) {
+    const generation = this.generation;
     if (!(await this.flushView())) return false;
+    if (!this.active || generation !== this.generation) return false;
     const draft = this.draft(title);
     if (draft) return draft.id === this.snapshot?.id || this.open(draft.id);
     return this.mutate({ kind: "create", space: this.space, title });
