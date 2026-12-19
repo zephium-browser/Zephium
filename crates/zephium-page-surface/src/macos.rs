@@ -4,7 +4,7 @@ use super::*;
 use anyhow::Context;
 use gpui::{rgb, Focusable, FutureExt as _, NativeView};
 use objc2::{rc::Retained, MainThreadMarker};
-use objc2_app_kit::NSView;
+use objc2_app_kit::{NSColor, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{
     CACornerMask, CALayer, CATransaction, CATransform3D, CATransform3DIdentity,
@@ -47,7 +47,7 @@ fn at_once(change: impl FnOnce()) {
     CATransaction::commit();
 }
 
-/// The picture over a page. It goes when this is dropped.
+/// A layer over a page. It goes when this is dropped.
 struct Over(Retained<CALayer>);
 
 impl Drop for Over {
@@ -64,6 +64,7 @@ pub(super) struct Host {
     scaler: Retained<NSView>,
     /// Cuts the page off and draws it larger while it is on its way.
     root: Retained<NSView>,
+    ground: RefCell<Option<Over>>,
 }
 
 impl Host {
@@ -92,6 +93,7 @@ impl Host {
         Ok(Self {
             window: window.to_async(cx),
             over: RefCell::default(),
+            ground: RefCell::default(),
             native,
             scaler,
             root,
@@ -126,7 +128,35 @@ impl Host {
             Round::All => foot | top,
             Round::Foot => foot,
         });
+        self.ground(&layer, p);
         Ok(())
+    }
+
+    /// Covers the page from where another one begins to move over it.
+    fn ground(&self, root: &CALayer, p: Placement) {
+        let mut ground = self.ground.borrow_mut();
+        let Some(under) = p.under else {
+            ground.take();
+            return;
+        };
+        let Over(layer) = ground.get_or_insert_with(|| {
+            let layer = CALayer::new();
+            at_once(|| {
+                layer.setZPosition(1.);
+                root.addSublayer(&layer);
+            });
+            Over(layer)
+        });
+        let gpui::Rgba { r, g, b, a } = under.ground;
+        let [r, g, b, a] = [r, g, b, a].map(f64::from);
+        let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a);
+        at_once(|| {
+            layer.setBackgroundColor(Some(&color.CGColor()));
+            layer.setFrame(NSRect::new(
+                NSPoint::new(under.from, 0.),
+                NSSize::new((p.bounds.width - under.from).max(0.), p.bounds.height),
+            ));
+        });
     }
 
     /// Takes a picture of the page and asks for a frame once it is there.
@@ -150,18 +180,25 @@ impl Host {
         }
     }
 
-    /// Lays a picture over the page until it shows what was asked of it.
-    pub fn cover(&self, engine: &WebviewEngine, item: ItemId, still: &Still, p: Placement) {
+    /// Lays a picture over the page, as wide as the page was drawn, until it
+    /// shows what was asked of it.
+    pub fn cover(
+        &self,
+        engine: &WebviewEngine,
+        item: ItemId,
+        still: &Still,
+        (p, wide): (Placement, f64),
+    ) {
         let Some(root) = self.root.layer() else {
             return;
         };
         let layer = CALayer::new();
         let (contents, size) = (still.contents(), still.size());
-        let high = p.bounds.width * size.1 / size.0.max(1.);
+        let high = wide * size.1 / size.0.max(1.);
         at_once(|| {
             layer.setFrame(NSRect::new(
                 NSPoint::new(0., p.bounds.height - high),
-                NSSize::new(p.bounds.width, high),
+                NSSize::new(wide, high),
             ));
             layer.setZPosition(1.);
             // SAFETY: a picture is what a layer's contents may be.

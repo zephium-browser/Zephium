@@ -131,6 +131,9 @@ pub trait Cards: 'static {
     }
     /// Complete visible set, in paint order. Hide attachments missing from it.
     fn pages(&mut self, _placements: &[PagePlacement], _window: &mut Window, _cx: &mut App) {}
+    /// Paints what lies beside the canvas and belongs to the same picture.
+    /// The canvas does not clip it.
+    fn beside(&self, _window: &mut Window, _cx: &mut App) {}
     /// Paints what the cards lie on and says whether it did. `origin` is where
     /// the middle of the canvas is in the window.
     fn ground(

@@ -12,6 +12,7 @@ use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, motion, radius, size, space, ActiveLook as _};
 
 use crate::model::{CardId, CardKind};
+use crate::shell::board::FirstLaid;
 use crate::shell::{head, Place, Shell};
 
 /// How far one press of an arrow moves the divider.
@@ -104,9 +105,12 @@ impl Shell {
         self.front.sides = Sides::default();
     }
 
-    /// How wide the first page is laid out while the sides move.
-    pub(in crate::shell) fn first_laid(&self, wide: Pixels) -> Option<Pixels> {
-        self.front.sides.way.moving().then_some(wide)
+    /// How the first page is laid out while the sides move.
+    pub(in crate::shell) fn first_laid(&self, wide: Pixels) -> Option<FirstLaid> {
+        let comes = self.front.beside.is_some();
+        let moves = self.front.sides.way.moving();
+        let seen = self.first_width(wide);
+        moves.then_some(FirstLaid { wide, seen, comes })
     }
 
     /// How wide the first page is once the sides lie still.
@@ -385,6 +389,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Vec<Bounds<Pixels>>)> {
         let beside = self.front.beside.as_ref()?;
+        if self.front.sides.way.moving() {
+            return None;
+        }
         let sides = self.sides(cw, ch);
         let [(_, first), (_, second)] = sides.as_slice() else {
             return None;
