@@ -29,6 +29,8 @@ paint order decides what covers a page on both platforms.
   `NativeView`. Anchors are carried through retained-view replay like hitbox
   owners. Windows without anchors route exactly as before.
 - `NativeViewId::for_cutout` names a cutout apart from `NativeView` ids.
+- `WindowComposition::place_below` accepts the base surface as the sibling of a
+  native surface. Moving the base surface itself is still refused.
 
 `gpui-fast-d3d11`:
 
@@ -39,11 +41,13 @@ paint order decides what covers a page on both platforms.
   keep their pixels.
 - Native surface geometry is committed after the frame's presents instead of
   from `set_bounds` during prepaint, so a page and its cutout move together.
-
 - A portal's `platform_handle` returns `[IUnknown; 2]`, its visual and the
   `IDCompositionDevice` that owns it, instead of the visual alone.
   DirectComposition only parents visuals of one device, so a page's visual has
-  to be made on the portal's.
+  to be made on the portal's. `set_surface_order` reads the visual from the pair
+  and still accepts a visual alone from other producers.
+- A cutout is drawn as a bordered quad: the quad pass skips plain opaque
+  rectangles, which the opaque pass draws, so a plain one erased nothing.
 
 macOS and the Metal renderer are untouched; nothing on macOS calls the new
 hook.

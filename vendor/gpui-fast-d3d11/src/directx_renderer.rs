@@ -1803,9 +1803,11 @@ pub(crate) fn draw_cutouts(
             bounds: view.bounds,
             content_mask: view.content_mask.clone(),
             background: gpui::black().into(),
-            border_color: gpui::transparent_black(),
+            // A plain opaque rectangle is left to the opaque pass, which draws no
+            // cutouts. A border of the same color keeps this one here.
+            border_color: gpui::black(),
             corner_radii: Default::default(),
-            border_widths: Default::default(),
+            border_widths: gpui::Edges::all(gpui::ScaledPixels(1.)),
         })
         .collect::<Vec<_>>();
     pipeline.update_buffer(device, device_context, &quads)?;

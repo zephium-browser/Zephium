@@ -425,11 +425,21 @@ impl VisualTree {
                     .context("GPUI composition visual is missing"),
                 PlatformCompositionSurfaceContent::Native(platform_surface)
                 | PlatformCompositionSurfaceContent::ExternalGpu(platform_surface) => {
-                    let handle = platform_surface.platform_handle()?;
-                    let unknown = handle.downcast::<IUnknown>().map_err(|_| {
-                        anyhow::anyhow!("native surface is not a DirectComposition visual")
-                    })?;
-                    unknown
+                    // A portal hands out its visual with its device; another
+                    // producer's surface may hand out its visual alone.
+                    let visual = match platform_surface
+                        .platform_handle()?
+                        .downcast::<[IUnknown; 2]>()
+                    {
+                        Ok(portal) => {
+                            let [visual, _device] = *portal;
+                            visual
+                        }
+                        Err(handle) => *handle.downcast::<IUnknown>().map_err(|_| {
+                            anyhow::anyhow!("native surface is not a DirectComposition visual")
+                        })?,
+                    };
+                    visual
                         .cast::<IDCompositionVisual>()
                         .map(|visual| (surface.id, visual))
                         .map_err(Into::into)

@@ -1091,17 +1091,26 @@ impl WindowComposition<'_> {
         self.change_tree(|tree| tree.place_above(surface, sibling))
     }
 
-    /// Places `surface` immediately below `sibling`.
+    /// Places `surface` immediately below `sibling`. A native surface may go
+    /// below the GPUI base surface, where it shows only through
+    /// [`Window::paint_composition_cutout`].
     pub fn place_below(
         &self,
         surface: CompositionSurfaceId,
         sibling: CompositionSurfaceId,
     ) -> Result<()> {
-        let base_surface = self.state.borrow().base_surface;
-        anyhow::ensure!(
-            surface != base_surface && sibling != base_surface,
-            "surfaces cannot be placed below or move the GPUI base surface"
-        );
+        {
+            let state = self.state.borrow();
+            anyhow::ensure!(
+                surface != state.base_surface,
+                "the GPUI base surface cannot be reordered"
+            );
+            anyhow::ensure!(
+                sibling != state.base_surface
+                    || state.tree.kind(surface)? == CompositionSurfaceKind::Native,
+                "only native surfaces can be placed below the GPUI base surface"
+            );
+        }
         self.change_tree(|tree| tree.place_below(surface, sibling))
     }
 
