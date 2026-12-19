@@ -3,22 +3,21 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::StyledImage as _;
 use gpui::{
-    canvas, div, point, px, size, AnyElement, Context, ExternalPaths, FontWeight,
+    canvas, div, point, px, size as area, AnyElement, Context, ExternalPaths, FontWeight,
     InteractiveElement, IntoElement, ModifiersChangedEvent, MouseButton, ParentElement, Render,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea,
+    Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea,
 };
-use zephium_ui::button::{Button, ButtonSize};
+use zephium_ui::button::Button;
 use zephium_ui::look::{radius, space, text, Elevation};
-use zephium_ui::overlay::Tooltip;
+use zephium_ui::parts::ground;
 use zephium_ui::style::TextStyled;
+use zephium_ui::tokens::{self, size};
 use zephium_ui::{Glyph, IconName};
 
 use super::actions::*;
-use super::board::TOP;
 use super::field::card_icon;
-use super::side::{drag_area, keys};
-use super::{Chrome, Command, Place, Shell, SIDEBAR};
-use crate::model::CardKind;
+use super::side::keys;
+use super::{head, Chrome, Command, Place, Shell};
 
 /// Below this width the sidebar steps aside for the canvas.
 const NARROW: f32 = 880.;
@@ -35,9 +34,10 @@ impl Render for Shell {
         }
         let look = self.look;
         let p = look.palette;
-        let viewport = window.viewport_size();
-        let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
-        self.size = (vw, vh);
+        let new = tokens::ActiveLook::look(&**cx);
+        let whole = window.viewport_size();
+        let vw = f32::from(whole.width);
+        self.size = (vw, f32::from(whole.height));
         // A narrow window gives the canvas the room; the sidebar comes back
         // when the window widens, unless the person moved it themselves.
         let narrow = vw < NARROW;
@@ -52,42 +52,41 @@ impl Render for Shell {
             }
             window.request_animation_frame();
         }
-        let side_w = SIDEBAR * self.sidebar.value();
-        let (cw, ch) = (vw - side_w, vh);
+        let well = self.well();
+        let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
         if let Some(material) = &mut self.material {
-            material.frame(side_w, p.surface.canvas);
+            material.frame(well, new.tone.material);
         }
         {
             let mut b = self.board.borrow_mut();
-            b.doc_width = (vw - SIDEBAR * self.sidebar.target()).max(320.);
-            b.center = point(px(side_w + cw / 2.), px(ch / 2.));
+            let settled = ground::well(whole, self.sidebar.target());
+            b.doc_width = f32::from(settled.size.width).max(320.);
+            b.center = well.center();
         }
-        let sidebar = self.render_sidebar(window, cx);
+        let bar = f32::from(head::bar());
+        let sidebar = self.render_sidebar(well, window, cx);
+        let drawn = self.render_field(well, self.beside(), window, cx);
         let mut overlays = Vec::new();
-        let field = self.render_field(cw, ch, window, cx).map(|(el, b)| {
-            overlays.push(b);
-            el
-        });
-        let top = self.render_top(cw, window, cx);
-        let corner = self.render_corner(cx);
+        let head = self.render_head(well, cx);
+        let zoom = self.render_zoom(cx);
         let caption = (self.chrome == Chrome::Windows).then(|| caption_buttons(window, &look));
         let switcher = self.render_switcher(cw, ch, cx).map(|(el, b)| {
             overlays.push(b);
             el
         });
         let question = (self.top.value() > 0.99)
-            .then(|| self.render_question(cw, TOP, cx))
+            .then(|| self.render_question(cw, bar, cx))
             .flatten()
             .map(|(el, b)| {
                 overlays.push(b);
                 el
             });
-        let grab = self.render_grab(cw, ch, TOP, cx).map(|(el, cuts)| {
+        let grab = self.render_grab(cw, ch, bar, cx).map(|(el, cuts)| {
             overlays.extend(cuts);
             el
         });
         let recorder = self
-            .render_recorder(cw, if self.place == Place::Canvas { 0. } else { TOP }, cx)
+            .render_recorder(cw, if self.place == Place::Canvas { 0. } else { bar }, cx)
             .map(|(el, b)| {
                 overlays.push(b);
                 el
@@ -112,26 +111,21 @@ impl Render for Shell {
             overlays.push(b);
             el
         });
-        // The menu is placed in the window; the page holes are counted from
-        // the content's edge.
-        let menu = self.render_menu(cx).map(|(el, mut b)| {
-            b.origin.x -= px(side_w);
-            overlays.push(b);
-            el
-        });
+        let menu = self.render_menu(cx);
         if self.connected.message.is_some() {
             overlays.push(gpui::Bounds::new(
                 point(px(24.), px(50.)),
                 gpui::size(px(390.), px(38.)),
             ));
         }
-        let overlays: Vec<_> = overlays
-            .into_iter()
-            .map(|mut b| {
-                b.origin.x += px(side_w);
-                b
-            })
-            .collect();
+        // What lies over the canvas is placed in it; the field and the menu
+        // are placed in the window.
+        let mut overlays: Vec<_> = overlays.into_iter().map(|b| b + well.origin).collect();
+        overlays.push(drawn.covers);
+        let menu = menu.map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
         let pages = self.pages.clone();
         let frame_end = canvas(
             move |_, window, cx| {
@@ -146,14 +140,24 @@ impl Render for Shell {
         .left_0()
         .size_full();
 
-        let content = div()
+        // Everything in the canvas counts from its corner.
+        let place = || {
+            div()
+                .absolute()
+                .left(well.left())
+                .top(well.top())
+                .w(well.size.width)
+                .h(well.size.height)
+                .overflow_hidden()
+        };
+        let empty = (1. - self.dock.value()).clamp(0., 1.);
+        let offers = (empty > 0.01 && self.place == Place::Canvas).then(|| {
+            // It steps back while the field is open over it.
+            let strong = empty * (1. - 0.75 * self.field_part());
+            self.render_offers(well, strong, cx)
+        });
+        let content = place()
             .id("content")
-            .relative()
-            .flex_1()
-            .h_full()
-            .overflow_hidden()
-            .bg(p.surface.canvas)
-            .when(side_w > 0.5, |el| el.border_l_1().border_color(p.separator))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let at = window.mouse_position();
                 this.drop_files(paths.paths().to_vec(), at, window, cx);
@@ -175,6 +179,16 @@ impl Render for Shell {
                     )
                     .key_context("Canvas")
                     .size_full()
+                    .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                        let plain = !e.keystroke.modifiers.modified();
+                        if plain
+                            && this.place == Place::Canvas
+                            && this.dock.target() < 0.5
+                            && this.walk_offers(&e.keystroke.key, window, cx)
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
                     .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                         if matches!(e.keystroke.key.as_str(), "backspace" | "delete")
                             && this.place == Place::Canvas
@@ -211,11 +225,11 @@ impl Render for Shell {
                         }),
                     ),
             )
-            .children(top)
-            .children(corner)
+            .children(offers)
+            .children(head)
+            .children(zoom);
+        let over = place()
             .children(stop)
-            .children(field)
-            .children(caption)
             .children(switcher)
             .children(question)
             .children(grab)
@@ -289,19 +303,16 @@ impl Render for Shell {
                         })),
                 )
             })
-            .children(permission)
-            .children(menu)
-            .child(frame_end);
+            .children(permission);
 
         div()
             .id("shell")
             .key_context("Shell")
             .track_focus(&self.focus)
             .size_full()
-            .flex()
-            .when(!look.material, |el| el.bg(p.surface.chrome))
-            .font_family(zephium_ui::look::text::family())
-            .text_color(p.text.primary)
+            .relative()
+            .font_family(tokens::text::family())
+            .text_color(new.ink.primary)
             .on_action(
                 cx.listener(|this, _: &FocusField, w, cx| this.command(Command::Field, w, cx)),
             )
@@ -357,196 +368,21 @@ impl Render for Shell {
                     this.commit_switcher(window, cx);
                 }
             }))
-            .child(sidebar)
+            // A real window has its own corners.
+            .child(ground::material(whole, well, px(0.), &new))
             .child(content)
+            .child(drawn.outline)
+            .child(drawn.field)
+            .child(sidebar)
+            .child(head::rim(self.chrome))
+            .children(caption)
+            .child(over)
+            .children(menu)
+            .child(frame_end)
     }
 }
 
 impl Shell {
-    /// The open card's bar: back to the canvas, history, the address.
-    fn render_top(
-        &mut self,
-        cw: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let t = self.top.value();
-        let id = self.place.card()?;
-        if t <= 0.001 {
-            return None;
-        }
-        let look = self.look;
-        let p = look.palette;
-        let card = self.card(id)?.clone();
-        let page = matches!(card.kind, CardKind::Page(_));
-        let info = self.info.get(&id).cloned().unwrap_or_default();
-        let hidden = self.sidebar.target() < 0.5;
-        let lead = if hidden && self.chrome == Chrome::Mac {
-            78.
-        } else {
-            8.
-        };
-        let tail = if self.chrome == Chrome::Windows {
-            46. * 3.
-        } else {
-            8.
-        };
-        let shell = cx.entity().downgrade();
-        let tool = |id: &'static str,
-                    icon: IconName,
-                    name: &'static str,
-                    k: Option<SharedString>,
-                    enabled: bool,
-                    command: Command| {
-            let shell = shell.clone();
-            div()
-                .id(SharedString::from(format!("{id}-tip")))
-                .tooltip(Tooltip::view(name, k))
-                .child(
-                    Button::icon(id, icon, name)
-                        .size(ButtonSize::Regular)
-                        .disabled(!enabled)
-                        .on_click(move |window, cx| {
-                            let _ = shell.update(cx, |this, cx| this.command(command, window, cx));
-                        }),
-                )
-        };
-        let buttons = div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .occlude()
-            .when(hidden, |el| {
-                el.child(tool(
-                    "show-sidebar",
-                    IconName::Sidebar,
-                    "Show sidebar",
-                    Some(keys("\\")),
-                    true,
-                    Command::Sidebar,
-                ))
-            })
-            .child(tool(
-                "to-canvas",
-                IconName::Canvas,
-                "Back to canvas",
-                Some("Esc".into()),
-                true,
-                Command::Escape,
-            ))
-            .when(page, |el| {
-                el.child(div().w(px(6.)))
-                    .child(tool(
-                        "back",
-                        IconName::Back,
-                        "Back",
-                        Some(keys("[")),
-                        info.back,
-                        Command::Back,
-                    ))
-                    .child(tool(
-                        "forward",
-                        IconName::Forward,
-                        "Forward",
-                        Some(keys("]")),
-                        info.forward,
-                        Command::Forward,
-                    ))
-                    .child(tool(
-                        "reload",
-                        IconName::Refresh,
-                        "Reload",
-                        Some(keys("R")),
-                        true,
-                        Command::Reload,
-                    ))
-            });
-        let loading = info.loading && page;
-        let mut bar = div()
-            .id("top")
-            .absolute()
-            .top_0()
-            .left_0()
-            .w(px(cw))
-            .h(px(TOP))
-            .opacity(t)
-            .map(|el| drag_area(el, self.chrome))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(lead))
-                    .top_0()
-                    .h(px(TOP))
-                    .flex()
-                    .items_center()
-                    .child(buttons),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .bottom_0()
-                    .w(px(cw))
-                    .h(px(1.))
-                    .bg(p.separator),
-            );
-        if page && self.flow.grab.is_none() && !self.connected.workflow.pointing {
-            bar = bar.child(
-                div()
-                    .absolute()
-                    .right(px(tail + 4.))
-                    .top(px((TOP - 28.) / 2.))
-                    .flex()
-                    .gap(px(4.))
-                    .occlude()
-                    .when(self.flow.recorder.is_none(), |el| {
-                        el.child(
-                            Button::new("record-page", "Record")
-                                .size(ButtonSize::Regular)
-                                .on_click({
-                                    let weak = cx.weak_entity();
-                                    move |_, cx| {
-                                        let _ = weak.update(cx, |s, cx| {
-                                            s.flow_intent(super::flow::FlowIntent::Record, cx)
-                                        });
-                                    }
-                                }),
-                        )
-                    })
-                    .child(
-                        Button::new("grab-page", "Grab")
-                            .size(ButtonSize::Regular)
-                            .on_click({
-                                let weak = cx.weak_entity();
-                                move |_, cx| {
-                                    let _ = weak.update(cx, |s, cx| {
-                                        s.flow_intent(super::flow::FlowIntent::Grab, cx)
-                                    });
-                                }
-                            }),
-                    ),
-            );
-        }
-        if loading {
-            // Loaders share one 30 fps clock and hold still when motion is
-            // reduced or the window is behind.
-            let phase = zephium_ui::motion::lease(window, cx).map_or(0.4, |t| (t * 0.9).fract());
-            let seg = cw * 0.22;
-            let x = -seg + (cw + seg) * phase;
-            bar = bar.child(
-                div()
-                    .absolute()
-                    .left(px(x))
-                    .bottom_0()
-                    .w(px(seg))
-                    .h(px(2.))
-                    .rounded(px(1.))
-                    .bg(p.accent),
-            );
-        }
-        Some(bar.into_any_element())
-    }
-
     /// Right-click on the canvas: what can be done there, or with what is chosen.
     pub(super) fn canvas_menu(
         &mut self,
@@ -603,77 +439,6 @@ impl Shell {
             );
         }
         self.open_menu("Canvas", At::At(at), entries, window, cx);
-    }
-
-    /// When the sidebar is hidden on the canvas: a way back to it, and where you are.
-    fn render_corner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.sidebar.value() > 0.02 || self.place != Place::Canvas {
-            return None;
-        }
-        let look = self.look;
-        let p = look.palette;
-        let lead = if self.chrome == Chrome::Mac { 80. } else { 10. };
-        let title: SharedString = self
-            .store
-            .state
-            .snapshot
-            .canvas
-            .as_ref()
-            .map(|c| c.workspace.title().to_owned())
-            .unwrap_or_default()
-            .into();
-        // It ends before the field begins, however long the name.
-        let field = self.field_width(self.size.0);
-        let room = ((self.size.0 - field) / 2. - 16. - lead - 12.).max(96.);
-        Some(
-            div()
-                .absolute()
-                .left(px(lead))
-                .top(px(4.))
-                .max_w(px(room))
-                .h(px(30.))
-                .pl(px(2.))
-                .pr(space::S8)
-                .flex()
-                .items_center()
-                .gap(space::S4)
-                .rounded(radius::BUTTON)
-                .bg(if look.is_dark() {
-                    p.surface.content
-                } else {
-                    p.surface.overlay
-                })
-                .border_1()
-                .border_color(p.separator)
-                .shadow(look.depth(Elevation::Flat))
-                .occlude()
-                .child(
-                    div()
-                        .id("show-sidebar-tip")
-                        .tooltip(Tooltip::view("Show sidebar", Some(keys("\\"))))
-                        .child(
-                            Button::icon("show-sidebar", IconName::Sidebar, "Show sidebar")
-                                .size(ButtonSize::Regular)
-                                .on_click({
-                                    let shell = cx.entity().downgrade();
-                                    move |_, cx| {
-                                        let _ =
-                                            shell.update(cx, |this, cx| this.toggle_sidebar(cx));
-                                    }
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .one_line()
-                        .text_step(text::CALLOUT)
-                        .medium()
-                        .text_color(p.text.primary)
-                        .child(title),
-                )
-                .into_any_element(),
-        )
     }
 
     /// Ctrl+Tab: recent cards, released to open.
@@ -789,7 +554,7 @@ impl Shell {
             .into_any_element();
         Some((
             el,
-            gpui::Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
+            gpui::Bounds::new(point(px(x), px(y)), area(px(w), px(h))),
         ))
     }
 }
@@ -805,8 +570,8 @@ fn caption_buttons(window: &Window, look: &zephium_ui::Look) -> AnyElement {
         let danger = zephium_ui::look::platform::CLOSE_HOVER;
         div()
             .id(id)
-            .w(px(46.))
-            .h(px(TOP))
+            .w(head::CAPTION_BUTTON)
+            .h(size::rim() + size::field_bar())
             .flex()
             .items_center()
             .justify_center()

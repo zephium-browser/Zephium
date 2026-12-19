@@ -1,0 +1,244 @@
+//! The line of the canvas beside the field: where you are, and what can be
+//! done with the open card. And how near the canvas is, at its foot.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, px, Anchor, AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement,
+    Pixels, SharedString, Styled, WindowControlArea,
+};
+use zephium_canvas::model::Camera;
+use zephium_ui::parts::{
+    Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Opens, Typed as _,
+};
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::{size, space, text, ActiveLook as _};
+
+use super::flow::FlowIntent;
+use super::side::{self, keys};
+use super::{Chrome, Command, Place, Shell};
+use crate::model::CardKind;
+
+/// The window's own buttons on Windows, each this wide.
+pub(super) const CAPTION_BUTTON: Pixels = px(46.);
+
+/// The height of the line over an open card. The closed field hangs in it.
+pub(super) fn bar() -> Pixels {
+    size::field_bar() + space::s4()
+}
+
+impl Shell {
+    /// How much of the sidebar is away.
+    fn away(&self) -> f32 {
+        1. - self.sidebar.value().clamp(0., 1.)
+    }
+
+    /// The room the window's own buttons take from the line, on the left and
+    /// on the right.
+    fn window_buttons(&self) -> (Pixels, Pixels) {
+        match self.chrome {
+            Chrome::Mac => (size::window_buttons() * self.away(), px(0.)),
+            Chrome::Windows => (px(0.), CAPTION_BUTTON * 3. - size::rim()),
+        }
+    }
+
+    /// What the field leaves free on each side while it is closed. The same
+    /// in every place, so it never changes its width between them.
+    pub(super) fn beside(&self) -> Pixels {
+        let (left, right) = self.window_buttons();
+        let tools = size::control_m() * (4. + self.away());
+        (left + tools).max(right + size::control_m() * 2.) + space::s24()
+    }
+
+    /// The line itself, in the canvas's own coordinates.
+    pub(super) fn render_head(
+        &mut self,
+        well: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let away = self.away();
+        let (left, right) = self.window_buttons();
+        let shell = cx.weak_entity();
+        let tool = |id: &'static str, sign: Sign, name: &'static str, command: Command| {
+            let shell = shell.clone();
+            Button::icon(id, sign, name).on_press(move |window, cx| {
+                let _ = shell.update(cx, |this, cx| this.command(command, window, cx));
+            })
+        };
+        let show = (away > 0.).then(|| {
+            div()
+                .flex_none()
+                .mr(-size::control_m() * (1. - away))
+                .opacity(away)
+                .child(
+                    tool(
+                        "show-sidebar",
+                        Sign::Sidebar,
+                        "Show sidebar",
+                        Command::Sidebar,
+                    )
+                    .help_keys(keys("\\")),
+                )
+        });
+        let line = |shown: f32| {
+            div()
+                .id("head")
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(well.size.width)
+                .h(size::field_bar())
+                .pl(space::s8() + left)
+                .pr(space::s8() + right)
+                .flex()
+                .items_center()
+                .opacity(shown)
+                .map(|el| side::drag_area(el, self.chrome))
+                .children(show)
+        };
+        let Some(id) = self.place.card() else {
+            // An empty canvas says where you are in its middle.
+            let name = (self.dock.target() > 0.5).then(|| self.workspace_name());
+            let room = (well.size.width - size::field_closed()) / 2. - left - space::s24();
+            return Some(
+                line(1.)
+                    .children(name.map(|name| {
+                        div()
+                            .min_w_0()
+                            .max_w(room - size::control_m() * away)
+                            .px(space::s6())
+                            .one_line()
+                            .step(text::title())
+                            .text_color(cx.look().ink.primary)
+                            .child(name)
+                    }))
+                    .into_any_element(),
+            );
+        };
+        let shown = self.top.value().clamp(0., 1.);
+        if shown <= 0. {
+            return None;
+        }
+        let card = self.card(id)?;
+        let page = matches!(card.kind, CardKind::Page(_));
+        let info = self.info.get(&id).cloned().unwrap_or_default();
+        let pointing = self.flow.grab.is_some() || self.connected.workflow.pointing;
+        let flow = |id: &'static str, sign: Sign, name: &'static str, intent: FlowIntent| {
+            let shell = shell.clone();
+            Button::icon(id, sign, name).on_press(move |_, cx| {
+                let _ = shell.update(cx, |this, cx| this.flow_intent(intent.clone(), cx));
+            })
+        };
+        let line = line(shown)
+            .child(
+                tool(
+                    "to-canvas",
+                    Sign::Canvas,
+                    "Back to the canvas",
+                    Command::Escape,
+                )
+                .help_keys("Esc"),
+            )
+            .when(page, |el| {
+                el.child(
+                    tool("back", Sign::Back, "Back", Command::Back)
+                        .help_keys(keys("["))
+                        .disabled(!info.back),
+                )
+                .child(
+                    tool("forward", Sign::Forward, "Forward", Command::Forward)
+                        .help_keys(keys("]"))
+                        .disabled(!info.forward),
+                )
+                .child(tool("reload", Sign::Reload, "Reload", Command::Reload).help_keys(keys("R")))
+            })
+            .child(div().flex_1())
+            .when(page && !pointing, |el| {
+                el.when(self.flow.recorder.is_none(), |el| {
+                    el.child(flow(
+                        "record-page",
+                        Sign::Record,
+                        "Record a workflow here",
+                        FlowIntent::Record,
+                    ))
+                })
+                .child(flow(
+                    "grab-page",
+                    Sign::Crop,
+                    "Take a piece of this page",
+                    FlowIntent::Grab,
+                ))
+            });
+        Some(line.into_any_element())
+    }
+
+    /// The name of the open workspace, as the sidebar says it.
+    fn workspace_name(&self) -> SharedString {
+        let canvas = self.store.state.snapshot.canvas.as_ref();
+        canvas
+            .map(|c| self.name_of(&c.workspace))
+            .unwrap_or_default()
+    }
+
+    /// How near the canvas is, and the ways to see more or less of it.
+    pub(super) fn render_zoom(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.place != Place::Canvas || self.dock.target() < 0.5 || !self.downloads.is_empty() {
+            return None;
+        }
+        let near = self.canvas.read(cx).camera().zoom();
+        let words: SharedString = format!("{}%", (near * 100.).round()).into();
+        let shell = cx.weak_entity();
+        let item =
+            |id: &'static str, name: &'static str, act: fn(&mut Shell, &mut Context<Shell>)| {
+                let shell = shell.clone();
+                MenuItem::new(id, name).on_press(move |_, cx| {
+                    let _ = shell.update(cx, act);
+                })
+            };
+        let menu = Menu::new("zoom-menu", px(220.)).group(vec![
+            item("nearer", "Nearer", |this, cx| this.zoom_by(1.25, cx)).keys(keys("+")),
+            item("farther", "Farther", |this, cx| this.zoom_by(0.8, cx)).keys(keys("−")),
+            item("natural", "100%", |this, cx| {
+                this.canvas.update(cx, |canvas, cx| {
+                    canvas.glide(Camera::new(canvas.camera().center, 1.), cx)
+                })
+            }),
+            item("whole", "Everything", |this, cx| this.show_all(cx)).keys(keys("0")),
+        ]);
+        let button = Opens::new(
+            "zoom-opens",
+            move |open, key| {
+                MenuButton::new("zoom", words)
+                    .size(ButtonSize::Small)
+                    .kind(ButtonKind::Usual)
+                    .open(open)
+                    .on_press(move |window, cx| key(window, cx))
+            },
+            Body::Menu(menu),
+        )
+        .anchor(Anchor::BottomRight);
+        Some(
+            div()
+                .absolute()
+                .right(space::s16())
+                .bottom(space::s16())
+                .occlude()
+                .child(button)
+                .into_any_element(),
+        )
+    }
+}
+
+/// The rim over the canvas moves the window.
+pub(super) fn rim(chrome: Chrome) -> impl IntoElement {
+    let rim = div()
+        .id("rim")
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(size::rim());
+    match chrome {
+        Chrome::Windows => rim.window_control_area(WindowControlArea::Drag),
+        Chrome::Mac => side::drag_area(rim, chrome),
+    }
+}

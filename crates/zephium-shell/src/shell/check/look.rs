@@ -124,7 +124,7 @@ impl<H: Capture> Check<'_, H> {
         );
         self.update(|s, w, cx| {
             s.escape(w, cx);
-            s.field.focus(w, cx);
+            s.focus_canvas(w, cx);
         })?;
         self.pause(150).await;
         self.key("down")?;

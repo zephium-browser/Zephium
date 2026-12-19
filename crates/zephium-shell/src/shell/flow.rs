@@ -1187,10 +1187,8 @@ impl Shell {
                 let _ = shell.update(cx, |this, cx| this.flow_intent(i.clone(), cx));
             }
         };
-        let veil = p
-            .text
-            .primary
-            .opacity(if look.is_dark() { 0.35 } else { 0.18 });
+        // The page steps back; what is taken stays as it is.
+        let veil = p.scrim;
         let shade = |x: f32, y: f32, w: f32, h: f32| {
             div()
                 .absolute()
@@ -1208,8 +1206,7 @@ impl Shell {
             .h(px(h + 8.))
             .rounded(px(10.))
             .border_2()
-            .border_color(p.accent)
-            .bg(p.accent.opacity(0.06));
+            .border_color(p.accent);
         let follow = g.list.map(|n| {
             let (chosen, top_n) = match g.follow {
                 Follow::Item => (0, n.min(5)),
@@ -2093,7 +2090,7 @@ impl Shell {
         let w = (cw - 48.).min(520.);
         let x = (cw - w) / 2.;
         let h = if s.target.is_some() { 236. } else { 184. };
-        let y = super::field::FIELD_H + 10.;
+        let y = f32::from(super::head::bar()) + 10.;
         let el = sheet(&look)
             .id("stop")
             .absolute()

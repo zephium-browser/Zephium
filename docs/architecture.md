@@ -40,7 +40,7 @@ Dependencies point down only. Each rule is held by the compiler or a check, not 
 - **The shell cannot reach around the host.** Its manifest lists only `core`, `host`, `ui`, `canvas`, `canvas-model`, `page-surface` and GPUI. A crate that is not in the manifest cannot be named, so the compiler refuses `ProductService`, `SqliteStore` or `WebviewEngine` in a screen. Until move 5 the host also exposes the writer to the shell worker. **Today** the shell lists `engine`, `search` and both kit crates, and imports the kit in eleven files.
 - **Main thread.** Calls that must run on it take `&MainThread`, a `!Send` token made once in `main`. The host has no blocking function at all.
 - **Nothing is silently unhandled.** Matches on `CardKind`, `Ask`, `Outcome` and `Change` have no `_` arm; `clippy::wildcard_enum_match_arm` is denied in the modules that hold them. **Today** the worker explicitly excludes six kinds from ordinary card faces. Answers, agent sessions and workflow boards have their own views. Tables, objectives and artifacts still have no face.
-- **One product in release.** Cargo features and environment variables never select product behaviour (**today**: `ipc-types`, `ZEPHIUM_SEARCH_ORIGIN`). Only `gallery`, `check-app` and `measure` remain, all for tools.
+- **One product in release.** Cargo features and environment variables never select product behaviour (**today**: `ipc-types`, `ZEPHIUM_SEARCH_ORIGIN`). Only `check-app` and `measure` remain, both for tools.
 - **Look.** `scripts/lint-ui.sh` rejects raw colours, sizes and durations outside `ui`.
 
 ## 2. One owner for each truth

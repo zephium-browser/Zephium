@@ -206,9 +206,14 @@ impl Canvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.paint_quad(fill(area, self.style.ground));
+        let origin = self.camera.screen(Point::new(0., 0.), self.viewport);
+        let zoom = self.camera.zoom();
+        let own = !self.cards.ground(area, origin, zoom, window, cx);
+        if own {
+            window.paint_quad(fill(area, self.style.ground));
+        }
         let project = |r| self.camera.project(r, self.viewport);
-        if let Some(color) = self.style.grid {
+        if let Some(color) = self.style.grid.filter(|_| own) {
             self.paint_grid(area, color, window);
         }
         if self.progress < 1. {

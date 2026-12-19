@@ -18,10 +18,11 @@ use zephium_ui::sidebar::{
     SidebarApp, SidebarModel, WorkspaceRow,
 };
 use zephium_ui::style::TextStyled;
+use zephium_ui::tokens::size;
 use zephium_ui::{Glyph, IconName};
 
 use super::field::card_icon;
-use super::{Chrome, Place, Shell, SIDEBAR};
+use super::{Chrome, Place, Shell};
 use crate::model::{
     self as m, CanvasBounds, CardId, CardKind, GroupId, Intent, MoveTo, Scope, WorkspaceId,
 };
@@ -214,6 +215,22 @@ impl Shell {
                 Some(Intent::SaveSpace(space))
             }
         }
+    }
+
+    /// What a workspace is called everywhere: Today, the name it was given, or
+    /// the name of what is in it.
+    pub(super) fn name_of(&self, w: &m::Workspace) -> SharedString {
+        if w.day.is_some() {
+            return "Today".into();
+        }
+        chosen(&w.name)
+            .map(str::to_owned)
+            .or_else(|| {
+                (Some(w.id) == self.workspace())
+                    .then(|| self.content_name())
+                    .flatten()
+            })
+            .map_or("New workspace".into(), SharedString::from)
     }
 
     pub fn save_before_quit(&mut self, cx: &gpui::App) {
@@ -522,6 +539,7 @@ impl Shell {
 
     pub(super) fn render_sidebar(
         &mut self,
+        well: gpui::Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -597,7 +615,7 @@ impl Shell {
             .space_spot(self.side.space_at.clone())
             .lists(self.side.lists.0.clone(), self.side.lists.1.clone())
             .focus(self.side.focus.clone())
-            .size(px(SIDEBAR), px(vh))
+            .size(size::sidebar(), px(vh))
             .band(band, space::S32 + space::S6);
         let pinned = self.side.pinned.map(|w| {
             let look = self.look;
@@ -605,25 +623,25 @@ impl Shell {
             gpui::deferred(
                 gpui::anchored()
                     .snap_to_window()
-                    .position(point(px(SIDEBAR), px(vh / 3.)))
+                    .position(point(well.left(), px(vh / 3.)))
                     .child(quick_look(&peek, &look)),
             )
         });
         div()
             .id("sidebar-slot")
-            .relative()
-            .flex_none()
+            .absolute()
+            .top_0()
+            .left_0()
             .h_full()
-            .w(px(SIDEBAR * self.sidebar.value()))
+            .w(well.left())
             .overflow_hidden()
-            .bg(self.look.sidebar())
             // It slides out with its edge rather than being cut by it.
             .child(
                 div()
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(px(-SIDEBAR * (1. - self.sidebar.value())))
+                    .left(well.left() - size::sidebar())
                     .child(sidebar),
             )
             .children(pinned)

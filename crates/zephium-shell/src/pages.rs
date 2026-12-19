@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, img, px, AnyElement, App, Bounds, FocusHandle, Hsla, IntoElement, ParentElement, Pixels,
     RenderImage, Styled, Window,
@@ -21,6 +22,8 @@ pub struct Live {
     pub bounds: Bounds<Pixels>,
     pub clip: Bounds<Pixels>,
     pub radius: f32,
+    /// Only the corners at its foot are round: it lies under a bar.
+    pub foot: bool,
     pub scale: f32,
     pub order: i32,
 }
@@ -258,6 +261,7 @@ pub fn picture_element(live: Live, picture: Option<&Arc<RenderImage>>) -> AnyEle
         .h(c.size.height)
         .overflow_hidden()
         .rounded(px(live.radius))
+        .when(live.foot, |el| el.rounded_t(px(0.)))
         .child(page)
         .into_any_element()
 }

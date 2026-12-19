@@ -35,10 +35,7 @@ pub fn install(appearance: Appearance, cx: &mut App) {
             Err(error) => eprintln!("The typeface could not be loaded: {error}"),
         }
     }
-    cx.set_global(tokens::Look {
-        reduce_motion: look.reduce_motion,
-        ..tokens::Look::new(appearance.into())
-    });
+    wear(look, cx);
     let mode = match appearance {
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark => ThemeMode::Dark,
@@ -112,6 +109,28 @@ pub fn install(appearance: Appearance, cx: &mut App) {
     });
 }
 
+/// The new look in the same appearance. Where the system shows no blurred
+/// desktop, or the person wants none, the window's material is whole.
+fn wear(look: Look, cx: &mut App) {
+    let new = tokens::Look {
+        reduce_motion: look.reduce_motion,
+        ..tokens::Look::new(look.appearance.into())
+    };
+    cx.set_global(if look.material && !look.reduce_transparency {
+        new
+    } else {
+        new.solid()
+    });
+}
+
+/// Puts the look on again, after its file has changed.
+pub fn again(cx: &mut App) {
+    let appearance = cx
+        .try_global::<Look>()
+        .map_or(Appearance::Light, |look| look.appearance);
+    install(appearance, cx);
+}
+
 /// Takes what the platform says (system colours, reduced motion, reduced
 /// transparency) and redraws the look with it.
 pub fn set_platform(platform: Platform, cx: &mut App) {
@@ -120,10 +139,7 @@ pub fn set_platform(platform: Platform, cx: &mut App) {
         return;
     }
     settings.platform = platform;
-    let appearance = cx
-        .try_global::<Look>()
-        .map_or(Appearance::Light, |l| l.appearance);
-    install(appearance, cx);
+    again(cx);
 }
 
 /// The caret blinks only while the window is in front, and rests, shown,
@@ -152,11 +168,7 @@ pub fn set_reduce_motion(reduce: bool, cx: &mut App) {
     let platform = cx.default_global::<Settings>().platform;
     look.reduce_motion = reduce || platform.reduce_motion;
     cx.set_global(look);
-    let now = tokens::ActiveLook::look(cx);
-    cx.set_global(tokens::Look {
-        reduce_motion: look.reduce_motion,
-        ..now
-    });
+    wear(look, cx);
     cx.set_reduce_motion(look.reduce_motion);
 }
 
@@ -173,6 +185,7 @@ pub fn set_material(material: bool, cx: &mut App) {
         .unwrap_or_else(|| Look::new(Appearance::Light));
     look.material = material;
     cx.set_global(look);
+    wear(look, cx);
     let ground = look.palette.surface.canvas;
     Theme::update(cx, |theme| {
         theme.colors.background = if material {

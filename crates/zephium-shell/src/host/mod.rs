@@ -26,7 +26,7 @@ use zephium_core::ports::engine::{
 };
 use zephium_engine::WebviewEngine;
 use zephium_host::cards::{Answer, CardPages, Prompt, Search, Ticket};
-use zephium_page_surface::{PageSurface, Placement, Surface};
+use zephium_page_surface::{PageSurface, Placement, Round, Surface};
 use zephium_shell::actions::*;
 use zephium_shell::media;
 use zephium_shell::pages::{CardId, Child, Live as Place, PageEvent, Pages};
@@ -796,6 +796,7 @@ impl Pages for Host {
             bounds: rect(live.bounds),
             clip: rect(live.clip),
             radius: f64::from(live.radius),
+            round: if live.foot { Round::Foot } else { Round::All },
             scale: f64::from(live.scale),
             order: live.order,
         };

@@ -744,7 +744,7 @@ impl Shell {
         let &(id, ref req) = self.outside.front()?;
         let p = self.look.palette;
         let width = (cw - 40.).min(480.);
-        let top = super::board::TOP;
+        let top = f32::from(super::head::bar());
         let height = (ch - top - 32.).min(340.);
         let x = (cw - width) / 2.;
         let button = |key: &'static str, label: &'static str, allow: bool| {

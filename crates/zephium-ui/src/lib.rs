@@ -19,32 +19,31 @@ pub mod typeface;
 
 mod assets;
 
-/// Waits for: places, status, field, sidebar, gallery.
+/// Waits for: places, status, field, sidebar.
 pub mod activity;
 /// Waits for: every screen before this look.
 pub mod button;
 /// Waits for: nothing but this crate's older modules.
 pub mod canvas;
-/// Waits for: gallery.
+/// Waits for: nothing but this crate's older modules.
 pub mod card;
-/// Waits for: workflow board, gallery.
+/// Waits for: workflow board.
 pub mod controls;
-/// Waits for: field, questions, status, workflow board, gallery.
+/// Waits for: field, questions, status, workflow board.
 pub mod field;
 /// Waits for: every screen before this look.
 pub mod icon;
-/// Waits for: gallery.
+/// Waits for: nothing but this crate's older modules.
 pub mod list;
 /// Waits for: every screen before this look.
 pub mod look;
-/// Waits for: answers, canvas, gallery.
+/// Waits for: answers, canvas.
 pub mod motion;
-/// Waits for: menus, gallery.
+/// Waits for: menus.
 pub mod overlay;
-/// Waits for: sidebar, gallery.
+/// Waits for: sidebar.
 pub mod sidebar;
-/// Waits for: questions, downloads, field, workflow board, places, sidebar,
-/// gallery.
+/// Waits for: questions, downloads, field, workflow board, places, sidebar.
 pub mod style;
 /// Puts on both looks while both are used.
 pub mod theme;

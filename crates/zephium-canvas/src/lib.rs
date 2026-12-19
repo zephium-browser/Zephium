@@ -105,6 +105,18 @@ pub trait Cards: 'static {
     }
     /// Complete visible set, in paint order. Hide attachments missing from it.
     fn pages(&mut self, _placements: &[PagePlacement], _window: &mut Window, _cx: &mut App) {}
+    /// Paints what the cards lie on and says whether it did. `origin` is where
+    /// the middle of the canvas is in the window.
+    fn ground(
+        &self,
+        _area: gpui::Bounds<gpui::Pixels>,
+        _origin: Point,
+        _zoom: f32,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug)]

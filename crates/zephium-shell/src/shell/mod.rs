@@ -11,6 +11,7 @@ mod connect;
 pub mod downloads;
 mod field;
 pub mod flow;
+mod head;
 mod icons;
 mod menu;
 mod note;
@@ -35,6 +36,7 @@ use gpui::{
 use zephium_canvas::model::{Camera, Point, Rect, SpatialIndex};
 use zephium_canvas::{Canvas, Intent as CanvasIntent, Scene, Shape, Style};
 use zephium_ui::look::{ActiveLook, Look};
+use zephium_ui::tokens::{size, space};
 
 use crate::media;
 use crate::model::{
@@ -95,8 +97,6 @@ macro_rules! key {
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub mod check;
-#[cfg(feature = "gallery")]
-pub mod gallery;
 #[cfg(feature = "measure")]
 pub mod measure;
 
@@ -332,8 +332,6 @@ fn join(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, e.x - x, e.y - y)
 }
 
-const SIDEBAR: f32 = 240.;
-
 impl Shell {
     pub fn new(
         store: Product,
@@ -478,7 +476,7 @@ impl Shell {
             shell.pages.borrow_mut().fetch_icon(&app.url);
         }
         if empty {
-            shell.field.focus(window, cx);
+            shell.focus_canvas(window, cx);
         }
         shell
     }
@@ -661,8 +659,8 @@ impl Shell {
     pub fn type_in_field(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.field.input.update(cx, |s, cx| {
             s.set_value(text.to_owned(), window, cx);
-            s.focus(window, cx);
         });
+        self.field.focus(window, cx);
         self.suggest(cx);
         cx.notify();
     }
@@ -888,19 +886,35 @@ impl Shell {
 
     /// The canvas and the part of it nothing covers, as the layout is heading.
     fn area(&self) -> camera::Area {
-        let (vw, vh) = self.size;
-        let x = SIDEBAR * self.sidebar.target();
-        let view = Rect::new(x, 0., (vw - x).max(1.), vh.max(1.));
-        // Clear of the field hanging from the top edge.
-        let top = field::FIELD_H + 24.;
-        let bottom = 28.;
-        let free = Rect::new(
-            x + 32.,
-            top,
-            (vw - x - 64.).max(160.),
-            (vh - top - bottom).max(160.),
+        let well = self.well_at(self.sidebar.target());
+        let side = |v: gpui::Pixels| f32::from(v);
+        let (x, y) = (side(well.left()), side(well.top()));
+        let (w, h) = (
+            side(well.size.width).max(1.),
+            side(well.size.height).max(1.),
         );
-        camera::Area { view, free }
+        // Clear of the field hanging from the top edge.
+        let (air, top) = (side(space::s32()), side(size::field_bar() + space::s24()));
+        let free = Rect::new(
+            x + air,
+            y + top,
+            (w - air * 2.).max(160.),
+            (h - top - air).max(160.),
+        );
+        camera::Area {
+            view: Rect::new(x, y, w, h),
+            free,
+        }
+    }
+
+    /// The canvas in the window, beside as much of the sidebar as shows.
+    fn well(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.well_at(self.sidebar.value())
+    }
+
+    fn well_at(&self, sidebar: f32) -> gpui::Bounds<gpui::Pixels> {
+        let (w, h) = self.size;
+        zephium_ui::parts::ground::well(gpui::size(gpui::px(w), gpui::px(h)), sidebar)
     }
 
     /// A card and what sits around it: its group, and cards just beside it.
@@ -1614,7 +1628,7 @@ impl Shell {
         if self.dismiss_question(cx) {
             return;
         }
-        if self.field.focused(window, cx) {
+        if self.field.open || self.field.focused(window, cx) {
             self.field_escape(window, cx);
             return;
         }
@@ -1779,7 +1793,8 @@ impl Shell {
 
     /// Left and top of the content area, in window pixels.
     fn content_origin(&self, _: &Window) -> (f32, f32) {
-        (self.sidebar.value() * SIDEBAR, 0.)
+        let at = self.well().origin;
+        (f32::from(at.x), f32::from(at.y))
     }
 }
 

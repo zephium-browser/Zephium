@@ -15,6 +15,7 @@ use gpui::{
 use zephium_canvas::model::{Detail, Id, Rect};
 use zephium_canvas::{CardFrame, Cards, PagePlacement};
 use zephium_ui::look::{Elevation, Look};
+use zephium_ui::parts::ground::paint_dots;
 
 use super::paint;
 use crate::media::Media;
@@ -23,8 +24,10 @@ use crate::pages::{Live, Pages};
 
 /// Corner radius of a card at unit zoom.
 pub const RADIUS: f32 = 12.;
-/// Height of the open card's top bar.
-pub const TOP: f32 = 44.;
+/// Height of the line over an open card.
+fn bar() -> f32 {
+    f32::from(super::head::bar())
+}
 /// The smallest scale at which a page on the canvas is worth reading live.
 pub const READABLE: f32 = 0.42;
 
@@ -154,7 +157,11 @@ fn inset(frame: &CardFrame) -> f32 {
 /// The part of a page card its page shows in, in window pixels.
 fn page_slot(frame: &CardFrame) -> Rect {
     let b = frame.bounds;
-    let strip = lerp(crate::model::sizes::STRIP * frame.scale, TOP, frame.opening);
+    let strip = lerp(
+        crate::model::sizes::STRIP * frame.scale,
+        bar(),
+        frame.opening,
+    );
     let i = inset(frame);
     Rect::new(
         b.origin.x + i,
@@ -203,6 +210,22 @@ impl Cards for Painter {
         (slot.size.x / board.doc_width >= READABLE).then_some(slot)
     }
 
+    fn ground(
+        &self,
+        area: Bounds<Pixels>,
+        origin: zephium_canvas::model::Point,
+        zoom: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let look = zephium_ui::tokens::ActiveLook::look(cx);
+        let corner = zephium_ui::tokens::radius::well();
+        window.paint_quad(gpui::fill(area, look.tone.well).corner_radii(corner));
+        let pan = point(px(origin.x), px(origin.y)) - area.origin;
+        paint_dots(area, pan, zoom, window, cx);
+        true
+    }
+
     fn pages(&mut self, placements: &[PagePlacement], window: &mut Window, cx: &mut App) {
         let entered = self.entered.borrow_mut().take();
         let mut live = self.live.borrow_mut();
@@ -247,7 +270,12 @@ impl Cards for Painter {
             let place = Live {
                 bounds: slot,
                 clip,
-                radius: 0.,
+                radius: if open {
+                    f32::from(zephium_ui::tokens::radius::well())
+                } else {
+                    0.
+                },
+                foot: open,
                 scale: if open {
                     1.
                 } else {
@@ -385,7 +413,7 @@ impl Cards for Painter {
                 }
             }
             Kind::Page => {
-                let strip = lerp(crate::model::sizes::STRIP * z, TOP, o);
+                let strip = lerp(crate::model::sizes::STRIP * z, bar(), o);
                 let head = Bounds::new(b.origin, size(b.size.width, px(strip)));
                 window.paint_quad(quad(
                     Bounds::new(
@@ -567,10 +595,10 @@ impl Cards for Painter {
                         ));
                         let inset = px(16. * o);
                         let area = Bounds::new(
-                            point(b.origin.x + inset, b.origin.y + px(TOP * o) + inset),
+                            point(b.origin.x + inset, b.origin.y + px(bar() * o) + inset),
                             size(
                                 b.size.width - inset * 2.,
-                                b.size.height - px(TOP * o) - inset * 2.,
+                                b.size.height - px(bar() * o) - inset * 2.,
                             ),
                         );
                         paint::contain(window, area, px(RADIUS * (1. - o) * z), picture);
