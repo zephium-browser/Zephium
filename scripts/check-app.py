@@ -9,6 +9,8 @@ import subprocess
 import threading
 import time
 
+# Other scripts run this file by its path, without its folder to import from.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_windows
 
 ROOT = Path(__file__).resolve().parents[1]
