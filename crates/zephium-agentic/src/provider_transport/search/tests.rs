@@ -215,6 +215,31 @@ async fn unadmitted_response_body_is_charged_at_ceiling_and_keeps_transport() {
     server.join().unwrap();
     assert!(!provider.transport.shared.shutdown.is_cancelled());
 }
+#[tokio::test]
+async fn a_body_ending_before_its_declared_length_is_charged_not_accepted() {
+    let body = serde_json::to_vec(&response()).unwrap();
+    // The head declares one byte more than the server sends, so the body
+    // stream fails after yielding a complete-looking document.
+    let (endpoint, server, _seen, _release) = server_declaring(false, body, 1);
+    let provider = adapter(&endpoint);
+    let ceiling = provider
+        .config
+        .reservation(
+            u32::try_from(
+                request(&provider.config, "public query", &[])
+                    .unwrap()
+                    .len(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(matches!(
+        provider.search("public query", &[], limits()).await,
+        Err(WorkPublicSearchError::Rejected(usage)) if usage == ceiling
+    ));
+    server.join().unwrap();
+    assert!(!provider.transport.shared.shutdown.is_cancelled());
+}
 #[test]
 fn several_search_calls_in_one_response_each_carry_a_fee() {
     let mut r = response();
@@ -254,6 +279,20 @@ fn server(
 fn server_with(
     hold: bool,
     response: Vec<u8>,
+) -> (
+    String,
+    std::thread::JoinHandle<Vec<u8>>,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    server_declaring(hold, response, 0)
+}
+/// `extra` is declared in Content-Length but never sent, so the body ends
+/// before the length the server promised.
+fn server_declaring(
+    hold: bool,
+    response: Vec<u8>,
+    extra: usize,
 ) -> (
     String,
     std::thread::JoinHandle<Vec<u8>>,
@@ -300,7 +339,7 @@ fn server_with(
         }
         let head = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            response.len()
+            response.len() + extra
         );
         let _ = socket.write_all(head.as_bytes());
         let _ = socket.write_all(&response);
