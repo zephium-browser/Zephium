@@ -2231,16 +2231,14 @@ impl EngineHost {
 
         #[cfg(target_os = "windows")]
         {
-            use super::chrome::ChromeLayer;
             use wry::WebViewBuilderExtWindows;
-            if let Some(destination) = self.chrome.destination(id.get()) {
-                let Some(host) = destination.upgrade() else {
-                    if report_failure {
-                        event_permit
-                            .emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
-                    }
-                    return None;
-                };
+            let Ok(host) = self.chrome.host(id.get(), native_popup) else {
+                if report_failure {
+                    event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+                }
+                return None;
+            };
+            if let Some(host) = host {
                 builder = builder.with_composition_host(host);
             }
         }
